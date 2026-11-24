@@ -17,7 +17,7 @@ use crate::core::tag_key::key_identity;
 ///
 /// Collected rather than applied inline: every one of these needs `&mut self`,
 /// and the window is drawn while the dialog is already borrowed.
-enum ImportDialogAction {
+pub(super) enum ImportDialogAction {
     Resolve,
     BrowseFile,
     BrowseFolder,
@@ -33,6 +33,17 @@ enum ImportDialogAction {
     DiscardLossy,
     /// Stop a same-game import and put the kit back.
     CancelCopy,
+    /// Port Tags: empty the Source box.
+    ClearSource,
+    /// Port Tags: pick where the tags go, in this kit or another.
+    BrowseDestination,
+    /// Port Tags: the tags are another game's, so hand them to Import Tags.
+    OpenInImport,
+    /// Port Tags: answer the conflicts as the dropdown says, or ask about
+    /// each, then port.
+    Port,
+    /// Port Tags: close the window.
+    Close,
 }
 
 /// Import Tags: bring a tag, or a whole folder of them, in from another
@@ -44,6 +55,9 @@ enum ImportDialogAction {
 /// workers, so a path naming a whole kit's tag tree does not stall a frame.
 impl Dialog for TagImportDialog {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
+        if self.port {
+            return super::port_window::show_port(self, cx);
+        }
         let ctx = cx.egui;
         // Resolved before the dialog is borrowed mutably, so the banner lags an
         // edit by one frame. That is the same bargain the Campaign Evolved
@@ -196,13 +210,8 @@ impl Dialog for TagImportDialog {
                                 .selected_text(&dialog.source_game)
                                 .width(200.0)
                                 .show_ui(ui, |ui| {
-                                    // This kit's own game first: those tags are
-                                    // copied, not converted.
-                                    ui.selectable_value(
-                                        &mut dialog.source_game,
-                                        target.clone(),
-                                        format!("{target} (copied as they are)"),
-                                    );
+                                    // This kit's own game's tags are ported,
+                                    // in Port Tags.
                                     for game in import_sources_for(&target) {
                                         ui.selectable_value(
                                             &mut dialog.source_game,
@@ -582,29 +591,8 @@ impl Dialog for TagImportDialog {
                 });
         }
 
-        match action {
-            Some(ImportDialogAction::Resolve) => cx.send(ImportCommand::ResolveSource),
-            Some(ImportDialogAction::BrowseFile) => cx.send(ImportCommand::BrowseSourceFile),
-            Some(ImportDialogAction::BrowseFolder) => cx.send(ImportCommand::BrowseSourceFolder),
-            Some(ImportDialogAction::InvalidateAnalysis) => {
-                let dialog = &mut *self;
-                dialog.draft = None;
-                dialog.draft_stamp = None;
-                dialog.written = None;
-                dialog.error = None;
-            }
-            Some(ImportDialogAction::Import) => cx.send(ImportCommand::Import),
-            Some(ImportDialogAction::AcceptLosses) => cx.send(ImportCommand::AcceptLosses),
-            Some(ImportDialogAction::AcceptHeldBack) => cx.send(ImportCommand::AcceptHeldBack),
-            Some(ImportDialogAction::CancelCopy) => cx.send(ImportCommand::CancelCopy),
-            Some(ImportDialogAction::DiscardLossy) => {
-                let dialog = &mut *self;
-                dialog.draft = None;
-                dialog.draft_stamp = None;
-                dialog.pending_losses.clear();
-                dialog.error = dialog.pending_refusal.take();
-            }
-            None => {}
+        if let Some(action) = action {
+            dispatch_import_action(self, action, cx);
         }
         if std::mem::take(&mut self.copy.undo_requested) {
             cx.send(ImportCommand::UndoImport);
@@ -617,6 +605,67 @@ impl Dialog for TagImportDialog {
         // A running import owns the dialog: closing it would orphan the progress
         // and the report of a job that is still writing files.
         open || running
+    }
+}
+
+/// Act on what Import Tags or Port Tags asked for this frame.
+pub(super) fn dispatch_import_action(dialog: &mut TagImportDialog, action: ImportDialogAction, cx: &Ctx) {
+    match action {
+        ImportDialogAction::Resolve => cx.send(ImportCommand::ResolveSource),
+        ImportDialogAction::BrowseFile => cx.send(ImportCommand::BrowseSourceFile),
+        ImportDialogAction::BrowseFolder => cx.send(ImportCommand::BrowseSourceFolder),
+        ImportDialogAction::InvalidateAnalysis => {
+            dialog.draft = None;
+            dialog.draft_stamp = None;
+            dialog.written = None;
+            dialog.error = None;
+        }
+        ImportDialogAction::Import => cx.send(ImportCommand::Import),
+        ImportDialogAction::AcceptLosses => cx.send(ImportCommand::AcceptLosses),
+        ImportDialogAction::AcceptHeldBack => cx.send(ImportCommand::AcceptHeldBack),
+        ImportDialogAction::CancelCopy => cx.send(ImportCommand::CancelCopy),
+        ImportDialogAction::DiscardLossy => {
+            dialog.draft = None;
+            dialog.draft_stamp = None;
+            dialog.pending_losses.clear();
+            dialog.error = dialog.pending_refusal.take();
+        }
+        ImportDialogAction::ClearSource => {
+            dialog.source_input.clear();
+            dialog.resolved_input.clear();
+            dialog.facts = None;
+            dialog.copied_from = None;
+            dialog.copy = CopyImport::default();
+            dialog.source_game = dialog.target_game.clone();
+            dialog.source_game_note.clear();
+            dialog.error = None;
+            if !dialog.destination_touched {
+                dialog.destination_rel = dialog.destination_base.clone();
+            }
+        }
+        ImportDialogAction::BrowseDestination => cx.send(ImportCommand::BrowsePortDestination),
+        ImportDialogAction::OpenInImport => {
+            dialog.port = false;
+            dialog.copy = CopyImport::default();
+            if !dialog.destination_touched
+                && let Some(facts) = dialog.facts.as_ref()
+            {
+                dialog.destination_rel =
+                    seeded_destination(&dialog.destination_base, &facts.path, facts.is_folder);
+            }
+        }
+        ImportDialogAction::Port => {
+            let policy = dialog.copy.conflicts;
+            if let Some(review) = dialog.copy.review.as_mut() {
+                review.apply_policy(policy);
+                if review.unanswered() == 0 {
+                    cx.send(ImportCommand::Import);
+                } else {
+                    dialog.copy.deciding = true;
+                }
+            }
+        }
+        ImportDialogAction::Close => {}
     }
 }
 
@@ -1049,7 +1098,7 @@ fn draw_reference_warnings(
 }
 
 /// A file's size and modified date: "12.0 KB, modified 3 Nov 2026".
-fn describe_file(info: &crate::core::folder_merge::Fingerprint) -> String {
+pub(super) fn describe_file(info: &crate::core::folder_merge::Fingerprint) -> String {
     let size = format_file_size(info.size);
     match info.modified.and_then(local_date) {
         Some(date) => format!("{size}, modified {date}"),

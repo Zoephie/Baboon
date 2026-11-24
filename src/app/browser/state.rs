@@ -49,9 +49,11 @@ pub(in crate::app) enum BrowserAction {
     /// the folder's path, and the source's own name supplies the leaf.
     ImportTagsIntoLooseFolder {
         rel_path: PathBuf,
+        /// Port Tags (this game's tags, copied) rather than Import Tags.
+        port: bool,
     },
-    /// Copy to Another Kit: this loose tag or folder, into another kit of the
-    /// same game, through that kit's Import Tags. Relative to the tags
+    /// Port to Another Kit: this loose tag or folder, into another kit of
+    /// the same game, through that kit's Port Tags. Relative to the tags
     /// folder, or a tag's own file on disk.
     CopyToAnotherKit {
         rel_path: PathBuf,

@@ -285,12 +285,12 @@ type DependencyCandidateIndex = HashMap<(u32, String), Vec<String>>;
 #[derive(Default)]
 pub(in crate::app) struct DependencyFixReport {
     scanned: usize,
-    fixed: usize,
+    pub(in crate::app) fixed: usize,
     already_ok: usize,
-    unresolved: usize,
-    ambiguous: usize,
+    pub(in crate::app) unresolved: usize,
+    pub(in crate::app) ambiguous: usize,
     skipped: usize,
-    lines: Vec<String>,
+    pub(in crate::app) lines: Vec<String>,
 }
 
 impl DependencyFixReport {

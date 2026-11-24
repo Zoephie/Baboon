@@ -236,7 +236,7 @@ fn kit_verdict(
     } else {
         tag_path::name(folder).to_owned()
     };
-    Ok((format!("Copy to {target} in {name}"), source))
+    Ok((format!("Port to {target} in {name}"), source))
 }
 
 /// The gap between the drag's two tooltips (what is dragged, and where it

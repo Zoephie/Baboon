@@ -567,15 +567,23 @@ was genuinely replaced between engines the report says so rather than quietly
 nulling the fields — see
 [`docs/tag-conversion-mappings.md`](docs/tag-conversion-mappings.md).
 
-Tags from another kit of the **same game**, or a downloaded folder of them,
-come in through the same window and are copied as they are. A review lists
-the tags the kit already has, each with Replace, Skip or Keep Both; replaced
-tags go to the Deleted Tags folder, references between the incoming tags
-follow them to where they land, and a failed or cancelled import is undone
-entirely. A package's `data` files come along into the kit's `data` folder,
-and **Undo Import** takes the last import back in one step. From the other side, **Copy to Another Kit...** on a tag or
-folder, or dragging one onto another kit's tab or onto a folder of a kit
-open beside it, opens that kit's Import Tags with it picked. See [`docs/importing-tags.md`](docs/importing-tags.md).
+### Porting tags from another kit of the same game
+
+**File → Port Tags…**, or **Port tags here…** on a folder, brings in tags of
+your kit's own game, from another kit or a downloaded folder, copied as they
+are. Source and Destination sit side by side; the review counts what's new
+and what's already here, and lists the references the port leaves missing
+(**Fix Later**, or **Include These** to bring the ones the source has) and
+the conflicts (**Replace All**, **Skip All**, **Keep Both**, or **Decide for
+Each**, which asks about each one after **Port**). References between the
+ported tags follow them to where they land, a package's `data` files come
+along, and a failed or cancelled port is undone entirely. Afterwards,
+**Undo Port** takes it back in one step, and **Fix Dependencies of Ported
+Tags** points missing references at the kit's own tags of the same name.
+From the other side, **Port to Another Kit…** on a tag or folder, or dragging
+one onto another kit's tab or onto a folder of a kit open beside it, opens
+that kit's Port Tags with it picked. See
+[`docs/porting-tags.md`](docs/porting-tags.md).
 
 ### Importing a monolithic cache into an editing kit
 

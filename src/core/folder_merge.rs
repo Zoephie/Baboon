@@ -812,6 +812,26 @@ impl Undoable {
             .map(|(path, _)| path.as_path())
     }
 
+    /// A follow-up to the operation is about to rewrite `path`: keep its
+    /// original, so undoing puts it back too. Call [`Self::settle`] once the
+    /// follow-up is done.
+    pub fn will_modify(&mut self, path: &Path) -> Result<(), String> {
+        self.transaction.will_modify(path)
+    }
+
+    /// Take every path as the operation and its follow-ups have now left
+    /// it, so undoing doesn't take the follow-up's changes for later edits.
+    pub fn settle(&mut self) {
+        let mut after: Vec<_> = self
+            .transaction
+            .changed
+            .iter()
+            .map(|path| (path.clone(), fingerprint(path).ok()))
+            .collect();
+        after.sort_by(|a, b| a.0.cmp(&b.0));
+        self.after = after;
+    }
+
     /// Put everything back as it was before the operation. Refused, handing
     /// itself back, when a path has changed since; a failure part way says
     /// what couldn't be put back and where the copies are kept.

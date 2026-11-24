@@ -259,6 +259,9 @@ impl Baboon {
                 WorkerMessage::CopyImportChecked { key, result } => {
                     self.handle_copy_import_checked(key, result)
                 }
+                WorkerMessage::PortedDependenciesFixed(done) => {
+                    self.handle_ported_dependencies_fixed(done, ctx)
+                }
                 WorkerMessage::CopyImportFinished(result) => {
                     self.handle_copy_import_finished(result, ctx)
                 }

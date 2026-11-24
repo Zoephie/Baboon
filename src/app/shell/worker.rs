@@ -397,9 +397,11 @@ pub(in crate::app) enum WorkerMessage {
     /// What a same-game import's tags meet in the kit, for the source and
     /// destination in `key`; dropped if the window has moved on from them.
     CopyImportChecked {
-        key: (String, String),
+        key: crate::app::import::CopyKey,
         result: Result<crate::app::import::CopyCheck, String>,
     },
+    /// Fix Dependencies of Ported Tags finished.
+    PortedDependenciesFixed(crate::app::import::PortedFix),
     /// A same-game import finished, or failed and was rolled back.
     CopyImportFinished(Result<crate::app::import::CopyImportDone, String>),
     /// Undo Import finished: the kit it was in, or why not, with the import

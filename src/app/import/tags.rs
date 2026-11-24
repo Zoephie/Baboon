@@ -300,6 +300,10 @@ pub(in crate::app) struct TagImportDialog {
     /// the note naming the kit it comes from. While that source is in the
     /// window, it is copied as it is, whatever its layout says.
     pub(in crate::app) copied_from: Option<(String, String)>,
+    /// Port Tags: the window for tags of the kit's own game, copied as they
+    /// are. Off, it is Import Tags, which converts another game's tags. A
+    /// source turning out to be the other kind hands over between them.
+    pub(in crate::app) port: bool,
 }
 
 impl TagImportDialog {
@@ -486,26 +490,45 @@ impl Baboon {
         }
     }
 
-    /// Open Import Tags for the active kit. `destination_rel` pre-fills the
-    /// destination from a right-clicked folder.
+    /// Open Import Tags for the active kit, to convert another game's tags.
+    /// `destination_rel` pre-fills the destination from a right-clicked
+    /// folder. A kit nothing converts into gets Port Tags instead.
     pub(in crate::app) fn open_tag_import_dialog(&mut self, destination_rel: Option<String>) {
+        self.open_tags_dialog(destination_rel, false);
+    }
+
+    /// Open Port Tags for the active kit, to bring in tags of its own game
+    /// from another kit or a download, copied as they are.
+    pub(in crate::app) fn open_port_tags_dialog(&mut self, destination_rel: Option<String>) {
+        self.open_tags_dialog(destination_rel, true);
+    }
+
+    fn open_tags_dialog(&mut self, destination_rel: Option<String>, port: bool) {
+        let title = if port { "Port Tags" } else { "Import Tags" };
         if self.refuse_read_only_edit(self.model.active) {
             return;
         }
         let Some(target_game) = self.model.source().and_then(|source| source.game).map(|game| game.as_str().to_owned()) else {
-            self.model.status = "Import Tags needs a loaded editing kit with a detected game".to_owned();
+            self.model.status = format!("{title} needs a loaded editing kit with a detected game");
             return;
         };
         let Some(target_tags_root) = self.model.loaded_tags_root() else {
-            self.model.status = "Import Tags needs a loaded tags folder".to_owned();
+            self.model.status = format!("{title} needs a loaded tags folder");
             return;
         };
-        // Another game's tags are converted; this game's are copied, so
-        // every kit can import, whatever converts into it.
-        let source_game = import_sources_for(&target_game)
-            .first()
-            .map(|game| (*game).to_owned())
-            .unwrap_or_else(|| target_game.clone());
+        // Another game's tags are converted; this game's are ported, so
+        // every kit can take tags in, whatever converts into it.
+        let conversion = import_sources_for(&target_game).first().map(|game| (*game).to_owned());
+        let port = port || conversion.is_none();
+        let source_game = match conversion {
+            Some(game) if !port => game,
+            _ => target_game.clone(),
+        };
+        let note = if port {
+            String::new()
+        } else {
+            "Choose a source, and Baboon will work out which game it is from".to_owned()
+        };
         let base = destination_rel
             .map(|rel| normalize_import_rel(&rel))
             .unwrap_or_default();
@@ -518,8 +541,7 @@ impl Baboon {
             resolving: false,
             facts: None,
             source_game,
-            source_game_note: "Choose a source, and Baboon will work out which game it is from"
-                .to_owned(),
+            source_game_note: note,
             destination_rel: base.clone(),
             destination_base: base,
             destination_touched: false,
@@ -536,6 +558,7 @@ impl Baboon {
             error: None,
             copy: CopyImport::default(),
             copied_from: None,
+            port,
         });
     }
 
@@ -695,8 +718,20 @@ impl Baboon {
                     dialog.source_game = dialog.target_game.clone();
                     dialog.source_game_note = note;
                 } else if let Some((game, note)) = facts.detected_game.clone() {
+                    // Tags of the kit's own game are ported, so Import Tags
+                    // becomes Port Tags. Port Tags keeps another game's and
+                    // offers Import Tags, which converts them.
+                    if game == dialog.target_game {
+                        dialog.port = true;
+                    }
                     dialog.source_game = game;
                     dialog.source_game_note = note;
+                } else if dialog.port {
+                    dialog.source_game = dialog.target_game.clone();
+                    dialog.source_game_note = format!(
+                        "Couldn't tell which game these are from, so they're taken as {}",
+                        dialog.target_game
+                    );
                 } else {
                     dialog.source_game_note =
                         "Could not tell which game this is from — choose the source profile"

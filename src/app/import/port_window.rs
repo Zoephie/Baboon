@@ -1,0 +1,1045 @@
+//! The Port Tags window: tags of the kit's own game, from another kit or a
+//! download, copied in as they are. Source and Destination side by side, a
+//! banner saying the tags need no converting, what the port brings, and two
+//! boxes: the references the port leaves missing, and the tags already here.
+//! Each box ends in one dropdown; Decide for Each asks about the conflicts
+//! one at a time after Port is clicked.
+//!
+//! It is [`TagImportDialog`] with `port` set: the review, the worker and
+//! Undo are the copy half's (`copy_import`). Another game's tags hand over to
+//! Import Tags, which converts them.
+
+use super::*;
+use super::tags_window::{ImportDialogAction, describe_file, dispatch_import_action};
+use crate::app::browser::bulk_rename::{RenameIcon, draw_item_row};
+use crate::app::editor::{TagPathCompletion, add_completing};
+use crate::app::import::copy_import::ConflictPolicy;
+use crate::core::folder_merge::Choice;
+use crate::core::game::GameFacts;
+use crate::core::kit_import::Clash;
+use crate::core::tag_path_completion::Wanted;
+use crate::core::tag_key::key_identity;
+
+const ROW_HEIGHT: f32 = 28.0;
+const BOX_ROWS_HEIGHT: f32 = 168.0;
+const GAP: f32 = 12.0;
+
+pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
+    let ctx = cx.egui;
+    let mut open = true;
+    let mut action = None;
+    let mut help = false;
+    let mut destination_focused = false;
+    let running = dialog.running || dialog.copy.applying;
+    let busy = running || dialog.copy.fixing || dialog.copy.deciding;
+    let game = GameId::from_id(&dialog.target_game);
+    egui::Window::new("Port Tags")
+        .constrain_to(window_work_area(ctx))
+        .id(egui::Id::unique("port_tags"))
+        .title_bar(false)
+        .frame(egui::Frame::window(&ctx.global_style()))
+        .default_width(window_width(ctx, 860.0))
+        .show(ctx, |ui| {
+            help = crate::app::search::draw_icon_window_header_with_help(
+                ui,
+                "Port Tags",
+                ButtonIcon::Port,
+                &mut open,
+                ("About Porting Tags", egui::Id::unique("port_tags_about")),
+            );
+            ui.add_space(12.0);
+            let column = ((ui.available_width() - GAP) / 2.0).floor();
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(column, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| panel(ui, |ui| source_panel(ui, dialog, busy, &mut action)),
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(column, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        panel(ui, |ui| {
+                            destination_focused =
+                                destination_panel(ui, cx, dialog, busy, &mut action);
+                        })
+                    },
+                );
+            });
+
+            let current = dialog.facts_are_current()
+                && dialog.facts.as_ref().is_some_and(|facts| facts.tag_files > 0);
+            if current {
+                ui.add_space(GAP);
+                if dialog.is_copy() {
+                    banner(
+                        ui,
+                        Look::Good,
+                        "Tag Compatibility",
+                        &format!(
+                            "Both are {} tags, so they're copied as they are, with nothing to \
+                             convert.",
+                            game_name(&dialog.target_game)
+                        ),
+                        None,
+                    );
+                } else if banner(
+                    ui,
+                    Look::Warning,
+                    "Tag Conversion",
+                    &format!(
+                        "These are {} tags, so they need converting to {}. Import Tags converts \
+                         them.",
+                        game_name(&dialog.source_game),
+                        game_name(&dialog.target_game)
+                    ),
+                    Some(("Open in Import Tags", !busy)),
+                ) {
+                    action = Some(ImportDialogAction::OpenInImport);
+                }
+            }
+            if current && dialog.is_copy() {
+                draw_review(ui, dialog, cx.model.names(), game, busy);
+            }
+            if let Some(error) = dialog.error.as_ref() {
+                ui.add_space(8.0);
+                ui.label(RichText::new(error).color(error_text()));
+            }
+            ui.add_space(12.0);
+            popup_footer(ui, |ui| footer(ui, dialog, current, busy, &mut action));
+        });
+    if dialog.copy.deciding {
+        decide_for_each(ctx, dialog, game, &mut action);
+    }
+    if help {
+        cx.send(HelpCommand::ShowDocSection(crate::app::help::PORTING_HELP_SECTION));
+    }
+    if matches!(action, Some(ImportDialogAction::Close)) {
+        open = false;
+        action = None;
+    }
+    if let Some(action) = action {
+        dispatch_import_action(dialog, action, cx);
+    }
+    if std::mem::take(&mut dialog.copy.undo_requested) {
+        cx.send(ImportCommand::UndoImport);
+    }
+    if std::mem::take(&mut dialog.copy.fix_requested) {
+        cx.send(ImportCommand::FixPortedDependencies);
+    }
+    if dialog.copy_check_wanted() && !destination_focused {
+        cx.send(ImportCommand::CheckCopy);
+    }
+    open || running || dialog.copy.fixing
+}
+
+/// "Halo 2" for `halo2_mcc`; the id itself for a game Baboon doesn't know.
+fn game_name(id: &str) -> String {
+    GameId::from_id(id).map_or_else(|| id.to_owned(), |game| game.display_name().to_owned())
+}
+
+/// A bordered box filling the width it is given.
+fn panel<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::NONE
+        .stroke(Stroke::new(1.0, foundation_block_edge()))
+        .corner_radius(crate::app::editor::fields::FOUNDATION_CONTAINER_RADIUS)
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            contents(ui)
+        })
+        .inner
+}
+
+/// A game, greyed out where Baboon knows it, with where it knows it from.
+fn game_box(ui: &mut Ui, id: &str, game: &str, note: &str, enabled: bool, choices: &[String], chosen: &mut String) {
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(enabled, |ui| {
+            crate::app::ui_kit::ValueComboBox::from_id_salt(id)
+                .selected_text(game_name(game))
+                .width(ui.available_width().min(260.0))
+                .show_ui(ui, |ui| {
+                    for choice in choices {
+                        ui.selectable_value(chosen, choice.clone(), game_name(choice));
+                    }
+                });
+        });
+        if !note.is_empty() {
+            ui.add(
+                egui::Label::new(RichText::new(note).small().color(subtle_dark())).truncate(),
+            );
+        }
+    });
+}
+
+fn source_panel(
+    ui: &mut Ui,
+    dialog: &mut TagImportDialog,
+    busy: bool,
+    action: &mut Option<ImportDialogAction>,
+) {
+    ui.label(RichText::new("Source").strong());
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let width = ui.available_width() - 2.0 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x);
+        let response = ui.add_enabled(
+            !busy,
+            crate::app::ui_kit::singleline_text_edit(&mut dialog.source_input)
+                .font(egui::TextStyle::Monospace)
+                .hint_text(placeholder_text("A tag, a folder of tags, or a kit"))
+                .desired_width(width),
+        );
+        if lost_focus_once(&response) {
+            *action = Some(ImportDialogAction::Resolve);
+        }
+        ui.add_enabled_ui(!busy, |ui| {
+            icon_menu_button(ui, ButtonIcon::FolderOpen, "Choose the tags to port", |ui| {
+                if ui.button("Choose Folder...").clicked() {
+                    *action = Some(ImportDialogAction::BrowseFolder);
+                    close_menu(ui);
+                }
+                if ui.button("Choose Tag...").clicked() {
+                    *action = Some(ImportDialogAction::BrowseFile);
+                    close_menu(ui);
+                }
+            });
+        });
+        if icon_button(ui, ButtonIcon::Clear, "Clear the source", !busy && !dialog.source_input.is_empty(), text_dark())
+            .clicked()
+        {
+            *action = Some(ImportDialogAction::ClearSource);
+        }
+    });
+    ui.add_space(6.0);
+    // Known from a kit or the tags themselves, the game is shown, not asked.
+    let known = dialog.copied_from.is_some()
+        || dialog.facts.as_ref().is_some_and(|facts| facts.detected_game.is_some());
+    let mut choices = vec![dialog.target_game.clone()];
+    choices.extend(import_sources_for(&dialog.target_game).iter().map(|game| (*game).to_owned()));
+    let mut chosen = dialog.source_game.clone();
+    let game = dialog.source_game.clone();
+    let note = if dialog.facts_are_current() { dialog.source_game_note.clone() } else { String::new() };
+    game_box(ui, "port_tags_source_game", &game, &short_note(&note), !known && !busy, &choices, &mut chosen);
+    if chosen != dialog.source_game {
+        dialog.source_game = chosen;
+        dialog.source_game_note = "Chosen by hand".to_owned();
+        dialog.copy = CopyImport::default();
+    }
+    ui.add_space(4.0);
+    let typed = normalize_import_input(&dialog.source_input);
+    if dialog.resolving {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Checking what's in there...").color(subtle_dark()).small());
+        });
+        ui.ctx().request_repaint();
+    } else if typed.is_empty() {
+        ui.label(
+            RichText::new("Pick a folder of tags, a whole kit, or a single tag.")
+                .color(subtle_dark())
+                .small(),
+        );
+    } else if !dialog.facts_are_current() {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("This path hasn't been checked yet.").color(import_warning_text()).small());
+            if ui.small_button("Check").clicked() {
+                *action = Some(ImportDialogAction::Resolve);
+            }
+        });
+    } else if let Some(facts) = dialog.facts.as_ref() {
+        let text = if facts.is_folder {
+            let mut text = match facts.tag_files {
+                1 => "1 tag found".to_owned(),
+                count => format!("{count} tags found"),
+            };
+            if facts.skipped_files > 0 {
+                text.push_str(&format!(", {} other files left out", facts.skipped_files));
+            }
+            text
+        } else {
+            "One tag".to_owned()
+        };
+        ui.label(
+            RichText::new(text)
+                .color(if facts.tag_files == 0 { error_text() } else { subtle_dark() })
+                .small(),
+        );
+    }
+    // A package's data folder: brought along unless this is unticked.
+    if let Some(review) = dialog.copy.review.as_mut().filter(|review| !review.data.is_empty()) {
+        ui.add_enabled_ui(!busy, |ui| {
+            ui.baboon_checkbox(
+                &mut review.include_data,
+                format!("Port its data files too ({})", review.data.len()),
+            )
+            .on_hover_text(
+                "The package's data folder: the models, bitmaps and other source files its tags \
+                 were built from. They go into this kit's data folder, beside where the tags land.",
+            );
+        });
+    }
+}
+
+/// The note beside a known game: "from its kit", not the whole sentence.
+fn short_note(note: &str) -> String {
+    if note.starts_with("From ") || note.contains("kit") {
+        "from its kit".to_owned()
+    } else if note == "Chosen by hand" || note.is_empty() {
+        String::new()
+    } else if note.starts_with("Couldn't tell") {
+        "couldn't tell, so assumed".to_owned()
+    } else {
+        "from its tags".to_owned()
+    }
+}
+
+/// The destination: where in this kit the tags land. True while its path
+/// is being typed in, so the check waits for the user to finish.
+fn destination_panel(
+    ui: &mut Ui,
+    cx: &Ctx,
+    dialog: &mut TagImportDialog,
+    busy: bool,
+    action: &mut Option<ImportDialogAction>,
+) -> bool {
+    ui.label(RichText::new("Destination").strong());
+    ui.add_space(4.0);
+    let mut focused = false;
+    ui.horizontal(|ui| {
+        let width = ui.available_width() - 2.0 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x);
+        let completion = cx
+            .model
+            .kit_index(dialog.kit)
+            .and_then(|kit| TagPathCompletion::for_model_kit(cx.model, kit, Wanted::Folders));
+        let before = dialog.destination_rel.clone();
+        let (response, changed) = ui
+            .add_enabled_ui(!busy, |ui| {
+                add_completing(
+                    ui,
+                    crate::app::ui_kit::singleline_text_edit(&mut dialog.destination_rel)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text(placeholder_text("The top of the tags folder"))
+                        .desired_width(width),
+                    egui::Id::unique("port_tags_destination"),
+                    completion.as_ref(),
+                    &before,
+                )
+            })
+            .inner;
+        if changed {
+            dialog.destination_touched = true;
+        }
+        focused = response.has_focus();
+        if icon_button(ui, ButtonIcon::FolderOpen, "Choose a folder in this kit, or another kit's", !busy, text_dark())
+            .clicked()
+        {
+            *action = Some(ImportDialogAction::BrowseDestination);
+        }
+        if icon_button(
+            ui,
+            ButtonIcon::Clear,
+            "Port to the top of the tags folder",
+            !busy && !dialog.destination_rel.is_empty(),
+            text_dark(),
+        )
+        .clicked()
+        {
+            dialog.destination_rel.clear();
+            dialog.destination_touched = true;
+        }
+    });
+    ui.add_space(6.0);
+    let kit_name = cx
+        .model
+        .kit_index(dialog.kit)
+        .map(|index| crate::app::kits::kit_strip_label(&cx.model.kits[index]))
+        .unwrap_or_default();
+    let mut chosen = dialog.target_game.clone();
+    let game = dialog.target_game.clone();
+    game_box(ui, "port_tags_destination_game", &game, &format!("this kit, {kit_name}"), false, &[], &mut chosen);
+    ui.add_space(4.0);
+    ui.add(
+        egui::Label::new(
+            RichText::new(dialog.target_tags_root.join(tag_path::to_relative(&dialog.copy_destination())).display().to_string())
+                .monospace()
+                .small()
+                .color(subtle_dark()),
+        )
+        .truncate(),
+    );
+    focused
+}
+
+#[derive(Clone, Copy)]
+enum Look {
+    Good,
+    Warning,
+}
+
+/// A banner: a title, a sentence, and a button at its right when given
+/// (label, enabled). True when the button was clicked.
+fn banner(ui: &mut Ui, look: Look, title: &str, text: &str, button: Option<(&str, bool)>) -> bool {
+    let (fill, edge) = match look {
+        Look::Good => (port_good_fill(), port_good_edge()),
+        Look::Warning => (disk_banner_fill(), disk_banner_edge()),
+    };
+    let mut clicked = false;
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, edge))
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let width = ui.available_width() - if button.is_some() { 180.0 } else { 0.0 };
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    ui.label(RichText::new(title).strong().color(text_dark()));
+                    ui.add(egui::Label::new(RichText::new(text).color(text_dark())).wrap());
+                });
+                if let Some((label, enabled)) = button {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        clicked = ui.add_enabled(enabled, egui::Button::new(label)).clicked();
+                    });
+                }
+            });
+        });
+    clicked
+}
+
+
+/// Everything under the banner: the hints, what the port brings, the
+/// missing references and the conflicts, or once it has run, what it did.
+fn draw_review(
+    ui: &mut Ui,
+    dialog: &mut TagImportDialog,
+    names: &TagNameIndex,
+    game: Option<GameId>,
+    busy: bool,
+) {
+    if let Some(summary) = dialog.copy.summary.clone() {
+        ui.add_space(GAP);
+        draw_done(ui, dialog, &summary, busy);
+        return;
+    }
+    if dialog.copy.checking {
+        ui.add_space(GAP);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Checking the tags against this kit...").color(subtle_dark()));
+        });
+        ui.ctx().request_repaint();
+        return;
+    }
+    let destination = dialog.copy_destination();
+    let (picked, from) = dialog
+        .facts
+        .as_ref()
+        .map(|facts| {
+            let picked = facts.layout.picked_rel();
+            let from = if facts.is_folder {
+                picked.clone()
+            } else {
+                tag_path::without_extension(&picked).to_owned()
+            };
+            (picked, from)
+        })
+        .unwrap_or_default();
+    let mut moved = None;
+    let Some(review) = dialog.copy.review.as_mut() else {
+        return;
+    };
+    // Hints: where the tags expect to live, and a whole tags folder.
+    if let Some(prefix) = review.references.expected_prefix.as_deref() {
+        let home = if picked.is_empty() { prefix.to_owned() } else { tag_path::join(prefix, &picked) };
+        let home_destination = tag_path::join(prefix, &from);
+        if key_identity(&home_destination) != key_identity(&destination) {
+            ui.add_space(GAP);
+            if banner(
+                ui,
+                Look::Warning,
+                "These Tags Expect to Live Elsewhere",
+                &format!(
+                    "Their references say they belong in {home}. Wherever they land, their \
+                     references to each other are fixed."
+                ),
+                Some(("Put Them There", !busy)),
+            ) {
+                moved = Some(home_destination);
+            }
+        }
+    }
+    if review.references.whole_tree {
+        ui.add_space(GAP);
+        if banner(
+            ui,
+            Look::Warning,
+            "This Looks Like a Whole Tags Folder",
+            &format!(
+                "Its folders are this kit's own top-level ones, so they would land inside \
+                 {destination}."
+            ),
+            Some(("Port at the Top", !busy)),
+        ) {
+            moved = Some(String::new());
+        }
+    }
+
+    // What the port brings.
+    ui.add_space(GAP);
+    panel(ui, |ui| {
+        ui.label(RichText::new(match review.items.len() {
+            1 => "Porting 1 Tag".to_owned(),
+            count => format!("Porting {count} Tags"),
+        }).strong());
+        ui.add_space(4.0);
+        let mut bullets = vec![match review.new_tags() {
+            1 => "1 new tag".to_owned(),
+            count => format!("{count} new tags"),
+        }];
+        if !review.included.is_empty() {
+            bullets.push(format!(
+                "{} of them referenced by the others, from the source",
+                review.included.len()
+            ));
+        }
+        if review.identical() > 0 {
+            bullets.push(format!(
+                "{} already here and identical, so they're left alone",
+                review.identical()
+            ));
+        }
+        if review.clashes() > 0 {
+            bullets.push(format!("{} already here but different", review.clashes()));
+        }
+        if review.include_data && !review.data.is_empty() {
+            let (new, identical, differs) = review.data_counts();
+            let mut data = format!("{} data files: {new} new", review.data.len());
+            if identical > 0 {
+                data.push_str(&format!(", {identical} already here"));
+            }
+            if differs > 0 {
+                data.push_str(&format!(", {differs} different"));
+            }
+            bullets.push(data);
+        }
+        for bullet in bullets {
+            ui.label(format!("\u{2022}  {bullet}"));
+        }
+    });
+
+    // The two boxes, side by side when both are there.
+    let missing = review.references.missing.len() + review.included.len();
+    let conflicts = review.clashes() + review.data_clashes();
+    if missing > 0 || conflicts > 0 {
+        ui.add_space(GAP);
+        let both = missing > 0 && conflicts > 0;
+        let shown = missing.max(conflicts);
+        let column = if both { ((ui.available_width() - GAP) / 2.0).floor() } else { ui.available_width() };
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            if missing > 0 {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(column, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| missing_box(ui, shown, &mut dialog.copy.include_missing, review, names, game, busy),
+                );
+            }
+            if conflicts > 0 {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(column, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| conflicts_box(ui, shown, &mut dialog.copy.conflicts, review, game, busy),
+                );
+            }
+        });
+    }
+    if let Some(destination) = moved {
+        dialog.destination_rel = destination;
+        dialog.destination_touched = true;
+    }
+}
+
+/// One row of a box: the tag's icon, its path with the folder muted, and a
+/// note at the right in `color`. `hover` is its tooltip.
+#[allow(clippy::too_many_arguments)]
+fn box_row(
+    ui: &mut Ui,
+    icon: RenameIcon,
+    game: Option<GameId>,
+    path: &str,
+    note: &str,
+    color: Color32,
+    hover: &str,
+) {
+    let (row, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::hover());
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let galley = ui.painter().layout_no_wrap(note.to_owned(), font, color);
+    let note_width = if note.is_empty() { 0.0 } else { galley.size().x + 12.0 };
+    let path_rect =
+        egui::Rect::from_min_max(row.min, egui::pos2(row.right() - note_width, row.bottom()));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(path_rect));
+    draw_item_row(&mut child, icon, game, path, ROW_HEIGHT);
+    if !note.is_empty() {
+        ui.painter().galley(
+            egui::pos2(row.right() - galley.size().x, row.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        ui.painter().hline(
+            egui::Rangef::new(path_rect.right(), row.right()),
+            row.bottom() - 0.5,
+            Stroke::new(1.0, foundation_block_edge()),
+        );
+    }
+    response.on_hover_text(hover);
+}
+
+/// A box with a title, a line under it, scrolling rows, and a footer: a
+/// hint at the left and a dropdown at the right.
+#[allow(clippy::too_many_arguments)]
+fn list_box(
+    ui: &mut Ui,
+    id: &str,
+    title: &str,
+    subtitle: &str,
+    rows: usize,
+    shown_rows: usize,
+    mut draw_row: impl FnMut(&mut Ui, usize),
+    footer: impl FnOnce(&mut Ui),
+) {
+    panel(ui, |ui| {
+        ui.label(RichText::new(title).strong());
+        ui.label(RichText::new(subtitle).italics().small().color(subtle_dark()));
+        ui.add_space(6.0);
+        // As tall as its neighbour's rows, so the two boxes line up.
+        let height = (rows.max(shown_rows) as f32 * ROW_HEIGHT).min(BOX_ROWS_HEIGHT);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            crate::app::ScrollArea::vertical()
+                .id_salt(id)
+                .auto_shrink([false, false])
+                .min_scrolled_height(height)
+                .max_height(height)
+                .show_rows(ui, ROW_HEIGHT, rows, |ui, visible| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for row in visible {
+                        draw_row(ui, row);
+                    }
+                });
+        });
+        ui.add_space(8.0);
+        ui.separator();
+        ui.horizontal(footer);
+    });
+}
+
+/// A dropdown option: its name, and a muted line under it saying what it
+/// does. True when clicked.
+fn option_button(ui: &mut Ui, label: &str, hint: &str, selected: bool, enabled: bool) -> bool {
+    let mut job = egui::text::LayoutJob::default();
+    let style = ui.style().clone();
+    RichText::new(label).color(text_dark()).append_to(
+        &mut job,
+        &style,
+        egui::FontSelection::Default,
+        egui::Align::Min,
+    );
+    RichText::new(format!("\n{hint}")).small().color(subtle_dark()).append_to(
+        &mut job,
+        &style,
+        egui::FontSelection::Default,
+        egui::Align::Min,
+    );
+    let clicked = ui
+        .add_enabled(
+            enabled,
+            egui::Button::selectable(selected, job).min_size(Vec2::new(280.0, 0.0)),
+        )
+        .clicked();
+    if clicked {
+        close_menu(ui);
+    }
+    clicked
+}
+
+/// The footer's hint at the left and its dropdown at the right.
+fn box_footer(ui: &mut Ui, hint: &str, chosen: &str, busy: bool, options: impl FnOnce(&mut Ui)) {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add_enabled_ui(!busy, |ui| {
+            text_dropdown_button(ui, chosen, None, options);
+        });
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(hint).small().color(subtle_dark())).wrap());
+        });
+    });
+}
+
+const FIX_LATER: &str = "Fix Later";
+const INCLUDE_THESE: &str = "Include These";
+
+#[allow(clippy::too_many_arguments)]
+fn missing_box(
+    ui: &mut Ui,
+    shown_rows: usize,
+    include: &mut bool,
+    review: &CopyReview,
+    names: &TagNameIndex,
+    game: Option<GameId>,
+    busy: bool,
+) {
+    let missing = &review.references.missing;
+    let rows = review.included.len() + missing.len();
+    let in_source = missing.iter().filter(|row| row.in_source).count();
+    let group = |path: &str| {
+        tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension))
+    };
+    let title = match rows {
+        1 => "1 Missing Reference".to_owned(),
+        count => format!("{count} Missing References"),
+    };
+    let hint = if *include {
+        match review.included.len() {
+            0 => "None of them are in the source".to_owned(),
+            1 => "1 comes from the source and is ported too".to_owned(),
+            count => format!("{count} come from the source and are ported too"),
+        }
+    } else {
+        "Baboon will offer Fix Dependencies after porting.".to_owned()
+    };
+    list_box(
+        ui,
+        "port_tags_missing",
+        &title,
+        "These tags are referenced by the source tags, but are not included in the port.",
+        rows,
+        shown_rows,
+        |ui, row| {
+            if let Some(path) = review.included.get(row) {
+                let hover = format!("{path}\nPorted too, from the source");
+                box_row(ui, RenameIcon::Tag(group(path)), game, path, "included", match_tick(), &hover);
+                return;
+            }
+            let row = &missing[row - review.included.len()];
+            let (note, color) = if row.in_source {
+                ("in the source", subtle_dark())
+            } else {
+                ("not in the source", import_warning_text())
+            };
+            let hover = format!("{}\nNeeded by:\n{}", row.expected, row.needed_by.join("\n"));
+            box_row(ui, RenameIcon::Tag(group(&row.expected)), game, &row.expected, note, color, &hover);
+        },
+        |ui| {
+            let chosen = if *include { INCLUDE_THESE } else { FIX_LATER };
+            let can_include = in_source > 0 || !review.included.is_empty();
+            box_footer(ui, &hint, chosen, busy, |ui| {
+                if option_button(
+                    ui,
+                    FIX_LATER,
+                    "Port without them, and fix their references afterwards",
+                    !*include,
+                    true,
+                ) {
+                    *include = false;
+                }
+                if option_button(
+                    ui,
+                    INCLUDE_THESE,
+                    "Port the ones the source has too",
+                    *include,
+                    can_include,
+                ) {
+                    *include = true;
+                }
+            });
+        },
+    );
+}
+
+fn conflicts_box(
+    ui: &mut Ui,
+    shown_rows: usize,
+    policy: &mut ConflictPolicy,
+    review: &CopyReview,
+    game: Option<GameId>,
+    busy: bool,
+) {
+    let tags: Vec<usize> = (0..review.items.len())
+        .filter(|&index| review.items[index].clash.needs_choice())
+        .collect();
+    let data: Vec<usize> = if review.include_data {
+        (0..review.data.len())
+            .filter(|&index| review.data[index].clash.needs_choice())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let rows = tags.len() + data.len();
+    let title = match rows {
+        1 => "1 Conflict".to_owned(),
+        count => format!("{count} Conflicts"),
+    };
+    list_box(
+        ui,
+        "port_tags_conflicts",
+        &title,
+        "These tags already exist in the location you are porting tags to.",
+        rows,
+        shown_rows,
+        |ui, row| {
+            if let Some(&index) = tags.get(row) {
+                let item = &review.items[index];
+                let (note, color) = if review.unsaved[index] {
+                    ("unsaved changes", import_warning_text())
+                } else if matches!(item.clash, Clash::Folder) {
+                    ("a folder here", subtle_dark())
+                } else {
+                    ("", subtle_dark())
+                };
+                let hover = match &item.clash {
+                    Clash::Differs { incoming_info, existing_info, .. } => format!(
+                        "{}\nHere: {}\nIncoming: {}",
+                        item.target_rel,
+                        describe_file(existing_info),
+                        describe_file(incoming_info)
+                    ),
+                    _ => format!("{}\nA folder here has this name", item.target_rel),
+                };
+                let icon = RenameIcon::Tag(Some(item.group_tag));
+                box_row(ui, icon, game, &item.target_rel, note, color, &hover);
+            } else {
+                let item = &review.data[data[row - tags.len()]];
+                let path = format!("data\\{}", item.target_rel);
+                box_row(ui, RenameIcon::Tag(None), game, &path, "data file", subtle_dark(), &path);
+            }
+        },
+        |ui| {
+            box_footer(ui, policy.hint(), policy.label(), busy, |ui| {
+                for option in ConflictPolicy::ALL {
+                    if option_button(ui, option.label(), option.hint(), *policy == option, true) {
+                        *policy = option;
+                    }
+                }
+            });
+        },
+    );
+}
+
+/// After the port: what it did, Undo, and Fix Dependencies of Ported Tags
+/// while references are left missing.
+fn draw_done(ui: &mut Ui, dialog: &mut TagImportDialog, summary: &str, busy: bool) {
+    panel(ui, |ui| {
+        ui.label(RichText::new("\u{2714} Ported").strong().color(match_tick()));
+        ui.label(summary);
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            if dialog.copy.can_undo
+                && icon_text_button(ui, ButtonIcon::Undo, "Undo Port", !busy)
+                    .on_hover_text(
+                        "Take this port back: the tags it added are removed and any it replaced \
+                         are put back. Also in the Edit menu, until another file operation starts.",
+                    )
+                    .clicked()
+            {
+                dialog.copy.undo_requested = true;
+            }
+            let wanted = dialog.copy.missing_after > 0 && !dialog.copy.landed.is_empty();
+            if wanted
+                && dialog.copy.fixed.is_none()
+                && icon_text_button(ui, ButtonIcon::Find, "Fix Dependencies of Ported Tags", !busy)
+                    .on_hover_text(
+                        "Point each missing reference at a tag of the same name and type \
+                         elsewhere in this kit, where there is exactly one. Undo Port takes \
+                         this back too.",
+                    )
+                    .clicked()
+            {
+                dialog.copy.fix_requested = true;
+            }
+            if dialog.copy.fixing {
+                ui.spinner();
+                ui.label(RichText::new("Fixing dependencies...").small().color(subtle_dark()));
+                ui.ctx().request_repaint();
+            }
+        });
+        if let Some(fixed) = dialog.copy.fixed.as_ref() {
+            ui.label(RichText::new(fixed).small().color(subtle_dark()));
+        }
+    });
+}
+
+/// Why Port can't run yet, if it can't.
+fn port_blocked(dialog: &TagImportDialog, current: bool) -> Option<String> {
+    if !current {
+        return Some("Choose the tags to port first".to_owned());
+    }
+    if !dialog.is_copy() {
+        return Some("These tags need converting: open them in Import Tags".to_owned());
+    }
+    if dialog.copy.summary.is_some() {
+        return Some("Ported. Choose other tags or another destination to port again".to_owned());
+    }
+    if !dialog.copy_review_is_current() {
+        return Some("Checking the tags against this kit first".to_owned());
+    }
+    let review = dialog.copy.review.as_ref()?;
+    review
+        .nothing_new()
+        .then(|| "Every one of these tags is already here".to_owned())
+}
+
+fn footer(
+    ui: &mut Ui,
+    dialog: &mut TagImportDialog,
+    current: bool,
+    busy: bool,
+    action: &mut Option<ImportDialogAction>,
+) {
+    let blocked = port_blocked(dialog, current);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if dialog.copy.applying {
+            if icon_text_button(ui, ButtonIcon::Clear, "Cancel", true)
+                .on_hover_text("Stops, and takes out every tag ported so far")
+                .clicked()
+            {
+                *action = Some(ImportDialogAction::CancelCopy);
+            }
+        } else if icon_text_button(
+            ui,
+            ButtonIcon::Clear,
+            if dialog.copy.summary.is_some() { "Close" } else { "Cancel" },
+            !busy,
+        )
+        .clicked()
+        {
+            *action = Some(ImportDialogAction::Close);
+        }
+        if icon_text_button(ui, ButtonIcon::Port, "Port", blocked.is_none() && !busy)
+            .on_disabled_hover_text(blocked.clone().unwrap_or_default())
+            .clicked()
+        {
+            *action = Some(ImportDialogAction::Port);
+        }
+        if dialog.copy.applying {
+            ui.spinner();
+            ui.label(RichText::new("Porting...").color(subtle_dark()).small());
+            ui.ctx().request_repaint();
+        }
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            // Why Port is greyed out; the boxes say what it will do.
+            let hint = blocked.filter(|_| current).unwrap_or_default();
+            ui.add(egui::Label::new(RichText::new(hint).small().color(subtle_dark())).truncate());
+        });
+    });
+}
+
+/// Decide for Each: one conflict at a time, Incoming beside Existing, as
+/// Merge Folders asks. Once every one is answered, the port runs.
+fn decide_for_each(
+    ctx: &egui::Context,
+    dialog: &mut TagImportDialog,
+    game: Option<GameId>,
+    action: &mut Option<ImportDialogAction>,
+) {
+    let Some(review) = dialog.copy.review.as_mut() else {
+        dialog.copy.deciding = false;
+        return;
+    };
+    let Some((data, index)) = review.next_unanswered() else {
+        dialog.copy.deciding = false;
+        *action = Some(ImportDialogAction::Import);
+        return;
+    };
+    let total = review.clashes() + review.data_clashes();
+    let left = review.unanswered();
+    let (path, icon, clash, unsaved) = if data {
+        let item = &review.data[index];
+        (format!("data\\{}", item.target_rel), RenameIcon::Tag(None), item.clash.clone(), false)
+    } else {
+        let item = &review.items[index];
+        let icon = RenameIcon::Tag(Some(item.group_tag));
+        (item.target_rel.clone(), icon, item.clash.clone(), review.unsaved[index])
+    };
+    let mut answer = None;
+    let mut cancel = false;
+    let modal = egui::Modal::new(egui::Id::unique("port_tags_decide"))
+        .frame(egui::Frame::window(&ctx.global_style()))
+        .show(ctx, |ui| {
+            ui.set_width(window_width(ctx, 560.0));
+            crate::app::search::draw_icon_window_header_without_close(
+                ui,
+                &format!("Conflict {} of {total}", total + 1 - left),
+                ButtonIcon::Port,
+            );
+            ui.add_space(12.0);
+            ui.label("This is already in the place you're porting to.");
+            ui.add_space(4.0);
+            draw_item_row(ui, icon, game, &path, ROW_HEIGHT);
+            ui.add_space(8.0);
+            match &clash {
+                Clash::Differs { incoming_info, existing_info, .. } => {
+                    ui.columns(2, |columns| {
+                        columns[0].strong("Incoming");
+                        columns[0].label(describe_file(incoming_info));
+                        columns[1].strong("Existing");
+                        columns[1].label(describe_file(existing_info));
+                    });
+                }
+                _ => {
+                    ui.label("A folder here has this name, so it can't be replaced.");
+                }
+            }
+            if unsaved {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("It's open with unsaved changes: Replace discards them.")
+                        .color(import_warning_text()),
+                );
+            }
+            if left > 1 {
+                ui.add_space(8.0);
+                ui.baboon_checkbox(
+                    &mut review.apply_to_rest,
+                    "Apply this choice to all remaining conflicts",
+                );
+            }
+            ui.add_space(12.0);
+            popup_footer(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_text_button(ui, ButtonIcon::Clear, "Cancel", true)
+                        .on_hover_text("Back to Port Tags; nothing is ported")
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                    for (choice, label, icon) in [
+                        (Choice::KeepBoth, "Keep Both", ButtonIcon::Duplicate),
+                        (Choice::Skip, "Skip", ButtonIcon::Closed),
+                        (Choice::Replace, "Replace", ButtonIcon::Replace),
+                    ] {
+                        let allowed = choice != Choice::Replace || clash.replace_allowed();
+                        if icon_text_button(ui, icon, label, allowed).clicked() {
+                            answer = Some(choice);
+                        }
+                    }
+                });
+            });
+        });
+    if modal.should_close() {
+        cancel = true;
+    }
+    if let Some(choice) = answer {
+        if data {
+            review.choose_data(index, choice);
+        } else {
+            review.choose(index, choice);
+        }
+    }
+    if cancel {
+        review.apply_policy(ConflictPolicy::DecideForEach);
+        dialog.copy.deciding = false;
+    }
+}

@@ -3774,6 +3774,96 @@ mod tests {
     }
 
     /// The tags root of the [`loose_kit`] base.
+    fn seed_port_review(h: &mut Harness) {
+        use crate::app::import::{CopyReview, ImportSourceFacts, TagImportDialog};
+        use crate::core::kit_import::{
+            Clash, Incoming, IncomingData, MissingReference, ReferenceCheck,
+            SourceLayout,
+        };
+        h.app.open_port_tags_dialog(None);
+        let root = loose_root(h);
+        let existing = walkdir::WalkDir::new(&root)
+            .into_iter()
+            .filter_map(Result::ok)
+            .find(|entry| entry.file_type().is_file())
+            .expect("the smoke kit has a tag")
+            .into_path();
+        let info = crate::core::folder_merge::fingerprint(&existing).unwrap();
+        let source = root.with_file_name("download");
+        let dialog = h.app.dialogs.get_mut::<TagImportDialog>().unwrap();
+        dialog.source_input = source.display().to_string();
+        dialog.resolved_input = dialog.source_input.clone();
+        dialog.source_game = dialog.target_game.clone();
+        dialog.destination_rel = "objects".to_owned();
+        dialog.facts = Some(ImportSourceFacts {
+            path: source.clone(),
+            is_folder: true,
+            tag_files: 2,
+            skipped_files: 0,
+            group_tag: None,
+            detected_game: None,
+            layout: SourceLayout {
+                tags_root: source.clone(),
+                picked: source.clone(),
+                data: None,
+            },
+        });
+        let incoming = |rel: &str, clash| Incoming {
+            source: source.join(rel),
+            rel: rel.to_owned(),
+            target_rel: format!("objects\\{rel}"),
+            group_tag: 0,
+            clash,
+        };
+        dialog.copy.checked_for =
+            Some((dialog.resolved_input.clone(), "objects".to_owned(), false));
+        let data_clash = Clash::Differs {
+            existing: existing.clone(),
+            incoming_info: info.clone(),
+            existing_info: info.clone(),
+        };
+        dialog.copy.review = Some(CopyReview {
+            items: vec![
+                incoming(
+                    "crate.model",
+                    Clash::Differs {
+                        existing,
+                        incoming_info: info.clone(),
+                        existing_info: info,
+                    },
+                ),
+                incoming("barrel.model", Clash::None),
+            ],
+            choices: vec![Some(crate::core::folder_merge::Choice::Replace), None],
+            unsaved: vec![true, false],
+            apply_to_rest: false,
+            references: ReferenceCheck {
+                missing: vec![MissingReference {
+                    expected: "objects\\gone\\gone.bitmap".to_owned(),
+                    needed_by: vec!["objects\\crate.model".to_owned()],
+                    in_source: true,
+                }],
+                expected_prefix: Some("objects\\props".to_owned()),
+                whole_tree: true,
+            },
+            data: vec![
+                IncomingData {
+                    source: source.join("crate.blend"),
+                    target_rel: "objects\\crate.blend".to_owned(),
+                    clash: data_clash,
+                },
+                IncomingData {
+                    source: source.join("crate.tif"),
+                    target_rel: "objects\\crate.tif".to_owned(),
+                    clash: Clash::None,
+                },
+            ],
+            data_choices: vec![None, None],
+            include_data: true,
+            included: Vec::new(),
+        });
+    }
+
     fn loose_root(h: &Harness) -> PathBuf {
         h.app.model.loaded_tags_root().expect("a loose kit is loaded")
     }
@@ -5018,106 +5108,39 @@ mod tests {
                 &["Import Tags"],
             ),
             case(
-                "tag_import_copy_review",
+                "port_tags_review",
                 &["dialog:TagImportDialog"],
-                &["import/tags_window.rs"],
+                &["import/port_window.rs"],
+                loose_kit,
+                seed_port_review,
+                &[
+                    "Port Tags",
+                    "Tag Compatibility",
+                    "Porting 2 Tags",
+                    "These Tags Expect to Live Elsewhere",
+                    "This Looks Like a Whole Tags Folder",
+                    "1 Missing Reference",
+                    "in the source",
+                    "Fix Later",
+                    "2 Conflicts",
+                    "unsaved changes",
+                    "Decide for Each",
+                    "Port its data files too (2)",
+                ],
+            ),
+            case(
+                "port_tags_decide_for_each",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
                 loose_kit,
                 |h| {
-                    use crate::app::import::{CopyReview, ImportSourceFacts, TagImportDialog};
-                    use crate::core::kit_import::{
-                        Clash, Incoming, IncomingData, MissingReference, ReferenceCheck,
-                        SourceLayout,
-                    };
-                    h.app.open_tag_import_dialog(None);
-                    let root = loose_root(h);
-                    let existing = walkdir::WalkDir::new(&root)
-                        .into_iter()
-                        .filter_map(Result::ok)
-                        .find(|entry| entry.file_type().is_file())
-                        .expect("the smoke kit has a tag")
-                        .into_path();
-                    let info = crate::core::folder_merge::fingerprint(&existing).unwrap();
-                    let source = root.with_file_name("download");
-                    let dialog = h.app.dialogs.get_mut::<TagImportDialog>().unwrap();
-                    dialog.source_input = source.display().to_string();
-                    dialog.resolved_input = dialog.source_input.clone();
-                    dialog.source_game = dialog.target_game.clone();
-                    dialog.destination_rel = "objects".to_owned();
-                    dialog.facts = Some(ImportSourceFacts {
-                        path: source.clone(),
-                        is_folder: true,
-                        tag_files: 2,
-                        skipped_files: 0,
-                        group_tag: None,
-                        detected_game: None,
-                        layout: SourceLayout {
-                            tags_root: source.clone(),
-                            picked: source.clone(),
-                            data: None,
-                        },
-                    });
-                    let incoming = |rel: &str, clash| Incoming {
-                        source: source.join(rel),
-                        rel: rel.to_owned(),
-                        target_rel: format!("objects\\{rel}"),
-                        group_tag: 0,
-                        clash,
-                    };
-                    dialog.copy.checked_for =
-                        Some((dialog.resolved_input.clone(), "objects".to_owned()));
-                    let data_clash = Clash::Differs {
-                        existing: existing.clone(),
-                        incoming_info: info.clone(),
-                        existing_info: info.clone(),
-                    };
-                    dialog.copy.review = Some(CopyReview {
-                        items: vec![
-                            incoming(
-                                "crate.model",
-                                Clash::Differs {
-                                    existing,
-                                    incoming_info: info.clone(),
-                                    existing_info: info,
-                                },
-                            ),
-                            incoming("barrel.model", Clash::None),
-                        ],
-                        choices: vec![Some(crate::core::folder_merge::Choice::Replace), None],
-                        unsaved: vec![true, false],
-                        apply_to_rest: false,
-                        references: ReferenceCheck {
-                            missing: vec![MissingReference {
-                                expected: "objects\\gone\\gone.bitmap".to_owned(),
-                                needed_by: vec!["objects\\crate.model".to_owned()],
-                                in_source: true,
-                            }],
-                            expected_prefix: Some("objects\\props".to_owned()),
-                            whole_tree: true,
-                        },
-                        data: vec![
-                            IncomingData {
-                                source: source.join("crate.blend"),
-                                target_rel: "objects\\crate.blend".to_owned(),
-                                clash: data_clash,
-                            },
-                            IncomingData {
-                                source: source.join("crate.tif"),
-                                target_rel: "objects\\crate.tif".to_owned(),
-                                clash: Clash::None,
-                            },
-                        ],
-                        data_choices: vec![None, None],
-                        include_data: true,
-                    });
+                    seed_port_review(h);
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.deciding = true;
                 },
-                &[
-                    "Keep Both",
-                    "Replacing discards your unsaved changes to this tag",
-                    "1 referenced tag(s) won't be found in this kit",
-                    "Copy its data files too (2)",
-                    "Data files: 1 new, 1 already here and different",
-                    "data\\objects\\crate.blend",
-                ],
+                // The seeded tag conflict is answered, so the data file is asked about.
+                &["Conflict 2 of 2", "Incoming", "Existing", "Keep Both", "Replace"],
             ),
             case(
                 "copy_to_another_kit",
@@ -5136,7 +5159,7 @@ mod tests {
                         label: "objects".to_owned(),
                     });
                 },
-                &["Copy objects to Another Kit", "opens it first"],
+                &["Port objects to Another Kit", "opens it first"],
             ),
             case(
                 "cache_import",
@@ -5579,6 +5602,7 @@ mod tests {
         ("import.pending_copy", "an Import Tags waiting for a kit to load"),
         ("import.undo", "the last import's undo, offered in Import Tags' summary and the Edit menu"),
         ("import.undoing", "Undo Import running on a worker"),
+        ("import.undo_lost", "a flag beside Undo Import, not a window"),
         ("shell.available_update", "data shown in Settings and the status bar"),
         ("shell.last_update_check", "data shown in Settings"),
         ("export.container_dump_job", "a running job; its progress is in the status bar"),
@@ -9150,6 +9174,45 @@ mod tests {
     }
 
     #[cfg(any(target_os = "macos", windows))]
+    /// Port Tags, light and dark: as a typical port shows it, with every
+    /// hint, and asking about one conflict. `BABOON_APP_SHOTS` names the
+    /// folder for the PNGs.
+    #[test]
+    #[ignore]
+    fn app_shots_of_port_tags() {
+        let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        for dark in [false, true] {
+            for shot in ["port_tags", "port_tags_hints", "port_tags_decide"] {
+                let mut h = Harness::recording();
+                h.app.model.prefs.follow_system_theme = false;
+                h.app.model.prefs.dark_mode = dark;
+                h.frame(Vec::new());
+                loose_kit(&mut h);
+                h.frame(Vec::new());
+                seed_port_review(&mut h);
+                let dialog =
+                    h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                if shot != "port_tags_hints" {
+                    let review = dialog.copy.review.as_mut().unwrap();
+                    review.references.expected_prefix = None;
+                    review.references.whole_tree = false;
+                }
+                if shot == "port_tags_decide" {
+                    dialog.copy.review.as_mut().unwrap().choices = vec![None, None];
+                    dialog.copy.deciding = true;
+                }
+                for _ in 0..30 {
+                    h.frame(Vec::new());
+                }
+                let theme = if dark { "dark" } else { "light" };
+                h.shoot(&dir.join(format!("{shot}_{theme}.png")));
+            }
+        }
+    }
+
     #[test]
     #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
     fn app_shots_of_the_disk_banner() {

@@ -67,6 +67,8 @@ pub(in crate::app) enum AppAction {
     /// Import a tag or folder: into the containers for a container source, or
     /// converted from another game's kit for a loose one.
     ImportTags,
+    /// File > Port Tags...: this game's tags from another kit or a download.
+    PortTags,
     LoadTag,
     LoadFolder,
     LoadMonolithic,
@@ -164,6 +166,7 @@ impl Baboon {
                 self.open_find_in_context(ctx);
                 self.set_find_mode(true, ctx);
             }
+            AppAction::PortTags => self.open_port_tags_dialog(None),
             AppAction::ImportTags => {
                 if self.model.current_source_is_container() {
                     self.begin_import_tag(None);

@@ -366,6 +366,8 @@ fn context_menu_icon(label: &str) -> Option<ButtonIcon> {
             Some(ButtonIcon::Copy)
         } else if label.starts_with("Import ") {
             Some(ButtonIcon::Import)
+        } else if label.starts_with("Port ") {
+            Some(ButtonIcon::Port)
         } else if label.starts_with("Open in new tab") {
             Some(ButtonIcon::Open)
         } else if label.starts_with("New tag") {
@@ -2274,25 +2276,35 @@ fn loose_folder_import_menu_item(ui: &mut Ui, rel_path: &Path) -> Option<Browser
     {
         return Some(copy);
     }
-    if context_menu_button(ui, "Import tags here...")
+    if context_menu_button(ui, "Port tags here...")
         .on_hover_text(
-            "Bring in a tag, or a whole folder of them, from another kit or a download: \
-             another game's are converted, this game's copied",
+            "Bring in tags of this game from another kit or a download, copied as they are",
         )
         .clicked()
     {
         close_menu(ui);
         return Some(BrowserAction::ImportTagsIntoLooseFolder {
             rel_path: rel_path.to_path_buf(),
+            port: true,
+        });
+    }
+    if context_menu_button(ui, "Import tags here...")
+        .on_hover_text("Bring in another game's tags, converted for this one")
+        .clicked()
+    {
+        close_menu(ui);
+        return Some(BrowserAction::ImportTagsIntoLooseFolder {
+            rel_path: rel_path.to_path_buf(),
+            port: false,
         });
     }
     None
 }
 
-/// Copy to Another Kit, for a loose folder (`rel_path` in the tags folder)
+/// Port to Another Kit, for a loose folder (`rel_path` in the tags folder)
 /// or tag (its file).
 fn copy_to_another_kit_menu_item(ui: &mut Ui, rel_path: &Path) -> Option<BrowserAction> {
-    if context_menu_button(ui, "Copy to Another Kit...")
+    if context_menu_button(ui, "Port to Another Kit...")
         .on_hover_text("Copy this into another kit of the same game, after reviewing what it already has")
         .clicked()
     {
@@ -5533,6 +5545,8 @@ mod tests {
             context_menu_icon("Import tags here..."),
             Some(ButtonIcon::Import)
         );
+        assert_eq!(context_menu_icon("Port tags here..."), Some(ButtonIcon::Port));
+        assert_eq!(context_menu_icon("Port to Another Kit..."), Some(ButtonIcon::Port));
         assert_eq!(
             context_menu_icon("New folder here..."),
             Some(ButtonIcon::FolderClosed)

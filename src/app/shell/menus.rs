@@ -225,13 +225,26 @@ fn draw_file_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
         .on_hover_text(if cx.model.current_source_is_container() {
             "Bring a tag file into these containers"
         } else {
-            "Bring a tag, or a whole folder of them, in from another game's editing kit"
+            "Bring a tag, or a whole folder of them, in from another game's editing kit, \
+             converted for this one"
         })
         .on_disabled_hover_text("Load an editing kit or a Campaign Evolved container first")
         .clicked()
     {
         close_menu(ui);
         cx.send(AppAction::ImportTags);
+    }
+    let can_port = !menu.home && cx.model.can_import_tags();
+    if ui
+        .add_enabled(can_port, egui::Button::new("Port Tags..."))
+        .on_hover_text(
+            "Bring in tags of this game from another kit or a download, copied as they are",
+        )
+        .on_disabled_hover_text("Load an editing kit first")
+        .clicked()
+    {
+        close_menu(ui);
+        cx.send(AppAction::PortTags);
     }
     if ui.button("Load Tag...").clicked() {
         close_menu(ui);

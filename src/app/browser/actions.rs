@@ -720,8 +720,13 @@ impl Baboon {
             BrowserAction::CopyLooseFolder { rel_path, label } => {
                 self.begin_refactor_loose_folder(rel_path, label, false)
             }
-            BrowserAction::ImportTagsIntoLooseFolder { rel_path } => {
-                self.open_tag_import_dialog(Some(tag_path::relative_tag_path(&rel_path)))
+            BrowserAction::ImportTagsIntoLooseFolder { rel_path, port } => {
+                let destination = Some(tag_path::relative_tag_path(&rel_path));
+                if port {
+                    self.open_port_tags_dialog(destination)
+                } else {
+                    self.open_tag_import_dialog(destination)
+                }
             }
             BrowserAction::CopyToAnotherKit { rel_path } => self.open_copy_to_kit(&rel_path),
             BrowserAction::CopyFromKit { from, source, folder } => {
@@ -1837,6 +1842,7 @@ mod tests {
             Case {
                 action: |_| A::ImportTagsIntoLooseFolder {
                     rel_path: tag_path::to_relative(FOLDER),
+                    port: false,
                 },
                 setup: no_setup,
                 check: |app, kit, _| {
@@ -1845,6 +1851,7 @@ mod tests {
                     ensure(dialog.target_tags_root == kit.root, "tags root")?;
                     ensure(dialog.destination_rel == FOLDER, format!("{:?}", dialog.destination_rel))?;
                     ensure(dialog.destination_base == FOLDER, "base")?;
+                    ensure(!dialog.port, "Import Tags, for converting")?;
                     ensure(!dialog.source_game.is_empty(), "a source game is offered")
                 },
             },

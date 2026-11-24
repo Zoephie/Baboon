@@ -110,6 +110,8 @@ pub(in crate::app) enum ButtonIcon {
     ListDropdownLeft,
     ListDropdownRight,
     Move,
+    /// Port Tags: Move's box with a yellow arrow.
+    Port,
     Opened,
     Other,
     Pause,
@@ -225,6 +227,7 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
             include_root_str!("assets/Button Icons/List Dropdown - Right.svg")
         }
         ButtonIcon::Move => include_root_str!("assets/Button Icons/Move.svg"),
+        ButtonIcon::Port => include_root_str!("assets/Button Icons/Port.svg"),
         ButtonIcon::Opened => include_root_str!("assets/Button Icons/Opened.svg"),
         ButtonIcon::Other => include_root_str!("assets/Button Icons/Other.svg"),
         ButtonIcon::Pause => include_root_str!("assets/Button Icons/Pause.svg"),
@@ -1340,6 +1343,7 @@ mod tests {
             ButtonIcon::ListDropdownLeft,
             ButtonIcon::ListDropdownRight,
             ButtonIcon::Move,
+            ButtonIcon::Port,
             ButtonIcon::Open,
             ButtonIcon::Edit,
             ButtonIcon::Opened,

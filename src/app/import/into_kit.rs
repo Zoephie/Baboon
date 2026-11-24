@@ -145,7 +145,7 @@ pub(in crate::app) fn kit_tab_drop(
     drag: &crate::app::browser::drag_move::DraggedItems,
     target: KitId,
 ) -> Result<(String, PathBuf), String> {
-    kit_drop(model, drag, target).map(|(name, source)| (format!("Copy to {name}"), source))
+    kit_drop(model, drag, target).map(|(name, source)| (format!("Port to {name}"), source))
 }
 
 /// While a browser drag is under way, what dropping it into each other open
@@ -218,7 +218,7 @@ impl Dialog for CopyToKitDialog {
             .unwrap_or("this game");
         let mut open = true;
         let mut chosen = None;
-        egui::Window::new(format!("Copy {} to Another Kit", self.label))
+        egui::Window::new(format!("Port {} to Another Kit", self.label))
             .id(egui::Id::unique("copy_to_another_kit"))
             .open(&mut open)
             .resizable(false)
@@ -226,7 +226,7 @@ impl Dialog for CopyToKitDialog {
             .show(cx.egui, |ui| {
                 ui.set_min_width(380.0);
                 if kits.is_empty() {
-                    ui.label(format!("There is no other {game} kit to copy into."));
+                    ui.label(format!("There is no other {game} kit to port into."));
                     ui.label(
                         RichText::new(
                             "Open another kit of this game, or set one up under Editing Kits \
@@ -239,7 +239,7 @@ impl Dialog for CopyToKitDialog {
                 }
                 ui.label(
                     RichText::new(
-                        "Import Tags opens in the kit you choose, with the same path ready, so \
+                        "Port Tags opens in the kit you choose, with the same path ready, so \
                          you can review what it already has before anything is copied.",
                     )
                     .color(subtle_dark())
@@ -432,7 +432,7 @@ impl Baboon {
 
     /// Open Import Tags in the active kit with `pending`'s source picked.
     fn start_copy_into_active(&mut self, pending: PendingCopy, ctx: &egui::Context) {
-        self.open_tag_import_dialog(pending.destination_base);
+        self.open_port_tags_dialog(pending.destination_base);
         let kit = self.model.active_kit_id();
         let Some(dialog) = self
             .dialogs
@@ -570,7 +570,7 @@ mod tests {
         let (label, path) =
             kit_tab_drop(&app.model, &drag(&[("objects\\props", true)]), app.model.kits[1].id)
                 .unwrap();
-        assert!(label.starts_with("Copy to "), "{label}");
+        assert!(label.starts_with("Port to "), "{label}");
         assert_eq!(path, source.path("objects\\props"));
         let two = drag(&[
             ("objects\\props\\crate.render_model", false),
@@ -658,7 +658,7 @@ mod tests {
 
         let (hint, action) = drop(drag(&["objects\\props"]), into);
         let hint = hint.expect("labelled").expect("allowed");
-        assert!(hint.starts_with("Copy to shared in "), "{hint}");
+        assert!(hint.starts_with("Port to shared in "), "{hint}");
         let Some(BrowserAction::CopyFromKit { from: dragged_from, source: copied, folder }) = action
         else {
             panic!("no copy");

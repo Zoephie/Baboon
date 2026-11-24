@@ -1605,6 +1605,25 @@ pub(in crate::app) fn bitmap_error_text() -> Color32 {
     invalid_value_text()
 }
 
+/// Port Tags' good-news banner ("Tag Compatibility"): a green wash behind
+/// the window's own text colour.
+pub(in crate::app) fn port_good_fill() -> Color32 {
+    if is_dark_mode() {
+        Color32::from_rgb(38, 66, 40)
+    } else {
+        Color32::from_rgb(222, 242, 222)
+    }
+}
+
+/// The good-news banner's border.
+pub(in crate::app) fn port_good_edge() -> Color32 {
+    if is_dark_mode() {
+        Color32::from_rgb(70, 130, 74)
+    } else {
+        Color32::from_rgb(120, 190, 124)
+    }
+}
+
 /// The banner across a tag whose file changed on disk while it had unsaved
 /// edits: an amber wash behind the pane's own text colour.
 pub(in crate::app) fn disk_banner_fill() -> Color32 {

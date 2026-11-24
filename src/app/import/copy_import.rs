@@ -25,7 +25,7 @@ pub(in crate::app) struct CopyImport {
     /// The source and destination the last check was started for, so the
     /// window starts one only when either changes (and never retries one
     /// that failed until something does).
-    pub(in crate::app) checked_for: Option<(String, String)>,
+    pub(in crate::app) checked_for: Option<CopyKey>,
     pub(in crate::app) checking: bool,
     pub(in crate::app) applying: bool,
     /// Set by Cancel while copying: the worker stops and rolls back.
@@ -36,7 +36,72 @@ pub(in crate::app) struct CopyImport {
     pub(in crate::app) can_undo: bool,
     /// Undo Import was clicked this frame.
     pub(in crate::app) undo_requested: bool,
+    /// Port Tags' Conflicts dropdown.
+    pub(in crate::app) conflicts: ConflictPolicy,
+    /// Port Tags' Missing References dropdown is on Include These: the
+    /// referenced tags the source has come along, at their own paths.
+    pub(in crate::app) include_missing: bool,
+    /// Decide for Each is asking about the conflicts, one at a time.
+    pub(in crate::app) deciding: bool,
+    /// The finished port's tags (file and group), for Fix Dependencies of
+    /// Ported Tags, and how many references it left missing.
+    pub(in crate::app) landed: Vec<(PathBuf, u32)>,
+    pub(in crate::app) missing_after: usize,
+    /// Fix Dependencies of Ported Tags: clicked this frame, running, and
+    /// what it did.
+    pub(in crate::app) fix_requested: bool,
+    pub(in crate::app) fixing: bool,
+    pub(in crate::app) fixed: Option<String>,
 }
+
+/// Port Tags' Conflicts dropdown: one answer for every tag already here, or
+/// a question about each after Port is clicked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum ConflictPolicy {
+    #[default]
+    DecideForEach,
+    ReplaceAll,
+    SkipAll,
+    KeepBoth,
+}
+
+impl ConflictPolicy {
+    pub(in crate::app) const ALL: [Self; 4] =
+        [Self::ReplaceAll, Self::SkipAll, Self::KeepBoth, Self::DecideForEach];
+
+    pub(in crate::app) fn label(self) -> &'static str {
+        match self {
+            Self::DecideForEach => "Decide for Each",
+            Self::ReplaceAll => "Replace All",
+            Self::SkipAll => "Skip All",
+            Self::KeepBoth => "Keep Both",
+        }
+    }
+
+    /// The line under the option in the dropdown, and beside it once chosen.
+    pub(in crate::app) fn hint(self) -> &'static str {
+        match self {
+            Self::DecideForEach => "After selecting Port, you will be asked about each tag",
+            Self::ReplaceAll => "The kit's tags go to its Deleted Tags folder",
+            Self::SkipAll => "The kit keeps its own; the ported tags point at them",
+            Self::KeepBoth => "The ported tags get numbered names",
+        }
+    }
+
+    /// The answer it gives every conflict, if it gives one.
+    pub(in crate::app) fn choice(self) -> Option<Choice> {
+        match self {
+            Self::DecideForEach => None,
+            Self::ReplaceAll => Some(Choice::Replace),
+            Self::SkipAll => Some(Choice::Skip),
+            Self::KeepBoth => Some(Choice::KeepBoth),
+        }
+    }
+}
+
+/// What a check was started for: the source, the destination, and whether
+/// the referenced tags the source has were included.
+pub(in crate::app) type CopyKey = (String, String, bool);
 
 /// The review of a same-game import.
 pub(in crate::app) struct CopyReview {
@@ -59,6 +124,8 @@ pub(in crate::app) struct CopyReview {
     pub(in crate::app) data_choices: Vec<Option<Choice>>,
     /// "Data files": on by default. Off, the data files are left out.
     pub(in crate::app) include_data: bool,
+    /// The tags Include These brought along, as their paths in the kit.
+    pub(in crate::app) included: Vec<String>,
 }
 
 impl CopyReview {
@@ -132,6 +199,47 @@ impl CopyReview {
         answer_rest(&data, &mut self.data_choices, 0, choice);
     }
 
+    /// Answer every conflict, tags and data files, with `policy`'s answer
+    /// (Keep Both in place of Replace where a folder is in the way), or
+    /// clear every answer for Decide for Each to ask afresh.
+    pub(in crate::app) fn apply_policy(&mut self, policy: ConflictPolicy) {
+        let fill = |clashes: Vec<&Clash>, choices: &mut [Option<Choice>]| {
+            for (clash, choice) in clashes.into_iter().zip(choices.iter_mut()) {
+                *choice = match policy.choice() {
+                    Some(_) if !clash.needs_choice() => None,
+                    Some(Choice::Replace) if !clash.replace_allowed() => Some(Choice::KeepBoth),
+                    answer => answer,
+                };
+            }
+        };
+        fill(self.items.iter().map(|item| &item.clash).collect(), &mut self.choices);
+        fill(self.data.iter().map(|item| &item.clash).collect(), &mut self.data_choices);
+    }
+
+    /// The first conflict still to answer: a tag's index, or (`true`) a
+    /// data file's.
+    pub(in crate::app) fn next_unanswered(&self) -> Option<(bool, usize)> {
+        let first = |clashes: Vec<&Clash>, choices: &[Option<Choice>]| {
+            clashes
+                .into_iter()
+                .zip(choices)
+                .position(|(clash, choice)| clash.needs_choice() && choice.is_none())
+        };
+        first(self.items.iter().map(|item| &item.clash).collect(), &self.choices)
+            .map(|index| (false, index))
+            .or_else(|| {
+                self.include_data
+                    .then(|| first(self.data.iter().map(|item| &item.clash).collect(), &self.data_choices))
+                    .flatten()
+                    .map(|index| (true, index))
+            })
+    }
+
+    /// Conflicts with the kit's data files, when they're being brought.
+    pub(in crate::app) fn data_clashes(&self) -> usize {
+        if self.include_data { self.data_counts().2 } else { 0 }
+    }
+
     /// [`Self::choose`] for data file `index`.
     pub(in crate::app) fn choose_data(&mut self, index: usize, choice: Choice) {
         let clashes: Vec<&Clash> = self.data.iter().map(|item| &item.clash).collect();
@@ -173,6 +281,8 @@ pub(in crate::app) struct CopyCheck {
     pub(in crate::app) items: Vec<Incoming>,
     pub(in crate::app) references: ReferenceCheck,
     pub(in crate::app) data: Vec<IncomingData>,
+    /// The tags Include These brought along, as their paths in the kit.
+    pub(in crate::app) included: Vec<String>,
 }
 
 /// The kit's `data` folder, beside its `tags` folder.
@@ -201,12 +311,15 @@ pub(in crate::app) struct CopyImportDone {
     pub(in crate::app) recovery_batch: Option<PathBuf>,
     /// Every tag file the import wrote, under its final name.
     pub(in crate::app) landed: Vec<PathBuf>,
+    /// The group of each of `landed`.
+    pub(in crate::app) landed_groups: Vec<u32>,
 }
 
 impl CopyImportDone {
-    /// "142 imported · 3 replaced (in recovery folder) · 2 already here".
-    pub(in crate::app) fn summary(&self) -> String {
-        let mut parts = vec![format!("{} imported", self.copied - self.replaced.len())];
+    /// "142 ported · 3 replaced (in recovery folder) · 2 already here",
+    /// with `verb` for "ported".
+    pub(in crate::app) fn summary(&self, verb: &str) -> String {
+        let mut parts = vec![format!("{} {verb}", self.copied - self.replaced.len())];
         if !self.replaced.is_empty() {
             parts.push(format!("{} replaced (in recovery folder)", self.replaced.len()));
         }
@@ -261,8 +374,8 @@ impl TagImportDialog {
             && self.copy.checked_for.as_ref() != Some(&self.copy_key())
     }
 
-    fn copy_key(&self) -> (String, String) {
-        (self.resolved_input.clone(), self.copy_destination())
+    pub(in crate::app) fn copy_key(&self) -> CopyKey {
+        (self.resolved_input.clone(), self.copy_destination(), self.copy.include_missing)
     }
 
     /// The destination Baboon suggests for a same-game source: under the
@@ -314,6 +427,7 @@ impl Baboon {
         let is_folder = facts.is_folder;
         let key = dialog.copy_key();
         let destination = key.1.clone();
+        let include_missing = key.2;
         let kit_root = dialog.target_tags_root.clone();
         let roots = known_tags_roots(&self.model);
         let names = self
@@ -334,6 +448,7 @@ impl Baboon {
             move || WorkerMessage::CopyImportChecked {
                 result: check_copy_import_job(
                     &picked, is_folder, &destination, &kit_root, &roots, &names, game,
+                    include_missing,
                 ),
                 key,
             },
@@ -346,7 +461,7 @@ impl Baboon {
 
     pub(in crate::app) fn handle_copy_import_checked(
         &mut self,
-        key: (String, String),
+        key: CopyKey,
         result: Result<CopyCheck, String>,
     ) -> bool {
         let unsaved_keys: HashSet<String> = self
@@ -372,7 +487,7 @@ impl Baboon {
         }
         dialog.copy.checking = false;
         match result {
-            Ok(CopyCheck { items, references, data }) => {
+            Ok(CopyCheck { items, references, data, included }) => {
                 let unsaved = items
                     .iter()
                     .map(|item| match &item.clash {
@@ -391,6 +506,7 @@ impl Baboon {
                     data_choices: vec![None; data.len()],
                     data,
                     include_data: true,
+                    included,
                 });
             }
             Err(error) => dialog.error = Some(error),
@@ -518,8 +634,19 @@ impl Baboon {
             .review
             .as_ref()
             .map_or(0, |review| review.references.missing.len());
-        let summary = done.summary();
-        self.model.status = format!("Imported tags: {summary}");
+        let summary = done.summary(if dialog.port { "ported" } else { "imported" });
+        dialog.copy.landed = done
+            .landed
+            .iter()
+            .cloned()
+            .zip(done.landed_groups.iter().copied())
+            .collect();
+        dialog.copy.missing_after = done.missing;
+        dialog.copy.fixed = None;
+        self.model.status = format!(
+            "{} tags: {summary}",
+            if dialog.port { "Ported" } else { "Imported" }
+        );
         dialog.copy.summary = Some(summary.clone());
         // The review described the kit before the import; checking again for
         // the same source and destination would only show every tag as there.
@@ -610,7 +737,7 @@ impl Baboon {
         } else {
             tag_path::name(landing).to_owned()
         };
-        let rel_path = PathBuf::from(tag_path::to_relative(landing));
+        let rel_path = tag_path::to_relative(landing);
         self.handle_browser_action(
             crate::app::browser::BrowserAction::OpenFolderBrowser {
                 rel_path: rel_path.clone(),
@@ -631,7 +758,277 @@ impl Baboon {
     }
 }
 
-/// Find the source's tags and what each meets in the kit.
+/// What Fix Dependencies of Ported Tags did: a summary and its log, or why
+/// it stopped; and the port's Undo, handed back with the fixes in it.
+pub(in crate::app) struct PortedFix {
+    pub(in crate::app) kit: KitId,
+    pub(in crate::app) result: Result<(String, Vec<String>), String>,
+    pub(in crate::app) undo: Option<ImportUndo>,
+}
+
+impl Baboon {
+    /// Port Tags' destination button: a folder of this kit becomes the
+    /// destination; one in another kit of this game moves the port there.
+    pub(in crate::app) fn choose_port_destination(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.dialogs.get::<TagImportDialog>() else {
+            return;
+        };
+        let root = dialog.target_tags_root.clone();
+        let current = root.join(tag_path::to_relative(&dialog.copy_destination()));
+        let start = if current.is_dir() { current } else { root };
+        let Some(picked) = rfd::FileDialog::new()
+            .set_title("Choose where the tags go")
+            .set_directory(start)
+            .pick_folder()
+        else {
+            return;
+        };
+        self.set_port_destination(&picked, ctx);
+    }
+
+    pub(in crate::app) fn set_port_destination(&mut self, picked: &Path, ctx: &egui::Context) {
+        let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
+            return;
+        };
+        let root = dialog.target_tags_root.to_string_lossy().into_owned();
+        let picked_text = picked.to_string_lossy().into_owned();
+        let (root_key, picked_key) = (key_identity(&root), key_identity(&picked_text));
+        if picked_key == root_key || picked_key.starts_with(&format!("{root_key}\\")) {
+            let rel = picked_text[root.len()..].trim_start_matches(['\\', '/']);
+            dialog.destination_rel = tag_path::relative_tag_path(Path::new(rel));
+            dialog.destination_touched = true;
+            dialog.error = None;
+            return;
+        }
+        let kit = dialog.kit;
+        let source = dialog
+            .facts
+            .as_ref()
+            .filter(|_| dialog.facts_are_current())
+            .map(|facts| facts.path.clone());
+        let Some(index) = self.model.kit_index(kit) else {
+            return;
+        };
+        let kits = other_kits(&self.model, index);
+        let refusal = match (kit_holding(&kits, picked), source) {
+            (None, _) => Some(
+                "That folder isn't in a kit of this game that Baboon knows. Choose a folder in \
+                 this kit's tags folder, or in another kit you've opened or set up."
+                    .to_owned(),
+            ),
+            (Some((other, _)), _) if other.refusal.is_some() => other.refusal.clone(),
+            (Some(_), None) => Some("Choose the tags to port first, then where they go".to_owned()),
+            (Some((other, rel)), Some(source)) => {
+                let target = other.target.clone();
+                self.copy_into_kit(kit, target, source, Some(rel), ctx);
+                None
+            }
+        };
+        if let Some(refusal) = refusal
+            && let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>()
+        {
+            dialog.error = Some(refusal);
+        }
+    }
+
+    /// Fix Dependencies of Ported Tags: point the ported tags' missing
+    /// references at the one tag of the same name and type elsewhere in the
+    /// kit, as Fix Tag Dependencies does for one tag. On a worker; the
+    /// port's Undo takes it back too.
+    pub(in crate::app) fn fix_ported_dependencies(&mut self) {
+        let Some(dialog) = self.dialogs.get::<TagImportDialog>() else {
+            return;
+        };
+        if dialog.copy.fixing || dialog.copy.landed.is_empty() {
+            return;
+        }
+        let kit = dialog.kit;
+        let landed = dialog.copy.landed.clone();
+        let root = dialog.target_tags_root.clone();
+        let Some(index) = self.model.kit_index(kit) else {
+            return;
+        };
+        if self.refuse_read_only_edit(index) {
+            return;
+        }
+        let entries = if self.model.active == index {
+            self.model.dependency_database_entries()
+        } else {
+            Err("switch to the kit the tags were ported into".to_owned())
+        };
+        let entries = match entries {
+            Ok(entries) => entries,
+            Err(error) => {
+                if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+                    dialog.error = Some(format!("Can't fix the dependencies yet: {error}"));
+                }
+                return;
+            }
+        };
+        let names = self.model.names().clone();
+        let candidates = crate::app::references::build_dependency_candidate_index(&entries, &names);
+        let game = self.model.kits[index].source.as_ref().and_then(|source| source.game);
+        let undo = self.import.undo.take_if(|undo| undo.kit == kit);
+        self.import.undo_lost = false;
+        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+            dialog.copy.fixing = true;
+            dialog.error = None;
+        }
+        self.model.status = "Fixing the ported tags' dependencies".to_owned();
+        self.spawn_job(
+            move || {
+                WorkerMessage::PortedDependenciesFixed(fix_ported_dependencies_job(
+                    kit, &landed, &root, &names, &candidates, game, undo,
+                ))
+            },
+            move |error| {
+                WorkerMessage::PortedDependenciesFixed(PortedFix {
+                    kit,
+                    result: Err(format!("Fixing the dependencies crashed: {error}")),
+                    undo: None,
+                })
+            },
+        );
+    }
+
+    pub(in crate::app) fn handle_ported_dependencies_fixed(
+        &mut self,
+        done: PortedFix,
+        ctx: &egui::Context,
+    ) -> bool {
+        if let Some(undo) = done.undo
+            && !self.import.undo_lost
+            && self.import.undo.is_none()
+        {
+            self.import.undo = Some(undo);
+        }
+        let can_undo = self.import.undo.is_some();
+        let mut lines = Vec::new();
+        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+            dialog.copy.fixing = false;
+            dialog.copy.can_undo = can_undo;
+            match done.result {
+                Ok((summary, log)) => {
+                    self.model.status = summary.clone();
+                    dialog.copy.fixed = Some(summary);
+                    lines = log;
+                }
+                Err(error) => {
+                    self.model.status = error.clone();
+                    dialog.error = Some(error);
+                }
+            }
+        }
+        if !lines.is_empty() {
+            self.kit_tools
+                .terminal
+                .lines
+                .extend(lines.into_iter().map(crate::app::kits::TerminalLineEntry::new));
+            crate::app::kits::terminal::trim_terminal_lines(&mut self.kit_tools.terminal.lines);
+            self.kit_tools.terminal.scroll_to_bottom = true;
+        }
+        self.refresh_after_import(done.kit, ctx);
+        true
+    }
+}
+
+/// Fix each ported tag's references that don't resolve, where the kit has
+/// exactly one tag of that name and type, keeping each rewritten tag's
+/// original in the port's journal so its Undo still takes everything back.
+fn fix_ported_dependencies_job(
+    kit: KitId,
+    landed: &[(PathBuf, u32)],
+    root: &Path,
+    names: &TagNameIndex,
+    candidates: &HashMap<(u32, String), Vec<String>>,
+    game: Option<GameId>,
+    mut undo: Option<ImportUndo>,
+) -> PortedFix {
+    // Changed since the port: undoing could no longer put it all back, so
+    // this goes ahead without it.
+    if undo.as_ref().is_some_and(|undo| undo.journal.changed_since().is_some()) {
+        undo = None;
+    }
+    let definitions_root = locate_definitions_root();
+    let schema = game
+        .map(|game| definitions_root.join(game.as_str()).join("tag_dependency_list.json"))
+        .filter(|path| path.is_file());
+    let (mut fixed, mut tags, mut unresolved, mut ambiguous) = (0, 0, 0, 0);
+    let mut lines = Vec::new();
+    let result = (|| {
+        for (path, group) in landed {
+            if !path.is_file() {
+                continue;
+            }
+            let mut tag = crate::core::source::read_tag_at_path(
+                path,
+                game,
+                Some(&definitions_root),
+                *group,
+            )
+            .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+            let report =
+                crate::app::references::fix_tag_dependencies_in_tag(&mut tag, root, names, candidates);
+            unresolved += report.unresolved;
+            ambiguous += report.ambiguous;
+            if report.fixed == 0 {
+                continue;
+            }
+            lines.push(format!("{}:", path.display()));
+            lines.extend(report.lines);
+            if tag.classic_engine().is_none()
+                && let Some(schema) = schema.as_deref()
+            {
+                tag.rebuild_dependency_list(schema).map_err(|e| {
+                    format!("Could not rebuild dependencies for {}: {e}", path.display())
+                })?;
+            }
+            if let Some(undo) = undo.as_mut() {
+                undo.journal.will_modify(path)?;
+            }
+            tag.write_atomic(path)
+                .map_err(|e| format!("Could not save {}: {e}", path.display()))?;
+            fixed += report.fixed;
+            tags += 1;
+        }
+        Ok(())
+    })();
+    if let Some(undo) = undo.as_mut() {
+        undo.journal.settle();
+    }
+    let plural = |count: usize, one: &str, many: &str| {
+        format!("{count} {}", if count == 1 { one } else { many })
+    };
+    let result = result.map(|()| {
+        let mut summary = if fixed == 0 {
+            "No references could be fixed".to_owned()
+        } else {
+            format!(
+                "Fixed {} in {}",
+                plural(fixed, "reference", "references"),
+                plural(tags, "tag", "tags")
+            )
+        };
+        if unresolved > 0 {
+            summary.push_str(&format!(
+                " \u{b7} {} with no tag of that name here",
+                plural(unresolved, "reference", "references")
+            ));
+        }
+        if ambiguous > 0 {
+            summary.push_str(&format!(
+                " \u{b7} {} with several to choose from",
+                plural(ambiguous, "reference", "references")
+            ));
+        }
+        (summary, lines)
+    });
+    PortedFix { kit, result, undo }
+}
+
+/// Find the source's tags and what each meets in the kit, and with
+/// `include_missing`, the tags they reference that the source has.
+#[allow(clippy::too_many_arguments)]
 fn check_copy_import_job(
     picked: &Path,
     is_folder: bool,
@@ -640,6 +1037,7 @@ fn check_copy_import_job(
     known_roots: &[PathBuf],
     names: &TagNameIndex,
     game: Option<GameId>,
+    include_missing: bool,
 ) -> Result<CopyCheck, String> {
     let layout = kit_import::source_layout(picked, known_roots);
     let comparable = |path: &Path| key_identity(&path.to_string_lossy());
@@ -698,18 +1096,86 @@ fn check_copy_import_job(
         return Err("Enter a destination path for the imported tag".into());
     }
     let mut items = kit_import::scan(tags, &from, destination, kit_root, &|| false)?;
-    let references: Vec<_> = items
-        .iter()
-        .map(|item| references.remove(&item.source).unwrap_or_default())
-        .collect();
     let exists = |root: &Path, path: &str| root.join(tag_path::to_relative(path)).is_file();
+    let extension = |group| names.name_for(group).map(str::to_owned);
+    let referenced = |items: &[Incoming], references: &HashMap<PathBuf, Vec<(u32, String)>>| {
+        items
+            .iter()
+            .map(|item| references.get(&item.source).cloned().unwrap_or_default())
+            .collect::<Vec<_>>()
+    };
+    // Kept as scanned: checking moves the tags under where they expect to
+    // live, and Include These checks again from the start.
+    let scanned = items.clone();
+    let found = referenced(&items, &references);
     let mut check = kit_import::check_references(
         &mut items,
-        &references,
-        |group| names.name_for(group).map(str::to_owned),
+        &found,
+        extension,
         |path| exists(kit_root, path),
         |path| exists(&layout.tags_root, path),
     );
+    // Include These: the missing tags the source has come along at their
+    // own paths, and the tags those reference, until none is left.
+    let mut included = Vec::new();
+    if include_missing && check.expected_prefix.is_none() {
+        let mut seen: HashSet<String> =
+            scanned.iter().map(|item| key_identity(&item.rel)).collect();
+        let mut queue: std::collections::VecDeque<String> = check
+            .missing
+            .iter()
+            .filter(|row| row.in_source)
+            .map(|row| row.expected.clone())
+            .collect();
+        let mut extra = Vec::new();
+        while let Some(rel) = queue.pop_front() {
+            if !seen.insert(key_identity(&rel)) {
+                continue;
+            }
+            let file = layout.tags_root.join(tag_path::to_relative(&rel));
+            let Ok(Some(entry)) = loose_file_entry(&layout.tags_root, &file, names) else {
+                continue;
+            };
+            let found: Vec<(u32, String)> = read_entry_dependencies(&source, &entry)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|found| (found.group_tag, found.rel_path))
+                .collect();
+            for (group, path) in &found {
+                let Some(ext) = extension(*group) else {
+                    continue;
+                };
+                let wanted = format!("{path}.{ext}");
+                if !seen.contains(&key_identity(&wanted))
+                    && !exists(kit_root, &wanted)
+                    && exists(&layout.tags_root, &wanted)
+                {
+                    queue.push_back(wanted);
+                }
+            }
+            references.insert(file.clone(), found);
+            extra.push(SourceTag {
+                source: file,
+                rel,
+                group_tag: entry.group_tag,
+            });
+        }
+        if !extra.is_empty() {
+            let extra = kit_import::scan(extra, "", "", kit_root, &|| false)?;
+            included = extra.iter().map(|item| item.target_rel.clone()).collect();
+            items = scanned;
+            items.extend(extra);
+            items.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
+            let found = referenced(&items, &references);
+            check = kit_import::check_references(
+                &mut items,
+                &found,
+                extension,
+                |path| exists(kit_root, path),
+                |path| exists(&layout.tags_root, path),
+            );
+        }
+    }
     check.whole_tree = is_folder
         && !destination.is_empty()
         && kit_import::looks_like_whole_tree(&layout.picked, kit_root);
@@ -731,6 +1197,7 @@ fn check_copy_import_job(
         items,
         references: check,
         data,
+        included,
     })
 }
 
@@ -887,15 +1354,15 @@ fn apply_copy_import(
         .iter()
         .filter(|file| !groups.contains_key(&file.source))
         .count();
-    let landed = planned
+    let (landed, landed_groups) = planned
         .plan
         .files
         .iter()
-        .filter(|file| groups.contains_key(&file.source))
-        .map(|file| file.target.clone())
-        .collect();
+        .filter_map(|file| Some((file.target.clone(), *groups.get(&file.source)?)))
+        .unzip();
     Ok(CopyImportDone {
         landed,
+        landed_groups,
         copied: planned.plan.files.len() - data_copied,
         replaced: planned.replaced,
         identical: planned.identical,
@@ -1009,7 +1476,7 @@ mod tests {
         assert_eq!(dialog(&app).error, None);
         assert_eq!(
             dialog(&app).copy.summary.as_deref(),
-            Some("3 imported"),
+            Some("3 ported"),
         );
         for rel in [RENDER, MODEL, "objects\\props\\stocky.model"] {
             assert_eq!(fs::read(destination.path(rel)).unwrap(), fs::read(source.path(rel)).unwrap());
@@ -1134,6 +1601,7 @@ mod tests {
             std::slice::from_ref(&source.root),
             &names,
             Some(GameId::Halo3),
+            false,
         )
         .unwrap()
         .items;
@@ -1331,7 +1799,7 @@ mod tests {
 
         undo(&mut app);
         assert_eq!(dialog(&app).error, None);
-        assert_eq!(dialog(&app).copy.summary.as_deref(), Some("Import undone"));
+        assert_eq!(dialog(&app).copy.summary.as_deref(), Some("Port undone"));
         assert!(!dialog(&app).copy.can_undo);
         assert!(app.import.undo.is_none());
         assert_eq!(fs::read(&blend).unwrap(), b"the kit's crate", "the replaced file is back");
@@ -1365,6 +1833,144 @@ mod tests {
             .into_iter()
             .collect()
         );
+    }
+
+    #[test]
+    fn a_same_game_source_turns_import_tags_into_port_tags() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        destination.install(&mut app);
+        app.open_tag_import_dialog(None);
+        assert!(!dialog(&app).port, "opened as Import Tags, for converting");
+        review(&mut app, &source, &destination, source.path("objects"), None);
+        assert!(dialog(&app).port, "this game's tags are ported");
+        assert!(dialog(&app).is_copy());
+    }
+
+    #[test]
+    fn the_conflicts_dropdown_answers_every_conflict_or_leaves_each_to_ask() {
+        let (source, destination) = (source_kit(), destination_kit());
+        destination.write_mcc("objects\\props\\crate", "model", |_| {});
+        destination.write_mcc("objects\\props\\crate", "render_model", |_| {});
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects"), None);
+        let review = dialog_mut(&mut app).copy.review.as_mut().unwrap();
+        assert_eq!(review.clashes(), 2);
+        review.apply_policy(ConflictPolicy::KeepBoth);
+        assert_eq!(review.unanswered(), 0);
+        assert!(review.next_unanswered().is_none());
+        review.apply_policy(ConflictPolicy::DecideForEach);
+        assert_eq!(review.unanswered(), 2, "Decide for Each asks about each afresh");
+        let (data, first) = review.next_unanswered().unwrap();
+        assert!(!data);
+        review.apply_to_rest = true;
+        review.choose(first, Choice::Skip);
+        assert_eq!(review.unanswered(), 0, "applied to all remaining");
+        review.apply_policy(ConflictPolicy::ReplaceAll);
+        import(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        assert_eq!(
+            render_reference(&destination, MODEL).as_deref(),
+            Some("objects\\props\\crate"),
+            "the kit's crate was replaced by the source's"
+        );
+    }
+
+    /// A source whose `a\one.model` references `b\two.render_model`,
+    /// outside the folder that will be picked.
+    fn source_with_a_reference_outside() -> LooseKit {
+        let kit = LooseKit::new("port-source", "halo3_mcc");
+        let mode = group_tag("halo3_mcc", "render_model");
+        kit.write_mcc("a\\one", "model", |tag| {
+            set_reference(tag, "render model", mode, "b\\two");
+        });
+        kit
+    }
+
+    #[test]
+    fn include_these_brings_the_referenced_tags_the_source_has() {
+        let source = source_with_a_reference_outside();
+        let mode = group_tag("halo3_mcc", "render_model");
+        source.write_mcc("b\\two", "render_model", |_| {});
+        source.write_mcc("c\\three", "render_model", |_| {});
+        // b\two's own reference comes along too.
+        source.write_mcc("b\\two", "model", |tag| {
+            set_reference(tag, "render model", mode, "c\\three");
+        });
+        let mut app = app();
+        let destination = destination_kit();
+        review(&mut app, &source, &destination, source.path("a"), Some("a"));
+        {
+            let review = dialog(&app).copy.review.as_ref().unwrap();
+            assert_eq!(review.references.missing.len(), 1);
+            assert!(review.references.missing[0].in_source);
+            assert!(review.included.is_empty());
+        }
+        dialog_mut(&mut app).copy.include_missing = true;
+        assert!(dialog(&app).copy_check_wanted(), "changing the dropdown checks again");
+        app.check_copy_import();
+        pump_until(&mut app, "the second review", |app| !dialog(app).copy.checking);
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        assert_eq!(review.included, vec!["b\\two.render_model".to_owned()]);
+        assert!(review.references.missing.is_empty(), "{:?}", review.references.missing);
+        assert_eq!(review.items.len(), 2);
+        import(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        assert!(destination.path("a\\one.model").exists());
+        assert!(destination.path("b\\two.render_model").exists(), "at its own path");
+        assert!(!destination.path("b\\two.model").exists(), "only what's referenced");
+        assert_eq!(render_reference(&destination, "a\\one.model").as_deref(), Some("b\\two"));
+    }
+
+    #[test]
+    fn fixing_the_ported_tags_dependencies_finds_the_kits_own_and_undo_takes_it_back() {
+        let source = source_with_a_reference_outside();
+        let destination = destination_kit();
+        destination.write_mcc("levels\\other\\two", "render_model", |_| {});
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("a"), Some("a"));
+        import(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        assert_eq!(dialog(&app).copy.missing_after, 1);
+        assert_eq!(dialog(&app).copy.landed.len(), 1);
+        pump_until(&mut app, "the kit's index", |app| {
+            app.model.dependency_database_entries().is_ok()
+        });
+        app.fix_ported_dependencies();
+        pump_until(&mut app, "the fix", |app| !dialog(app).copy.fixing);
+        assert_eq!(dialog(&app).error, None);
+        assert_eq!(
+            dialog(&app).copy.fixed.as_deref(),
+            Some("Fixed 1 reference in 1 tag")
+        );
+        assert_eq!(
+            render_reference(&destination, "a\\one.model").as_deref(),
+            Some("levels\\other\\two")
+        );
+        assert!(app.import.undo.is_some(), "the port's Undo is handed back");
+        assert!(dialog(&app).copy.can_undo);
+        undo(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        assert!(!destination.path("a\\one.model").exists(), "undo takes the port and the fix back");
+        assert!(destination.path("levels\\other\\two.render_model").exists());
+    }
+
+    #[test]
+    fn port_tags_moves_to_another_kit_when_its_destination_is_there() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects"), None);
+        let elsewhere = std::env::temp_dir().join("baboon-port-nowhere");
+        app.set_port_destination(&elsewhere, &ctx());
+        assert!(
+            dialog(&app).error.as_deref().is_some_and(|error| error.contains("isn't in a kit")),
+            "{:?}",
+            dialog(&app).error
+        );
+        app.set_port_destination(&destination.path("levels"), &ctx());
+        assert_eq!(dialog(&app).error, None);
+        assert_eq!(dialog(&app).destination_rel, "levels");
+        assert!(dialog(&app).destination_touched);
     }
 
     #[test]

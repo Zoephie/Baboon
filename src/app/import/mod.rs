@@ -31,6 +31,7 @@ pub(in crate::app) mod blam_pane;
 pub(in crate::app) use blam_pane::draw_blam_pane;
 pub(in crate::app) mod import_tag_dialog;
 pub(in crate::app) mod tags_window;
+pub(in crate::app) mod port_window;
 pub(in crate::app) mod cache_window;
 pub(in crate::app) mod single_tag;
 
@@ -55,6 +56,9 @@ pub(in crate::app) struct ImportFeature {
     pub(in crate::app) undo: Option<ImportUndo>,
     /// Undo Import is running.
     pub(in crate::app) undoing: bool,
+    /// Another file operation started while Fix Dependencies of Ported
+    /// Tags held the port's Undo, so it isn't handed back.
+    pub(in crate::app) undo_lost: bool,
 }
 
 /// What the import windows commit to. Each acts on the state its window
@@ -77,6 +81,12 @@ pub(in crate::app) enum ImportCommand {
     CancelCopy,
     /// Take the last same-game import back.
     UndoImport,
+    /// Port Tags: pick where the tags go. A folder of another kit of this
+    /// game moves the port to that kit.
+    BrowsePortDestination,
+    /// Port Tags, afterwards: point the ported tags' missing references at
+    /// tags of the same name and type elsewhere in the kit.
+    FixPortedDependencies,
     /// Open Import Tags in another kit with `source`, from kit `from`,
     /// picked, opening that kit first if it isn't.
     CopyIntoKit { from: KitId, target: KitTarget, source: PathBuf, destination_base: Option<String> },
@@ -106,6 +116,8 @@ impl Baboon {
             ImportCommand::CheckCopy => self.check_copy_import(),
             ImportCommand::CancelCopy => self.cancel_copy_import(),
             ImportCommand::UndoImport => self.undo_import(),
+            ImportCommand::BrowsePortDestination => self.choose_port_destination(&ctx),
+            ImportCommand::FixPortedDependencies => self.fix_ported_dependencies(),
             ImportCommand::CopyIntoKit { from, target, source, destination_base } => {
                 self.copy_into_kit(from, target, source, destination_base, &ctx)
             }
