@@ -373,6 +373,8 @@ impl Baboon {
         match &entry.location {
             TagEntryLocation::LooseFile(path) => {
                 let path = path.clone();
+                // A new file operation: the last import can no longer be undone.
+                self.forget_import_undo();
                 match self.delete_loose_tag(&entry, &path) {
                     Ok(destination) => {
                         self.model.status = format!(

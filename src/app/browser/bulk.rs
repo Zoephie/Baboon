@@ -361,6 +361,8 @@ impl Baboon {
         let tx = self.tx.clone();
         // A delete first only checks what it would remove, so it is shown as
         // the question it leads to rather than as a delete in progress.
+        // A new file operation: the last import can no longer be undone.
+        self.forget_import_undo();
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
             label: match request.action {
                 BulkAction::Delete => review::DELETE_REVIEW_TITLE.into(),

@@ -17,6 +17,8 @@ pub(in crate::app) use tags::*;
 pub(in crate::app) mod copy_import;
 pub(in crate::app) use copy_import::*;
 pub(in crate::app) mod into_kit;
+pub(in crate::app) mod undo_import;
+pub(in crate::app) use undo_import::*;
 pub(in crate::app) use into_kit::*;
 pub(in crate::app) mod cache;
 pub(in crate::app) use cache::*;
@@ -49,6 +51,10 @@ pub(in crate::app) struct ImportFeature {
     /// Copy to Another Kit asked for a kit that is still loading: Import
     /// Tags opens in it once the load lands.
     pub(in crate::app) pending_copy: Option<(KitId, PendingCopy)>,
+    /// The last same-game import, while it can still be undone.
+    pub(in crate::app) undo: Option<ImportUndo>,
+    /// Undo Import is running.
+    pub(in crate::app) undoing: bool,
 }
 
 /// What the import windows commit to. Each acts on the state its window
@@ -69,6 +75,8 @@ pub(in crate::app) enum ImportCommand {
     CheckCopy,
     /// Import Tags, same game: stop copying and put the kit back.
     CancelCopy,
+    /// Take the last same-game import back.
+    UndoImport,
     /// Open Import Tags in another kit with `source`, from kit `from`,
     /// picked, opening that kit first if it isn't.
     CopyIntoKit { from: KitId, target: KitTarget, source: PathBuf, destination_base: Option<String> },
@@ -97,6 +105,7 @@ impl Baboon {
             ImportCommand::AcceptHeldBack => self.accept_held_back_imports(),
             ImportCommand::CheckCopy => self.check_copy_import(),
             ImportCommand::CancelCopy => self.cancel_copy_import(),
+            ImportCommand::UndoImport => self.undo_import(),
             ImportCommand::CopyIntoKit { from, target, source, destination_base } => {
                 self.copy_into_kit(from, target, source, destination_base, &ctx)
             }

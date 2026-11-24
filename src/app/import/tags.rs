@@ -872,7 +872,12 @@ impl Baboon {
         }
         if dialog.is_copy() {
             self.begin_copy_import();
-        } else if dialog.source_is_folder() {
+            return;
+        }
+        let folder = dialog.source_is_folder();
+        // A new file operation: the last import can no longer be undone.
+        self.forget_import_undo();
+        if folder {
             self.begin_folder_tag_import();
         } else {
             // One action: convert, then write what came out. The analysis runs

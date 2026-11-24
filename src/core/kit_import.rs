@@ -23,6 +23,9 @@ pub(crate) struct SourceLayout {
     /// What is being brought in: the picked file or folder, or the `tags`
     /// folder of a picked package that holds `tags` and `data` side by side.
     pub picked: PathBuf,
+    /// That package's `data` folder: its source files (`.jms`, `.tif`,
+    /// scripts), which go to the kit's own `data` folder.
+    pub data: Option<PathBuf>,
 }
 
 impl SourceLayout {
@@ -53,6 +56,7 @@ pub(crate) fn source_layout(picked: &Path, kit_tags_roots: &[PathBuf]) -> Source
         return SourceLayout {
             tags_root: tags.clone(),
             picked: tags,
+            data: child_named(picked, "data"),
         };
     }
     let comparable = |path: &Path| key_identity(&path.to_string_lossy());
@@ -68,6 +72,7 @@ pub(crate) fn source_layout(picked: &Path, kit_tags_roots: &[PathBuf]) -> Source
         return SourceLayout {
             tags_root: root.clone(),
             picked: picked.to_owned(),
+            data: None,
         };
     }
     if let Some(tags) = picked.ancestors().find(|folder| {
@@ -78,11 +83,13 @@ pub(crate) fn source_layout(picked: &Path, kit_tags_roots: &[PathBuf]) -> Source
         return SourceLayout {
             tags_root: tags.to_owned(),
             picked: picked.to_owned(),
+            data: None,
         };
     }
     SourceLayout {
         tags_root: picked.parent().unwrap_or(picked).to_owned(),
         picked: picked.to_owned(),
+        data: None,
     }
 }
 
@@ -193,23 +200,7 @@ pub(crate) fn scan(
             continue;
         };
         let target = kit_tags_root.join(tag_path::to_relative(&target_rel));
-        let clash = match disk::matching_path(&target)? {
-            None => Clash::None,
-            Some(existing) if existing.is_dir() => Clash::Folder,
-            Some(existing) => {
-                let incoming_info = disk::fingerprint_cancellable(&tag.source, cancelled)?;
-                let existing_info = disk::fingerprint_cancellable(&existing, cancelled)?;
-                if incoming_info.same_contents(&existing_info) {
-                    Clash::Identical
-                } else {
-                    Clash::Differs {
-                        existing,
-                        incoming_info,
-                        existing_info,
-                    }
-                }
-            }
-        };
+        let clash = clash_at(&tag.source, &target, cancelled)?;
         incoming.push(Incoming {
             source: tag.source,
             rel: tag.rel,
@@ -220,6 +211,127 @@ pub(crate) fn scan(
     }
     incoming.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
     Ok(incoming)
+}
+
+/// What is at `target` already, for the file `source` coming in.
+fn clash_at(source: &Path, target: &Path, cancelled: &impl Fn() -> bool) -> Result<Clash, String> {
+    Ok(match disk::matching_path(target)? {
+        None => Clash::None,
+        Some(existing) if existing.is_dir() => Clash::Folder,
+        Some(existing) => {
+            let incoming_info = disk::fingerprint_cancellable(source, cancelled)?;
+            let existing_info = disk::fingerprint_cancellable(&existing, cancelled)?;
+            if incoming_info.same_contents(&existing_info) {
+                Clash::Identical
+            } else {
+                Clash::Differs {
+                    existing,
+                    incoming_info,
+                    existing_info,
+                }
+            }
+        }
+    })
+}
+
+/// One of a package's data files on its way into the kit's `data` folder.
+#[derive(Clone, Debug)]
+pub(crate) struct IncomingData {
+    pub source: PathBuf,
+    /// Its path under the kit's `data` folder, before any Keep Both renaming.
+    pub target_rel: String,
+    pub clash: Clash,
+}
+
+/// Find where each data file lands under `kit_data_root`, following the
+/// tags: `files` are (file, path under the package's `data` folder), and
+/// `from` and `to` are the tags' own, as for [`retarget`], so data that sat
+/// beside a folder of tags lands beside it again. Files outside `from` keep
+/// their path.
+pub(crate) fn scan_data(
+    files: Vec<(PathBuf, String)>,
+    from: &str,
+    to: &str,
+    kit_data_root: &Path,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Vec<IncomingData>, String> {
+    let mut incoming = Vec::with_capacity(files.len());
+    for (source, rel) in files {
+        if cancelled() {
+            return Err("Import cancelled; no files changed".into());
+        }
+        let target_rel = retarget(&rel, from, to).unwrap_or(rel);
+        let target = kit_data_root.join(tag_path::to_relative(&target_rel));
+        let clash = clash_at(&source, &target, cancelled)?;
+        incoming.push(IncomingData {
+            source,
+            target_rel,
+            clash,
+        });
+    }
+    incoming.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
+    Ok(incoming)
+}
+
+/// What copying the data files will do.
+#[derive(Debug, Default)]
+pub(crate) struct DataPlan {
+    pub files: Vec<PlannedFile>,
+    /// Paths under the kit's `data` folder whose files are replaced.
+    pub replaced: Vec<String>,
+    pub identical: usize,
+    pub skipped: usize,
+}
+
+/// [`plan`] for data files: the same choices, the same Keep Both names.
+pub(crate) fn plan_data(
+    items: &[IncomingData],
+    choices: &[Option<Choice>],
+    kit_data_root: &Path,
+) -> Result<DataPlan, String> {
+    if items.len() != choices.len() {
+        return Err("The review changed; check it again".into());
+    }
+    let mut reserved: HashSet<String> =
+        items.iter().map(|item| key_identity(&item.target_rel)).collect();
+    let mut planned = DataPlan::default();
+    for (item, choice) in items.iter().zip(choices) {
+        let target = kit_data_root.join(tag_path::to_relative(&item.target_rel));
+        match (&item.clash, choice) {
+            (Clash::None, _) => planned.files.push(PlannedFile {
+                source: item.source.clone(),
+                target,
+                replace: false,
+            }),
+            (Clash::Identical, _) => planned.identical += 1,
+            (_, None) => return Err(format!("Choose what to do with data\\{}", item.target_rel)),
+            (_, Some(Choice::Skip)) => planned.skipped += 1,
+            (Clash::Differs { existing, .. }, Some(Choice::Replace)) => {
+                planned.files.push(PlannedFile {
+                    source: item.source.clone(),
+                    target: existing.clone(),
+                    replace: true,
+                });
+                planned.replaced.push(item.target_rel.clone());
+            }
+            (Clash::Folder, Some(Choice::Replace)) => {
+                return Err(format!(
+                    "data\\{} is a folder in this kit, so it can't be replaced",
+                    item.target_rel
+                ));
+            }
+            (_, Some(Choice::KeepBoth)) => {
+                let rel = keep_both_name(&item.target_rel, kit_data_root, &reserved)?;
+                reserved.insert(key_identity(&rel));
+                planned.files.push(PlannedFile {
+                    source: item.source.clone(),
+                    target: kit_data_root.join(tag_path::to_relative(&rel)),
+                    replace: false,
+                });
+            }
+        }
+    }
+    Ok(planned)
 }
 
 /// A tag the incoming tags reference that neither they nor the kit supply.

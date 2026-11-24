@@ -572,7 +572,8 @@ come in through the same window and are copied as they are. A review lists
 the tags the kit already has, each with Replace, Skip or Keep Both; replaced
 tags go to the Deleted Tags folder, references between the incoming tags
 follow them to where they land, and a failed or cancelled import is undone
-entirely. From the other side, **Copy to Another Kit...** on a tag or
+entirely. A package's `data` files come along into the kit's `data` folder,
+and **Undo Import** takes the last import back in one step. From the other side, **Copy to Another Kit...** on a tag or
 folder, or dragging one onto another kit's tab or onto a folder of a kit
 open beside it, opens that kit's Import Tags with it picked. See [`docs/importing-tags.md`](docs/importing-tags.md).
 

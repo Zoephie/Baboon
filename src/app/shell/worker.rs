@@ -398,13 +398,13 @@ pub(in crate::app) enum WorkerMessage {
     /// destination in `key`; dropped if the window has moved on from them.
     CopyImportChecked {
         key: (String, String),
-        result: Result<
-            (Vec<crate::core::kit_import::Incoming>, crate::core::kit_import::ReferenceCheck),
-            String,
-        >,
+        result: Result<crate::app::import::CopyCheck, String>,
     },
     /// A same-game import finished, or failed and was rolled back.
     CopyImportFinished(Result<crate::app::import::CopyImportDone, String>),
+    /// Undo Import finished: the kit it was in, or why not, with the import
+    /// handed back when it can be tried again.
+    ImportUndone(Result<KitId, (String, Option<Box<crate::app::import::ImportUndo>>)>),
     // Full recursive entry scan finished for a loose-folder source.
     AllEntriesScanned {
         stamp: KitStamp,

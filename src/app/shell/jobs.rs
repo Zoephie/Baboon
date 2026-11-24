@@ -262,6 +262,10 @@ impl Baboon {
                 WorkerMessage::CopyImportFinished(result) => {
                     self.handle_copy_import_finished(result, ctx)
                 }
+                WorkerMessage::ImportUndone(result) => {
+                    self.handle_import_undone(result, ctx);
+                    true
+                }
                 WorkerMessage::UnitWeaponsListed {
                     stamp,
                     key,

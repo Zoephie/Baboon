@@ -78,6 +78,7 @@ impl Baboon {
         move_folder: bool,
         job_label: String,
     ) {
+        self.forget_import_undo();
         let merge_context = new_name.is_none().then(|| self.new_merge_context());
         let names = self.model.names().clone();
         let existing_all_entries = self
@@ -499,6 +500,8 @@ impl Baboon {
         let stamp = self.model.kit_stamp();
         let tx = self.tx.clone();
         let job_label = job_label.to_owned();
+        // A new file operation: the last import can no longer be undone.
+        self.forget_import_undo();
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
             label: job_label.clone(),
             phase: "Preparing".to_owned(),

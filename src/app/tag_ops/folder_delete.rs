@@ -168,6 +168,8 @@ impl Baboon {
         };
         let names = self.model.names().clone();
         let tx = self.tx.clone();
+        // A new file operation: the last import can no longer be undone.
+        self.forget_import_undo();
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
             label: format!("Deleting {}", tag_path::relative_tag_path(&confirm.relative)),
             phase: "Moving folder to deleted-tags".into(), progress: None,

@@ -9,8 +9,10 @@
 //! rollback journal and recovery copies are folder merging's.
 
 use super::*;
-use crate::core::folder_merge::{self as disk, Choice, Transaction};
-use crate::core::kit_import::{self, Clash, Incoming, ReferenceCheck, SourceLayout, SourceTag};
+use crate::core::folder_merge::{self as disk, Choice, Transaction, Undoable};
+use crate::core::kit_import::{
+    self, Clash, Incoming, IncomingData, ReferenceCheck, SourceLayout, SourceTag,
+};
 use crate::core::recovery::{self, RecoveryOrigin};
 use crate::core::tag_key::{file_entry_key, key_identity};
 
@@ -30,6 +32,10 @@ pub(in crate::app) struct CopyImport {
     pub(in crate::app) cancel: Option<Arc<AtomicBool>>,
     /// What the finished import did, in one line.
     pub(in crate::app) summary: Option<String>,
+    /// The finished import can still be undone (see `undo_import`).
+    pub(in crate::app) can_undo: bool,
+    /// Undo Import was clicked this frame.
+    pub(in crate::app) undo_requested: bool,
 }
 
 /// The review of a same-game import.
@@ -46,6 +52,13 @@ pub(in crate::app) struct CopyReview {
     /// References that won't resolve once the tags are in, and where the
     /// tags expect to live.
     pub(in crate::app) references: ReferenceCheck,
+    /// A package's data files, for the kit's `data` folder; empty for
+    /// anything but a package holding `tags` and `data`.
+    pub(in crate::app) data: Vec<IncomingData>,
+    /// One per data file, as `choices` is for the tags.
+    pub(in crate::app) data_choices: Vec<Option<Choice>>,
+    /// "Data files": on by default. Off, the data files are left out.
+    pub(in crate::app) include_data: bool,
 }
 
 impl CopyReview {
@@ -54,11 +67,41 @@ impl CopyReview {
     }
 
     pub(in crate::app) fn unanswered(&self) -> usize {
-        self.items
+        let unanswered = |clash: &Clash, choice: &Option<Choice>| clash.needs_choice() && choice.is_none();
+        let tags = self
+            .items
             .iter()
             .zip(&self.choices)
-            .filter(|(item, choice)| item.clash.needs_choice() && choice.is_none())
-            .count()
+            .filter(|(item, choice)| unanswered(&item.clash, choice))
+            .count();
+        let data = if self.include_data {
+            self.data
+                .iter()
+                .zip(&self.data_choices)
+                .filter(|(item, choice)| unanswered(&item.clash, choice))
+                .count()
+        } else {
+            0
+        };
+        tags + data
+    }
+
+    /// The data files: how many are new, identical, and different.
+    pub(in crate::app) fn data_counts(&self) -> (usize, usize, usize) {
+        let count = |test: fn(&Clash) -> bool| self.data.iter().filter(|item| test(&item.clash)).count();
+        (
+            count(|clash| matches!(clash, Clash::None)),
+            count(|clash| matches!(clash, Clash::Identical)),
+            count(Clash::needs_choice),
+        )
+    }
+
+    /// Whether the import would bring nothing: every tag, and every data
+    /// file it brings, is already here.
+    pub(in crate::app) fn nothing_new(&self) -> bool {
+        let here = |clash: &Clash| matches!(clash, Clash::Identical);
+        self.items.iter().all(|item| here(&item.clash))
+            && (!self.include_data || self.data.iter().all(|item| here(&item.clash)))
     }
 
     pub(in crate::app) fn identical(&self) -> usize {
@@ -79,28 +122,62 @@ impl CopyReview {
     /// every unanswered clash after it gets the same answer (Skip in place
     /// of Replace where a folder is in the way).
     pub(in crate::app) fn choose(&mut self, index: usize, choice: Choice) {
-        if !self.items[index].clash.needs_choice() {
+        let clashes: Vec<&Clash> = self.items.iter().map(|item| &item.clash).collect();
+        if !answer(&clashes, &mut self.choices, index, choice) || !self.apply_to_rest {
             return;
         }
-        if choice == Choice::Replace && !self.items[index].clash.replace_allowed() {
-            return;
-        }
-        self.choices[index] = Some(choice);
-        if !self.apply_to_rest {
-            return;
-        }
-        for later in index + 1..self.items.len() {
-            let clash = &self.items[later].clash;
-            if !clash.needs_choice() || self.choices[later].is_some() {
-                continue;
-            }
-            self.choices[later] = Some(if choice == Choice::Replace && !clash.replace_allowed() {
-                Choice::Skip
-            } else {
-                choice
-            });
+        answer_rest(&clashes, &mut self.choices, index + 1, choice);
+        // The data files come after the tags.
+        let data: Vec<&Clash> = self.data.iter().map(|item| &item.clash).collect();
+        answer_rest(&data, &mut self.data_choices, 0, choice);
+    }
+
+    /// [`Self::choose`] for data file `index`.
+    pub(in crate::app) fn choose_data(&mut self, index: usize, choice: Choice) {
+        let clashes: Vec<&Clash> = self.data.iter().map(|item| &item.clash).collect();
+        if answer(&clashes, &mut self.data_choices, index, choice) && self.apply_to_rest {
+            answer_rest(&clashes, &mut self.data_choices, index + 1, choice);
         }
     }
+}
+
+/// Give clash `index` the answer `choice`, if it needs one and allows it.
+fn answer(clashes: &[&Clash], choices: &mut [Option<Choice>], index: usize, choice: Choice) -> bool {
+    let clash = clashes[index];
+    if !clash.needs_choice() || (choice == Choice::Replace && !clash.replace_allowed()) {
+        return false;
+    }
+    choices[index] = Some(choice);
+    true
+}
+
+/// Give every unanswered clash from `from` on the answer `choice`: Skip in
+/// place of Replace where a folder is in the way.
+fn answer_rest(clashes: &[&Clash], choices: &mut [Option<Choice>], from: usize, choice: Choice) {
+    for later in from..clashes.len() {
+        let clash = clashes[later];
+        if !clash.needs_choice() || choices[later].is_some() {
+            continue;
+        }
+        choices[later] = Some(if choice == Choice::Replace && !clash.replace_allowed() {
+            Choice::Skip
+        } else {
+            choice
+        });
+    }
+}
+
+/// What checking a same-game source found: its tags and what each meets in
+/// the kit, what their references say, and a package's data files.
+pub(in crate::app) struct CopyCheck {
+    pub(in crate::app) items: Vec<Incoming>,
+    pub(in crate::app) references: ReferenceCheck,
+    pub(in crate::app) data: Vec<IncomingData>,
+}
+
+/// The kit's `data` folder, beside its `tags` folder.
+pub(in crate::app) fn kit_data_root(tags_root: &Path) -> PathBuf {
+    tags_root.parent().unwrap_or(tags_root).join("data")
 }
 
 /// What a finished copy did.
@@ -113,6 +190,15 @@ pub(in crate::app) struct CopyImportDone {
     pub(in crate::app) references_fixed: usize,
     /// Tags the imported ones reference that neither they nor the kit have.
     pub(in crate::app) missing: usize,
+    /// Data files copied into the kit's `data` folder, and how many of them
+    /// replaced one there.
+    pub(in crate::app) data_copied: usize,
+    pub(in crate::app) data_replaced: usize,
+    /// The import's journal, kept so it can be undone in one step.
+    pub(in crate::app) undo: Option<Undoable>,
+    /// The recovery batch holding the replaced files, which undoing the
+    /// import makes needless.
+    pub(in crate::app) recovery_batch: Option<PathBuf>,
 }
 
 impl CopyImportDone {
@@ -127,6 +213,13 @@ impl CopyImportDone {
         }
         if self.skipped > 0 {
             parts.push(format!("{} skipped", self.skipped));
+        }
+        if self.data_copied > 0 {
+            parts.push(if self.data_replaced > 0 {
+                format!("{} data file(s), {} replaced", self.data_copied, self.data_replaced)
+            } else {
+                format!("{} data file(s)", self.data_copied)
+            });
         }
         if self.references_fixed > 0 {
             parts.push(format!("{} reference(s) fixed", self.references_fixed));
@@ -252,7 +345,7 @@ impl Baboon {
     pub(in crate::app) fn handle_copy_import_checked(
         &mut self,
         key: (String, String),
-        result: Result<(Vec<Incoming>, ReferenceCheck), String>,
+        result: Result<CopyCheck, String>,
     ) -> bool {
         let unsaved_keys: HashSet<String> = self
             .dialogs
@@ -277,7 +370,7 @@ impl Baboon {
         }
         dialog.copy.checking = false;
         match result {
-            Ok((items, references)) => {
+            Ok(CopyCheck { items, references, data }) => {
                 let unsaved = items
                     .iter()
                     .map(|item| match &item.clash {
@@ -293,6 +386,9 @@ impl Baboon {
                     items,
                     apply_to_rest: false,
                     references,
+                    data_choices: vec![None; data.len()],
+                    data,
+                    include_data: true,
                 });
             }
             Err(error) => dialog.error = Some(error),
@@ -316,7 +412,16 @@ impl Baboon {
         };
         let review = dialog.copy.review.as_ref().expect("checked current above");
         let root = dialog.target_tags_root.clone();
-        let planned = match kit_import::plan(&review.items, &review.choices, &root) {
+        let data_root = kit_data_root(&root);
+        let planned = kit_import::plan(&review.items, &review.choices, &root).and_then(|planned| {
+            let data = if review.include_data {
+                kit_import::plan_data(&review.data, &review.data_choices, &data_root)?
+            } else {
+                Default::default()
+            };
+            Ok((planned, data))
+        });
+        let (mut planned, data_planned) = match planned {
             Ok(planned) => planned,
             Err(error) => {
                 if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
@@ -326,16 +431,21 @@ impl Baboon {
             }
         };
         // What the review saw at each replaced path, to refuse if it changed.
+        let data_clashes = review.data.iter().filter(|_| review.include_data).map(|item| &item.clash);
         let reviewed: Vec<_> = review
             .items
             .iter()
-            .filter_map(|item| match &item.clash {
+            .map(|item| &item.clash)
+            .chain(data_clashes)
+            .filter_map(|clash| match clash {
                 Clash::Differs { existing, existing_info, .. } => {
                     Some((existing.clone(), existing_info.clone()))
                 }
                 _ => None,
             })
             .collect();
+        let data_replaced = data_planned.replaced;
+        planned.plan.files.extend(data_planned.files);
         let groups: HashMap<PathBuf, u32> = review
             .items
             .iter()
@@ -345,6 +455,8 @@ impl Baboon {
         let recovery = self.loose_recovery_context(kit);
         let cancel = Arc::new(AtomicBool::new(false));
         let job_cancel = cancel.clone();
+        // A new file operation: the last import can no longer be undone.
+        self.forget_import_undo();
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.copy.applying = true;
             dialog.copy.cancel = Some(cancel);
@@ -355,7 +467,9 @@ impl Baboon {
             move || {
                 WorkerMessage::CopyImportFinished(apply_copy_import(
                     &root,
+                    &data_root,
                     planned,
+                    data_replaced,
                     &reviewed,
                     &groups,
                     game,
@@ -395,6 +509,7 @@ impl Baboon {
                 return true;
             }
         };
+        let journal = done.undo.take();
         // Still missing after the import: the review counted them.
         done.missing = dialog
             .copy
@@ -403,12 +518,19 @@ impl Baboon {
             .map_or(0, |review| review.references.missing.len());
         let summary = done.summary();
         self.model.status = format!("Imported tags: {summary}");
-        dialog.copy.summary = Some(summary);
+        dialog.copy.summary = Some(summary.clone());
         // The review described the kit before the import; checking again for
         // the same source and destination would only show every tag as there.
         dialog.copy.review = None;
+        dialog.copy.can_undo = journal.is_some();
         let kit = dialog.kit;
         let root = dialog.target_tags_root.clone();
+        self.import.undo = journal.map(|journal| ImportUndo {
+            kit,
+            journal,
+            recovery_batch: done.recovery_batch.take(),
+            summary,
+        });
         self.refresh_after_import(kit, ctx);
         // A replaced tag open with unsaved edits closes, as its row said:
         // those edits were for the tag that is now in the recovery folder.
@@ -446,7 +568,7 @@ fn check_copy_import_job(
     known_roots: &[PathBuf],
     names: &TagNameIndex,
     game: Option<GameId>,
-) -> Result<(Vec<Incoming>, ReferenceCheck), String> {
+) -> Result<CopyCheck, String> {
     let layout = kit_import::source_layout(picked, known_roots);
     let comparable = |path: &Path| key_identity(&path.to_string_lossy());
     let kit_key = comparable(kit_root);
@@ -519,15 +641,38 @@ fn check_copy_import_job(
     check.whole_tree = is_folder
         && !destination.is_empty()
         && kit_import::looks_like_whole_tree(&layout.picked, kit_root);
-    Ok((items, check))
+    // A package's data files follow its tags into the kit's `data` folder.
+    let data = match &layout.data {
+        Some(folder) => {
+            let files = blam_tags::convert::walk_files(folder)
+                .into_iter()
+                .filter_map(|file| {
+                    let rel = file.strip_prefix(folder).ok().map(tag_path::relative_tag_path)?;
+                    Some((file, rel))
+                })
+                .collect();
+            kit_import::scan_data(files, &from, destination, &kit_data_root(kit_root), &|| false)?
+        }
+        None => Vec::new(),
+    };
+    Ok(CopyCheck {
+        items,
+        references: check,
+        data,
+    })
 }
 
-/// Copy the planned tags in and fix the references between them for where
-/// they landed, all in one journal: a failure or `cancelled` puts the kit
-/// back as it was.
+/// Copy the planned tags in, and any data files to `data_root`, and fix the
+/// references between the tags for where they landed, all in one journal: a
+/// failure or `cancelled` puts the kit back as it was. The journal is kept
+/// afterwards, for Undo Import. `data_replaced` are the data files replaced,
+/// under `data_root`.
+#[allow(clippy::too_many_arguments)]
 fn apply_copy_import(
     root: &Path,
+    data_root: &Path,
     planned: kit_import::ImportPlan,
+    data_replaced: Vec<String>,
     reviewed: &[(PathBuf, disk::Fingerprint)],
     groups: &HashMap<PathBuf, u32>,
     game: Option<GameId>,
@@ -574,10 +719,16 @@ fn apply_copy_import(
                         &crate::core::storage::data_path("deleted-tags"),
                         base,
                     )?;
+                    // Replaced data files go in the same batch, under `data`.
                     let relative: Vec<PathBuf> = planned
                         .replaced
                         .iter()
                         .map(|rel| tag_path::to_relative(rel))
+                        .chain(
+                            data_replaced
+                                .iter()
+                                .map(|rel| Path::new("data").join(tag_path::to_relative(rel))),
+                        )
                         .collect();
                     recovery_tree = Some(recovery::prepare_batch_paths(
                         base,
@@ -587,7 +738,11 @@ fn apply_copy_import(
                         recovery::now_secs(),
                     )?);
                 }
-                let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
+                let relative = match path.strip_prefix(root) {
+                    Ok(relative) => relative.to_owned(),
+                    Err(_) => Path::new("data")
+                        .join(path.strip_prefix(data_root).map_err(|e| e.to_string())?),
+                };
                 let saved = recovery_tree.as_ref().expect("prepared above").join(relative);
                 fs::create_dir_all(saved.parent().ok_or("Invalid recovery path")?)
                     .map_err(|e| format!("Could not create a recovery folder: {e}"))?;
@@ -602,12 +757,15 @@ fn apply_copy_import(
             if cancelled() {
                 return Err("Cancelled".to_owned());
             }
+            // Data files hold no tag references.
+            let Some(group) = groups.get(&file.source).copied() else {
+                continue;
+            };
             let bytes = fs::read(&file.target)
                 .map_err(|e| format!("Could not read {}: {e}", file.target.display()))?;
             if !bytes_contain_any_ascii_case_insensitive(&bytes, &needles) {
                 continue;
             }
-            let group = groups.get(&file.source).copied().unwrap_or_default();
             let mut tag = crate::core::source::read_tag_at_path(
                 &file.target,
                 game,
@@ -651,14 +809,23 @@ fn apply_copy_import(
             message.replace("Recovery copies were retained.", "Nothing was imported.")
         });
     }
-    transaction.commit();
+    let data_copied = planned
+        .plan
+        .files
+        .iter()
+        .filter(|file| !groups.contains_key(&file.source))
+        .count();
     Ok(CopyImportDone {
-        copied: planned.plan.files.len(),
+        copied: planned.plan.files.len() - data_copied,
         replaced: planned.replaced,
         identical: planned.identical,
         skipped: planned.skipped,
         references_fixed,
         missing: 0,
+        data_copied,
+        data_replaced: data_replaced.len(),
+        undo: Some(transaction.commit_undoable()),
+        recovery_batch: recovery_tree.as_ref().and_then(|tree| tree.parent()).map(Path::to_path_buf),
     })
 }
 
@@ -889,14 +1056,16 @@ mod tests {
             Some(GameId::Halo3),
         )
         .unwrap()
-        .0;
+        .items;
         let choices = vec![None; items.len()];
         let planned = kit_import::plan(&items, &choices, &destination.root).unwrap();
         let groups = items.iter().map(|item| (item.source.clone(), item.group_tag)).collect();
         let calls = std::cell::Cell::new(0);
         let error = apply_copy_import(
             &destination.root,
+            &kit_data_root(&destination.root),
             planned,
+            Vec::new(),
             &[],
             &groups,
             Some(GameId::Halo3),
@@ -1027,5 +1196,103 @@ mod tests {
         dialog_mut(&mut app).destination_rel = String::new();
         assert_eq!(check(&mut app), (false, "levels\\stock\\extra.render_model".to_owned()));
         let _ = fs::remove_dir_all(download);
+    }
+
+    /// A package beside `source`'s tags: its kit folder, with a `data`
+    /// folder holding a model source for the crate and a texture.
+    fn package_with_data(source: &LooseKit) -> PathBuf {
+        let package = source.root.parent().unwrap().to_owned();
+        for (rel, bytes) in [
+            ("data\\objects\\props\\crate.blend", &b"the package's crate"[..]),
+            ("data\\objects\\props\\crate.tif", b"the package's texture"),
+        ] {
+            let path = package.join(tag_path::to_relative(rel));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        package
+    }
+
+    fn undo(app: &mut Baboon) {
+        app.undo_import();
+        pump_until(app, "the undo", |app| !app.import.undoing);
+    }
+
+    #[test]
+    fn a_packages_data_files_follow_its_tags_and_undo_takes_it_all_back() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let package = package_with_data(&source);
+        let data = destination.root.parent().unwrap().join("data");
+        let blend = data.join("objects\\props\\crate.blend");
+        fs::create_dir_all(blend.parent().unwrap()).unwrap();
+        fs::write(&blend, b"the kit's crate").unwrap();
+        let mut app = app();
+        review(&mut app, &source, &destination, package, Some(""));
+        {
+            let review = dialog(&app).copy.review.as_ref().unwrap();
+            assert_eq!(review.data.len(), 2);
+            assert_eq!(review.data_counts(), (1, 0, 1));
+            assert_eq!(review.unanswered(), 1, "the clashing data file waits for an answer");
+        }
+        let review = dialog_mut(&mut app).copy.review.as_mut().unwrap();
+        let clash = review.data.iter().position(|item| item.clash.needs_choice()).unwrap();
+        review.choose_data(clash, Choice::Replace);
+        import(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        let summary = dialog(&app).copy.summary.clone().unwrap();
+        assert!(summary.contains("2 data file(s), 1 replaced"), "{summary}");
+        assert_eq!(fs::read(&blend).unwrap(), b"the package's crate");
+        assert_eq!(
+            fs::read(data.join("objects\\props\\crate.tif")).unwrap(),
+            b"the package's texture"
+        );
+        assert!(destination.path(MODEL).exists());
+        assert!(dialog(&app).copy.can_undo);
+
+        undo(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        assert_eq!(dialog(&app).copy.summary.as_deref(), Some("Import undone"));
+        assert!(!dialog(&app).copy.can_undo);
+        assert!(app.import.undo.is_none());
+        assert_eq!(fs::read(&blend).unwrap(), b"the kit's crate", "the replaced file is back");
+        assert!(!data.join("objects\\props\\crate.tif").exists());
+        assert!(!destination.path(MODEL).exists());
+        assert!(!destination.path(RENDER).exists());
+        assert!(destination.path("levels\\stock\\stock.render_model").exists());
+    }
+
+    #[test]
+    fn leaving_the_data_files_out_copies_only_the_tags() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let package = package_with_data(&source);
+        let mut app = app();
+        review(&mut app, &source, &destination, package, Some(""));
+        dialog_mut(&mut app).copy.review.as_mut().unwrap().include_data = false;
+        import(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        assert!(destination.path(MODEL).exists());
+        assert!(!destination.root.parent().unwrap().join("data").exists());
+    }
+
+    #[test]
+    fn undo_is_refused_once_an_imported_tag_has_changed_or_another_operation_starts() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        import(&mut app);
+        assert!(dialog(&app).copy.can_undo);
+
+        fs::write(destination.path(MODEL), b"edited since").unwrap();
+        undo(&mut app);
+        let error = dialog(&app).error.clone().unwrap();
+        assert!(error.starts_with("Can't undo the import:"), "{error}");
+        assert!(error.contains("has changed since"), "{error}");
+        assert_eq!(fs::read(destination.path(MODEL)).unwrap(), b"edited since");
+        assert!(destination.path(RENDER).exists());
+        assert!(app.import.undo.is_some(), "still offered, to try again");
+
+        app.forget_import_undo();
+        assert!(app.import.undo.is_none());
+        assert!(!dialog(&app).copy.can_undo);
     }
 }

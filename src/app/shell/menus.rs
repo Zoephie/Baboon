@@ -26,6 +26,8 @@ pub(in crate::app) struct MenuState {
     /// The menu label and release page of an available update.
     available_update: Option<(String, String)>,
     editing_kits: Vec<EditingKitRow>,
+    /// What the last import did, while it can be undone.
+    import_undo: Option<String>,
 }
 
 /// One row of the Editing Kits menu, ready to draw.
@@ -117,6 +119,12 @@ impl Baboon {
                 )
             }),
             editing_kits,
+            import_undo: self
+                .import
+                .undo
+                .as_ref()
+                .filter(|_| !self.import.undoing)
+                .map(|undo| undo.summary.clone()),
         }
     }
 }
@@ -479,6 +487,19 @@ fn draw_edit_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
     {
         close_menu(ui);
         cx.send(AppAction::Redo);
+    }
+    // Only while the last import can still be undone.
+    if let Some(summary) = &menu.import_undo
+        && ui
+            .button("Undo Import")
+            .on_hover_text(format!(
+                "Take back the last tag import ({summary}): the tags it added are \
+                 removed and any it replaced are put back"
+            ))
+            .clicked()
+    {
+        close_menu(ui);
+        cx.send(crate::app::import::ImportCommand::UndoImport);
     }
     ui.separator();
     // The same two actions as the tab context menu and the

@@ -682,6 +682,23 @@ impl Transaction {
         Ok(())
     }
     pub fn rollback(&mut self, error: String) -> String {
+        let failed = self.restore();
+        if failed.is_empty() {
+            self.remove_directory();
+            format!("{error}; changes rolled back. Recovery copies were retained.")
+        } else {
+            format!(
+                "{error}; could not restore: {}. Rollback copies retained at {}",
+                failed.join("; "),
+                self.directory.display()
+            )
+        }
+    }
+    /// Put every changed path back as it was: originals restored, files the
+    /// operation created removed, its new folders taken away and removed
+    /// ones made again. Returns what couldn't be put back; the journal is
+    /// left for the caller to remove.
+    fn restore(&mut self) -> Vec<String> {
         let mut failed = Vec::new();
         for directory in self.removed_directories.iter().rev() {
             if let Err(e) = fs::create_dir_all(directory) {
@@ -725,20 +742,27 @@ impl Transaction {
             }
         }
         self.finished = true;
-        if failed.is_empty() {
-            self.remove_directory();
-            format!("{error}; changes rolled back. Recovery copies were retained.")
-        } else {
-            format!(
-                "{error}; could not restore: {}. Rollback copies retained at {}",
-                failed.join("; "),
-                self.directory.display()
-            )
-        }
+        failed
     }
     pub fn commit(mut self) {
         self.finished = true;
         self.remove_directory();
+    }
+    /// Finish, keeping the journal so the whole operation can be undone in
+    /// one step later: see [`Undoable`].
+    pub fn commit_undoable(mut self) -> Undoable {
+        self.finished = true;
+        let mut after: Vec<_> = self
+            .changed
+            .iter()
+            .map(|path| (path.clone(), fingerprint(path).ok()))
+            .collect();
+        after.sort_by(|a, b| a.0.cmp(&b.0));
+        Undoable {
+            transaction: self,
+            after,
+            keep_journal: false,
+        }
     }
     /// Remove this journal, and the kit's journal folder once it is empty.
     fn remove_directory(&self) {
@@ -752,6 +776,74 @@ impl Transaction {
         }
     }
 }
+/// A finished operation that can still be undone in one step. Its journal
+/// stays beside the kit, holding the original of everything it replaced or
+/// rewrote, until it is undone or dropped; dropping it (another file
+/// operation started, or Baboon closed) just removes the journal.
+pub(crate) struct Undoable {
+    transaction: Transaction,
+    /// Every path the operation changed, as it left it: `None` where it
+    /// left nothing.
+    after: Vec<(PathBuf, Option<Fingerprint>)>,
+    /// Set when undoing failed part way: the journal's copies are all that
+    /// is left of what couldn't be put back.
+    keep_journal: bool,
+}
+
+impl Undoable {
+    /// Every path the operation changed.
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.after.iter().map(|(path, _)| path.as_path())
+    }
+
+    /// The first path that has changed since the operation finished, if one
+    /// has: undoing would throw that change away.
+    pub fn changed_since(&self) -> Option<&Path> {
+        self.after
+            .iter()
+            .find(|(path, then)| {
+                let now = fingerprint(path).ok();
+                match (then, &now) {
+                    (Some(then), Some(now)) => !then.same_contents(now),
+                    (None, None) => false,
+                    _ => true,
+                }
+            })
+            .map(|(path, _)| path.as_path())
+    }
+
+    /// Put everything back as it was before the operation. Refused, handing
+    /// itself back, when a path has changed since; a failure part way says
+    /// what couldn't be put back and where the copies are kept.
+    pub fn undo(mut self) -> Result<(), (String, Option<Box<Self>>)> {
+        if let Some(path) = self.changed_since() {
+            let message = format!("{} has changed since", path.display());
+            return Err((message, Some(Box::new(self))));
+        }
+        let failed = self.transaction.restore();
+        if failed.is_empty() {
+            return Ok(());
+        }
+        self.keep_journal = true;
+        Err((
+            format!(
+                "Could not put back {}. Copies are kept at {}",
+                failed.join("; "),
+                self.transaction.directory.display()
+            ),
+            None,
+        ))
+    }
+}
+
+impl Drop for Undoable {
+    fn drop(&mut self) {
+        if !self.keep_journal {
+            self.transaction.remove_directory();
+        }
+    }
+}
+
 impl Drop for Transaction {
     fn drop(&mut self) {
         if !self.finished {
@@ -1056,5 +1148,36 @@ mod tests {
         );
         assert!(tree.0.join("source/empty").is_dir());
         assert!(!tree.0.join("target/empty").exists());
+    }
+    #[test]
+    fn an_undoable_operation_puts_everything_back_and_refuses_after_an_edit() {
+        let tree = Tree::new();
+        tree.write("source/a", b"incoming a");
+        tree.write("source/b", b"incoming b");
+        tree.write("target/a", b"existing");
+        let plan = tree
+            .scan()
+            .plan(|_| Ok(Choice::Replace), &|| false)
+            .unwrap();
+        let mut transaction = Transaction::new().unwrap();
+        transaction.apply(&plan, |_| Ok(())).unwrap();
+        let undoable = transaction.commit_undoable();
+        assert_eq!(fs::read(tree.0.join("target/a")).unwrap(), b"incoming a");
+        assert!(undoable.paths().any(|path| path.ends_with("b")));
+
+        // An edit since: refused, and handed back to try again.
+        tree.write("target/b", b"edited since");
+        let (error, back) = undoable.undo().unwrap_err();
+        assert!(error.contains("has changed since"), "{error}");
+        let undoable = *back.expect("handed back");
+        assert_eq!(fs::read(tree.0.join("target/a")).unwrap(), b"incoming a");
+
+        tree.write("target/b", b"incoming b");
+        // Back as it was left, the same bytes: now it undoes.
+        let journal = undoable.transaction.directory.clone();
+        undoable.undo().map_err(|(error, _)| error).unwrap();
+        assert_eq!(fs::read(tree.0.join("target/a")).unwrap(), b"existing");
+        assert!(!tree.0.join("target/b").exists());
+        assert!(!journal.exists(), "the journal goes once undone");
     }
 }

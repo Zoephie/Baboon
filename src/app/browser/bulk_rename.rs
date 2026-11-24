@@ -1569,6 +1569,8 @@ impl Baboon {
             let tx = self.tx.clone();
             let stamp = self.model.kit_stamp();
             let pane = request.pane;
+            // A new file operation: the last import can no longer be undone.
+            self.forget_import_undo();
             self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
                 label: "Renaming Items".into(),
                 phase: "Checking references".into(),

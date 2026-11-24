@@ -606,6 +606,9 @@ impl Dialog for TagImportDialog {
             }
             None => {}
         }
+        if std::mem::take(&mut self.copy.undo_requested) {
+            cx.send(ImportCommand::UndoImport);
+        }
         // A same-game source is checked against the kit once it is resolved,
         // and again when the destination changes, though not mid-typing.
         if self.copy_check_wanted() && !destination_focused {
@@ -639,13 +642,15 @@ fn copy_blocked(dialog: &TagImportDialog) -> Option<String> {
     }
     let review = dialog.copy.review.as_ref()?;
     match review.unanswered() {
-        0 if review.identical() == review.items.len() => {
-            Some("Every one of these tags is already here".to_owned())
-        }
+        0 if review.nothing_new() => Some(if review.include_data && !review.data.is_empty() {
+            "Every one of these tags and data files is already here".to_owned()
+        } else {
+            "Every one of these tags is already here".to_owned()
+        }),
         0 => None,
-        1 => Some("Choose Replace, Skip or Keep Both for the tag already here".to_owned()),
+        1 => Some("Choose Replace, Skip or Keep Both for the file already here".to_owned()),
         left => Some(format!(
-            "Choose Replace, Skip or Keep Both for each tag already here ({left} left)"
+            "Choose Replace, Skip or Keep Both for each file already here ({left} left)"
         )),
     }
 }
@@ -677,7 +682,21 @@ fn draw_copy_review_body(ui: &mut Ui, dialog: &mut TagImportDialog) -> Option<St
         return None;
     }
     if let Some(summary) = dialog.copy.summary.as_ref() {
-        ui.label(RichText::new(format!("\u{2714} {summary}")).color(match_tick()));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("\u{2714} {summary}")).color(match_tick()));
+            if dialog.copy.can_undo
+                && ui
+                    .button("Undo Import")
+                    .on_hover_text(
+                        "Take this import back: the tags it added are removed and any it \
+                         replaced are put back. Also in the Edit menu, until another file \
+                         operation starts.",
+                    )
+                    .clicked()
+            {
+                dialog.copy.undo_requested = true;
+            }
+        });
         return None;
     }
     let applying = dialog.copy.applying;
@@ -743,14 +762,157 @@ fn draw_copy_review_body(ui: &mut Ui, dialog: &mut TagImportDialog) -> Option<St
     ) {
         moved = Some(home);
     }
-    if clashes == 0 {
-        return moved;
+    let mut chosen = None;
+    if clashes > 0 {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Choose what to do with each tag this kit already has. Replaced tags go to the \
+                 kit's Deleted Tags folder.",
+            )
+            .color(subtle_dark())
+            .small(),
+        );
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            crate::app::ScrollArea::vertical()
+                .id_salt("tag_import_clashes")
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for (index, item) in review.items.iter().enumerate() {
+                        if !item.clash.needs_choice() {
+                            continue;
+                        }
+                        let choice = review.choices[index];
+                        if let Some(option) =
+                            draw_clash_row(ui, &item.target_rel, &item.clash, choice, applying)
+                        {
+                            chosen = Some((index, option));
+                        }
+                        if review.unsaved[index] {
+                            ui.label(
+                                RichText::new(if choice == Some(Choice::Replace) {
+                                    "\u{26a0} Replacing discards your unsaved changes to this tag"
+                                } else {
+                                    "\u{26a0} Open with unsaved changes"
+                                })
+                                .small()
+                                .color(import_warning_text()),
+                            );
+                        }
+                        ui.add_space(4.0);
+                    }
+                });
+        });
     }
-    ui.add_space(4.0);
+    let chosen_data = draw_data_files(ui, review, applying);
+    if clashes > 0 || (review.include_data && review.data_counts().2 > 0) {
+        ui.add_enabled_ui(!applying, |ui| {
+            ui.baboon_checkbox(
+                &mut review.apply_to_rest,
+                "Apply this choice to all remaining conflicts",
+            );
+        });
+    }
+    if let Some((index, option)) = chosen {
+        review.choose(index, option);
+    }
+    if let Some((index, option)) = chosen_data {
+        review.choose_data(index, option);
+    }
+    moved
+}
+
+/// One clash's row: its path, Replace / Skip / Keep Both, and what is here
+/// against what is coming. Returns the option clicked.
+fn draw_clash_row(
+    ui: &mut Ui,
+    path: &str,
+    clash: &Clash,
+    choice: Option<Choice>,
+    applying: bool,
+) -> Option<Choice> {
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::Label::new(RichText::new(path).monospace().small().color(text_dark())).truncate(),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_enabled_ui(!applying, |ui| {
+                for (option, label) in [
+                    (Choice::KeepBoth, "Keep Both"),
+                    (Choice::Skip, "Skip"),
+                    (Choice::Replace, "Replace"),
+                ] {
+                    let allowed = option != Choice::Replace || clash.replace_allowed();
+                    if ui
+                        .add_enabled(allowed, egui::Button::selectable(choice == Some(option), label))
+                        .clicked()
+                    {
+                        chosen = Some(option);
+                    }
+                }
+            });
+        });
+    });
+    let detail = match clash {
+        Clash::Differs { incoming_info, existing_info, .. } => format!(
+            "Here: {} \u{b7} Incoming: {}",
+            describe_file(existing_info),
+            describe_file(incoming_info)
+        ),
+        _ => "A folder here has this name, so it can't be replaced".to_owned(),
+    };
+    ui.label(RichText::new(detail).small().color(subtle_dark()));
+    chosen
+}
+
+/// A package's data files (the models, bitmaps and other sources its tags
+/// were built from): a box to leave them out, how many are new, and a row
+/// for each that clashes with a file already in the kit's `data` folder.
+/// Returns the data file whose option was clicked.
+fn draw_data_files(
+    ui: &mut Ui,
+    review: &mut crate::app::import::CopyReview,
+    applying: bool,
+) -> Option<(usize, Choice)> {
+    if review.data.is_empty() {
+        return None;
+    }
+    let (new, identical, differs) = review.data_counts();
+    ui.add_space(6.0);
+    ui.add_enabled_ui(!applying, |ui| {
+        ui.baboon_checkbox(
+            &mut review.include_data,
+            format!("Copy its data files too ({})", review.data.len()),
+        )
+        .on_hover_text(
+            "The package's data folder: the models, bitmaps and other source files its tags \
+             were built from. They go into this kit's data folder, beside where the tags land.",
+        );
+    });
+    if !review.include_data {
+        return None;
+    }
+    let mut counts = vec![format!("{new} new")];
+    if identical > 0 {
+        counts.push(format!("{identical} already here and identical (left as they are)"));
+    }
+    if differs > 0 {
+        counts.push(format!("{differs} already here and different"));
+    }
+    ui.label(
+        RichText::new(format!("Data files: {}", counts.join(", ")))
+            .color(subtle_dark())
+            .small(),
+    );
+    if differs == 0 {
+        return None;
+    }
     ui.label(
         RichText::new(
-            "Choose what to do with each tag this kit already has. Replaced tags go to the \
-             kit's Deleted Tags folder.",
+            "Choose what to do with each data file this kit already has. Replaced files go \
+             to the kit's Deleted Tags folder.",
         )
         .color(subtle_dark())
         .small(),
@@ -758,81 +920,29 @@ fn draw_copy_review_body(ui: &mut Ui, dialog: &mut TagImportDialog) -> Option<St
     let mut chosen = None;
     egui::Frame::group(ui.style()).show(ui, |ui| {
         crate::app::ScrollArea::vertical()
-            .id_salt("tag_import_clashes")
-            .max_height(240.0)
+            .id_salt("tag_import_data_clashes")
+            .max_height(160.0)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                for (index, item) in review.items.iter().enumerate() {
+                for (index, item) in review.data.iter().enumerate() {
                     if !item.clash.needs_choice() {
                         continue;
                     }
-                    let choice = review.choices[index];
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&item.target_rel)
-                                    .monospace()
-                                    .small()
-                                    .color(text_dark()),
-                            )
-                            .truncate(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add_enabled_ui(!applying, |ui| {
-                                for (option, label) in [
-                                    (Choice::KeepBoth, "Keep Both"),
-                                    (Choice::Skip, "Skip"),
-                                    (Choice::Replace, "Replace"),
-                                ] {
-                                    let allowed =
-                                        option != Choice::Replace || item.clash.replace_allowed();
-                                    if ui
-                                        .add_enabled(
-                                            allowed,
-                                            egui::Button::selectable(choice == Some(option), label),
-                                        )
-                                        .clicked()
-                                    {
-                                        chosen = Some((index, option));
-                                    }
-                                }
-                            });
-                        });
-                    });
-                    let detail = match &item.clash {
-                        Clash::Differs { incoming_info, existing_info, .. } => format!(
-                            "Here: {} \u{b7} Incoming: {}",
-                            describe_file(existing_info),
-                            describe_file(incoming_info)
-                        ),
-                        _ => "A folder here has this name, so it can't be replaced".to_owned(),
-                    };
-                    ui.label(RichText::new(detail).small().color(subtle_dark()));
-                    if review.unsaved[index] {
-                        ui.label(
-                            RichText::new(if choice == Some(Choice::Replace) {
-                                "\u{26a0} Replacing discards your unsaved changes to this tag"
-                            } else {
-                                "\u{26a0} Open with unsaved changes"
-                            })
-                            .small()
-                            .color(import_warning_text()),
-                        );
+                    let path = format!("data\\{}", item.target_rel);
+                    if let Some(option) = draw_clash_row(
+                        ui,
+                        &path,
+                        &item.clash,
+                        review.data_choices[index],
+                        applying,
+                    ) {
+                        chosen = Some((index, option));
                     }
                     ui.add_space(4.0);
                 }
             });
     });
-    ui.add_enabled_ui(!applying, |ui| {
-        ui.baboon_checkbox(
-            &mut review.apply_to_rest,
-            "Apply this choice to all remaining conflicts",
-        );
-    });
-    if let Some((index, option)) = chosen {
-        review.choose(index, option);
-    }
-    moved
+    chosen
 }
 
 /// What the incoming tags' references say: where the tags expect to live,

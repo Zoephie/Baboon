@@ -5025,7 +5025,8 @@ mod tests {
                 |h| {
                     use crate::app::import::{CopyReview, ImportSourceFacts, TagImportDialog};
                     use crate::core::kit_import::{
-                        Clash, Incoming, MissingReference, ReferenceCheck, SourceLayout,
+                        Clash, Incoming, IncomingData, MissingReference, ReferenceCheck,
+                        SourceLayout,
                     };
                     h.app.open_tag_import_dialog(None);
                     let root = loose_root(h);
@@ -5052,6 +5053,7 @@ mod tests {
                         layout: SourceLayout {
                             tags_root: source.clone(),
                             picked: source.clone(),
+                            data: None,
                         },
                     });
                     let incoming = |rel: &str, clash| Incoming {
@@ -5063,6 +5065,11 @@ mod tests {
                     };
                     dialog.copy.checked_for =
                         Some((dialog.resolved_input.clone(), "objects".to_owned()));
+                    let data_clash = Clash::Differs {
+                        existing: existing.clone(),
+                        incoming_info: info.clone(),
+                        existing_info: info.clone(),
+                    };
                     dialog.copy.review = Some(CopyReview {
                         items: vec![
                             incoming(
@@ -5087,12 +5094,29 @@ mod tests {
                             expected_prefix: Some("objects\\props".to_owned()),
                             whole_tree: true,
                         },
+                        data: vec![
+                            IncomingData {
+                                source: source.join("crate.blend"),
+                                target_rel: "objects\\crate.blend".to_owned(),
+                                clash: data_clash,
+                            },
+                            IncomingData {
+                                source: source.join("crate.tif"),
+                                target_rel: "objects\\crate.tif".to_owned(),
+                                clash: Clash::None,
+                            },
+                        ],
+                        data_choices: vec![None, None],
+                        include_data: true,
                     });
                 },
                 &[
                     "Keep Both",
                     "Replacing discards your unsaved changes to this tag",
                     "1 referenced tag(s) won't be found in this kit",
+                    "Copy its data files too (2)",
+                    "Data files: 1 new, 1 already here and different",
+                    "data\\objects\\crate.blend",
                 ],
             ),
             case(
@@ -5553,6 +5577,8 @@ mod tests {
         ("native_clock", "the clock of the latest input"),
         ("import.native_template_cache", "import cache"),
         ("import.pending_copy", "an Import Tags waiting for a kit to load"),
+        ("import.undo", "the last import's undo, offered in Import Tags' summary and the Edit menu"),
+        ("import.undoing", "Undo Import running on a worker"),
         ("shell.available_update", "data shown in Settings and the status bar"),
         ("shell.last_update_check", "data shown in Settings"),
         ("export.container_dump_job", "a running job; its progress is in the status bar"),

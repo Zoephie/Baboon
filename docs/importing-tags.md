@@ -59,8 +59,8 @@ A folder whose own folders are this kit's top-level ones (a mod packed as
 review says so, and **Import at the Top of the Tags Folder** puts its
 folders beside the kit's own instead of inside `MyMod`.
 
-Only tags are copied. Other files (a readme, a package's `data` files) are
-left where they are.
+Only tags, and a package's `data` files (see [Data files](#data-files)),
+are copied. Other files, such as a readme, are left where they are.
 
 Tags that are already in this kit can't be imported into it; use Copy or
 Move for those.
@@ -91,6 +91,24 @@ in the way).
 A row whose tag is open with unsaved edits says so. With Replace chosen it
 says that replacing discards those edits; after the import, its tab closes.
 An open tag without edits reloads from disk, as any changed file does.
+
+## Data files
+
+A package holding `tags` and `data` side by side brings its `data` folder too:
+the models, bitmaps and other source files its tags were built from. The
+review has a **Copy its data files too** box, ticked by default, with the same
+counts as for tags. Data files follow the tags into the kit's own `data`
+folder: data that sat beside a folder of tags lands beside it again, wherever
+the tags land, and any other data keeps its path.
+
+A data file the kit already has, with different contents, gets a row with
+**Replace**, **Skip** and **Keep Both**, as a tag does, and Import waits for
+an answer. **Apply this choice to all remaining conflicts** reaches the data
+rows too. A replaced data file goes to the same Deleted Tags batch as the
+replaced tags, under `data`. Untick the box to leave the data files out.
+
+The summary counts them: "142 imported · 3 replaced (in recovery folder) ·
+40 data file(s), 1 replaced".
 
 ## References
 
@@ -131,3 +149,16 @@ before anything is written.
 When it finishes, the window shows a summary, such as "142 imported ·
 3 replaced (in recovery folder) · 2 already here", and the browser shows the
 new tags.
+
+## Undo Import
+
+A same-game import can be taken back in one step: **Undo Import** beside the
+summary, or in the **Edit** menu. Every tag and data file it added is
+removed, and every one it replaced is put back (its copy leaves the Deleted
+Tags folder). It is the only file operation Baboon can undo this way.
+
+It is offered until Baboon closes or another file operation starts (another
+import, a rename, a move or copy, a delete). It refuses, saying why, when a
+file the import wrote has changed since, or when an imported tag is open with
+unsaved edits: save or discard them, then try again. Edit > Undo still undoes
+edits inside a tag, as before.
