@@ -193,6 +193,10 @@ pub(in crate::app) struct FolderBrowserState {
     pub(in crate::app) search_folders: SearchFolders,
     /// View → Expand All (true) or Collapse All (false), for the next draw.
     pub(in crate::app) open_all: Option<bool>,
+    /// Rows to select once the listing has them, by their keys'
+    /// [`key_identity`](crate::core::tag_key::key_identity): what an import
+    /// just added, which the kit's index may not list until it refreshes.
+    pub(in crate::app) select_when_listed: Option<HashSet<String>>,
     pub(in crate::app) date_cache: FolderDateCache,
     pub(in crate::app) table_layout: FolderTableLayout,
     pub(in crate::app) search_scope: BrowserSearchScope,

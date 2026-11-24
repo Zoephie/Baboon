@@ -150,6 +150,11 @@ When it finishes, the window shows a summary, such as "142 imported ·
 3 replaced (in recovery folder) · 2 already here", and the browser shows the
 new tags.
 
+A folder tab opens at the destination (or comes forward, if one is already
+open there) with what the import added selected: its tags, and the folders
+holding the rest. A conversion does the same, at the folder holding every
+tag it wrote. The selection appears once the kit's listing has refreshed.
+
 ## Undo Import
 
 A same-game import can be taken back in one step: **Undo Import** beside the

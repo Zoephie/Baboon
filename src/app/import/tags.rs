@@ -980,6 +980,7 @@ impl Baboon {
                 }
                 if let Some(kit) = kit {
                     self.refresh_after_import(kit, ctx);
+                    self.reveal_converted(kit, std::slice::from_ref(&output), ctx);
                 }
             }
             Err(error) => {
@@ -1118,6 +1119,7 @@ impl Baboon {
         ctx: &egui::Context,
     ) -> bool {
         let mut imported = false;
+        let mut written = Vec::new();
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.running = false;
             dialog.progress = None;
@@ -1129,6 +1131,18 @@ impl Baboon {
                         report.failed_count()
                     );
                     imported = report.converted_count() > 0;
+                    written = report
+                        .files
+                        .iter()
+                        .filter(|file| {
+                            matches!(
+                                file.status,
+                                FolderConversionFileStatus::NativeLayout
+                                    | FolderConversionFileStatus::GeneratedLayout
+                            )
+                        })
+                        .filter_map(|file| file.output.clone())
+                        .collect();
                     dialog.report = Some(report);
                     dialog.error = None;
                 }
@@ -1145,9 +1159,37 @@ impl Baboon {
                 .map(|dialog| dialog.kit)
             {
                 self.refresh_after_import(kit, ctx);
+                self.reveal_converted(kit, &written, ctx);
             }
         }
         true
+    }
+
+    /// [`Self::reveal_imported`] for converted tags: the folder that holds
+    /// them all, with them selected.
+    fn reveal_converted(&mut self, kit: KitId, written: &[PathBuf], ctx: &egui::Context) {
+        let Some(root) = self
+            .dialogs
+            .get::<TagImportDialog>()
+            .map(|dialog| dialog.target_tags_root.clone())
+        else {
+            return;
+        };
+        // The deepest folder above every written tag.
+        let Some(mut landing) = written.first().and_then(|path| path.parent()).map(Path::to_path_buf)
+        else {
+            return;
+        };
+        while !written.iter().all(|path| path.starts_with(&landing)) {
+            if !landing.pop() {
+                return;
+            }
+        }
+        let Ok(relative) = landing.strip_prefix(&root) else {
+            return;
+        };
+        let landing = tag_path::relative_tag_path(relative);
+        self.reveal_imported(kit, &root, &landing, written, ctx);
     }
 
     /// Bring the imported tags into the browser.

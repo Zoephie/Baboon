@@ -199,6 +199,8 @@ pub(in crate::app) struct CopyImportDone {
     /// The recovery batch holding the replaced files, which undoing the
     /// import makes needless.
     pub(in crate::app) recovery_batch: Option<PathBuf>,
+    /// Every tag file the import wrote, under its final name.
+    pub(in crate::app) landed: Vec<PathBuf>,
 }
 
 impl CopyImportDone {
@@ -525,6 +527,14 @@ impl Baboon {
         dialog.copy.can_undo = journal.is_some();
         let kit = dialog.kit;
         let root = dialog.target_tags_root.clone();
+        // Where the tags went: the destination folder, or for one tag the
+        // folder it is in.
+        let destination = dialog.copy_destination();
+        let landing = if dialog.facts.as_ref().is_some_and(|facts| facts.is_folder) {
+            destination
+        } else {
+            tag_path::parent(&destination).unwrap_or("").to_owned()
+        };
         self.import.undo = journal.map(|journal| ImportUndo {
             kit,
             journal,
@@ -532,6 +542,7 @@ impl Baboon {
             summary,
         });
         self.refresh_after_import(kit, ctx);
+        self.reveal_imported(kit, &root, &landing, &done.landed, ctx);
         // A replaced tag open with unsaved edits closes, as its row said:
         // those edits were for the tag that is now in the recovery folder.
         // One without edits reloads by itself, as any changed file does.
@@ -556,6 +567,67 @@ impl Baboon {
             }
         }
         true
+    }
+}
+
+impl Baboon {
+    /// After an import: open a folder tab at `landing` (a tag path in the
+    /// kit at `root`), or bring forward the one already there, with what the
+    /// import put there selected: its tags, and its folders that hold the
+    /// rest. They are selected once the refreshed index lists them.
+    pub(in crate::app) fn reveal_imported(
+        &mut self,
+        kit: KitId,
+        root: &Path,
+        landing: &str,
+        landed: &[PathBuf],
+        ctx: &egui::Context,
+    ) {
+        use crate::core::tag_key::path_identity;
+        if landed.is_empty() || self.model.kits[self.model.active].id != kit {
+            return;
+        }
+        let landing_path = root.join(tag_path::to_relative(landing));
+        let wanted: HashSet<String> = landed
+            .iter()
+            .filter_map(|path| {
+                let below = path.strip_prefix(&landing_path).ok()?;
+                let first = below.components().next()?;
+                let key = if below.components().count() == 1 {
+                    file_entry_key(path)
+                } else {
+                    let folder = landing_path.join(first);
+                    crate::app::browser::folder_pane_key(folder.strip_prefix(root).ok()?)
+                };
+                Some(key_identity(&key))
+            })
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let label = if landing.is_empty() {
+            "tags".to_owned()
+        } else {
+            tag_path::name(landing).to_owned()
+        };
+        let rel_path = PathBuf::from(tag_path::to_relative(landing));
+        self.handle_browser_action(
+            crate::app::browser::BrowserAction::OpenFolderBrowser {
+                rel_path: rel_path.clone(),
+                label,
+                open_in_new_tab: false,
+            },
+            ctx.clone(),
+        );
+        if let Some(pane) = self.views[kit]
+            .browser
+            .folder_browsers
+            .values_mut()
+            .find(|pane| path_identity(&pane.rel_path) == path_identity(&rel_path))
+        {
+            pane.selection.clear();
+            pane.select_when_listed = Some(wanted);
+        }
     }
 }
 
@@ -815,7 +887,15 @@ fn apply_copy_import(
         .iter()
         .filter(|file| !groups.contains_key(&file.source))
         .count();
+    let landed = planned
+        .plan
+        .files
+        .iter()
+        .filter(|file| groups.contains_key(&file.source))
+        .map(|file| file.target.clone())
+        .collect();
     Ok(CopyImportDone {
+        landed,
         copied: planned.plan.files.len() - data_copied,
         replaced: planned.replaced,
         identical: planned.identical,
@@ -1259,6 +1339,32 @@ mod tests {
         assert!(!destination.path(MODEL).exists());
         assert!(!destination.path(RENDER).exists());
         assert!(destination.path("levels\\stock\\stock.render_model").exists());
+    }
+
+    #[test]
+    fn afterwards_a_folder_tab_opens_at_the_destination_to_select_the_imports() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects"), Some("mods"));
+        import(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        let kit = app.model.active_kit_id();
+        let pane = app.views[kit]
+            .browser
+            .folder_browsers
+            .values()
+            .find(|pane| pane.rel_path == Path::new("mods"))
+            .expect("a folder tab at the destination");
+        // The tags landed one folder down, so that folder is what's selected.
+        let wanted = pane.select_when_listed.clone().unwrap();
+        assert_eq!(
+            wanted,
+            [key_identity(&crate::app::browser::folder_pane_key(
+                &Path::new("mods").join("props")
+            ))]
+            .into_iter()
+            .collect()
+        );
     }
 
     #[test]

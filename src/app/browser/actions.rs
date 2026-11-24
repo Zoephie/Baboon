@@ -693,6 +693,7 @@ impl Baboon {
                         keyword_terms: Vec::new(),
                         search_folders: SearchFolders::default(),
                         open_all: None,
+                        select_when_listed: None,
                     });
                 self.kit_and_view(self.model.active).open_tag_pane(&key);
             }
