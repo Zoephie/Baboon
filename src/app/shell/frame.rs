@@ -9185,7 +9185,7 @@ mod tests {
         };
         let dir = std::path::PathBuf::from(dir);
         for dark in [false, true] {
-            for shot in ["port_tags", "port_tags_hints", "port_tags_decide"] {
+            for shot in ["port_tags", "port_tags_hints", "port_tags_decide", "port_tags_menu"] {
                 let mut h = Harness::recording();
                 h.app.model.prefs.follow_system_theme = false;
                 h.app.model.prefs.dark_mode = dark;
@@ -9207,9 +9207,72 @@ mod tests {
                 for _ in 0..30 {
                     h.frame(Vec::new());
                 }
+                if shot == "port_tags_menu" {
+                    h.click("Decide for Each", 0);
+                    for _ in 0..5 {
+                        h.frame(Vec::new());
+                    }
+                }
                 let theme = if dark { "dark" } else { "light" };
                 h.shoot(&dir.join(format!("{shot}_{theme}.png")));
             }
+        }
+    }
+
+    /// Port Tags moves only by its header, and its contents fill it, so
+    /// dragging a side edge keeps its height.
+    #[test]
+    fn port_tags_moves_by_its_header_and_keeps_its_height_when_widened() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_review(&mut h);
+        for _ in 0..30 {
+            h.frame(Vec::new());
+        }
+        let window = |h: &Harness| {
+            h.ctx
+                .memory(|memory| memory.area_rect(egui::Id::unique("port_tags")))
+                .expect("Port Tags is showing")
+        };
+        let start = window(&h);
+
+        // A drag in the body, away from any control, leaves it where it is.
+        let body = egui::pos2(start.center().x, start.top() + 300.0);
+        drag(&mut h, body, egui::vec2(-60.0, 40.0));
+        assert_eq!(window(&h).min, start.min, "a body drag moved the window");
+
+        // A drag on its header moves it.
+        let header = egui::pos2(start.left() + 60.0, start.top() + 14.0);
+        drag(&mut h, header, egui::vec2(30.0, 20.0));
+        let moved = window(&h);
+        assert!(
+            (moved.min - (start.min + egui::vec2(30.0, 20.0))).length() < 3.0,
+            "the header drag moved it from {:?} to {:?}",
+            start.min,
+            moved.min
+        );
+
+        // Made taller from its bottom edge, the boxes take the room.
+        let bottom = egui::pos2(moved.center().x, moved.bottom() - 1.0);
+        drag(&mut h, bottom, egui::vec2(0.0, 150.0));
+        let tall = window(&h);
+        assert!(tall.height() > moved.height() + 100.0, "{moved:?} to {tall:?}");
+
+        // Widening it from its right edge, more than once, keeps its height.
+        for _ in 0..3 {
+            let before = window(&h);
+            let edge = egui::pos2(before.right() - 1.0, before.center().y);
+            drag(&mut h, edge, egui::vec2(20.0, 0.0));
+            let widened = window(&h);
+            assert!(widened.width() > before.width() + 10.0, "{before:?} to {widened:?}");
+            assert!(
+                (widened.height() - tall.height()).abs() < 1.0,
+                "widening changed the height from {} to {}",
+                tall.height(),
+                widened.height()
+            );
         }
     }
 

@@ -28,6 +28,10 @@ const GAP: f32 = 12.0;
 const PANEL_MARGIN: f32 = 12.0;
 /// The space between a path box and its buttons.
 const PATH_ROW_SPACING: f32 = 4.0;
+/// The space between two options in a dropdown, on top of egui's own.
+const OPTION_GAP: f32 = 2.0;
+/// The header's Help and Close buttons, which a header drag leaves alone.
+const HEADER_BUTTONS_WIDTH: f32 = 64.0;
 /// The space above and below a box's footer, inside its band.
 const FOOTER_PADDING: f32 = 8.0;
 /// Added to the window's own margin, so the sections sit about 10 points in
@@ -36,8 +40,6 @@ const BODY_INSET: i8 = 4;
 /// The two boxes are never shorter than this; a taller window gives them
 /// the rest of its height.
 const MIN_BOXES_HEIGHT: f32 = 200.0;
-/// Kept free under the boxes, so they never push the window taller.
-const SLACK: f32 = 8.0;
 
 /// [`GAP`] down the window, counting the spacing egui adds anyway.
 fn gap(ui: &mut Ui) {
@@ -53,101 +55,131 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
     let running = dialog.running || dialog.copy.applying;
     let busy = running || dialog.copy.fixing || dialog.copy.deciding;
     let game = GameId::from_id(&dialog.target_game);
-    egui::Window::new("Port Tags")
+    // The window moves only by its header, so a drag that misses a control
+    // in the body doesn't carry it off. Where a header drag took it last
+    // frame, if anywhere.
+    let window_id = egui::Id::unique("port_tags");
+    let moved_id = window_id.with("moved_to");
+    let moved = ctx.data_mut(|data| data.remove_temp::<egui::Pos2>(moved_id));
+    let mut header_drag = Vec2::ZERO;
+    let mut window = egui::Window::new("Port Tags")
         .constrain_to(window_work_area(ctx))
-        .id(egui::Id::unique("port_tags"))
+        .id(window_id)
         .title_bar(false)
+        .movable(false)
         .frame(egui::Frame::window(&ctx.global_style()))
         .default_width(window_width(ctx, 860.0))
         .default_height(window_work_area(ctx).height().min(640.0))
-        .resizable([true, true])
-        .show(ctx, |ui| {
-            help = crate::app::search::draw_icon_window_header_with_help(
-                ui,
-                "Port Tags",
-                ButtonIcon::Port,
-                &mut open,
-                ("About Porting Tags", egui::Id::unique("port_tags_about")),
+        .resizable([true, true]);
+    if let Some(pos) = moved {
+        window = window.current_pos(pos);
+    }
+    let shown = window.show(ctx, |ui| {
+        let header_top = ui.cursor().top();
+        help = crate::app::search::draw_icon_window_header_with_help(
+            ui,
+            "Port Tags",
+            ButtonIcon::Port,
+            &mut open,
+            ("About Porting Tags", egui::Id::unique("port_tags_about")),
+        );
+        // The header, short of its Help and Close buttons, moves the window.
+        let header = egui::Rect::from_min_max(
+            egui::pos2(ui.max_rect().left(), header_top),
+            egui::pos2(ui.max_rect().right() - HEADER_BUTTONS_WIDTH, ui.cursor().top()),
+        );
+        let drag = ui.interact(header, window_id.with("header_drag"), Sense::drag());
+        if drag.dragged() {
+            header_drag = drag.drag_delta();
+        }
+        // The footer's height last time.
+        let footer_id = egui::Id::unique("port_tags_footer_room");
+        let footer_room = ui.data(|data| data.get_temp::<f32>(footer_id)).unwrap_or(52.0);
+        let current = egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(BODY_INSET, 0))
+            .show(ui, |ui| {
+        gap(ui);
+        let column = ((ui.available_width() - GAP) / 2.0).floor();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let source = ui.allocate_ui_with_layout(
+                Vec2::new(column, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| panel(ui, |ui| source_panel(ui, cx, dialog, busy, &mut action)),
             );
-            // The footer's height last time, and the gap above it.
-            let footer_id = egui::Id::unique("port_tags_footer_room");
-            let footer_room = ui.data(|data| data.get_temp::<f32>(footer_id)).unwrap_or(64.0);
-            let current = egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(BODY_INSET, 0))
-                .show(ui, |ui| {
-            gap(ui);
-            let column = ((ui.available_width() - GAP) / 2.0).floor();
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
-                let source = ui.allocate_ui_with_layout(
-                    Vec2::new(column, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| panel(ui, |ui| source_panel(ui, cx, dialog, busy, &mut action)),
-                );
-                // As tall as Source, so the two panes line up.
-                let inside = source.response.rect.height() - 2.0 * (PANEL_MARGIN + 1.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(column, 0.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        panel(ui, |ui| {
-                            ui.set_min_height(inside);
-                            destination_focused =
-                                destination_panel(ui, cx, dialog, busy, &mut action);
-                        })
-                    },
-                );
-            });
+            // As tall as Source, so the two panes line up.
+            let inside = source.response.rect.height() - 2.0 * (PANEL_MARGIN + 1.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(column, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    panel(ui, |ui| {
+                        ui.set_min_height(inside);
+                        destination_focused =
+                            destination_panel(ui, cx, dialog, busy, &mut action);
+                    })
+                },
+            );
+        });
 
-            if let Some(error) = dialog.error.as_ref() {
-                gap(ui);
-                ui.label(RichText::new(error).color(error_text()));
-            }
-            let current = dialog.facts_are_current()
-                && dialog.facts.as_ref().is_some_and(|facts| facts.tag_files > 0);
-            if current {
-                gap(ui);
-                if dialog.is_copy() {
-                    banner(
-                        ui,
-                        Look::Good,
-                        "Tag Compatibility",
-                        &format!(
-                            "Both are {} tags, so they're copied as they are, with nothing to \
-                             convert.",
-                            game_name(&dialog.target_game)
-                        ),
-                        None,
-                    );
-                } else if banner(
+        if let Some(error) = dialog.error.as_ref() {
+            gap(ui);
+            ui.label(RichText::new(error).color(error_text()));
+        }
+        let current = dialog.facts_are_current()
+            && dialog.facts.as_ref().is_some_and(|facts| facts.tag_files > 0);
+        if current {
+            gap(ui);
+            if dialog.is_copy() {
+                banner(
                     ui,
-                    Look::Warning,
-                    "Tag Conversion",
+                    Look::Good,
+                    "Tag Compatibility",
                     &format!(
-                        "These are {} tags, so they need converting to {}. Import Tags converts \
-                         them.",
-                        game_name(&dialog.source_game),
+                        "Both are {} tags, so they're copied as they are, with nothing to \
+                         convert.",
                         game_name(&dialog.target_game)
                     ),
-                    Some(("Open in Import Tags", !busy)),
-                ) {
-                    action = Some(ImportDialogAction::OpenInImport);
-                }
+                    None,
+                );
+            } else if banner(
+                ui,
+                Look::Warning,
+                "Tag Conversion",
+                &format!(
+                    "These are {} tags, so they need converting to {}. Import Tags converts \
+                     them.",
+                    game_name(&dialog.source_game),
+                    game_name(&dialog.target_game)
+                ),
+                Some(("Open in Import Tags", !busy)),
+            ) {
+                action = Some(ImportDialogAction::OpenInImport);
             }
-            if current && dialog.is_copy() {
-                draw_review(ui, dialog, cx.model.names(), game, busy, footer_room);
-            }
-            current
-                })
-                .inner;
-            // The footer sits at the bottom, however tall the window is.
-            let spare = ui.available_height() - footer_room;
-            ui.add_space(spare.max(GAP - ui.spacing().item_spacing.y));
-            let top = ui.cursor().top();
-            popup_footer(ui, |ui| footer(ui, dialog, current, busy, &mut action));
-            let room = ui.min_rect().bottom() - top + GAP;
-            ui.data_mut(|data| data.insert_temp(footer_id, room));
-        });
+        }
+        if current && dialog.is_copy() {
+            draw_review(ui, dialog, cx.model.names(), game, busy, footer_room);
+        }
+        current
+            })
+            .inner;
+        // The footer sits at the bottom, however tall the window is. The
+        // contents fill the window exactly: any shortfall is what egui
+        // resizes from when a side edge is dragged, shrinking the window.
+        let spare = ui.available_height() - footer_room;
+        ui.add_space(spare.max(0.0));
+        let top = ui.cursor().top();
+        popup_footer(ui, |ui| footer(ui, dialog, current, busy, &mut action));
+        let room = ui.min_rect().bottom() - top;
+        ui.data_mut(|data| data.insert_temp(footer_id, room));
+    });
+    if header_drag != Vec2::ZERO
+        && let Some(shown) = shown.as_ref()
+    {
+        let to = shown.response.rect.min + header_drag;
+        ctx.data_mut(|data| data.insert_temp(moved_id, to));
+        ctx.request_repaint();
+    }
     if dialog.copy.deciding {
         decide_for_each(ctx, dialog, game, &mut action);
     }
@@ -946,7 +978,10 @@ fn draw_review(
         gap(ui);
         let both = missing > 0 && conflicts > 0;
         // The boxes take the rest of the window's height.
-        let height = (ui.available_height() - footer_room - SLACK).max(MIN_BOXES_HEIGHT);
+        // Below them: the gap above the footer, at least the spacing egui
+        // adds after the boxes and after the window's body.
+        let below = GAP.max(2.0 * ui.spacing().item_spacing.y);
+        let height = (ui.available_height() - footer_room - below).max(MIN_BOXES_HEIGHT);
         let column = if both { ((ui.available_width() - GAP) / 2.0).floor() } else { ui.available_width() };
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
@@ -1085,18 +1120,27 @@ fn option_button(ui: &mut Ui, label: &str, hint: &str, selected: bool, enabled: 
         egui::FontSelection::Default,
         egui::Align::Min,
     );
-    RichText::new(format!("\n{hint}")).small().color(subtle_dark()).append_to(
+    // A little air between the name and its line.
+    RichText::new(format!("\n{hint}")).small().color(subtle_dark()).line_height(Some(18.0)).append_to(
         &mut job,
         &style,
         egui::FontSelection::Default,
         egui::Align::Min,
     );
+    // Roomier than a plain menu row, with a gap between options.
     let clicked = ui
-        .add_enabled(
-            enabled,
-            egui::Button::selectable(selected, job).min_size(Vec2::new(280.0, 0.0)),
-        )
-        .clicked();
+        .scope(|ui| {
+            ui.spacing_mut().button_padding = Vec2::new(10.0, 7.0);
+            let clicked = ui
+                .add_enabled(
+                    enabled,
+                    egui::Button::selectable(selected, job).min_size(Vec2::new(300.0, 0.0)),
+                )
+                .clicked();
+            ui.add_space(OPTION_GAP);
+            clicked
+        })
+        .inner;
     if clicked {
         close_menu(ui);
     }
