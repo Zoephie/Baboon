@@ -23,9 +23,9 @@ downloaded package. Its first dropdown says where you pick it from:
 - **Choose Folder**: a folder of tags, a download, or a whole kit. Paste a
   path, or use the folder button.
 - **Choose Tag**: one tag file.
-- **Open Editing Kit**: a folder or tag in a kit open in Baboon.
-- **Saved Editing Kit**: a folder or tag in a kit set up under Editing Kits
-  in Settings, open or not.
+- **Editing Kit**: a folder or tag in one of your editing kits of this
+  game: those open in Baboon, marked "open" and listed first, and those set
+  up under Editing Kits in Settings.
 
 For a folder or tag, the second dropdown is the game the tags are from. When
 Baboon knows it, from the kit they're in or from the tags themselves, it is
@@ -35,10 +35,9 @@ second dropdown picks the kit, and the path below is inside it: type one (it
 suggests paths in an open kit) or use the folder button, which opens in that
 kit. Your own kit can't be picked; hover it for why. The X clears the source.
 
-**Destination** says which kit the tags go into, and where in it. Its first
-dropdown lists the kits open in Baboon (**Open Editing Kit**) or the ones set
-up under Editing Kits (**Saved Editing Kit**); the second picks the kit,
-showing the one Port Tags is in. Picking another kit moves Port Tags there,
+**Destination** says which kit the tags go into, and where in it. Its
+dropdown shows the kit Port Tags is in and lists your other editing kits of
+the game, the open ones marked. Picking another kit moves Port Tags there,
 with the source and your choices kept. Below is the folder in the kit, as a
 path. It suggests a folder as you type; hover it for the full path. Use the
 folder button to pick one, or the X for the top of the tags folder.

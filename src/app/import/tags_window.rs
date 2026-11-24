@@ -660,7 +660,6 @@ pub(super) fn dispatch_import_action(dialog: &mut TagImportDialog, action: Impor
                 carry: PortCarry {
                     port_from: dialog.port_from,
                     source_kit: dialog.source_kit.clone(),
-                    into_saved: dialog.into_saved,
                 },
             });
         }

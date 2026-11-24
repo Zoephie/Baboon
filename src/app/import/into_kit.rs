@@ -110,9 +110,9 @@ pub(in crate::app) fn other_kits(model: &Model, from: usize) -> Vec<OtherKit> {
 }
 
 /// The kits of `game` for Port Tags' kit dropdowns, each once: those open
-/// in Baboon, or, when `saved`, those set up under Editing Kits and the
-/// game's own kit. A saved kit that is open is reached through its tab.
-pub(in crate::app) fn kits_of_game(model: &Model, game: GameId, saved: bool) -> Vec<OtherKit> {
+/// in Baboon first, then those set up under Editing Kits and the game's own
+/// kit that aren't open. An open kit's target is [`KitTarget::Open`].
+pub(in crate::app) fn kits_of_game(model: &Model, game: GameId) -> Vec<OtherKit> {
     fn push(kits: &mut Vec<OtherKit>, kit: OtherKit) {
         if !kits.iter().any(|seen| same_folder(&seen.tags, &kit.tags)) {
             kits.push(kit);
@@ -131,16 +131,13 @@ pub(in crate::app) fn kits_of_game(model: &Model, game: GameId, saved: bool) -> 
         })
         .collect();
     let mut kits = Vec::new();
-    if !saved {
-        for (index, root) in &open {
-            push(&mut kits, OtherKit {
-                name: crate::app::kits::kit_strip_label(&model.kits[*index]),
-                tags: root.clone(),
-                target: KitTarget::Open(model.kits[*index].id),
-                refusal: model.editing_kit_is_read_only(*index).then(|| READ_ONLY.to_owned()),
-            });
-        }
-        return kits;
+    for (index, root) in &open {
+        push(&mut kits, OtherKit {
+            name: crate::app::kits::kit_strip_label(&model.kits[*index]),
+            tags: root.clone(),
+            target: KitTarget::Open(model.kits[*index].id),
+            refusal: model.editing_kit_is_read_only(*index).then(|| READ_ONLY.to_owned()),
+        });
     }
     let opened = |tags: &Path| {
         open.iter()
@@ -540,7 +537,6 @@ impl Baboon {
         if let Some(carry) = pending.carry {
             dialog.port_from = carry.port_from;
             dialog.source_kit = carry.source_kit;
-            dialog.into_saved = carry.into_saved;
         }
         let Some(source) = pending.source else {
             return;
@@ -552,9 +548,9 @@ impl Baboon {
             let input = source.display().to_string();
             dialog.copied_from = Some((input, format!("From {from_name}")));
             if let Some(game) = GameId::from_id(&dialog.target_game) {
-                let kits = kits_of_game(&self.model, game, false);
+                let kits = kits_of_game(&self.model, game);
                 if let Some((kit, _)) = kit_holding(&kits, &source) {
-                    dialog.port_from = PortFrom::OpenKit;
+                    dialog.port_from = PortFrom::Kit;
                     dialog.source_kit = Some(kit.tags.clone());
                 }
             }
@@ -583,7 +579,6 @@ pub(in crate::app) struct PendingCopy {
 pub(in crate::app) struct PortCarry {
     pub(in crate::app) port_from: PortFrom,
     pub(in crate::app) source_kit: Option<PathBuf>,
-    pub(in crate::app) into_saved: bool,
 }
 
 #[cfg(test)]
@@ -655,29 +650,34 @@ mod tests {
             (source_kit(), LooseKit::new("into-kit-destination", "halo3_mcc"));
         let mut app = two_kits(&source, &destination);
         let game = GameId::from_id("halo3_mcc").unwrap();
-        // Open: both kits, the one Port Tags is in included.
-        assert_eq!(kits_of_game(&app.model, game, false).len(), 2);
-        // Saved: the game's own kit, reached through its tab when it is open.
+        // Both open kits, the one Port Tags is in included. The game's own
+        // kit is the open destination, so it is listed once, through its tab.
         app.model
             .prefs
             .editing_kit_paths
             .insert("halo3_mcc".to_owned(), destination.root.clone());
-        let saved = kits_of_game(&app.model, game, true);
-        assert_eq!(saved.len(), 1, "{saved:?}");
-        assert_eq!(saved[0].target, KitTarget::Open(app.model.kits[1].id));
+        let kits = kits_of_game(&app.model, game);
+        assert_eq!(kits.len(), 2, "{kits:?}");
+        assert_eq!(kits[1].target, KitTarget::Open(app.model.kits[1].id));
+        // A saved kit that isn't open follows the open ones.
+        let closed = LooseKit::new("into-kit-closed", "halo3_mcc");
+        app.model
+            .prefs
+            .editing_kit_paths
+            .insert("halo3_mcc".to_owned(), closed.root.clone());
+        let kits = kits_of_game(&app.model, game);
+        assert_eq!(kits.len(), 3, "{kits:?}");
+        assert_eq!(kits[2].target, KitTarget::Builtin(game));
 
-        // Port Tags opens listing the open kits here, as this kit isn't saved.
-        app.open_port_tags_dialog(None);
-        assert!(!dialog(&app).into_saved);
         // Choosing the other kit as the Destination moves Port Tags there,
-        // with the source and the panes' choices.
+        // with the source and the Source pane's choices.
+        app.open_port_tags_dialog(None);
         let carry = PortCarry {
-            port_from: PortFrom::OpenKit,
+            port_from: PortFrom::Kit,
             source_kit: Some(app.model.loaded_tags_root().unwrap()),
-            into_saved: true,
         };
         let picked = source.path("objects\\props");
-        app.port_into_kit(saved[0].target.clone(), Some(picked.clone()), None, carry.clone(), &ctx());
+        app.port_into_kit(kits[1].target.clone(), Some(picked.clone()), None, carry.clone(), &ctx());
         let moved = dialog(&app);
         assert_eq!(moved.kit, app.model.kits[1].id);
         assert_eq!(app.model.active_kit_id(), app.model.kits[1].id);
@@ -685,7 +685,6 @@ mod tests {
             PortCarry {
                 port_from: moved.port_from,
                 source_kit: moved.source_kit.clone(),
-                into_saved: moved.into_saved,
             },
             carry
         );
@@ -711,7 +710,7 @@ mod tests {
         assert_eq!(dialog.source_game_note, "From Halo 3");
         assert_eq!(dialog.destination_rel, "objects\\props");
         // The Source pane shows the kit the tags come from.
-        assert_eq!(dialog.port_from, PortFrom::OpenKit);
+        assert_eq!(dialog.port_from, PortFrom::Kit);
         assert_eq!(dialog.source_kit.as_deref(), Some(source.path("").as_path()));
     }
 

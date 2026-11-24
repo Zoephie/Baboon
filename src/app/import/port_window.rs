@@ -14,7 +14,7 @@ use super::tags_window::{ImportDialogAction, describe_file, dispatch_import_acti
 use crate::app::browser::bulk_rename::{RenameIcon, draw_item_row};
 use crate::app::editor::{TagPathCompletion, add_completing};
 use crate::app::import::copy_import::ConflictPolicy;
-use crate::app::import::into_kit::{OtherKit, kit_holding, kits_of_game};
+use crate::app::import::into_kit::{KitTarget, OtherKit, kit_holding, kits_of_game};
 use crate::core::folder_merge::Choice;
 use crate::core::game::GameFacts;
 use crate::core::kit_import::Clash;
@@ -271,21 +271,18 @@ pub(in crate::app) enum PortFrom {
     Folder,
     /// One tag file, by its path.
     Tag,
-    /// A folder or tag in a kit open in Baboon.
-    OpenKit,
-    /// A folder or tag in a kit set up under Editing Kits.
-    SavedKit,
+    /// A folder or tag in one of the game's editing kits, open or not.
+    Kit,
 }
 
 impl PortFrom {
-    const ALL: [PortFrom; 4] = [PortFrom::Folder, PortFrom::Tag, PortFrom::OpenKit, PortFrom::SavedKit];
+    const ALL: [PortFrom; 3] = [PortFrom::Folder, PortFrom::Tag, PortFrom::Kit];
 
     fn label(self) -> &'static str {
         match self {
             PortFrom::Folder => "Choose Folder",
             PortFrom::Tag => "Choose Tag",
-            PortFrom::OpenKit => OPEN_KIT,
-            PortFrom::SavedKit => SAVED_KIT,
+            PortFrom::Kit => "Editing Kit",
         }
     }
 
@@ -293,18 +290,14 @@ impl PortFrom {
         match self {
             PortFrom::Folder => "A folder of tags, a download, or a whole kit",
             PortFrom::Tag => "One tag file",
-            PortFrom::OpenKit => "A folder or tag in a kit open in Baboon",
-            PortFrom::SavedKit => "A folder or tag in a kit set up under Editing Kits",
+            PortFrom::Kit => "A folder or tag in one of your editing kits",
         }
     }
 
     pub(in crate::app) fn is_kit(self) -> bool {
-        matches!(self, PortFrom::OpenKit | PortFrom::SavedKit)
+        self == PortFrom::Kit
     }
 }
-
-const OPEN_KIT: &str = "Open Editing Kit";
-const SAVED_KIT: &str = "Saved Editing Kit";
 
 /// A full-width dropdown of a pane's modes: each option its name over a
 /// muted line saying what it does.
@@ -336,9 +329,9 @@ fn game_box(ui: &mut Ui, id: &str, game: &str, note: &str, enabled: bool, choice
 }
 
 /// A kit of `game`, with the game muted at its right; `None` until one is
-/// chosen. Returns the kit picked this frame. `this` is the kit Port Tags is
-/// in, which the Source can't pick.
-#[allow(clippy::too_many_arguments)]
+/// chosen. Its list is every editing kit of the game, the open ones first
+/// and marked "open". Returns the kit picked this frame. `this` is the kit
+/// Port Tags is in, which the Source can't pick.
 fn kit_box(
     ui: &mut Ui,
     id: &str,
@@ -346,7 +339,6 @@ fn kit_box(
     kits: &[OtherKit],
     chosen: Option<(&str, &Path)>,
     this: Option<&Path>,
-    saved: bool,
     enabled: bool,
 ) -> Option<OtherKit> {
     let mut picked = None;
@@ -364,13 +356,9 @@ fn kit_box(
             .show_ui(ui, |ui| {
                 if kits.is_empty() {
                     ui.label(
-                        RichText::new(if saved {
-                            "No kits of this game are set up under Editing Kits"
-                        } else {
-                            "No kits of this game are open"
-                        })
-                        .small()
-                        .color(subtle_dark()),
+                        RichText::new("No editing kits of this game are open or set up")
+                            .small()
+                            .color(subtle_dark()),
                     );
                 }
                 for kit in kits {
@@ -387,9 +375,25 @@ fn kit_box(
                     };
                     ui.add_enabled_ui(refusal.is_none(), |ui| {
                         let icon = game_icon(ui, game);
+                        let mut label = egui::text::LayoutJob::default();
+                        let style = ui.style().clone();
+                        RichText::new(&kit.name).append_to(
+                            &mut label,
+                            &style,
+                            egui::FontSelection::Default,
+                            egui::Align::Center,
+                        );
+                        if matches!(kit.target, KitTarget::Open(_)) {
+                            RichText::new("   open").small().color(subtle_dark()).append_to(
+                                &mut label,
+                                &style,
+                                egui::FontSelection::Default,
+                                egui::Align::Center,
+                            );
+                        }
                         let mut current = selected;
                         if ui
-                            .selectable_value_with_image(&mut current, true, icon, kit.name.as_str())
+                            .selectable_value_with_image(&mut current, true, icon, label)
                             .on_hover_text(&hover)
                             .on_disabled_hover_text(&hover)
                             .clicked()
@@ -450,7 +454,7 @@ fn switch_source(dialog: &mut TagImportDialog, cx: &Ctx, to: PortFrom, action: &
         return;
     }
     let kits = GameId::from_id(&dialog.target_game)
-        .map(|game| kits_of_game(cx.model, game, to == PortFrom::SavedKit))
+        .map(|game| kits_of_game(cx.model, game))
         .unwrap_or_default();
     let holding = (!input.is_empty())
         .then(|| kit_holding(&kits, Path::new(&input)))
@@ -494,8 +498,7 @@ fn source_panel(
     let game = GameId::from_id(&dialog.target_game);
     let kit_mode = dialog.port_from.is_kit();
     if kit_mode {
-        let saved = dialog.port_from == PortFrom::SavedKit;
-        let kits = game.map(|game| kits_of_game(cx.model, game, saved)).unwrap_or_default();
+        let kits = game.map(|game| kits_of_game(cx.model, game)).unwrap_or_default();
         let chosen = dialog.source_kit.as_deref().map(|tags| {
             let name = kits
                 .iter()
@@ -511,7 +514,6 @@ fn source_panel(
             &kits,
             chosen.as_ref().map(|(name, tags)| (name.as_str(), *tags)),
             Some(&dialog.target_tags_root),
-            saved,
             !busy,
         );
         if let Some(kit) = picked {
@@ -713,19 +715,8 @@ fn destination_panel(
 ) -> bool {
     ui.label(RichText::new("Destination").strong());
     ui.add_space(4.0);
-    let mut saved = dialog.into_saved;
-    mode_box(ui, "port_tags_into", if saved { SAVED_KIT } else { OPEN_KIT }, !busy, |ui| {
-        if option_button(ui, OPEN_KIT, "A kit open in Baboon", !saved, true) {
-            saved = false;
-        }
-        if option_button(ui, SAVED_KIT, "A kit set up under Editing Kits", saved, true) {
-            saved = true;
-        }
-    });
-    dialog.into_saved = saved;
-    ui.add_space(6.0);
     let kits = GameId::from_id(&dialog.target_game)
-        .map(|game| kits_of_game(cx.model, game, saved))
+        .map(|game| kits_of_game(cx.model, game))
         .unwrap_or_default();
     let this_name = kits
         .iter()
@@ -749,7 +740,6 @@ fn destination_panel(
         &kits,
         Some((&this_name, &root)),
         None,
-        saved,
         !busy,
     ) {
         *action = Some(ImportDialogAction::PortInto(kit.target));

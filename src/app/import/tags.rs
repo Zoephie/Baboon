@@ -7,7 +7,6 @@
 
 use super::*;
 use super::port_window::PortFrom;
-use crate::core::tag_key::key_identity;
 use blam_tags::classic::{ClassicEngine, ClassicHeader};
 
 /// What a source path turned out to be, measured on a worker.
@@ -313,8 +312,6 @@ pub(in crate::app) struct TagImportDialog {
     pub(in crate::app) source_kit: Option<PathBuf>,
     /// The source's path inside `source_kit`, as typed.
     pub(in crate::app) source_rel: String,
-    /// Port Tags' Destination lists the saved kits rather than the open ones.
-    pub(in crate::app) into_saved: bool,
 }
 
 impl TagImportDialog {
@@ -543,13 +540,7 @@ impl Baboon {
         let base = destination_rel
             .map(|rel| normalize_import_rel(&rel))
             .unwrap_or_default();
-        // The Destination pane lists the saved kits when this kit is one.
-        let into_saved = GameId::from_id(&target_game).is_some_and(|game| {
-            let key = key_identity(&target_tags_root.to_string_lossy());
-            kits_of_game(&self.model, game, true)
-                .iter()
-                .any(|kit| key_identity(&kit.tags.to_string_lossy()) == key)
-        });
+
         self.dialogs.open(TagImportDialog {
             kit: self.model.active_kit_id(),
             target_game,
@@ -580,7 +571,6 @@ impl Baboon {
             port_from: PortFrom::default(),
             source_kit: None,
             source_rel: String::new(),
-            into_saved,
         });
     }
 
