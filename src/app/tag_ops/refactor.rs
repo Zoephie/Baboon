@@ -2318,6 +2318,62 @@ mod tests {
         assert_eq!(fs::read(&broken).unwrap(), bytes, "the broken tag is untouched");
     }
 
+    /// A tag Baboon can't read that doesn't name the moving tag is skipped:
+    /// one bad tag elsewhere in the kit doesn't block every move.
+    #[test]
+    fn an_unreadable_tag_that_names_nothing_moved_does_not_stop_the_rename() {
+        let kit = kit("refactor-unrelated-unreadable");
+        kit.write_mcc("levels\\test\\unrelated", "model", |_| {});
+        let entries = kit.entries();
+        let index = kit.index();
+        // Corrupted after indexing, as above, and forgotten by the index, as
+        // a tag that never read would be.
+        let broken = kit.path("levels\\test\\unrelated.model");
+        let mut bytes = fs::read(&broken).unwrap();
+        bytes.extend_from_slice(b"not part of the tag");
+        fs::write(&broken, &bytes).unwrap();
+        let mut index = index;
+        index.clear_tag(&kit.key("levels\\test\\unrelated.model"));
+        let entry = entries
+            .iter()
+            .find(|entry| entry.display_path == RENDER)
+            .unwrap()
+            .clone();
+        assert!(
+            entries.iter().any(|entry| entry.display_path == r"levels\test\unrelated.model"),
+            "the broken tag is listed"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        let result = run_tag_rename_job(
+            kit.root.clone(),
+            entry,
+            "objects\\props\\crate2".to_owned(),
+            "Renaming tag".to_owned(),
+            kit.names(),
+            Some(GameId::Halo3),
+            entries,
+            Some(index),
+            &tx,
+        );
+
+        assert!(result.is_ok(), "{:?}", result.err());
+        assert!(kit.path("objects\\props\\crate2.render_model").is_file());
+        assert_eq!(render_reference(&kit, USER).as_deref(), Some("objects\\props\\crate2"));
+        assert_eq!(fs::read(&broken).unwrap(), bytes, "the broken tag is untouched");
+        let lines: Vec<_> = rx
+            .try_iter()
+            .filter_map(|message| match message {
+                WorkerMessage::TerminalLine(line) => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            lines.iter().any(|line| line.contains("Skipped 1 tag(s)") && line.contains("unrelated.model")),
+            "{lines:?}"
+        );
+    }
+
     #[test]
     fn renaming_a_folder_moves_its_tags_and_rewrites_referrers_outside_it() {
         let kit = kit("refactor-rename-folder");

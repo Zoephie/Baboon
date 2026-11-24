@@ -373,14 +373,36 @@ fn run_batch(
                 tx,
                 &cancelled,
             )?;
-        if let Some(entry) = all_before
+        // A tag Baboon can't read (a damaged file, or a layout it doesn't
+        // know yet) matters only if it could name a tag that moves: it would
+        // be left pointing at the old place. Its raw bytes are searched for
+        // those paths. One that names them, or can't even be opened, stops
+        // the move; the rest are skipped, so one bad tag elsewhere in the kit
+        // doesn't block every move. A copy changes no outside reference.
+        let unread: Vec<_> = all_before
             .iter()
-            .find(|entry| !index.contains_tag(&entry.key))
-        {
-            return Err(format!(
-                "Couldn't read {} to check its references, so no files changed. Fix or remove that tag, then try again.",
-                entry.display_path
-            ));
+            .filter(|entry| !index.contains_tag(&entry.key))
+            .collect();
+        if moving && !unread.is_empty() {
+            let needles = moving_reference_needles(&all_before, &roots, &names);
+            if let Some(entry) = unread.iter().find(|entry| {
+                matches!(&entry.location, TagEntryLocation::LooseFile(path)
+                    if fs::read(path).map_or(true, |bytes| {
+                        bytes_contain_any_ascii_case_insensitive(&bytes, &needles)
+                    }))
+            }) {
+                return Err(format!(
+                    "Baboon can't read {}, and it may refer to the tags being moved, so no files changed. Fix or remove that tag, then try again.",
+                    entry.display_path
+                ));
+            }
+            if rebuilds == 0 {
+                let _ = tx.send(WorkerMessage::TerminalLine(format!(
+                    "Skipped {} tag(s) Baboon can't read, such as {}; none of them name the tags being moved.",
+                    unread.len(),
+                    unread[0].display_path
+                )));
+            }
         }
         // Inventory already hashes the reviewed source/destination trees. Only
         // their possible referrers need content hashes, not every tag payload
@@ -1261,6 +1283,26 @@ mod tests {
             Some("levels_\\props\\crate")
         );
     }
+}
+
+/// The reference paths of every tag under the moved `roots`, lowercased, as
+/// raw-byte needles: what a tag that names one of them would hold.
+fn moving_reference_needles(
+    entries: &[TagEntry],
+    roots: &[(PathBuf, PathBuf)],
+    names: &TagNameIndex,
+) -> Vec<Vec<u8>> {
+    let mut seen = HashSet::new();
+    entries
+        .iter()
+        .filter(|entry| {
+            matches!(&entry.location, TagEntryLocation::LooseFile(path)
+                if roots.iter().any(|(source, _)| path.starts_with(source)))
+        })
+        .filter_map(|entry| dependency_entry_reference_path(entry, names))
+        .map(|path| path.to_ascii_lowercase().into_bytes())
+        .filter(|needle| !needle.is_empty() && seen.insert(needle.clone()))
+        .collect()
 }
 
 fn rewrite_transactional(

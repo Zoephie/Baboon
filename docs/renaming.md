@@ -71,6 +71,12 @@ renamed folders; each referring tag appears once. An unavailable or incomplete r
 clearly marked. References are checked again and updated automatically when the
 rename runs.
 
+A tag Baboon can't read (a damaged file, say) doesn't stop a rename or move
+elsewhere in the kit. Its raw contents are searched for the paths of the tags
+that move: if it names none of them it is skipped, and the terminal says how
+many were. If it may name one, nothing changes and the message says which tag
+to fix or remove, since a move would leave it pointing at the old place.
+
 Background index refreshes preserve the Bulk Rename form and its known-reference
 list. A reference rebuild keeps the last known list until the new index is
 ready; Rename checks the current index again before changing files.
