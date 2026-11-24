@@ -145,6 +145,33 @@ pub(in crate::app) fn kit_tab_drop(
     drag: &crate::app::browser::drag_move::DraggedItems,
     target: KitId,
 ) -> Result<(String, PathBuf), String> {
+    kit_drop(model, drag, target).map(|(name, source)| (format!("Copy to {name}"), source))
+}
+
+/// While a browser drag is under way, what dropping it into each other open
+/// kit would do, for that kit's folders to show before the panes draw:
+/// they can't reach the model. Once a frame, before the kits draw.
+pub(in crate::app) fn note_kit_drops(model: &Model, ctx: &egui::Context) {
+    let Some(drag) = egui::DragAndDrop::payload::<crate::app::browser::drag_move::DraggedItems>(ctx)
+    else {
+        return;
+    };
+    let verdicts = model
+        .kits
+        .iter()
+        .filter(|kit| kit.id != drag.kit)
+        .map(|kit| (kit.id, kit_drop(model, &drag, kit.id)))
+        .collect();
+    crate::app::browser::drag_move::set_kit_drops(ctx, verdicts);
+}
+
+/// Whether a browser drag can be copied into open kit `target`: that kit's
+/// name and the tag or folder to copy, or why it can't.
+fn kit_drop(
+    model: &Model,
+    drag: &crate::app::browser::drag_move::DraggedItems,
+    target: KitId,
+) -> Result<(String, PathBuf), String> {
     let from = model
         .kit_index(drag.kit)
         .ok_or_else(|| "The kit these came from has closed".to_owned())?;
@@ -163,10 +190,7 @@ pub(in crate::app) fn kit_tab_drop(
     let [item] = drag.items.as_slice() else {
         return Err("Drop one tag or folder at a time".into());
     };
-    Ok((
-        format!("Copy to {}", kit.name),
-        root.join(tag_path::to_relative(&item.path)),
-    ))
+    Ok((kit.name, root.join(tag_path::to_relative(&item.path))))
 }
 
 /// Copy to Another Kit: a tag or folder of the kit it was opened from, and
@@ -244,6 +268,7 @@ impl Dialog for CopyToKitDialog {
             });
         if let Some(target) = chosen {
             cx.send(ImportCommand::CopyIntoKit {
+                from: self.kit,
                 target,
                 source: self.source.clone(),
                 destination_base: None,
@@ -278,18 +303,22 @@ impl Baboon {
         });
     }
 
-    /// Open Import Tags in `target` with `source` picked, opening the kit
-    /// first if it isn't. `destination_base` puts the tags inside that
-    /// folder of the kit; `None` keeps their own path.
+    /// Open Import Tags in `target` with `source`, from kit `from`, picked,
+    /// opening the kit first if it isn't. `destination_base` puts the tags
+    /// inside that folder of the kit; `None` keeps their own path.
     pub(in crate::app) fn copy_into_kit(
         &mut self,
+        from: KitId,
         target: KitTarget,
         source: PathBuf,
         destination_base: Option<String>,
         ctx: &egui::Context,
     ) {
-        let from = self.model.kits[self.model.active].id;
-        let from_name = crate::app::kits::kit_strip_label(&self.model.kits[self.model.active]);
+        let Some(from_index) = self.model.kit_index(from) else {
+            self.model.status = "The kit these came from has closed".to_owned();
+            return;
+        };
+        let from_name = crate::app::kits::kit_strip_label(&self.model.kits[from_index]);
         let pending = PendingCopy {
             kit: from,
             source,
@@ -364,7 +393,8 @@ impl Baboon {
         };
         let target = kit.target.clone();
         let ctx = self.egui_ctx.clone();
-        self.copy_into_kit(target, source.clone(), Some(rel), &ctx);
+        let from = self.model.active_kit_id();
+        self.copy_into_kit(from, target, source.clone(), Some(rel), &ctx);
     }
 
     /// After asking for a kit to open: Import Tags now if it was already
@@ -502,7 +532,8 @@ mod tests {
         app.open_copy_to_kit(Path::new("objects\\props"));
         assert!(app.dialogs.get::<CopyToKitDialog>().is_some());
         let target = KitTarget::Open(app.model.kits[1].id);
-        app.copy_into_kit(target, source.path("objects\\props"), None, &ctx());
+        let from = app.model.kits[0].id;
+        app.copy_into_kit(from, target, source.path("objects\\props"), None, &ctx());
         assert_eq!(app.model.active, 1, "the destination kit comes forward");
         pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
         let dialog = dialog(&app);
@@ -553,6 +584,105 @@ mod tests {
             kit_tab_drop(&app.model, &drag(&[("objects", true)]), app.model.kits[2].id).unwrap_err(),
             "Drop onto a kit of the same game"
         );
+    }
+
+    /// A folder dragged from one kit onto a folder of another kit open beside
+    /// it opens that kit's Import Tags, with the destination inside the folder
+    /// it was dropped on. Several items, or a kit of another game, are
+    /// refused there, as on a kit tab.
+    #[test]
+    fn a_drag_onto_another_kits_folder_copies_into_that_folder() {
+        use crate::app::browser::BrowserAction;
+        use crate::app::browser::drag_move::{DraggedItem, DraggedItems, drop_target};
+        let (source, destination, other) = (
+            source_kit(),
+            LooseKit::new("into-kit-destination", "halo3_mcc"),
+            LooseKit::new("into-kit-other-game", "haloreach_mcc"),
+        );
+        let mut app = two_kits(&source, &destination);
+        app.add_kit();
+        other.install(&mut app);
+        app.focus_kit(0);
+        let (from, into, elsewhere) =
+            (app.model.kits[0].id, app.model.kits[1].id, app.model.kits[2].id);
+        let drag = |paths: &[&str]| DraggedItems {
+            kit: from,
+            pane: String::new(),
+            items: paths
+                .iter()
+                .map(|path| DraggedItem {
+                    key: String::new(),
+                    path: (*path).to_owned(),
+                    folder: true,
+                })
+                .collect(),
+            tag: None,
+        };
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(50.0));
+        // Hover `kit`'s `objects\shared` with `items` and let go: the label
+        // beside the pointer and the action it gives.
+        let drop = |items: DraggedItems, kit: KitId| {
+            let mut action = None;
+            let _ = crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput {
+                    events: vec![
+                        egui::Event::PointerMoved(egui::pos2(10.0, 10.0)),
+                        egui::Event::PointerButton {
+                            pos: egui::pos2(10.0, 10.0),
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::DragAndDrop::set_payload(ui.ctx(), items.clone());
+                    note_kit_drops(&app.model, ui.ctx());
+                    action = drop_target(
+                        ui.ctx(),
+                        ui.painter(),
+                        true,
+                        rect,
+                        kit,
+                        Path::new("objects/shared"),
+                        true,
+                    );
+                },
+            );
+            let hint = crate::app::browser::drag_move::hint_this_frame(&ctx);
+            (hint, action)
+        };
+
+        let (hint, action) = drop(drag(&["objects\\props"]), into);
+        let hint = hint.expect("labelled").expect("allowed");
+        assert!(hint.starts_with("Copy to shared in "), "{hint}");
+        let Some(BrowserAction::CopyFromKit { from: dragged_from, source: copied, folder }) = action
+        else {
+            panic!("no copy");
+        };
+        assert_eq!(dragged_from, from);
+        assert_eq!(copied, source.path("objects\\props"));
+        let (hint, action) = drop(drag(&["objects\\props", "objects"]), into);
+        assert_eq!(hint, Some(Err("Drop one tag or folder at a time".to_owned())));
+        assert!(action.is_none());
+        let (hint, _) = drop(drag(&["objects\\props"]), elsewhere);
+        assert_eq!(hint, Some(Err("Drop onto a kit of the same game".to_owned())));
+
+        // As the browser sends it: to the kit dropped on, which comes forward.
+        app.focus_kit(1);
+        app.handle_browser_action(
+            BrowserAction::CopyFromKit { from, source: copied, folder },
+            ctx.clone(),
+        );
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        let dialog = dialog(&app);
+        assert_eq!(dialog.kit, app.model.kits[1].id);
+        assert!(dialog.is_copy());
+        assert_eq!(dialog.source_game_note, "From Halo 3");
+        assert_eq!(dialog.destination_rel, "objects\\shared\\props");
     }
 
     #[test]

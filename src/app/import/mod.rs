@@ -69,9 +69,9 @@ pub(in crate::app) enum ImportCommand {
     CheckCopy,
     /// Import Tags, same game: stop copying and put the kit back.
     CancelCopy,
-    /// Open Import Tags in another kit with `source` picked, opening that
-    /// kit first if it isn't.
-    CopyIntoKit { target: KitTarget, source: PathBuf, destination_base: Option<String> },
+    /// Open Import Tags in another kit with `source`, from kit `from`,
+    /// picked, opening that kit first if it isn't.
+    CopyIntoKit { from: KitId, target: KitTarget, source: PathBuf, destination_base: Option<String> },
     /// Import into containers: preview the conversion of the chosen tag.
     AnalyzeTag,
     /// Import into containers: bring the tag in.
@@ -97,8 +97,8 @@ impl Baboon {
             ImportCommand::AcceptHeldBack => self.accept_held_back_imports(),
             ImportCommand::CheckCopy => self.check_copy_import(),
             ImportCommand::CancelCopy => self.cancel_copy_import(),
-            ImportCommand::CopyIntoKit { target, source, destination_base } => {
-                self.copy_into_kit(target, source, destination_base, &ctx)
+            ImportCommand::CopyIntoKit { from, target, source, destination_base } => {
+                self.copy_into_kit(from, target, source, destination_base, &ctx)
             }
             ImportCommand::AnalyzeTag => self.analyze_import_conversion(),
             ImportCommand::ConfirmTag => self.confirm_import_tag(),

@@ -27,6 +27,11 @@ the other kit with the tags already picked:
 - **Drag** a tag or folder from Flat view onto another kit's tab. One item
   at a time; the label beside the pointer says where it goes, or why it
   can't (another game, a read-only kit).
+- With two kits side by side, **drag** a tag or folder from Flat view onto
+  a folder in the other kit (a folder row, a folder tab, or the open space
+  of a Flat view showing it). The label says "Copy to shared in Halo 3",
+  and the destination starts inside that folder. Holding Ctrl makes no
+  difference: between kits it is always a copy.
 - **Copy To** on a folder, or **Copy** on a selection, with a folder picked
   inside another kit: the tags land in that folder.
 

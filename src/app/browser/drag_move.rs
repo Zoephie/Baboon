@@ -4,6 +4,9 @@
 //! the same Move or Copy as the selection menu, with the folder already
 //! chosen, so Move Selected Items? (or Copy's review) still asks first.
 //!
+//! Dropped on a folder of another kit open beside it, one tag or folder is
+//! copied in through that kit's Import Tags instead (`import::into_kit`).
+//!
 //! A drag of one tag still fills tag reference fields, Sapien's palettes and
 //! Guerilla, which take [`DraggedTagRef`]; see [`dragged_tag`].
 use super::*;
@@ -154,18 +157,14 @@ fn is_copy(ctx: &egui::Context) -> bool {
 /// Not shown: every drag starts there, so the folder simply isn't a target.
 const ALREADY_HERE: &str = "Already in this folder";
 
-/// What dropping `drag` into `folder` (relative, `\`-separated) of `kit`
-/// would do: the label beside the pointer, or why it can't.
+/// What dropping `drag` into `folder` (relative, `\`-separated) of its own
+/// kit would do: the label beside the pointer, or why it can't.
 pub(super) fn verdict(
     drag: &DraggedItems,
-    kit: KitId,
     folder: &str,
     writable: bool,
     copy: bool,
 ) -> Result<String, String> {
-    if drag.kit != kit {
-        return Err("Drop onto this kit's tab to copy it into this kit".into());
-    }
     if !writable {
         return Err("This kit can't be changed".into());
     }
@@ -194,6 +193,50 @@ pub(super) fn verdict(
         "{} to {target}",
         if copy { "Copy" } else { "Move" }
     ))
+}
+
+/// What dropping a drag from another kit into each open kit would do, as
+/// [`crate::app::import::note_kit_drops`] worked it out this frame: that
+/// kit's name and the tag or folder to copy, or why it can't.
+#[derive(Clone)]
+struct KitDrops {
+    frame: u64,
+    verdicts: HashMap<KitId, Result<(String, PathBuf), String>>,
+}
+
+fn kit_drops_id() -> egui::Id {
+    egui::Id::unique("browser_kit_drops")
+}
+
+/// Record this frame's [`KitDrops`], before the kits draw.
+pub(in crate::app) fn set_kit_drops(
+    ctx: &egui::Context,
+    verdicts: HashMap<KitId, Result<(String, PathBuf), String>>,
+) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| data.insert_temp(kit_drops_id(), KitDrops { frame, verdicts }));
+}
+
+/// What dropping this frame's drag, from another kit, into `folder` of
+/// `kit` does: the label and the tag or folder to copy there, or why it
+/// can't.
+fn kit_verdict(
+    ctx: &egui::Context,
+    kit: KitId,
+    folder: &str,
+) -> Result<(String, PathBuf), String> {
+    let frame = ctx.cumulative_frame_nr();
+    let (name, source) = ctx
+        .data(|data| data.get_temp::<KitDrops>(kit_drops_id()))
+        .filter(|drops| drops.frame == frame)
+        .and_then(|drops| drops.verdicts.get(&kit).cloned())
+        .unwrap_or_else(|| Err("Drop onto a kit of the same game".into()))?;
+    let target = if folder.is_empty() {
+        "the tags folder".to_owned()
+    } else {
+        tag_path::name(folder).to_owned()
+    };
+    Ok((format!("Copy to {target} in {name}"), source))
 }
 
 /// The gap between the drag's two tooltips (what is dragged, and where it
@@ -232,6 +275,14 @@ fn hint_id() -> egui::Id {
     egui::Id::unique("browser_drop_hint")
 }
 
+/// The label a target gave the drag, if one did: what dropping does, or why
+/// it can't.
+#[cfg(test)]
+pub(in crate::app) fn hint_this_frame(ctx: &egui::Context) -> Option<Result<String, String>> {
+    ctx.data(|data| data.get_temp::<Hint>(hint_id()))
+        .and_then(|hint| hint.verdict)
+}
+
 /// Make `rect` a drop target for Flat view drags: into `folder` of `kit`.
 /// `over` says whether the pointer is over it (`Ui::rect_contains_pointer`,
 /// or a tab's own response), so no extra widget sits over the rows.
@@ -259,7 +310,16 @@ pub(in crate::app) fn drop_target(
     let drag = egui::DragAndDrop::payload::<DraggedItems>(ctx)?;
     let copy = is_copy(ctx);
     let folder_text = folder_path(folder);
-    let verdict = verdict(&drag, kit, &folder_text, writable, copy);
+    // From another kit: copied in through its Import Tags, whatever Ctrl says.
+    let mut copy_from = None;
+    let verdict = if drag.kit != kit {
+        kit_verdict(ctx, kit, &folder_text).map(|(label, source)| {
+            copy_from = Some(source);
+            label
+        })
+    } else {
+        verdict(&drag, &folder_text, writable, copy)
+    };
     // The items' own folder is no target at all: no outline, no reason, and
     // a release there does nothing. It still claims the frame, so the pane
     // behind its row (showing the folder above) doesn't take the drop and
@@ -301,6 +361,13 @@ pub(in crate::app) fn drop_target(
     let drag = egui::DragAndDrop::take_payload::<DraggedItems>(ctx)?;
     if !allowed {
         return None;
+    }
+    if let Some(source) = copy_from {
+        return Some(BrowserAction::CopyFromKit {
+            from: drag.kit,
+            source,
+            folder: folder.to_path_buf(),
+        });
     }
     Some(BrowserAction::DropItems {
         pane: drag.pane.clone(),
@@ -749,40 +816,36 @@ mod tests {
         ]);
         let covenant = r"objects\characters\covenant";
         assert_eq!(
-            verdict(&one, KitId(1), covenant, true, false).unwrap(),
+            verdict(&one, covenant, true, false).unwrap(),
             "Move to covenant"
         );
         assert_eq!(
-            verdict(&some, KitId(1), covenant, true, true).unwrap(),
+            verdict(&some, covenant, true, true).unwrap(),
             "Copy to covenant"
         );
         assert_eq!(
-            verdict(&some, KitId(1), "", true, false).unwrap(),
+            verdict(&some, "", true, false).unwrap(),
             "Move to the tags folder"
         );
         assert_eq!(
-            verdict(&one, KitId(2), covenant, true, false).unwrap_err(),
-            "Drop onto this kit's tab to copy it into this kit"
-        );
-        assert_eq!(
-            verdict(&one, KitId(1), covenant, false, false).unwrap_err(),
+            verdict(&one, covenant, false, false).unwrap_err(),
             "This kit can't be changed"
         );
         for inside in [r"objects\characters\grunt", r"OBJECTS\characters\grunt\ai"] {
             assert_eq!(
-                verdict(&some, KitId(1), inside, true, false).unwrap_err(),
+                verdict(&some, inside, true, false).unwrap_err(),
                 "A folder can't go inside itself"
             );
         }
         // A folder whose name merely starts the same is somewhere else.
-        assert!(verdict(&some, KitId(1), r"objects\characters\grunt_v2", true, false).is_ok());
+        assert!(verdict(&some, r"objects\characters\grunt_v2", true, false).is_ok());
         let here = r"objects\characters";
         assert_eq!(
-            verdict(&some, KitId(1), here, true, false).unwrap_err(),
+            verdict(&some, here, true, false).unwrap_err(),
             ALREADY_HERE
         );
         assert_eq!(
-            verdict(&some, KitId(1), here, true, true).unwrap(),
+            verdict(&some, here, true, true).unwrap(),
             "Copy to characters",
             "copying in place duplicates"
         );

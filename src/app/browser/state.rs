@@ -56,6 +56,13 @@ pub(in crate::app) enum BrowserAction {
     CopyToAnotherKit {
         rel_path: PathBuf,
     },
+    /// A tag or folder of kit `from`, at `source` on disk, dropped on
+    /// `folder` (relative) of this kit: copied in through Import Tags.
+    CopyFromKit {
+        from: KitId,
+        source: PathBuf,
+        folder: PathBuf,
+    },
     /// Show this loose folder in File Explorer. Loose only: a container folder
     /// is a path inside a pak, with no directory to open.
     OpenLooseFolderInExplorer {

@@ -361,7 +361,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
         // through this kit's Import Tags.
         let ctx = &button_response.ctx;
         let mut source = None;
-        if crate::app::browser::drag_move::kit_tab_target(
+        if let Some(drag) = crate::app::browser::drag_move::kit_tab_target(
             ctx,
             &ctx.layer_painter(button_response.layer_id),
             button_response.contains_pointer(),
@@ -374,10 +374,10 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
                 })
             },
         )
-        .is_some()
             && let Some(source) = source
         {
             self.cx.send(crate::app::import::ImportCommand::CopyIntoKit {
+                from: drag.kit,
                 target: crate::app::import::KitTarget::Open(*kit_id),
                 source,
                 destination_base: None,

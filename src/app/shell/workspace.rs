@@ -45,6 +45,9 @@ impl Baboon {
         draw_terminal_panel(&cx!(self, ctx), ui, &mut self.kit_tools, &mut self.views[active]);
         set_window_work_area(ctx, ui.available_rect_before_wrap());
 
+        // Before the kits draw: their folders can't reach the model to say
+        // whether a drag from another kit can be copied in.
+        crate::app::import::note_kit_drops(&self.model, ctx);
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(chrome_bar()).inner_margin(egui::Margin {
                 top: 6, ..egui::Margin::ZERO
