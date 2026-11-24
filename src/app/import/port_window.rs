@@ -28,6 +28,8 @@ const GAP: f32 = 12.0;
 const PANEL_MARGIN: f32 = 12.0;
 /// The space between a path box and its buttons.
 const PATH_ROW_SPACING: f32 = 4.0;
+/// The space above and below a box's footer, inside its band.
+const FOOTER_PADDING: f32 = 8.0;
 /// Added to the window's own margin, so the sections sit about 10 points in
 /// from its edges.
 const BODY_INSET: i8 = 4;
@@ -998,9 +1000,10 @@ fn box_row(
     response.on_hover_text(hover);
 }
 
-/// A box with a title, a line under it, scrolling rows, and a footer: a
-/// hint at the left and a dropdown at the right. It fills the height it is
-/// given, so the two boxes line up and the rows get the room.
+/// A box with a title, a line under it, scrolling rows, and a footer band
+/// like the window's own: a hint at the left and a dropdown at the right.
+/// It fills the height it is given, so the two boxes line up and the rows
+/// get the room.
 fn list_box(
     ui: &mut Ui,
     id: &str,
@@ -1010,33 +1013,57 @@ fn list_box(
     mut draw_row: impl FnMut(&mut Ui, usize),
     footer: impl FnOnce(&mut Ui),
 ) {
-    panel(ui, |ui| {
-        ui.set_min_height(ui.available_height());
-        ui.label(RichText::new(title).strong());
-        ui.label(RichText::new(subtitle).italics().small().color(subtle_dark()));
-        ui.add_space(6.0);
-        // The footer from the bottom up; the rows fill what is left.
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.horizontal(footer);
-            ui.separator();
-            ui.add_space(8.0);
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                let height = ui.available_height().max(ROW_HEIGHT);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                crate::app::ScrollArea::vertical()
-                    .id_salt(id)
-                    .auto_shrink([false, false])
-                    .min_scrolled_height(height)
-                    .max_height(height)
-                    .show_rows(ui, ROW_HEIGHT, rows, |ui, visible| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for row in visible {
-                            draw_row(ui, row);
-                        }
-                    });
+    // Painted first, so it sits under the box's border and the footer.
+    let band = ui.painter().add(egui::Shape::Noop);
+    let stroke = Stroke::new(1.0, foundation_block_edge());
+    let mut footer_top = 0.0;
+    let frame = egui::Frame::NONE
+        .stroke(stroke)
+        .corner_radius(crate::app::editor::fields::FOUNDATION_CONTAINER_RADIUS)
+        .inner_margin(egui::Margin {
+            left: PANEL_MARGIN as i8,
+            right: PANEL_MARGIN as i8,
+            top: PANEL_MARGIN as i8,
+            bottom: FOOTER_PADDING as i8,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(ui.available_height());
+            ui.label(RichText::new(title).strong());
+            ui.label(RichText::new(subtitle).italics().small().color(subtle_dark()));
+            ui.add_space(6.0);
+            // The footer from the bottom up; the rows fill what is left.
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                footer_top = ui.horizontal(footer).response.rect.top();
+                ui.add_space(2.0 * FOOTER_PADDING);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    let height = ui.available_height().max(ROW_HEIGHT);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    crate::app::ScrollArea::vertical()
+                        .id_salt(id)
+                        .auto_shrink([false, false])
+                        .min_scrolled_height(height)
+                        .max_height(height)
+                        .show_rows(ui, ROW_HEIGHT, rows, |ui, visible| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for row in visible {
+                                draw_row(ui, row);
+                            }
+                        });
+                });
             });
         });
-    });
+    let outer = frame.response.rect.shrink(stroke.width);
+    let inner = egui::Rect::from_min_max(egui::pos2(outer.left(), footer_top - FOOTER_PADDING), outer.max);
+    crate::app::ui_kit::paint_frame_band(
+        ui,
+        band,
+        inner,
+        crate::app::editor::fields::FOUNDATION_CONTAINER_RADIUS.into(),
+        stroke,
+        foundation_block_bar(),
+        false,
+    );
 }
 
 /// A dropdown option: its name, and a muted line under it saying what it
