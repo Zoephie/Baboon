@@ -139,6 +139,37 @@ fn game_name(id: &str) -> String {
     GameId::from_id(id).map_or_else(|| id.to_owned(), |game| game.display_name().to_owned())
 }
 
+/// A game's name led by its badge. The badges are placeholders (a short
+/// label on one colour) until each game has a small engine icon.
+fn game_label(ui: &Ui, id: &str) -> egui::text::LayoutJob {
+    let badge = match GameId::from_id(id) {
+        Some(GameId::HaloCe) => "CE",
+        Some(GameId::Halo2) => "2",
+        Some(GameId::Halo2Amp) => "2A",
+        Some(GameId::Halo3) => "3",
+        Some(GameId::Halo3Odst) => "OD",
+        Some(GameId::HaloReach) => "R",
+        Some(GameId::Halo4) => "4",
+        Some(GameId::CampaignEvolved) => "EV",
+        None => "?",
+    };
+    let mut job = egui::text::LayoutJob::default();
+    let style = ui.style().clone();
+    RichText::new(format!(" {badge} "))
+        .small()
+        .strong()
+        .color(game_badge_text())
+        .background_color(game_badge_fill())
+        .append_to(&mut job, &style, egui::FontSelection::Default, egui::Align::Center);
+    RichText::new(format!("  {}", game_name(id))).append_to(
+        &mut job,
+        &style,
+        egui::FontSelection::Default,
+        egui::Align::Center,
+    );
+    job
+}
+
 /// A bordered box filling the width it is given.
 fn panel<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::NONE
@@ -157,11 +188,12 @@ fn game_box(ui: &mut Ui, id: &str, game: &str, note: &str, enabled: bool, choice
     ui.horizontal(|ui| {
         ui.add_enabled_ui(enabled, |ui| {
             crate::app::ui_kit::ValueComboBox::from_id_salt(id)
-                .selected_text(game_name(game))
+                .selected_text(game_label(ui, game))
                 .width(ui.available_width().min(260.0))
                 .show_ui(ui, |ui| {
                     for choice in choices {
-                        ui.selectable_value(chosen, choice.clone(), game_name(choice));
+                        let label = game_label(ui, choice);
+                        ui.selectable_value(chosen, choice.clone(), label);
                     }
                 });
         });

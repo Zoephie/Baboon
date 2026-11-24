@@ -1605,6 +1605,21 @@ pub(in crate::app) fn bitmap_error_text() -> Color32 {
     invalid_value_text()
 }
 
+/// A game's placeholder badge in Port Tags, until each game has its own
+/// engine icon.
+pub(in crate::app) fn game_badge_fill() -> Color32 {
+    if is_dark_mode() {
+        Color32::from_rgb(52, 92, 140)
+    } else {
+        Color32::from_rgb(70, 120, 180)
+    }
+}
+
+/// The placeholder badge's label.
+pub(in crate::app) fn game_badge_text() -> Color32 {
+    Color32::WHITE // fixed: white reads on the badge's blue in both themes
+}
+
 /// Port Tags' good-news banner ("Tag Compatibility"): a green wash behind
 /// the window's own text colour.
 pub(in crate::app) fn port_good_fill() -> Color32 {
