@@ -793,6 +793,14 @@ fn banner(ui: &mut Ui, look: Look, title: &str, text: &str, button: Option<(&str
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                // All Good for a good report, Warning for one to look at,
+                // at twice a button icon's size.
+                let icon = match look {
+                    Look::Good => ButtonIcon::AllGood,
+                    Look::Warning => ButtonIcon::Warning,
+                };
+                ui.add(button_icon_image(ui, icon, text_dark(), 2.0 * BUTTON_ICON_SIZE));
+                ui.add_space(4.0);
                 let width = ui.available_width() - if button.is_some() { 180.0 } else { 0.0 };
                 ui.vertical(|ui| {
                     ui.set_width(width);
