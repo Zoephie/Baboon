@@ -21,8 +21,21 @@ use crate::core::tag_path_completion::Wanted;
 use crate::core::tag_key::key_identity;
 
 const ROW_HEIGHT: f32 = 28.0;
-const BOX_ROWS_HEIGHT: f32 = 168.0;
+/// The space between the window's sections, across and down.
 const GAP: f32 = 12.0;
+/// Added to the window's own margin, so the sections sit about 10 points in
+/// from its edges.
+const BODY_INSET: i8 = 4;
+/// The two boxes are never shorter than this; a taller window gives them
+/// the rest of its height.
+const MIN_BOXES_HEIGHT: f32 = 200.0;
+/// Kept free under the boxes, so they never push the window taller.
+const SLACK: f32 = 8.0;
+
+/// [`GAP`] down the window, counting the spacing egui adds anyway.
+fn gap(ui: &mut Ui) {
+    ui.add_space((GAP - ui.spacing().item_spacing.y).max(0.0));
+}
 
 pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
     let ctx = cx.egui;
@@ -39,6 +52,8 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
         .title_bar(false)
         .frame(egui::Frame::window(&ctx.global_style()))
         .default_width(window_width(ctx, 860.0))
+        .default_height(window_work_area(ctx).height().min(640.0))
+        .resizable([true, true])
         .show(ctx, |ui| {
             help = crate::app::search::draw_icon_window_header_with_help(
                 ui,
@@ -47,7 +62,13 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
                 &mut open,
                 ("About Porting Tags", egui::Id::unique("port_tags_about")),
             );
-            ui.add_space(12.0);
+            // The footer's height last time, and the gap above it.
+            let footer_id = egui::Id::unique("port_tags_footer_room");
+            let footer_room = ui.data(|data| data.get_temp::<f32>(footer_id)).unwrap_or(64.0);
+            let current = egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(BODY_INSET, 0))
+                .show(ui, |ui| {
+            gap(ui);
             let column = ((ui.available_width() - GAP) / 2.0).floor();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
@@ -68,10 +89,14 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
                 );
             });
 
+            if let Some(error) = dialog.error.as_ref() {
+                gap(ui);
+                ui.label(RichText::new(error).color(error_text()));
+            }
             let current = dialog.facts_are_current()
                 && dialog.facts.as_ref().is_some_and(|facts| facts.tag_files > 0);
             if current {
-                ui.add_space(GAP);
+                gap(ui);
                 if dialog.is_copy() {
                     banner(
                         ui,
@@ -100,14 +125,18 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
                 }
             }
             if current && dialog.is_copy() {
-                draw_review(ui, dialog, cx.model.names(), game, busy);
+                draw_review(ui, dialog, cx.model.names(), game, busy, footer_room);
             }
-            if let Some(error) = dialog.error.as_ref() {
-                ui.add_space(8.0);
-                ui.label(RichText::new(error).color(error_text()));
-            }
-            ui.add_space(12.0);
+            current
+                })
+                .inner;
+            // The footer sits at the bottom, however tall the window is.
+            let spare = ui.available_height() - footer_room;
+            ui.add_space(spare.max(GAP - ui.spacing().item_spacing.y));
+            let top = ui.cursor().top();
             popup_footer(ui, |ui| footer(ui, dialog, current, busy, &mut action));
+            let room = ui.min_rect().bottom() - top + GAP;
+            ui.data_mut(|data| data.insert_temp(footer_id, room));
         });
     if dialog.copy.deciding {
         decide_for_each(ctx, dialog, game, &mut action);
@@ -460,14 +489,15 @@ fn draw_review(
     names: &TagNameIndex,
     game: Option<GameId>,
     busy: bool,
+    footer_room: f32,
 ) {
     if let Some(summary) = dialog.copy.summary.clone() {
-        ui.add_space(GAP);
+        gap(ui);
         draw_done(ui, dialog, &summary, busy);
         return;
     }
     if dialog.copy.checking {
-        ui.add_space(GAP);
+        gap(ui);
         ui.horizontal(|ui| {
             ui.spinner();
             ui.label(RichText::new("Checking the tags against this kit...").color(subtle_dark()));
@@ -498,7 +528,7 @@ fn draw_review(
         let home = if picked.is_empty() { prefix.to_owned() } else { tag_path::join(prefix, &picked) };
         let home_destination = tag_path::join(prefix, &from);
         if key_identity(&home_destination) != key_identity(&destination) {
-            ui.add_space(GAP);
+            gap(ui);
             if banner(
                 ui,
                 Look::Warning,
@@ -514,7 +544,7 @@ fn draw_review(
         }
     }
     if review.references.whole_tree {
-        ui.add_space(GAP);
+        gap(ui);
         if banner(
             ui,
             Look::Warning,
@@ -530,7 +560,7 @@ fn draw_review(
     }
 
     // What the port brings.
-    ui.add_space(GAP);
+    gap(ui);
     panel(ui, |ui| {
         ui.label(RichText::new(match review.items.len() {
             1 => "Porting 1 Tag".to_owned(),
@@ -576,24 +606,25 @@ fn draw_review(
     let missing = review.references.missing.len() + review.included.len();
     let conflicts = review.clashes() + review.data_clashes();
     if missing > 0 || conflicts > 0 {
-        ui.add_space(GAP);
+        gap(ui);
         let both = missing > 0 && conflicts > 0;
-        let shown = missing.max(conflicts);
+        // The boxes take the rest of the window's height.
+        let height = (ui.available_height() - footer_room - SLACK).max(MIN_BOXES_HEIGHT);
         let column = if both { ((ui.available_width() - GAP) / 2.0).floor() } else { ui.available_width() };
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = GAP;
             if missing > 0 {
                 ui.allocate_ui_with_layout(
-                    Vec2::new(column, 0.0),
+                    Vec2::new(column, height),
                     egui::Layout::top_down(egui::Align::Min),
-                    |ui| missing_box(ui, shown, &mut dialog.copy.include_missing, review, names, game, busy),
+                    |ui| missing_box(ui, &mut dialog.copy.include_missing, review, names, game, busy),
                 );
             }
             if conflicts > 0 {
                 ui.allocate_ui_with_layout(
-                    Vec2::new(column, 0.0),
+                    Vec2::new(column, height),
                     egui::Layout::top_down(egui::Align::Min),
-                    |ui| conflicts_box(ui, shown, &mut dialog.copy.conflicts, review, game, busy),
+                    |ui| conflicts_box(ui, &mut dialog.copy.conflicts, review, game, busy),
                 );
             }
         });
@@ -641,41 +672,43 @@ fn box_row(
 }
 
 /// A box with a title, a line under it, scrolling rows, and a footer: a
-/// hint at the left and a dropdown at the right.
-#[allow(clippy::too_many_arguments)]
+/// hint at the left and a dropdown at the right. It fills the height it is
+/// given, so the two boxes line up and the rows get the room.
 fn list_box(
     ui: &mut Ui,
     id: &str,
     title: &str,
     subtitle: &str,
     rows: usize,
-    shown_rows: usize,
     mut draw_row: impl FnMut(&mut Ui, usize),
     footer: impl FnOnce(&mut Ui),
 ) {
     panel(ui, |ui| {
+        ui.set_min_height(ui.available_height());
         ui.label(RichText::new(title).strong());
         ui.label(RichText::new(subtitle).italics().small().color(subtle_dark()));
         ui.add_space(6.0);
-        // As tall as its neighbour's rows, so the two boxes line up.
-        let height = (rows.max(shown_rows) as f32 * ROW_HEIGHT).min(BOX_ROWS_HEIGHT);
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            crate::app::ScrollArea::vertical()
-                .id_salt(id)
-                .auto_shrink([false, false])
-                .min_scrolled_height(height)
-                .max_height(height)
-                .show_rows(ui, ROW_HEIGHT, rows, |ui, visible| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    for row in visible {
-                        draw_row(ui, row);
-                    }
-                });
+        // The footer from the bottom up; the rows fill what is left.
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.horizontal(footer);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                let height = ui.available_height().max(ROW_HEIGHT);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                crate::app::ScrollArea::vertical()
+                    .id_salt(id)
+                    .auto_shrink([false, false])
+                    .min_scrolled_height(height)
+                    .max_height(height)
+                    .show_rows(ui, ROW_HEIGHT, rows, |ui, visible| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for row in visible {
+                            draw_row(ui, row);
+                        }
+                    });
+            });
         });
-        ui.add_space(8.0);
-        ui.separator();
-        ui.horizontal(footer);
     });
 }
 
@@ -726,7 +759,6 @@ const INCLUDE_THESE: &str = "Include These";
 #[allow(clippy::too_many_arguments)]
 fn missing_box(
     ui: &mut Ui,
-    shown_rows: usize,
     include: &mut bool,
     review: &CopyReview,
     names: &TagNameIndex,
@@ -758,7 +790,6 @@ fn missing_box(
         &title,
         "These tags are referenced by the source tags, but are not included in the port.",
         rows,
-        shown_rows,
         |ui, row| {
             if let Some(path) = review.included.get(row) {
                 let hover = format!("{path}\nPorted too, from the source");
@@ -803,7 +834,6 @@ fn missing_box(
 
 fn conflicts_box(
     ui: &mut Ui,
-    shown_rows: usize,
     policy: &mut ConflictPolicy,
     review: &CopyReview,
     game: Option<GameId>,
@@ -830,7 +860,6 @@ fn conflicts_box(
         &title,
         "These tags already exist in the location you are porting tags to.",
         rows,
-        shown_rows,
         |ui, row| {
             if let Some(&index) = tags.get(row) {
                 let item = &review.items[index];
