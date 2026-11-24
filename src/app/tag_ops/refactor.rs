@@ -45,6 +45,10 @@ impl Baboon {
         else {
             return;
         };
+        if !lexical_normalize_path(&destination_parent).starts_with(lexical_normalize_path(&root)) {
+            self.picked_outside_kit(&destination_parent, &[source], !move_folder);
+            return;
+        }
         let job_label = if move_folder {
             format!("Moving {label}")
         } else {
@@ -464,7 +468,7 @@ impl Baboon {
         let root = lexical_normalize_path(&root);
         let destination_parent = lexical_normalize_path(&destination_parent);
         if !destination_parent.starts_with(&root) {
-            self.model.status = "Choose a destination inside the loaded tags folder".to_owned();
+            self.picked_outside_kit(&destination_parent, std::slice::from_ref(path), false);
             return;
         }
         let folder_rel =

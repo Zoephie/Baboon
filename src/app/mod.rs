@@ -433,6 +433,7 @@ impl Baboon {
             },
             import: ImportFeature {
                 native_template_cache: None,
+                pending_copy: None,
             },
             tag_ops: TagOpsFeature {
                 container_duplicate_running: HashSet::new(),

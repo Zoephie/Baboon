@@ -572,7 +572,9 @@ come in through the same window and are copied as they are. A review lists
 the tags the kit already has, each with Replace, Skip or Keep Both; replaced
 tags go to the Deleted Tags folder, references between the incoming tags
 follow them to where they land, and a failed or cancelled import is undone
-entirely. See [`docs/importing-tags.md`](docs/importing-tags.md).
+entirely. From the other side, **Copy to Another Kit...** on a tag or
+folder, or dragging one onto another kit's tab, opens that kit's Import Tags
+with it picked. See [`docs/importing-tags.md`](docs/importing-tags.md).
 
 ### Importing a monolithic cache into an editing kit
 

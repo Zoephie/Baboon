@@ -351,10 +351,37 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
         tile_id: egui_tiles::TileId,
         button_response: egui::Response,
     ) -> egui::Response {
-        if button_response.clicked()
-            && let Some(egui_tiles::Tile::Pane(kit_id)) = tiles.get(tile_id)
-        {
+        let Some(egui_tiles::Tile::Pane(kit_id)) = tiles.get(tile_id) else {
+            return button_response;
+        };
+        if button_response.clicked() {
             self.cx.send(AppAction::FocusKit(*kit_id));
+        }
+        // A tag or folder dragged from another kit's browser is copied in,
+        // through this kit's Import Tags.
+        let ctx = &button_response.ctx;
+        let mut source = None;
+        if crate::app::browser::drag_move::kit_tab_target(
+            ctx,
+            &ctx.layer_painter(button_response.layer_id),
+            button_response.contains_pointer(),
+            button_response.rect,
+            *kit_id,
+            |drag| {
+                crate::app::import::kit_tab_drop(self.cx.model, drag, *kit_id).map(|(label, path)| {
+                    source = Some(path);
+                    label
+                })
+            },
+        )
+        .is_some()
+            && let Some(source) = source
+        {
+            self.cx.send(crate::app::import::ImportCommand::CopyIntoKit {
+                target: crate::app::import::KitTarget::Open(*kit_id),
+                source,
+                destination_base: None,
+            });
         }
         button_response
     }

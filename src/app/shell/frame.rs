@@ -5085,6 +5085,7 @@ mod tests {
                                 in_source: true,
                             }],
                             expected_prefix: Some("objects\\props".to_owned()),
+                            whole_tree: true,
                         },
                     });
                 },
@@ -5093,6 +5094,25 @@ mod tests {
                     "Replacing discards your unsaved changes to this tag",
                     "1 referenced tag(s) won't be found in this kit",
                 ],
+            ),
+            case(
+                "copy_to_another_kit",
+                &["dialog:CopyToKitDialog"],
+                &["import/into_kit.rs"],
+                loose_kit,
+                |h| {
+                    // A configured kit of the same game that isn't open.
+                    h.app.model.prefs.editing_kit_paths.insert(
+                        fixture::GAME.to_owned(),
+                        std::env::temp_dir().join("baboon-smoke-other-kit"),
+                    );
+                    h.app.dialogs.open(crate::app::import::CopyToKitDialog {
+                        kit: active_id(h),
+                        source: loose_root(h).join("objects"),
+                        label: "objects".to_owned(),
+                    });
+                },
+                &["Copy objects to Another Kit", "opens it first"],
             ),
             case(
                 "cache_import",
@@ -5532,6 +5552,7 @@ mod tests {
         ("window_state", "native window geometry tracker"),
         ("native_clock", "the clock of the latest input"),
         ("import.native_template_cache", "import cache"),
+        ("import.pending_copy", "an Import Tags waiting for a kit to load"),
         ("shell.available_update", "data shown in Settings and the status bar"),
         ("shell.last_update_check", "data shown in Settings"),
         ("export.container_dump_job", "a running job; its progress is in the status bar"),

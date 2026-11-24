@@ -324,7 +324,8 @@ impl Baboon {
             if !resolved
                 .starts_with(recovery::resolved_path(&root).unwrap_or_else(|_| root.clone()))
             {
-                self.model.status = "Choose a destination inside the loaded tags folder".into();
+                let sources: Vec<PathBuf> = paths.iter().map(|(_, path)| path.clone()).collect();
+                self.picked_outside_kit(&parent, &sources, request.action == BulkAction::Copy);
                 return;
             }
             Some(parent)

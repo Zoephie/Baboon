@@ -408,6 +408,18 @@ pub(in crate::app) fn profile_tags_folder(profile: &CustomEditingKitProfile) -> 
         })
 }
 
+/// Where a profile's tags folder is, worked out without touching the disk,
+/// for lists drawn every frame. [`profile_tags_folder`] is the checked one.
+pub(in crate::app) fn profile_tags_folder_unchecked(profile: &CustomEditingKitProfile) -> PathBuf {
+    profile.root.join(
+        profile
+            .tags_folder
+            .as_deref()
+            .filter(|_| kit_folders_are_choosable(&profile.game))
+            .unwrap_or(Path::new("tags")),
+    )
+}
+
 /// What a profile stores for a chosen tags or data folder (`default_name` is
 /// `tags` or `data`): nothing when it is the root's own folder of that name, so
 /// a kit left on its defaults saves as it always did and passes its tools no

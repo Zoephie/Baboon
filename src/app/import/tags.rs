@@ -296,6 +296,10 @@ pub(in crate::app) struct TagImportDialog {
     pub(in crate::app) error: Option<String>,
     /// A source already of the kit's game is copied rather than converted.
     pub(in crate::app) copy: CopyImport,
+    /// Opened by Copy to Another Kit: the source it was opened with, and
+    /// the note naming the kit it comes from. While that source is in the
+    /// window, it is copied as it is, whatever its layout says.
+    pub(in crate::app) copied_from: Option<(String, String)>,
 }
 
 impl TagImportDialog {
@@ -531,6 +535,7 @@ impl Baboon {
             report: None,
             error: None,
             copy: CopyImport::default(),
+            copied_from: None,
         });
     }
 
@@ -600,7 +605,7 @@ impl Baboon {
         others.into_iter().next().map(|(_, root)| root)
     }
 
-    fn set_import_source(&mut self, path: PathBuf, ctx: &egui::Context) {
+    pub(in crate::app) fn set_import_source(&mut self, path: PathBuf, ctx: &egui::Context) {
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.source_input = path.display().to_string();
             dialog.facts = None;
@@ -681,7 +686,15 @@ impl Baboon {
         dialog.invalidate_analysis();
         match result {
             Ok(facts) => {
-                if let Some((game, note)) = facts.detected_game.clone() {
+                let copied_from = dialog
+                    .copied_from
+                    .as_ref()
+                    .filter(|(source, _)| normalize_import_input(source) == dialog.resolved_input)
+                    .map(|(_, note)| note.clone());
+                if let Some(note) = copied_from {
+                    dialog.source_game = dialog.target_game.clone();
+                    dialog.source_game_note = note;
+                } else if let Some((game, note)) = facts.detected_game.clone() {
                     dialog.source_game = game;
                     dialog.source_game_note = note;
                 } else {

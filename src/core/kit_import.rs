@@ -247,6 +247,10 @@ pub(crate) struct ReferenceCheck {
     /// (`objects\weapons`); their paths in `items` have been moved under it,
     /// so references to them are fixed wherever they land.
     pub expected_prefix: Option<String>,
+    /// The picked folder looks like a whole `tags` folder (its folders are
+    /// the kit's own top-level ones), so it likely belongs at the top of the
+    /// tags folder rather than inside a folder of its own name.
+    pub whole_tree: bool,
 }
 
 /// Sort every reference the incoming tags make into supplied by the set,
@@ -316,7 +320,32 @@ pub(crate) fn check_references(
     ReferenceCheck {
         missing,
         expected_prefix,
+        whole_tree: false,
     }
+}
+
+/// Whether `picked`, a folder, looks like a whole `tags` folder: it has at
+/// least two folders, and every one of them is a top-level folder of the kit
+/// at `kit_root` (`objects`, `levels`, `globals`...). A mod packed as
+/// `MyMod\objects\...` and `MyMod\levels\...` is one.
+pub(crate) fn looks_like_whole_tree(picked: &Path, kit_root: &Path) -> bool {
+    let folders = |folder: &Path| -> Vec<String> {
+        std::fs::read_dir(folder)
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                    .map(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let picked = folders(picked);
+    if picked.len() < 2 {
+        return false;
+    }
+    let kit: HashSet<String> = folders(kit_root).into_iter().collect();
+    picked.iter().all(|name| kit.contains(name))
 }
 
 /// The folder the most references say the incoming tags sit under: a
@@ -747,6 +776,24 @@ mod tests {
         );
         assert_eq!(check, ReferenceCheck::default());
         assert_eq!(items[0].rel, "rifle\\rifle.weapon");
+    }
+
+    #[test]
+    fn a_folder_of_the_kits_own_top_level_folders_looks_like_a_whole_tree() {
+        let folders = Folders::new();
+        folders.write("kit\\objects\\a.weapon", b"a");
+        folders.write("kit\\levels\\b.scenario", b"b");
+        folders.write("kit\\globals\\c.globals", b"c");
+        folders.write("mod\\Objects\\a.weapon", b"a");
+        folders.write("mod\\levels\\b.scenario", b"b");
+        folders.write("rifle\\fp\\a.render_model", b"a");
+        folders.write("rifle\\tp\\b.render_model", b"b");
+        folders.write("single\\objects\\a.weapon", b"a");
+        let kit = folders.0.join("kit");
+        assert!(looks_like_whole_tree(&folders.0.join("mod"), &kit));
+        assert!(!looks_like_whole_tree(&folders.0.join("rifle"), &kit));
+        // One folder is just a folder that shares a name.
+        assert!(!looks_like_whole_tree(&folders.0.join("single"), &kit));
     }
 
     #[test]

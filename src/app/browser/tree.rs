@@ -2267,16 +2267,37 @@ pub(in crate::app) fn loose_folder_transfer_menu_items(
 }
 
 fn loose_folder_import_menu_item(ui: &mut Ui, rel_path: &Path) -> Option<BrowserAction> {
-    // Import is intentionally not Expert-gated: converting content from
-    // another game is a primary folder operation and confirms before writing.
+    // Import is intentionally not Expert-gated: bringing content in from
+    // another kit is a primary folder operation and reviews before writing.
+    if !rel_path.as_os_str().is_empty()
+        && let Some(copy) = copy_to_another_kit_menu_item(ui, rel_path)
+    {
+        return Some(copy);
+    }
     if context_menu_button(ui, "Import tags here...")
         .on_hover_text(
-            "Convert a tag, or a whole folder of them, from another game into this folder",
+            "Bring in a tag, or a whole folder of them, from another kit or a download: \
+             another game's are converted, this game's copied",
         )
         .clicked()
     {
         close_menu(ui);
         return Some(BrowserAction::ImportTagsIntoLooseFolder {
+            rel_path: rel_path.to_path_buf(),
+        });
+    }
+    None
+}
+
+/// Copy to Another Kit, for a loose folder (`rel_path` in the tags folder)
+/// or tag (its file).
+fn copy_to_another_kit_menu_item(ui: &mut Ui, rel_path: &Path) -> Option<BrowserAction> {
+    if context_menu_button(ui, "Copy to Another Kit...")
+        .on_hover_text("Copy this into another kit of the same game, after reviewing what it already has")
+        .clicked()
+    {
+        close_menu(ui);
+        return Some(BrowserAction::CopyToAnotherKit {
             rel_path: rel_path.to_path_buf(),
         });
     }
@@ -3243,7 +3264,8 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     if matches!(entry.location, TagEntryLocation::Monolithic { .. })
             && context_menu_button(ui, "Import into editing kit...")
                 .on_hover_text(
-                    "Convert this tag to a little-endian tag in an open editing kit, at a                      folder you choose",
+                    "Convert this tag to a little-endian tag in an open editing kit, at a \
+                     folder you choose",
                 )
                 .clicked()
         {
@@ -3429,6 +3451,12 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
         .inner;
     if extract_action.is_some() {
         action = extract_action;
+    }
+
+    if let TagEntryLocation::LooseFile(path) = &entry.location
+        && let Some(copy) = copy_to_another_kit_menu_item(ui, path)
+    {
+        action = Some(copy);
     }
 
     context_menu_separator(ui);

@@ -14,6 +14,26 @@ every source:
 
 Downloads must be extracted first; zip files aren't read yet.
 
+## Copying into another kit
+
+From the kit the tags are in, three ways lead to the same window, opened in
+the other kit with the tags already picked:
+
+- **Copy to Another Kit...** on a tag or folder's right-click menu lists the
+  other kits of this game: the open ones, then the configured ones (Editing
+  Kits in Settings). A kit that isn't open is opened first, and Import Tags
+  follows once it has loaded. A read-only kit is listed but can't be
+  chosen; hover it for why.
+- **Drag** a tag or folder from Flat view onto another kit's tab. One item
+  at a time; the label beside the pointer says where it goes, or why it
+  can't (another game, a read-only kit).
+- **Copy To** on a folder, or **Copy** on a selection, with a folder picked
+  inside another kit: the tags land in that folder.
+
+Moving into another kit isn't offered: copy the tags there, then delete
+them here. A folder picked outside every kit Baboon knows says so in the
+status bar.
+
 ## Where copied tags land
 
 A source's tag paths are measured from its `tags` folder: the configured kit
@@ -22,12 +42,17 @@ it is in, the closest folder called `tags` above it, or, for a folder with a
 `tags` folder. A loose folder with no `tags` folder around it keeps its own
 name.
 
-Opened from the menu, the destination starts at the same path the tags have
-in their own kit, so `objects\weapons\rifle` lands at
-`objects\weapons\rifle`. Opened on a folder, it starts inside that folder,
+Opened from the menu, or from another kit, the destination starts at the
+same path the tags have in their own kit, so `objects\weapons\rifle` lands
+at `objects\weapons\rifle`. Opened on a folder, it starts inside that folder,
 keeping the source folder's name. An empty destination is the top of the
 tags folder. Change it to put the tags anywhere; the review is checked again
 when you leave the box.
+
+A folder whose own folders are this kit's top-level ones (a mod packed as
+`MyMod\objects` and `MyMod\levels`) looks like a whole tags folder: the
+review says so, and **Import at the Top of the Tags Folder** puts its
+folders beside the kit's own instead of inside `MyMod`.
 
 Only tags are copied. Other files (a readme, a package's `data` files) are
 left where they are.
@@ -85,9 +110,9 @@ never the source.
 A folder taken out of its kit's tree (a download holding just
 `rifle\rifle.weapon` and friends, whose references name
 `objects\weapons\rifle\rifle`) is recognised from those references. The
-review says where the tags expect to live, and their references to each
-other are treated as pointing at the set, so they are fixed for wherever the
-tags land. This only happens when none of the set's references already
+review says where the tags expect to live, with **Put Them There** to set
+the destination to it, and their references to each other are treated as
+pointing at the set, so they are fixed for wherever the tags land. This only happens when none of the set's references already
 name it at its plain path.
 
 ## Safety

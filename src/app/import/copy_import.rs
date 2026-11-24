@@ -509,13 +509,16 @@ fn check_copy_import_job(
         .map(|item| references.remove(&item.source).unwrap_or_default())
         .collect();
     let exists = |root: &Path, path: &str| root.join(tag_path::to_relative(path)).is_file();
-    let check = kit_import::check_references(
+    let mut check = kit_import::check_references(
         &mut items,
         &references,
         |group| names.name_for(group).map(str::to_owned),
         |path| exists(kit_root, path),
         |path| exists(&layout.tags_root, path),
     );
+    check.whole_tree = is_folder
+        && !destination.is_empty()
+        && kit_import::looks_like_whole_tree(&layout.picked, kit_root);
     Ok((items, check))
 }
 
@@ -989,6 +992,40 @@ mod tests {
             render_reference(&destination, "mods\\crate\\crate.model").as_deref(),
             Some("mods\\crate\\crate")
         );
+        let _ = fs::remove_dir_all(download);
+    }
+
+    #[test]
+    fn a_mod_packed_as_a_whole_tags_folder_is_offered_the_top_of_the_tags_folder() {
+        let destination = destination_kit();
+        destination.write_mcc("objects\\props\\old", "render_model", |_| {});
+        // A mod's own folder holding objects and levels, as a tags folder
+        // would.
+        let download = crate::core::test_kits::unique_temp_dir("import-mod");
+        for rel in ["mymod\\objects\\props\\new", "mymod\\levels\\stock\\extra"] {
+            let tag = TagFile::new(definition("halo3_mcc", "render_model")).unwrap();
+            let path = download.join(tag_path::to_relative(&format!("{rel}.render_model")));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            tag.write(&path).unwrap();
+        }
+        let mut app = app();
+        destination.install(&mut app);
+        app.open_tag_import_dialog(None);
+        dialog_mut(&mut app).source_input = download.join("mymod").display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        dialog_mut(&mut app).source_game = dialog(&app).target_game.clone();
+        dialog_mut(&mut app).destination_rel = "mymod".to_owned();
+        let check = |app: &mut Baboon| {
+            app.check_copy_import();
+            pump_until(app, "the review", |app| !dialog(app).copy.checking);
+            let review = dialog(app).copy.review.as_ref().unwrap();
+            (review.references.whole_tree, review.items[0].target_rel.clone())
+        };
+        assert_eq!(check(&mut app), (true, "mymod\\levels\\stock\\extra.render_model".to_owned()));
+        // What "Import at the Top of the Tags Folder" sets.
+        dialog_mut(&mut app).destination_rel = String::new();
+        assert_eq!(check(&mut app), (false, "levels\\stock\\extra.render_model".to_owned()));
         let _ = fs::remove_dir_all(download);
     }
 }

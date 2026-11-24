@@ -11,6 +11,7 @@ use crate::app::shell::frame::recheck_cached;
 use crate::app::browser::{format_file_size, local_date};
 use crate::core::folder_merge::Choice;
 use crate::core::kit_import::{Clash, ReferenceCheck};
+use crate::core::tag_key::key_identity;
 
 /// What the Import Tags window asked for this frame.
 ///
@@ -652,6 +653,16 @@ fn copy_blocked(dialog: &TagImportDialog) -> Option<String> {
 /// A same-game import's review: how many tags, and a row for each that
 /// clashes with one already in the kit, with its Replace, Skip and Keep Both.
 fn draw_copy_review(ui: &mut Ui, dialog: &mut TagImportDialog) {
+    // A hint's button moves the destination; the window then checks again.
+    if let Some(destination) = draw_copy_review_body(ui, dialog) {
+        dialog.destination_rel = destination;
+        dialog.destination_touched = true;
+    }
+}
+
+/// [`draw_copy_review`]'s contents: the destination a hint's button asks
+/// for, if one was clicked.
+fn draw_copy_review_body(ui: &mut Ui, dialog: &mut TagImportDialog) -> Option<String> {
     ui.separator();
     if dialog.copy.checking {
         ui.horizontal(|ui| {
@@ -663,23 +674,31 @@ fn draw_copy_review(ui: &mut Ui, dialog: &mut TagImportDialog) {
             );
         });
         ui.ctx().request_repaint();
-        return;
+        return None;
     }
     if let Some(summary) = dialog.copy.summary.as_ref() {
         ui.label(RichText::new(format!("\u{2714} {summary}")).color(match_tick()));
-        return;
+        return None;
     }
     let applying = dialog.copy.applying;
+    let destination = dialog.copy_destination();
     // What was picked, as a path in its own kit, for saying where it expects
-    // to live.
-    let picked = dialog
+    // to live; and as the destination would name it (a tag without its
+    // extension).
+    let (picked, from) = dialog
         .facts
         .as_ref()
-        .map(|facts| facts.layout.picked_rel())
+        .map(|facts| {
+            let picked = facts.layout.picked_rel();
+            let from = if facts.is_folder {
+                picked.clone()
+            } else {
+                tag_path::without_extension(&picked).to_owned()
+            };
+            (picked, from)
+        })
         .unwrap_or_default();
-    let Some(review) = dialog.copy.review.as_mut() else {
-        return;
-    };
+    let review = dialog.copy.review.as_mut()?;
     let mut counts = vec![format!("{} new", review.new_tags())];
     if review.identical() > 0 {
         counts.push(format!(
@@ -695,9 +714,37 @@ fn draw_copy_review(ui: &mut Ui, dialog: &mut TagImportDialog) {
         RichText::new(format!("{} tag(s): {}", review.items.len(), counts.join(", ")))
             .color(text_dark()),
     );
-    draw_reference_warnings(ui, &review.references, &picked);
+    let mut moved = None;
+    if review.references.whole_tree {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!(
+                "\u{26a0} This folder looks like a whole tags folder: its folders are this \
+                 kit's own top-level ones, so they would land inside {destination}."
+            ))
+            .color(import_warning_text())
+            .small(),
+        );
+        if ui
+            .add_enabled(!applying, egui::Button::new("Import at the Top of the Tags Folder"))
+            .on_hover_text("Put its folders straight into the tags folder, beside the kit's own")
+            .clicked()
+        {
+            moved = Some(String::new());
+        }
+    }
+    if let Some(home) = draw_reference_warnings(
+        ui,
+        &review.references,
+        &picked,
+        &from,
+        &destination,
+        !applying,
+    ) {
+        moved = Some(home);
+    }
     if clashes == 0 {
-        return;
+        return moved;
     }
     ui.add_space(4.0);
     ui.label(
@@ -785,30 +832,59 @@ fn draw_copy_review(ui: &mut Ui, dialog: &mut TagImportDialog) {
     if let Some((index, option)) = chosen {
         review.choose(index, option);
     }
+    moved
 }
 
 /// What the incoming tags' references say: where the tags expect to live,
 /// when that isn't where they were, and every tag they reference that
 /// neither they nor this kit have, with the tags that need it.
-fn draw_reference_warnings(ui: &mut Ui, check: &ReferenceCheck, picked: &str) {
+///
+/// `picked` is what was picked as a path in its own kit, `from` the same as
+/// a destination names it. Returns the destination "Put Them There" asks for.
+fn draw_reference_warnings(
+    ui: &mut Ui,
+    check: &ReferenceCheck,
+    picked: &str,
+    from: &str,
+    destination: &str,
+    enabled: bool,
+) -> Option<String> {
+    let mut moved = None;
     if let Some(prefix) = check.expected_prefix.as_deref() {
         let home = if picked.is_empty() {
             prefix.to_owned()
         } else {
             tag_path::join(prefix, picked)
         };
+        let home_destination = tag_path::join(prefix, from);
+        let there = key_identity(&home_destination) == key_identity(destination);
         ui.add_space(4.0);
         ui.label(
-            RichText::new(format!(
-                "\u{27f3} These tags expect to live in {home}. Their references to each \
-                 other are fixed for wherever they land."
-            ))
+            RichText::new(if there {
+                format!(
+                    "\u{27f3} These tags are going where they expect to live, {home}. Their \
+                     references to each other are fixed for it."
+                )
+            } else {
+                format!(
+                    "\u{27f3} These tags expect to live in {home}. Their references to each \
+                     other are fixed for wherever they land."
+                )
+            })
             .color(import_warning_text())
             .small(),
         );
+        if !there
+            && ui
+                .add_enabled(enabled, egui::Button::new("Put Them There"))
+                .on_hover_text(format!("Set the destination to {home_destination}"))
+                .clicked()
+        {
+            moved = Some(home_destination);
+        }
     }
     if check.missing.is_empty() {
-        return;
+        return moved;
     }
     let in_source = check.missing.iter().filter(|row| row.in_source).count();
     ui.add_space(4.0);
@@ -859,6 +935,7 @@ fn draw_reference_warnings(ui: &mut Ui, check: &ReferenceCheck, picked: &str) {
                     }
                 });
         });
+    moved
 }
 
 /// A file's size and modified date: "12.0 KB, modified 3 Nov 2026".

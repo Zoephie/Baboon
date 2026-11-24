@@ -164,7 +164,7 @@ pub(super) fn verdict(
     copy: bool,
 ) -> Result<String, String> {
     if drag.kit != kit {
-        return Err("Drop onto a folder in the same kit".into());
+        return Err("Drop onto this kit's tab to copy it into this kit".into());
     }
     if !writable {
         return Err("This kit can't be changed".into());
@@ -308,6 +308,57 @@ pub(in crate::app) fn drop_target(
         copy,
         folder: folder.to_path_buf(),
     })
+}
+
+/// Make another kit's tab a drop target for Flat view drags, which copy
+/// into that kit through its Import Tags. `verdict` says what dropping the
+/// drag there would do, or why it can't; a drag from `kit` itself is no
+/// target. Outlined and labelled like a folder target; on an allowed
+/// release, returns the drag.
+pub(in crate::app) fn kit_tab_target(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    over: bool,
+    rect: egui::Rect,
+    kit: KitId,
+    verdict: impl FnOnce(&DraggedItems) -> Result<String, String>,
+) -> Option<Arc<DraggedItems>> {
+    let frame = ctx.cumulative_frame_nr();
+    let claimed = ctx
+        .data(|data| data.get_temp::<Hint>(hint_id()))
+        .is_some_and(|hint| hint.frame == frame);
+    if claimed || !over {
+        return None;
+    }
+    let drag = egui::DragAndDrop::payload::<DraggedItems>(ctx)?;
+    if drag.kit == kit {
+        return None;
+    }
+    let verdict = verdict(&drag);
+    let allowed = verdict.is_ok();
+    if allowed {
+        painter.rect_stroke(
+            rect.shrink(1.0),
+            3.0,
+            Stroke::new(1.5, foundation_blue()),
+            egui::StrokeKind::Inside,
+        );
+    }
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            hint_id(),
+            Hint {
+                frame,
+                verdict: Some(verdict),
+            },
+        )
+    });
+    if !ctx.input(|input| input.pointer.any_released()) {
+        return None;
+    }
+    // Taken either way: a refused drop lands nowhere else.
+    let drag = egui::DragAndDrop::take_payload::<DraggedItems>(ctx)?;
+    allowed.then_some(drag)
 }
 
 /// Why the navigation pane and Asset Browser refuse a drop.
@@ -711,7 +762,7 @@ mod tests {
         );
         assert_eq!(
             verdict(&one, KitId(2), covenant, true, false).unwrap_err(),
-            "Drop onto a folder in the same kit"
+            "Drop onto this kit's tab to copy it into this kit"
         );
         assert_eq!(
             verdict(&one, KitId(1), covenant, false, false).unwrap_err(),

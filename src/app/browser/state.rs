@@ -50,6 +50,12 @@ pub(in crate::app) enum BrowserAction {
     ImportTagsIntoLooseFolder {
         rel_path: PathBuf,
     },
+    /// Copy to Another Kit: this loose tag or folder, into another kit of the
+    /// same game, through that kit's Import Tags. Relative to the tags
+    /// folder, or a tag's own file on disk.
+    CopyToAnotherKit {
+        rel_path: PathBuf,
+    },
     /// Show this loose folder in File Explorer. Loose only: a container folder
     /// is a path inside a pak, with no directory to open.
     OpenLooseFolderInExplorer {

@@ -16,6 +16,8 @@ pub(in crate::app) mod tags;
 pub(in crate::app) use tags::*;
 pub(in crate::app) mod copy_import;
 pub(in crate::app) use copy_import::*;
+pub(in crate::app) mod into_kit;
+pub(in crate::app) use into_kit::*;
 pub(in crate::app) mod cache;
 pub(in crate::app) use cache::*;
 pub(in crate::app) mod conversion;
@@ -44,6 +46,9 @@ pub(in crate::app) struct ImportFeature {
     /// second for a real kit — and the result depends only on which kit it is,
     /// so paying that once per session beats paying it once per tag.
     pub(in crate::app) native_template_cache: Option<NativeTemplateCache>,
+    /// Copy to Another Kit asked for a kit that is still loading: Import
+    /// Tags opens in it once the load lands.
+    pub(in crate::app) pending_copy: Option<(KitId, PendingCopy)>,
 }
 
 /// What the import windows commit to. Each acts on the state its window
@@ -64,6 +69,9 @@ pub(in crate::app) enum ImportCommand {
     CheckCopy,
     /// Import Tags, same game: stop copying and put the kit back.
     CancelCopy,
+    /// Open Import Tags in another kit with `source` picked, opening that
+    /// kit first if it isn't.
+    CopyIntoKit { target: KitTarget, source: PathBuf, destination_base: Option<String> },
     /// Import into containers: preview the conversion of the chosen tag.
     AnalyzeTag,
     /// Import into containers: bring the tag in.
@@ -89,6 +97,9 @@ impl Baboon {
             ImportCommand::AcceptHeldBack => self.accept_held_back_imports(),
             ImportCommand::CheckCopy => self.check_copy_import(),
             ImportCommand::CancelCopy => self.cancel_copy_import(),
+            ImportCommand::CopyIntoKit { target, source, destination_base } => {
+                self.copy_into_kit(target, source, destination_base, &ctx)
+            }
             ImportCommand::AnalyzeTag => self.analyze_import_conversion(),
             ImportCommand::ConfirmTag => self.confirm_import_tag(),
             ImportCommand::Discard => self.apply_import_discard(),
