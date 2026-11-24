@@ -222,6 +222,135 @@ pub(crate) fn scan(
     Ok(incoming)
 }
 
+/// A tag the incoming tags reference that neither they nor the kit supply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MissingReference {
+    /// The path the references expect, with the group's extension:
+    /// `objects\weapons\rifle\fp\fp.render_model`.
+    pub expected: String,
+    /// The incoming tags that reference it, as their paths in the kit.
+    pub needed_by: Vec<String>,
+    /// Whether the source's own tags folder has it, outside what was picked:
+    /// picking more of the source would bring it along.
+    pub in_source: bool,
+}
+
+/// What the incoming tags' references say, before anything is copied.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ReferenceCheck {
+    /// References that won't resolve once the tags are in, one row per
+    /// expected tag, in path order.
+    pub missing: Vec<MissingReference>,
+    /// Where the incoming tags' own references say they belong, when that
+    /// isn't where they sat in the source: a folder lifted out of its kit's
+    /// tree, say. It is the folder their source-relative paths go under
+    /// (`objects\weapons`); their paths in `items` have been moved under it,
+    /// so references to them are fixed wherever they land.
+    pub expected_prefix: Option<String>,
+}
+
+/// Sort every reference the incoming tags make into supplied by the set,
+/// already in the kit, or missing, and find where the set expects to live.
+///
+/// `references[i]` are `items[i]`'s references as (group, path without
+/// extension). `extension` names a group's files; `in_kit` and `in_source`
+/// say whether a tag path (with its extension) exists in the kit and in the
+/// source's tags folder.
+pub(crate) fn check_references(
+    items: &mut [Incoming],
+    references: &[Vec<(u32, String)>],
+    extension: impl Fn(u32) -> Option<String>,
+    in_kit: impl Fn(&str) -> bool,
+    in_source: impl Fn(&str) -> bool,
+) -> ReferenceCheck {
+    let stem_key = |group: u32, rel: &str| (group, key_identity(tag_path::without_extension(rel)));
+    let supplied = |items: &[Incoming]| -> HashSet<(u32, String)> {
+        items.iter().map(|item| stem_key(item.group_tag, &item.rel)).collect()
+    };
+    let mut set = supplied(items);
+    let all = || references.iter().flatten();
+    let expected_prefix = if all().any(|(group, path)| set.contains(&(*group, key_identity(path)))) {
+        None
+    } else {
+        expected_prefix(items, all().filter(|(group, path)| {
+            extension(*group).is_none_or(|ext| !in_kit(&format!("{path}.{ext}")))
+        }))
+    };
+    if let Some(prefix) = &expected_prefix {
+        for item in items.iter_mut() {
+            item.rel = tag_path::join(prefix, &item.rel);
+        }
+        set = supplied(items);
+    }
+
+    let mut missing: Vec<MissingReference> = Vec::new();
+    let mut rows: std::collections::HashMap<(u32, String), usize> = Default::default();
+    for (item, references) in items.iter().zip(references) {
+        for (group, path) in references {
+            let key = (*group, key_identity(path));
+            if set.contains(&key) {
+                continue;
+            }
+            let Some(ext) = extension(*group) else {
+                continue;
+            };
+            let expected = format!("{path}.{ext}");
+            if in_kit(&expected) {
+                continue;
+            }
+            let row = *rows.entry(key).or_insert_with(|| {
+                missing.push(MissingReference {
+                    in_source: in_source(&expected),
+                    expected,
+                    needed_by: Vec::new(),
+                });
+                missing.len() - 1
+            });
+            let needed_by = &mut missing[row].needed_by;
+            if !needed_by.contains(&item.target_rel) {
+                needed_by.push(item.target_rel.clone());
+            }
+        }
+    }
+    missing.sort_by_cached_key(|row| crate::core::source::natural_key(&row.expected));
+    ReferenceCheck {
+        missing,
+        expected_prefix,
+    }
+}
+
+/// The folder the most references say the incoming tags sit under: a
+/// reference to `objects\weapons\rifle\rifle` from a set holding
+/// `rifle\rifle.weapon` votes for `objects\weapons`. `None` when nothing
+/// points that way.
+fn expected_prefix<'a>(
+    items: &[Incoming],
+    references: impl Iterator<Item = &'a (u32, String)>,
+) -> Option<String> {
+    let stems: HashSet<(u32, String)> = items
+        .iter()
+        .map(|item| (item.group_tag, key_identity(tag_path::without_extension(&item.rel))))
+        .collect();
+    let mut votes: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+    for (group, path) in references {
+        let key = key_identity(path);
+        // Every way the reference could end in one of the set's paths.
+        let mut cut = 0;
+        while let Some(separator) = key[cut..].find('\\') {
+            let split = cut + separator;
+            if stems.contains(&(*group, key[split + 1..].to_owned())) {
+                let vote = votes.entry(key[..split].to_owned()).or_insert((0, path[..split].to_owned()));
+                vote.0 += 1;
+            }
+            cut = split + 1;
+        }
+    }
+    votes
+        .into_values()
+        .max_by_key(|(count, _)| *count)
+        .map(|(_, prefix)| prefix)
+}
+
 /// What an import will do, once every clash has a choice.
 #[derive(Debug)]
 pub(crate) struct ImportPlan {
@@ -510,6 +639,114 @@ mod tests {
         assert!(planned
             .landed
             .contains(&(1, "a\\skip.weapon".to_owned(), "a\\skip.weapon".to_owned())));
+    }
+
+    fn incoming(rel: &str, group: u32) -> Incoming {
+        Incoming {
+            source: PathBuf::from(rel),
+            rel: rel.to_owned(),
+            target_rel: rel.to_owned(),
+            group_tag: group,
+            clash: Clash::None,
+        }
+    }
+
+    fn extension(group: u32) -> Option<String> {
+        match group {
+            1 => Some("weapon".into()),
+            2 => Some("render_model".into()),
+            3 => Some("bitmap".into()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn references_are_supplied_stock_or_missing_and_missing_ones_say_who_needs_them() {
+        let mut items = vec![
+            incoming("objects\\rifle\\rifle.weapon", 1),
+            incoming("objects\\rifle\\rifle.render_model", 2),
+            incoming("objects\\rifle\\scope.weapon", 1),
+        ];
+        let references = vec![
+            vec![
+                (2, "objects\\rifle\\rifle".to_owned()),
+                (3, "objects\\stock\\stock".to_owned()),
+                (3, "objects\\rifle\\skin".to_owned()),
+                (3, "objects\\gone\\gone".to_owned()),
+            ],
+            vec![(3, "Objects\\Rifle\\Skin".to_owned())],
+            vec![(3, "objects\\rifle\\skin".to_owned())],
+        ];
+        let check = check_references(
+            &mut items,
+            &references,
+            extension,
+            |path| path == "objects\\stock\\stock.bitmap",
+            |path| path == "objects\\rifle\\skin.bitmap",
+        );
+        assert_eq!(check.expected_prefix, None);
+        assert_eq!(
+            check.missing,
+            vec![
+                MissingReference {
+                    expected: "objects\\gone\\gone.bitmap".into(),
+                    needed_by: vec!["objects\\rifle\\rifle.weapon".into()],
+                    in_source: false,
+                },
+                MissingReference {
+                    expected: "objects\\rifle\\skin.bitmap".into(),
+                    needed_by: vec![
+                        "objects\\rifle\\rifle.weapon".into(),
+                        "objects\\rifle\\rifle.render_model".into(),
+                        "objects\\rifle\\scope.weapon".into(),
+                    ],
+                    in_source: true,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_set_lifted_out_of_its_tree_is_put_back_under_where_it_expects_to_live() {
+        let mut items = vec![
+            incoming("rifle\\rifle.weapon", 1),
+            incoming("rifle\\rifle.render_model", 2),
+        ];
+        let references = vec![
+            vec![
+                (2, "objects\\weapons\\rifle\\rifle".to_owned()),
+                (3, "objects\\weapons\\rifle\\skin".to_owned()),
+            ],
+            vec![],
+        ];
+        let check = check_references(&mut items, &references, extension, |_| false, |_| false);
+        assert_eq!(check.expected_prefix.as_deref(), Some("objects\\weapons"));
+        assert_eq!(items[0].rel, "objects\\weapons\\rifle\\rifle.weapon");
+        // The set's own reference now resolves to it; the skin is missing.
+        assert_eq!(check.missing.len(), 1);
+        assert_eq!(check.missing[0].expected, "objects\\weapons\\rifle\\skin.bitmap");
+    }
+
+    #[test]
+    fn a_set_already_where_it_belongs_expects_nothing_else() {
+        let mut items = vec![
+            incoming("rifle\\rifle.weapon", 1),
+            incoming("rifle\\rifle.render_model", 2),
+        ];
+        // The kit's own tag of the same name doesn't make the set move.
+        let references = vec![
+            (2, "rifle\\rifle".to_owned()),
+            (2, "objects\\weapons\\rifle\\rifle".to_owned()),
+        ];
+        let check = check_references(
+            &mut items,
+            &[references, vec![]],
+            extension,
+            |path| path == "objects\\weapons\\rifle\\rifle.render_model",
+            |_| false,
+        );
+        assert_eq!(check, ReferenceCheck::default());
+        assert_eq!(items[0].rel, "rifle\\rifle.weapon");
     }
 
     #[test]

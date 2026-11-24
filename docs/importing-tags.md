@@ -64,11 +64,31 @@ An open tag without edits reloads from disk, as any changed file does.
 
 ## References
 
-References between the incoming tags follow them: when the tags land
-somewhere other than their path in the source, or a tag is kept under a
-numbered name, every incoming tag that names it is updated. Only the incoming
-copies are edited, never tags already in the kit, and never the source.
-References to anything outside the incoming set are left as they are.
+The review reads every incoming tag's references and sorts each one:
+
+- **A tag in the set**: it follows that tag. When the tags land somewhere
+  other than their path in the source, or a tag is kept under a numbered
+  name, every incoming tag that names it is updated.
+- **A tag this kit already has**: left alone.
+- **Neither**: listed under **Missing tags**, with the path the reference
+  expects and the tags that need it (hover a row for all of them). A
+  missing tag that the source's own tags folder has, outside what you
+  picked, is marked "in the source, not picked": pick a folder further up
+  to bring it along. The import still runs either way; those references
+  stay as they are, and the summary counts them ("6 missing references").
+
+Only the incoming copies are edited, never tags already in the kit, and
+never the source.
+
+### Where the tags expect to live
+
+A folder taken out of its kit's tree (a download holding just
+`rifle\rifle.weapon` and friends, whose references name
+`objects\weapons\rifle\rifle`) is recognised from those references. The
+review says where the tags expect to live, and their references to each
+other are treated as pointing at the set, so they are fixed for wherever the
+tags land. This only happens when none of the set's references already
+name it at its plain path.
 
 ## Safety
 

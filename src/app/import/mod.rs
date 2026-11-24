@@ -7,6 +7,7 @@ use crate::app::shell::{FolderConversionProgress, WorkerMessage, spawn_worker};
 use crate::app::kits::{KitId, KitStamp, ToolCommandArgKind, pick_tool_command_path};
 use crate::app::help::HelpCommand;
 use crate::app::editor::lost_focus_once;
+use crate::app::references::read_entry_dependencies;
 use crate::app::tag_ops::{
     bytes_contain_any_ascii_case_insensitive, rewrite_reference_needles, rewrite_references_in_tag,
 };

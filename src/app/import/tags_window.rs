@@ -10,7 +10,7 @@ use crate::core::tag_path_completion::Wanted;
 use crate::app::shell::frame::recheck_cached;
 use crate::app::browser::{format_file_size, local_date};
 use crate::core::folder_merge::Choice;
-use crate::core::kit_import::Clash;
+use crate::core::kit_import::{Clash, ReferenceCheck};
 
 /// What the Import Tags window asked for this frame.
 ///
@@ -670,6 +670,13 @@ fn draw_copy_review(ui: &mut Ui, dialog: &mut TagImportDialog) {
         return;
     }
     let applying = dialog.copy.applying;
+    // What was picked, as a path in its own kit, for saying where it expects
+    // to live.
+    let picked = dialog
+        .facts
+        .as_ref()
+        .map(|facts| facts.layout.picked_rel())
+        .unwrap_or_default();
     let Some(review) = dialog.copy.review.as_mut() else {
         return;
     };
@@ -688,6 +695,7 @@ fn draw_copy_review(ui: &mut Ui, dialog: &mut TagImportDialog) {
         RichText::new(format!("{} tag(s): {}", review.items.len(), counts.join(", ")))
             .color(text_dark()),
     );
+    draw_reference_warnings(ui, &review.references, &picked);
     if clashes == 0 {
         return;
     }
@@ -777,6 +785,80 @@ fn draw_copy_review(ui: &mut Ui, dialog: &mut TagImportDialog) {
     if let Some((index, option)) = chosen {
         review.choose(index, option);
     }
+}
+
+/// What the incoming tags' references say: where the tags expect to live,
+/// when that isn't where they were, and every tag they reference that
+/// neither they nor this kit have, with the tags that need it.
+fn draw_reference_warnings(ui: &mut Ui, check: &ReferenceCheck, picked: &str) {
+    if let Some(prefix) = check.expected_prefix.as_deref() {
+        let home = if picked.is_empty() {
+            prefix.to_owned()
+        } else {
+            tag_path::join(prefix, picked)
+        };
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!(
+                "\u{27f3} These tags expect to live in {home}. Their references to each \
+                 other are fixed for wherever they land."
+            ))
+            .color(import_warning_text())
+            .small(),
+        );
+    }
+    if check.missing.is_empty() {
+        return;
+    }
+    let in_source = check.missing.iter().filter(|row| row.in_source).count();
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(format!(
+            "\u{26a0} {} referenced tag(s) won't be found in this kit",
+            check.missing.len()
+        ))
+        .color(import_warning_text()),
+    );
+    ui.label(
+        RichText::new(if in_source > 0 {
+            format!(
+                "Neither these tags nor this kit have them. {in_source} of them are in the \
+                 source's tags folder, outside what you picked: pick a folder further up to \
+                 bring them along."
+            )
+        } else {
+            "Neither these tags nor this kit have them. The import still runs; those \
+             references stay as they are until the tags are added."
+                .to_owned()
+        })
+        .color(subtle_dark())
+        .small(),
+    );
+    egui::CollapsingHeader::new("Missing tags")
+        .id_salt("tag_import_missing")
+        .show(ui, |ui| {
+            crate::app::ScrollArea::vertical()
+                .id_salt("tag_import_missing_scroll")
+                .max_height(160.0)
+                .show(ui, |ui| {
+                    for row in &check.missing {
+                        let mut text = row.expected.clone();
+                        if row.in_source {
+                            text.push_str("  (in the source, not picked)");
+                        }
+                        let needed = match row.needed_by.as_slice() {
+                            [one] => format!("Needed by {one}"),
+                            [first, rest @ ..] => {
+                                format!("Needed by {first} and {} more", rest.len())
+                            }
+                            [] => String::new(),
+                        };
+                        ui.label(RichText::new(text).monospace().small().color(text_dark()))
+                            .on_hover_text(row.needed_by.join("\n"));
+                        ui.label(RichText::new(needed).small().color(subtle_dark()));
+                    }
+                });
+        });
 }
 
 /// A file's size and modified date: "12.0 KB, modified 3 Nov 2026".

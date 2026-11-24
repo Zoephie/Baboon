@@ -10,7 +10,7 @@
 
 use super::*;
 use crate::core::folder_merge::{self as disk, Choice, Transaction};
-use crate::core::kit_import::{self, Clash, Incoming, SourceLayout, SourceTag};
+use crate::core::kit_import::{self, Clash, Incoming, ReferenceCheck, SourceLayout, SourceTag};
 use crate::core::recovery::{self, RecoveryOrigin};
 use crate::core::tag_key::{file_entry_key, key_identity};
 
@@ -43,6 +43,9 @@ pub(in crate::app) struct CopyReview {
     pub(in crate::app) unsaved: Vec<bool>,
     /// "Apply this choice to all remaining conflicts".
     pub(in crate::app) apply_to_rest: bool,
+    /// References that won't resolve once the tags are in, and where the
+    /// tags expect to live.
+    pub(in crate::app) references: ReferenceCheck,
 }
 
 impl CopyReview {
@@ -108,6 +111,8 @@ pub(in crate::app) struct CopyImportDone {
     pub(in crate::app) identical: usize,
     pub(in crate::app) skipped: usize,
     pub(in crate::app) references_fixed: usize,
+    /// Tags the imported ones reference that neither they nor the kit have.
+    pub(in crate::app) missing: usize,
 }
 
 impl CopyImportDone {
@@ -125,6 +130,9 @@ impl CopyImportDone {
         }
         if self.references_fixed > 0 {
             parts.push(format!("{} reference(s) fixed", self.references_fixed));
+        }
+        if self.missing > 0 {
+            parts.push(format!("{} missing reference(s)", self.missing));
         }
         parts.join(" \u{b7} ")
     }
@@ -218,6 +226,7 @@ impl Baboon {
             .source()
             .map(|source| source.names.clone())
             .unwrap_or_else(|| TagNameIndex::load_from_definitions(&locate_definitions_root()));
+        let game = GameId::from_id(&dialog.target_game);
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.copy.checking = true;
             dialog.copy.checked_for = Some(key.clone());
@@ -228,7 +237,9 @@ impl Baboon {
         let failed_key = key.clone();
         self.spawn_job(
             move || WorkerMessage::CopyImportChecked {
-                result: check_copy_import_job(&picked, is_folder, &destination, &kit_root, &roots, &names),
+                result: check_copy_import_job(
+                    &picked, is_folder, &destination, &kit_root, &roots, &names, game,
+                ),
                 key,
             },
             move |error| WorkerMessage::CopyImportChecked {
@@ -241,7 +252,7 @@ impl Baboon {
     pub(in crate::app) fn handle_copy_import_checked(
         &mut self,
         key: (String, String),
-        result: Result<Vec<Incoming>, String>,
+        result: Result<(Vec<Incoming>, ReferenceCheck), String>,
     ) -> bool {
         let unsaved_keys: HashSet<String> = self
             .dialogs
@@ -266,7 +277,7 @@ impl Baboon {
         }
         dialog.copy.checking = false;
         match result {
-            Ok(items) => {
+            Ok((items, references)) => {
                 let unsaved = items
                     .iter()
                     .map(|item| match &item.clash {
@@ -281,6 +292,7 @@ impl Baboon {
                     unsaved,
                     items,
                     apply_to_rest: false,
+                    references,
                 });
             }
             Err(error) => dialog.error = Some(error),
@@ -375,7 +387,7 @@ impl Baboon {
         };
         dialog.copy.applying = false;
         dialog.copy.cancel = None;
-        let done = match result {
+        let mut done = match result {
             Ok(done) => done,
             Err(error) => {
                 self.model.status = error.clone();
@@ -383,6 +395,12 @@ impl Baboon {
                 return true;
             }
         };
+        // Still missing after the import: the review counted them.
+        done.missing = dialog
+            .copy
+            .review
+            .as_ref()
+            .map_or(0, |review| review.references.missing.len());
         let summary = done.summary();
         self.model.status = format!("Imported tags: {summary}");
         dialog.copy.summary = Some(summary);
@@ -427,7 +445,8 @@ fn check_copy_import_job(
     kit_root: &Path,
     known_roots: &[PathBuf],
     names: &TagNameIndex,
-) -> Result<Vec<Incoming>, String> {
+    game: Option<GameId>,
+) -> Result<(Vec<Incoming>, ReferenceCheck), String> {
     let layout = kit_import::source_layout(picked, known_roots);
     let comparable = |path: &Path| key_identity(&path.to_string_lossy());
     let kit_key = comparable(kit_root);
@@ -443,13 +462,26 @@ fn check_copy_import_job(
     } else {
         vec![layout.picked.clone()]
     };
+    let source = TagSource::LooseFolder {
+        root: layout.tags_root.clone(),
+        game,
+        definitions_root: locate_definitions_root(),
+    };
     let mut tags = Vec::new();
+    let mut references: HashMap<PathBuf, Vec<(u32, String)>> = HashMap::new();
     for file in files {
         // Files that aren't tags (a readme, the package's data files) are
         // left where they are.
         let Ok(Some(entry)) = loose_file_entry(&layout.tags_root, &file, names) else {
             continue;
         };
+        // A tag whose references can't be read is still copied; it just
+        // has nothing to say about what is missing.
+        let found = read_entry_dependencies(&source, &entry).unwrap_or_default();
+        references.insert(
+            file.clone(),
+            found.into_iter().map(|found| (found.group_tag, found.rel_path)).collect(),
+        );
         let rel = file
             .strip_prefix(&layout.tags_root)
             .map(tag_path::relative_tag_path)
@@ -471,7 +503,20 @@ fn check_copy_import_job(
     if !is_folder && destination.is_empty() {
         return Err("Enter a destination path for the imported tag".into());
     }
-    kit_import::scan(tags, &from, destination, kit_root, &|| false)
+    let mut items = kit_import::scan(tags, &from, destination, kit_root, &|| false)?;
+    let references: Vec<_> = items
+        .iter()
+        .map(|item| references.remove(&item.source).unwrap_or_default())
+        .collect();
+    let exists = |root: &Path, path: &str| root.join(tag_path::to_relative(path)).is_file();
+    let check = kit_import::check_references(
+        &mut items,
+        &references,
+        |group| names.name_for(group).map(str::to_owned),
+        |path| exists(kit_root, path),
+        |path| exists(&layout.tags_root, path),
+    );
+    Ok((items, check))
 }
 
 /// Copy the planned tags in and fix the references between them for where
@@ -610,6 +655,7 @@ fn apply_copy_import(
         identical: planned.identical,
         skipped: planned.skipped,
         references_fixed,
+        missing: 0,
     })
 }
 
@@ -837,8 +883,10 @@ mod tests {
             &destination.root,
             std::slice::from_ref(&source.root),
             &names,
+            Some(GameId::Halo3),
         )
-        .unwrap();
+        .unwrap()
+        .0;
         let choices = vec![None; items.len()];
         let planned = kit_import::plan(&items, &choices, &destination.root).unwrap();
         let groups = items.iter().map(|item| (item.source.clone(), item.group_tag)).collect();
@@ -861,5 +909,86 @@ mod tests {
         assert!(error.contains("cancelled"), "{error}");
         assert!(!destination.path("objects").exists(), "the copied tag and its folders are gone");
         assert!(destination.path("levels\\stock\\stock.render_model").exists());
+    }
+
+    #[test]
+    fn references_neither_the_set_nor_the_kit_has_are_listed_and_counted() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mode = group_tag("halo3_mcc", "render_model");
+        source.write_mcc("objects\\shared\\shared", "render_model", |_| {});
+        source.write_mcc("objects\\props\\needy", "model", |tag| {
+            set_reference(tag, "render model", mode, "objects\\shared\\shared");
+        });
+        source.write_mcc("objects\\props\\lost", "model", |tag| {
+            set_reference(tag, "render model", mode, "objects\\nowhere\\nowhere");
+        });
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        let missing = dialog(&app).copy.review.as_ref().unwrap().references.missing.clone();
+        assert_eq!(
+            missing,
+            vec![
+                kit_import::MissingReference {
+                    expected: "objects\\nowhere\\nowhere.render_model".into(),
+                    needed_by: vec!["objects\\props\\lost.model".into()],
+                    in_source: false,
+                },
+                kit_import::MissingReference {
+                    expected: "objects\\shared\\shared.render_model".into(),
+                    needed_by: vec!["objects\\props\\needy.model".into()],
+                    in_source: true,
+                },
+            ]
+        );
+        import(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        assert!(
+            dialog(&app).copy.summary.as_deref().unwrap().ends_with("2 missing reference(s)"),
+            "{:?}",
+            dialog(&app).copy.summary
+        );
+    }
+
+    #[test]
+    fn a_download_lifted_out_of_its_tree_still_takes_its_references_along() {
+        let destination = destination_kit();
+        // No tags folder around it: a folder of tags straight from a zip.
+        let download = crate::core::test_kits::unique_temp_dir("import-download");
+        let write = |rel: &str, group: &str, edit: &dyn Fn(&mut TagFile)| {
+            let mut tag = TagFile::new(definition("halo3_mcc", group)).unwrap();
+            edit(&mut tag);
+            let path = download.join(tag_path::to_relative(&format!("{rel}.{group}")));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            tag.write(&path).unwrap();
+        };
+        let mode = group_tag("halo3_mcc", "render_model");
+        write("crate\\crate", "render_model", &|_| {});
+        write("crate\\crate", "model", &|tag| {
+            set_reference(tag, "render model", mode, "objects\\props\\crate\\crate");
+        });
+        let mut app = app();
+        destination.install(&mut app);
+        app.open_tag_import_dialog(None);
+        dialog_mut(&mut app).source_input = download.join("crate").display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        {
+            let dialog = dialog_mut(&mut app);
+            dialog.source_game = dialog.target_game.clone();
+            dialog.destination_rel = "mods\\crate".to_owned();
+            dialog.destination_touched = true;
+        }
+        app.check_copy_import();
+        pump_until(&mut app, "the review", |app| !dialog(app).copy.checking);
+        let references = dialog(&app).copy.review.as_ref().unwrap().references.clone();
+        assert_eq!(references.expected_prefix.as_deref(), Some("objects\\props"));
+        assert!(references.missing.is_empty(), "{:?}", references.missing);
+        import(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        assert_eq!(
+            render_reference(&destination, "mods\\crate\\crate.model").as_deref(),
+            Some("mods\\crate\\crate")
+        );
+        let _ = fs::remove_dir_all(download);
     }
 }

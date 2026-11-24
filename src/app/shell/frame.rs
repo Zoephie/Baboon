@@ -5024,7 +5024,9 @@ mod tests {
                 loose_kit,
                 |h| {
                     use crate::app::import::{CopyReview, ImportSourceFacts, TagImportDialog};
-                    use crate::core::kit_import::{Clash, Incoming, SourceLayout};
+                    use crate::core::kit_import::{
+                        Clash, Incoming, MissingReference, ReferenceCheck, SourceLayout,
+                    };
                     h.app.open_tag_import_dialog(None);
                     let root = loose_root(h);
                     let existing = walkdir::WalkDir::new(&root)
@@ -5076,9 +5078,21 @@ mod tests {
                         choices: vec![Some(crate::core::folder_merge::Choice::Replace), None],
                         unsaved: vec![true, false],
                         apply_to_rest: false,
+                        references: ReferenceCheck {
+                            missing: vec![MissingReference {
+                                expected: "objects\\gone\\gone.bitmap".to_owned(),
+                                needed_by: vec!["objects\\crate.model".to_owned()],
+                                in_source: true,
+                            }],
+                            expected_prefix: Some("objects\\props".to_owned()),
+                        },
                     });
                 },
-                &["Keep Both", "Replacing discards your unsaved changes to this tag"],
+                &[
+                    "Keep Both",
+                    "Replacing discards your unsaved changes to this tag",
+                    "1 referenced tag(s) won't be found in this kit",
+                ],
             ),
             case(
                 "cache_import",

@@ -398,7 +398,10 @@ pub(in crate::app) enum WorkerMessage {
     /// destination in `key`; dropped if the window has moved on from them.
     CopyImportChecked {
         key: (String, String),
-        result: Result<Vec<crate::core::kit_import::Incoming>, String>,
+        result: Result<
+            (Vec<crate::core::kit_import::Incoming>, crate::core::kit_import::ReferenceCheck),
+            String,
+        >,
     },
     /// A same-game import finished, or failed and was rolled back.
     CopyImportFinished(Result<crate::app::import::CopyImportDone, String>),
