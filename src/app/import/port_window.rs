@@ -26,6 +26,8 @@ const ROW_HEIGHT: f32 = 28.0;
 const GAP: f32 = 12.0;
 /// The space inside a bordered box.
 const PANEL_MARGIN: f32 = 12.0;
+/// The space between a path box and its buttons.
+const PATH_ROW_SPACING: f32 = 4.0;
 /// Added to the window's own margin, so the sections sit about 10 points in
 /// from its edges.
 const BODY_INSET: i8 = 4;
@@ -382,9 +384,10 @@ fn path_row(
     can_clear: bool,
 ) -> (egui::Response, bool, bool) {
     ui.horizontal(|ui| {
-        let width = ui.available_width() - 2.0 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x);
+        ui.spacing_mut().item_spacing.x = PATH_ROW_SPACING;
+        let width = ui.available_width() - 2.0 * (ICON_BUTTON_SIZE.x + PATH_ROW_SPACING);
         let response = ui.add_enabled_ui(!busy, |ui| edit(ui, width)).inner;
-        let browse = icon_button(ui, ButtonIcon::FolderOpen, browse_hint, !busy, text_dark()).clicked();
+        let browse = icon_button(ui, ButtonIcon::Browse, browse_hint, !busy, text_dark()).clicked();
         let clear = icon_button(ui, ButtonIcon::Clear, clear_hint, !busy && can_clear, text_dark()).clicked();
         (response, browse, clear)
     })
