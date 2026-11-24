@@ -17,6 +17,7 @@ pub(crate) mod hlsl;
 pub(crate) mod index_targets;
 pub(crate) mod keyword_catalog;
 pub(crate) mod keywords;
+pub(crate) mod kit_import;
 pub(crate) mod process;
 pub(crate) mod recovery;
 pub(crate) mod reference_groups;

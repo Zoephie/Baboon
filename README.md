@@ -567,6 +567,13 @@ was genuinely replaced between engines the report says so rather than quietly
 nulling the fields — see
 [`docs/tag-conversion-mappings.md`](docs/tag-conversion-mappings.md).
 
+Tags from another kit of the **same game**, or a downloaded folder of them,
+come in through the same window and are copied as they are. A review lists
+the tags the kit already has, each with Replace, Skip or Keep Both; replaced
+tags go to the Deleted Tags folder, references between the incoming tags
+follow them to where they land, and a failed or cancelled import is undone
+entirely. See [`docs/importing-tags.md`](docs/importing-tags.md).
+
 ### Importing a monolithic cache into an editing kit
 
 An Xbox 360 tag build (`tag_cache/blob_index.dat`) holds big-endian tags no

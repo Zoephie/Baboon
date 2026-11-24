@@ -256,6 +256,12 @@ impl Baboon {
                 WorkerMessage::ImportAnalysisFinished { result, templates } => {
                     self.handle_import_analysis_finished(result, templates, ctx)
                 }
+                WorkerMessage::CopyImportChecked { key, result } => {
+                    self.handle_copy_import_checked(key, result)
+                }
+                WorkerMessage::CopyImportFinished(result) => {
+                    self.handle_copy_import_finished(result, ctx)
+                }
                 WorkerMessage::UnitWeaponsListed {
                     stamp,
                     key,

@@ -25,6 +25,17 @@ pub(crate) struct Fingerprint {
     digest: Vec<u8>,
 }
 
+impl Fingerprint {
+    /// Whether two files hold the same bytes, whenever each was written.
+    /// Only meaningful for fingerprints taken with contents.
+    pub fn same_contents(&self, other: &Fingerprint) -> bool {
+        !self.directory
+            && !other.directory
+            && self.size == other.size
+            && self.digest == other.digest
+    }
+}
+
 pub(crate) fn fingerprint(path: &Path) -> Result<Fingerprint, String> {
     fingerprint_cancellable(path, &|| false)
 }
@@ -411,6 +422,15 @@ pub(crate) struct Plan {
     new_directories: HashSet<PathBuf>,
 }
 impl Plan {
+    /// A plan that copies just these files, creating the folders they need.
+    pub fn of_files(files: Vec<PlannedFile>) -> Self {
+        Self {
+            files,
+            directories: Vec::new(),
+            source_directories: Vec::new(),
+            new_directories: HashSet::new(),
+        }
+    }
     pub fn target_folder(&self, source: &Path) -> Option<&Path> {
         self.source_directories
             .iter()
@@ -582,7 +602,17 @@ impl Transaction {
     pub fn apply(
         &mut self,
         plan: &Plan,
+        preserve: impl FnMut(&Path) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.apply_cancellable(plan, preserve, &|| false)
+    }
+    /// [`Self::apply`], stopping between files once `cancelled` says so.
+    /// What was written stays journalled, so rolling back undoes it.
+    pub fn apply_cancellable(
+        &mut self,
+        plan: &Plan,
         mut preserve: impl FnMut(&Path) -> Result<(), String>,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<(), String> {
         if !plan.vacant_targets()? {
             return Err("Destination changed after review; start the operation again".into());
@@ -598,6 +628,9 @@ impl Transaction {
             self.directory(directory)?;
         }
         for item in &plan.files {
+            if cancelled() {
+                return Err("Cancelled".into());
+            }
             if let Some(parent) = item.target.parent() {
                 self.directory(parent)?;
             }

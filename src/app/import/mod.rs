@@ -7,9 +7,14 @@ use crate::app::shell::{FolderConversionProgress, WorkerMessage, spawn_worker};
 use crate::app::kits::{KitId, KitStamp, ToolCommandArgKind, pick_tool_command_path};
 use crate::app::help::HelpCommand;
 use crate::app::editor::lost_focus_once;
+use crate::app::tag_ops::{
+    bytes_contain_any_ascii_case_insensitive, rewrite_reference_needles, rewrite_references_in_tag,
+};
 
 pub(in crate::app) mod tags;
 pub(in crate::app) use tags::*;
+pub(in crate::app) mod copy_import;
+pub(in crate::app) use copy_import::*;
 pub(in crate::app) mod cache;
 pub(in crate::app) use cache::*;
 pub(in crate::app) mod conversion;
@@ -54,6 +59,10 @@ pub(in crate::app) enum ImportCommand {
     AcceptLosses,
     /// Import Tags: write the tags a folder run held back, same bargain.
     AcceptHeldBack,
+    /// Import Tags, same game: check what the tags meet in the kit.
+    CheckCopy,
+    /// Import Tags, same game: stop copying and put the kit back.
+    CancelCopy,
     /// Import into containers: preview the conversion of the chosen tag.
     AnalyzeTag,
     /// Import into containers: bring the tag in.
@@ -77,6 +86,8 @@ impl Baboon {
             ImportCommand::Import => self.begin_tag_import(),
             ImportCommand::AcceptLosses => self.accept_import_losses(&ctx),
             ImportCommand::AcceptHeldBack => self.accept_held_back_imports(),
+            ImportCommand::CheckCopy => self.check_copy_import(),
+            ImportCommand::CancelCopy => self.cancel_copy_import(),
             ImportCommand::AnalyzeTag => self.analyze_import_conversion(),
             ImportCommand::ConfirmTag => self.confirm_import_tag(),
             ImportCommand::Discard => self.apply_import_discard(),

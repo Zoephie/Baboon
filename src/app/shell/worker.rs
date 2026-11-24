@@ -394,6 +394,14 @@ pub(in crate::app) enum WorkerMessage {
         result: Result<ImportAnalysis, String>,
         templates: NativeTemplateCache,
     },
+    /// What a same-game import's tags meet in the kit, for the source and
+    /// destination in `key`; dropped if the window has moved on from them.
+    CopyImportChecked {
+        key: (String, String),
+        result: Result<Vec<crate::core::kit_import::Incoming>, String>,
+    },
+    /// A same-game import finished, or failed and was rolled back.
+    CopyImportFinished(Result<crate::app::import::CopyImportDone, String>),
     // Full recursive entry scan finished for a loose-folder source.
     AllEntriesScanned {
         stamp: KitStamp,

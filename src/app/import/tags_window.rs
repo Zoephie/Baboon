@@ -1,4 +1,5 @@
-//! The Import Tags window: a tag, or a folder of them, from another game's kit.
+//! The Import Tags window: a tag, or a folder of them, from another game's
+//! kit (converted) or from another kit or download of this game (copied).
 //! It owns presentation and action collection; measuring, converting, and
 //! writing are [`ImportCommand`]s and the workers they start.
 
@@ -7,6 +8,9 @@ use crate::app::editor::{TagPathCompletion, add_completing};
 use crate::app::shell::frame::is_file_cached;
 use crate::core::tag_path_completion::Wanted;
 use crate::app::shell::frame::recheck_cached;
+use crate::app::browser::{format_file_size, local_date};
+use crate::core::folder_merge::Choice;
+use crate::core::kit_import::Clash;
 
 /// What the Import Tags window asked for this frame.
 ///
@@ -26,6 +30,8 @@ enum ImportDialogAction {
     AcceptHeldBack,
     /// Throw away a lossy conversion rather than write it.
     DiscardLossy,
+    /// Stop a same-game import and put the kit back.
+    CancelCopy,
 }
 
 /// Import Tags: bring a tag, or a whole folder of them, in from another
@@ -43,9 +49,13 @@ impl Dialog for TagImportDialog {
         // import dialog makes, and it beats re-statting the disk mid-render.
         let (single_output, folder_output, existing) = {
             let dialog = &*self;
-            let single = dialog.single_output();
-            let folder = dialog.folder_output_root();
-            let existing = if dialog.source_is_folder() {
+            let copy_output = if dialog.is_copy() { copy_output(dialog) } else { None };
+            let single = copy_output.clone().or_else(|| dialog.single_output());
+            let folder = copy_output.or_else(|| dialog.folder_output_root());
+            // A copy's review lists what is already there, tag by tag.
+            let existing = if dialog.is_copy() {
+                false
+            } else if dialog.source_is_folder() {
                 folder
                     .as_ref()
                     .is_some_and(|path| recheck_cached(ctx, ("is_dir", path), || path.is_dir()))
@@ -60,10 +70,11 @@ impl Dialog for TagImportDialog {
         let mut open = true;
         let mut action = None;
         let running;
+        let mut destination_focused = false;
         {
             let dialog = &mut *self;
-            running = dialog.running;
-            let busy = dialog.running || dialog.analyzing;
+            running = dialog.running || dialog.copy.applying;
+            let busy = dialog.running || dialog.analyzing || dialog.copy.applying;
             egui::Window::new("Import Tags")
                 .constrain_to(window_work_area(ctx))
                 .id(egui::Id::unique("tag_import"))
@@ -126,8 +137,7 @@ impl Dialog for TagImportDialog {
                     } else if typed.is_empty() {
                         ui.label(
                             RichText::new(
-                                "Pick a tag to convert one, or a folder to convert everything \
-                                 under it.",
+                                "Pick a tag, or a folder to bring in everything under it.",
                             )
                             .color(subtle_dark())
                             .small(),
@@ -179,12 +189,20 @@ impl Dialog for TagImportDialog {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("From").color(subtle_dark()));
                         let previous = dialog.source_game.clone();
+                        let target = dialog.target_game.clone();
                         ui.add_enabled_ui(!busy, |ui| {
                             crate::app::ui_kit::ValueComboBox::from_id_salt("tag_import_source_game")
                                 .selected_text(&dialog.source_game)
                                 .width(200.0)
                                 .show_ui(ui, |ui| {
-                                    for game in import_sources_for(&dialog.target_game) {
+                                    // This kit's own game first: those tags are
+                                    // copied, not converted.
+                                    ui.selectable_value(
+                                        &mut dialog.source_game,
+                                        target.clone(),
+                                        format!("{target} (copied as they are)"),
+                                    );
+                                    for game in import_sources_for(&target) {
                                         ui.selectable_value(
                                             &mut dialog.source_game,
                                             game.to_owned(),
@@ -195,6 +213,22 @@ impl Dialog for TagImportDialog {
                         });
                         if dialog.source_game != previous {
                             dialog.source_game_note = "Chosen by hand".to_owned();
+                            // A copy lands where the source's own kit has it; a
+                            // conversion under the folder it was raised on.
+                            if !dialog.destination_touched
+                                && let Some(facts) = dialog.facts.as_ref()
+                            {
+                                dialog.destination_rel = if dialog.is_copy() {
+                                    dialog.copy_seed(&facts.layout, facts.is_folder)
+                                } else {
+                                    seeded_destination(
+                                        &dialog.destination_base,
+                                        &facts.path,
+                                        facts.is_folder,
+                                    )
+                                };
+                            }
+                            dialog.copy = CopyImport::default();
                             action = Some(ImportDialogAction::InvalidateAnalysis);
                         }
                     });
@@ -203,6 +237,17 @@ impl Dialog for TagImportDialog {
                             .color(subtle_dark())
                             .small(),
                     );
+                    if dialog.is_copy() {
+                        ui.label(
+                            RichText::new(format!(
+                                "Already {} tags, so they are copied as they are, with nothing \
+                                 to convert.",
+                                dialog.target_game
+                            ))
+                            .color(subtle_dark())
+                            .small(),
+                        );
+                    }
 
                     // ── Where it lands ────────────────────────────────────────
                     ui.add_space(8.0);
@@ -213,7 +258,7 @@ impl Dialog for TagImportDialog {
                             TagPathCompletion::for_model_kit(cx.model, kit, Wanted::Folders)
                         });
                         let before = dialog.destination_rel.clone();
-                        let (_, changed) = ui.add_enabled_ui(!busy, |ui| {
+                        let (response, changed) = ui.add_enabled_ui(!busy, |ui| {
                             add_completing(
                                 ui,
                                 crate::app::ui_kit::singleline_text_edit(&mut dialog.destination_rel)
@@ -227,6 +272,7 @@ impl Dialog for TagImportDialog {
                         if changed {
                             dialog.destination_touched = true;
                         }
+                        destination_focused = response.has_focus();
                     });
                     let resolved = if dialog.source_is_folder() {
                         folder_output.clone()
@@ -238,6 +284,13 @@ impl Dialog for TagImportDialog {
                             ui.label(
                                 RichText::new(path.display().to_string())
                                     .monospace()
+                                    .small()
+                                    .color(subtle_dark()),
+                            );
+                        }
+                        None if dialog.is_copy() => {
+                            ui.label(
+                                RichText::new("The top of this kit's tags folder")
                                     .small()
                                     .color(subtle_dark()),
                             );
@@ -277,6 +330,9 @@ impl Dialog for TagImportDialog {
                             .facts
                             .as_ref()
                             .is_some_and(|facts| facts.tag_files > 0);
+                    if dialog.is_copy() && dialog.facts_are_current() {
+                        draw_copy_review(ui, dialog);
+                    }
 
                     // The question. Nothing has been written at this point --
                     // the tag is converted and sitting here, and the user is
@@ -286,7 +342,7 @@ impl Dialog for TagImportDialog {
                         ui.separator();
                         ui.label(
                             RichText::new(format!(
-                                "\u{26a0} This tag converts, but loses {} field(s) {} has no                                  counterpart for:",
+                                "\u{26a0} This tag converts, but loses {} field(s) {} has no counterpart for:",
                                 dialog.pending_losses.len(),
                                 dialog.target_game
                             ))
@@ -307,7 +363,7 @@ impl Dialog for TagImportDialog {
                             });
                         ui.label(
                             RichText::new(
-                                "Everything else came across. Import it anyway, or leave it out                                  and nothing is written.",
+                                "Everything else came across. Import it anyway, or leave it out and nothing is written.",
                             )
                             .color(subtle_dark())
                             .small(),
@@ -440,7 +496,7 @@ impl Dialog for TagImportDialog {
                             ui.add_space(6.0);
                             ui.label(
                                 RichText::new(format!(
-                                    "\u{26a0} {} tag(s) converted but were not written, because they                                      lose fields {} has no counterpart for.",
+                                    "\u{26a0} {} tag(s) converted but were not written, because they lose fields {} has no counterpart for.",
                                     report.held_back.len(),
                                     report.target_game
                                 ))
@@ -470,7 +526,7 @@ impl Dialog for TagImportDialog {
                                     )),
                                 )
                                 .on_hover_text(
-                                    "Converts and writes only the held-back tags; the rest are                                      already in",
+                                    "Converts and writes only the held-back tags; the rest are already in",
                                 )
                                 .clicked()
                             {
@@ -489,14 +545,31 @@ impl Dialog for TagImportDialog {
                             // One button. Converting and writing are one intention,
                             // and the report below appears once it has run rather
                             // than behind a preview step nothing depends on.
+                            let blocked = if !ready {
+                                Some("Choose a tag or a folder that holds tags first".to_owned())
+                            } else if dialog.is_copy() {
+                                copy_blocked(dialog)
+                            } else {
+                                None
+                            };
                             if ui
-                                .add_enabled(ready && !busy, egui::Button::new("Import"))
-                                .on_disabled_hover_text(
-                                    "Choose a tag or a folder that holds tags first",
-                                )
+                                .add_enabled(blocked.is_none() && !busy, egui::Button::new("Import"))
+                                .on_disabled_hover_text(blocked.unwrap_or_default())
                                 .clicked()
                             {
                                 action = Some(ImportDialogAction::Import);
+                            }
+                            if dialog.copy.applying {
+                                if ui
+                                    .button("Cancel")
+                                    .on_hover_text("Stops, and takes out every tag imported so far")
+                                    .clicked()
+                                {
+                                    action = Some(ImportDialogAction::CancelCopy);
+                                }
+                                ui.spinner();
+                                ui.label(RichText::new("Importing...").color(subtle_dark()).small());
+                                ctx.request_repaint();
                             }
                             if dialog.analyzing {
                                 ui.spinner();
@@ -522,6 +595,7 @@ impl Dialog for TagImportDialog {
             Some(ImportDialogAction::Import) => cx.send(ImportCommand::Import),
             Some(ImportDialogAction::AcceptLosses) => cx.send(ImportCommand::AcceptLosses),
             Some(ImportDialogAction::AcceptHeldBack) => cx.send(ImportCommand::AcceptHeldBack),
+            Some(ImportDialogAction::CancelCopy) => cx.send(ImportCommand::CancelCopy),
             Some(ImportDialogAction::DiscardLossy) => {
                 let dialog = &mut *self;
                 dialog.draft = None;
@@ -531,8 +605,185 @@ impl Dialog for TagImportDialog {
             }
             None => {}
         }
+        // A same-game source is checked against the kit once it is resolved,
+        // and again when the destination changes, though not mid-typing.
+        if self.copy_check_wanted() && !destination_focused {
+            cx.send(ImportCommand::CheckCopy);
+        }
         // A running import owns the dialog: closing it would orphan the progress
         // and the report of a job that is still writing files.
         open || running
+    }
+}
+
+/// Where a copy lands: the destination folder, or for one tag, the tag with
+/// its own extension.
+fn copy_output(dialog: &TagImportDialog) -> Option<PathBuf> {
+    let facts = dialog.facts.as_ref()?;
+    let relative = dialog.copy_destination();
+    if relative.is_empty() {
+        return None;
+    }
+    let mut path = dialog.target_tags_root.join(tag_path::to_relative(&relative));
+    if !facts.is_folder {
+        path.set_extension(facts.path.extension()?);
+    }
+    Some(path)
+}
+
+/// Why a reviewed copy can't run yet, if it can't.
+fn copy_blocked(dialog: &TagImportDialog) -> Option<String> {
+    if !dialog.copy_review_is_current() {
+        return Some("Checking the tags against this kit first".to_owned());
+    }
+    let review = dialog.copy.review.as_ref()?;
+    match review.unanswered() {
+        0 if review.identical() == review.items.len() => {
+            Some("Every one of these tags is already here".to_owned())
+        }
+        0 => None,
+        1 => Some("Choose Replace, Skip or Keep Both for the tag already here".to_owned()),
+        left => Some(format!(
+            "Choose Replace, Skip or Keep Both for each tag already here ({left} left)"
+        )),
+    }
+}
+
+/// A same-game import's review: how many tags, and a row for each that
+/// clashes with one already in the kit, with its Replace, Skip and Keep Both.
+fn draw_copy_review(ui: &mut Ui, dialog: &mut TagImportDialog) {
+    ui.separator();
+    if dialog.copy.checking {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(
+                RichText::new("Checking the tags against this kit...")
+                    .color(subtle_dark())
+                    .small(),
+            );
+        });
+        ui.ctx().request_repaint();
+        return;
+    }
+    if let Some(summary) = dialog.copy.summary.as_ref() {
+        ui.label(RichText::new(format!("\u{2714} {summary}")).color(match_tick()));
+        return;
+    }
+    let applying = dialog.copy.applying;
+    let Some(review) = dialog.copy.review.as_mut() else {
+        return;
+    };
+    let mut counts = vec![format!("{} new", review.new_tags())];
+    if review.identical() > 0 {
+        counts.push(format!(
+            "{} already here and identical (left as they are)",
+            review.identical()
+        ));
+    }
+    let clashes = review.clashes();
+    if clashes > 0 {
+        counts.push(format!("{clashes} already here and different"));
+    }
+    ui.label(
+        RichText::new(format!("{} tag(s): {}", review.items.len(), counts.join(", ")))
+            .color(text_dark()),
+    );
+    if clashes == 0 {
+        return;
+    }
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(
+            "Choose what to do with each tag this kit already has. Replaced tags go to the \
+             kit's Deleted Tags folder.",
+        )
+        .color(subtle_dark())
+        .small(),
+    );
+    let mut chosen = None;
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        crate::app::ScrollArea::vertical()
+            .id_salt("tag_import_clashes")
+            .max_height(240.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (index, item) in review.items.iter().enumerate() {
+                    if !item.clash.needs_choice() {
+                        continue;
+                    }
+                    let choice = review.choices[index];
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&item.target_rel)
+                                    .monospace()
+                                    .small()
+                                    .color(text_dark()),
+                            )
+                            .truncate(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add_enabled_ui(!applying, |ui| {
+                                for (option, label) in [
+                                    (Choice::KeepBoth, "Keep Both"),
+                                    (Choice::Skip, "Skip"),
+                                    (Choice::Replace, "Replace"),
+                                ] {
+                                    let allowed =
+                                        option != Choice::Replace || item.clash.replace_allowed();
+                                    if ui
+                                        .add_enabled(
+                                            allowed,
+                                            egui::Button::selectable(choice == Some(option), label),
+                                        )
+                                        .clicked()
+                                    {
+                                        chosen = Some((index, option));
+                                    }
+                                }
+                            });
+                        });
+                    });
+                    let detail = match &item.clash {
+                        Clash::Differs { incoming_info, existing_info, .. } => format!(
+                            "Here: {} \u{b7} Incoming: {}",
+                            describe_file(existing_info),
+                            describe_file(incoming_info)
+                        ),
+                        _ => "A folder here has this name, so it can't be replaced".to_owned(),
+                    };
+                    ui.label(RichText::new(detail).small().color(subtle_dark()));
+                    if review.unsaved[index] {
+                        ui.label(
+                            RichText::new(if choice == Some(Choice::Replace) {
+                                "\u{26a0} Replacing discards your unsaved changes to this tag"
+                            } else {
+                                "\u{26a0} Open with unsaved changes"
+                            })
+                            .small()
+                            .color(import_warning_text()),
+                        );
+                    }
+                    ui.add_space(4.0);
+                }
+            });
+    });
+    ui.add_enabled_ui(!applying, |ui| {
+        ui.baboon_checkbox(
+            &mut review.apply_to_rest,
+            "Apply this choice to all remaining conflicts",
+        );
+    });
+    if let Some((index, option)) = chosen {
+        review.choose(index, option);
+    }
+}
+
+/// A file's size and modified date: "12.0 KB, modified 3 Nov 2026".
+fn describe_file(info: &crate::core::folder_merge::Fingerprint) -> String {
+    let size = format_file_size(info.size);
+    match info.modified.and_then(local_date) {
+        Some(date) => format!("{size}, modified {date}"),
+        None => size,
     }
 }

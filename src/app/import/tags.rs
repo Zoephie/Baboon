@@ -26,6 +26,8 @@ pub(in crate::app) struct ImportSourceFacts {
     /// The profile this reads as, and the sentence explaining how that was
     /// decided. `None` when nothing identified it and the user has to say.
     pub(in crate::app) detected_game: Option<(String, String)>,
+    /// What the source's tag paths are relative to, for a same-game copy.
+    pub(in crate::app) layout: crate::core::kit_import::SourceLayout,
 }
 
 /// Size and modification time of the file a preview was built from.
@@ -292,6 +294,8 @@ pub(in crate::app) struct TagImportDialog {
     pub(in crate::app) progress: Option<FolderConversionProgress>,
     pub(in crate::app) report: Option<FolderConversionReport>,
     pub(in crate::app) error: Option<String>,
+    /// A source already of the kit's game is copied rather than converted.
+    pub(in crate::app) copy: CopyImport,
 }
 
 impl TagImportDialog {
@@ -465,7 +469,7 @@ impl Baboon {
     /// Whether the import has to stop before writing: its kit is read-only,
     /// or has closed since the window opened. A closed kit's folder is not
     /// written to just because the window still names it.
-    fn refuse_read_only_tag_import(&mut self) -> bool {
+    pub(in crate::app) fn refuse_read_only_tag_import(&mut self) -> bool {
         let Some(kit) = self.dialogs.get::<TagImportDialog>().map(|dialog| dialog.kit) else {
             return false;
         };
@@ -492,11 +496,12 @@ impl Baboon {
             self.model.status = "Import Tags needs a loaded tags folder".to_owned();
             return;
         };
-        let sources = import_sources_for(&target_game);
-        if sources.is_empty() {
-            self.model.status = format!("Nothing converts into {target_game}");
-            return;
-        }
+        // Another game's tags are converted; this game's are copied, so
+        // every kit can import, whatever converts into it.
+        let source_game = import_sources_for(&target_game)
+            .first()
+            .map(|game| (*game).to_owned())
+            .unwrap_or_else(|| target_game.clone());
         let base = destination_rel
             .map(|rel| normalize_import_rel(&rel))
             .unwrap_or_default();
@@ -508,7 +513,7 @@ impl Baboon {
             resolved_input: String::new(),
             resolving: false,
             facts: None,
-            source_game: sources[0].to_owned(),
+            source_game,
             source_game_note: "Choose a source, and Baboon will work out which game it is from"
                 .to_owned(),
             destination_rel: base.clone(),
@@ -525,6 +530,7 @@ impl Baboon {
             progress: None,
             report: None,
             error: None,
+            copy: CopyImport::default(),
         });
     }
 
@@ -630,6 +636,7 @@ impl Baboon {
             .iter()
             .map(|(game, root)| (game.clone(), root.clone()))
             .collect::<Vec<_>>();
+        let tags_roots = known_tags_roots(&self.model);
         let definitions_root = locate_definitions_root();
         let names = self
             .model.source()
@@ -646,7 +653,7 @@ impl Baboon {
             &self.tx,
             ctx,
             move || WorkerMessage::ImportSourceResolved {
-                result: resolve_import_source_job(&input, &kit_roots, &names),
+                result: resolve_import_source_job(&input, &kit_roots, &tags_roots, &names),
                 input,
             },
             move |error| WorkerMessage::ImportSourceResolved {
@@ -686,8 +693,11 @@ impl Baboon {
                 // its own name — the answer the user would have typed. Skipped
                 // once they have edited the destination themselves.
                 if !dialog.destination_touched {
-                    dialog.destination_rel =
-                        seeded_destination(&dialog.destination_base, &facts.path, facts.is_folder);
+                    dialog.destination_rel = if dialog.is_copy() {
+                        dialog.copy_seed(&facts.layout, facts.is_folder)
+                    } else {
+                        seeded_destination(&dialog.destination_base, &facts.path, facts.is_folder)
+                    };
                 }
                 dialog.facts = Some(facts);
             }
@@ -719,13 +729,8 @@ impl Baboon {
         let Some(group_tag) = facts.group_tag else {
             return;
         };
-        if dialog.source_game == dialog.target_game {
-            if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-                dialog.error = Some(format!(
-                    "This is already a {} tag. Copy the file into the kit instead — there is                      nothing to convert.",
-                    dialog.target_game
-                ));
-            }
+        // The kit's own game is copied, never converted (see `copy_import`).
+        if dialog.is_copy() {
             return;
         }
         let path = facts.path.clone();
@@ -852,7 +857,9 @@ impl Baboon {
         if dialog.running || dialog.analyzing || dialog.resolving {
             return;
         }
-        if dialog.source_is_folder() {
+        if dialog.is_copy() {
+            self.begin_copy_import();
+        } else if dialog.source_is_folder() {
             self.begin_folder_tag_import();
         } else {
             // One action: convert, then write what came out. The analysis runs
@@ -1003,14 +1010,8 @@ impl Baboon {
         let Some(facts) = dialog.facts.as_ref().filter(|facts| facts.is_folder) else {
             return;
         };
-        if dialog.source_game == dialog.target_game {
-            if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-                dialog.error = Some(format!(
-                    "These are already {} tags. Copy the folder into the kit instead — there is \
-                     nothing to convert.",
-                    dialog.target_game
-                ));
-            }
+        // The kit's own game is copied, never converted (see `copy_import`).
+        if dialog.is_copy() {
             return;
         }
         let plan = match plan_folder_import(
@@ -1168,9 +1169,11 @@ fn source_stamp(path: &Path) -> Option<SourceStamp> {
 fn resolve_import_source_job(
     input: &str,
     kit_roots: &[(String, PathBuf)],
+    tags_roots: &[PathBuf],
     names: &TagNameIndex,
 ) -> Result<ImportSourceFacts, String> {
     let path = PathBuf::from(input);
+    let layout = crate::core::kit_import::source_layout(&path, tags_roots);
     let metadata = fs::metadata(&path)
         .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
 
@@ -1192,6 +1195,7 @@ fn resolve_import_source_job(
             skipped_files: 0,
             group_tag: Some(entry.group_tag),
             detected_game: detected,
+            layout,
         });
     }
 
@@ -1224,6 +1228,7 @@ fn resolve_import_source_job(
         skipped_files,
         group_tag: None,
         detected_game: detected,
+        layout,
     })
 }
 
@@ -1766,7 +1771,7 @@ mod tests {
         fs::write(root.join("readme.txt"), b"not a tag").unwrap();
 
         let names = TagNameIndex::load_from_definitions(&definitions);
-        let facts = resolve_import_source_job(&root.display().to_string(), &[], &names).unwrap();
+        let facts = resolve_import_source_job(&root.display().to_string(), &[], &[], &names).unwrap();
         assert!(facts.is_folder);
         assert_eq!(facts.tag_files, 2, "recurses into subfolders");
         assert_eq!(facts.skipped_files, 1, "the text file is not a tag");
@@ -1776,6 +1781,7 @@ mod tests {
         // the analyze step knows how to read it.
         let one = resolve_import_source_job(
             &root.join("weapons/rifle.weapon").display().to_string(),
+            &[],
             &[],
             &names,
         )
@@ -1796,6 +1802,7 @@ mod tests {
             resolve_import_source_job(
                 &root.join("no/such/place").display().to_string(),
                 &[],
+                &[],
                 &names
             )
             .is_err()
@@ -1803,7 +1810,7 @@ mod tests {
         // A file that is not a tag is refused outright, rather than counted as
         // a zero-tag import that would silently write nothing.
         assert!(
-            resolve_import_source_job(&root.join("readme.txt").display().to_string(), &[], &names)
+            resolve_import_source_job(&root.join("readme.txt").display().to_string(), &[], &[], &names)
                 .is_err()
         );
 
