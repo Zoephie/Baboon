@@ -6,6 +6,8 @@
 //! it came from, and landing the result in the active kit.
 
 use super::*;
+use super::port_window::PortFrom;
+use crate::core::tag_key::key_identity;
 use blam_tags::classic::{ClassicEngine, ClassicHeader};
 
 /// What a source path turned out to be, measured on a worker.
@@ -304,6 +306,15 @@ pub(in crate::app) struct TagImportDialog {
     /// are. Off, it is Import Tags, which converts another game's tags. A
     /// source turning out to be the other kind hands over between them.
     pub(in crate::app) port: bool,
+    /// Port Tags: where the Source pane picks the tags from.
+    pub(in crate::app) port_from: PortFrom,
+    /// The tags folder of the kit the source is picked in, when it is
+    /// picked from a kit.
+    pub(in crate::app) source_kit: Option<PathBuf>,
+    /// The source's path inside `source_kit`, as typed.
+    pub(in crate::app) source_rel: String,
+    /// Port Tags' Destination lists the saved kits rather than the open ones.
+    pub(in crate::app) into_saved: bool,
 }
 
 impl TagImportDialog {
@@ -532,6 +543,13 @@ impl Baboon {
         let base = destination_rel
             .map(|rel| normalize_import_rel(&rel))
             .unwrap_or_default();
+        // The Destination pane lists the saved kits when this kit is one.
+        let into_saved = GameId::from_id(&target_game).is_some_and(|game| {
+            let key = key_identity(&target_tags_root.to_string_lossy());
+            kits_of_game(&self.model, game, true)
+                .iter()
+                .any(|kit| key_identity(&kit.tags.to_string_lossy()) == key)
+        });
         self.dialogs.open(TagImportDialog {
             kit: self.model.active_kit_id(),
             target_game,
@@ -559,6 +577,10 @@ impl Baboon {
             copy: CopyImport::default(),
             copied_from: None,
             port,
+            port_from: PortFrom::default(),
+            source_kit: None,
+            source_rel: String::new(),
+            into_saved,
         });
     }
 

@@ -19,6 +19,7 @@ pub(in crate::app) struct ValueComboBox {
     width: Option<f32>,
     text: egui::WidgetText,
     image: Option<egui::Image<'static>>,
+    note: String,
     truncate: bool,
     height: Option<f32>,
 }
@@ -30,6 +31,7 @@ impl ValueComboBox {
             width: None,
             text: "".into(),
             image: None,
+            note: String::new(),
             truncate: false,
             height: None,
         }
@@ -48,6 +50,12 @@ impl ValueComboBox {
     /// An icon before the selected text.
     pub(in crate::app) fn selected_image(mut self, image: Option<egui::Image<'static>>) -> Self {
         self.image = image;
+        self
+    }
+
+    /// Muted text at the right, before the arrow.
+    pub(in crate::app) fn selected_note(mut self, note: &str) -> Self {
+        self.note = note.to_owned();
         self
     }
 
@@ -89,7 +97,12 @@ impl ValueComboBox {
                 Some(image) => egui::Button::image_and_text(image, self.text),
                 None => egui::Button::new(self.text),
             };
-            ui.add_sized(Vec2::new(width, ui.spacing().interact_size.y), button.right_text("")
+            ui.add_sized(Vec2::new(width, ui.spacing().interact_size.y), button.right_text(if self.note.is_empty() {
+                egui::WidgetText::from("")
+            } else {
+                // Spaces keep the note clear of the arrow painted below.
+                RichText::new(format!("{}      ", self.note)).color(subtle_dark()).into()
+            })
                 .frame(true).fill(Color32::TRANSPARENT).stroke(Stroke::NONE)
                 .wrap_mode(if self.truncate { egui::TextWrapMode::Truncate } else { egui::TextWrapMode::Extend })
                 .min_size(Vec2::new(width, ui.spacing().interact_size.y)))

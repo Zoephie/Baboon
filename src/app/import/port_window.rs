@@ -14,6 +14,7 @@ use super::tags_window::{ImportDialogAction, describe_file, dispatch_import_acti
 use crate::app::browser::bulk_rename::{RenameIcon, draw_item_row};
 use crate::app::editor::{TagPathCompletion, add_completing};
 use crate::app::import::copy_import::ConflictPolicy;
+use crate::app::import::into_kit::{OtherKit, kit_holding, kits_of_game};
 use crate::core::folder_merge::Choice;
 use crate::core::game::GameFacts;
 use crate::core::kit_import::Clash;
@@ -23,6 +24,8 @@ use crate::core::tag_key::key_identity;
 const ROW_HEIGHT: f32 = 28.0;
 /// The space between the window's sections, across and down.
 const GAP: f32 = 12.0;
+/// The space inside a bordered box.
+const PANEL_MARGIN: f32 = 12.0;
 /// Added to the window's own margin, so the sections sit about 10 points in
 /// from its edges.
 const BODY_INSET: i8 = 4;
@@ -72,16 +75,19 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
             let column = ((ui.available_width() - GAP) / 2.0).floor();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = GAP;
-                ui.allocate_ui_with_layout(
+                let source = ui.allocate_ui_with_layout(
                     Vec2::new(column, 0.0),
                     egui::Layout::top_down(egui::Align::Min),
-                    |ui| panel(ui, |ui| source_panel(ui, dialog, busy, &mut action)),
+                    |ui| panel(ui, |ui| source_panel(ui, cx, dialog, busy, &mut action)),
                 );
+                // As tall as Source, so the two panes line up.
+                let inside = source.response.rect.height() - 2.0 * (PANEL_MARGIN + 1.0);
                 ui.allocate_ui_with_layout(
                     Vec2::new(column, 0.0),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         panel(ui, |ui| {
+                            ui.set_min_height(inside);
                             destination_focused =
                                 destination_panel(ui, cx, dialog, busy, &mut action);
                         })
@@ -213,7 +219,7 @@ fn panel<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::NONE
         .stroke(Stroke::new(1.0, foundation_block_edge()))
         .corner_radius(crate::app::editor::fields::FOUNDATION_CONTAINER_RADIUS)
-        .inner_margin(egui::Margin::same(12))
+        .inner_margin(egui::Margin::same(PANEL_MARGIN as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             contents(ui)
@@ -221,81 +227,372 @@ fn panel<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-/// A game, greyed out where Baboon knows it, with where it knows it from.
-fn game_box(ui: &mut Ui, id: &str, game: &str, note: &str, enabled: bool, choices: &[String], chosen: &mut String) {
-    ui.horizontal(|ui| {
-        ui.add_enabled_ui(enabled, |ui| {
-            crate::app::ui_kit::ValueComboBox::from_id_salt(id)
-                .selected_image(game_icon(ui, game))
-                .selected_text(game_label(ui, game))
-                .width(ui.available_width().min(260.0))
-                .show_ui(ui, |ui| {
-                    for choice in choices {
-                        let (icon, label) = (game_icon(ui, choice), game_label(ui, choice));
-                        ui.selectable_value_with_image(chosen, choice.clone(), icon, label);
-                    }
-                });
-        });
-        if !note.is_empty() {
-            ui.add(
-                egui::Label::new(RichText::new(note).small().color(subtle_dark())).truncate(),
-            );
+/// Where Port Tags' Source pane picks the tags from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum PortFrom {
+    /// A folder of tags, a download, or a whole kit, by its path.
+    #[default]
+    Folder,
+    /// One tag file, by its path.
+    Tag,
+    /// A folder or tag in a kit open in Baboon.
+    OpenKit,
+    /// A folder or tag in a kit set up under Editing Kits.
+    SavedKit,
+}
+
+impl PortFrom {
+    const ALL: [PortFrom; 4] = [PortFrom::Folder, PortFrom::Tag, PortFrom::OpenKit, PortFrom::SavedKit];
+
+    fn label(self) -> &'static str {
+        match self {
+            PortFrom::Folder => "Choose Folder",
+            PortFrom::Tag => "Choose Tag",
+            PortFrom::OpenKit => OPEN_KIT,
+            PortFrom::SavedKit => SAVED_KIT,
         }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            PortFrom::Folder => "A folder of tags, a download, or a whole kit",
+            PortFrom::Tag => "One tag file",
+            PortFrom::OpenKit => "A folder or tag in a kit open in Baboon",
+            PortFrom::SavedKit => "A folder or tag in a kit set up under Editing Kits",
+        }
+    }
+
+    pub(in crate::app) fn is_kit(self) -> bool {
+        matches!(self, PortFrom::OpenKit | PortFrom::SavedKit)
+    }
+}
+
+const OPEN_KIT: &str = "Open Editing Kit";
+const SAVED_KIT: &str = "Saved Editing Kit";
+
+/// A full-width dropdown of a pane's modes: each option its name over a
+/// muted line saying what it does.
+fn mode_box(ui: &mut Ui, id: &str, chosen: &str, enabled: bool, options: impl FnOnce(&mut Ui)) {
+    ui.add_enabled_ui(enabled, |ui| {
+        crate::app::ui_kit::ValueComboBox::from_id_salt(id)
+            .selected_text(chosen)
+            .width(ui.available_width())
+            .show_ui(ui, |ui| options(ui));
     });
+}
+
+/// A game, greyed out where Baboon knows it, with where it knows it from
+/// muted at its right.
+fn game_box(ui: &mut Ui, id: &str, game: &str, note: &str, enabled: bool, choices: &[String], chosen: &mut String) {
+    ui.add_enabled_ui(enabled, |ui| {
+        crate::app::ui_kit::ValueComboBox::from_id_salt(id)
+            .selected_image(game_icon(ui, game))
+            .selected_text(game_label(ui, game))
+            .selected_note(note)
+            .width(ui.available_width())
+            .show_ui(ui, |ui| {
+                for choice in choices {
+                    let (icon, label) = (game_icon(ui, choice), game_label(ui, choice));
+                    ui.selectable_value_with_image(chosen, choice.clone(), icon, label);
+                }
+            });
+    });
+}
+
+/// A kit of `game`, with the game muted at its right; `None` until one is
+/// chosen. Returns the kit picked this frame. `this` is the kit Port Tags is
+/// in, which the Source can't pick.
+#[allow(clippy::too_many_arguments)]
+fn kit_box(
+    ui: &mut Ui,
+    id: &str,
+    game: &str,
+    kits: &[OtherKit],
+    chosen: Option<(&str, &Path)>,
+    this: Option<&Path>,
+    saved: bool,
+    enabled: bool,
+) -> Option<OtherKit> {
+    let mut picked = None;
+    let same = |a: &Path, b: &Path| {
+        key_identity(&a.to_string_lossy()) == key_identity(&b.to_string_lossy())
+    };
+    let response = ui.add_enabled_ui(enabled, |ui| {
+        let icon = chosen.and_then(|_| game_icon(ui, game));
+        crate::app::ui_kit::ValueComboBox::from_id_salt(id)
+            .selected_image(icon)
+            .selected_text(chosen.map_or("Choose a kit".to_owned(), |(name, _)| name.to_owned()))
+            .selected_note(&game_name(game))
+            .width(ui.available_width())
+            .truncate()
+            .show_ui(ui, |ui| {
+                if kits.is_empty() {
+                    ui.label(
+                        RichText::new(if saved {
+                            "No kits of this game are set up under Editing Kits"
+                        } else {
+                            "No kits of this game are open"
+                        })
+                        .small()
+                        .color(subtle_dark()),
+                    );
+                }
+                for kit in kits {
+                    let is_this = this.is_some_and(|this| same(this, &kit.tags));
+                    let refusal = if is_this {
+                        Some("The tags are already in this kit")
+                    } else {
+                        kit.refusal.as_deref()
+                    };
+                    let selected = chosen.is_some_and(|(_, tags)| same(tags, &kit.tags));
+                    let hover = match refusal {
+                        Some(why) => format!("{}\n{why}", kit.tags.display()),
+                        None => kit.tags.display().to_string(),
+                    };
+                    ui.add_enabled_ui(refusal.is_none(), |ui| {
+                        let icon = game_icon(ui, game);
+                        let mut current = selected;
+                        if ui
+                            .selectable_value_with_image(&mut current, true, icon, kit.name.as_str())
+                            .on_hover_text(&hover)
+                            .on_disabled_hover_text(&hover)
+                            .clicked()
+                            && !selected
+                        {
+                            picked = Some(kit.clone());
+                        }
+                    });
+                }
+            })
+    });
+    if let Some((_, tags)) = chosen {
+        response.inner.response.on_hover_text(tags.display().to_string());
+    }
+    picked
+}
+
+/// A path row: a box filling the width, a browse button and a clear button.
+/// The box's response, and whether each button was clicked.
+fn path_row(
+    ui: &mut Ui,
+    busy: bool,
+    edit: impl FnOnce(&mut Ui, f32) -> egui::Response,
+    browse_hint: &str,
+    clear_hint: &str,
+    can_clear: bool,
+) -> (egui::Response, bool, bool) {
+    ui.horizontal(|ui| {
+        let width = ui.available_width() - 2.0 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x);
+        let response = ui.add_enabled_ui(!busy, |ui| edit(ui, width)).inner;
+        let browse = icon_button(ui, ButtonIcon::FolderOpen, browse_hint, !busy, text_dark()).clicked();
+        let clear = icon_button(ui, ButtonIcon::Clear, clear_hint, !busy && can_clear, text_dark()).clicked();
+        (response, browse, clear)
+    })
+    .inner
+}
+
+/// `path` inside the tags folder `kit`, as a tag path; `None` outside it.
+fn rel_in_kit(kit: &Path, path: &str) -> Option<String> {
+    let root = kit.to_string_lossy();
+    let (root_key, key) = (key_identity(&root), key_identity(path));
+    if key == root_key {
+        return Some(String::new());
+    }
+    key.starts_with(&format!("{root_key}\\"))
+        .then(|| path.get(root.len()..).unwrap_or_default().trim_start_matches(['\\', '/']).replace('/', "\\"))
+}
+
+/// Change where the Source picks from. A path the new mode can show is
+/// kept; otherwise the source is cleared.
+fn switch_source(dialog: &mut TagImportDialog, cx: &Ctx, to: PortFrom, action: &mut Option<ImportDialogAction>) {
+    let input = normalize_import_input(&dialog.source_input);
+    dialog.port_from = to;
+    if !to.is_kit() {
+        dialog.source_kit = None;
+        dialog.source_rel.clear();
+        return;
+    }
+    let kits = GameId::from_id(&dialog.target_game)
+        .map(|game| kits_of_game(cx.model, game, to == PortFrom::SavedKit))
+        .unwrap_or_default();
+    let holding = (!input.is_empty())
+        .then(|| kit_holding(&kits, Path::new(&input)))
+        .flatten()
+        .filter(|(kit, _)| !dialog.target_tags_root.starts_with(&kit.tags));
+    match holding {
+        Some((kit, rel)) => {
+            dialog.source_kit = Some(kit.tags.clone());
+            dialog.source_rel = rel;
+        }
+        None => {
+            let kit = dialog.source_kit.clone().filter(|tags| kits.iter().any(|kit| &kit.tags == tags));
+            *action = Some(ImportDialogAction::ClearSource);
+            dialog.source_kit = kit;
+            dialog.source_rel.clear();
+        }
+    }
 }
 
 fn source_panel(
     ui: &mut Ui,
+    cx: &Ctx,
     dialog: &mut TagImportDialog,
     busy: bool,
     action: &mut Option<ImportDialogAction>,
 ) {
     ui.label(RichText::new("Source").strong());
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        let width = ui.available_width() - 2.0 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x);
-        let response = ui.add_enabled(
+    let mut from = dialog.port_from;
+    mode_box(ui, "port_tags_from", from.label(), !busy, |ui| {
+        for option in PortFrom::ALL {
+            if option_button(ui, option.label(), option.hint(), from == option, true) {
+                from = option;
+            }
+        }
+    });
+    if from != dialog.port_from {
+        switch_source(dialog, cx, from, action);
+    }
+    ui.add_space(6.0);
+    let game = GameId::from_id(&dialog.target_game);
+    let kit_mode = dialog.port_from.is_kit();
+    if kit_mode {
+        let saved = dialog.port_from == PortFrom::SavedKit;
+        let kits = game.map(|game| kits_of_game(cx.model, game, saved)).unwrap_or_default();
+        let chosen = dialog.source_kit.as_deref().map(|tags| {
+            let name = kits
+                .iter()
+                .find(|kit| key_identity(&kit.tags.to_string_lossy()) == key_identity(&tags.to_string_lossy()))
+                .map_or_else(|| tags.display().to_string(), |kit| kit.name.clone());
+            (name, tags)
+        });
+        let target_game = dialog.target_game.clone();
+        let picked = kit_box(
+            ui,
+            "port_tags_source_kit",
+            &target_game,
+            &kits,
+            chosen.as_ref().map(|(name, tags)| (name.as_str(), *tags)),
+            Some(&dialog.target_tags_root),
+            saved,
             !busy,
-            crate::app::ui_kit::singleline_text_edit(&mut dialog.source_input)
-                .font(egui::TextStyle::Monospace)
-                .hint_text(placeholder_text("A tag, a folder of tags, or a kit"))
-                .desired_width(width),
+        );
+        if let Some(kit) = picked {
+            *action = Some(ImportDialogAction::ClearSource);
+            dialog.source_kit = Some(kit.tags);
+            dialog.source_rel.clear();
+        }
+    } else {
+        // Known from a kit or the tags themselves, the game is shown, not asked.
+        let known = dialog.copied_from.is_some()
+            || dialog.facts.as_ref().is_some_and(|facts| facts.detected_game.is_some());
+        let mut choices = vec![dialog.target_game.clone()];
+        choices.extend(import_sources_for(&dialog.target_game).iter().map(|game| (*game).to_owned()));
+        let mut chosen = dialog.source_game.clone();
+        let game = dialog.source_game.clone();
+        let note = if dialog.facts_are_current() { dialog.source_game_note.clone() } else { String::new() };
+        game_box(ui, "port_tags_source_game", &game, &short_note(&note), !known && !busy, &choices, &mut chosen);
+        if chosen != dialog.source_game {
+            dialog.source_game = chosen;
+            dialog.source_game_note = "Chosen by hand".to_owned();
+            dialog.copy = CopyImport::default();
+        }
+    }
+    ui.add_space(6.0);
+    if let Some(kit) = dialog.source_kit.clone().filter(|_| kit_mode) {
+        let edit_id = egui::Id::unique("port_tags_source_rel");
+        // A source picked some other way shows its path inside the kit, or
+        // the pane goes back to Choose Folder when it is outside it.
+        let input = normalize_import_input(&dialog.source_input);
+        let typing = ui.ctx().memory(|memory| memory.has_focus(edit_id));
+        if !typing && !input.is_empty() {
+            match rel_in_kit(&kit, &input) {
+                Some(rel) => dialog.source_rel = rel,
+                None => {
+                    dialog.port_from = PortFrom::Folder;
+                    dialog.source_kit = None;
+                }
+            }
+        }
+        let open_kit = cx.model.kits.iter().position(|open| {
+            open.source.as_ref().is_some_and(|source| match &source.source {
+                TagSource::LooseFolder { root, .. } => {
+                    key_identity(&root.to_string_lossy()) == key_identity(&kit.to_string_lossy())
+                }
+                _ => false,
+            })
+        });
+        let completion = open_kit
+            .and_then(|index| TagPathCompletion::for_model_kit(cx.model, index, Wanted::Tags(None)));
+        let before = dialog.source_rel.clone();
+        let can_clear = !dialog.source_rel.is_empty();
+        let (response, browse, clear) = path_row(
+            ui,
+            busy,
+            |ui, width| {
+                add_completing(
+                    ui,
+                    crate::app::ui_kit::singleline_text_edit(&mut dialog.source_rel)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text(placeholder_text("A folder or tag in this kit"))
+                        .desired_width(width),
+                    edit_id,
+                    completion.as_ref(),
+                    &before,
+                )
+                .0
+            },
+            "Choose a folder in this kit",
+            "Clear the source",
+            can_clear,
+        );
+        if lost_focus_once(&response) {
+            let rel = normalize_import_rel(&dialog.source_rel);
+            dialog.source_input = if rel.is_empty() {
+                String::new()
+            } else {
+                kit.join(tag_path::to_relative(&rel)).display().to_string()
+            };
+            *action = Some(if rel.is_empty() { ImportDialogAction::ClearSource } else { ImportDialogAction::Resolve });
+        }
+        if browse {
+            // The picker opens at the source, so at the kit when it is empty.
+            if dialog.source_input.is_empty() {
+                dialog.source_input = kit.display().to_string();
+            }
+            *action = Some(ImportDialogAction::BrowseFolder);
+        }
+        if clear {
+            dialog.source_rel.clear();
+            *action = Some(ImportDialogAction::ClearSource);
+        }
+    } else if !kit_mode {
+        let tag = dialog.port_from == PortFrom::Tag;
+        let can_clear = !dialog.source_input.is_empty();
+        let (response, browse, clear) = path_row(
+            ui,
+            busy,
+            |ui, width| {
+                ui.add(
+                    crate::app::ui_kit::singleline_text_edit(&mut dialog.source_input)
+                        .font(egui::TextStyle::Monospace)
+                        .hint_text(placeholder_text(if tag { "A tag file" } else { "A folder of tags, or a kit" }))
+                        .desired_width(width),
+                )
+            },
+            if tag { "Choose a tag" } else { "Choose a folder of tags" },
+            "Clear the source",
+            can_clear,
         );
         if lost_focus_once(&response) {
             *action = Some(ImportDialogAction::Resolve);
         }
-        ui.add_enabled_ui(!busy, |ui| {
-            icon_menu_button(ui, ButtonIcon::FolderOpen, "Choose the tags to port", |ui| {
-                if ui.button("Choose Folder...").clicked() {
-                    *action = Some(ImportDialogAction::BrowseFolder);
-                    close_menu(ui);
-                }
-                if ui.button("Choose Tag...").clicked() {
-                    *action = Some(ImportDialogAction::BrowseFile);
-                    close_menu(ui);
-                }
-            });
-        });
-        if icon_button(ui, ButtonIcon::Clear, "Clear the source", !busy && !dialog.source_input.is_empty(), text_dark())
-            .clicked()
-        {
+        if browse {
+            *action = Some(if tag { ImportDialogAction::BrowseFile } else { ImportDialogAction::BrowseFolder });
+        }
+        if clear {
             *action = Some(ImportDialogAction::ClearSource);
         }
-    });
-    ui.add_space(6.0);
-    // Known from a kit or the tags themselves, the game is shown, not asked.
-    let known = dialog.copied_from.is_some()
-        || dialog.facts.as_ref().is_some_and(|facts| facts.detected_game.is_some());
-    let mut choices = vec![dialog.target_game.clone()];
-    choices.extend(import_sources_for(&dialog.target_game).iter().map(|game| (*game).to_owned()));
-    let mut chosen = dialog.source_game.clone();
-    let game = dialog.source_game.clone();
-    let note = if dialog.facts_are_current() { dialog.source_game_note.clone() } else { String::new() };
-    game_box(ui, "port_tags_source_game", &game, &short_note(&note), !known && !busy, &choices, &mut chosen);
-    if chosen != dialog.source_game {
-        dialog.source_game = chosen;
-        dialog.source_game_note = "Chosen by hand".to_owned();
-        dialog.copy = CopyImport::default();
     }
     ui.add_space(4.0);
     let typed = normalize_import_input(&dialog.source_input);
@@ -306,11 +603,13 @@ fn source_panel(
         });
         ui.ctx().request_repaint();
     } else if typed.is_empty() {
-        ui.label(
-            RichText::new("Pick a folder of tags, a whole kit, or a single tag.")
-                .color(subtle_dark())
-                .small(),
-        );
+        let text = match dialog.port_from {
+            PortFrom::Folder => "Pick a folder of tags, a download, or a whole kit.",
+            PortFrom::Tag => "Pick a tag file.",
+            _ if dialog.source_kit.is_none() => "Pick a kit, then a folder or tag in it.",
+            _ => "Pick a folder or tag in this kit.",
+        };
+        ui.label(RichText::new(text).color(subtle_dark()).small());
     } else if !dialog.facts_are_current() {
         ui.horizontal(|ui| {
             ui.label(RichText::new("This path hasn't been checked yet.").color(import_warning_text()).small());
@@ -365,8 +664,9 @@ fn short_note(note: &str) -> String {
     }
 }
 
-/// The destination: where in this kit the tags land. True while its path
-/// is being typed in, so the check waits for the user to finish.
+/// The destination: which kit of this game, and where in it the tags land.
+/// True while its path is being typed in, so the check waits for the user
+/// to finish.
 fn destination_panel(
     ui: &mut Ui,
     cx: &Ctx,
@@ -376,70 +676,94 @@ fn destination_panel(
 ) -> bool {
     ui.label(RichText::new("Destination").strong());
     ui.add_space(4.0);
-    let mut focused = false;
-    ui.horizontal(|ui| {
-        let width = ui.available_width() - 2.0 * (ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x);
-        let completion = cx
-            .model
-            .kit_index(dialog.kit)
-            .and_then(|kit| TagPathCompletion::for_model_kit(cx.model, kit, Wanted::Folders));
-        let before = dialog.destination_rel.clone();
-        let (response, changed) = ui
-            .add_enabled_ui(!busy, |ui| {
-                add_completing(
-                    ui,
-                    crate::app::ui_kit::singleline_text_edit(&mut dialog.destination_rel)
-                        .font(egui::TextStyle::Monospace)
-                        .hint_text(placeholder_text("The top of the tags folder"))
-                        .desired_width(width),
-                    egui::Id::unique("port_tags_destination"),
-                    completion.as_ref(),
-                    &before,
-                )
-            })
-            .inner;
-        if changed {
-            dialog.destination_touched = true;
+    let mut saved = dialog.into_saved;
+    mode_box(ui, "port_tags_into", if saved { SAVED_KIT } else { OPEN_KIT }, !busy, |ui| {
+        if option_button(ui, OPEN_KIT, "A kit open in Baboon", !saved, true) {
+            saved = false;
         }
-        focused = response.has_focus();
-        if icon_button(ui, ButtonIcon::FolderOpen, "Choose a folder in this kit, or another kit's", !busy, text_dark())
-            .clicked()
-        {
-            *action = Some(ImportDialogAction::BrowseDestination);
-        }
-        if icon_button(
-            ui,
-            ButtonIcon::Clear,
-            "Port to the top of the tags folder",
-            !busy && !dialog.destination_rel.is_empty(),
-            text_dark(),
-        )
-        .clicked()
-        {
-            dialog.destination_rel.clear();
-            dialog.destination_touched = true;
+        if option_button(ui, SAVED_KIT, "A kit set up under Editing Kits", saved, true) {
+            saved = true;
         }
     });
+    dialog.into_saved = saved;
     ui.add_space(6.0);
-    let kit_name = cx
+    let kits = GameId::from_id(&dialog.target_game)
+        .map(|game| kits_of_game(cx.model, game, saved))
+        .unwrap_or_default();
+    let this_name = kits
+        .iter()
+        .find(|kit| {
+            key_identity(&kit.tags.to_string_lossy())
+                == key_identity(&dialog.target_tags_root.to_string_lossy())
+        })
+        .map(|kit| kit.name.clone())
+        .or_else(|| {
+            cx.model
+                .kit_index(dialog.kit)
+                .map(|index| crate::app::kits::kit_strip_label(&cx.model.kits[index]))
+        })
+        .unwrap_or_default();
+    let target_game = dialog.target_game.clone();
+    let root = dialog.target_tags_root.clone();
+    if let Some(kit) = kit_box(
+        ui,
+        "port_tags_destination_kit",
+        &target_game,
+        &kits,
+        Some((&this_name, &root)),
+        None,
+        saved,
+        !busy,
+    ) {
+        *action = Some(ImportDialogAction::PortInto(kit.target));
+    }
+    ui.add_space(6.0);
+    let completion = cx
         .model
         .kit_index(dialog.kit)
-        .map(|index| crate::app::kits::kit_strip_label(&cx.model.kits[index]))
-        .unwrap_or_default();
-    let mut chosen = dialog.target_game.clone();
-    let game = dialog.target_game.clone();
-    game_box(ui, "port_tags_destination_game", &game, &format!("this kit, {kit_name}"), false, &[], &mut chosen);
-    ui.add_space(4.0);
-    ui.add(
-        egui::Label::new(
-            RichText::new(dialog.target_tags_root.join(tag_path::to_relative(&dialog.copy_destination())).display().to_string())
-                .monospace()
-                .small()
-                .color(subtle_dark()),
-        )
-        .truncate(),
+        .and_then(|kit| TagPathCompletion::for_model_kit(cx.model, kit, Wanted::Folders));
+    let before = dialog.destination_rel.clone();
+    let mut changed = false;
+    let can_clear = !dialog.destination_rel.is_empty();
+    let (response, browse, clear) = path_row(
+        ui,
+        busy,
+        |ui, width| {
+            let (response, edited) = add_completing(
+                ui,
+                crate::app::ui_kit::singleline_text_edit(&mut dialog.destination_rel)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text(placeholder_text("The top of the tags folder"))
+                    .desired_width(width),
+                egui::Id::unique("port_tags_destination"),
+                completion.as_ref(),
+                &before,
+            );
+            changed = edited;
+            response
+        },
+        "Choose a folder in this kit, or another kit's",
+        "Port to the top of the tags folder",
+        can_clear,
     );
-    focused
+    if changed {
+        dialog.destination_touched = true;
+    }
+    let response = response.on_hover_text(
+        dialog
+            .target_tags_root
+            .join(tag_path::to_relative(&dialog.copy_destination()))
+            .display()
+            .to_string(),
+    );
+    if browse {
+        *action = Some(ImportDialogAction::BrowseDestination);
+    }
+    if clear {
+        dialog.destination_rel.clear();
+        dialog.destination_touched = true;
+    }
+    response.has_focus()
 }
 
 #[derive(Clone, Copy)]

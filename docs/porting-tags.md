@@ -18,16 +18,33 @@ Downloads must be extracted first; zip files aren't read yet.
 ## The window
 
 **Source** is what you're porting: a tag, a folder of tags, a whole kit, or a
-downloaded package. Paste a path, or use the folder button for **Choose
-Folder…** or **Choose Tag…**. The X clears it. Under it is the game the tags
-are from. When Baboon knows it, from the kit they're in or from the tags
-themselves, it is shown greyed out. When it can't tell, it assumes your
-kit's game, and you can change it.
+downloaded package. Its first dropdown says where you pick it from:
 
-**Destination** is where the tags go in your kit, as a folder path. It
-suggests a folder as you type. Use the folder button to pick one, or the X
-for the top of the tags folder. The game is your kit's, so it is always
-greyed out.
+- **Choose Folder**: a folder of tags, a download, or a whole kit. Paste a
+  path, or use the folder button.
+- **Choose Tag**: one tag file.
+- **Open Editing Kit**: a folder or tag in a kit open in Baboon.
+- **Saved Editing Kit**: a folder or tag in a kit set up under Editing Kits
+  in Settings, open or not.
+
+For a folder or tag, the second dropdown is the game the tags are from. When
+Baboon knows it, from the kit they're in or from the tags themselves, it is
+shown greyed out, with where it knows it from at its right. When it can't
+tell, it assumes your kit's game, and you can change it. For a kit, the
+second dropdown picks the kit, and the path below is inside it: type one (it
+suggests paths in an open kit) or use the folder button, which opens in that
+kit. Your own kit can't be picked; hover it for why. The X clears the source.
+
+**Destination** says which kit the tags go into, and where in it. Its first
+dropdown lists the kits open in Baboon (**Open Editing Kit**) or the ones set
+up under Editing Kits (**Saved Editing Kit**); the second picks the kit,
+showing the one Port Tags is in. Picking another kit moves Port Tags there,
+with the source and your choices kept. Below is the folder in the kit, as a
+path. It suggests a folder as you type; hover it for the full path. Use the
+folder button to pick one, or the X for the top of the tags folder.
+
+The window can be made taller: the Missing References and Conflicts boxes
+take the room.
 
 If the source's tags are from another game, an amber **Tag Conversion**
 banner says so, with **Open in Import Tags** to convert them instead.

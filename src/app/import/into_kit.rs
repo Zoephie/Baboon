@@ -6,6 +6,7 @@
 //! Tags follows once it has loaded.
 
 use super::*;
+use super::port_window::PortFrom;
 use crate::app::kits::profile_tags_folder_unchecked;
 use crate::core::tag_key::key_identity;
 
@@ -104,6 +105,73 @@ pub(in crate::app) fn other_kits(model: &Model, from: usize) -> Vec<OtherKit> {
                 target: KitTarget::Builtin(game),
             });
         }
+    }
+    kits
+}
+
+/// The kits of `game` for Port Tags' kit dropdowns, each once: those open
+/// in Baboon, or, when `saved`, those set up under Editing Kits and the
+/// game's own kit. A saved kit that is open is reached through its tab.
+pub(in crate::app) fn kits_of_game(model: &Model, game: GameId, saved: bool) -> Vec<OtherKit> {
+    fn push(kits: &mut Vec<OtherKit>, kit: OtherKit) {
+        if !kits.iter().any(|seen| same_folder(&seen.tags, &kit.tags)) {
+            kits.push(kit);
+        }
+    }
+    let open: Vec<(usize, PathBuf)> = model
+        .kits
+        .iter()
+        .enumerate()
+        .filter_map(|(index, kit)| {
+            let source = kit.source.as_ref()?;
+            let TagSource::LooseFolder { root, .. } = &source.source else {
+                return None;
+            };
+            (source.game == Some(game)).then(|| (index, root.clone()))
+        })
+        .collect();
+    let mut kits = Vec::new();
+    if !saved {
+        for (index, root) in &open {
+            push(&mut kits, OtherKit {
+                name: crate::app::kits::kit_strip_label(&model.kits[*index]),
+                tags: root.clone(),
+                target: KitTarget::Open(model.kits[*index].id),
+                refusal: model.editing_kit_is_read_only(*index).then(|| READ_ONLY.to_owned()),
+            });
+        }
+        return kits;
+    }
+    let opened = |tags: &Path| {
+        open.iter()
+            .find(|(_, root)| same_folder(root, tags))
+            .map(|(index, _)| KitTarget::Open(model.kits[*index].id))
+    };
+    for profile in &model.prefs.custom_editing_kit_profiles {
+        if profile.game != game.as_str() {
+            continue;
+        }
+        let tags = profile_tags_folder_unchecked(profile);
+        push(&mut kits, OtherKit {
+            name: profile.name.clone(),
+            refusal: profile.is_read_only_for(None, Some(&tags)).then(|| READ_ONLY.to_owned()),
+            target: opened(&tags).unwrap_or_else(|| KitTarget::Profile(profile.id.clone())),
+            tags,
+        });
+    }
+    if let Some(root) = model.prefs.editing_kit_paths.get(game.as_str()) {
+        let tags = import_tags_root(root);
+        let read_only = model
+            .prefs
+            .custom_editing_kit_profiles
+            .iter()
+            .any(|profile| profile.is_read_only_for(None, Some(&tags)));
+        push(&mut kits, OtherKit {
+            name: game.display_name().to_owned(),
+            refusal: read_only.then(|| READ_ONLY.to_owned()),
+            target: opened(&tags).unwrap_or(KitTarget::Builtin(game)),
+            tags,
+        });
     }
     kits
 }
@@ -321,10 +389,37 @@ impl Baboon {
         let from_name = crate::app::kits::kit_strip_label(&self.model.kits[from_index]);
         let pending = PendingCopy {
             kit: from,
+            source: Some(source),
+            destination_base,
+            from_name: Some(from_name),
+            carry: None,
+        };
+        self.open_kit_for_port(target, pending, ctx);
+    }
+
+    /// Port Tags' Destination set to another kit: Port Tags opens there,
+    /// with the source and the Source pane's choices carried over.
+    pub(in crate::app) fn port_into_kit(
+        &mut self,
+        target: KitTarget,
+        source: Option<PathBuf>,
+        destination_base: Option<String>,
+        carry: PortCarry,
+        ctx: &egui::Context,
+    ) {
+        let pending = PendingCopy {
+            kit: self.model.active_kit_id(),
             source,
             destination_base,
-            from_name,
+            from_name: None,
+            carry: Some(carry),
         };
+        self.open_kit_for_port(target, pending, ctx);
+    }
+
+    /// Focus kit `target`, opening it first if it isn't, then open its Port
+    /// Tags with `pending`.
+    fn open_kit_for_port(&mut self, target: KitTarget, pending: PendingCopy, ctx: &egui::Context) {
         match target {
             KitTarget::Open(kit) => {
                 let Some(index) = self.model.kit_index(kit) else {
@@ -442,12 +537,29 @@ impl Baboon {
             // Refused (a read-only kit); the status bar says why.
             return;
         };
-        // Copied as they are: the source is a kit of this game, whatever its
-        // layout says.
-        dialog.source_game = dialog.target_game.clone();
-        let input = pending.source.display().to_string();
-        dialog.copied_from = Some((input, format!("From {}", pending.from_name)));
-        self.set_import_source(pending.source, ctx);
+        if let Some(carry) = pending.carry {
+            dialog.port_from = carry.port_from;
+            dialog.source_kit = carry.source_kit;
+            dialog.into_saved = carry.into_saved;
+        }
+        let Some(source) = pending.source else {
+            return;
+        };
+        if let Some(from_name) = pending.from_name {
+            // Copied as they are: the source is a kit of this game, whatever
+            // its layout says. The Source pane shows the kit it is in.
+            dialog.source_game = dialog.target_game.clone();
+            let input = source.display().to_string();
+            dialog.copied_from = Some((input, format!("From {from_name}")));
+            if let Some(game) = GameId::from_id(&dialog.target_game) {
+                let kits = kits_of_game(&self.model, game, false);
+                if let Some((kit, _)) = kit_holding(&kits, &source) {
+                    dialog.port_from = PortFrom::OpenKit;
+                    dialog.source_kit = Some(kit.tags.clone());
+                }
+            }
+        }
+        self.set_import_source(source, ctx);
     }
 }
 
@@ -456,9 +568,22 @@ impl Baboon {
 pub(in crate::app) struct PendingCopy {
     /// The kit the tags come from.
     pub(in crate::app) kit: KitId,
-    pub(in crate::app) source: PathBuf,
+    /// `None` when Port Tags moves to another kit before a source is picked.
+    pub(in crate::app) source: Option<PathBuf>,
     pub(in crate::app) destination_base: Option<String>,
-    pub(in crate::app) from_name: String,
+    /// The kit the tags are copied from, for Port to Another Kit and drops.
+    pub(in crate::app) from_name: Option<String>,
+    /// The Source pane's choices, when Port Tags moves to another kit.
+    pub(in crate::app) carry: Option<PortCarry>,
+}
+
+/// The Source and Destination panes' choices, carried into another kit's
+/// Port Tags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct PortCarry {
+    pub(in crate::app) port_from: PortFrom,
+    pub(in crate::app) source_kit: Option<PathBuf>,
+    pub(in crate::app) into_saved: bool,
 }
 
 #[cfg(test)]
@@ -525,6 +650,50 @@ mod tests {
     }
 
     #[test]
+    fn port_tags_lists_open_or_saved_kits_and_moves_into_another_with_its_choices() {
+        let (source, destination) =
+            (source_kit(), LooseKit::new("into-kit-destination", "halo3_mcc"));
+        let mut app = two_kits(&source, &destination);
+        let game = GameId::from_id("halo3_mcc").unwrap();
+        // Open: both kits, the one Port Tags is in included.
+        assert_eq!(kits_of_game(&app.model, game, false).len(), 2);
+        // Saved: the game's own kit, reached through its tab when it is open.
+        app.model
+            .prefs
+            .editing_kit_paths
+            .insert("halo3_mcc".to_owned(), destination.root.clone());
+        let saved = kits_of_game(&app.model, game, true);
+        assert_eq!(saved.len(), 1, "{saved:?}");
+        assert_eq!(saved[0].target, KitTarget::Open(app.model.kits[1].id));
+
+        // Port Tags opens listing the open kits here, as this kit isn't saved.
+        app.open_port_tags_dialog(None);
+        assert!(!dialog(&app).into_saved);
+        // Choosing the other kit as the Destination moves Port Tags there,
+        // with the source and the panes' choices.
+        let carry = PortCarry {
+            port_from: PortFrom::OpenKit,
+            source_kit: Some(app.model.loaded_tags_root().unwrap()),
+            into_saved: true,
+        };
+        let picked = source.path("objects\\props");
+        app.port_into_kit(saved[0].target.clone(), Some(picked.clone()), None, carry.clone(), &ctx());
+        let moved = dialog(&app);
+        assert_eq!(moved.kit, app.model.kits[1].id);
+        assert_eq!(app.model.active_kit_id(), app.model.kits[1].id);
+        assert_eq!(
+            PortCarry {
+                port_from: moved.port_from,
+                source_kit: moved.source_kit.clone(),
+                into_saved: moved.into_saved,
+            },
+            carry
+        );
+        assert_eq!(PathBuf::from(&moved.source_input), picked);
+        assert!(moved.copied_from.is_none());
+    }
+
+    #[test]
     fn copying_into_an_open_kit_opens_its_import_tags_with_the_folder_picked() {
         let (source, destination) =
             (source_kit(), LooseKit::new("into-kit-destination", "halo3_mcc"));
@@ -541,6 +710,9 @@ mod tests {
         assert!(dialog.is_copy());
         assert_eq!(dialog.source_game_note, "From Halo 3");
         assert_eq!(dialog.destination_rel, "objects\\props");
+        // The Source pane shows the kit the tags come from.
+        assert_eq!(dialog.port_from, PortFrom::OpenKit);
+        assert_eq!(dialog.source_kit.as_deref(), Some(source.path("").as_path()));
     }
 
     #[test]
@@ -719,9 +891,10 @@ mod tests {
         app.copy_once_loaded(
             PendingCopy {
                 kit: from,
-                source: source.path("objects\\props\\crate.render_model"),
+                source: Some(source.path("objects\\props\\crate.render_model")),
                 destination_base: Some("objects\\shared".to_owned()),
-                from_name: "Halo 3".to_owned(),
+                from_name: Some("Halo 3".to_owned()),
+                carry: None,
             },
             &ctx(),
         );

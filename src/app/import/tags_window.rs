@@ -37,6 +37,8 @@ pub(super) enum ImportDialogAction {
     ClearSource,
     /// Port Tags: pick where the tags go, in this kit or another.
     BrowseDestination,
+    /// Port Tags' Destination set to another kit.
+    PortInto(KitTarget),
     /// Port Tags: the tags are another game's, so hand them to Import Tags.
     OpenInImport,
     /// Port Tags: answer the conflicts as the dropdown says, or ask about
@@ -632,6 +634,7 @@ pub(super) fn dispatch_import_action(dialog: &mut TagImportDialog, action: Impor
         }
         ImportDialogAction::ClearSource => {
             dialog.source_input.clear();
+            dialog.source_rel.clear();
             dialog.resolved_input.clear();
             dialog.facts = None;
             dialog.copied_from = None;
@@ -644,6 +647,23 @@ pub(super) fn dispatch_import_action(dialog: &mut TagImportDialog, action: Impor
             }
         }
         ImportDialogAction::BrowseDestination => cx.send(ImportCommand::BrowsePortDestination),
+        ImportDialogAction::PortInto(target) => {
+            let source = dialog
+                .facts
+                .as_ref()
+                .filter(|_| dialog.facts_are_current())
+                .map(|facts| facts.path.clone());
+            cx.send(ImportCommand::PortIntoKit {
+                target,
+                source,
+                destination_base: Some(dialog.destination_base.clone()),
+                carry: PortCarry {
+                    port_from: dialog.port_from,
+                    source_kit: dialog.source_kit.clone(),
+                    into_saved: dialog.into_saved,
+                },
+            });
+        }
         ImportDialogAction::OpenInImport => {
             dialog.port = false;
             dialog.copy = CopyImport::default();
