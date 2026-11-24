@@ -18,6 +18,7 @@ pub(in crate::app) struct ValueComboBox {
     salt: egui::IdSalt,
     width: Option<f32>,
     text: egui::WidgetText,
+    image: Option<egui::Image<'static>>,
     truncate: bool,
     height: Option<f32>,
 }
@@ -28,6 +29,7 @@ impl ValueComboBox {
             salt: egui::IdSalt::new(salt),
             width: None,
             text: "".into(),
+            image: None,
             truncate: false,
             height: None,
         }
@@ -40,6 +42,12 @@ impl ValueComboBox {
 
     pub(in crate::app) fn selected_text(mut self, text: impl Into<egui::WidgetText>) -> Self {
         self.text = text.into();
+        self
+    }
+
+    /// An icon before the selected text.
+    pub(in crate::app) fn selected_image(mut self, image: Option<egui::Image<'static>>) -> Self {
+        self.image = image;
         self
     }
 
@@ -77,7 +85,11 @@ impl ValueComboBox {
                 visuals.expansion = 0.0;
             }
             // Keep egui's frame margins; Baboon paints the visible frame below.
-            ui.add_sized(Vec2::new(width, ui.spacing().interact_size.y), egui::Button::new(self.text).right_text("")
+            let button = match self.image {
+                Some(image) => egui::Button::image_and_text(image, self.text),
+                None => egui::Button::new(self.text),
+            };
+            ui.add_sized(Vec2::new(width, ui.spacing().interact_size.y), button.right_text("")
                 .frame(true).fill(Color32::TRANSPARENT).stroke(Stroke::NONE)
                 .wrap_mode(if self.truncate { egui::TextWrapMode::Truncate } else { egui::TextWrapMode::Extend })
                 .min_size(Vec2::new(width, ui.spacing().interact_size.y)))
@@ -262,17 +274,18 @@ impl ValueComboUi<'_> {
         selected: bool,
         text: impl Into<egui::WidgetText>,
     ) -> egui::Response {
-        self.selectable_label_search(enabled, selected, text.into(), None)
+        self.selectable_label_search(enabled, selected, text.into(), None, None)
     }
 
     pub(in crate::app) fn selectable_label_with_search(
         &mut self, selected: bool, text: impl Into<egui::WidgetText>, search: &str,
     ) -> egui::Response {
-        self.selectable_label_search(true, selected, text.into(), Some(search))
+        self.selectable_label_search(true, selected, text.into(), Some(search), None)
     }
 
     fn selectable_label_search(
         &mut self, enabled: bool, selected: bool, text: egui::WidgetText, search: Option<&str>,
+        image: Option<egui::Image<'static>>,
     ) -> egui::Response {
         self.options += 1;
         let label = text.text().to_owned();
@@ -285,7 +298,10 @@ impl ValueComboUi<'_> {
         let available_width = self.ui.available_width();
         let response = self
             .ui
-            .add_enabled(enabled, egui::Button::selectable(selected, text));
+            .add_enabled(enabled, match image {
+                Some(image) => egui::Button::selectable(selected, (image, text)),
+                None => egui::Button::selectable(selected, text),
+            });
         let intrinsic = response.intrinsic_size().unwrap_or(response.rect.size());
         self.width = self.width.max(intrinsic.x);
         let response = if intrinsic.x > available_width + 0.5 {
@@ -306,6 +322,24 @@ impl ValueComboUi<'_> {
         text: impl Into<egui::WidgetText>,
     ) -> egui::Response {
         let mut response = self.selectable_label(*current == candidate, text);
+        if response.clicked() && *current != candidate {
+            *current = candidate;
+            response.mark_changed();
+        }
+        response
+    }
+
+    /// [`Self::selectable_value`] with an icon before the text; search
+    /// matches the text alone.
+    pub(in crate::app) fn selectable_value_with_image<T: PartialEq>(
+        &mut self,
+        current: &mut T,
+        candidate: T,
+        image: Option<egui::Image<'static>>,
+        text: impl Into<egui::WidgetText>,
+    ) -> egui::Response {
+        let selected = *current == candidate;
+        let mut response = self.selectable_label_search(true, selected, text.into(), None, image);
         if response.clicked() && *current != candidate {
             *current = candidate;
             response.mark_changed();

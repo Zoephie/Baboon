@@ -139,22 +139,31 @@ fn game_name(id: &str) -> String {
     GameId::from_id(id).map_or_else(|| id.to_owned(), |game| game.display_name().to_owned())
 }
 
-/// A game's name led by its badge. The badges are placeholders (a short
-/// label on one colour) until each game has a small engine icon.
+/// A game's tiny engine icon, where it has one.
+fn game_icon(ui: &Ui, id: &str) -> Option<egui::Image<'static>> {
+    let size = ui.text_style_height(&egui::TextStyle::Body).max(14.0);
+    GameId::from_id(id)
+        .and_then(|game| crate::app::ui_kit::game_assets::tiny_game_icon(ui.ctx(), game, size))
+}
+
+/// A game's name, led by a placeholder badge (a short label on one colour)
+/// when it has no engine icon yet.
 fn game_label(ui: &Ui, id: &str) -> egui::text::LayoutJob {
-    let badge = match GameId::from_id(id) {
-        Some(GameId::HaloCe) => "CE",
-        Some(GameId::Halo2) => "2",
-        Some(GameId::Halo2Amp) => "2A",
-        Some(GameId::Halo3) => "3",
-        Some(GameId::Halo3Odst) => "OD",
-        Some(GameId::HaloReach) => "R",
-        Some(GameId::Halo4) => "4",
-        Some(GameId::CampaignEvolved) => "EV",
-        None => "?",
-    };
     let mut job = egui::text::LayoutJob::default();
     let style = ui.style().clone();
+    if game_icon(ui, id).is_some() {
+        RichText::new(game_name(id)).append_to(
+            &mut job,
+            &style,
+            egui::FontSelection::Default,
+            egui::Align::Center,
+        );
+        return job;
+    }
+    let badge = match GameId::from_id(id) {
+        Some(GameId::CampaignEvolved) => "EV",
+        _ => "?",
+    };
     RichText::new(format!(" {badge} "))
         .small()
         .strong()
@@ -188,12 +197,13 @@ fn game_box(ui: &mut Ui, id: &str, game: &str, note: &str, enabled: bool, choice
     ui.horizontal(|ui| {
         ui.add_enabled_ui(enabled, |ui| {
             crate::app::ui_kit::ValueComboBox::from_id_salt(id)
+                .selected_image(game_icon(ui, game))
                 .selected_text(game_label(ui, game))
                 .width(ui.available_width().min(260.0))
                 .show_ui(ui, |ui| {
                     for choice in choices {
-                        let label = game_label(ui, choice);
-                        ui.selectable_value(chosen, choice.clone(), label);
+                        let (icon, label) = (game_icon(ui, choice), game_label(ui, choice));
+                        ui.selectable_value_with_image(chosen, choice.clone(), icon, label);
                     }
                 });
         });
