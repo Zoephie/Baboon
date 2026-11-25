@@ -962,7 +962,7 @@ fn draw_review(
     });
 
     // The two boxes, side by side when both are there.
-    let missing = review.references.missing.len() + review.included.len();
+    let missing = review.chain.len();
     let conflicts = review.clashes() + review.data_clashes();
     if missing > 0 || conflicts > 0 {
         gap(ui);
@@ -1152,7 +1152,10 @@ fn box_footer(ui: &mut Ui, hint: &str, chosen: &str, busy: bool, options: impl F
 const FIX_LATER: &str = "Fix Later";
 const INCLUDE_THESE: &str = "Include These";
 
-#[allow(clippy::too_many_arguments)]
+/// The Missing References box. Its rows are the same under both options:
+/// the tags the port needs that the kit hasn't got, followed down through
+/// the ones the source has. Under Fix Later, the rows only a tag Include
+/// These would port needs are greyed, as they don't matter then.
 fn missing_box(
     ui: &mut Ui,
     include: &mut bool,
@@ -1161,13 +1164,14 @@ fn missing_box(
     game: Option<GameId>,
     busy: bool,
 ) {
-    let missing = &review.references.missing;
-    let rows = review.included.len() + missing.len();
-    let in_source = missing.iter().filter(|row| row.in_source).count();
+    let chain = &review.chain;
+    let including = *include;
+    let in_source = chain.iter().filter(|row| row.in_source).count();
+    let greyed = chain.iter().filter(|row| !row.direct).count();
     let group = |path: &str| {
         tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension))
     };
-    let title = match rows {
+    let title = match chain.len() {
         1 => "1 Missing Reference".to_owned(),
         count => format!("{count} Missing References"),
     };
@@ -1177,6 +1181,8 @@ fn missing_box(
             1 => "1 comes from the source and is ported too".to_owned(),
             count => format!("{count} come from the source and are ported too"),
         }
+    } else if greyed > 0 {
+        "Greyed tags are only needed by ones Include These would port".to_owned()
     } else {
         "Baboon will offer Fix Dependencies after porting.".to_owned()
     };
@@ -1185,25 +1191,41 @@ fn missing_box(
         "port_tags_missing",
         &title,
         "These tags are referenced by the source tags, but are not included in the port.",
-        rows,
+        chain.len(),
         |ui, row| {
-            if let Some(path) = review.included.get(row) {
-                let hover = format!("{path}\nPorted too, from the source");
-                box_row(ui, RenameIcon::Tag(group(path)), game, path, "included", match_tick(), &hover);
-                return;
-            }
-            let row = &missing[row - review.included.len()];
-            let (note, color) = if row.in_source {
-                ("in the source", subtle_dark())
-            } else {
-                ("not in the source", import_warning_text())
+            let row = &chain[row];
+            let needed_by = row.needed_by.join("\n");
+            let (note, color, hover) = match (row.in_source, including) {
+                (true, true) => (
+                    "included",
+                    match_tick(),
+                    format!("{}\nPorted too, from the source. Needed by:\n{needed_by}", row.path),
+                ),
+                (true, false) => (
+                    "in the source",
+                    subtle_dark(),
+                    format!("{}\nNeeded by:\n{needed_by}", row.path),
+                ),
+                (false, _) => (
+                    "not in the source",
+                    import_warning_text(),
+                    format!("{}\nNeeded by:\n{needed_by}", row.path),
+                ),
             };
-            let hover = format!("{}\nNeeded by:\n{}", row.expected, row.needed_by.join("\n"));
-            box_row(ui, RenameIcon::Tag(group(&row.expected)), game, &row.expected, note, color, &hover);
+            let hover = if !including && !row.direct {
+                format!("{hover}\n\nOnly needed if Include These ports the tags above.")
+            } else {
+                hover
+            };
+            ui.scope(|ui| {
+                if !including && !row.direct {
+                    ui.set_opacity(0.4);
+                }
+                box_row(ui, RenameIcon::Tag(group(&row.path)), game, &row.path, note, color, &hover);
+            });
         },
         |ui| {
             let chosen = if *include { INCLUDE_THESE } else { FIX_LATER };
-            let can_include = in_source > 0 || !review.included.is_empty();
             box_footer(ui, &hint, chosen, busy, |ui| {
                 if option_button(
                     ui,
@@ -1219,7 +1241,7 @@ fn missing_box(
                     INCLUDE_THESE,
                     "Port the ones the source has too",
                     *include,
-                    can_include,
+                    in_source > 0,
                 ) {
                     *include = true;
                 }

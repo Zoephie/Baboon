@@ -126,6 +126,8 @@ pub(in crate::app) struct CopyReview {
     pub(in crate::app) include_data: bool,
     /// The tags Include These brought along, as their paths in the kit.
     pub(in crate::app) included: Vec<String>,
+    /// The Missing References list's rows.
+    pub(in crate::app) chain: Vec<MissingRow>,
 }
 
 impl CopyReview {
@@ -283,6 +285,25 @@ pub(in crate::app) struct CopyCheck {
     pub(in crate::app) data: Vec<IncomingData>,
     /// The tags Include These brought along, as their paths in the kit.
     pub(in crate::app) included: Vec<String>,
+    /// Every row of the Missing References list, the same under both of its
+    /// options.
+    pub(in crate::app) chain: Vec<MissingRow>,
+}
+
+/// A row of Port Tags' Missing References list: a tag the port needs that
+/// the kit hasn't got, followed down the references of the ones the source
+/// has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct MissingRow {
+    /// Its tag path, with the group's extension.
+    pub(in crate::app) path: String,
+    /// The source has it, so Include These ports it.
+    pub(in crate::app) in_source: bool,
+    /// A picked tag references it; otherwise only a tag Include These would
+    /// port does, and it doesn't matter under Fix Later.
+    pub(in crate::app) direct: bool,
+    /// The tags that reference it.
+    pub(in crate::app) needed_by: Vec<String>,
 }
 
 /// The kit's `data` folder, beside its `tags` folder.
@@ -487,7 +508,7 @@ impl Baboon {
         }
         dialog.copy.checking = false;
         match result {
-            Ok(CopyCheck { items, references, data, included }) => {
+            Ok(CopyCheck { items, references, data, included, chain }) => {
                 let unsaved = items
                     .iter()
                     .map(|item| match &item.clash {
@@ -507,6 +528,7 @@ impl Baboon {
                     data,
                     include_data: true,
                     included,
+                    chain,
                 });
             }
             Err(error) => dialog.error = Some(error),
@@ -1026,8 +1048,8 @@ fn fix_ported_dependencies_job(
     PortedFix { kit, result, undo }
 }
 
-/// Find the source's tags and what each meets in the kit, and with
-/// `include_missing`, the tags they reference that the source has.
+/// Find the source's tags and what each meets in the kit, and the tags
+/// they reference that the source has: ported too with `include_missing`.
 #[allow(clippy::too_many_arguments)]
 fn check_copy_import_job(
     picked: &Path,
@@ -1115,12 +1137,25 @@ fn check_copy_import_job(
         |path| exists(kit_root, path),
         |path| exists(&layout.tags_root, path),
     );
-    // Include These: the missing tags the source has come along at their
-    // own paths, and the tags those reference, until none is left.
+    // The missing tags the source has, and the tags those reference, until
+    // none is left: what Include These ports. It is worked out either way,
+    // so the Missing References list shows the same tags under both options.
     let mut included = Vec::new();
-    if include_missing && check.expected_prefix.is_none() {
+    let mut chain = Vec::new();
+    let mut direct: HashSet<String> = HashSet::new();
+    for row in &check.missing {
+        direct.insert(key_identity(&row.expected));
+        chain.push(MissingRow {
+            path: row.expected.clone(),
+            in_source: row.in_source,
+            direct: true,
+            needed_by: row.needed_by.clone(),
+        });
+    }
+    if check.expected_prefix.is_none() {
         let mut seen: HashSet<String> =
             scanned.iter().map(|item| key_identity(&item.rel)).collect();
+        let mut needed: HashMap<String, Vec<String>> = HashMap::new();
         let mut queue: std::collections::VecDeque<String> = check
             .missing
             .iter()
@@ -1150,10 +1185,22 @@ fn check_copy_import_job(
                     && !exists(kit_root, &wanted)
                     && exists(&layout.tags_root, &wanted)
                 {
+                    let by = needed.entry(key_identity(&wanted)).or_default();
+                    if !by.contains(&rel) {
+                        by.push(rel.clone());
+                    }
                     queue.push_back(wanted);
                 }
             }
             references.insert(file.clone(), found);
+            if !direct.contains(&key_identity(&rel)) {
+                chain.push(MissingRow {
+                    path: rel.clone(),
+                    in_source: true,
+                    direct: false,
+                    needed_by: needed.remove(&key_identity(&rel)).unwrap_or_default(),
+                });
+            }
             extra.push(SourceTag {
                 source: file,
                 rel,
@@ -1162,20 +1209,38 @@ fn check_copy_import_job(
         }
         if !extra.is_empty() {
             let extra = kit_import::scan(extra, "", "", kit_root, &|| false)?;
-            included = extra.iter().map(|item| item.target_rel.clone()).collect();
-            items = scanned;
-            items.extend(extra);
-            items.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
-            let found = referenced(&items, &references);
-            check = kit_import::check_references(
-                &mut items,
+            let mut with = scanned.clone();
+            with.extend(extra.iter().cloned());
+            with.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
+            let found = referenced(&with, &references);
+            let with_check = kit_import::check_references(
+                &mut with,
                 &found,
                 extension,
                 |path| exists(kit_root, path),
                 |path| exists(&layout.tags_root, path),
             );
+            // What the brought-along tags need that the source hasn't got.
+            for row in &with_check.missing {
+                if !direct.contains(&key_identity(&row.expected)) {
+                    chain.push(MissingRow {
+                        path: row.expected.clone(),
+                        in_source: row.in_source,
+                        direct: false,
+                        needed_by: row.needed_by.clone(),
+                    });
+                }
+            }
+            if include_missing {
+                included = extra.iter().map(|item| item.target_rel.clone()).collect();
+                items = with;
+                check = with_check;
+            }
         }
     }
+    // The tags the source has first, as Include These lists what it ports
+    // above what is still missing.
+    chain.sort_by_cached_key(|row| (!row.in_source, crate::core::source::natural_key(&row.path)));
     check.whole_tree = is_folder
         && !destination.is_empty()
         && kit_import::looks_like_whole_tree(&layout.picked, kit_root);
@@ -1198,6 +1263,7 @@ fn check_copy_import_job(
         references: check,
         data,
         included,
+        chain,
     })
 }
 
@@ -1885,6 +1951,73 @@ mod tests {
             set_reference(tag, "render model", mode, "b\\two");
         });
         kit
+    }
+
+    #[test]
+    fn the_missing_list_follows_the_chain_the_same_under_both_options() {
+        // a\one.light needs b\two.lens_flare, which needs c\three.bitmap,
+        // in the source; a\two.light's b\four.lens_flare needs d\gone.bitmap,
+        // which is nowhere.
+        let source = LooseKit::new("port-chain", "halo3_mcc");
+        let lens = group_tag("halo3_mcc", "lens_flare");
+        let bitmap = group_tag("halo3_mcc", "bitmap");
+        source.write_mcc("a\\one", "light", |tag| {
+            set_reference(tag, "Lens Flare", lens, "b\\two");
+        });
+        source.write_mcc("a\\two", "light", |tag| {
+            set_reference(tag, "Lens Flare", lens, "b\\four");
+        });
+        source.write_mcc("b\\two", "lens_flare", |tag| {
+            set_reference(tag, "bitmap", bitmap, "c\\three");
+        });
+        source.write_mcc("b\\four", "lens_flare", |tag| {
+            set_reference(tag, "bitmap", bitmap, "d\\gone");
+        });
+        source.write_mcc("c\\three", "bitmap", |_| {});
+        let mut app = app();
+        let destination = destination_kit();
+        review(&mut app, &source, &destination, source.path("a"), Some("a"));
+        let rows = |app: &Baboon| {
+            dialog(app)
+                .copy
+                .review
+                .as_ref()
+                .unwrap()
+                .chain
+                .iter()
+                .map(|row| (row.path.clone(), row.in_source, row.direct))
+                .collect::<Vec<_>>()
+        };
+        let expected = vec![
+            ("b\\four.lens_flare".to_owned(), true, true),
+            ("b\\two.lens_flare".to_owned(), true, true),
+            ("c\\three.bitmap".to_owned(), true, false),
+            ("d\\gone.bitmap".to_owned(), false, false),
+        ];
+        assert_eq!(rows(&app), expected, "Fix Later lists the whole chain");
+        {
+            let review = dialog(&app).copy.review.as_ref().unwrap();
+            assert!(review.included.is_empty());
+            assert_eq!(review.items.len(), 2);
+            assert_eq!(review.references.missing.len(), 2, "only the lights' own references are missing");
+        }
+        dialog_mut(&mut app).copy.include_missing = true;
+        app.check_copy_import();
+        pump_until(&mut app, "the second review", |app| !dialog(app).copy.checking);
+        assert_eq!(rows(&app), expected, "Include These lists the same rows");
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        assert_eq!(
+            review.included,
+            vec![
+                "b\\four.lens_flare".to_owned(),
+                "b\\two.lens_flare".to_owned(),
+                "c\\three.bitmap".to_owned(),
+            ]
+        );
+        let still: Vec<_> = review.references.missing.iter().map(|row| row.expected.as_str()).collect();
+        assert_eq!(still, ["d\\gone.bitmap"]);
+        assert_eq!(review.chain[2].needed_by, ["b\\two.lens_flare"]);
+        assert_eq!(review.chain[3].needed_by, ["b\\four.lens_flare"]);
     }
 
     #[test]

@@ -62,14 +62,21 @@ These are tags that the ported tags reference, but that neither the port nor
 your kit has. Each row says whether the source has it ("in the source") or
 not ("not in the source"). Hover a row for the tags that need it.
 
+The list follows the references all the way down: for each missing tag the
+source has, it also lists what that tag needs, and so on. It shows the same
+tags under both options, so you can see what Include These would bring before
+choosing it.
+
 The dropdown at the bottom decides what happens to them:
 
 - **Fix Later** ports without them. Afterwards, **Fix Dependencies of Ported
-  Tags** is offered (see [Afterwards](#afterwards)).
+  Tags** is offered (see [Afterwards](#afterwards)). Rows that only a tag
+  Include These would port needs are greyed, as they don't matter then.
 - **Include These** ports the ones the source has too, at their own paths,
   and the tags those reference in turn. It is only available when the source
   has at least one. The included tags are listed as "included", and the
-  counts above include them.
+  counts above include them. Rows still "not in the source" are what the
+  port will be missing.
 
 ### Conflicts
 

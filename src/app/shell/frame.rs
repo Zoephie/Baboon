@@ -3775,7 +3775,7 @@ mod tests {
 
     /// The tags root of the [`loose_kit`] base.
     fn seed_port_review(h: &mut Harness) {
-        use crate::app::import::{CopyReview, ImportSourceFacts, TagImportDialog};
+        use crate::app::import::{CopyReview, ImportSourceFacts, MissingRow, TagImportDialog};
         use crate::core::kit_import::{
             Clash, Incoming, IncomingData, MissingReference, ReferenceCheck,
             SourceLayout,
@@ -3861,6 +3861,26 @@ mod tests {
             data_choices: vec![None, None],
             include_data: true,
             included: Vec::new(),
+            chain: vec![
+                MissingRow {
+                    path: "objects\\gone\\gone.bitmap".to_owned(),
+                    in_source: true,
+                    direct: true,
+                    needed_by: vec!["objects\\crate.model".to_owned()],
+                },
+                MissingRow {
+                    path: "objects\\gone\\detail.bitmap".to_owned(),
+                    in_source: true,
+                    direct: false,
+                    needed_by: vec!["objects\\gone\\gone.bitmap".to_owned()],
+                },
+                MissingRow {
+                    path: "objects\\gone\\noise.bitmap".to_owned(),
+                    in_source: false,
+                    direct: false,
+                    needed_by: vec!["objects\\gone\\detail.bitmap".to_owned()],
+                },
+            ],
         });
     }
 
@@ -5119,7 +5139,7 @@ mod tests {
                     "Porting 2 Tags",
                     "These Tags Expect to Live Elsewhere",
                     "This Looks Like a Whole Tags Folder",
-                    "1 Missing Reference",
+                    "3 Missing References",
                     "in the source",
                     "Fix Later",
                     "2 Conflicts",
