@@ -56,6 +56,7 @@ pub(in crate::app) fn tiny_game_icon(
         GameId::Halo4 => ("h4", include_root_str!("assets/Game Icons/tiny/Halo 4.svg")),
         GameId::CampaignEvolved => return None,
     };
+    // fixed: light themes draw a white disc, a different picture chosen by appearance
     let dark = super::style::is_dark_mode();
     let [r, g, b, _] = super::style::text_dark().to_array();
     let bytes = tiny_icon_svg(svg, [r, g, b], dark);
