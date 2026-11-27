@@ -108,23 +108,42 @@ not ("not in the source"). Hover a row for the tags that need it.
 
 The list follows the references all the way down: for each missing tag the
 source has, it also lists what that tag needs, and so on. It shows the same
-tags under both options, so you can see what Include These would bring before
-choosing it.
+tags under every option, so you can see what the Include options would bring
+before choosing one.
 
 The dropdown at the bottom decides what happens to them:
 
 - **Fix Later** ports without them. Afterwards, **Fix Dependencies of Ported
-  Tags** is offered (see [Afterwards](#afterwards)). Rows that only a tag
-  Include These would port needs are greyed, as they don't matter then.
-- **Include These** ports the ones the source has too, at their own paths,
-  and the tags those reference in turn. It is only available when the source
-  has at least one; with none, Fix Later is chosen for you. The included
-  tags are listed as "included", and the counts above include them. Rows
-  still "not in the source" are what the port will be missing.
+  Tags** is offered (see [Afterwards](#afterwards)). Rows that only an
+  included tag would need are greyed, as they don't matter then.
+- **Include at Matching Paths** ports the ones the source has too, and the
+  tags those reference in turn, at the same paths they have in the source:
+  a missing `effects\characters\brute\hit.effect` lands at
+  `effects\characters\brute\hit.effect` in your kit, wherever the
+  Destination is. The ported tags' references already point there.
+- **Include Alongside** ports the same tags, but puts them beside the ported
+  ones, keeping their own folders, and fixes the ported tags' references to
+  match. Porting the `brute` folder into `objects\characters\brute_new`
+  puts that effect at
+  `objects\characters\brute_new\effects\characters\brute\hit.effect`.
+  Leading folders a tag shares with the picked folder are dropped, so
+  `objects\characters\shared\fur.bitmap` lands at
+  `objects\characters\brute_new\shared\fur.bitmap`; where two tags would
+  then land on one path, each keeps its whole path instead. A tag from the
+  picked tag's own folder lands next to it. Tags the game
+  looks for by path, its globals, stay at matching paths; hover one to see
+  why.
+
+The Include options are only available when the source has at least one of
+the missing tags; with none, Fix Later is chosen for you. Either way, a tag
+your kit already has at a reference's path is used rather than brought in.
+The included tags are listed as "included", at the path they'll land at,
+and the counts above include them. Rows still "not in the source" are what
+the port will be missing.
 
 For another game's tags, "the source" is the kit they come from: a missing
 tag that kit has can be included, even outside what you picked. Choosing
-Include These converts those tags to your kit's game too, and what they
+an Include option converts those tags to your kit's game too, and what they
 reference, while the window says "Converting the tags they reference to"
 it. Its line in the dropdown says how many it will convert first; between
 near games this takes seconds, but a lot of tags can take a while. They join the

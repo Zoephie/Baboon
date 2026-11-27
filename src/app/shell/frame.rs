@@ -3819,7 +3819,7 @@ mod tests {
             clash,
         };
         dialog.copy.checked_for =
-            Some((dialog.resolved_input.clone(), "objects".to_owned(), false));
+            Some((dialog.resolved_input.clone(), "objects".to_owned(), false, Default::default()));
         dialog.copy.review = Some(CopyReview {
             items: vec![
                 incoming(
@@ -10352,6 +10352,8 @@ mod tests {
             for shot in [
                 "port_tags",
                 "port_tags_missing",
+                "port_tags_missing_menu",
+                "port_tags_missing_alongside",
                 "port_tags_decide",
                 "port_tags_menu",
                 "port_tags_conversion",
@@ -10389,11 +10391,35 @@ mod tests {
                 for _ in 0..30 {
                     h.frame(Vec::new());
                 }
-                if shot == "port_tags_missing" {
+                if shot.starts_with("port_tags_missing") {
                     h.click("Missing References", 0);
                     for _ in 0..5 {
                         h.frame(Vec::new());
                     }
+                }
+                if shot == "port_tags_missing_menu" {
+                    h.click("Choose\u{2026}", 0);
+                    h.idle(5);
+                }
+                if shot == "port_tags_missing_alongside" {
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.include_missing = true;
+                    dialog.copy.include_place = crate::app::import::copy_import::IncludePlace::Alongside;
+                    dialog.copy.missing_chosen = true;
+                    // The seeded review, as a check would make it for a folder
+                    // in `objects` ported into `objects\ported`: the tags the
+                    // source has land under it, less the `objects` they share.
+                    let review = dialog.copy.review.as_mut().unwrap();
+                    for row in review.chain.iter().filter(|row| row.in_source) {
+                        let rest = row.path.strip_prefix("objects\\").unwrap_or(&row.path);
+                        review.included.push(crate::app::import::copy_import::IncludedTag {
+                            from: row.path.clone(),
+                            to: format!("objects\\ported\\{rest}"),
+                        });
+                    }
+                    dialog.copy.checked_for = Some(dialog.copy_key());
+                    h.idle(5);
                 }
                 if shot == "port_tags_losses_open" {
                     h.click("2 fields left behind", 0);

@@ -15,7 +15,7 @@ use super::*;
 use super::tags_window::{ImportDialogAction, describe_file, dispatch_import_action};
 use crate::app::browser::bulk_rename::{RenameIcon, draw_item_row};
 use crate::app::editor::{TagPathCompletion, add_completing};
-use crate::app::import::copy_import::{ConflictPolicy, PortTab};
+use crate::app::import::copy_import::{ConflictPolicy, IncludePlace, PortTab};
 use crate::app::import::into_kit::{KitTarget, OtherKit, kit_holding, kits_of_game, port_source_kits};
 use crate::core::folder_merge::Choice;
 use crate::core::game::GameFacts;
@@ -1055,6 +1055,7 @@ fn draw_review(
                 ui,
                 &mut header,
                 &mut copy.include_missing,
+                &mut copy.include_place,
                 &mut copy.missing_chosen,
                 review,
                 copy.staged.as_ref(),
@@ -1291,17 +1292,20 @@ fn box_footer(ui: &mut Ui, hint: &str, chosen: &str, busy: bool, options: impl F
 const FIX_LATER: &str = "Fix Later";
 /// A dropdown nobody has answered yet.
 const CHOOSE: &str = "Choose\u{2026}";
-const INCLUDE_THESE: &str = "Include These";
+const INCLUDE_MATCHING: &str = "Include at Matching Paths";
+const INCLUDE_ALONGSIDE: &str = "Include Alongside";
 
-/// The Missing References box. Its rows are the same under both options:
+/// The Missing References box. Its rows are the same under every option:
 /// the tags the port needs that the kit hasn't got, followed down through
-/// the ones the source has. Under Fix Later, the rows only a tag Include
-/// These would port needs are greyed, as they don't matter then.
+/// the ones the source has. Under Fix Later, the rows only an included tag
+/// needs are greyed, as they don't matter then. Under an Include option,
+/// an included row shows where it lands.
 #[allow(clippy::too_many_arguments)]
 fn missing_box(
     ui: &mut Ui,
     header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
     include: &mut bool,
+    place: &mut IncludePlace,
     answered: &mut bool,
     review: &CopyReview,
     staged: Option<&Staged>,
@@ -1314,6 +1318,7 @@ fn missing_box(
     let in_source = chain.iter().filter(|row| row.in_source).count();
     let fixed_later = in_source == 0;
     let including = *include && !fixed_later;
+    let alongside = *place == IncludePlace::Alongside;
     let shown_answered = *answered || fixed_later;
     // A conversion's referenced tags aren't converted until Include These
     // is chosen, and converting them takes a while.
@@ -1334,7 +1339,7 @@ fn missing_box(
             count => format!("{count} come from the source and are ported too"),
         }
     } else if greyed > 0 {
-        "Greyed tags are only needed by ones Include These would port".to_owned()
+        "Greyed tags are only needed by ones an Include option would port".to_owned()
     } else {
         "Baboon will offer Fix Dependencies after porting.".to_owned()
     };
@@ -1347,11 +1352,32 @@ fn missing_box(
         |ui, row| {
             let row = &chain[row];
             let needed_by = row.needed_by.join("\n");
+            // Where an included row lands, which Include Alongside moves.
+            let lands = review
+                .included
+                .iter()
+                .find(|tag| key_identity(&tag.from) == key_identity(&row.path))
+                .filter(|_| including && row.in_source);
+            let shown_path = lands.map_or(row.path.as_str(), |tag| tag.to.as_str());
             let (note, color, hover) = match (row.in_source, including) {
                 (true, true) => (
                     "included",
                     match_tick(),
-                    format!("{}\nPorted too, from the source. Needed by:\n{needed_by}", row.path),
+                    match lands {
+                        Some(tag) if tag.to != tag.from => format!(
+                            "{}\nPorted too, from {} in the source. Needed by:\n{needed_by}",
+                            tag.to, tag.from
+                        ),
+                        Some(_) if alongside => format!(
+                            "{}\nPorted too, at its matching path: the game looks for it \
+                             there. Needed by:\n{needed_by}",
+                            row.path
+                        ),
+                        _ => format!(
+                            "{}\nPorted too, from the same path in the source. Needed by:\n{needed_by}",
+                            row.path
+                        ),
+                    },
                 ),
                 (true, false) => (
                     "in the source",
@@ -1375,7 +1401,7 @@ fn missing_box(
                 ),
             };
             let hover = if !including && !row.direct {
-                format!("{hover}\n\nOnly needed if Include These ports the tags above.")
+                format!("{hover}\n\nOnly needed if the tags above are included.")
             } else {
                 hover
             };
@@ -1383,27 +1409,30 @@ fn missing_box(
                 if !including && !row.direct {
                     ui.set_opacity(0.4);
                 }
-                box_row(ui, RenameIcon::Tag(group(&row.path)), game, &row.path, note, color, &hover);
+                box_row(ui, RenameIcon::Tag(group(&row.path)), game, shown_path, note, color, &hover);
             });
         },
         |ui| {
-            let chosen = match (shown_answered, including) {
-                (false, _) => CHOOSE,
-                (true, true) => INCLUDE_THESE,
-                (true, false) => FIX_LATER,
+            let chosen = match (shown_answered, including, *place) {
+                (false, _, _) => CHOOSE,
+                (true, true, IncludePlace::Matching) => INCLUDE_MATCHING,
+                (true, true, IncludePlace::Alongside) => INCLUDE_ALONGSIDE,
+                (true, false, _) => FIX_LATER,
             };
-            let include_hint = match (to_convert, in_source) {
-                (false, _) => "Port the ones the source has too".to_owned(),
-                (true, 1) => format!(
-                    "Converts the 1 the source has to {} first, then ports it too",
-                    target_name
-                ),
+            // What either Include option does first, for a conversion.
+            let converts = match (to_convert, in_source) {
+                (false, _) => String::new(),
+                (true, 1) => format!(" Converts the 1 the source has to {target_name} first."),
                 (true, count) => format!(
-                    "Converts the {count} the source has to {} first, then ports them too. \
-                     This can take a while.",
-                    target_name
+                    " Converts the {count} the source has to {target_name} first, which can take a while."
                 ),
             };
+            let matching_hint =
+                format!("Port the ones the source has too, at the same paths as in the source.{converts}");
+            let alongside_hint = format!(
+                "Port the ones the source has too, in their own folders beside the ported \
+                 tags, with references fixed to match.{converts}"
+            );
             box_footer(ui, &hint, chosen, busy, |ui| {
                 if option_button(
                     ui,
@@ -1415,15 +1444,21 @@ fn missing_box(
                     *include = false;
                     *answered = true;
                 }
-                if option_button(
-                    ui,
-                    INCLUDE_THESE,
-                    &include_hint,
-                    shown_answered && including,
-                    in_source > 0,
-                ) {
-                    *include = true;
-                    *answered = true;
+                for (label, hint, option) in [
+                    (INCLUDE_MATCHING, &matching_hint, IncludePlace::Matching),
+                    (INCLUDE_ALONGSIDE, &alongside_hint, IncludePlace::Alongside),
+                ] {
+                    if option_button(
+                        ui,
+                        label,
+                        hint,
+                        shown_answered && including && *place == option,
+                        in_source > 0,
+                    ) {
+                        *include = true;
+                        *place = option;
+                        *answered = true;
+                    }
                 }
             });
         },

@@ -38,9 +38,12 @@ pub(in crate::app) struct CopyImport {
     pub(in crate::app) undo_requested: bool,
     /// Port Tags' Conflicts dropdown.
     pub(in crate::app) conflicts: ConflictPolicy,
-    /// Port Tags' Missing References dropdown is on Include These: the
-    /// referenced tags the source has come along, at their own paths.
+    /// Port Tags' Missing References dropdown is on one of its Include
+    /// options: the referenced tags the source has come along.
     pub(in crate::app) include_missing: bool,
+    /// Where those tags go: at the paths they have in the source, or
+    /// beside the ported tags.
+    pub(in crate::app) include_place: IncludePlace,
     /// Whether the Conflicts and Missing References dropdowns have been
     /// answered. Neither has a default: Port waits for both, as the tab not
     /// showing hides its choice.
@@ -126,9 +129,30 @@ impl ConflictPolicy {
     }
 }
 
-/// What a check was started for: the source, the destination, and whether
-/// the referenced tags the source has were included.
-pub(in crate::app) type CopyKey = (String, String, bool);
+/// What a check was started for: the source, the destination, whether the
+/// referenced tags the source has were included, and where they go.
+pub(in crate::app) type CopyKey = (String, String, bool, IncludePlace);
+
+/// Where Port Tags' Include options put the referenced tags they bring.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum IncludePlace {
+    /// At the paths they have in the source, where the ported tags'
+    /// references already point.
+    #[default]
+    Matching,
+    /// Beside the ported tags: under the destination folder, keeping their
+    /// own folders, with the ported tags' references fixed to match. Tags
+    /// the game looks for by path (its globals) stay at matching paths.
+    Alongside,
+}
+
+/// A tag an Include option brings along: its path in the source, and
+/// where it lands in the kit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct IncludedTag {
+    pub(in crate::app) from: String,
+    pub(in crate::app) to: String,
+}
 
 /// The review of a same-game import.
 pub(in crate::app) struct CopyReview {
@@ -144,8 +168,8 @@ pub(in crate::app) struct CopyReview {
     /// References that won't resolve once the tags are in, and where the
     /// tags expect to live.
     pub(in crate::app) references: ReferenceCheck,
-    /// The tags Include These brought along, as their paths in the kit.
-    pub(in crate::app) included: Vec<String>,
+    /// The tags an Include option brought along, and where they land.
+    pub(in crate::app) included: Vec<IncludedTag>,
     /// The Missing References list's rows.
     pub(in crate::app) chain: Vec<MissingRow>,
 }
@@ -257,8 +281,8 @@ fn answer_rest(clashes: &[&Clash], choices: &mut [Option<Choice>], from: usize, 
 pub(in crate::app) struct CopyCheck {
     pub(in crate::app) items: Vec<Incoming>,
     pub(in crate::app) references: ReferenceCheck,
-    /// The tags Include These brought along, as their paths in the kit.
-    pub(in crate::app) included: Vec<String>,
+    /// The tags an Include option brought along, and where they land.
+    pub(in crate::app) included: Vec<IncludedTag>,
     /// Every row of the Missing References list, the same under both of its
     /// options.
     pub(in crate::app) chain: Vec<MissingRow>,
@@ -362,7 +386,13 @@ impl TagImportDialog {
             .port_source()
             .map(|path| path.display().to_string())
             .unwrap_or_else(|| self.resolved_input.clone());
-        (source, self.copy_destination(), self.copy.include_missing)
+        // Where included tags go only matters while they're included.
+        let place = if self.copy.include_missing {
+            self.copy.include_place
+        } else {
+            IncludePlace::default()
+        };
+        (source, self.copy_destination(), self.copy.include_missing, place)
     }
 
     /// What the review and the port copy from: the picked tags, or for
@@ -427,6 +457,7 @@ impl Baboon {
         let key = dialog.copy_key();
         let destination = key.1.clone();
         let include_missing = key.2;
+        let place = key.3;
         let kit_root = dialog.target_tags_root.clone();
         let roots = known_tags_roots(&self.model);
         let unconverted = dialog.unconverted_source();
@@ -448,7 +479,7 @@ impl Baboon {
             move || WorkerMessage::CopyImportChecked {
                 result: check_copy_import_job(
                     &picked, is_folder, &destination, &kit_root, &roots, &names, game,
-                    include_missing, unconverted.as_deref(),
+                    include_missing, place, unconverted.as_deref(),
                 ),
                 key,
             },
@@ -1005,7 +1036,8 @@ fn fix_ported_dependencies_job(
 }
 
 /// Find the source's tags and what each meets in the kit, and the tags
-/// they reference that the source has: ported too with `include_missing`.
+/// they reference that the source has: ported too with `include_missing`,
+/// where `place` says.
 /// `unconverted` is a conversion's source kit, whose referenced tags count
 /// as the source's before Include These has converted them.
 #[allow(clippy::too_many_arguments)]
@@ -1018,6 +1050,7 @@ fn check_copy_import_job(
     names: &TagNameIndex,
     game: Option<GameId>,
     include_missing: bool,
+    place: IncludePlace,
     unconverted: Option<&Path>,
 ) -> Result<CopyCheck, String> {
     let layout = kit_import::source_layout(picked, known_roots);
@@ -1170,7 +1203,21 @@ fn check_copy_import_job(
             });
         }
         if !extra.is_empty() {
-            let extra = kit_import::scan(extra, "", "", kit_root, &|| false)?;
+            // Beside the ported tags: the folder they came from, and where
+            // it lands.
+            let beside = (place == IncludePlace::Alongside).then(|| {
+                if is_folder {
+                    (from.clone(), destination.to_owned())
+                } else {
+                    (
+                        tag_path::parent(&from).unwrap_or_default().to_owned(),
+                        tag_path::parent(destination).unwrap_or_default().to_owned(),
+                    )
+                }
+            });
+            let taken: HashSet<String> =
+                scanned.iter().map(|item| key_identity(&item.target_rel)).collect();
+            let extra = place_included(extra, beside.as_ref(), &taken, names, kit_root)?;
             let mut with = scanned.clone();
             with.extend(extra.iter().cloned());
             with.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
@@ -1194,7 +1241,10 @@ fn check_copy_import_job(
                 }
             }
             if include_missing {
-                included = extra.iter().map(|item| item.target_rel.clone()).collect();
+                included = extra
+                    .iter()
+                    .map(|item| IncludedTag { from: item.rel.clone(), to: item.target_rel.clone() })
+                    .collect();
                 items = with;
                 check = with_check;
             }
@@ -1209,6 +1259,75 @@ fn check_copy_import_job(
         included,
         chain,
     })
+}
+
+/// Where the tags an Include option brings land: at their paths in the
+/// source, or with `beside` (the folder the ported tags came from, and
+/// where it lands), beside the ported tags. There, a tag from inside that
+/// folder lands where the folder does, and any other goes under it keeping
+/// its own folders, less the leading ones it shares with that folder:
+/// beside `objects\characters\brute`, `objects\characters\shared\x` lands
+/// as `shared\x` and `effects\brute\hit` as `effects\brute\hit`. Where two
+/// would then meet, or meet a tag already landing there (`taken`, as
+/// identity keys), each keeps its whole path. Tags the game looks for by
+/// path, its globals, stay at matching paths.
+fn place_included(
+    extra: Vec<SourceTag>,
+    beside: Option<&(String, String)>,
+    taken: &HashSet<String>,
+    names: &TagNameIndex,
+    kit_root: &Path,
+) -> Result<Vec<Incoming>, String> {
+    let Some((from, to)) = beside else {
+        return kit_import::scan(extra, "", "", kit_root, &|| false);
+    };
+    let fixed = |tag: &SourceTag| names.name_for(tag.group_tag).is_some_and(|name| name.contains("globals"));
+    let from_key = key_identity(from);
+    let within = |tag: &SourceTag| !from_key.is_empty() && tag_path::is_within(&key_identity(&tag.rel), &from_key);
+    let (stay, moving): (Vec<_>, Vec<_>) = extra.into_iter().partition(fixed);
+    let (inside, outside): (Vec<_>, Vec<_>) = moving.into_iter().partition(within);
+    let mut placed = kit_import::scan(stay, "", "", kit_root, &|| false)?;
+    placed.extend(kit_import::scan(inside, from, to, kit_root, &|| false)?);
+    let mut taken = taken.clone();
+    taken.extend(placed.iter().map(|item| key_identity(&item.target_rel)));
+    // Each outside tag's shared leading folders, and where it lands without them.
+    let shortened: Vec<(SourceTag, String, String)> = outside
+        .into_iter()
+        .map(|tag| {
+            let shared = shared_folders(&tag.rel, from);
+            let lands = kit_import::retarget(&tag.rel, &shared, to).unwrap_or_default();
+            (tag, shared, key_identity(&lands))
+        })
+        .collect();
+    let mut meeting: HashMap<&str, usize> = HashMap::new();
+    for (_, _, lands) in &shortened {
+        *meeting.entry(lands.as_str()).or_default() += 1;
+    }
+    let keep_whole: Vec<bool> = shortened
+        .iter()
+        .map(|(_, _, lands)| meeting[lands.as_str()] > 1 || taken.contains(lands))
+        .collect();
+    for ((tag, shared, _), whole) in shortened.into_iter().zip(keep_whole) {
+        let strip = if whole { "" } else { shared.as_str() };
+        placed.extend(kit_import::scan(vec![tag], strip, to, kit_root, &|| false)?);
+    }
+    placed.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
+    Ok(placed)
+}
+
+/// The leading folders tag path `rel` shares with folder `folder`, in
+/// `rel`'s own letter case: `objects\characters\shared\x.bitmap` shares
+/// `objects\characters` with `objects\characters\brute`.
+fn shared_folders(rel: &str, folder: &str) -> String {
+    let folders = tag_path::parent(rel).unwrap_or_default();
+    let mut shared = Vec::new();
+    for (mine, theirs) in folders.split(tag_path::SEPARATOR).zip(folder.split(tag_path::SEPARATOR)) {
+        if mine.is_empty() || key_identity(mine) != key_identity(theirs) {
+            break;
+        }
+        shared.push(mine);
+    }
+    shared.join(&tag_path::SEPARATOR.to_string())
 }
 
 /// Copy the planned tags in and fix the references between them for where
@@ -1585,6 +1704,7 @@ mod tests {
             &names,
             Some(GameId::Halo3),
             false,
+            IncludePlace::Matching,
             None,
         )
         .unwrap()
@@ -1817,14 +1937,8 @@ mod tests {
         pump_until(&mut app, "the second review", |app| !dialog(app).copy.checking);
         assert_eq!(rows(&app), expected, "Include These lists the same rows");
         let review = dialog(&app).copy.review.as_ref().unwrap();
-        assert_eq!(
-            review.included,
-            vec![
-                "b\\four.lens_flare".to_owned(),
-                "b\\two.lens_flare".to_owned(),
-                "c\\three.bitmap".to_owned(),
-            ]
-        );
+        let landed: Vec<_> = review.included.iter().map(|tag| tag.to.as_str()).collect();
+        assert_eq!(landed, ["b\\four.lens_flare", "b\\two.lens_flare", "c\\three.bitmap"]);
         let still: Vec<_> = review.references.missing.iter().map(|row| row.expected.as_str()).collect();
         assert_eq!(still, ["d\\gone.bitmap"]);
         assert_eq!(review.chain[2].needed_by, ["b\\two.lens_flare"]);
@@ -1855,7 +1969,10 @@ mod tests {
         app.check_copy_import();
         pump_until(&mut app, "the second review", |app| !dialog(app).copy.checking);
         let review = dialog(&app).copy.review.as_ref().unwrap();
-        assert_eq!(review.included, vec!["b\\two.render_model".to_owned()]);
+        assert_eq!(
+            review.included,
+            [IncludedTag { from: "b\\two.render_model".to_owned(), to: "b\\two.render_model".to_owned() }]
+        );
         assert!(review.references.missing.is_empty(), "{:?}", review.references.missing);
         assert_eq!(review.items.len(), 2);
         import(&mut app);
@@ -1864,6 +1981,83 @@ mod tests {
         assert!(destination.path("b\\two.render_model").exists(), "at its own path");
         assert!(!destination.path("b\\two.model").exists(), "only what's referenced");
         assert_eq!(render_reference(&destination, "a\\one.model").as_deref(), Some("b\\two"));
+    }
+
+    #[test]
+    fn include_alongside_lands_the_referenced_tags_beside_the_ported_ones() {
+        let source = source_with_a_reference_outside();
+        source.write_mcc("b\\two", "render_model", |_| {});
+        let mut app = app();
+        let destination = destination_kit();
+        review(&mut app, &source, &destination, source.path("a"), Some("ported\\a"));
+        {
+            let dialog = dialog_mut(&mut app);
+            dialog.copy.include_missing = true;
+            dialog.copy.include_place = IncludePlace::Alongside;
+        }
+        assert!(dialog(&app).copy_check_wanted(), "choosing where checks again");
+        app.check_copy_import();
+        pump_until(&mut app, "the second review", |app| !dialog(app).copy.checking);
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        assert_eq!(
+            review.included,
+            [IncludedTag {
+                from: "b\\two.render_model".to_owned(),
+                to: "ported\\a\\b\\two.render_model".to_owned(),
+            }]
+        );
+        assert!(review.references.missing.is_empty(), "{:?}", review.references.missing);
+        import(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        assert!(destination.path("ported\\a\\b\\two.render_model").exists(), "beside the port");
+        assert!(!destination.path("b\\two.render_model").exists(), "not at its matching path");
+        assert_eq!(
+            render_reference(&destination, "ported\\a\\one.model").as_deref(),
+            Some("ported\\a\\b\\two"),
+            "the ported model points at it where it landed"
+        );
+    }
+
+    #[test]
+    fn alongside_keeps_neighbours_together_and_globals_at_matching_paths() {
+        let source = LooseKit::new("port-alongside", "halo3_mcc");
+        let names = source.names();
+        let group = |name: &str| names.group_tag_for(name).unwrap();
+        let tag = |rel: &str, extension: &str| SourceTag {
+            source: source.path(&format!("{rel}.{extension}")),
+            rel: format!("{rel}.{extension}"),
+            group_tag: group(extension),
+        };
+        let extra = vec![
+            tag("objects\\crate\\crate", "render_model"),
+            tag("effects\\dust\\puff", "effect"),
+            tag("globals\\globals", "globals"),
+            // Shares `objects` with the picked tag's folder, so drops it.
+            tag("objects\\shared\\wood", "bitmap"),
+            // Both would land as `mods\crate\trim\edge`, so keep their paths.
+            tag("objects\\trim\\edge", "bitmap"),
+            tag("trim\\edge", "bitmap"),
+            // Would land on a ported tag, so keeps its path.
+            tag("objects\\big", "bitmap"),
+        ];
+        // A single tag, objects\crate\crate.model, ported as mods\crate\big.
+        let beside = ("objects\\crate".to_owned(), "mods\\crate".to_owned());
+        let taken = HashSet::from([key_identity("mods\\crate\\big.bitmap")]);
+        let placed = place_included(extra, Some(&beside), &taken, &names, &destination_kit().root).unwrap();
+        let mut landed: Vec<_> = placed.iter().map(|item| (item.rel.as_str(), item.target_rel.as_str())).collect();
+        landed.sort_unstable();
+        assert_eq!(
+            landed,
+            [
+                ("effects\\dust\\puff.effect", "mods\\crate\\effects\\dust\\puff.effect"),
+                ("globals\\globals.globals", "globals\\globals.globals"),
+                ("objects\\big.bitmap", "mods\\crate\\objects\\big.bitmap"),
+                ("objects\\crate\\crate.render_model", "mods\\crate\\crate.render_model"),
+                ("objects\\shared\\wood.bitmap", "mods\\crate\\shared\\wood.bitmap"),
+                ("objects\\trim\\edge.bitmap", "mods\\crate\\objects\\trim\\edge.bitmap"),
+                ("trim\\edge.bitmap", "mods\\crate\\trim\\edge.bitmap"),
+            ]
+        );
     }
 
     #[test]
