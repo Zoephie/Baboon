@@ -735,7 +735,11 @@ impl Transaction {
             }
         }
         for directory in self.created_directories.iter().rev() {
+            // A folder that has gained something since (a tag saved into it
+            // after an import, say) is left with it: that isn't ours to take.
+            let occupied = fs::read_dir(directory).is_ok_and(|mut entries| entries.next().is_some());
             if directory.exists()
+                && !occupied
                 && let Err(e) = fs::remove_dir(directory)
             {
                 failed.push(format!("{}: {e}", directory.display()));
@@ -1198,6 +1202,30 @@ mod tests {
         undoable.undo().map_err(|(error, _)| error).unwrap();
         assert_eq!(fs::read(tree.0.join("target/a")).unwrap(), b"existing");
         assert!(!tree.0.join("target/b").exists());
+        assert!(!journal.exists(), "the journal goes once undone");
+    }
+
+    /// A file saved since into a folder the operation created keeps its
+    /// folder: undoing takes the rest back and doesn't fail on it.
+    #[test]
+    fn undoing_leaves_a_created_folder_that_has_gained_a_file() {
+        let tree = Tree::new();
+        tree.write("source/new/deeper/a", b"incoming a");
+        tree.write("target/kept", b"existing");
+        let plan = tree
+            .scan()
+            .plan(|_| Ok(Choice::Replace), &|| false)
+            .unwrap();
+        let mut transaction = Transaction::new().unwrap();
+        transaction.apply(&plan, |_| Ok(())).unwrap();
+        let undoable = transaction.commit_undoable();
+        assert!(tree.0.join("target/new/deeper/a").is_file());
+
+        tree.write("target/new/saved since", b"the user's");
+        let journal = undoable.transaction.directory.clone();
+        undoable.undo().map_err(|(error, _)| error).unwrap();
+        assert!(!tree.0.join("target/new/deeper").exists(), "an emptied folder still goes");
+        assert_eq!(fs::read(tree.0.join("target/new/saved since")).unwrap(), b"the user's");
         assert!(!journal.exists(), "the journal goes once undone");
     }
 }

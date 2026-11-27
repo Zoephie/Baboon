@@ -56,6 +56,10 @@ pub(in crate::app) struct ImportFeature {
     /// Another file operation started while Fix Dependencies of Ported
     /// Tags held the port's Undo, so it isn't handed back.
     pub(in crate::app) undo_lost: bool,
+    /// The last import's Undo, set aside while a port runs: handed back if
+    /// that port writes nothing (refused, failed or cancelled), dropped once
+    /// it lands.
+    pub(in crate::app) undo_held: Option<ImportUndo>,
 }
 
 /// What the import windows commit to. Each acts on the state its window

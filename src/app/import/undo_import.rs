@@ -29,6 +29,7 @@ impl Baboon {
     /// starting, and undoing afterwards could take part of that back too.
     pub(in crate::app) fn forget_import_undo(&mut self) {
         self.import.undo = None;
+        self.import.undo_held = None;
         self.import.undo_lost = true;
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.copy.can_undo = false;

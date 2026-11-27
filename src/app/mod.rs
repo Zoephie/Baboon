@@ -436,6 +436,7 @@ impl Baboon {
                 undo: None,
                 undoing: false,
                 undo_lost: false,
+                undo_held: None,
             },
             tag_ops: TagOpsFeature {
                 container_duplicate_running: HashSet::new(),

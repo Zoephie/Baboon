@@ -934,4 +934,39 @@ mod tests {
         assert_eq!(dialog.destination_rel, "objects\\shared\\crate");
         assert!(app.import.pending_copy.is_none());
     }
+
+    /// Another game's tags being ported keep their game when the destination
+    /// folder is picked in a second kit: they used to take the first kit's
+    /// game there, and would have been copied in unconverted.
+    #[test]
+    fn a_destination_in_another_kit_keeps_the_sources_game() {
+        let odst = LooseKit::new("into-kit-odst-source", "halo3odst_mcc");
+        odst.write_mcc("objects\\props\\crate", "render_model", |_| {});
+        let (here, there) = (
+            LooseKit::new("into-kit-h3-here", "halo3_mcc"),
+            LooseKit::new("into-kit-h3-there", "halo3_mcc"),
+        );
+        let mut app = two_kits(&here, &there);
+        app.model
+            .prefs
+            .editing_kit_paths
+            .insert(odst.game.to_owned(), odst.root.clone());
+        app.open_port_tags_dialog(None);
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
+            odst.path("objects\\props").display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        assert!(dialog(&app).is_conversion(), "{}", dialog(&app).source_game_note);
+
+        let inside = import_tags_root(&there.root).join("objects");
+        app.set_port_destination(&inside, &ctx());
+        pump_until(&mut app, "the source to resolve there", |app| {
+            app.dialogs
+                .get::<TagImportDialog>()
+                .is_some_and(|dialog| dialog.kit == app.model.kits[1].id && !dialog.resolving)
+        });
+        let moved = dialog(&app);
+        assert_eq!(moved.source_game, "halo3odst_mcc", "{}", moved.source_game_note);
+        assert!(moved.is_conversion());
+    }
 }

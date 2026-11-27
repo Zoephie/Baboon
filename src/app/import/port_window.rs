@@ -889,8 +889,8 @@ fn draw_review(
         draw_done(ui, dialog, &summary, busy);
         return;
     }
-    if dialog.copy.staging.is_some() || dialog.copy.including {
-        let what = if dialog.copy.including { "the tags they reference" } else { "the tags" };
+    if dialog.copy.staging.is_some() || dialog.is_including() {
+        let what = if dialog.is_including() { "the tags they reference" } else { "the tags" };
         gap(ui);
         ui.horizontal(|ui| {
             ui.spinner();
@@ -1348,7 +1348,7 @@ fn missing_box(
                     format!("{}\nNeeded by:\n{needed_by}", row.path),
                 ),
                 // Include These tried it, but it doesn't convert.
-                (false, _) if staged.is_some_and(|staged| staged.refused(&row.path)) => (
+                (false, _) if staged.is_some_and(|staged| staged.refused(&row.path, names)) => (
                     "can't be ported",
                     import_warning_text(),
                     format!(

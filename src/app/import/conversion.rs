@@ -1012,12 +1012,6 @@ fn landing_group_for<'a>(
     })
 }
 
-/// Where one source tag is expected to land.
-///
-/// Expected, not decided: the extension comes from the class the converter is
-/// predicted to produce, and the draft has the final say once the tag has
-/// actually been through. This runs first only because two sources colliding on
-/// one destination has to be caught before either is written.
 /// What a conversion left behind: the audited losses, then each field or
 /// array the target has no place for, by path without element numbers
 /// ("variants/voice", not one row per variant), each once.
@@ -1066,6 +1060,12 @@ fn without_element_numbers(path: &str) -> String {
     out
 }
 
+/// Where one source tag is expected to land.
+///
+/// Expected, not decided: the extension comes from the class the converter is
+/// predicted to produce, and the draft has the final say once the tag has
+/// actually been through. This runs first only because two sources colliding on
+/// one destination has to be caught before either is written.
 fn target_destination_for_entry(
     entry: &TagEntry,
     scope: &FolderConversionScope,

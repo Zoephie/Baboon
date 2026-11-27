@@ -5673,6 +5673,7 @@ mod tests {
         ("import.undo", "the last import's undo, offered in Import Tags' summary and the Edit menu"),
         ("import.undoing", "Undo Import running on a worker"),
         ("import.undo_lost", "a flag beside Undo Import, not a window"),
+        ("import.undo_held", "the last import's undo, set aside while a port runs"),
         ("shell.available_update", "data shown in Settings and the status bar"),
         ("shell.last_update_check", "data shown in Settings"),
         ("export.container_dump_job", "a running job; its progress is in the status bar"),

@@ -39,11 +39,30 @@ pub(in crate::app) struct FieldLoss {
     pub(in crate::app) fields: Vec<String>,
 }
 
+/// A staging folder, removed once nothing holds it: the window's staged
+/// conversion, and an Include These run still converting into it.
+pub(in crate::app) struct StagingFolder(PathBuf);
+
+impl std::ops::Deref for StagingFolder {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for StagingFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The converted copy of a source, in a staging folder of its own. The
-/// folder goes when this does.
+/// folder goes when this does, or when an Include These run into it ends,
+/// whichever is later.
 pub(in crate::app) struct Staged {
     pub(in crate::app) key: StageKey,
-    dir: PathBuf,
+    dir: Arc<StagingFolder>,
     /// The converted copy of what was picked, inside the staging `tags`
     /// folder. `None` when none of it converted.
     pub(in crate::app) picked: Option<PathBuf>,
@@ -92,21 +111,23 @@ impl Staged {
     }
 
     /// Whether Include These tried a referenced tag and couldn't convert
-    /// it, by its path without the extension, which the games may name
-    /// differently.
-    pub(in crate::app) fn refused(&self, path: &str) -> bool {
-        let wanted = key_identity(tag_path::without_extension(path));
+    /// it. `path` is in the kit's game, named by `names`. A refused tag
+    /// whose type the kit's game also has must match it exactly, so a
+    /// refused `crate.physics_model` doesn't mark `crate.model`; one whose
+    /// type the kit's game names differently matches by path alone.
+    pub(in crate::app) fn refused(&self, path: &str, names: &TagNameIndex) -> bool {
+        let wanted = key_identity(path);
+        let wanted_stem = key_identity(tag_path::without_extension(path));
         self.included.as_ref().is_some_and(|part| {
-            part.cant_port
-                .iter()
-                .any(|row| key_identity(tag_path::without_extension(&row.path)) == wanted)
+            part.cant_port.iter().any(|row| {
+                if key_identity(&row.path) == wanted {
+                    return true;
+                }
+                let renamed = tag_path::split_extension(&row.path)
+                    .is_some_and(|(_, extension)| names.group_tag_for(extension).is_none());
+                renamed && key_identity(tag_path::without_extension(&row.path)) == wanted_stem
+            })
         })
-    }
-}
-
-impl Drop for Staged {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -140,6 +161,13 @@ impl TagImportDialog {
             && self.copy.staging.is_none()
             && !self.copy.applying
             && self.staged().is_none()
+            && self.copy.stage_failed.as_ref() != Some(&self.stage_key())
+    }
+
+    /// Whether Include These is converting for the source in the window. A
+    /// run for one it has moved on from neither shows nor holds it up.
+    pub(in crate::app) fn is_including(&self) -> bool {
+        self.copy.including.as_ref() == Some(&self.stage_key())
     }
 
     /// Whether the window should convert the referenced tags: Include
@@ -147,7 +175,7 @@ impl TagImportDialog {
     pub(in crate::app) fn include_wanted(&self) -> bool {
         self.is_conversion()
             && self.copy.include_missing
-            && !self.copy.including
+            && !self.is_including()
             && !self.copy.applying
             && self.staged().is_some_and(|staged| staged.included.is_none())
     }
@@ -273,7 +301,7 @@ impl Baboon {
             tx: self.tx.clone(),
         };
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-            dialog.copy.including = true;
+            dialog.copy.including = Some(key.clone());
             dialog.copy.review = None;
             dialog.copy.checked_for = None;
             dialog.progress = None;
@@ -299,7 +327,11 @@ impl Baboon {
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
             return false;
         };
-        dialog.copy.including = false;
+        // A run for a source the window has moved on from is dropped.
+        if dialog.copy.including.as_ref() != Some(&key) {
+            return true;
+        }
+        dialog.copy.including = None;
         dialog.progress = None;
         match result {
             Ok(included) => {
@@ -334,7 +366,10 @@ impl Baboon {
         dialog.progress = None;
         match result {
             Ok(staged) => dialog.copy.staged = Some(staged),
-            Err(error) => dialog.error = Some(error),
+            Err(error) => {
+                dialog.copy.stage_failed = Some(key);
+                dialog.error = Some(error);
+            }
         }
         true
     }
@@ -361,7 +396,7 @@ fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
     // Owned from here, so a failure below still clears the folder away.
     let mut staged = Staged {
         key: job.key,
-        dir: dir.clone(),
+        dir: Arc::new(StagingFolder(dir.clone())),
         picked: None,
         cant_port: Vec::new(),
         losses: Vec::new(),
@@ -442,7 +477,8 @@ fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
 }
 
 struct IncludeJob {
-    dir: PathBuf,
+    /// Held for the run, so the folder outlives a window closed meanwhile.
+    dir: Arc<StagingFolder>,
     source_root: PathBuf,
     kit_root: PathBuf,
     source_game: String,
@@ -513,10 +549,6 @@ fn referenced_from_source(job: &IncludeJob, staged_tags: &Path) -> Vec<String> {
 /// it converts them all, then gone.
 fn include_job(job: IncludeJob) -> Result<Included, String> {
     let staged_tags = job.dir.join("tags");
-    // The window may have closed, and the staging folder with it.
-    if !staged_tags.is_dir() {
-        return Err("The converted tags are gone".to_owned());
-    }
     let wanted = referenced_from_source(&job, &staged_tags);
     let mut included = Included::default();
     if wanted.is_empty() {
@@ -547,7 +579,7 @@ fn include_job(job: IncludeJob) -> Result<Included, String> {
                     scope: FolderConversionScope::LooseSubtree {
                         source_rel_path: PathBuf::from("tags"),
                         destination_label: "tags".to_owned(),
-                        destination_parent: job.dir.clone(),
+                        destination_parent: job.dir.to_path_buf(),
                     },
                     source_game: job.source_game.clone(),
                     target_game: job.target_game.clone(),
@@ -594,7 +626,7 @@ impl Staged {
     ) -> Self {
         Self {
             key,
-            dir: staging_dir(),
+            dir: Arc::new(StagingFolder(staging_dir())),
             picked,
             cant_port,
             losses,
@@ -643,7 +675,7 @@ mod tests {
         assert!(staged.cant_port.is_empty(), "{}", staged.cant_port.iter().map(|row| row.why.as_str()).collect::<Vec<_>>().join("; "));
         let picked = staged.picked.clone().expect("the weapon converted");
         assert!(picked.join("weapons\\rifle\\rifle.weapon").is_file());
-        let staging = staged.dir.clone();
+        let staging = staged.dir.to_path_buf();
 
         app.check_copy_import();
         pump_until(&mut app, "the review", |app| !dialog(app).copy.checking);
@@ -707,7 +739,7 @@ mod tests {
         assert!(dialog(&app).include_wanted());
         assert!(!dialog(&app).copy_check_wanted(), "the review waits for the conversion");
         app.include_conversion(&ctx());
-        pump_until(&mut app, "the referenced tags", |app| !dialog(app).copy.including);
+        pump_until(&mut app, "the referenced tags", |app| !dialog(app).is_including());
         assert_eq!(dialog(&app).error, None);
         let staged = dialog(&app).staged().unwrap();
         let included = staged.included.as_ref().expect("converted for Include These");
@@ -739,19 +771,87 @@ mod tests {
     }
 
     /// A referenced tag Include These couldn't convert is named as such,
-    /// whatever extension either game gives it.
+    /// by its path, or by its path alone where the kit's game calls its
+    /// type something else; another type at the same path isn't it.
     #[test]
     fn a_refused_reference_is_known_by_its_path() {
+        let names = TagNameIndex::load_from_definitions(&locate_definitions_root());
         let mut staged = Staged::for_test(Default::default(), None, Vec::new(), Vec::new());
-        assert!(!staged.refused(r"objects\a.bitmap"));
+        assert!(!staged.refused(r"objects\a.bitmap", &names));
+        let refused = |path: &str| CantPort { path: path.to_owned(), why: String::new() };
         staged.included = Some(Included {
-            cant_port: vec![CantPort { path: r"Objects\A.bitmap".to_owned(), why: String::new() }],
+            cant_port: vec![
+                refused(r"Objects\A.bitmap"),
+                refused(r"objects\crate.physics_model"),
+                refused(r"objects\old.renamed_in_this_game"),
+            ],
             ..Included::default()
         });
-        assert!(staged.refused(r"objects\a.bitmap"));
-        assert!(!staged.refused(r"objects\b.bitmap"));
-        assert_eq!(staged.cant_port_rows(true).len(), 1);
+        assert!(staged.refused(r"objects\a.bitmap", &names));
+        assert!(!staged.refused(r"objects\b.bitmap", &names));
+        assert!(!staged.refused(r"objects\crate.model", &names), "another type at that path");
+        assert!(staged.refused(r"objects\old.model", &names), "a type this game names otherwise");
+        assert_eq!(staged.cant_port_rows(true).len(), 3);
         assert!(staged.cant_port_rows(false).is_empty());
+    }
+
+    /// A conversion that fails isn't started again every frame: it waits
+    /// for another source or game, and its error stays. A late Include
+    /// These result for a source the window has left is dropped.
+    #[test]
+    fn a_failed_conversion_waits_and_a_stale_include_is_dropped() {
+        let source = LooseKit::new("port-convert-failed-source", "halo3_mcc");
+        source.write_mcc(r"objects\weapons\rifle\rifle", "weapon", |_| {});
+        let destination = LooseKit::new("port-convert-failed-destination", "haloreach_mcc");
+        let mut app = app();
+        destination.install(&mut app);
+        app.model
+            .prefs
+            .editing_kit_paths
+            .insert(source.game.to_owned(), source.root.clone());
+        app.open_port_tags_dialog(None);
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
+            source.path("objects").display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        assert!(dialog(&app).stage_wanted());
+
+        let key = dialog(&app).stage_key();
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().copy.staging = Some(key.clone());
+        app.handle_conversion_staged(key.clone(), Err("the converter broke".to_owned()));
+        assert!(!dialog(&app).stage_wanted(), "not tried again for the same source");
+        assert_eq!(dialog(&app).error.as_deref(), Some("the converter broke"));
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_game = "halo3odst_mcc".to_owned();
+        assert!(dialog(&app).stage_wanted(), "another game is tried");
+
+        // Include These ran for the first source, then the window moved on
+        // and started one for the second: the first one's run doesn't show,
+        // and its result doesn't land on the second's.
+        let now = dialog(&app).stage_key();
+        let state = &mut app.dialogs.get_mut::<TagImportDialog>().unwrap().copy;
+        state.including = Some(key.clone());
+        assert!(!dialog(&app).is_including(), "a run for the old source doesn't hold this one up");
+        let state = &mut app.dialogs.get_mut::<TagImportDialog>().unwrap().copy;
+        state.including = Some(now.clone());
+        state.staged = Some(Staged::for_test(now.clone(), None, Vec::new(), Vec::new()));
+        app.handle_conversion_included(key, Ok(Included::default()));
+        let copy = &dialog(&app).copy;
+        assert!(copy.staged.as_ref().unwrap().included.is_none(), "dropped");
+        assert_eq!(copy.including, Some(now), "left to the run it belongs to");
+    }
+
+    /// The staging folder stays while an Include These run holds it, even
+    /// once the window's conversion is gone.
+    #[test]
+    fn the_staging_folder_outlives_the_window_while_a_run_holds_it() {
+        let staged = Staged::for_test(Default::default(), None, Vec::new(), Vec::new());
+        fs::create_dir_all(staged.dir.join("tags")).unwrap();
+        let path = staged.dir.to_path_buf();
+        let run = staged.dir.clone();
+        drop(staged);
+        assert!(path.join("tags").is_dir(), "still held by the run");
+        drop(run);
+        assert!(!path.exists(), "gone once the run lets go");
     }
 
     /// One picked tag of another game, as a drop brings, converts on its

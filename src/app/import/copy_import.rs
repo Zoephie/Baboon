@@ -63,8 +63,12 @@ pub(in crate::app) struct CopyImport {
     /// the converted copy the review is of (see `port_convert`).
     pub(in crate::app) staging: Option<StageKey>,
     pub(in crate::app) staged: Option<Staged>,
-    /// Include These is converting the tags the staged ones reference.
-    pub(in crate::app) including: bool,
+    /// The source and game whose conversion failed: not tried again until
+    /// the source or game changes, so the error stays in view.
+    pub(in crate::app) stage_failed: Option<StageKey>,
+    /// Include These is converting the tags that staged conversion's tags
+    /// reference.
+    pub(in crate::app) including: Option<StageKey>,
 }
 
 /// The tabs of Port Tags' review box, one per kind of list.
@@ -341,7 +345,7 @@ impl TagImportDialog {
             && self.facts.as_ref().is_some_and(|facts| facts.tag_files > 0)
             && !self.copy.checking
             && !self.copy.applying
-            && !self.copy.including
+            && !self.is_including()
             && !self.include_wanted()
             && self.copy.checked_for.as_ref() != Some(&self.copy_key())
     }
@@ -547,8 +551,12 @@ impl Baboon {
         let recovery = self.loose_recovery_context(kit);
         let cancel = Arc::new(AtomicBool::new(false));
         let job_cancel = cancel.clone();
-        // A new file operation: the last import can no longer be undone.
+        // A new file operation: once it writes, the last import can no
+        // longer be undone. Until then its Undo is set aside, to hand back if
+        // this port writes nothing.
+        let previous = self.import.undo.take();
         self.forget_import_undo();
+        self.import.undo_held = previous;
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.copy.applying = true;
             dialog.copy.cancel = Some(cancel);
@@ -586,6 +594,7 @@ impl Baboon {
         result: Result<CopyImportDone, String>,
         ctx: &egui::Context,
     ) -> bool {
+        let held = self.import.undo_held.take();
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
             return false;
         };
@@ -596,6 +605,14 @@ impl Baboon {
             Err(error) => {
                 self.model.status = error.clone();
                 dialog.error = Some(error);
+                // Nothing of this port stayed, so the last one can still be
+                // undone; another operation starting meanwhile dropped it.
+                if let Some(held) = held
+                    && self.import.undo.is_none()
+                {
+                    dialog.copy.can_undo = held.kit == dialog.kit;
+                    self.import.undo = Some(held);
+                }
                 return true;
             }
         };
@@ -784,6 +801,13 @@ impl Baboon {
             .as_ref()
             .filter(|_| dialog.facts_are_current())
             .map(|facts| facts.path.clone());
+        // The Source pane's choices go along, as the Destination dropdown
+        // carries them, so the tags keep their own game there: another
+        // game's are still converted.
+        let carry = PortCarry {
+            port_from: dialog.port_from,
+            source_kit: dialog.source_kit.clone(),
+        };
         let Some(index) = self.model.kit_index(kit) else {
             return;
         };
@@ -798,7 +822,7 @@ impl Baboon {
             (Some(_), None) => Some("Choose the tags to port first, then where they go".to_owned()),
             (Some((other, rel)), Some(source)) => {
                 let target = other.target.clone();
-                self.copy_into_kit(kit, target, source, Some(rel), ctx);
+                self.port_into_kit(target, Some(source), Some(rel), carry, ctx);
                 None
             }
         };
@@ -1937,5 +1961,28 @@ mod tests {
         app.forget_import_undo();
         assert!(app.import.undo.is_none());
         assert!(!dialog(&app).copy.can_undo);
+    }
+
+    /// A port that writes nothing (refused because the kit changed after
+    /// its review) leaves the last port's Undo offered.
+    #[test]
+    fn a_port_refused_before_it_writes_keeps_the_last_ones_undo() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        import(&mut app);
+        assert!(app.import.undo.is_some());
+
+        // Port the folder again over a crate that has changed, which clashes.
+        fs::write(destination.path(RENDER), b"changed in the kit").unwrap();
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        assert_eq!(dialog(&app).copy.review.as_ref().unwrap().clashes(), 1);
+        choose_all(&mut app, Choice::Replace);
+        fs::write(destination.path(RENDER), b"edited after the review").unwrap();
+        import(&mut app);
+        let error = dialog(&app).error.clone().unwrap_or_default();
+        assert!(error.contains("changed after the review"), "{error}");
+        assert!(app.import.undo.is_some(), "the first port's Undo is handed back");
+        assert!(dialog(&app).copy.can_undo);
     }
 }
