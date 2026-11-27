@@ -14,6 +14,7 @@ use super::{
     Gen3ShieldSettings, Gen3State, Gen3Value, SpriteStage, TextureKind, camera_view_frame,
     layered_distance, model_draw_range,
 };
+use crate::app::model_preview::decorators::{DecoratorBuffers, decorator_value};
 use crate::app::model_preview::gen3;
 use crate::app::model_preview::gl::blit::blit_depth;
 use eframe::glow;
@@ -124,6 +125,12 @@ impl Gen3State {
         unsafe {
             self.with_program(core, gl, pass, |state, this, program| {
                 gl.use_program(Some(program.program));
+                // A decorator set's meshes and placements, its wind run on.
+                if material.decorator {
+                    let locations = ["a_position", "a_texcoord", "a_normal"]
+                        .map(|name| gl.get_attrib_location(this.program, name));
+                    DecoratorBuffers::sync(&mut this.slots[slot].decorators, gl, frame, locations);
+                }
                 let size = state
                     .targets
                     .as_ref()
@@ -212,8 +219,14 @@ impl Gen3State {
                     let light = state
                         .hooks
                         .light_value(material, name, &state.inline_lights);
+                    let decorator = material
+                        .decorator
+                        .then(|| Some((frame.preview.decorators.as_ref()?, this.slots[slot].decorators.as_ref()?)))
+                        .flatten()
+                        .and_then(|(set, buffers)| decorator_value(set, buffers, name));
                     let mut value = change_color
                         .or(light)
+                        .or(decorator)
                         .or_else(|| (state.frame_values)(frame, name, size, state.stops))
                         .or_else(|| {
                             draw_values
@@ -368,12 +381,24 @@ impl Gen3State {
                     .materials
                     .get(batch.material_index as usize)
                     .map(|known| known.shader_group);
-                let two_sided =
-                    !frame.show_backfaces && state.hooks.two_sided(material, pass, group);
+                let set = frame.preview.decorators.as_ref().filter(|_| material.decorator);
+                let two_sided = !frame.show_backfaces
+                    && (state.hooks.two_sided(material, pass, group) || set.is_some_and(|set| set.two_sided));
                 if two_sided {
                     gl.disable(glow::CULL_FACE);
                 }
                 match range {
+                    // A type's mesh, once per placement.
+                    _ if set.is_some() => {
+                        let drawn = set.and_then(|set| set.type_of_region(&batch.region_name));
+                        if let (Some(type_index), Some(buffers), Some(set)) =
+                            (drawn, this.slots[slot].decorators.as_ref(), set)
+                        {
+                            let instance_data = program.location(gl, "instance_data");
+                            buffers.draw(gl, set, type_index, &frame.camera, instance_data.as_ref());
+                            gl.bind_vertex_array(Some(this.slots[slot].vertex_array));
+                        }
+                    }
                     Some((offset, count)) if !pass.fullscreen => {
                         gl.draw_elements(glow::TRIANGLES, count, glow::UNSIGNED_INT, offset);
                     }
@@ -464,18 +489,7 @@ impl Gen3State {
             }
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(drawing.framebuffer));
             if drawing.bloomed && bloom.is_none() {
-                bloom = game.bloom(
-                    &mut Gen3Cx {
-                        gl,
-                        frame,
-                        core,
-                        slot,
-                        state: self,
-                    },
-                    drawing.framebuffer,
-                    drawing.accumulation,
-                    drawing.size,
-                );
+                bloom = self.bloom(core, game, gl, frame, slot, drawing.framebuffer, drawing.accumulation, drawing.size);
             }
             let (framebuffer, accumulation, screen, size) = (
                 drawing.framebuffer,
@@ -832,6 +846,30 @@ impl Gen3State {
         }
     }
 
+    /// The game's bloom of `accumulation`, or, in a held draw, the bloom the
+    /// last draw built (`RenderCore::held_bloom`), which is kept for it.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn bloom(
+        &mut self,
+        core: &mut RenderCore,
+        game: &mut dyn Gen3Game,
+        gl: &glow::Context,
+        frame: &ModelGpuFrame,
+        slot: usize,
+        framebuffer: glow::NativeFramebuffer,
+        accumulation: glow::NativeTexture,
+        size: [i32; 2],
+    ) -> Option<glow::NativeTexture> {
+        if core.held_bloom {
+            return core.held_bloom_texture;
+        }
+        let bloom = unsafe {
+            game.bloom(&mut Gen3Cx { gl, frame, core, slot, state: self }, framebuffer, accumulation, size)
+        };
+        core.held_bloom_texture = bloom;
+        bloom
+    }
+
     /// The game's camo, over what lies behind it. Camo shows what is behind
     /// it, which the game blooms the same with or without the object, so
     /// with bloom on the bloom is built here, under the camo. The bloom,
@@ -874,18 +912,7 @@ impl Gen3State {
                             self.draw_pass(core, gl, frame, slot, batch, material, pass, None);
                         }
                     }
-                    bloom = game.bloom(
-                        &mut Gen3Cx {
-                            gl,
-                            frame,
-                            core,
-                            slot,
-                            state: self,
-                        },
-                        drawing.accumulation_target,
-                        drawing.accumulation,
-                        size,
-                    );
+                    bloom = self.bloom(core, game, gl, frame, slot, drawing.accumulation_target, drawing.accumulation, size);
                     gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
                     gl.enable(glow::DEPTH_TEST);
                     gl.enable(glow::BLEND);

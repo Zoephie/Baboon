@@ -31,6 +31,7 @@ mod ce;
 pub(crate) mod cloth;
 mod common;
 mod data;
+mod decorators;
 pub(in crate::app) mod dx9;
 pub(in crate::app) mod effects;
 mod frame;
@@ -48,11 +49,13 @@ mod harness;
 pub(in crate::app) use harness::headless_gl;
 pub(in crate::app) mod load;
 pub(in crate::app) mod materials;
+pub(in crate::app) mod material_editor;
 mod panel;
 pub(crate) mod particles;
 mod reach;
 mod renderer;
 mod selection;
+pub(in crate::app) mod snapshot;
 #[cfg(test)]
 mod tests;
 mod viewport;
@@ -84,6 +87,8 @@ pub(in crate::app) use panel::{
 };
 #[cfg(test)]
 pub(in crate::app) use panel::SETUP_PANEL_PADDING;
+#[cfg(test)]
+pub(in crate::app) use panel::snapshot_chevron_id;
 
 #[cfg(test)]
 use animation::PreviewAnimationPose;

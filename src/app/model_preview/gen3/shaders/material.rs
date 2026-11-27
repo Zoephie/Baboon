@@ -19,8 +19,9 @@ pub(crate) struct Gen3Texture {
     pub(crate) uniform: String,
     pub(crate) image: Arc<Image>,
     pub(crate) texels: ImageTexels,
-    /// The levels past `image`, as the bitmap stores them.
-    pub(crate) mips: Arc<Vec<Image>>,
+    /// The levels past `image`, as the bitmap stores them (none for one
+    /// built without mips); `None` to generate them.
+    pub(crate) mips: Option<Arc<Vec<Image>>>,
     /// What the tag asks of the sampler; none for the engine's own textures.
     pub(crate) sampler: Option<Sampler>,
     /// The bitmap's other images, in order with `image` standing at its index,
@@ -63,6 +64,9 @@ pub(crate) struct Gen3Material {
     pub(crate) change_colors: Vec<(String, usize)>,
     pub(crate) animations: Vec<Gen3Animation>,
     pub(crate) shield: Option<Arc<Gen3Shield>>,
+    /// A decorator set's: `lit` is drawn instanced, a type's mesh once per
+    /// placement of the set (`model_preview::decorators`).
+    pub(crate) decorator: bool,
 }
 
 /// A material's dialect, with what only Halo 4's carry: its per-draw

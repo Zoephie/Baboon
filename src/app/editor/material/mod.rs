@@ -28,7 +28,8 @@ pub(in crate::app) fn draw_material_tag(
     expert_mode: bool,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let is_shader = is_shader_tag(entry, &bundled_group_hierarchy(edit.game));
+    let is_shader = uses_shader_grid(entry, &bundled_group_hierarchy(edit.game));
+    let is_material = is_material_tag(entry);
     Frame::NONE
         .fill(if is_shader { Color32::TRANSPARENT } else { material_panel() })
         .stroke(if is_shader { Stroke::NONE } else { Stroke::new(1.0_f32, material_panel_edge()) })
@@ -49,7 +50,8 @@ pub(in crate::app) fn draw_material_tag(
                     Some((revision, model)) if revision == document_revision => model,
                     _ => {
                         let model =
-                            build_h2ek_shader_editor_model(tag, entry, names, source, h2_templates)
+                            build_material_tag_editor_model(tag, entry.group_tag, source, h2_templates)
+                                .or_else(|| build_h2ek_shader_editor_model(tag, entry, names, source, h2_templates))
                                 .or_else(|| {
                                     build_shader_editor_model(
                                         tag,
@@ -85,13 +87,14 @@ pub(in crate::app) fn draw_material_tag(
                 // read-only material struct view — and say so, because a
                 // silent downgrade reads as "the editor is broken" when the
                 // actual problem is the kit's render_method_definition.
-                ui.label(
-                    RichText::new(
-                        "Shader editor unavailable — the render method definition this shader \
-                         names did not load or parse. Showing raw fields.",
-                    )
-                    .color(subtle_dark()),
-                );
+                let why = if is_material {
+                    "Material editor unavailable — this material's fields could not be read. \
+                     Showing raw fields."
+                } else {
+                    "Shader editor unavailable — the render method definition this shader \
+                     names did not load or parse. Showing raw fields."
+                };
+                ui.label(RichText::new(why).color(subtle_dark()));
                 ui.add_space(4.0);
                 draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
                 return;
@@ -284,7 +287,7 @@ pub(in crate::app) fn draw_material_resource(
             ui,
             "inline bytes",
             &hex_bytes(resource.inline_bytes()),
-            MATERIAL_DATA_ROW,
+            material_editor_data_row(),
             "value",
             depth + 1,
             None,
@@ -295,7 +298,7 @@ pub(in crate::app) fn draw_material_resource(
                 ui,
                 "exploded payload",
                 &format!("{} bytes", payload.len()),
-                MATERIAL_DATA_ROW,
+                material_editor_data_row(),
                 "value",
                 depth + 1,
                 None,
@@ -307,7 +310,7 @@ pub(in crate::app) fn draw_material_resource(
                 ui,
                 "xsync payload",
                 &format!("{} bytes", payload.len()),
-                MATERIAL_DATA_ROW,
+                material_editor_data_row(),
                 "value",
                 depth + 1,
                 None,
@@ -346,7 +349,7 @@ pub(in crate::app) fn draw_material_value_row(
     ui.painter().rect_filled(rect, 0.0, fill);
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0_f32, MATERIAL_GRID),
+        Stroke::new(1.0_f32, material_editor_grid()),
     );
 
     let label_rect = egui::Rect::from_min_size(
@@ -358,7 +361,7 @@ pub(in crate::app) fn draw_material_value_row(
         Align2::LEFT_CENTER,
         clean_field_name(name),
         FontId::proportional(13.0),
-        MATERIAL_TEXT,
+        material_editor_text(),
     );
 
     let value_rect = egui::Rect::from_min_size(
@@ -366,18 +369,17 @@ pub(in crate::app) fn draw_material_value_row(
         Vec2::new(value_width.min(560.0), height - 8.0),
     );
     let (value_fill, value_text) = if value_kind == "default" {
-        (MATERIAL_DEFAULT_BOX, MATERIAL_MUTED_TEXT)
+        (material_editor_box(), material_editor_muted_text())
     } else {
-        (Color32::WHITE, MATERIAL_TEXT)
+        (Color32::WHITE, material_editor_text())
     };
     ui.painter().rect_filled(value_rect, 0.0, value_fill);
-    ui.painter()
-        .rect_stroke(
-            value_rect,
-            0.0,
-            Stroke::new(1.0_f32, MATERIAL_INPUT_EDGE),
-            egui::StrokeKind::Inside,
-        );
+    ui.painter().rect_stroke(
+        value_rect,
+        0.0,
+        Stroke::new(1.0_f32, material_editor_input_edge()),
+        egui::StrokeKind::Inside,
+    );
     let text_offset = if let Some(color) = color {
         let swatch_size = (value_rect.height() - 4.0).max(12.0);
         let swatch_rect = egui::Rect::from_min_size(
@@ -385,13 +387,12 @@ pub(in crate::app) fn draw_material_value_row(
             Vec2::splat(swatch_size),
         );
         ui.painter().rect_filled(swatch_rect, 0.0, color.color32());
-        ui.painter()
-            .rect_stroke(
-                swatch_rect,
-                0.0,
-                Stroke::new(1.0_f32, MATERIAL_INPUT_EDGE),
-                egui::StrokeKind::Middle,
-            );
+        ui.painter().rect_stroke(
+            swatch_rect,
+            0.0,
+            Stroke::new(1.0_f32, material_editor_input_edge()),
+            egui::StrokeKind::Middle,
+        );
         let swatch_response = ui
             .interact(
                 swatch_rect,
@@ -430,10 +431,11 @@ pub(in crate::app) fn draw_material_function_value_row(
     let label_width = (210.0 - (depth as f32 * 10.0)).clamp(150.0, 210.0);
     let height = 34.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(available, height), Sense::click());
-    ui.painter().rect_filled(rect, 0.0, MATERIAL_FUNCTION_ROW);
+    ui.painter()
+        .rect_filled(rect, 0.0, material_editor_function_row());
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0_f32, MATERIAL_GRID),
+        Stroke::new(1.0_f32, material_editor_grid()),
     );
 
     let label_rect = egui::Rect::from_min_size(
@@ -445,7 +447,7 @@ pub(in crate::app) fn draw_material_function_value_row(
         Align2::LEFT_CENTER,
         clean_field_name(name),
         FontId::proportional(13.0),
-        MATERIAL_TEXT,
+        material_editor_text(),
     );
 
     let function_rect = egui::Rect::from_min_max(
@@ -453,13 +455,12 @@ pub(in crate::app) fn draw_material_function_value_row(
         rect.right_bottom() - Vec2::new(44.0, 5.0),
     );
     ui.painter().rect_filled(function_rect, 0.0, Color32::WHITE);
-    ui.painter()
-        .rect_stroke(
-            function_rect,
-            0.0,
-            Stroke::new(1.0_f32, MATERIAL_INPUT_EDGE),
-            egui::StrokeKind::Middle,
-        );
+    ui.painter().rect_stroke(
+        function_rect,
+        0.0,
+        Stroke::new(1.0_f32, material_editor_input_edge()),
+        egui::StrokeKind::Middle,
+    );
     ui.painter().text(
         function_rect.left_center() + Vec2::new(6.0, 0.0),
         Align2::LEFT_CENTER,
@@ -468,7 +469,7 @@ pub(in crate::app) fn draw_material_function_value_row(
             function_rect.width() - 12.0,
         ),
         FontId::monospace(12.5),
-        MATERIAL_TEXT,
+        material_editor_text(),
     );
 
     let button_rect = egui::Rect::from_min_size(
@@ -476,19 +477,18 @@ pub(in crate::app) fn draw_material_function_value_row(
         Vec2::new(30.0, height - 10.0),
     );
     ui.painter().rect_filled(button_rect, 0.0, Color32::WHITE);
-    ui.painter()
-        .rect_stroke(
-            button_rect,
-            0.0,
-            Stroke::new(1.0_f32, MATERIAL_INPUT_EDGE),
-            egui::StrokeKind::Middle,
-        );
+    ui.painter().rect_stroke(
+        button_rect,
+        0.0,
+        Stroke::new(1.0_f32, material_editor_input_edge()),
+        egui::StrokeKind::Middle,
+    );
     ui.painter().text(
         button_rect.center(),
         Align2::CENTER_CENTER,
         "f()",
         FontId::proportional(12.0),
-        MATERIAL_TEXT,
+        material_editor_text(),
     );
 
     if response.hovered() {
@@ -507,7 +507,7 @@ pub(in crate::app) fn draw_material_function_value_row(
 }
 
 pub(in crate::app) fn material_section_text(text: String) -> RichText {
-    RichText::new(text).color(MATERIAL_TEXT).strong()
+    RichText::new(text).color(material_editor_text()).strong()
 }
 
 pub(in crate::app) fn clean_field_name(name: &str) -> String {
@@ -719,6 +719,13 @@ pub(in crate::app) fn is_material_shader_tag(entry: &TagEntry) -> bool {
 /// not by name: a list of groups missed each subclass a game added, and
 /// Halo CE's `shader_*` groups, Halo 2's `shader_template` and Reach's
 /// `rumble` (`rmbl`) share a name or FOURCC prefix but have no grid.
+/// Whether `entry` is edited in the shader grid: a shader, or a `material`
+/// (Halo 4, Halo 2 Anniversary, Halo 5), whose grid lists its material
+/// shader's parameters.
+pub(in crate::app) fn uses_shader_grid(entry: &TagEntry, groups: &GroupHierarchy) -> bool {
+    is_shader_tag(entry, groups) || is_material_tag(entry)
+}
+
 pub(in crate::app) fn is_shader_tag(entry: &TagEntry, groups: &GroupHierarchy) -> bool {
     entry.group_tag == u32::from_be_bytes(*b"shad")
         || groups.is_a(entry.group_tag, u32::from_be_bytes(*b"rm  "))

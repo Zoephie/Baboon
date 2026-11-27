@@ -72,7 +72,7 @@ pub(in crate::app) fn draw_model_preview_panel(
         ui.available_height().max(MIN_MODEL_PREVIEW_PANEL_HEIGHT),
     );
     let (page, _) = ui.allocate_exact_size(size, Sense::hover());
-    let rects = panel_rects(page, *model_setup_width);
+    let rects = panel_rects(page, setup_width_for(state, *model_setup_width));
 
     let own_view = super::super::load::own_view_settings(tag);
     if state.needs_preview_load(&entry.key) {
@@ -187,7 +187,32 @@ pub(in crate::app) fn draw_model_preview_panel(
     if requests.mutation {
         state.invalidate_load();
     } else if !requests.reload {
-        state.data = restore_data.take();
+        state.data = match restore_data.take() {
+            Some(Ok(mut data)) => {
+                relayout_in_place(&mut data, state);
+                Some(Ok(data))
+            }
+            other => other,
+        };
+    }
+}
+
+/// A decorator set laid out again as the cards ask, the camera left where it
+/// was: the view orbits the bounds' centre plus the focus and fits their
+/// radius, both of which a new patch moves, so the focus takes up the move
+/// and the zoom the change of radius.
+fn relayout_in_place(data: &mut ModelPreviewData, state: &mut ModelPreviewState) {
+    use super::super::common::camera::preview_center_radius;
+    let mesh = data.mesh_id;
+    let (center, radius) = preview_center_radius(&data.preview);
+    super::super::decorators::relayout(data, state.decorator_layout);
+    if data.mesh_id == mesh {
+        return;
+    }
+    let (moved, grown) = preview_center_radius(&data.preview);
+    state.focus = std::array::from_fn(|axis| center[axis] + state.focus[axis] - moved[axis]);
+    if radius > 0.0 && grown > 0.0 {
+        state.scale *= grown / radius;
     }
 }
 
@@ -294,6 +319,18 @@ pub(in crate::app::model_preview) fn panel_rects(page: Rect, setup_width: f32) -
         animation,
     }
 }
+
+/// The sidebar's width: as it was left, but wide enough for a shader's grid
+/// while the Materials card shows one, as the page allows. What was left is
+/// kept, for when it shows none.
+fn setup_width_for(state: &ModelPreviewState, setup_width: f32) -> f32 {
+    let editing = state.material_editor.as_ref().is_some_and(|editor| editor.selected.is_some());
+    if editing { setup_width.max(MATERIALS_SETUP_WIDTH) } else { setup_width }
+}
+
+/// The sidebar's width for a shader's grid: the grid's least, with the
+/// sidebar's and the card's padding.
+const MATERIALS_SETUP_WIDTH: f32 = crate::app::editor::SHADER_GRID_MIN_WIDTH + 4.0 * SETUP_PANEL_PADDING + 24.0;
 
 /// The sidebar's left edge: dragging it widens or narrows the sidebar, and
 /// the viewport takes what is left.
@@ -403,7 +440,8 @@ pub(in crate::app::model_preview) fn draw_setup_cards(
                     // the first has nothing before it, and starts level with
                     // the viewport's card.
                     ui.add_space(-(8.0 - ui.spacing().item_spacing.y).max(0.0));
-                    draw_setup_body(ui, panel.data, state, &mut |ui, state| {
+                    let materials = panel.supports_textures;
+                    draw_setup_body(ui, panel.data, state, materials, &mut |ui, state| {
                         draw_setup_header_actions(ui, panel, state, edit, requests)
                     })
                 });
@@ -423,6 +461,8 @@ pub(in crate::app::model_preview) fn draw_preview_header(
     state: &mut ModelPreviewState,
     requests: &mut SetupRequests,
 ) {
+    // Right of the View menu, as the header lays out from the right.
+    super::snapshot::draw_snapshot_controls(ui, state);
     draw_model_view_settings_menu(
         ui,
         panel.data,
@@ -430,6 +470,7 @@ pub(in crate::app::model_preview) fn draw_preview_header(
         panel.supports_textures,
         panel.own_view,
     );
+    // Right of Refresh Model, as the header lays out from the right.
     if icon_text_button(ui, ButtonIcon::Refresh, "Refresh Model", true)
         .on_hover_text("Load the model again from its tags.")
         .clicked()
@@ -466,5 +507,48 @@ pub(in crate::app) fn preview_panel_title(group_tag: u32) -> &'static str {
         b"sbsp" => "Structure BSP",
         b"scnr" => "Scenario Geometry",
         _ => "Model Preview",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::common::camera::preview_center_radius;
+    use crate::app::model_preview::harness::kit::{kit_preview, kit_root};
+
+    /// With `BLAM_TEST_H3EK`: a bigger patch leaves the camera where it
+    /// was. The view orbits the bounds' centre plus the focus at a zoom of
+    /// the scale over the radius, and the new bounds move both; the world
+    /// point and the world size of a pixel stay.
+    #[test]
+    fn a_new_patch_leaves_the_camera_alone() {
+        let Some(root) = kit_root(GameId::Halo3) else {
+            return;
+        };
+        let mut data = kit_preview(
+            &root,
+            GameId::Halo3,
+            "levels\\shared\\decorators\\outskirts_tall_grass\\isolation_deadgrass",
+            "decorator_set",
+            b"dctr",
+        );
+        let mut state = ModelPreviewState {
+            focus: [0.3, -0.2, 0.1],
+            scale: 2.0,
+            ..Default::default()
+        };
+        let view = |data: &ModelPreviewData, state: &ModelPreviewState| {
+            let (center, radius) = preview_center_radius(&data.preview);
+            let orbit: [f32; 3] = std::array::from_fn(|axis| center[axis] + state.focus[axis]);
+            (orbit, state.scale / radius)
+        };
+        let before = view(&data, &state);
+        state.decorator_layout.size = 12.0;
+        relayout_in_place(&mut data, &mut state);
+        let after = view(&data, &state);
+        assert_ne!(preview_center_radius(&data.preview).1, 0.0);
+        assert!((0..3).all(|axis| (before.0[axis] - after.0[axis]).abs() < 1e-4), "{before:?} {after:?}");
+        assert!((before.1 - after.1).abs() < 1e-5, "{before:?} {after:?}");
+        assert_ne!(state.scale, 2.0, "the zoom took up the new radius");
     }
 }

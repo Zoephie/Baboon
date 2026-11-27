@@ -1,4 +1,5 @@
 use super::glass::decal_bias;
+use crate::core::source::TagSource;
 use super::*;
 use crate::app::export::load_referenced_tag_from_source;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source};
@@ -162,7 +163,8 @@ fn every_transparent_shader_links_with_its_stage() {
                     SamplerKind::Volume => None,
                     SamplerKind::Texture2D => Some(flat(WHITE)),
                 },
-            );
+            )
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
             assert!(!passes.is_empty(), "{} has no passes", path.display());
             for pass in passes {
                 if !drawn.insert((pass.stage, pass.fragment.clone())) {

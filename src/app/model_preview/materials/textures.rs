@@ -86,11 +86,17 @@ pub(crate) struct MaterialTextures {
     /// The dx9 passes by `Dx9Layer`, drawn in place of the slots above; empty
     /// for other games and outside a loose kit, whose `.psh` sources they need.
     pub dx9_layers: [Vec<Dx9DrawPass>; DX9_LAYER_COUNT],
+    /// `dx9_layers` as this material's own shader resolved them, before
+    /// `finish_dx9_layers` shared an object's overlay and damage passes
+    /// among its materials: what sharing them again starts from when one
+    /// material is resolved anew (`resolve_model_materials`).
+    pub own_dx9_layers: [Vec<Dx9DrawPass>; DX9_LAYER_COUNT],
     /// A gen3 game's own shader, translated from the kit's source.
     pub gen3: Option<Arc<Gen3Material>>,
-    /// Why `gen3` is missing for a gen3 shader: the material draws its slots
-    /// instead, which with Game Shaders on is worth saying.
-    pub gen3_error: Option<String>,
+    /// Why Game Shaders could not translate the game's own shader for this
+    /// material (a gen3 definition, or Halo CE's kit source): it draws its
+    /// slots instead, which with Game Shaders on is worth saying.
+    pub game_shaders_error: Option<String>,
     /// Reach's `only render for shields`: `render_model_postprocess` (the
     /// 360's) makes its parts a shield's, which no ordinary pass draws.
     pub shield_only: bool,

@@ -188,7 +188,8 @@
             {
               "kind": "bullets",
               "items": [
-                "Shader, material, and material_shader tags use a Guerilla-style parameter grid instead of only the raw field tree.",
+                "Shader and material tags use a Guerilla-style parameter grid instead of only the raw field tree. Halo CE shaders keep the field tree, and material_shader tags show their parameters read-only.",
+                "A Halo 4, Halo 2 Anniversary or Halo 5 material lists the parameters its material shader declares, with the shader's own names and groups: override a default to give the material its own value, and clear it to go back. Halo 5 tags keep their parameters as they are; only values that are there can be changed.",
                 "Baboon resolves render-method definitions and options, then caches them across tags.",
                 "Bitmap, scalar, integer, color, and category parameters show their defaults and edit inline.",
                 "Bitmap-reference rows can show thumbnails with a larger hover preview.",
@@ -429,6 +430,26 @@
                 "Settings also cover browser mode, browser prefixes, double-click behavior, expert mode, scroll wheel dropdown behavior, Blender path, custom editing-kit aliases, and confirmation before saving over Campaign Evolved game files.",
                 "Startup can reopen the previous session; every workspace that was open is restored, each with its own tags.",
                 "Recent folders, keyword sidecars, palette sidecars, last-session restore preference, and per-kit terminal state are persisted under Baboon's app data folder."
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Themes",
+          "blocks": [
+            {
+              "kind": "paragraph",
+              "text": "Baboon's colours come from a theme: Dark, Light (warm), Classic Light, or a JSON file of your own in the themes folder. Choose one in File > Settings > Interface > Theme. Use system setting switches between a light and a dark theme, both chosen there."
+            },
+            {
+              "kind": "bullets",
+              "items": [
+                "A theme's id is its file name. It may extend another theme and set only the colours it changes, or set every colour itself.",
+                "Edit Theme... in Settings, or View > Theme Editor..., edits the theme in use live: Save writes it back, Save As writes a new theme that extends it with only your changes, and Cancel puts the colours back.",
+                "View > Theme Gallery... draws one of every widget and colour in the theme drawn now; the editor and Settings list colour pairs that are hard to read; resting on a theme in the Theme menu previews it.",
+                "Export Current Theme writes the theme in use as a complete file to start from; Open Themes Folder also writes a schema that editors complete theme files from.",
+                "A theme in use is read again within a second of its file changing; one that stops reading correctly keeps its last colours, and Settings lists every problem.",
+                "docs/themes.md describes the file and lists every colour a theme can set."
               ]
             }
           ]

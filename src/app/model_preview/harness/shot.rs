@@ -11,6 +11,8 @@
 //! function inputs from `H2_SHOT_FUNCTIONS=name=value,..`, leaving out the
 //! features `H2_SHOT_DROP` names by their paths (`h2.flares`, `particles`,
 //! `gen3.prt`, `reach.shield` …), and exports forced by `H2_SHOT_FORCE`.
+//! `H2_SHOT_MARKERS=<text>` draws the markers whose names hold the text
+//! (empty for all).
 //! `H2_SHOT_PLAY=<text>@<seconds>` plays each Halo CE event effect whose
 //! name holds the text, that long before the shot, and
 //! `H2_SHOT_FIRE=<trigger>@<seconds>` fires the held weapon's trigger.
@@ -70,6 +72,9 @@ pub(in crate::app::model_preview) struct ShotOptions {
     pub(in crate::app::model_preview) mode: Option<String>,
     pub(in crate::app::model_preview) light_theme: bool,
     pub(in crate::app::model_preview) grid: bool,
+    /// The markers drawn, those whose names hold this (`H2_SHOT_MARKERS`;
+    /// empty draws them all).
+    pub(in crate::app::model_preview) markers: Option<String>,
     /// The imposter drawn beside the model (`H2_SHOT_IMPOSTER`).
     pub(in crate::app::model_preview) imposter: bool,
     pub(in crate::app::model_preview) camo: bool,
@@ -90,6 +95,15 @@ pub(in crate::app::model_preview) struct ShotOptions {
     pub(in crate::app::model_preview) fire: Option<String>,
     /// The preview keeps no game, as one from a source that names none.
     pub(in crate::app::model_preview) no_game: bool,
+    /// The Material Editor's hover over the material of its list whose shader
+    /// path ends in this (empty: the first), counting those with a part shown.
+    pub(in crate::app::model_preview) highlight: Option<String>,
+    /// Leave out the parts of the material `highlight` would name by this.
+    pub(in crate::app::model_preview) without_material: Option<String>,
+    /// Draw the parts of the material `highlight` would name by this alone.
+    pub(in crate::app::model_preview) only_material: Option<String>,
+    /// A decorator set's patch and its cards' settings.
+    pub(in crate::app::model_preview) decorator_layout: crate::app::model_preview::decorators::Layout,
 }
 
 impl ShotOptions {
@@ -113,6 +127,7 @@ impl ShotOptions {
             mode: None,
             light_theme: false,
             grid: false,
+            markers: None,
             imposter: false,
             camo: false,
             bloom: false,
@@ -125,6 +140,10 @@ impl ShotOptions {
             play: None,
             fire: None,
             no_game: false,
+            highlight: None,
+            without_material: None,
+            only_material: None,
+            decorator_layout: Default::default(),
         }
     }
 
@@ -171,6 +190,7 @@ impl ShotOptions {
             mode: var("H2_SHOT_MODE"),
             light_theme: set("H2_SHOT_LIGHT"),
             grid: set("H2_SHOT_GRID"),
+            markers: var("H2_SHOT_MARKERS"),
             imposter: set("H2_SHOT_IMPOSTER"),
             camo: set("H2_SHOT_CAMO"),
             bloom: set("H2_SHOT_BLOOM"),
@@ -186,6 +206,10 @@ impl ShotOptions {
             play: var("H2_SHOT_PLAY"),
             fire: var("H2_SHOT_FIRE"),
             no_game: set("H2_SHOT_NO_GAME"),
+            highlight: None,
+            without_material: None,
+            only_material: None,
+            decorator_layout: Default::default(),
         }
     }
 }
@@ -215,6 +239,8 @@ fn object_kind(kind: &str) -> (&'static str, &'static [u8; 4]) {
         "effect_scenery" => ("effect_scenery", b"efsc"),
         "projectile" => ("projectile", b"proj"),
         "imposter" => ("imposter_model", b"impo"),
+        "decorator_set" => ("decorator_set", b"dctr"),
+        "detail_object_collection" => ("detail_object_collection", b"dobc"),
         _ => ("biped", b"bipd"),
     }
 }
@@ -229,6 +255,15 @@ pub(super) struct Rendered {
     pub(super) gl_state: String,
 }
 
+/// A shot's model loaded and posed, and the frame the viewport would draw of
+/// it: what [`render`] paints, and what a snapshot test draws again.
+pub(in crate::app::model_preview) struct ShotFrame {
+    pub(in crate::app::model_preview) data: ModelPreviewData,
+    pub(in crate::app::model_preview) state: ModelPreviewState,
+    pub(in crate::app::model_preview) frame: ModelGpuFrame,
+    pub(in crate::app::model_preview) rect: egui::Rect,
+}
+
 /// Takes `shot` with `renderer`.
 pub(super) fn render(
     gl: &Arc<glow::Context>,
@@ -237,6 +272,13 @@ pub(super) fn render(
     shot: &Shot,
     options: &ShotOptions,
 ) -> Rendered {
+    let ShotFrame { data, mut state, mut frame, rect } = shot_frame(source, shot, options);
+    let (width, height) = (rect.width() as i32, rect.height() as i32);
+    paint_shot(gl, renderer, options, data, &mut state, &mut frame, rect, width, height)
+}
+
+/// `shot`'s model loaded, posed and set as `options` say, and its frame.
+pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot, options: &ShotOptions) -> ShotFrame {
     let names = match source {
         TagSource::LooseFolder {
             definitions_root, ..
@@ -272,13 +314,14 @@ pub(super) fn render(
         weapon: options.weapon.clone(),
         secondary_weapon: options.secondary_weapon.clone(),
         equippable: None,
+        decorator_layout: options.decorator_layout,
         ..Default::default()
     };
     let mut data = load_model_preview(&tag, &entry, &names, Some(source), &settings).unwrap();
     if options.no_game {
         Arc::make_mut(&mut data.preview).game = None;
     }
-    let textures = materials::resolve_model_textures(source, &data.preview.materials, shot.shaders);
+    let textures = materials::resolve_model_textures(source, None, &data.preview.materials, shot.shaders);
     let with_passes = textures
         .iter()
         .filter(|t| t.dx9_layers.iter().any(|l| !l.is_empty()))
@@ -369,6 +412,27 @@ pub(super) fn render(
             .position(|variant| &variant.name == name)
     });
     reset_model_preview_selection(&mut state, &data, variant.or(default_variant_index(&data)));
+    // The Material Editor's list, of the materials with a part shown: what
+    // `highlight` and `without_material` count in.
+    let shown = super::super::frame::visible_batch_indices(&data.preview, &state);
+    let editor_materials: Vec<_> = super::super::material_editor::editor_materials(&data.preview)
+        .into_iter()
+        .filter(|material| {
+            shown
+                .iter()
+                .any(|&batch| material.indices.contains(&data.preview.batches[batch].material_index))
+        })
+        .collect();
+    let pick = |name: &Option<String>| {
+        let name = name.as_deref()?.to_ascii_lowercase();
+        editor_materials.iter().find(|material| material.key.path.ends_with(&name))
+    };
+    if let Some(material) = pick(&options.highlight) {
+        state.material_editor = Some(super::super::material_editor::MaterialEditorState {
+            hovered: Some(material.key.clone()),
+            ..Default::default()
+        });
+    }
     state.game_shaders = shot.shaders;
     state.default_lights = shot.lights;
     state.yaw = shot.yaw;
@@ -402,6 +466,10 @@ pub(super) fn render(
         state.render_mode = mode;
     }
     state.show_grid = options.grid;
+    if let Some(filter) = &options.markers {
+        state.show_markers = true;
+        state.marker_filter = filter.clone();
+    }
     state.show_imposter = options.imposter;
     state.active_camo = options.camo;
     state.bloom = options.bloom;
@@ -432,6 +500,12 @@ pub(super) fn render(
         &options.forced,
     );
     let preview = Arc::clone(&frame.preview);
+    if let Some(material) = pick(&options.without_material) {
+        frame.visible_batches.retain(|&batch| !material.indices.contains(&preview.batches[batch].material_index));
+    }
+    if let Some(material) = pick(&options.only_material) {
+        frame.visible_batches.retain(|&batch| material.indices.contains(&preview.batches[batch].material_index));
+    }
     frame.visible_batches.retain(|&batch| {
         let material = preview.batches[batch].material_index as usize;
         !options.hidden.iter().any(|name| {
@@ -440,32 +514,26 @@ pub(super) fn render(
                 .ends_with(name.as_str())
         })
     });
+    ShotFrame { data, state, frame, rect }
+}
+
+/// [`render`]'s painting of a shot's frame, played or fired up to its time
+/// as `options` say, and read back.
+#[allow(clippy::too_many_arguments)]
+fn paint_shot(
+    gl: &Arc<glow::Context>,
+    renderer: &mut ModelGlRenderer,
+    options: &ShotOptions,
+    data: ModelPreviewData,
+    state: &mut ModelPreviewState,
+    frame: &mut ModelGpuFrame,
+    rect: egui::Rect,
+    width: i32,
+    height: i32,
+) -> Rendered {
     eprintln!("NOTE moves {}", frame.moves());
     unsafe {
-        let color = gl.create_renderbuffer().unwrap();
-        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
-        gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, width, height);
-        let depth = gl.create_renderbuffer().unwrap();
-        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
-        gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, width, height);
-        let framebuffer = gl.create_framebuffer().unwrap();
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-        gl.framebuffer_renderbuffer(
-            glow::FRAMEBUFFER,
-            glow::COLOR_ATTACHMENT0,
-            glow::RENDERBUFFER,
-            Some(color),
-        );
-        gl.framebuffer_renderbuffer(
-            glow::FRAMEBUFFER,
-            glow::DEPTH_ATTACHMENT,
-            glow::RENDERBUFFER,
-            Some(depth),
-        );
-        assert_eq!(
-            gl.check_framebuffer_status(glow::FRAMEBUFFER),
-            glow::FRAMEBUFFER_COMPLETE
-        );
+        let framebuffer = shot_framebuffer(gl, width, height);
         // As the renderer's own targets leave it, so no shot's state says
         // whether the renderer made its targets in it.
         gl.bind_renderbuffer(glow::RENDERBUFFER, None);
@@ -506,11 +574,14 @@ pub(super) fn render(
                     state.ce.event_scales[0],
                     frame.time,
                 );
+                // With the effects dropped (`H2_SHOT_DROP=ce.effects`) the
+                // shot still raises the weapon's inputs, and plays nothing.
+                let played = effect.filter(|at| *at < data.preview.ce.effects.len());
                 eprintln!(
                     "NOTE fired, playing {:?}",
-                    effect.and_then(|at| data.preview.ce.effects[at].event.as_ref())
+                    played.and_then(|at| data.preview.ce.effects[at].event.as_ref())
                 );
-                if let Some(effect) = effect {
+                if let Some(effect) = played {
                     frame.ce.plays.counts[effect] += 1;
                 }
             }
@@ -561,10 +632,103 @@ pub(super) fn render(
             glow::UNSIGNED_BYTE,
             glow::PixelPackData::Slice(Some(&mut pixels)),
         );
+        if options.markers.is_some() {
+            draw_markers(&mut pixels, &data, &state, rect, frame.bones.as_deref());
+        }
         Rendered {
             pixels,
             geometry_id: data.geometry_id,
             gl_state,
+        }
+    }
+}
+
+/// An RGBA8 colour and depth framebuffer of `width` by `height`, bound, as
+/// the window's is to the viewport.
+unsafe fn shot_framebuffer(gl: &glow::Context, width: i32, height: i32) -> glow::NativeFramebuffer {
+    unsafe {
+        let color = gl.create_renderbuffer().unwrap();
+        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
+        gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, width, height);
+        let depth = gl.create_renderbuffer().unwrap();
+        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
+        gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH_COMPONENT24, width, height);
+        let framebuffer = gl.create_framebuffer().unwrap();
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+        gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
+        gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::RENDERBUFFER, Some(depth));
+        assert_eq!(gl.check_framebuffer_status(glow::FRAMEBUFFER), glow::FRAMEBUFFER_COMPLETE);
+        framebuffer
+    }
+}
+
+/// `frame` painted as the viewport paints it, into a byte framebuffer of
+/// `size` cleared to its background: RGBA, bottom row first.
+pub(in crate::app::model_preview) unsafe fn paint_frame(
+    gl: &glow::Context,
+    renderer: &mut ModelGlRenderer,
+    frame: &ModelGpuFrame,
+    size: [i32; 2],
+) -> Vec<u8> {
+    let [width, height] = size;
+    unsafe {
+        let framebuffer = shot_framebuffer(gl, width, height);
+        gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+        gl.viewport(0, 0, width, height);
+        gl.color_mask(true, true, true, true);
+        gl.depth_mask(true);
+        let [r, g, b] = frame.background;
+        gl.clear_color(r, g, b, 1.0);
+        gl.clear_depth_f32(1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
+        renderer.paint(gl, frame);
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+        gl.read_pixels(0, 0, width, height, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
+        pixels
+    }
+}
+
+/// The viewport's marker overlay (`viewport::markers`), which egui paints
+/// over the GL image in the app, drawn into `pixels` (RGBA, bottom row first)
+/// the same way: each marker the filter shows, where the pose puts it, its
+/// forward, left and up as red, green and blue strokes.
+fn draw_markers(
+    pixels: &mut [u8],
+    data: &ModelPreviewData,
+    state: &ModelPreviewState,
+    rect: egui::Rect,
+    bones: Option<&Vec<[f32; 4]>>,
+) {
+    use super::super::viewport::{animated_marker_transform, marker_axis_screen_deltas};
+    const COLORS: [[u8; 3]; 3] = [[220, 35, 28], [20, 180, 45], [40, 85, 235]];
+    let (width, height) = (rect.width() as i32, rect.height() as i32);
+    let camera = PreviewCamera::new(data, state, rect);
+    let filter = state.marker_filter.trim().to_ascii_lowercase();
+    let mut plot = |x: i32, y: i32, color: [u8; 3]| {
+        if (0..width).contains(&x) && (0..height).contains(&y) {
+            let at = (((height - 1 - y) * width + x) * 4) as usize;
+            pixels[at..at + 3].copy_from_slice(&color);
+        }
+    };
+    for marker in &data.preview.markers {
+        if !filter.is_empty() && !marker.name.to_ascii_lowercase().contains(&filter) {
+            continue;
+        }
+        let (position, axes) = animated_marker_transform(marker, bones.map(Vec::as_slice));
+        let projected = camera.project(position);
+        if !projected.in_front {
+            continue;
+        }
+        for (delta, color) in marker_axis_screen_deltas(&camera, axes)
+            .into_iter()
+            .zip(COLORS)
+        {
+            let steps = delta.length().ceil().max(1.0) as i32;
+            for step in 0..=steps {
+                let at = projected.pos + delta * (step as f32 / steps as f32);
+                plot(at.x.round() as i32, at.y.round() as i32, color);
+            }
         }
     }
 }
@@ -724,6 +888,264 @@ fn halo_3s_self_shadow_reads_its_own_normals_after_another_gen3_preview() {
     );
 }
 
+/// With `BLAM_TEST_H3EK`: Game Shaders draw a Halo 3 decorator set through
+/// its own explicit shader, instanced: the Isolation dead grass, whose
+/// `wind + dynamic lights` sways, moves between two times, and the
+/// Bunkerworld crapweed, `still + dynamic lights`, does not.
+#[test]
+fn a_halo_3_decorator_set_sways_only_in_the_wind() {
+    let Some(halo3) = super::kit::kit_source(GameId::Halo3) else {
+        return;
+    };
+    let shot = |model: &str| Shot {
+        model: model.to_owned(),
+        shaders: true,
+        lights: false,
+        yaw: 0.6,
+        pitch: 0.12,
+        kind: Some("decorator_set".to_owned()),
+    };
+    let at = |time: f32| ShotOptions {
+        time,
+        ..ShotOptions::new(GameId::Halo3)
+    };
+    let gl = Arc::new(headless_gl());
+    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+    let grass = shot("levels\\shared\\decorators\\outskirts_tall_grass\\isolation_deadgrass");
+    let still = shot("levels\\dlc\\bunkerworld\\decorators\\crapweed");
+    let [grass_before, grass_after, still_before, still_after] = [(&grass, 0.0), (&grass, 2.5), (&still, 0.0), (&still, 2.5)]
+        .map(|(shot, time)| render(&gl, &mut renderer, &halo3, shot, &at(time)).pixels);
+    let drawn = |pixels: &[u8]| pixels.chunks(4).filter(|pixel| pixel[..3] != grass_before[..3]).count();
+    assert!(drawn(&grass_before) > 10_000 && drawn(&still_before) > 10_000, "both sets drew");
+    let moved = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+    assert!(moved(&grass_before, &grass_after) > 10_000, "the wind moved the grass");
+    assert_eq!(moved(&still_before, &still_after), 0, "nothing moved the still set");
+}
+
+/// With `BLAM_TEST_HREK`: Reach's decorators draw through Reach's own
+/// shaders, their positions packed in one `uint` each: the M70 gorse,
+/// `billboard + wind + dynamic lights`, sways, and the M20 rocks, `solid
+/// mesh + dynamic lights`, hold still.
+#[test]
+fn a_reach_decorator_set_sways_only_in_the_wind() {
+    let Some(reach) = super::kit::kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let shot = |model: &str| Shot {
+        model: model.to_owned(),
+        shaders: true,
+        lights: false,
+        yaw: 0.6,
+        pitch: 0.2,
+        kind: Some("decorator_set".to_owned()),
+    };
+    let at = |time: f32| ShotOptions {
+        time,
+        ..ShotOptions::new(GameId::HaloReach)
+    };
+    let gl = Arc::new(headless_gl());
+    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+    let gorse = shot("levels\\shared\\decorators\\gorse_bush\\gorse_bush_m70");
+    let rocks = shot("levels\\shared\\decorators\\rock_small_m20\\rock_small_m20");
+    let [gorse_before, gorse_after, rocks_before, rocks_after] = [(&gorse, 0.0), (&gorse, 2.5), (&rocks, 0.0), (&rocks, 2.5)]
+        .map(|(shot, time)| render(&gl, &mut renderer, &reach, shot, &at(time)).pixels);
+    let drawn = |pixels: &[u8]| pixels.chunks(4).filter(|pixel| pixel[..3] != gorse_before[..3]).count();
+    assert!(drawn(&gorse_before) > 10_000 && drawn(&rocks_before) > 10_000, "both sets drew");
+    let moved = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+    assert!(moved(&gorse_before, &gorse_after) > 5_000, "the wind moved the gorse");
+    assert_eq!(moved(&rocks_before, &rocks_after), 0, "nothing moved the rocks");
+}
+
+/// With `BLAM_TEST_H4EK`: Halo 4's decorators draw through the source their
+/// `material_shader`s carry, their `RGBk` read back: `bush_a`, `billboard +
+/// wind + dynamic lights`, sways, and the crash site's rocks, `solid mesh +
+/// dynamic lights`, hold still.
+#[test]
+fn a_halo_4_decorator_set_sways_only_in_the_wind() {
+    let Some(halo4) = super::kit::kit_source(GameId::Halo4) else {
+        return;
+    };
+    let shot = |model: &str| Shot {
+        model: model.to_owned(),
+        shaders: true,
+        lights: false,
+        yaw: 0.6,
+        pitch: 0.2,
+        kind: Some("decorator_set".to_owned()),
+    };
+    let at = |time: f32| ShotOptions {
+        time,
+        ..ShotOptions::new(GameId::Halo4)
+    };
+    let gl = Arc::new(headless_gl());
+    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+    let bush = shot("environments\\shared\\decorators\\bush_a\\bush_a");
+    let rocks = shot("environments\\shared\\decorators\\crash\\crash_rock_med\\crash_rock_med");
+    let [bush_before, bush_after, rocks_before, rocks_after] = [(&bush, 0.0), (&bush, 2.5), (&rocks, 0.0), (&rocks, 2.5)]
+        .map(|(shot, time)| render(&gl, &mut renderer, &halo4, shot, &at(time)).pixels);
+    let drawn = |pixels: &[u8]| pixels.chunks(4).filter(|pixel| pixel[..3] != bush_before[..3]).count();
+    assert!(drawn(&bush_before) > 10_000 && drawn(&rocks_before) > 10_000, "both sets drew");
+    let moved = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+    assert!(moved(&bush_before, &bush_after) > 5_000, "the wind moved the bush");
+    assert_eq!(moved(&rocks_before, &rocks_after), 0, "nothing moved the rocks");
+}
+
+/// With `BLAM_TEST_HREK`: Reach's arid grass cross-fades between its levels
+/// with the Distance card's fade on. Up close it draws its nearest level
+/// whole either way; stood back into its first cross-fade (6 to 10 units
+/// past each block) the fade changes the picture; and the shown level, with
+/// the fade off, swaps the model drawn.
+#[test]
+fn reach_decorators_cross_fade_between_levels() {
+    let Some(reach) = super::kit::kit_source(GameId::HaloReach) else {
+        return;
+    };
+    let shot = Shot {
+        model: "levels\\shared\\decorators\\grass_arid\\grass_arid".to_owned(),
+        shaders: true,
+        lights: false,
+        yaw: 0.6,
+        pitch: 0.3,
+        kind: Some("decorator_set".to_owned()),
+    };
+    let layout = |fade: bool, level: usize| crate::app::model_preview::decorators::Layout {
+        fade,
+        level,
+        sway: false,
+        ..Default::default()
+    };
+    let at = |scale: f32, fade: bool, level: usize| ShotOptions {
+        scale: Some(scale),
+        decorator_layout: layout(fade, level),
+        ..ShotOptions::new(GameId::HaloReach)
+    };
+    let gl = Arc::new(headless_gl());
+    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+    let mut pixels = |options: &ShotOptions| render(&gl, &mut renderer, &reach, &shot, options).pixels;
+    let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+    let near = [pixels(&at(8.0, false, 0)), pixels(&at(8.0, true, 0))];
+    let background = near[0][..3].to_vec();
+    let drawn = near[0].chunks(4).filter(|pixel| pixel[..3] != background[..]).count();
+    assert!(drawn > 10_000, "the grass drew: {drawn}");
+    assert_eq!(differ(&near[0], &near[1]), 0, "up close the fade changes nothing");
+    let far = [pixels(&at(0.5, false, 0)), pixels(&at(0.5, true, 0))];
+    assert!(differ(&far[0], &far[1]) > 500, "stood back, the levels cross-fade");
+    let level_3 = pixels(&at(8.0, false, 2));
+    // `DECORATOR_SHOT_DIR`: each picture as a PNG, to look at.
+    if let Some(dir) = std::env::var_os("DECORATOR_SHOT_DIR") {
+        let named = [("near_off", &near[0]), ("near_on", &near[1]), ("far_off", &far[0]), ("far_on", &far[1]), ("level_3", &level_3)];
+        for (name, image) in named {
+            let row = SHOT_SIZE[0] as usize * 4;
+            let upright: Vec<u8> = image.chunks_exact(row).rev().flatten().copied().collect();
+            let image = image::RgbaImage::from_raw(SHOT_SIZE[0], SHOT_SIZE[1], upright).unwrap();
+            image.save(std::path::Path::new(&dir).join(format!("grass_arid_{name}.png"))).unwrap();
+        }
+    }
+    assert!(differ(&near[0], &level_3) > 1_000, "the shown level swaps the model");
+}
+
+/// With `BLAM_TEST_H4EK`: Halo 4's juniper swaps levels with the fade on:
+/// up close its nearest whole either way, stood back another level.
+#[test]
+fn halo_4_decorators_swap_levels_with_distance() {
+    let Some(halo4) = super::kit::kit_source(GameId::Halo4) else {
+        return;
+    };
+    let shot = Shot {
+        model: "levels\\multi\\ca_gore_valley\\decorators\\ca_longbow_juniper_bush\\ca_longbow_juniper_bush".to_owned(),
+        shaders: true,
+        lights: false,
+        yaw: 0.6,
+        pitch: 0.3,
+        kind: Some("decorator_set".to_owned()),
+    };
+    let at = |scale: f32, fade: bool| ShotOptions {
+        scale: Some(scale),
+        decorator_layout: crate::app::model_preview::decorators::Layout {
+            fade,
+            sway: false,
+            ..Default::default()
+        },
+        ..ShotOptions::new(GameId::Halo4)
+    };
+    let gl = Arc::new(headless_gl());
+    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+    let mut pixels = |options: &ShotOptions| render(&gl, &mut renderer, &halo4, &shot, options).pixels;
+    let differ = |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+    let near = [pixels(&at(8.0, false)), pixels(&at(8.0, true))];
+    let background = near[0][..3].to_vec();
+    assert!(near[0].chunks(4).filter(|pixel| pixel[..3] != background[..]).count() > 10_000, "the juniper drew");
+    assert_eq!(differ(&near[0], &near[1]), 0, "up close the fade changes nothing");
+    let far = [pixels(&at(0.5, false)), pixels(&at(0.5, true))];
+    assert!(differ(&far[0], &far[1]) > 200, "stood back, another level draws");
+}
+
+/// With `BLAM_TEST_H2EK`: Halo 2's screen-facing decorators turn to the eye
+/// through their own vertex shader, translated: with Game Shaders the grass
+/// field covers as much of the picture from two headings a quarter-turn
+/// apart, and without them, baked facing one way, it all but vanishes edge-on
+/// from one of them.
+#[test]
+fn halo_2_decorators_turn_to_the_eye_with_game_shaders() {
+    let Some(halo2) = super::kit::kit_source(GameId::Halo2) else {
+        return;
+    };
+    let shot = |shaders: bool, yaw: f32| Shot {
+        model: "scenarios\\decorators\\grass\\grass_field\\grass_field".to_owned(),
+        shaders,
+        lights: false,
+        yaw,
+        pitch: 0.05,
+        kind: Some("decorator_set".to_owned()),
+    };
+    let gl = Arc::new(headless_gl());
+    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+    let options = ShotOptions::new(GameId::Halo2);
+    let mut covered = |shaders: bool, yaw: f32| {
+        let pixels = render(&gl, &mut renderer, &halo2, &shot(shaders, yaw), &options).pixels;
+        let background = pixels[..3].to_vec();
+        pixels.chunks(4).filter(|pixel| pixel[..3] != background[..]).count() as f32
+    };
+    let ratio = |a: f32, b: f32| a.min(b) / a.max(b).max(1.0);
+    let turning = ratio(covered(true, 0.0), covered(true, std::f32::consts::FRAC_PI_2));
+    let baked = ratio(covered(false, 0.0), covered(false, std::f32::consts::FRAC_PI_2));
+    assert!(turning > 0.6, "with Game Shaders the quads face the eye from both: {turning}");
+    assert!(baked < 0.4, "baked one way, they go edge-on from one: {baked}");
+}
+
+/// With `BLAM_TEST_HCEEK`: Halo CE's viewer-facing detail objects turn
+/// about the vertical to the eye through the kit's own vertex shader,
+/// translated: with Game Shaders the grass field covers as much of the
+/// picture from two headings a quarter-turn apart, and without them, baked
+/// facing one way, it all but vanishes edge-on from one of them.
+#[test]
+fn halo_ce_detail_objects_turn_to_the_eye_with_game_shaders() {
+    let Some(halo_ce) = super::kit::kit_source(GameId::HaloCe) else {
+        return;
+    };
+    let shot = |shaders: bool, yaw: f32| Shot {
+        model: "effects\\detail_objects\\grass_field\\grass_field".to_owned(),
+        shaders,
+        lights: false,
+        yaw,
+        pitch: 0.05,
+        kind: Some("detail_object_collection".to_owned()),
+    };
+    let gl = Arc::new(headless_gl());
+    let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+    let options = ShotOptions::new(GameId::HaloCe);
+    let mut covered = |shaders: bool, yaw: f32| {
+        let pixels = render(&gl, &mut renderer, &halo_ce, &shot(shaders, yaw), &options).pixels;
+        let background = pixels[..3].to_vec();
+        pixels.chunks(4).filter(|pixel| pixel[..3] != background[..]).count() as f32
+    };
+    let ratio = |a: f32, b: f32| a.min(b) / a.max(b).max(1.0);
+    let turning = ratio(covered(true, 0.0), covered(true, std::f32::consts::FRAC_PI_2));
+    let baked = ratio(covered(false, 0.0), covered(false, std::f32::consts::FRAC_PI_2));
+    assert!(turning > 0.6, "with Game Shaders they face the eye from both: {turning}");
+    assert!(baked < 0.4, "baked one way, they go edge-on from one: {baked}");
+}
+
 /// The gen3 pipelines share one set of targets: a Reach frame after a Halo 3
 /// one, at the same size, draws through the set Halo 3 made rather than a
 /// second, and hands it back.
@@ -833,7 +1255,7 @@ fn without_game_shaders_no_game_pass_draws() {
             unreachable!()
         };
         let data = super::kit::kit_preview(root, game, model, "vehicle", b"vehi");
-        let textures = materials::resolve_model_textures(&source, &data.preview.materials, true);
+        let textures = materials::resolve_model_textures(&source, None, &data.preview.materials, true);
         assert!(
             textures.iter().any(|texture| {
                 !texture.dx9_layers[crate::app::model_preview::dx9::passes::Dx9Layer::Transparent

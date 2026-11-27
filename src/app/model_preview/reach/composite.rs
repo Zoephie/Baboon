@@ -38,7 +38,7 @@ impl ReachGame {
                     address: [BitmapAddressMode::Wrap; 2],
                     filter: BitmapFilterMode::Point,
                 };
-                self.noise = upload_image_linear(gl, image, *texels, mips, Some(sampler));
+                self.noise = upload_image_linear(gl, image, *texels, mips.as_deref().map(Vec::as_slice), Some(sampler));
             }
             if self.composite_program.is_none() {
                 self.composite_program = screen_program(gl, REACH_COMPOSITE_FRAGMENT);
@@ -95,10 +95,7 @@ impl ReachGame {
                 gl.get_uniform_location(program, "dark_multiplier").as_ref(),
                 REACH_DARK_MULTIPLIER,
             );
-            gl.uniform_1_f32(
-                gl.get_uniform_location(program, "view_scale").as_ref(),
-                screen.view_scale(HALF_LENS),
-            );
+            core.set_composite_window(gl, program, screen.view_scale(HALF_LENS));
             premultiplied_over(state.empty_array(gl)).apply(gl);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             PassState::new().enable(glow::DEPTH_TEST).apply(gl);
