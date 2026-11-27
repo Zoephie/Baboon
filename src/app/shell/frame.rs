@@ -3898,6 +3898,79 @@ mod tests {
         dialog.copy.staged.as_mut().unwrap().complete = 1;
     }
 
+    /// A Halo CE character's worth of field losses into Halo 3, for the
+    /// Field Losses app shot: many tags, each with a different count.
+    fn many_field_losses() -> Vec<crate::app::import::FieldLoss> {
+        use crate::app::import::{FieldLoss, LostField};
+        let tag = |path: &str, fields: &[(&str, &str)]| FieldLoss {
+            path: path.to_owned(),
+            fields: fields
+                .iter()
+                .map(|(path, why)| LostField { path: (*path).to_owned(), why: (*why).to_owned() })
+                .collect(),
+        };
+        vec![
+            tag(
+                "characters\\elite\\elite.biped",
+                &[
+                    ("flags/turns without animating", "Target flags have no \"turns_without_animating\" bit"),
+                    ("flags/uses player physics", "Target flags have no \"uses_player_physics\" bit"),
+                    ("flashlight velocity scale", "No compatible target field for real"),
+                    ("moving turning speed", "No compatible target field for angle"),
+                    ("contact points", "No compatible target field for block"),
+                    ("crouching camera height", "Checked field by field for these games, and there is no place for it"),
+                ],
+            ),
+            tag(
+                "characters\\elite\\elite.model_animations",
+                &[("units/weapons/ik points", "No compatible target field for block")],
+            ),
+            tag(
+                "characters\\elite\\elite.actor_variant",
+                &[
+                    ("grenade velocity", "No compatible target field for real"),
+                    ("major upgrade", "Target enum has no \"major\" option"),
+                ],
+            ),
+            tag(
+                "weapons\\plasma rifle\\plasma rifle.weapon",
+                &[
+                    ("heat recovery threshold", "No compatible target field for real"),
+                    ("overheated threshold", "No compatible target field for real"),
+                    ("triggers/firing effects/firing damage", "No compatible target field for tag reference"),
+                    ("illumination recovery time", "Checked field by field for these games, and there is no place for it"),
+                ],
+            ),
+            tag(
+                "weapons\\plasma rifle\\bolt.projectile",
+                &[
+                    ("flags/oriented along velocity", "Target flags have no \"oriented_along_velocity\" bit"),
+                    ("material responses/potential response", "No compatible target field for block"),
+                    ("detonation started", "No compatible target field for tag reference"),
+                ],
+            ),
+            tag(
+                "effects\\impact\\plasma.effect",
+                &[("locations/marker name", "No compatible target field for string id")],
+            ),
+            tag(
+                "sound\\elite\\die.sound",
+                &[
+                    ("promotion sound", "No compatible target field for tag reference"),
+                    ("promotion count", "No compatible target field for short"),
+                ],
+            ),
+            tag(
+                "characters\\elite\\shaders\\elite armor.shader_model",
+                &[
+                    ("self illumination animation", "No compatible target field for block"),
+                    ("reflection bump scale", "No compatible target field for real"),
+                    ("detail function", "Target enum has no \"biased_add\" option"),
+                ],
+            ),
+        ]
+    }
+
     fn loose_root(h: &Harness) -> PathBuf {
         h.app.model.loaded_tags_root().expect("a loose kit is loaded")
     }
@@ -5192,7 +5265,7 @@ mod tests {
                     "Missing References",
                     "unsaved changes",
                     "Choose\u{2026}",
-                    "Choose what happens to the Conflicts first",
+                    "Action required on Conflicts and Missing References",
                 ],
             ),
             case(
@@ -9294,7 +9367,7 @@ mod tests {
         h.idle(5);
         assert!(h.painted_contains("Fix Later"), "{:?}", h.painted);
         assert!(h.painted_contains("None of these are in the source"));
-        assert!(!h.painted_contains("Choose what happens to the Missing References first"));
+        assert!(!h.painted_contains("Action required on Missing References"));
         assert!(!h.painted_contains("Choose\u{2026}"));
     }
 
@@ -9319,6 +9392,7 @@ mod tests {
                 "port_tags_cant_port",
                 "port_tags_losses",
                 "port_tags_losses_open",
+                "port_tags_losses_many",
             ] {
                 let mut h = Harness::recording();
                 h.app.model.prefs.follow_system_theme = false;
@@ -9326,7 +9400,7 @@ mod tests {
                 h.frame(Vec::new());
                 loose_kit(&mut h);
                 h.frame(Vec::new());
-                if matches!(shot, "port_tags_conversion" | "port_tags_cant_port" | "port_tags_losses" | "port_tags_losses_open") {
+                if matches!(shot, "port_tags_conversion" | "port_tags_cant_port" | "port_tags_losses" | "port_tags_losses_open" | "port_tags_losses_many") {
                     seed_port_conversion(&mut h);
                 } else {
                     seed_port_review(&mut h);
@@ -9336,8 +9410,11 @@ mod tests {
                 if shot == "port_tags_cant_port" {
                     dialog.copy.tab = crate::app::import::PortTab::CantPort;
                 }
-                if shot == "port_tags_losses" || shot == "port_tags_losses_open" {
+                if shot == "port_tags_losses" || shot == "port_tags_losses_open" || shot == "port_tags_losses_many" {
                     dialog.copy.tab = crate::app::import::PortTab::FieldLosses;
+                }
+                if shot == "port_tags_losses_many" {
+                    dialog.copy.staged.as_mut().unwrap().losses = many_field_losses();
                 }
                 if shot == "port_tags_decide" {
                     dialog.copy.review.as_mut().unwrap().choices = vec![None, None];
@@ -9357,6 +9434,21 @@ mod tests {
                     for _ in 0..5 {
                         h.frame(Vec::new());
                     }
+                }
+                if shot == "port_tags_losses_many" {
+                    // Drawn taller, as someone reading a long list would.
+                    let window = h
+                        .ctx
+                        .memory(|memory| memory.area_rect(egui::Id::unique("port_tags")))
+                        .expect("Port Tags is showing");
+                    drag(&mut h, egui::pos2(window.center().x, window.bottom() - 1.0), egui::vec2(0.0, 260.0));
+                    h.idle(3);
+                    // Open the biped and the weapon, so open and closed
+                    // tags sit together.
+                    h.click("4 fields left behind", 0);
+                    h.idle(3);
+                    h.click("6 fields left behind", 0);
+                    h.idle(3);
                 }
                 if shot == "port_tags_menu" {
                     h.click("Choose\u{2026}", 0);
@@ -9379,7 +9471,7 @@ mod tests {
         h.frame(Vec::new());
         seed_port_review(&mut h);
         h.idle(30);
-        assert!(h.painted_contains("Choose what happens to the Conflicts first"));
+        assert!(h.painted_contains("Action required on Conflicts and Missing References"));
 
         // Answering the Conflicts tab leaves the other one to answer.
         h.click("Choose\u{2026}", 0);
@@ -9387,7 +9479,7 @@ mod tests {
         h.click("Skip All\nThe kit keeps its own; the ported tags point at them", 0);
         h.idle(5);
         assert!(h.painted_contains("Skip All"));
-        assert!(h.painted_contains("Choose what happens to the Missing References first"));
+        assert!(h.painted_contains("Action required on Missing References"));
 
         h.click("Missing References", 0);
         h.idle(5);
@@ -9395,7 +9487,7 @@ mod tests {
         h.idle(5);
         h.click("Fix Later\nPort without them, and fix their references afterwards", 0);
         h.idle(5);
-        assert!(!h.painted_contains("first"), "Port still waits for a choice");
+        assert!(!h.painted_contains("Action required"), "Port still waits for a choice");
         let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
         assert!(dialog.copy.conflicts_chosen && dialog.copy.missing_chosen);
         assert!(!dialog.copy.include_missing);

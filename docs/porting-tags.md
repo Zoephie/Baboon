@@ -73,8 +73,8 @@ starts on **Choose…**, as the tab that isn't showing would otherwise hide
 what it was set to. The one exception: when the source has none of the
 missing tags, there is nothing to choose, so Missing References reads
 **Fix Later** by itself. A tab still waiting for an answer has an amber dot, and
-**Port** stays unavailable until every such tab has one; hover it for
-which. Answers are kept when you change the source or destination, even if
+**Port** stays unavailable until every such tab has one. The footer names
+them all, such as "Action required on Conflicts and Missing References". Answers are kept when you change the source or destination, even if
 a list goes away and comes back. Can't Port and Field Losses are there to
 read: there is nothing to choose on them.
 

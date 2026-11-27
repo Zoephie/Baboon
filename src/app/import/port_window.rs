@@ -1073,12 +1073,12 @@ fn draw_review(
             ),
             (PortTab::CantPort, _) => {
                 if let Some(staged) = copy.staged.as_ref() {
-                    cant_port_box(ui, &mut header, staged, copy.include_missing, &source_game, source_id, names);
+                    cant_port_box(ui, &mut header, staged, copy.include_missing, &source_game, source_id);
                 }
             }
             (PortTab::FieldLosses, _) => {
                 if let Some(staged) = copy.staged.as_ref() {
-                    losses_box(ui, &mut header, staged, copy.include_missing, &target_game, source_id, names);
+                    losses_box(ui, &mut header, staged, copy.include_missing, &target_game, source_id);
                 }
             }
             _ => {}
@@ -1501,9 +1501,12 @@ fn note_footer(ui: &mut Ui, hint: &str) {
     });
 }
 
-/// The icon for a tag path, by its extension in `names`.
-fn path_icon(names: &TagNameIndex, path: &str) -> RenameIcon {
-    RenameIcon::Tag(tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension)))
+/// The icon for one of `game`'s tag paths, by what that game calls its
+/// extension: the source's, which can differ from the kit's (Halo CE's
+/// `model` is `mode`, Halo 3's is `hlmt`).
+fn path_icon(game: Option<GameId>, path: &str) -> RenameIcon {
+    let groups = crate::app::help::bundled_group_hierarchy(game);
+    RenameIcon::Tag(tag_path::split_extension(path).and_then(|(_, extension)| groups.group_named(extension)))
 }
 
 /// The tags a conversion leaves out: the source's tags that don't convert,
@@ -1515,7 +1518,6 @@ fn cant_port_box(
     include: bool,
     source_game: &str,
     game: Option<GameId>,
-    names: &TagNameIndex,
 ) {
     let rows = staged.cant_port_rows(include);
     list_box(
@@ -1527,7 +1529,7 @@ fn cant_port_box(
         |ui, row| {
             let row = &rows[row];
             let hover = format!("{}\n{}", row.path, row.why);
-            box_row(ui, path_icon(names, &row.path), game, &row.path, "left out", import_warning_text(), &hover);
+            box_row(ui, path_icon(game, &row.path), game, &row.path, "left out", import_warning_text(), &hover);
         },
         |ui| note_footer(ui, &format!("Nothing to choose: these {source_game} tags stay where they are.")),
     );
@@ -1551,6 +1553,13 @@ enum LossLine {
 /// kit's game has no place for, audited or not. Each tag opens with its
 /// chevron to list its fields, each with the converter's reason, as Compare
 /// lists a tag's differing fields.
+/// Where a Field Losses row's second column starts: the lost fields'
+/// reasons, and the tag rows' counts above them.
+fn loss_split(rect: egui::Rect) -> f32 {
+    let left = rect.left() + LOSS_CHEVRON_WIDTH + LOSS_FIELD_INSET;
+    left + ((rect.right() - left) * 0.42).max(120.0)
+}
+
 fn losses_box(
     ui: &mut Ui,
     header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
@@ -1558,7 +1567,6 @@ fn losses_box(
     include: bool,
     target_game: &str,
     game: Option<GameId>,
-    names: &TagNameIndex,
 ) {
     let rows = staged.loss_rows(include);
     // Which tags are open, by path, kept while the window is.
@@ -1590,15 +1598,34 @@ fn losses_box(
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::hover());
                 let chevron = egui::Rect::from_min_size(rect.min, Vec2::new(LOSS_CHEVRON_WIDTH, ROW_HEIGHT));
                 crate::app::ui_kit::paint_disclosure_chevron(ui, chevron.center(), if is_open { 1.0 } else { 0.0 });
+                // The count sits in the reasons' column, lined up with them.
+                let split = loss_split(rect);
                 let mut child = ui.new_child(
-                    egui::UiBuilder::new().max_rect(rect.with_min_x(chevron.right())),
+                    egui::UiBuilder::new()
+                        .max_rect(rect.with_min_x(chevron.right()).with_max_x(split - 8.0)),
                 );
                 let hover = format!(
                     "{}\n{}",
                     row.path,
                     if is_open { "Click to hide its fields" } else { "Click to list its fields" }
                 );
-                box_row(&mut child, path_icon(names, &row.path), game, &row.path, &note, subtle_dark(), &hover);
+                box_row(&mut child, path_icon(game, &row.path), game, &row.path, "", subtle_dark(), &hover);
+                let galley = ui.painter().layout_no_wrap(
+                    note,
+                    egui::TextStyle::Small.resolve(ui.style()),
+                    subtle_dark(),
+                );
+                ui.painter().galley(
+                    egui::pos2(split, rect.center().y - galley.size().y / 2.0),
+                    galley,
+                    subtle_dark(),
+                );
+                // The row's line runs on under the count, as box_row's does.
+                ui.painter().hline(
+                    egui::Rangef::new(split - 8.0, rect.right()),
+                    rect.bottom() - 0.5,
+                    Stroke::new(1.0, foundation_block_edge()),
+                );
                 if ui.interact(rect, ui.scope_id().with(("loss_tag", tag)), Sense::click()).clicked() {
                     toggled = Some(row.path.clone());
                 }
@@ -1612,7 +1639,7 @@ fn losses_box(
                     ui.painter().rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
                 }
                 let left = rect.left() + LOSS_CHEVRON_WIDTH + LOSS_FIELD_INSET;
-                let split = left + ((rect.right() - left) * 0.42).max(120.0);
+                let split = loss_split(rect);
                 let font = egui::TextStyle::Small.resolve(ui.style());
                 let mono = egui::FontId::monospace(font.size);
                 let path_rect = egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(split - 8.0, rect.bottom()));
@@ -1638,10 +1665,12 @@ fn losses_box(
         |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let any_open = rows.iter().any(|row| open.contains(&row.path));
-                if ui
-                    .small_button(if any_open { "Collapse All" } else { "Expand All" })
-                    .clicked()
-                {
+                let (icon, label) = if any_open {
+                    (ButtonIcon::Closed, "Collapse All")
+                } else {
+                    (ButtonIcon::Opened, "Expand All")
+                };
+                if icon_text_button(ui, icon, label, true).clicked() {
                     all = Some(!any_open);
                 }
                 if icon_text_button(ui, ButtonIcon::Copy, "Copy", true)
@@ -1781,13 +1810,19 @@ fn port_blocked(dialog: &TagImportDialog, current: bool) -> Option<String> {
     if review.nothing_new() {
         return Some("Every one of these tags is already here".to_owned());
     }
-    if review.clashes() > 0 && !dialog.copy.conflicts_chosen {
-        return Some("Choose what happens to the Conflicts first".to_owned());
+    // Every tab still waiting for a choice, as their amber dots show.
+    let waiting: Vec<&str> = [
+        (review.clashes() > 0 && !dialog.copy.conflicts_chosen, "Conflicts"),
+        (review.includable() && !dialog.copy.missing_chosen, "Missing References"),
+    ]
+    .into_iter()
+    .filter_map(|(waits, tab)| waits.then_some(tab))
+    .collect();
+    match waiting.as_slice() {
+        [] => None,
+        [only] => Some(format!("Action required on {only}")),
+        [rest @ .., last] => Some(format!("Action required on {} and {last}", rest.join(", "))),
     }
-    if review.includable() && !dialog.copy.missing_chosen {
-        return Some("Choose what happens to the Missing References first".to_owned());
-    }
-    None
 }
 
 fn footer(
