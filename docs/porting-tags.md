@@ -122,17 +122,21 @@ The dropdown at the bottom decides what happens to them:
   `effects\characters\brute\hit.effect` in your kit, wherever the
   Destination is. The ported tags' references already point there.
 - **Include Alongside** ports the same tags, but puts them beside the ported
-  ones, keeping their own folders, and fixes the ported tags' references to
-  match. Porting the `brute` folder into `objects\characters\brute_new`
-  puts that effect at
-  `objects\characters\brute_new\effects\characters\brute\hit.effect`.
-  Leading folders a tag shares with the picked folder are dropped, so
-  `objects\characters\shared\fur.bitmap` lands at
-  `objects\characters\brute_new\shared\fur.bitmap`; where two tags would
-  then land on one path, each keeps its whole path instead. A tag from the
-  picked tag's own folder lands next to it. Tags the game
-  looks for by path, its globals, stay at matching paths; hover one to see
-  why.
+  ones, under the Destination, and fixes the ported tags' references to
+  match. A tag keeps its own folders, less the ones it shares with the
+  picked folder. Porting `objects\characters\brute` into
+  `objects\characters\brute_new`:
+  - `effects\characters\brute\hit.effect` lands at
+    `objects\characters\brute_new\effects\hit.effect`: after its top
+    folder, `characters\brute` matches the picked folder, so it goes.
+  - `objects\characters\shared\fur.bitmap` lands at
+    `objects\characters\brute_new\shared\fur.bitmap`: it shares
+    `objects\characters` with the picked folder.
+  - A tag from the picked tag's own folder lands next to it.
+
+  Where two tags would then land on one path, or on a ported tag, each
+  keeps its whole path under the Destination instead. Tags the game looks
+  for by path, its globals, stay at matching paths; hover one to see why.
 
 The Include options are only available when the source has at least one of
 the missing tags; with none, Fix Later is chosen for you. Either way, a tag

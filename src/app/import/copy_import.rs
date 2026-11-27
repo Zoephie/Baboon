@@ -1265,10 +1265,8 @@ fn check_copy_import_job(
 /// source, or with `beside` (the folder the ported tags came from, and
 /// where it lands), beside the ported tags. There, a tag from inside that
 /// folder lands where the folder does, and any other goes under it keeping
-/// its own folders, less the leading ones it shares with that folder:
-/// beside `objects\characters\brute`, `objects\characters\shared\x` lands
-/// as `shared\x` and `effects\brute\hit` as `effects\brute\hit`. Where two
-/// would then meet, or meet a tag already landing there (`taken`, as
+/// its own folders, less the ones it shares with that folder (see
+/// [`alongside_path`]). Where two would then meet, or meet a tag already landing there (`taken`, as
 /// identity keys), each keeps its whole path. Tags the game looks for by
 /// path, its globals, stay at matching paths.
 fn place_included(
@@ -1290,44 +1288,60 @@ fn place_included(
     placed.extend(kit_import::scan(inside, from, to, kit_root, &|| false)?);
     let mut taken = taken.clone();
     taken.extend(placed.iter().map(|item| key_identity(&item.target_rel)));
-    // Each outside tag's shared leading folders, and where it lands without them.
-    let shortened: Vec<(SourceTag, String, String)> = outside
+    // Each outside tag, and where it lands with the folders it shares with
+    // the picked folder dropped.
+    let shortened: Vec<(SourceTag, String)> = outside
         .into_iter()
         .map(|tag| {
-            let shared = shared_folders(&tag.rel, from);
-            let lands = kit_import::retarget(&tag.rel, &shared, to).unwrap_or_default();
-            (tag, shared, key_identity(&lands))
+            let lands = tag_path::join(to, &alongside_path(&tag.rel, from));
+            (tag, lands)
         })
         .collect();
-    let mut meeting: HashMap<&str, usize> = HashMap::new();
-    for (_, _, lands) in &shortened {
-        *meeting.entry(lands.as_str()).or_default() += 1;
+    let mut meeting: HashMap<String, usize> = HashMap::new();
+    for (_, lands) in &shortened {
+        *meeting.entry(key_identity(lands)).or_default() += 1;
     }
-    let keep_whole: Vec<bool> = shortened
-        .iter()
-        .map(|(_, _, lands)| meeting[lands.as_str()] > 1 || taken.contains(lands))
-        .collect();
-    for ((tag, shared, _), whole) in shortened.into_iter().zip(keep_whole) {
-        let strip = if whole { "" } else { shared.as_str() };
-        placed.extend(kit_import::scan(vec![tag], strip, to, kit_root, &|| false)?);
+    for (tag, lands) in shortened {
+        let key = key_identity(&lands);
+        if meeting[&key] > 1 || taken.contains(&key) {
+            // Two would meet: each keeps its whole path.
+            placed.extend(kit_import::scan(vec![tag], "", to, kit_root, &|| false)?);
+        } else {
+            // Ported as a single tag, from its own path to `lands`.
+            let stem = tag_path::without_extension(&tag.rel).to_owned();
+            let target = tag_path::without_extension(&lands).to_owned();
+            placed.extend(kit_import::scan(vec![tag], &stem, &target, kit_root, &|| false)?);
+        }
     }
     placed.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
     Ok(placed)
 }
 
-/// The leading folders tag path `rel` shares with folder `folder`, in
-/// `rel`'s own letter case: `objects\characters\shared\x.bitmap` shares
-/// `objects\characters` with `objects\characters\brute`.
-fn shared_folders(rel: &str, folder: &str) -> String {
-    let folders = tag_path::parent(rel).unwrap_or_default();
-    let mut shared = Vec::new();
-    for (mine, theirs) in folders.split(tag_path::SEPARATOR).zip(folder.split(tag_path::SEPARATOR)) {
-        if mine.is_empty() || key_identity(mine) != key_identity(theirs) {
-            break;
+/// Tag path `rel` beside folder `folder`, less the folders it shares with
+/// it: the leading ones (`objects\characters\shared\fur.bitmap` beside
+/// `objects\characters\brute` is `shared\fur.bitmap`), or, when even the
+/// top folder differs, the ones after it (`effects\characters\brute\hit.effect`
+/// is `effects\hit.effect`).
+fn alongside_path(rel: &str, folder: &str) -> String {
+    let (folders, name) = match rel.rsplit_once(tag_path::SEPARATOR) {
+        Some((folders, name)) => (folders.split(tag_path::SEPARATOR).collect::<Vec<_>>(), name),
+        None => (Vec::new(), rel),
+    };
+    let picked: Vec<&str> = folder.split(tag_path::SEPARATOR).filter(|part| !part.is_empty()).collect();
+    let shared = |mine: &[&str], theirs: &[&str]| {
+        mine.iter()
+            .zip(theirs)
+            .take_while(|(mine, theirs)| key_identity(mine) == key_identity(theirs))
+            .count()
+    };
+    let kept: Vec<&str> = match shared(&folders, &picked) {
+        0 if !folders.is_empty() && !picked.is_empty() => {
+            let after = shared(&folders[1..], &picked[1..]);
+            std::iter::once(folders[0]).chain(folders[1 + after..].iter().copied()).collect()
         }
-        shared.push(mine);
-    }
-    shared.join(&tag_path::SEPARATOR.to_string())
+        leading => folders[leading..].to_vec(),
+    };
+    kept.into_iter().chain(std::iter::once(name)).collect::<Vec<_>>().join(&tag_path::SEPARATOR.to_string())
 }
 
 /// Copy the planned tags in and fix the references between them for where
@@ -2037,6 +2051,9 @@ mod tests {
             // Both would land as `mods\crate\trim\edge`, so keep their paths.
             tag("objects\\trim\\edge", "bitmap"),
             tag("trim\\edge", "bitmap"),
+            // The folders after `effects` match the picked folder's, so go.
+            tag("effects\\crate\\hit", "effect"),
+            tag("effects\\crate\\splinters\\chip", "effect"),
             // Would land on a ported tag, so keeps its path.
             tag("objects\\big", "bitmap"),
         ];
@@ -2049,6 +2066,8 @@ mod tests {
         assert_eq!(
             landed,
             [
+                ("effects\\crate\\hit.effect", "mods\\crate\\effects\\hit.effect"),
+                ("effects\\crate\\splinters\\chip.effect", "mods\\crate\\effects\\splinters\\chip.effect"),
                 ("effects\\dust\\puff.effect", "mods\\crate\\effects\\dust\\puff.effect"),
                 ("globals\\globals.globals", "globals\\globals.globals"),
                 ("objects\\big.bitmap", "mods\\crate\\objects\\big.bitmap"),
