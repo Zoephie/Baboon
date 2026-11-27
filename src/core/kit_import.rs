@@ -194,7 +194,7 @@ pub(crate) fn scan(
     let mut incoming = Vec::with_capacity(tags.len());
     for tag in tags {
         if cancelled() {
-            return Err("Import cancelled; no files changed".into());
+            return Err("Port cancelled; no files changed".into());
         }
         let Some(target_rel) = retarget(&tag.rel, from, to) else {
             continue;

@@ -39,28 +39,28 @@ kit. Your own kit can't be picked; hover it for why. The X clears the source.
 How many tags there are is left to the summary below; under the path the
 Source only notes a folder with no tags, or files in it that aren't tags.
 
-**Destination** says which kit the tags go into, and where in it. Its first
-dropdown always reads Editing Kit, greyed out, so its rows line up with the
-Source's. The next dropdown shows the kit Port Tags is in and lists your other editing kits of
-the game, the open ones marked. Picking another kit moves Port Tags there,
-with the source and your choices kept. Below is the folder in the kit, as a
-path. It suggests a folder as you type; hover it for the full path. Use the
-folder button to pick one, or the X for the top of the tags folder.
+**Destination** is always the kit Port Tags was opened in. Its two
+dropdowns read Editing Kit and that kit, greyed out, so its rows line up
+with the Source's. To port into another kit, open Port Tags there (see
+[Porting into another kit](#porting-into-another-kit)). Below is the folder
+in the kit, as a path. It suggests a folder as you type; hover it for the
+full path. Use the folder button to pick one in this kit (a folder outside
+it is refused), or the X for the top of the tags folder.
 
 The window can be made taller: the box below the summary takes the room.
 
-A green **Tag Compatibility** banner says how the tags come across: copied
-as they are when they're your kit's game, or brought across to it as
-they're ported when they're another game's, with anything it has no place
-for listed below. When Baboon can't convert that game's tags into your
+A green **Tag Compatibility** banner says how the tags come across:
+**copied** as they are when they're your kit's game, or **converted** to it
+as they're ported when they're another game's, with anything it has no place
+for listed below. The window and its summary use those two words
+throughout. When Baboon can't convert that game's tags into your
 kit's yet, an amber **Tag Conversion** banner says so instead.
 
 **Porting N Tags** says how many are new, how many are already here but
 identical (they're ignored), and how many are already here but have changes
 (listed under Conflicts). For another game's tags it also says how many
-come across in full, how many leave some fields behind, and how many can't
-be ported. Between near games, such as ODST and Halo 3, most come across in
-full.
+convert in full, how many leave some fields behind, and how many can't be
+ported. Between near games, such as ODST and Halo 3, most convert in full.
 
 A box follows with a tab for each list that has something to show, each
 with its count: **Conflicts** and **Missing References**, and for a
@@ -70,7 +70,9 @@ click a tab to switch. With only one list, the box shows just that one.
 Conflicts and Missing References each have a dropdown at the bottom, and
 both choices apply whichever tab is showing. Neither has a default: each
 starts on **Choose…**, as the tab that isn't showing would otherwise hide
-what it was set to. A tab still waiting for an answer has an amber dot, and
+what it was set to. The one exception: when the source has none of the
+missing tags, there is nothing to choose, so Missing References reads
+**Fix Later** by itself. A tab still waiting for an answer has an amber dot, and
 **Port** stays unavailable until every such tab has one; hover it for
 which. Answers are kept when you change the source or destination, even if
 a list goes away and comes back. Can't Port and Field Losses are there to
@@ -116,15 +118,16 @@ The dropdown at the bottom decides what happens to them:
   Include These would port needs are greyed, as they don't matter then.
 - **Include These** ports the ones the source has too, at their own paths,
   and the tags those reference in turn. It is only available when the source
-  has at least one. The included tags are listed as "included", and the
-  counts above include them. Rows still "not in the source" are what the
-  port will be missing.
+  has at least one; with none, Fix Later is chosen for you. The included
+  tags are listed as "included", and the counts above include them. Rows
+  still "not in the source" are what the port will be missing.
 
 For another game's tags, "the source" is the kit they come from: a missing
 tag that kit has can be included, even outside what you picked. Choosing
-Include These brings those tags across to your kit's game too, and what
-they reference, while the window says "Bringing the tags they reference
-across to" it; between near games this takes seconds. They join the
+Include These converts those tags to your kit's game too, and what they
+reference, while the window says "Converting the tags they reference to"
+it. Its line in the dropdown says how many it will convert first; between
+near games this takes seconds, but a lot of tags can take a while. They join the
 summary's counts and the Field Losses tab like the rest. One that can't be
 converted reads "can't be ported" here, and is listed under Can't Port.
 Until a review of the converted tags runs, the list follows the references
@@ -141,8 +144,11 @@ References.
 
 These are the source's tags that convert, but leave behind fields your
 kit's game has no place for: an ODST biped's crouch walking camera height,
-or a model's per-variant voice, in Halo 3. Each row says how many; hover it
-for the fields, named once each rather than once per element. They are
+or a model's per-variant voice, in Halo 3. Each row says how many; click it
+(or its chevron) to list them under it, each named once rather than once
+per element, with the converter's reason beside it ("Target flags have no
+"engineer_control" bit"). **Expand All** opens every tag, and **Copy**
+copies the whole list as tab-separated rows (tag, field, why). They are
 ported without those fields. Runtime data that the tools rebuild when the
 tag is saved, such as a shader's runtime queryable properties table, isn't
 listed.
@@ -190,8 +196,8 @@ the source.
 Another game's tags are converted before the review: Baboon converts them
 into a temporary folder, and the review and the port work on the converted
 copies, so Conflicts and Missing References describe the tags as they'll
-land. While it runs the window says "Bringing the tags across to" your
-kit's game, with how far it has got; a large folder can take a while (a
+land. While it runs the window says "Converting the tags to" your kit's
+game, with how far it has got; a large folder can take a while (a
 level's BSPs take longest). The temporary
 folder is deleted when the window closes.
 
@@ -230,8 +236,8 @@ Baboon converts between the two; the tags are then converted.
   that folder.
 - **Copy To** on a folder, or **Copy** on a selection, with a folder picked
   inside another kit.
-- In Port Tags, the Destination's folder button, with a folder picked inside
-  another kit, moves the port to that kit.
+
+Port Tags itself always ports into the kit it was opened in.
 
 Moving into another kit isn't offered: port the tags there, then delete them
 here.
@@ -246,16 +252,20 @@ anything is written.
 
 ## Afterwards
 
-The window shows what the port did, such as "142 ported · 3 replaced (in
-recovery folder) · 2 already here". A folder tab opens at the destination,
+The window shows what the port did, such as "142 copied · 3 replaced (in
+recovery folder) · 2 already here", or "converted" for another game's
+tags. A folder tab opens at the destination,
 or comes forward if one is already open there, with the ported tags
 selected.
 
 **Undo Port** takes the whole port back in one step: every tag it added is
 removed, and every one it replaced is put back. It is also in the
-**Edit** menu as **Undo Import**. It is offered until Baboon closes or
-another file operation starts, and refuses, saying why, when a file the port
-wrote has changed since or is open with unsaved edits.
+**Edit** menu. It is offered until Baboon closes or another file operation
+starts, and the summary says so. It refuses, saying why, when a file the
+port wrote has changed since or is open with unsaved edits. A folder the
+port made that you've since saved something into is left, with your file
+in it. A port that's refused or cancelled before writing anything leaves
+the previous port's Undo in place.
 
 When references were left missing, **Fix Dependencies of Ported Tags** runs
 Fix Tag Dependencies over just the ported tags: each missing reference is

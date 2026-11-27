@@ -42,7 +42,7 @@ impl Baboon {
             return;
         }
         let Some(undo) = self.import.undo.take() else {
-            self.model.status = "There is no import to undo".to_owned();
+            self.model.status = "There is no port to undo".to_owned();
             return;
         };
         // An imported tag open with unsaved edits would have its file taken
@@ -70,10 +70,10 @@ impl Baboon {
             }
         }
         self.import.undoing = true;
-        self.model.status = "Undoing the import".to_owned();
+        self.model.status = "Undoing the port".to_owned();
         self.spawn_job(
             move || WorkerMessage::ImportUndone(undo_import_job(undo)),
-            |error| WorkerMessage::ImportUndone(Err((format!("Undoing the import crashed: {error}"), None))),
+            |error| WorkerMessage::ImportUndone(Err((format!("Undoing the port crashed: {error}"), None))),
         );
     }
 
@@ -86,7 +86,7 @@ impl Baboon {
         match result {
             Ok(kit) => {
                 self.model.status =
-                    "Import undone: the tags it added were taken out and any it replaced put back"
+                    "Port undone: the tags it added were taken out and any it replaced put back"
                         .to_owned();
                 if let Some(dialog) = self
                     .dialogs
@@ -95,7 +95,7 @@ impl Baboon {
                 {
                     dialog.copy.can_undo = false;
                     dialog.copy.summary =
-                        Some(if dialog.port { "Port undone" } else { "Import undone" }.to_owned());
+                        Some("Port undone".to_owned());
                     dialog.error = None;
                 }
                 if self.model.kit_index(kit).is_some() {
@@ -116,7 +116,7 @@ impl Baboon {
     /// Say why the import can't be undone, in the status bar and in Import
     /// Tags if it is open.
     fn refuse_import_undo(&mut self, why: String) {
-        let message = format!("Can't undo the import: {why}");
+        let message = format!("Can't undo the port: {why}");
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.error = Some(message.clone());
         }

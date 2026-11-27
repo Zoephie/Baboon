@@ -262,10 +262,6 @@ pub(in crate::app) struct TagImportDialog {
     /// the note naming the kit it comes from. While that source is in the
     /// window, it is copied as it is, whatever its layout says.
     pub(in crate::app) copied_from: Option<(String, String)>,
-    /// Port Tags: the window for tags of the kit's own game, copied as they
-    /// are. Off, it is Import Tags, which converts another game's tags. A
-    /// source turning out to be the other kind hands over between them.
-    pub(in crate::app) port: bool,
     /// Port Tags: where the Source pane picks the tags from.
     pub(in crate::app) port_from: PortFrom,
     /// The tags folder of the kit the source is picked in, when it is
@@ -446,7 +442,6 @@ impl Baboon {
             error: None,
             copy: CopyImport::default(),
             copied_from: None,
-            port: true,
             port_from: PortFrom::default(),
             source_kit: None,
             source_rel: String::new(),
@@ -660,7 +655,7 @@ impl Baboon {
         &mut self,
         progress: FolderConversionProgress,
     ) -> bool {
-        self.model.status = format!("Importing tags: {}", progress.phase);
+        self.model.status = format!("Converting tags: {}", progress.phase);
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.progress = Some(progress);
         }

@@ -3866,7 +3866,7 @@ mod tests {
     /// [`seed_port_review`] as a conversion from another game: one tag
     /// that can't be ported and one that loses two fields.
     fn seed_port_conversion(h: &mut Harness) {
-        use crate::app::import::{CantPort, FieldLoss, Staged, TagImportDialog, import_sources_for};
+        use crate::app::import::{CantPort, FieldLoss, LostField, Staged, TagImportDialog, import_sources_for};
         seed_port_review(h);
         let dialog = h.app.dialogs.get_mut::<TagImportDialog>().unwrap();
         dialog.source_game = import_sources_for(&dialog.target_game)
@@ -3883,7 +3883,16 @@ mod tests {
             }],
             vec![FieldLoss {
                 path: "objects\\crate.model".to_owned(),
-                fields: vec!["variants/voice".to_owned(), "lod distances".to_owned()],
+                fields: vec![
+                    LostField {
+                        path: "variants/voice".to_owned(),
+                        why: "No compatible target field for block".to_owned(),
+                    },
+                    LostField {
+                        path: "lod distances".to_owned(),
+                        why: "No compatible target field for real".to_owned(),
+                    },
+                ],
             }],
         ));
         dialog.copy.staged.as_mut().unwrap().complete = 1;
@@ -5133,8 +5142,8 @@ mod tests {
                 &[
                     "Port Tags",
                     "Tag Compatibility",
-                    "They're brought across to",
-                    "1 tag comes across to",
+                    "They're converted to",
+                    "1 tag converts to",
                     "in full",
                     "1 tag leaves some fields behind - see Field Losses below",
                     "1 tag can't be ported, and is left out - see Can't Port below",
@@ -9244,6 +9253,51 @@ mod tests {
         }
     }
 
+    /// Field Losses: clicking a tag lists the fields it loses, each with the
+    /// converter's reason, and clicking it again hides them.
+    #[test]
+    fn a_field_losses_tag_opens_to_list_its_fields() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_conversion(&mut h);
+        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap().copy.tab =
+            crate::app::import::PortTab::FieldLosses;
+        h.idle(5);
+        assert!(!h.painted_contains("variants \u{203a} voice"), "closed to begin with");
+        h.click("2 fields left behind", 0);
+        h.idle(3);
+        assert!(h.painted_contains("variants \u{203a} voice"), "{:?}", h.painted);
+        assert!(h.painted_contains("No compatible target field for block"));
+        assert!(h.painted_contains("Collapse All"));
+        h.click("2 fields left behind", 0);
+        h.idle(3);
+        assert!(!h.painted_contains("variants \u{203a} voice"), "closed again");
+    }
+
+    /// Missing References with nothing the source has: there is nothing to
+    /// choose, so it reads Fix Later and Port doesn't wait for it.
+    #[test]
+    fn missing_references_the_source_lacks_are_fixed_later_without_asking() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_review(&mut h);
+        let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+        dialog.copy.conflicts_chosen = true;
+        dialog.copy.tab = crate::app::import::copy_import::PortTab::MissingReferences;
+        for row in &mut dialog.copy.review.as_mut().unwrap().chain {
+            row.in_source = false;
+        }
+        h.idle(5);
+        assert!(h.painted_contains("Fix Later"), "{:?}", h.painted);
+        assert!(h.painted_contains("None of these are in the source"));
+        assert!(!h.painted_contains("Choose what happens to the Missing References first"));
+        assert!(!h.painted_contains("Choose\u{2026}"));
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     /// Port Tags, light and dark: as a typical port shows it, with every
     /// hint, and asking about one conflict. `BABOON_APP_SHOTS` names the
@@ -9264,6 +9318,7 @@ mod tests {
                 "port_tags_conversion",
                 "port_tags_cant_port",
                 "port_tags_losses",
+                "port_tags_losses_open",
             ] {
                 let mut h = Harness::recording();
                 h.app.model.prefs.follow_system_theme = false;
@@ -9271,7 +9326,7 @@ mod tests {
                 h.frame(Vec::new());
                 loose_kit(&mut h);
                 h.frame(Vec::new());
-                if matches!(shot, "port_tags_conversion" | "port_tags_cant_port" | "port_tags_losses") {
+                if matches!(shot, "port_tags_conversion" | "port_tags_cant_port" | "port_tags_losses" | "port_tags_losses_open") {
                     seed_port_conversion(&mut h);
                 } else {
                     seed_port_review(&mut h);
@@ -9281,7 +9336,7 @@ mod tests {
                 if shot == "port_tags_cant_port" {
                     dialog.copy.tab = crate::app::import::PortTab::CantPort;
                 }
-                if shot == "port_tags_losses" {
+                if shot == "port_tags_losses" || shot == "port_tags_losses_open" {
                     dialog.copy.tab = crate::app::import::PortTab::FieldLosses;
                 }
                 if shot == "port_tags_decide" {
@@ -9293,6 +9348,12 @@ mod tests {
                 }
                 if shot == "port_tags_missing" {
                     h.click("Missing References", 0);
+                    for _ in 0..5 {
+                        h.frame(Vec::new());
+                    }
+                }
+                if shot == "port_tags_losses_open" {
+                    h.click("2 fields left behind", 0);
                     for _ in 0..5 {
                         h.frame(Vec::new());
                     }

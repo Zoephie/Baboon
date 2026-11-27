@@ -35,8 +35,8 @@ pub(in crate::app) struct CantPort {
 pub(in crate::app) struct FieldLoss {
     /// The tag's path in its own kit.
     pub(in crate::app) path: String,
-    /// The fields, by path without element numbers.
-    pub(in crate::app) fields: Vec<String>,
+    /// The fields, by path without element numbers, with why each is lost.
+    pub(in crate::app) fields: Vec<LostField>,
 }
 
 /// A staging folder, removed once nothing holds it: the window's staged

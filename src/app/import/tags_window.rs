@@ -18,10 +18,8 @@ pub(super) enum ImportDialogAction {
     CancelCopy,
     /// Port Tags: empty the Source box.
     ClearSource,
-    /// Port Tags: pick where the tags go, in this kit or another.
+    /// Port Tags: pick where in this kit the tags go.
     BrowseDestination,
-    /// Port Tags' Destination set to another kit.
-    PortInto(KitTarget),
     /// Port Tags: answer the conflicts as the dropdown says, or ask about
     /// each, then port.
     Port,
@@ -59,22 +57,6 @@ pub(super) fn dispatch_import_action(dialog: &mut TagImportDialog, action: Impor
             }
         }
         ImportDialogAction::BrowseDestination => cx.send(ImportCommand::BrowsePortDestination),
-        ImportDialogAction::PortInto(target) => {
-            let source = dialog
-                .facts
-                .as_ref()
-                .filter(|_| dialog.facts_are_current())
-                .map(|facts| facts.path.clone());
-            cx.send(ImportCommand::PortIntoKit {
-                target,
-                source,
-                destination_base: Some(dialog.destination_base.clone()),
-                carry: PortCarry {
-                    port_from: dialog.port_from,
-                    source_kit: dialog.source_kit.clone(),
-                },
-            });
-        }
         ImportDialogAction::Port => {
             let policy = dialog.copy.conflicts;
             if let Some(review) = dialog.copy.review.as_mut() {

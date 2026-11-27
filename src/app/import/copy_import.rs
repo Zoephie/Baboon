@@ -211,6 +211,13 @@ impl CopyReview {
     }
 
     /// The first conflict still to answer.
+    /// Whether Include These would bring any of the missing tags: the
+    /// source has at least one. With none, there is nothing to choose and
+    /// Missing References is Fix Later.
+    pub(in crate::app) fn includable(&self) -> bool {
+        self.chain.iter().any(|row| row.in_source)
+    }
+
     pub(in crate::app) fn next_unanswered(&self) -> Option<usize> {
         self.items
             .iter()
@@ -297,8 +304,8 @@ pub(in crate::app) struct CopyImportDone {
 }
 
 impl CopyImportDone {
-    /// "142 ported · 3 replaced (in recovery folder) · 2 already here",
-    /// with `verb` for "ported".
+    /// "142 copied · 3 replaced (in recovery folder) · 2 already here",
+    /// with `verb` for "copied" (or "converted").
     pub(in crate::app) fn summary(&self, verb: &str) -> String {
         let mut parts = vec![format!("{} {verb}", self.copied - self.replaced.len())];
         if !self.replaced.is_empty() {
@@ -562,7 +569,7 @@ impl Baboon {
             dialog.copy.cancel = Some(cancel);
             dialog.error = None;
         }
-        self.model.status = "Importing tags".to_owned();
+        self.model.status = "Porting tags".to_owned();
         self.spawn_job(
             move || {
                 WorkerMessage::CopyImportFinished(apply_copy_import(
@@ -575,7 +582,7 @@ impl Baboon {
                     &|| job_cancel.load(std::sync::atomic::Ordering::SeqCst),
                 ))
             },
-            |error| WorkerMessage::CopyImportFinished(Err(format!("The import crashed: {error}"))),
+            |error| WorkerMessage::CopyImportFinished(Err(format!("The port crashed: {error}"))),
         );
     }
 
@@ -623,7 +630,8 @@ impl Baboon {
             .review
             .as_ref()
             .map_or(0, |review| review.references.missing.len());
-        let mut summary = done.summary(if dialog.port { "ported" } else { "imported" });
+        // Another game's tags are converted; the kit's own game's copied.
+        let mut summary = done.summary(if dialog.is_copy() { "copied" } else { "converted" });
         // A conversion's tags that couldn't come.
         let include = dialog.copy.include_missing;
         match dialog.staged().map_or(0, |staged| staged.cant_port_rows(include).len()) {
@@ -638,10 +646,7 @@ impl Baboon {
             .collect();
         dialog.copy.missing_after = done.missing;
         dialog.copy.fixed = None;
-        self.model.status = format!(
-            "{} tags: {summary}",
-            if dialog.port { "Ported" } else { "Imported" }
-        );
+        self.model.status = format!("Ported tags: {summary}");
         dialog.copy.summary = Some(summary.clone());
         // The review described the kit before the import; checking again for
         // the same source and destination would only show every tag as there.
@@ -763,8 +768,8 @@ pub(in crate::app) struct PortedFix {
 
 impl Baboon {
     /// Port Tags' destination button: a folder of this kit becomes the
-    /// destination; one in another kit of this game moves the port there.
-    pub(in crate::app) fn choose_port_destination(&mut self, ctx: &egui::Context) {
+    /// destination.
+    pub(in crate::app) fn choose_port_destination(&mut self) {
         let Some(dialog) = self.dialogs.get::<TagImportDialog>() else {
             return;
         };
@@ -778,10 +783,10 @@ impl Baboon {
         else {
             return;
         };
-        self.set_port_destination(&picked, ctx);
+        self.set_port_destination(&picked);
     }
 
-    pub(in crate::app) fn set_port_destination(&mut self, picked: &Path, ctx: &egui::Context) {
+    pub(in crate::app) fn set_port_destination(&mut self, picked: &Path) {
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
             return;
         };
@@ -795,42 +800,13 @@ impl Baboon {
             dialog.error = None;
             return;
         }
-        let kit = dialog.kit;
-        let source = dialog
-            .facts
-            .as_ref()
-            .filter(|_| dialog.facts_are_current())
-            .map(|facts| facts.path.clone());
-        // The Source pane's choices go along, as the Destination dropdown
-        // carries them, so the tags keep their own game there: another
-        // game's are still converted.
-        let carry = PortCarry {
-            port_from: dialog.port_from,
-            source_kit: dialog.source_kit.clone(),
-        };
-        let Some(index) = self.model.kit_index(kit) else {
-            return;
-        };
-        let kits = other_kits(&self.model, index);
-        let refusal = match (kit_holding(&kits, picked), source) {
-            (None, _) => Some(
-                "That folder isn't in a kit of this game that Baboon knows. Choose a folder in \
-                 this kit's tags folder, or in another kit you've opened or set up."
-                    .to_owned(),
-            ),
-            (Some((other, _)), _) if other.refusal.is_some() => other.refusal.clone(),
-            (Some(_), None) => Some("Choose the tags to port first, then where they go".to_owned()),
-            (Some((other, rel)), Some(source)) => {
-                let target = other.target.clone();
-                self.port_into_kit(target, Some(source), Some(rel), carry, ctx);
-                None
-            }
-        };
-        if let Some(refusal) = refusal
-            && let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>()
-        {
-            dialog.error = Some(refusal);
-        }
+        // Port Tags brings tags into the kit it was opened in; to port into
+        // another, it is opened there.
+        dialog.error = Some(
+            "That folder isn't in this kit. Choose a folder in its tags folder, or open \
+             Port Tags in the kit you want the tags in."
+                .to_owned(),
+        );
     }
 
     /// Fix Dependencies of Ported Tags: point the ported tags' missing
@@ -1090,7 +1066,7 @@ fn check_copy_import_job(
         });
     }
     if tags.is_empty() {
-        return Err("There are no tags to import here".into());
+        return Err("There are no tags to port here".into());
     }
     let from = if is_folder {
         layout.picked_rel()
@@ -1098,7 +1074,7 @@ fn check_copy_import_job(
         tag_path::without_extension(&layout.picked_rel()).to_owned()
     };
     if !is_folder && destination.is_empty() {
-        return Err("Enter a destination path for the imported tag".into());
+        return Err("Enter a destination path for the ported tag".into());
     }
     let mut items = kit_import::scan(tags, &from, destination, kit_root, &|| false)?;
     let exists = |root: &Path, path: &str| root.join(tag_path::to_relative(path)).is_file();
@@ -1250,7 +1226,7 @@ fn apply_copy_import(
     for (path, info) in reviewed {
         if !disk::fingerprint(path).is_ok_and(|now| now.same_contents(info)) {
             return Err(format!(
-                "{} changed after the review. Nothing was imported; check the tags again.",
+                "{} changed after the review. Nothing was ported; check the tags again.",
                 path.display()
             ));
         }
@@ -1293,7 +1269,7 @@ fn apply_copy_import(
                         base,
                         origin,
                         &relative,
-                        "replace during tag import",
+                        "replaced by Port Tags",
                         recovery::now_secs(),
                     )?);
                 }
@@ -1348,7 +1324,7 @@ fn apply_copy_import(
     if let Err(error) = applied {
         let cancelled_by_user = cancelled();
         let message = transaction.rollback(if cancelled_by_user {
-            "Import cancelled".to_owned()
+            "Port cancelled".to_owned()
         } else {
             error
         });
@@ -1358,9 +1334,9 @@ fn apply_copy_import(
             let _ = fs::remove_dir_all(tree);
         }
         return Err(if cancelled_by_user {
-            "Import cancelled; nothing was imported".to_owned()
+            "Port cancelled; nothing was ported".to_owned()
         } else {
-            message.replace("Recovery copies were retained.", "Nothing was imported.")
+            message.replace("Recovery copies were retained.", "Nothing was ported.")
         });
     }
     let (landed, landed_groups) = planned
@@ -1483,7 +1459,7 @@ mod tests {
         assert_eq!(dialog(&app).error, None);
         assert_eq!(
             dialog(&app).copy.summary.as_deref(),
-            Some("3 ported"),
+            Some("3 copied"),
         );
         for rel in [RENDER, MODEL, "objects\\props\\stocky.model"] {
             assert_eq!(fs::read(destination.path(rel)).unwrap(), fs::read(source.path(rel)).unwrap());
@@ -1924,18 +1900,18 @@ mod tests {
     }
 
     #[test]
-    fn port_tags_moves_to_another_kit_when_its_destination_is_there() {
+    fn the_destination_picker_takes_folders_in_this_kit_only() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
         review(&mut app, &source, &destination, source.path("objects"), None);
         let elsewhere = std::env::temp_dir().join("baboon-port-nowhere");
-        app.set_port_destination(&elsewhere, &ctx());
+        app.set_port_destination(&elsewhere);
         assert!(
-            dialog(&app).error.as_deref().is_some_and(|error| error.contains("isn't in a kit")),
+            dialog(&app).error.as_deref().is_some_and(|error| error.contains("isn't in this kit")),
             "{:?}",
             dialog(&app).error
         );
-        app.set_port_destination(&destination.path("levels"), &ctx());
+        app.set_port_destination(&destination.path("levels"));
         assert_eq!(dialog(&app).error, None);
         assert_eq!(dialog(&app).destination_rel, "levels");
         assert!(dialog(&app).destination_touched);
@@ -1952,7 +1928,7 @@ mod tests {
         fs::write(destination.path(MODEL), b"edited since").unwrap();
         undo(&mut app);
         let error = dialog(&app).error.clone().unwrap();
-        assert!(error.starts_with("Can't undo the import:"), "{error}");
+        assert!(error.starts_with("Can't undo the port:"), "{error}");
         assert!(error.contains("has changed since"), "{error}");
         assert_eq!(fs::read(destination.path(MODEL)).unwrap(), b"edited since");
         assert!(destination.path(RENDER).exists());

@@ -152,7 +152,7 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
                     Look::Good,
                     "Tag Compatibility",
                     &format!(
-                        "These are {} tags. They're brought across to {} as they're ported, \
+                        "These are {} tags. They're converted to {} as they're ported, \
                          and anything {} has no place for is listed below.",
                         game_name(&dialog.source_game),
                         game_name(&dialog.target_game),
@@ -733,7 +733,8 @@ fn short_note(note: &str) -> String {
     }
 }
 
-/// The destination: which kit of this game, and where in it the tags land.
+/// The destination: the kit Port Tags is in, shown not asked, and where in
+/// it the tags land.
 /// True while its path is being typed in, so the check waits for the user
 /// to finish.
 fn destination_panel(
@@ -767,17 +768,17 @@ fn destination_panel(
         .unwrap_or_default();
     let target_game = dialog.target_game.clone();
     let root = dialog.target_tags_root.clone();
-    if let Some(kit) = kit_box(
+    // The kit Port Tags was opened in: tags are ported into it, and to
+    // port into another, Port Tags is opened there.
+    kit_box(
         ui,
         "port_tags_destination_kit",
         &target_game,
         &kits,
         Some((&this_name, &root)),
         None,
-        !busy,
-    ) {
-        *action = Some(ImportDialogAction::PortInto(kit.target));
-    }
+        false,
+    );
     ui.add_space(6.0);
     let completion = cx
         .model
@@ -803,7 +804,7 @@ fn destination_panel(
             changed = edited;
             response
         },
-        "Choose a folder in this kit, or another kit's",
+        "Choose a folder in this kit",
         "Port to the top of the tags folder",
         can_clear,
     );
@@ -902,7 +903,7 @@ fn draw_review(
                 .unwrap_or_default();
             ui.label(
                 RichText::new(format!(
-                    "Bringing {what} across to {}{progress}...",
+                    "Converting {what} to {}{progress}...",
                     game_name(&dialog.target_game)
                 ))
                 .color(subtle_dark()),
@@ -981,8 +982,8 @@ fn draw_review(
         // bring across.
         match complete {
             0 => {}
-            1 => bullets.push(format!("1 tag comes across to {target_name} in full")),
-            count => bullets.push(format!("{count} tags come across to {target_name} in full")),
+            1 => bullets.push(format!("1 tag converts to {target_name} in full")),
+            count => bullets.push(format!("{count} tags convert to {target_name} in full")),
         }
         match losses {
             0 => {}
@@ -1016,7 +1017,8 @@ fn draw_review(
         tabs.push((PortTab::Conflicts, "Conflicts", conflicts, !dialog.copy.conflicts_chosen));
     }
     if missing > 0 {
-        tabs.push((PortTab::MissingReferences, "Missing References", missing, !dialog.copy.missing_chosen));
+        let waiting = !dialog.copy.missing_chosen && review.is_some_and(CopyReview::includable);
+        tabs.push((PortTab::MissingReferences, "Missing References", missing, waiting));
     }
     if cant_port > 0 {
         tabs.push((PortTab::CantPort, "Can't Port", cant_port, false));
@@ -1308,15 +1310,24 @@ fn missing_box(
     busy: bool,
 ) {
     let chain = &review.chain;
-    let including = *include;
+    // With nothing the source has, there is nothing to choose: Fix Later.
     let in_source = chain.iter().filter(|row| row.in_source).count();
+    let fixed_later = in_source == 0;
+    let including = *include && !fixed_later;
+    let shown_answered = *answered || fixed_later;
+    // A conversion's referenced tags aren't converted until Include These
+    // is chosen, and converting them takes a while.
+    let to_convert = staged.is_some_and(|staged| staged.included.is_none());
     let greyed = chain.iter().filter(|row| !row.direct).count();
     let group = |path: &str| {
         tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension))
     };
-    let hint = if !*answered {
+    let target_name = game.map_or("this kit's game", GameId::display_name);
+    let hint = if fixed_later {
+        "None of these are in the source. Baboon will offer Fix Dependencies after porting.".to_owned()
+    } else if !*answered {
         "Choose whether to port the ones the source has, or fix them later".to_owned()
-    } else if *include {
+    } else if including {
         match review.included.len() {
             0 => "None of them are in the source".to_owned(),
             1 => "1 comes from the source and is ported too".to_owned(),
@@ -1376,17 +1387,29 @@ fn missing_box(
             });
         },
         |ui| {
-            let chosen = match (*answered, *include) {
+            let chosen = match (shown_answered, including) {
                 (false, _) => CHOOSE,
                 (true, true) => INCLUDE_THESE,
                 (true, false) => FIX_LATER,
+            };
+            let include_hint = match (to_convert, in_source) {
+                (false, _) => "Port the ones the source has too".to_owned(),
+                (true, 1) => format!(
+                    "Converts the 1 the source has to {} first, then ports it too",
+                    target_name
+                ),
+                (true, count) => format!(
+                    "Converts the {count} the source has to {} first, then ports them too. \
+                     This can take a while.",
+                    target_name
+                ),
             };
             box_footer(ui, &hint, chosen, busy, |ui| {
                 if option_button(
                     ui,
                     FIX_LATER,
                     "Port without them, and fix their references afterwards",
-                    *answered && !*include,
+                    shown_answered && !including,
                     true,
                 ) {
                     *include = false;
@@ -1395,8 +1418,8 @@ fn missing_box(
                 if option_button(
                     ui,
                     INCLUDE_THESE,
-                    "Port the ones the source has too",
-                    *answered && *include,
+                    &include_hint,
+                    shown_answered && including,
                     in_source > 0,
                 ) {
                     *include = true;
@@ -1510,8 +1533,24 @@ fn cant_port_box(
     );
 }
 
-/// The tags a conversion ports without some of their fields, listed on
-/// hover: whatever the kit's game has no place for, audited or not.
+/// Where a field sits in its tag, in the Field Losses list: "variants ›
+/// voice".
+fn field_path_text(path: &str) -> String {
+    path.replace('/', " \u{203a} ")
+}
+
+/// One line of the Field Losses list: a tag, or one of the fields it loses
+/// (its index in the tag's list) while the tag is open.
+#[derive(Clone, Copy)]
+enum LossLine {
+    Tag(usize),
+    Field(usize, usize),
+}
+
+/// The tags a conversion ports without some of their fields: whatever the
+/// kit's game has no place for, audited or not. Each tag opens with its
+/// chevron to list its fields, each with the converter's reason, as Compare
+/// lists a tag's differing fields.
 fn losses_box(
     ui: &mut Ui,
     header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
@@ -1522,30 +1561,135 @@ fn losses_box(
     names: &TagNameIndex,
 ) {
     let rows = staged.loss_rows(include);
+    // Which tags are open, by path, kept while the window is.
+    let open_id = egui::Id::unique("port_tags_field_losses_open");
+    let mut open: HashSet<String> = ui.data(|data| data.get_temp(open_id)).unwrap_or_default();
+    let mut lines = Vec::new();
+    for (tag, row) in rows.iter().enumerate() {
+        lines.push(LossLine::Tag(tag));
+        if open.contains(&row.path) {
+            lines.extend((0..row.fields.len()).map(|field| LossLine::Field(tag, field)));
+        }
+    }
+    let mut toggled = None;
+    let mut all = None;
     list_box(
         ui,
         "port_tags_field_losses",
         header,
         &format!("These tags are ported without the fields {target_game} has no place for."),
-        rows.len(),
-        |ui, row| {
-            let row = &rows[row];
-            let note = match row.fields.len() {
-                1 => "1 field left behind".to_owned(),
-                count => format!("{count} fields left behind"),
-            };
-            let fields = row
-                .fields
-                .iter()
-                .map(|field| field.replace('/', " \u{203a} "))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let hover = format!("{}\nLeft behind:\n{fields}", row.path);
-            box_row(ui, path_icon(names, &row.path), game, &row.path, &note, subtle_dark(), &hover);
+        lines.len(),
+        |ui, line| match lines[line] {
+            LossLine::Tag(tag) => {
+                let row = &rows[tag];
+                let note = match row.fields.len() {
+                    1 => "1 field left behind".to_owned(),
+                    count => format!("{count} fields left behind"),
+                };
+                let is_open = open.contains(&row.path);
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::hover());
+                let chevron = egui::Rect::from_min_size(rect.min, Vec2::new(LOSS_CHEVRON_WIDTH, ROW_HEIGHT));
+                crate::app::ui_kit::paint_disclosure_chevron(ui, chevron.center(), if is_open { 1.0 } else { 0.0 });
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new().max_rect(rect.with_min_x(chevron.right())),
+                );
+                let hover = format!(
+                    "{}\n{}",
+                    row.path,
+                    if is_open { "Click to hide its fields" } else { "Click to list its fields" }
+                );
+                box_row(&mut child, path_icon(names, &row.path), game, &row.path, &note, subtle_dark(), &hover);
+                if ui.interact(rect, ui.scope_id().with(("loss_tag", tag)), Sense::click()).clicked() {
+                    toggled = Some(row.path.clone());
+                }
+            }
+            LossLine::Field(tag, field) => {
+                let lost = &rows[tag].fields[field];
+                let (rect, response) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), LOSS_FIELD_HEIGHT), Sense::hover());
+                // Striped, as Compare's rows are, and set in under the tag.
+                if field % 2 == 0 {
+                    ui.painter().rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+                }
+                let left = rect.left() + LOSS_CHEVRON_WIDTH + LOSS_FIELD_INSET;
+                let split = left + ((rect.right() - left) * 0.42).max(120.0);
+                let font = egui::TextStyle::Small.resolve(ui.style());
+                let mono = egui::FontId::monospace(font.size);
+                let path_rect = egui::Rect::from_min_max(egui::pos2(left, rect.top()), egui::pos2(split - 8.0, rect.bottom()));
+                let why_rect = egui::Rect::from_min_max(egui::pos2(split, rect.top()), egui::pos2(rect.right() - 4.0, rect.bottom()));
+                let path = field_path_text(&lost.path);
+                for (text, font, color, within) in [
+                    (path.as_str(), mono, text_dark(), path_rect),
+                    (lost.why.as_str(), font, subtle_dark(), why_rect),
+                ] {
+                    // One line, ending in an ellipsis where it runs out.
+                    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(within.width());
+                    let galley = ui.painter().layout_job(job);
+                    ui.painter().with_clip_rect(within).galley(
+                        egui::pos2(within.left(), within.center().y - galley.size().y / 2.0),
+                        galley,
+                        color,
+                    );
+                }
+                response.on_hover_text(format!("{}\n{}", path, lost.why));
+            }
         },
-        |ui| note_footer(ui, "Nothing to choose: these are ported without those fields."),
+        |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let any_open = rows.iter().any(|row| open.contains(&row.path));
+                if ui
+                    .small_button(if any_open { "Collapse All" } else { "Expand All" })
+                    .clicked()
+                {
+                    all = Some(!any_open);
+                }
+                if icon_text_button(ui, ButtonIcon::Copy, "Copy", true)
+                    .on_hover_text("Copy every tag's lost fields as tab-separated rows")
+                    .clicked()
+                {
+                    let text = std::iter::once("tag\tfield\twhy".to_owned())
+                        .chain(rows.iter().flat_map(|row| {
+                            row.fields
+                                .iter()
+                                .map(|lost| format!("{}\t{}\t{}", row.path, lost.path, lost.why))
+                        }))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    ui.copy_text(text);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Nothing to choose: these are ported without those fields.")
+                                .small()
+                                .color(subtle_dark()),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+        },
     );
+    match (toggled, all) {
+        (Some(path), _) => {
+            if !open.remove(&path) {
+                open.insert(path);
+            }
+        }
+        (None, Some(true)) => open = rows.iter().map(|row| row.path.clone()).collect(),
+        (None, Some(false)) => open.clear(),
+        (None, None) => return,
+    }
+    ui.data_mut(|data| data.insert_temp(open_id, open));
 }
+
+/// The room for a Field Losses tag's chevron.
+const LOSS_CHEVRON_WIDTH: f32 = 18.0;
+/// How far a lost field sits in from its tag's icon.
+const LOSS_FIELD_INSET: f32 = 26.0;
+/// A lost field's row: [`ROW_HEIGHT`], as the list scrolls by whole rows.
+const LOSS_FIELD_HEIGHT: f32 = ROW_HEIGHT;
 
 /// After the port: what it did, Undo, and Fix Dependencies of Ported Tags
 /// while references are left missing.
@@ -1553,6 +1697,17 @@ fn draw_done(ui: &mut Ui, dialog: &mut TagImportDialog, summary: &str, busy: boo
     panel(ui, |ui| {
         ui.label(RichText::new("\u{2714} Ported").strong().color(match_tick()));
         ui.label(summary);
+        // Undo doesn't last: say so while it is offered.
+        if dialog.copy.can_undo {
+            ui.label(
+                RichText::new(
+                    "You can undo this port (here or in the Edit menu) until your next file \
+                     change, or until Baboon closes.",
+                )
+                .small()
+                .color(subtle_dark()),
+            );
+        }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             if dialog.copy.can_undo
@@ -1609,7 +1764,7 @@ fn port_blocked(dialog: &TagImportDialog, current: bool) -> Option<String> {
         match dialog.staged() {
             None => {
                 return Some(format!(
-                    "Bringing the tags across to {} first",
+                    "Converting the tags to {} first",
                     game_name(&dialog.target_game)
                 ));
             }
@@ -1629,7 +1784,7 @@ fn port_blocked(dialog: &TagImportDialog, current: bool) -> Option<String> {
     if review.clashes() > 0 && !dialog.copy.conflicts_chosen {
         return Some("Choose what happens to the Conflicts first".to_owned());
     }
-    if !review.chain.is_empty() && !dialog.copy.missing_chosen {
+    if review.includable() && !dialog.copy.missing_chosen {
         return Some("Choose what happens to the Missing References first".to_owned());
     }
     None

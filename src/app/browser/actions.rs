@@ -1845,7 +1845,6 @@ mod tests {
                     ensure(dialog.target_tags_root == kit.root, "tags root")?;
                     ensure(dialog.destination_rel == FOLDER, format!("{:?}", dialog.destination_rel))?;
                     ensure(dialog.destination_base == FOLDER, "base")?;
-                    ensure(dialog.port, "Port Tags")?;
                     ensure(!dialog.source_game.is_empty(), "a source game is offered")
                 },
             },

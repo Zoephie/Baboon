@@ -93,13 +93,6 @@ pub(in crate::app) enum ImportCommand {
     /// Open Import Tags in another kit with `source`, from kit `from`,
     /// picked, opening that kit first if it isn't.
     CopyIntoKit { from: KitId, target: KitTarget, source: PathBuf, destination_base: Option<String> },
-    /// Port Tags' Destination set to another kit.
-    PortIntoKit {
-        target: KitTarget,
-        source: Option<PathBuf>,
-        destination_base: Option<String>,
-        carry: PortCarry,
-    },
     /// Import into containers: preview the conversion of the chosen tag.
     AnalyzeTag,
     /// Import into containers: bring the tag in.
@@ -126,13 +119,10 @@ impl Baboon {
             ImportCommand::IncludeConversion => self.include_conversion(ctx),
             ImportCommand::CancelCopy => self.cancel_copy_import(),
             ImportCommand::UndoImport => self.undo_import(),
-            ImportCommand::BrowsePortDestination => self.choose_port_destination(&ctx),
+            ImportCommand::BrowsePortDestination => self.choose_port_destination(),
             ImportCommand::FixPortedDependencies => self.fix_ported_dependencies(),
             ImportCommand::CopyIntoKit { from, target, source, destination_base } => {
                 self.copy_into_kit(from, target, source, destination_base, &ctx)
-            }
-            ImportCommand::PortIntoKit { target, source, destination_base, carry } => {
-                self.port_into_kit(target, source, destination_base, carry, ctx)
             }
             ImportCommand::AnalyzeTag => self.analyze_import_conversion(),
             ImportCommand::ConfirmTag => self.confirm_import_tag(),

@@ -497,9 +497,9 @@ fn draw_edit_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
     // Only while the last import can still be undone.
     if let Some(summary) = &menu.import_undo
         && ui
-            .button("Undo Import")
+            .button("Undo Port")
             .on_hover_text(format!(
-                "Take back the last tag import ({summary}): the tags it added are \
+                "Take back the last port ({summary}): the tags it added are \
                  removed and any it replaced are put back"
             ))
             .clicked()

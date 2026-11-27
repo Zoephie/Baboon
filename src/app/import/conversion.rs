@@ -33,7 +33,17 @@ pub(in crate::app) struct FolderConversionFileResult {
     /// What a written tag left behind that the target game has no place
     /// for, audited or not: fields and array elements, by path without
     /// element numbers, each once.
-    pub(in crate::app) left_behind: Vec<String>,
+    pub(in crate::app) left_behind: Vec<LostField>,
+}
+
+/// A field a converted tag left behind, and the converter's reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct LostField {
+    /// Its path without element numbers: "variants/voice".
+    pub(in crate::app) path: String,
+    /// Why, as the converter put it; several reasons for one field (a
+    /// flags field's bits) are joined.
+    pub(in crate::app) why: String,
 }
 
 /// A tag the run declined to write because it would lose audited data.
@@ -1019,25 +1029,40 @@ fn landing_group_for<'a>(
 /// Runtime data ("runtime queryable properties table") is left out unless
 /// it was audited: the tools rebuild it when the tag is saved or built, so
 /// listing it would put nearly every shader on the list for nothing.
-fn left_behind(report: &blam_tags::convert::TagConversionReport) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut paths = Vec::new();
+fn left_behind(report: &blam_tags::convert::TagConversionReport) -> Vec<LostField> {
+    const AUDITED: &str = "Checked field by field for these games, and there is no place for it";
+    let mut rows: HashMap<String, usize> = HashMap::new();
+    let mut fields: Vec<LostField> = Vec::new();
     let issues = report.issues.iter().filter(|issue| {
         matches!(issue.kind, ConversionIssueKind::Unsupported | ConversionIssueKind::Truncated)
             && !is_runtime_data(&issue.path)
     });
-    for path in report
+    for (path, why) in report
         .fail_closed_losses
         .iter()
-        .map(String::as_str)
-        .chain(issues.map(|issue| issue.path.as_str()))
+        .map(|path| (path.as_str(), AUDITED))
+        .chain(issues.map(|issue| (issue.path.as_str(), issue.message.as_str())))
     {
         let path = without_element_numbers(path);
-        if seen.insert(path.to_ascii_lowercase()) {
-            paths.push(path);
+        let why = why.trim();
+        match rows.get(&path.to_ascii_lowercase()) {
+            Some(&row) => {
+                // Each reason once: twelve variants losing `voice` say so once.
+                let field = &mut fields[row];
+                if !why.is_empty() && !field.why.split("; ").any(|seen| seen == why) {
+                    if !field.why.is_empty() {
+                        field.why.push_str("; ");
+                    }
+                    field.why.push_str(why);
+                }
+            }
+            None => {
+                rows.insert(path.to_ascii_lowercase(), fields.len());
+                fields.push(LostField { path, why: why.to_owned() });
+            }
         }
     }
-    paths
+    fields
 }
 
 /// Whether a field path runs through data the engine fills in itself.
@@ -1124,7 +1149,7 @@ mod tests {
         let issue = |kind, path: &str| ConversionIssue {
             kind,
             path: path.to_owned(),
-            message: String::new(),
+            message: format!("{path} has no place"),
         };
         let report = TagConversionReport {
             fail_closed_losses: vec!["animations[2]/frame events".to_owned()],
@@ -1140,8 +1165,10 @@ mod tests {
             ..TagConversionReport::default()
         };
         // The runtime table is the tools' to rebuild, so it isn't listed.
+        let fields = left_behind(&report);
+        let paths: Vec<&str> = fields.iter().map(|field| field.path.as_str()).collect();
         assert_eq!(
-            left_behind(&report),
+            paths,
             [
                 "animations/frame events",
                 "variants/voice",
@@ -1149,6 +1176,10 @@ mod tests {
                 "lights/flags",
             ]
         );
+        // Each with its reason, each reason once.
+        assert!(fields[0].why.starts_with("Checked field by field"), "{}", fields[0].why);
+        assert_eq!(fields[1].why, "variants[0]/voice has no place; variants[11]/Voice has no place");
+        assert_eq!(fields[2].why, "running camera height has no place");
         assert!(left_behind(&TagConversionReport::default()).is_empty());
     }
 

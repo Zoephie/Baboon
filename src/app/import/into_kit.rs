@@ -375,33 +375,13 @@ impl Baboon {
         let from_name = crate::app::kits::kit_strip_label(&self.model.kits[from_index]);
         let pending = PendingCopy {
             kit: from,
-            source: Some(source),
+            source,
             destination_base,
-            from_name: Some(from_name),
-            carry: None,
+            from_name,
         };
         self.open_kit_for_port(target, pending, ctx);
     }
 
-    /// Port Tags' Destination set to another kit: Port Tags opens there,
-    /// with the source and the Source pane's choices carried over.
-    pub(in crate::app) fn port_into_kit(
-        &mut self,
-        target: KitTarget,
-        source: Option<PathBuf>,
-        destination_base: Option<String>,
-        carry: PortCarry,
-        ctx: &egui::Context,
-    ) {
-        let pending = PendingCopy {
-            kit: self.model.active_kit_id(),
-            source,
-            destination_base,
-            from_name: None,
-            carry: Some(carry),
-        };
-        self.open_kit_for_port(target, pending, ctx);
-    }
 
     /// Focus kit `target`, opening it first if it isn't, then open its Port
     /// Tags with `pending`.
@@ -529,26 +509,18 @@ impl Baboon {
             // Refused (a read-only kit); the status bar says why.
             return;
         };
-        if let Some(carry) = pending.carry {
-            dialog.port_from = carry.port_from;
-            dialog.source_kit = carry.source_kit;
-        }
-        let Some(source) = pending.source else {
-            return;
-        };
-        if let Some(from_name) = pending.from_name {
-            // The source is that kit's game, whatever its layout says: copied
-            // as they are into a kit of the same game, converted into
-            // another's. The Source pane shows the kit it is in.
-            dialog.source_game = from_game.unwrap_or_else(|| dialog.target_game.clone());
-            let input = source.display().to_string();
-            dialog.copied_from = Some((input, format!("From {from_name}")));
-            if let Some(game) = GameId::from_id(&dialog.target_game) {
-                let kits = port_source_kits(&self.model, game);
-                if let Some((kit, _)) = kit_holding(&kits, &source) {
-                    dialog.port_from = PortFrom::Kit;
-                    dialog.source_kit = Some(kit.tags.clone());
-                }
+        let source = pending.source;
+        // The source is that kit's game, whatever its layout says: copied as
+        // they are into a kit of the same game, converted into another's.
+        // The Source pane shows the kit it is in.
+        dialog.source_game = from_game.unwrap_or_else(|| dialog.target_game.clone());
+        let input = source.display().to_string();
+        dialog.copied_from = Some((input, format!("From {}", pending.from_name)));
+        if let Some(game) = GameId::from_id(&dialog.target_game) {
+            let kits = port_source_kits(&self.model, game);
+            if let Some((kit, _)) = kit_holding(&kits, &source) {
+                dialog.port_from = PortFrom::Kit;
+                dialog.source_kit = Some(kit.tags.clone());
             }
         }
         self.set_import_source(source, ctx);
@@ -560,22 +532,13 @@ impl Baboon {
 pub(in crate::app) struct PendingCopy {
     /// The kit the tags come from.
     pub(in crate::app) kit: KitId,
-    /// `None` when Port Tags moves to another kit before a source is picked.
-    pub(in crate::app) source: Option<PathBuf>,
+    /// The tag or folder being ported.
+    pub(in crate::app) source: PathBuf,
     pub(in crate::app) destination_base: Option<String>,
-    /// The kit the tags are copied from, for Port to Another Kit and drops.
-    pub(in crate::app) from_name: Option<String>,
-    /// The Source pane's choices, when Port Tags moves to another kit.
-    pub(in crate::app) carry: Option<PortCarry>,
+    /// The kit the tags are copied from, as the Source pane names it.
+    pub(in crate::app) from_name: String,
 }
 
-/// The Source and Destination panes' choices, carried into another kit's
-/// Port Tags.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) struct PortCarry {
-    pub(in crate::app) port_from: PortFrom,
-    pub(in crate::app) source_kit: Option<PathBuf>,
-}
 
 #[cfg(test)]
 mod tests {
@@ -647,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn port_tags_lists_open_or_saved_kits_and_moves_into_another_with_its_choices() {
+    fn port_tags_lists_open_or_saved_kits() {
         let (source, destination) =
             (source_kit(), LooseKit::new("into-kit-destination", "halo3_mcc"));
         let mut app = two_kits(&source, &destination);
@@ -670,28 +633,6 @@ mod tests {
         let kits = kits_of_game(&app.model, game);
         assert_eq!(kits.len(), 3, "{kits:?}");
         assert_eq!(kits[2].target, KitTarget::Builtin(game));
-
-        // Choosing the other kit as the Destination moves Port Tags there,
-        // with the source and the Source pane's choices.
-        app.open_port_tags_dialog(None);
-        let carry = PortCarry {
-            port_from: PortFrom::Kit,
-            source_kit: Some(app.model.loaded_tags_root().unwrap()),
-        };
-        let picked = source.path("objects\\props");
-        app.port_into_kit(kits[1].target.clone(), Some(picked.clone()), None, carry.clone(), &ctx());
-        let moved = dialog(&app);
-        assert_eq!(moved.kit, app.model.kits[1].id);
-        assert_eq!(app.model.active_kit_id(), app.model.kits[1].id);
-        assert_eq!(
-            PortCarry {
-                port_from: moved.port_from,
-                source_kit: moved.source_kit.clone(),
-            },
-            carry
-        );
-        assert_eq!(PathBuf::from(&moved.source_input), picked);
-        assert!(moved.copied_from.is_none());
     }
 
     #[test]
@@ -916,10 +857,9 @@ mod tests {
         app.copy_once_loaded(
             PendingCopy {
                 kit: from,
-                source: Some(source.path("objects\\props\\crate.render_model")),
+                source: source.path("objects\\props\\crate.render_model"),
                 destination_base: Some("objects\\shared".to_owned()),
-                from_name: Some("Halo 3".to_owned()),
-                carry: None,
+                from_name: "Halo 3".to_owned(),
             },
             &ctx(),
         );
@@ -935,38 +875,22 @@ mod tests {
         assert!(app.import.pending_copy.is_none());
     }
 
-    /// Another game's tags being ported keep their game when the destination
-    /// folder is picked in a second kit: they used to take the first kit's
-    /// game there, and would have been copied in unconverted.
+    /// Port Tags ports into the kit it is in: a destination folder picked in
+    /// another kit is refused, and the window stays where it is.
     #[test]
-    fn a_destination_in_another_kit_keeps_the_sources_game() {
-        let odst = LooseKit::new("into-kit-odst-source", "halo3odst_mcc");
-        odst.write_mcc("objects\\props\\crate", "render_model", |_| {});
+    fn a_destination_in_another_kit_is_refused() {
         let (here, there) = (
             LooseKit::new("into-kit-h3-here", "halo3_mcc"),
             LooseKit::new("into-kit-h3-there", "halo3_mcc"),
         );
         let mut app = two_kits(&here, &there);
-        app.model
-            .prefs
-            .editing_kit_paths
-            .insert(odst.game.to_owned(), odst.root.clone());
         app.open_port_tags_dialog(None);
-        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
-            odst.path("objects\\props").display().to_string();
-        app.resolve_import_source(&ctx());
-        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
-        assert!(dialog(&app).is_conversion(), "{}", dialog(&app).source_game_note);
-
         let inside = import_tags_root(&there.root).join("objects");
-        app.set_port_destination(&inside, &ctx());
-        pump_until(&mut app, "the source to resolve there", |app| {
-            app.dialogs
-                .get::<TagImportDialog>()
-                .is_some_and(|dialog| dialog.kit == app.model.kits[1].id && !dialog.resolving)
-        });
-        let moved = dialog(&app);
-        assert_eq!(moved.source_game, "halo3odst_mcc", "{}", moved.source_game_note);
-        assert!(moved.is_conversion());
+        app.set_port_destination(&inside);
+        let dialog = dialog(&app);
+        assert_eq!(dialog.kit, app.model.kits[0].id);
+        assert_eq!(app.model.active, 0);
+        assert!(dialog.error.as_deref().is_some_and(|error| error.contains("isn't in this kit")), "{:?}", dialog.error);
+        assert!(!dialog.destination_touched);
     }
 }
