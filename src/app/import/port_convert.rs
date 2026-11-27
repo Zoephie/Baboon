@@ -882,6 +882,119 @@ mod tests {
         let picked = staged.picked.clone().expect("the weapon converted");
         assert!(picked.is_file() && picked.ends_with("rifle.weapon"), "{}", picked.display());
     }
+
+    /// Ports ODST's Engineer folder into a real Halo 3 kit as far as the
+    /// review, under each Missing References option, and prints what it
+    /// finds. Reads both kits only: nothing is written to either. Run with
+    /// `BLAM_TEST_H3EK` and `BLAM_TEST_H3ODSTEK` naming the kits' roots, and
+    /// `--ignored --nocapture`.
+    #[test]
+    #[ignore = "a probe of real kits for a person to read"]
+    fn probe_porting_odsts_engineer_into_halo_3() {
+        let (Ok(h3), Ok(odst)) = (std::env::var("BLAM_TEST_H3EK"), std::env::var("BLAM_TEST_H3ODSTEK")) else {
+            return;
+        };
+        let h3 = PathBuf::from(h3).join("tags");
+        let odst = PathBuf::from(odst).join("tags");
+        let folder = std::env::var("BABOON_PROBE_FOLDER").unwrap_or_else(|_| r"objects\characters\engineer".to_owned());
+        let names = TagNameIndex::load_game(&locate_definitions_root(), GameId::Halo3).unwrap();
+        let entries = crate::core::source::scan_folder_subtree_entries(&h3, Path::new("globals"), &names).unwrap();
+        let mut app = app();
+        app.install_loaded_source(crate::app::LoadedSourceData {
+            label: "H3EK".to_owned(),
+            source: TagSource::LooseFolder {
+                root: h3.clone(),
+                game: Some(GameId::Halo3),
+                definitions_root: locate_definitions_root(),
+            },
+            names,
+            game: Some(GameId::Halo3),
+            entries: entries.clone(),
+            tree: crate::core::source::build_folder_directory_tree(&h3).unwrap(),
+            group_tree: crate::core::source::build_group_tree(&entries),
+            all_entries: entries,
+            reverse_dependencies: None,
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: true,
+            chosen_kit_layout: None,
+        });
+        app.model.prefs.editing_kit_paths.insert("halo3odst_mcc".to_owned(), odst.clone());
+        app.open_port_tags_dialog(None);
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
+            odst.join(tag_path::to_relative(&folder)).display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        {
+            let dialog = app.dialogs.get_mut::<TagImportDialog>().unwrap();
+            println!("source game {:?} -> {:?}; destination {:?}", dialog.source_game, dialog.target_game, dialog.copy_destination());
+        }
+        let started = std::time::Instant::now();
+        app.stage_conversion(&ctx());
+        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+        println!("converted in {:.1}s, error {:?}", started.elapsed().as_secs_f32(), dialog(&app).error);
+        let staged = dialog(&app).staged().unwrap();
+        println!(
+            "in full {}, with fields left behind {}, can't port {}",
+            staged.complete_count(false),
+            staged.loss_rows(false).len(),
+            staged.cant_port_rows(false).len()
+        );
+        for row in staged.cant_port_rows(false) {
+            println!("  can't port {} - {}", row.path, row.why);
+        }
+        for row in staged.loss_rows(false) {
+            println!("  loses {} field(s): {}", row.fields.len(), row.path);
+        }
+        let review = |app: &mut Baboon, label: &str| {
+            app.check_copy_import();
+            pump_until(app, "the review", |app| !dialog(app).copy.checking);
+            let dialog = dialog(app);
+            println!("\n== {label} == error {:?}", dialog.error);
+            let Some(review) = dialog.copy.review.as_ref() else { return };
+            let clashes = review.items.iter().filter(|item| item.clash.needs_choice()).count();
+            let identical = review.items.iter().filter(|item| matches!(item.clash, crate::core::kit_import::Clash::Identical)).count();
+            println!(
+                "tags {}, conflicts {clashes}, identical {identical}, included {}, missing rows {} ({} in the source), still missing {}",
+                review.items.len(),
+                review.included.len(),
+                review.chain.len(),
+                review.chain.iter().filter(|row| row.in_source).count(),
+                review.references.missing.len(),
+            );
+            for item in review.items.iter().filter(|item| item.clash.needs_choice()) {
+                println!("  conflict {}", item.target_rel);
+            }
+            for row in review.chain.iter().take(400) {
+                let lands = review.included.iter().find(|tag| key_identity(&tag.from) == key_identity(&row.path));
+                match lands {
+                    Some(tag) if tag.to != tag.from => println!("  included {} -> {}", tag.from, tag.to),
+                    Some(tag) => println!("  included {}", tag.from),
+                    None => println!("  missing {} ({})", row.path, if row.in_source { "in the source" } else { "not in the source" }),
+                }
+            }
+        };
+        review(&mut app, "Fix Later");
+        {
+            let state = &mut app.dialogs.get_mut::<TagImportDialog>().unwrap().copy;
+            state.include_missing = true;
+            state.missing_chosen = true;
+        }
+        let started = std::time::Instant::now();
+        app.include_conversion(&ctx());
+        pump_until(&mut app, "the referenced tags", |app| !dialog(app).is_including());
+        println!("\nconverted the referenced tags in {:.1}s, error {:?}", started.elapsed().as_secs_f32(), dialog(&app).error);
+        if let Some(part) = dialog(&app).staged().and_then(|staged| staged.included.as_ref()) {
+            println!("referenced: in full {}, with losses {}, can't port {}", part.complete, part.losses.len(), part.cant_port.len());
+            for row in &part.cant_port {
+                println!("  can't port {} - {}", row.path, row.why);
+            }
+        }
+        review(&mut app, "Include at Matching Paths");
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().copy.include_place =
+            crate::app::import::copy_import::IncludePlace::Alongside;
+        review(&mut app, "Include Alongside");
+    }
 }
 
 

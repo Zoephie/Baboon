@@ -136,7 +136,9 @@ The dropdown at the bottom decides what happens to them:
 
   Where two tags would then land on one path, or on a ported tag, each
   keeps its whole path under the Destination instead. Tags the game looks
-  for by path, its globals, stay at matching paths; hover one to see why.
+  for by path stay at matching paths; hover one to see why. These are its
+  globals, and the shader templates (`shaders\shader_templates\…`, with
+  their pixel and vertex shaders) named after a shader's options.
 
 The Include options are only available when the source has at least one of
 the missing tags; with none, Fix Later is chosen for you. Either way, a tag

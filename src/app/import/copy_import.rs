@@ -1279,7 +1279,7 @@ fn place_included(
     let Some((from, to)) = beside else {
         return kit_import::scan(extra, "", "", kit_root, &|| false);
     };
-    let fixed = |tag: &SourceTag| names.name_for(tag.group_tag).is_some_and(|name| name.contains("globals"));
+    let fixed = |tag: &SourceTag| names.name_for(tag.group_tag).is_some_and(stays_at_its_path);
     let from_key = key_identity(from);
     let within = |tag: &SourceTag| !from_key.is_empty() && tag_path::is_within(&key_identity(&tag.rel), &from_key);
     let (stay, moving): (Vec<_>, Vec<_>) = extra.into_iter().partition(fixed);
@@ -1315,6 +1315,15 @@ fn place_included(
     }
     placed.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
     Ok(placed)
+}
+
+/// Whether tags of group `name` are found by the game at a path of its own
+/// making, so Include Alongside leaves them at matching paths: globals, and
+/// the shader templates Halo 3 on names after a shader's options
+/// (`shaders\shader_templates\_0_1_0_2_1_0_5_3_0_0`) with their compiled
+/// pixel and vertex shaders.
+fn stays_at_its_path(name: &str) -> bool {
+    name.contains("globals") || matches!(name, "render_method_template" | "pixel_shader" | "vertex_shader")
 }
 
 /// Tag path `rel` beside folder `folder`, less the folders it shares with
@@ -2056,6 +2065,9 @@ mod tests {
             tag("effects\\crate\\splinters\\chip", "effect"),
             // Would land on a ported tag, so keeps its path.
             tag("objects\\big", "bitmap"),
+            // Found by the game at its own path.
+            tag("shaders\\shader_templates\\_0_1_0_2_1_0_5_3_0_0", "render_method_template"),
+            tag("shaders\\shader_templates\\_0_1_0_2_1_0_5_3_0_0", "pixel_shader"),
         ];
         // A single tag, objects\crate\crate.model, ported as mods\crate\big.
         let beside = ("objects\\crate".to_owned(), "mods\\crate".to_owned());
@@ -2074,6 +2086,14 @@ mod tests {
                 ("objects\\crate\\crate.render_model", "mods\\crate\\crate.render_model"),
                 ("objects\\shared\\wood.bitmap", "mods\\crate\\shared\\wood.bitmap"),
                 ("objects\\trim\\edge.bitmap", "mods\\crate\\objects\\trim\\edge.bitmap"),
+                (
+                    "shaders\\shader_templates\\_0_1_0_2_1_0_5_3_0_0.pixel_shader",
+                    "shaders\\shader_templates\\_0_1_0_2_1_0_5_3_0_0.pixel_shader",
+                ),
+                (
+                    "shaders\\shader_templates\\_0_1_0_2_1_0_5_3_0_0.render_method_template",
+                    "shaders\\shader_templates\\_0_1_0_2_1_0_5_3_0_0.render_method_template",
+                ),
                 ("trim\\edge.bitmap", "mods\\crate\\trim\\edge.bitmap"),
             ]
         );
