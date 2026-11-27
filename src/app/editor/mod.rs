@@ -162,7 +162,7 @@ pub(in crate::app) fn view_tab_button(
     label: &str,
     selected: bool,
 ) -> egui::Response {
-    view_tab_button_optional_icon(ui, Some(icon), label, selected)
+    view_tab_button_optional_icon(ui, Some(icon), label, None, selected)
 }
 
 pub(in crate::app) fn view_text_tab_button(
@@ -170,18 +170,34 @@ pub(in crate::app) fn view_text_tab_button(
     label: &str,
     selected: bool,
 ) -> egui::Response {
-    view_tab_button_optional_icon(ui, None, label, selected)
+    view_tab_button_optional_icon(ui, None, label, None, selected)
+}
+
+/// A text view tab with a count after its label, in the selection colour.
+pub(in crate::app) fn view_counted_tab_button(
+    ui: &mut Ui,
+    label: &str,
+    count: usize,
+    selected: bool,
+) -> egui::Response {
+    view_tab_button_optional_icon(ui, None, label, Some(count), selected)
 }
 
 fn view_tab_button_optional_icon(
     ui: &mut Ui,
     icon: Option<ButtonIcon>,
     label: &str,
+    count: Option<usize>,
     selected: bool,
 ) -> egui::Response {
     const PADDING_X: f32 = 20.0;
     const PADDING_Y: f32 = 10.0;
+    const COUNT_GAP: f32 = 8.0;
     let font_id = egui::TextStyle::Button.resolve(ui.style());
+    let count = count.map(|count| {
+        ui.painter().layout_no_wrap(count.to_string(), font_id.clone(), ui.visuals().selection.stroke.color)
+    });
+    let count_width = count.as_ref().map_or(0.0, |count| COUNT_GAP + count.size().x);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font_id, text_dark());
@@ -192,7 +208,7 @@ fn view_tab_button_optional_icon(
         0.0
     };
     let size = Vec2::new(
-        PADDING_X * 2.0 + icon_width + galley.size().x,
+        PADDING_X * 2.0 + icon_width + galley.size().x + count_width,
         PADDING_Y * 2.0 + content_height,
     );
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -217,7 +233,7 @@ fn view_tab_button_optional_icon(
             .hline(rect.x_range(), rect.bottom() - stroke.width / 2.0, stroke);
     }
 
-    let content_width = icon_width + galley.size().x;
+    let content_width = icon_width + galley.size().x + count_width;
     let content_rect = egui::Align2::CENTER_CENTER
         .align_size_within_rect(Vec2::new(content_width, content_height), rect);
     let icon_rect = egui::Rect::from_min_size(
@@ -237,7 +253,12 @@ fn view_tab_button_optional_icon(
     let text_pos = egui::Align2::LEFT_CENTER
         .align_size_within_rect(galley.size(), text_rect)
         .min;
+    let label_right = text_pos.x + galley.size().x;
     ui.painter().galley(text_pos, galley, color);
+    if let Some(count) = count {
+        let pos = egui::pos2(label_right + COUNT_GAP, text_pos.y);
+        ui.painter().galley(pos, count, ui.visuals().selection.stroke.color);
+    }
     response
 }
 

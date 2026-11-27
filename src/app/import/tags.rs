@@ -22,31 +22,11 @@ pub(in crate::app) struct ImportSourceFacts {
     /// Files that do not. Shown because "0 tags" and "0 files" are different
     /// mistakes: the first is the wrong folder, the second is a typo.
     pub(in crate::app) skipped_files: usize,
-    /// The group of a single-file source, for naming the destination.
-    pub(in crate::app) group_tag: Option<u32>,
     /// The profile this reads as, and the sentence explaining how that was
     /// decided. `None` when nothing identified it and the user has to say.
     pub(in crate::app) detected_game: Option<(String, String)>,
     /// What the source's tag paths are relative to, for a same-game copy.
     pub(in crate::app) layout: crate::core::kit_import::SourceLayout,
-}
-
-/// Size and modification time of the file a preview was built from.
-///
-/// Cheaper than re-hashing the tag and it answers the same question — has the
-/// file moved on since the preview? A stat is enough because the gap being
-/// guarded is one user's Analyze-then-Import, not a hostile writer.
-pub(in crate::app) type SourceStamp = (u64, Option<std::time::SystemTime>);
-
-/// A converted single tag on its way back to the UI thread.
-///
-/// `losses` is non-empty when the default policy refused it — the tag is here,
-/// converted, and waiting on whether that loss is acceptable.
-pub(in crate::app) struct ImportAnalysis {
-    pub(in crate::app) draft: TagConversionDraft,
-    pub(in crate::app) stamp: Option<SourceStamp>,
-    pub(in crate::app) losses: Vec<String>,
-    pub(in crate::app) refusal: Option<String>,
 }
 
 /// Built [`NativeTemplateIndex`]es, one per game, kept between imports.
@@ -104,7 +84,6 @@ pub(in crate::app) enum ConversionOutcome {
     /// so; `refusal` is the sentence explaining what the default objected to.
     Lossy {
         draft: Box<TagConversionDraft>,
-        refusal: String,
     },
     /// Could not be converted at all, at any loss.
     Failed(String),
@@ -167,7 +146,6 @@ pub(in crate::app) fn convert_tag_outcome(
         // missing rather than the tag being unconvertible.
         Ok(draft) if !draft.report.fail_closed_losses.is_empty() => ConversionOutcome::Lossy {
             draft: Box::new(draft),
-            refusal,
         },
         // Succeeded with nothing recorded as lost, which means the first attempt
         // failed for some other reason that the second happened not to hit. Trust
@@ -274,26 +252,9 @@ pub(in crate::app) struct TagImportDialog {
     /// nothing re-seeds it. Picking a different source should still update a
     /// destination Baboon chose; it must never overwrite one the user chose.
     pub(in crate::app) destination_touched: bool,
-    pub(in crate::app) analyzing: bool,
-    /// Whether the analysis now running is the first half of an import, rather
-    /// than a preview being refreshed on its own.
-    pub(in crate::app) write_when_analyzed: bool,
-    pub(in crate::app) draft: Option<TagConversionDraft>,
-    /// Audited fields this tag gives up, when the default policy refused it and
-    /// the user has not yet said whether to accept. Non-empty means the dialog is
-    /// asking a question and nothing has been written.
-    pub(in crate::app) pending_losses: Vec<String>,
-    /// Why the default refused, kept beside the losses so the question can be
-    /// asked in the converter's own words rather than a paraphrase.
-    pub(in crate::app) pending_refusal: Option<String>,
-    /// What the completed single-tag import wrote. Keeps the window up with its
-    /// report afterwards, the way the folder import does, instead of closing on
-    /// success and leaving the outcome only in the status bar.
-    pub(in crate::app) written: Option<String>,
-    pub(in crate::app) draft_stamp: Option<SourceStamp>,
     pub(in crate::app) running: bool,
+    /// How far a conversion being staged has got.
     pub(in crate::app) progress: Option<FolderConversionProgress>,
-    pub(in crate::app) report: Option<FolderConversionReport>,
     pub(in crate::app) error: Option<String>,
     /// A source already of the kit's game is copied rather than converted.
     pub(in crate::app) copy: CopyImport,
@@ -315,45 +276,13 @@ pub(in crate::app) struct TagImportDialog {
 }
 
 impl TagImportDialog {
-    /// The absolute file a single-tag import would write, once the target
-    /// extension is known. `None` until the conversion has been analyzed —
-    /// the extension comes from the target group, not the source file.
-    pub(in crate::app) fn single_output(&self) -> Option<PathBuf> {
-        let draft = self.draft.as_ref()?;
-        single_output_path(
-            &self.target_tags_root,
-            &self.destination_rel,
-            &draft.target_extension,
-        )
-    }
-
-    /// The root a folder import would write under.
-    pub(in crate::app) fn folder_output_root(&self) -> Option<PathBuf> {
-        let relative = normalize_import_rel(&self.destination_rel);
-        if relative.is_empty() {
-            return None;
-        }
-        Some(self.target_tags_root.join(tag_path::to_relative(&relative)))
-    }
-
-    pub(in crate::app) fn source_is_folder(&self) -> bool {
-        self.facts.as_ref().is_some_and(|facts| facts.is_folder)
-    }
-
     /// Whether the resolved facts still describe what is in the path box.
     pub(in crate::app) fn facts_are_current(&self) -> bool {
         self.facts.is_some() && self.resolved_input == normalize_import_input(&self.source_input)
     }
 
     /// Drop everything derived from the source, leaving the path and destination.
-    /// Called whenever the source or the profile changes: a draft belongs to the
-    /// exact pair it was made from.
     fn invalidate_analysis(&mut self) {
-        self.draft = None;
-        self.draft_stamp = None;
-        self.pending_losses.clear();
-        self.pending_refusal = None;
-        self.report = None;
         self.error = None;
     }
 }
@@ -390,27 +319,6 @@ pub(in crate::app) fn seeded_destination(base: &str, source: &Path, is_folder: b
     .and_then(|name| name.to_str())
     .unwrap_or_default();
     normalize_import_rel(&tag_path::join(base, leaf))
-}
-
-/// Where a single imported tag is written.
-///
-/// The extension comes from the *target* group, never the source file: an H3
-/// `shader` becomes an H4 `.material`, and a Reach `contrail` an H3
-/// `.contrail_system`. `set_extension` rather than a push also means a user who
-/// pasted `rifle.weapon` out of habit gets `rifle.<target>` instead of
-/// `rifle.weapon.<target>`.
-pub(in crate::app) fn single_output_path(
-    tags_root: &Path,
-    destination_rel: &str,
-    target_extension: &str,
-) -> Option<PathBuf> {
-    let relative = normalize_import_rel(destination_rel);
-    if relative.is_empty() {
-        return None;
-    }
-    let mut output = tags_root.join(tag_path::to_relative(&relative));
-    output.set_extension(target_extension);
-    Some(output)
 }
 
 /// The four paths the folder worker wants, from the two the user gave.
@@ -498,21 +406,12 @@ impl Baboon {
         }
     }
 
-    /// Open Import Tags for the active kit, to convert another game's tags.
-    /// `destination_rel` pre-fills the destination from a right-clicked
-    /// folder. A kit nothing converts into gets Port Tags instead.
-    pub(in crate::app) fn open_tag_import_dialog(&mut self, destination_rel: Option<String>) {
-        self.open_tags_dialog(destination_rel, false);
-    }
-
-    /// Open Port Tags for the active kit, to bring in tags of its own game
-    /// from another kit or a download, copied as they are.
+    /// Open Port Tags for the active kit, to bring in tags from another kit
+    /// or a download: its own game's copied as they are, another game's
+    /// converted. `destination_rel` pre-fills the destination from a
+    /// right-clicked folder.
     pub(in crate::app) fn open_port_tags_dialog(&mut self, destination_rel: Option<String>) {
-        self.open_tags_dialog(destination_rel, true);
-    }
-
-    fn open_tags_dialog(&mut self, destination_rel: Option<String>, port: bool) {
-        let title = if port { "Port Tags" } else { "Import Tags" };
+        let title = "Port Tags";
         if self.refuse_read_only_edit(self.model.active) {
             return;
         }
@@ -524,19 +423,7 @@ impl Baboon {
             self.model.status = format!("{title} needs a loaded tags folder");
             return;
         };
-        // Another game's tags are converted; this game's are ported, so
-        // every kit can take tags in, whatever converts into it.
-        let conversion = import_sources_for(&target_game).first().map(|game| (*game).to_owned());
-        let port = port || conversion.is_none();
-        let source_game = match conversion {
-            Some(game) if !port => game,
-            _ => target_game.clone(),
-        };
-        let note = if port {
-            String::new()
-        } else {
-            "Choose a source, and Baboon will work out which game it is from".to_owned()
-        };
+        let source_game = target_game.clone();
         let base = destination_rel
             .map(|rel| normalize_import_rel(&rel))
             .unwrap_or_default();
@@ -550,24 +437,16 @@ impl Baboon {
             resolving: false,
             facts: None,
             source_game,
-            source_game_note: note,
+            source_game_note: String::new(),
             destination_rel: base.clone(),
             destination_base: base,
             destination_touched: false,
-            analyzing: false,
-            write_when_analyzed: false,
-            draft: None,
-            pending_losses: Vec::new(),
-            pending_refusal: None,
-            written: None,
-            draft_stamp: None,
             running: false,
             progress: None,
-            report: None,
             error: None,
             copy: CopyImport::default(),
             copied_from: None,
-            port,
+            port: true,
             port_from: PortFrom::default(),
             source_kit: None,
             source_rel: String::new(),
@@ -727,37 +606,29 @@ impl Baboon {
                     .filter(|(source, _)| normalize_import_input(source) == dialog.resolved_input)
                     .map(|(_, note)| note.clone());
                 if let Some(note) = copied_from {
-                    dialog.source_game = dialog.target_game.clone();
+                    // Its game was set from the kit it came from.
                     dialog.source_game_note = note;
+                } else if dialog.port_from.is_kit() && dialog.source_kit.is_some() {
+                    // Picked in a kit: the tags are that kit's game, which
+                    // the Source pane set.
                 } else if let Some((game, note)) = facts.detected_game.clone() {
-                    // Tags of the kit's own game are ported, so Import Tags
-                    // becomes Port Tags. Port Tags keeps another game's and
-                    // offers Import Tags, which converts them.
-                    if game == dialog.target_game {
-                        dialog.port = true;
-                    }
+                    // Another game's tags are converted as they're ported.
                     dialog.source_game = game;
                     dialog.source_game_note = note;
-                } else if dialog.port {
+                } else {
                     dialog.source_game = dialog.target_game.clone();
                     dialog.source_game_note = format!(
                         "Couldn't tell which game these are from, so they're taken as {}",
                         dialog.target_game
                     );
-                } else {
-                    dialog.source_game_note =
-                        "Could not tell which game this is from — choose the source profile"
-                            .to_owned();
                 }
                 // Land the source under the folder this was raised on, keeping
-                // its own name — the answer the user would have typed. Skipped
-                // once they have edited the destination themselves.
+                // its own name, or at the path it has in its own kit: the
+                // answer the user would have typed, whichever game the tags
+                // are. Skipped once they have edited the destination
+                // themselves.
                 if !dialog.destination_touched {
-                    dialog.destination_rel = if dialog.is_copy() {
-                        dialog.copy_seed(&facts.layout, facts.is_folder)
-                    } else {
-                        seeded_destination(&dialog.destination_base, &facts.path, facts.is_folder)
-                    };
+                    dialog.destination_rel = dialog.copy_seed(&facts.layout, facts.is_folder);
                 }
                 dialog.facts = Some(facts);
             }
@@ -767,141 +638,6 @@ impl Baboon {
             }
         }
         true
-    }
-
-    /// Convert a single-tag source, and write it when the caller asked to.
-    ///
-    /// Analysis and the write are one action because they are one intention:
-    /// nothing between them needs a decision from the user, and making them
-    /// press a button to find out what a button would do is a step that only
-    /// exists because the code has two phases. The report still appears — after,
-    /// beside the result, which is where the folder import already puts it.
-    pub(in crate::app) fn analyze_tag_import(&mut self, write_when_done: bool) {
-        let Some(dialog) = self.dialogs.get::<TagImportDialog>() else {
-            return;
-        };
-        if dialog.analyzing || dialog.running {
-            return;
-        }
-        let Some(facts) = dialog.facts.as_ref().filter(|facts| !facts.is_folder) else {
-            return;
-        };
-        let Some(group_tag) = facts.group_tag else {
-            return;
-        };
-        // The kit's own game is copied, never converted (see `copy_import`).
-        if dialog.is_copy() {
-            return;
-        }
-        let path = facts.path.clone();
-        let source_game = dialog.source_game.clone();
-        let target_game = dialog.target_game.clone();
-        let target_tags_root = dialog.target_tags_root.clone();
-        let definitions_root = locate_definitions_root();
-        // Hand the cache to the worker and take it back with the result. A move
-        // rather than a share: an index memoises through a `RefCell`, so it is
-        // `Send` but not `Sync`, and only one analysis runs at a time.
-        let mut cache = self.import.native_template_cache.take().unwrap_or_default();
-        let mut kit_roots: HashMap<String, PathBuf> = self
-            .model.prefs
-            .editing_kit_paths
-            .iter()
-            .map(|(game, root)| (game.clone(), import_tags_root(root)))
-            .collect();
-        // The destination kit is the one that is definitely open, whether or not
-        // it is the one configured in Settings.
-        kit_roots.insert(target_game.clone(), target_tags_root.clone());
-        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-            dialog.analyzing = true;
-            dialog.write_when_analyzed = write_when_done;
-            dialog.invalidate_analysis();
-        }
-        self.spawn_job(move || {
-            let stamp = source_stamp(&path);
-            let mut analyze = || -> Result<_, String> {
-                let tag = crate::core::source::read_tag_at_path(
-                    &path,
-                    GameId::from_id(&source_game),
-                    Some(&definitions_root),
-                    group_tag,
-                )
-                .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-                match convert_tag_outcome(
-                    &tag,
-                    &source_game,
-                    &target_game,
-                    &definitions_root,
-                    &kit_roots,
-                    &mut cache,
-                ) {
-                    ConversionOutcome::Clean(draft) => Ok((draft, Vec::new(), None)),
-                    ConversionOutcome::Lossy { draft, refusal } => {
-                        let losses = draft.report.fail_closed_losses.clone();
-                        Ok((*draft, losses, Some(refusal)))
-                    }
-                    ConversionOutcome::Failed(error) => Err(error),
-                }
-            };
-            let result = analyze();
-            WorkerMessage::ImportAnalysisFinished {
-                result: result.map(|(draft, losses, refusal)| ImportAnalysis {
-                    draft,
-                    stamp,
-                    losses,
-                    refusal,
-                }),
-                templates: cache,
-            }
-        // The template cache went down with the job; it is only a cache.
-        }, |_| WorkerMessage::ImportAnalysisFinished {
-            result: Err("The conversion crashed while analyzing this tag".to_owned()),
-            templates: NativeTemplateCache::default(),
-        });
-    }
-
-    pub(in crate::app) fn handle_import_analysis_finished(
-        &mut self,
-        result: Result<ImportAnalysis, String>,
-        templates: NativeTemplateCache,
-        ctx: &egui::Context,
-    ) -> bool {
-        self.import.native_template_cache = Some(templates);
-        let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
-            return false;
-        };
-        dialog.analyzing = false;
-        let write = std::mem::take(&mut dialog.write_when_analyzed);
-        let analysis = match result {
-            Ok(analysis) => analysis,
-            Err(error) => {
-                dialog.draft = None;
-                dialog.draft_stamp = None;
-                dialog.error = Some(error);
-                return true;
-            }
-        };
-        let lossy = !analysis.losses.is_empty();
-        dialog.draft = Some(analysis.draft);
-        dialog.draft_stamp = analysis.stamp;
-        dialog.pending_losses = analysis.losses;
-        dialog.pending_refusal = analysis.refusal;
-        dialog.error = None;
-        // A tag that gives up audited data is never written on the strength of
-        // the Import click alone. The click asked for the tag; it did not answer
-        // a question the user had not been shown yet.
-        if write && !lossy {
-            self.write_single_tag_import(ctx);
-        }
-        true
-    }
-
-    /// Write the tag the user was shown the cost of, having accepted it.
-    pub(in crate::app) fn accept_import_losses(&mut self, ctx: &egui::Context) {
-        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-            dialog.pending_losses.clear();
-            dialog.pending_refusal = None;
-        }
-        self.write_single_tag_import(ctx);
     }
 
     /// Run the import.
@@ -914,239 +650,10 @@ impl Baboon {
         let Some(dialog) = self.dialogs.get::<TagImportDialog>() else {
             return;
         };
-        if dialog.running || dialog.analyzing || dialog.resolving {
+        if dialog.running || dialog.resolving {
             return;
         }
-        if dialog.is_copy() {
-            self.begin_copy_import();
-            return;
-        }
-        let folder = dialog.source_is_folder();
-        // A new file operation: the last import can no longer be undone.
-        self.forget_import_undo();
-        if folder {
-            self.begin_folder_tag_import();
-        } else {
-            // One action: convert, then write what came out. The analysis runs
-            // on a worker and the write follows in its completion handler.
-            self.analyze_tag_import(true);
-        }
-    }
-
-    fn write_single_tag_import(&mut self, ctx: &egui::Context) {
-        if self.refuse_read_only_tag_import() {
-            return;
-        }
-        let Some(dialog) = self.dialogs.get::<TagImportDialog>() else {
-            return;
-        };
-        let Some(facts) = dialog.facts.as_ref() else {
-            return;
-        };
-        if dialog.draft.is_none() {
-            if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-                dialog.error = Some("Analyze the conversion first".to_owned());
-            }
-            return;
-        }
-        // The preview was built from bytes on disk; those bytes are not ours and
-        // may have moved on. Refuse rather than write from a stale reading.
-        if source_stamp(&facts.path) != dialog.draft_stamp {
-            if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-                dialog.invalidate_analysis();
-                dialog.error = Some(
-                    "The source file changed after it was analyzed. Analyze the conversion again."
-                        .to_owned(),
-                );
-            }
-            return;
-        }
-        let Some(output) = dialog.single_output() else {
-            if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-                dialog.error = Some("Enter a destination path for the imported tag".to_owned());
-            }
-            return;
-        };
-        let target_tags_root = dialog.target_tags_root.clone();
-        if !normalize_conversion_path(&output)
-            .starts_with(normalize_conversion_path(&target_tags_root))
-        {
-            if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-                dialog.error = Some("The destination escapes this kit's tags folder".to_owned());
-            }
-            return;
-        }
-        let dependency_schema = locate_definitions_root()
-            .join(&dialog.target_game)
-            .join("tag_dependency_list.json");
-        let result = (|| {
-            let dialog = self
-                .dialogs
-                .get_mut::<TagImportDialog>()
-                .expect("import dialog checked above");
-            let draft = dialog.draft.as_mut().expect("draft checked above");
-            let companion_outputs =
-                prepare_companion_outputs(draft, &output, &target_tags_root, &dependency_schema)?;
-            for path in companion_outputs.iter().chain(std::iter::once(&output)) {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent).map_err(|error| {
-                        format!("Could not create {}: {error}", parent.display())
-                    })?;
-                }
-            }
-            for (companion, path) in draft.companion_tags.iter().zip(&companion_outputs) {
-                companion
-                    .tag
-                    .write_atomic(path)
-                    .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
-            }
-            draft
-                .tag
-                .write_atomic(&output)
-                .map_err(|error| format!("Could not save {}: {error}", output.display()))?;
-            Ok::<usize, String>(companion_outputs.len())
-        })();
-        match result {
-            Ok(companion_count) => {
-                let summary = if companion_count == 0 {
-                    format!("Imported {}", output.display())
-                } else {
-                    format!(
-                        "Imported {} and {companion_count} companion tag(s)",
-                        output.display()
-                    )
-                };
-                self.model.status = summary.clone();
-                let kit = self
-                    .dialogs
-                    .get::<TagImportDialog>()
-                    .map(|dialog| dialog.kit);
-                if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-                    dialog.written = Some(summary);
-                    dialog.error = None;
-                }
-                if let Some(kit) = kit {
-                    self.refresh_after_import(kit, ctx);
-                    self.reveal_converted(kit, std::slice::from_ref(&output), ctx);
-                }
-            }
-            Err(error) => {
-                if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-                    dialog.error = Some(error);
-                }
-            }
-        }
-    }
-
-    fn begin_folder_tag_import(&mut self) {
-        self.run_folder_tag_import(false, None);
-    }
-
-    /// Write the tags a previous run held back, now that their loss is accepted.
-    ///
-    /// Restricted to exactly those files rather than re-running the folder: the
-    /// rest are already written, and redoing them would be minutes of work to
-    /// reach the same bytes.
-    pub(in crate::app) fn accept_held_back_imports(&mut self) {
-        let held = self
-            .dialogs
-            .get::<TagImportDialog>()
-            .and_then(|dialog| dialog.report.as_ref())
-            .map(|report| {
-                report
-                    .held_back
-                    .iter()
-                    .map(|entry| entry.key.clone())
-                    .collect::<HashSet<String>>()
-            })
-            .unwrap_or_default();
-        if held.is_empty() {
-            return;
-        }
-        self.run_folder_tag_import(true, Some(held));
-    }
-
-    fn run_folder_tag_import(&mut self, accept_loss: bool, only: Option<HashSet<String>>) {
-        if self.refuse_read_only_tag_import() {
-            return;
-        }
-        let Some(dialog) = self.dialogs.get::<TagImportDialog>() else {
-            return;
-        };
-        let Some(facts) = dialog.facts.as_ref().filter(|facts| facts.is_folder) else {
-            return;
-        };
-        // The kit's own game is copied, never converted (see `copy_import`).
-        if dialog.is_copy() {
-            return;
-        }
-        let plan = match plan_folder_import(
-            &facts.path,
-            &dialog.target_tags_root,
-            &dialog.destination_rel,
-        ) {
-            Ok(plan) => plan,
-            Err(error) => {
-                if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-                    dialog.error = Some(error);
-                }
-                return;
-            }
-        };
-        let definitions_root = locate_definitions_root();
-        let source = TagSource::LooseFolder {
-            root: plan.source_root,
-            game: GameId::from_id(&dialog.source_game),
-            definitions_root: definitions_root.clone(),
-        };
-        let names = self
-            .model.source()
-            .map(|source| source.names.clone())
-            .unwrap_or_else(|| TagNameIndex::load_from_definitions(&definitions_root));
-        let job = FolderConversionJob {
-            source,
-            names,
-            scope: FolderConversionScope::LooseSubtree {
-                source_rel_path: plan.source_rel_path,
-                destination_label: plan.destination_label,
-                destination_parent: plan.destination_parent,
-            },
-            source_game: dialog.source_game.clone(),
-            target_game: dialog.target_game.clone(),
-            target_tags_root: dialog.target_tags_root.clone(),
-            kit_roots: self
-                .model.prefs
-                .editing_kit_paths
-                .iter()
-                .map(|(game, root)| (game.clone(), import_tags_root(root)))
-                .collect(),
-            accept_loss,
-            replace: ReplacePolicy::Always,
-            only,
-            // Nothing offers to cancel a loose-folder import: it converts one
-            // folder out of a kit already sitting on the disk it writes to. The
-            // cache import is the long one, and that has a button.
-            cancel: Arc::new(AtomicBool::new(false)),
-        };
-        let tx = self.tx.clone();
-        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-            dialog.running = true;
-            dialog.progress = Some(FolderConversionProgress {
-                phase: "Preparing".to_owned(),
-                current: String::new(),
-                processed: 0,
-                total: 0,
-                converted: 0,
-                failed: 0,
-            });
-            dialog.report = None;
-            dialog.error = None;
-        }
-        self.model.status = "Importing tags".to_owned();
-        self.spawn_job(
-            move || WorkerMessage::FolderConversionFinished(run_folder_conversion_job(job, &tx)),
-            |_| WorkerMessage::FolderConversionFinished(Err("The tag import worker crashed".to_owned())),
-        );
+        self.begin_copy_import();
     }
 
     pub(in crate::app) fn handle_folder_conversion_progress(
@@ -1158,85 +665,6 @@ impl Baboon {
             dialog.progress = Some(progress);
         }
         false
-    }
-
-    pub(in crate::app) fn handle_folder_conversion_finished(
-        &mut self,
-        result: Result<FolderConversionReport, String>,
-        ctx: &egui::Context,
-    ) -> bool {
-        let mut imported = false;
-        let mut written = Vec::new();
-        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
-            dialog.running = false;
-            dialog.progress = None;
-            match result {
-                Ok(report) => {
-                    self.model.status = format!(
-                        "Imported {} tag(s); {} failed",
-                        report.converted_count(),
-                        report.failed_count()
-                    );
-                    imported = report.converted_count() > 0;
-                    written = report
-                        .files
-                        .iter()
-                        .filter(|file| {
-                            matches!(
-                                file.status,
-                                FolderConversionFileStatus::NativeLayout
-                                    | FolderConversionFileStatus::GeneratedLayout
-                            )
-                        })
-                        .filter_map(|file| file.output.clone())
-                        .collect();
-                    dialog.report = Some(report);
-                    dialog.error = None;
-                }
-                Err(error) => {
-                    self.model.status = error.clone();
-                    dialog.error = Some(error);
-                }
-            }
-        }
-        if imported {
-            if let Some(kit) = self
-                .dialogs
-                .get::<TagImportDialog>()
-                .map(|dialog| dialog.kit)
-            {
-                self.refresh_after_import(kit, ctx);
-                self.reveal_converted(kit, &written, ctx);
-            }
-        }
-        true
-    }
-
-    /// [`Self::reveal_imported`] for converted tags: the folder that holds
-    /// them all, with them selected.
-    fn reveal_converted(&mut self, kit: KitId, written: &[PathBuf], ctx: &egui::Context) {
-        let Some(root) = self
-            .dialogs
-            .get::<TagImportDialog>()
-            .map(|dialog| dialog.target_tags_root.clone())
-        else {
-            return;
-        };
-        // The deepest folder above every written tag.
-        let Some(mut landing) = written.first().and_then(|path| path.parent()).map(Path::to_path_buf)
-        else {
-            return;
-        };
-        while !written.iter().all(|path| path.starts_with(&landing)) {
-            if !landing.pop() {
-                return;
-            }
-        }
-        let Ok(relative) = landing.strip_prefix(&root) else {
-            return;
-        };
-        let landing = tag_path::relative_tag_path(relative);
-        self.reveal_imported(kit, &root, &landing, written, ctx);
     }
 
     /// Bring the imported tags into the browser.
@@ -1267,11 +695,6 @@ pub(in crate::app) fn import_tags_root(path: &Path) -> PathBuf {
     }
 }
 
-fn source_stamp(path: &Path) -> Option<SourceStamp> {
-    let metadata = fs::metadata(path).ok()?;
-    Some((metadata.len(), metadata.modified().ok()))
-}
-
 /// Measure what a source path holds, and work out which game it came from.
 fn resolve_import_source_job(
     input: &str,
@@ -1286,7 +709,8 @@ fn resolve_import_source_job(
 
     if metadata.is_file() {
         let parent = path.parent().unwrap_or(Path::new(""));
-        let entry = loose_file_entry(parent, &path, names)
+        // Checked for a tag signature; what group it is doesn't matter here.
+        loose_file_entry(parent, &path, names)
             .map_err(|error| format!("Could not identify {}: {error}", path.display()))?
             .ok_or_else(|| {
                 format!(
@@ -1300,7 +724,6 @@ fn resolve_import_source_job(
             is_folder: false,
             tag_files: 1,
             skipped_files: 0,
-            group_tag: Some(entry.group_tag),
             detected_game: detected,
             layout,
         });
@@ -1333,7 +756,6 @@ fn resolve_import_source_job(
         is_folder: true,
         tag_files,
         skipped_files,
-        group_tag: None,
         detected_game: detected,
         layout,
     })
@@ -1461,12 +883,12 @@ mod tests {
             complete_scan: false,
             chosen_kit_layout: None,
         });
-        app.open_tag_import_dialog(None);
+        app.open_port_tags_dialog(None);
         assert!(app.dialogs.get::<TagImportDialog>().is_some(), "{}", app.model.status);
         let kit = app.model.kits[0].id;
         app.remove_kit(kit);
 
-        app.run_folder_tag_import(true, None);
+        app.begin_copy_import();
 
         assert_eq!(app.model.status, "The kit this import was going into has closed");
     }
@@ -1830,28 +1252,6 @@ mod tests {
         );
     }
 
-    /// The written file takes the *target* group's extension.
-    #[test]
-    fn a_single_import_is_named_for_the_target_group() {
-        let root = Path::new("D:/HREK/tags");
-        assert_eq!(
-            single_output_path(root, "objects/weapons/rifle", "weapon"),
-            Some(PathBuf::from("D:/HREK/tags/objects/weapons/rifle.weapon"))
-        );
-        // A shader going into Halo 4 becomes a material; the destination the
-        // user typed carries no say in that.
-        assert_eq!(
-            single_output_path(root, "shaders/wall", "material"),
-            Some(PathBuf::from("D:/HREK/tags/shaders/wall.material"))
-        );
-        // A pasted filename keeps its stem rather than gaining a second suffix.
-        assert_eq!(
-            single_output_path(root, "shaders/wall.shader", "material"),
-            Some(PathBuf::from("D:/HREK/tags/shaders/wall.material"))
-        );
-        assert_eq!(single_output_path(root, "  ", "weapon"), None);
-    }
-
     /// Resolving a folder counts what is actually in it, and says so honestly
     /// when it cannot tell which game the tags are from.
     ///
@@ -1882,7 +1282,6 @@ mod tests {
         assert!(facts.is_folder);
         assert_eq!(facts.tag_files, 2, "recurses into subfolders");
         assert_eq!(facts.skipped_files, 1, "the text file is not a tag");
-        assert_eq!(facts.group_tag, None, "a folder has no single group");
 
         // A single file resolves to exactly one tag, and its group is named so
         // the analyze step knows how to read it.
@@ -1895,7 +1294,6 @@ mod tests {
         .unwrap();
         assert!(!one.is_folder);
         assert_eq!(one.tag_files, 1);
-        assert_eq!(one.group_tag, Some(u32::from_be_bytes(*b"weap")));
 
         // Nothing points at a kit, so the profile is a question, not an answer.
         // The tag's layout is genuinely ambiguous across MCC profiles, which is
@@ -1971,6 +1369,7 @@ mod tests {
                 source_game: "halo3_mcc".to_owned(),
                 target_game: "haloreach_mcc".to_owned(),
                 target_tags_root: target_tags.clone(),
+                templates_root: None,
                 kit_roots: HashMap::new(),
                 accept_loss: false,
                 replace: ReplacePolicy::Always,
@@ -2188,7 +1587,7 @@ mod tests {
                 &mut cache,
             ) {
                 ConversionOutcome::Clean(_) => clean += 1,
-                ConversionOutcome::Lossy { draft, refusal } => {
+                ConversionOutcome::Lossy { draft } => {
                     held += 1;
                     // Held back means the tag is *there* — converted, writable,
                     // waiting on an answer — and that the answer can be an
@@ -2196,11 +1595,6 @@ mod tests {
                     assert!(
                         !draft.report.fail_closed_losses.is_empty(),
                         "{}: held back without saying what it loses",
-                        path.display()
-                    );
-                    assert!(
-                        refusal.contains("was not written"),
-                        "{}: kept the wrong refusal: {refusal}",
                         path.display()
                     );
                     assert!(draft.tag.write_to_bytes().is_ok(), "{}", path.display());

@@ -213,23 +213,15 @@ fn draw_file_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
         close_menu(ui);
         cx.send(AppAction::NewTag);
     }
-    // One entry, two implementations. A container tag is a
-    // package rather than a file, so it lands through the
-    // Campaign Evolved path; a loose kit converts from
-    // another game. Splitting them in the menu would make
-    // the user answer a question about Baboon's internals
-    // to do the same thing.
-    let can_import = !menu.home && (cx.model.current_source_is_container() || cx.model.can_import_tags());
-    if ui
-        .add_enabled(can_import, egui::Button::new("Import Tags..."))
-        .on_hover_text(if cx.model.current_source_is_container() {
-            "Bring a tag file into these containers"
-        } else {
-            "Bring a tag, or a whole folder of them, in from another game's editing kit, \
-             converted for this one"
-        })
-        .on_disabled_hover_text("Load an editing kit or a Campaign Evolved container first")
-        .clicked()
+    // Editing kits port tags in, whichever game they're from; Campaign
+    // Evolved containers import them, as a container tag is a package
+    // rather than a file.
+    if !menu.home
+        && cx.model.current_source_is_container()
+        && ui
+            .button("Import Tags...")
+            .on_hover_text("Bring a tag file into these containers")
+            .clicked()
     {
         close_menu(ui);
         cx.send(AppAction::ImportTags);
@@ -238,7 +230,8 @@ fn draw_file_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
     if ui
         .add_enabled(can_port, egui::Button::new("Port Tags..."))
         .on_hover_text(
-            "Bring in tags of this game from another kit or a download, copied as they are",
+            "Bring in tags from another kit or a download: this game's are copied as they \
+             are, and another game's are converted",
         )
         .on_disabled_hover_text("Load an editing kit first")
         .clicked()

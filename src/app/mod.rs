@@ -432,7 +432,6 @@ impl Baboon {
                 def_docs_cache: HashMap::new(),
             },
             import: ImportFeature {
-                native_template_cache: None,
                 pending_copy: None,
                 undo: None,
                 undoing: false,

@@ -433,6 +433,7 @@ impl Baboon {
             source_game,
             target_game,
             target_tags_root,
+            templates_root: None,
             kit_roots: self
                 .model.prefs
                 .editing_kit_paths

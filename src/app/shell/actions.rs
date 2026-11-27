@@ -171,7 +171,7 @@ impl Baboon {
                 if self.model.current_source_is_container() {
                     self.begin_import_tag(None);
                 } else {
-                    self.open_tag_import_dialog(None);
+                    self.open_port_tags_dialog(None);
                 }
             }
             AppAction::LoadTag => self.begin_load_single(ctx.clone()),

@@ -11,7 +11,7 @@
 use super::*;
 use crate::core::folder_merge::{self as disk, Choice, Transaction, Undoable};
 use crate::core::kit_import::{
-    self, Clash, Incoming, IncomingData, ReferenceCheck, SourceLayout, SourceTag,
+    self, Clash, Incoming, ReferenceCheck, SourceLayout, SourceTag,
 };
 use crate::core::recovery::{self, RecoveryOrigin};
 use crate::core::tag_key::{file_entry_key, key_identity};
@@ -41,6 +41,13 @@ pub(in crate::app) struct CopyImport {
     /// Port Tags' Missing References dropdown is on Include These: the
     /// referenced tags the source has come along, at their own paths.
     pub(in crate::app) include_missing: bool,
+    /// Whether the Conflicts and Missing References dropdowns have been
+    /// answered. Neither has a default: Port waits for both, as the tab not
+    /// showing hides its choice.
+    pub(in crate::app) conflicts_chosen: bool,
+    pub(in crate::app) missing_chosen: bool,
+    /// The review box's tab. When it has no rows, the box shows the other.
+    pub(in crate::app) tab: PortTab,
     /// Decide for Each is asking about the conflicts, one at a time.
     pub(in crate::app) deciding: bool,
     /// The finished port's tags (file and group), for Fix Dependencies of
@@ -52,6 +59,22 @@ pub(in crate::app) struct CopyImport {
     pub(in crate::app) fix_requested: bool,
     pub(in crate::app) fixing: bool,
     pub(in crate::app) fixed: Option<String>,
+    /// Another game's tags: the source and game being converted now, and
+    /// the converted copy the review is of (see `port_convert`).
+    pub(in crate::app) staging: Option<StageKey>,
+    pub(in crate::app) staged: Option<Staged>,
+    /// Include These is converting the tags the staged ones reference.
+    pub(in crate::app) including: bool,
+}
+
+/// The tabs of Port Tags' review box, one per kind of list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum PortTab {
+    #[default]
+    Conflicts,
+    MissingReferences,
+    CantPort,
+    FieldLosses,
 }
 
 /// Port Tags' Conflicts dropdown: one answer for every tag already here, or
@@ -117,13 +140,6 @@ pub(in crate::app) struct CopyReview {
     /// References that won't resolve once the tags are in, and where the
     /// tags expect to live.
     pub(in crate::app) references: ReferenceCheck,
-    /// A package's data files, for the kit's `data` folder; empty for
-    /// anything but a package holding `tags` and `data`.
-    pub(in crate::app) data: Vec<IncomingData>,
-    /// One per data file, as `choices` is for the tags.
-    pub(in crate::app) data_choices: Vec<Option<Choice>>,
-    /// "Data files": on by default. Off, the data files are left out.
-    pub(in crate::app) include_data: bool,
     /// The tags Include These brought along, as their paths in the kit.
     pub(in crate::app) included: Vec<String>,
     /// The Missing References list's rows.
@@ -137,40 +153,16 @@ impl CopyReview {
 
     pub(in crate::app) fn unanswered(&self) -> usize {
         let unanswered = |clash: &Clash, choice: &Option<Choice>| clash.needs_choice() && choice.is_none();
-        let tags = self
-            .items
+        self.items
             .iter()
             .zip(&self.choices)
             .filter(|(item, choice)| unanswered(&item.clash, choice))
-            .count();
-        let data = if self.include_data {
-            self.data
-                .iter()
-                .zip(&self.data_choices)
-                .filter(|(item, choice)| unanswered(&item.clash, choice))
-                .count()
-        } else {
-            0
-        };
-        tags + data
+            .count()
     }
 
-    /// The data files: how many are new, identical, and different.
-    pub(in crate::app) fn data_counts(&self) -> (usize, usize, usize) {
-        let count = |test: fn(&Clash) -> bool| self.data.iter().filter(|item| test(&item.clash)).count();
-        (
-            count(|clash| matches!(clash, Clash::None)),
-            count(|clash| matches!(clash, Clash::Identical)),
-            count(Clash::needs_choice),
-        )
-    }
-
-    /// Whether the import would bring nothing: every tag, and every data
-    /// file it brings, is already here.
+    /// Whether the import would bring nothing: every tag is already here.
     pub(in crate::app) fn nothing_new(&self) -> bool {
-        let here = |clash: &Clash| matches!(clash, Clash::Identical);
-        self.items.iter().all(|item| here(&item.clash))
-            && (!self.include_data || self.data.iter().all(|item| here(&item.clash)))
+        self.items.iter().all(|item| matches!(item.clash, Clash::Identical))
     }
 
     pub(in crate::app) fn identical(&self) -> usize {
@@ -196,12 +188,9 @@ impl CopyReview {
             return;
         }
         answer_rest(&clashes, &mut self.choices, index + 1, choice);
-        // The data files come after the tags.
-        let data: Vec<&Clash> = self.data.iter().map(|item| &item.clash).collect();
-        answer_rest(&data, &mut self.data_choices, 0, choice);
     }
 
-    /// Answer every conflict, tags and data files, with `policy`'s answer
+    /// Answer every conflict with `policy`'s answer
     /// (Keep Both in place of Replace where a folder is in the way), or
     /// clear every answer for Decide for Each to ask afresh.
     pub(in crate::app) fn apply_policy(&mut self, policy: ConflictPolicy) {
@@ -215,39 +204,14 @@ impl CopyReview {
             }
         };
         fill(self.items.iter().map(|item| &item.clash).collect(), &mut self.choices);
-        fill(self.data.iter().map(|item| &item.clash).collect(), &mut self.data_choices);
     }
 
-    /// The first conflict still to answer: a tag's index, or (`true`) a
-    /// data file's.
-    pub(in crate::app) fn next_unanswered(&self) -> Option<(bool, usize)> {
-        let first = |clashes: Vec<&Clash>, choices: &[Option<Choice>]| {
-            clashes
-                .into_iter()
-                .zip(choices)
-                .position(|(clash, choice)| clash.needs_choice() && choice.is_none())
-        };
-        first(self.items.iter().map(|item| &item.clash).collect(), &self.choices)
-            .map(|index| (false, index))
-            .or_else(|| {
-                self.include_data
-                    .then(|| first(self.data.iter().map(|item| &item.clash).collect(), &self.data_choices))
-                    .flatten()
-                    .map(|index| (true, index))
-            })
-    }
-
-    /// Conflicts with the kit's data files, when they're being brought.
-    pub(in crate::app) fn data_clashes(&self) -> usize {
-        if self.include_data { self.data_counts().2 } else { 0 }
-    }
-
-    /// [`Self::choose`] for data file `index`.
-    pub(in crate::app) fn choose_data(&mut self, index: usize, choice: Choice) {
-        let clashes: Vec<&Clash> = self.data.iter().map(|item| &item.clash).collect();
-        if answer(&clashes, &mut self.data_choices, index, choice) && self.apply_to_rest {
-            answer_rest(&clashes, &mut self.data_choices, index + 1, choice);
-        }
+    /// The first conflict still to answer.
+    pub(in crate::app) fn next_unanswered(&self) -> Option<usize> {
+        self.items
+            .iter()
+            .zip(&self.choices)
+            .position(|(item, choice)| item.clash.needs_choice() && choice.is_none())
     }
 }
 
@@ -278,11 +242,10 @@ fn answer_rest(clashes: &[&Clash], choices: &mut [Option<Choice>], from: usize, 
 }
 
 /// What checking a same-game source found: its tags and what each meets in
-/// the kit, what their references say, and a package's data files.
+/// the kit, and what their references say.
 pub(in crate::app) struct CopyCheck {
     pub(in crate::app) items: Vec<Incoming>,
     pub(in crate::app) references: ReferenceCheck,
-    pub(in crate::app) data: Vec<IncomingData>,
     /// The tags Include These brought along, as their paths in the kit.
     pub(in crate::app) included: Vec<String>,
     /// Every row of the Missing References list, the same under both of its
@@ -306,11 +269,6 @@ pub(in crate::app) struct MissingRow {
     pub(in crate::app) needed_by: Vec<String>,
 }
 
-/// The kit's `data` folder, beside its `tags` folder.
-pub(in crate::app) fn kit_data_root(tags_root: &Path) -> PathBuf {
-    tags_root.parent().unwrap_or(tags_root).join("data")
-}
-
 /// What a finished copy did.
 pub(in crate::app) struct CopyImportDone {
     pub(in crate::app) copied: usize,
@@ -323,8 +281,6 @@ pub(in crate::app) struct CopyImportDone {
     pub(in crate::app) missing: usize,
     /// Data files copied into the kit's `data` folder, and how many of them
     /// replaced one there.
-    pub(in crate::app) data_copied: usize,
-    pub(in crate::app) data_replaced: usize,
     /// The import's journal, kept so it can be undone in one step.
     pub(in crate::app) undo: Option<Undoable>,
     /// The recovery batch holding the replaced files, which undoing the
@@ -349,13 +305,6 @@ impl CopyImportDone {
         }
         if self.skipped > 0 {
             parts.push(format!("{} skipped", self.skipped));
-        }
-        if self.data_copied > 0 {
-            parts.push(if self.data_replaced > 0 {
-                format!("{} data file(s), {} replaced", self.data_copied, self.data_replaced)
-            } else {
-                format!("{} data file(s)", self.data_copied)
-            });
         }
         if self.references_fixed > 0 {
             parts.push(format!("{} reference(s) fixed", self.references_fixed));
@@ -387,16 +336,32 @@ impl TagImportDialog {
     /// Whether the window should start a check: a same-game source is
     /// resolved, and nothing has been checked for it and this destination.
     pub(in crate::app) fn copy_check_wanted(&self) -> bool {
-        self.is_copy()
+        self.port_source().is_some()
             && self.facts_are_current()
             && self.facts.as_ref().is_some_and(|facts| facts.tag_files > 0)
             && !self.copy.checking
             && !self.copy.applying
+            && !self.copy.including
+            && !self.include_wanted()
             && self.copy.checked_for.as_ref() != Some(&self.copy_key())
     }
 
     pub(in crate::app) fn copy_key(&self) -> CopyKey {
-        (self.resolved_input.clone(), self.copy_destination(), self.copy.include_missing)
+        let source = self
+            .port_source()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| self.resolved_input.clone());
+        (source, self.copy_destination(), self.copy.include_missing)
+    }
+
+    /// What the review and the port copy from: the picked tags, or for
+    /// another game's, their converted copy once it is ready.
+    pub(in crate::app) fn port_source(&self) -> Option<&Path> {
+        if self.is_copy() {
+            self.facts.as_ref().map(|facts| facts.path.as_path())
+        } else {
+            self.staged().and_then(|staged| staged.picked.as_deref())
+        }
     }
 
     /// The destination Baboon suggests for a same-game source: under the
@@ -444,13 +409,16 @@ impl Baboon {
         let Some(facts) = dialog.facts.as_ref() else {
             return;
         };
-        let picked = facts.path.clone();
+        let Some(picked) = dialog.port_source().map(Path::to_path_buf) else {
+            return;
+        };
         let is_folder = facts.is_folder;
         let key = dialog.copy_key();
         let destination = key.1.clone();
         let include_missing = key.2;
         let kit_root = dialog.target_tags_root.clone();
         let roots = known_tags_roots(&self.model);
+        let unconverted = dialog.unconverted_source();
         let names = self
             .model
             .source()
@@ -469,7 +437,7 @@ impl Baboon {
             move || WorkerMessage::CopyImportChecked {
                 result: check_copy_import_job(
                     &picked, is_folder, &destination, &kit_root, &roots, &names, game,
-                    include_missing,
+                    include_missing, unconverted.as_deref(),
                 ),
                 key,
             },
@@ -508,7 +476,7 @@ impl Baboon {
         }
         dialog.copy.checking = false;
         match result {
-            Ok(CopyCheck { items, references, data, included, chain }) => {
+            Ok(CopyCheck { items, references, included, chain }) => {
                 let unsaved = items
                     .iter()
                     .map(|item| match &item.clash {
@@ -524,9 +492,6 @@ impl Baboon {
                     items,
                     apply_to_rest: false,
                     references,
-                    data_choices: vec![None; data.len()],
-                    data,
-                    include_data: true,
                     included,
                     chain,
                 });
@@ -552,16 +517,7 @@ impl Baboon {
         };
         let review = dialog.copy.review.as_ref().expect("checked current above");
         let root = dialog.target_tags_root.clone();
-        let data_root = kit_data_root(&root);
-        let planned = kit_import::plan(&review.items, &review.choices, &root).and_then(|planned| {
-            let data = if review.include_data {
-                kit_import::plan_data(&review.data, &review.data_choices, &data_root)?
-            } else {
-                Default::default()
-            };
-            Ok((planned, data))
-        });
-        let (mut planned, data_planned) = match planned {
+        let planned = match kit_import::plan(&review.items, &review.choices, &root) {
             Ok(planned) => planned,
             Err(error) => {
                 if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
@@ -571,12 +527,10 @@ impl Baboon {
             }
         };
         // What the review saw at each replaced path, to refuse if it changed.
-        let data_clashes = review.data.iter().filter(|_| review.include_data).map(|item| &item.clash);
         let reviewed: Vec<_> = review
             .items
             .iter()
             .map(|item| &item.clash)
-            .chain(data_clashes)
             .filter_map(|clash| match clash {
                 Clash::Differs { existing, existing_info, .. } => {
                     Some((existing.clone(), existing_info.clone()))
@@ -584,8 +538,6 @@ impl Baboon {
                 _ => None,
             })
             .collect();
-        let data_replaced = data_planned.replaced;
-        planned.plan.files.extend(data_planned.files);
         let groups: HashMap<PathBuf, u32> = review
             .items
             .iter()
@@ -607,9 +559,7 @@ impl Baboon {
             move || {
                 WorkerMessage::CopyImportFinished(apply_copy_import(
                     &root,
-                    &data_root,
                     planned,
-                    data_replaced,
                     &reviewed,
                     &groups,
                     game,
@@ -656,7 +606,13 @@ impl Baboon {
             .review
             .as_ref()
             .map_or(0, |review| review.references.missing.len());
-        let summary = done.summary(if dialog.port { "ported" } else { "imported" });
+        let mut summary = done.summary(if dialog.port { "ported" } else { "imported" });
+        // A conversion's tags that couldn't come.
+        let include = dialog.copy.include_missing;
+        match dialog.staged().map_or(0, |staged| staged.cant_port_rows(include).len()) {
+            0 => {}
+            left_out => summary.push_str(&format!(" \u{b7} {left_out} couldn't be ported")),
+        }
         dialog.copy.landed = done
             .landed
             .iter()
@@ -1050,6 +1006,8 @@ fn fix_ported_dependencies_job(
 
 /// Find the source's tags and what each meets in the kit, and the tags
 /// they reference that the source has: ported too with `include_missing`.
+/// `unconverted` is a conversion's source kit, whose referenced tags count
+/// as the source's before Include These has converted them.
 #[allow(clippy::too_many_arguments)]
 fn check_copy_import_job(
     picked: &Path,
@@ -1060,6 +1018,7 @@ fn check_copy_import_job(
     names: &TagNameIndex,
     game: Option<GameId>,
     include_missing: bool,
+    unconverted: Option<&Path>,
 ) -> Result<CopyCheck, String> {
     let layout = kit_import::source_layout(picked, known_roots);
     let comparable = |path: &Path| key_identity(&path.to_string_lossy());
@@ -1119,6 +1078,9 @@ fn check_copy_import_job(
     }
     let mut items = kit_import::scan(tags, &from, destination, kit_root, &|| false)?;
     let exists = |root: &Path, path: &str| root.join(tag_path::to_relative(path)).is_file();
+    let in_source = |path: &str| {
+        exists(&layout.tags_root, path) || unconverted.is_some_and(|root| exists(root, path))
+    };
     let extension = |group| names.name_for(group).map(str::to_owned);
     let referenced = |items: &[Incoming], references: &HashMap<PathBuf, Vec<(u32, String)>>| {
         items
@@ -1135,7 +1097,7 @@ fn check_copy_import_job(
         &found,
         extension,
         |path| exists(kit_root, path),
-        |path| exists(&layout.tags_root, path),
+        in_source,
     );
     // The missing tags the source has, and the tags those reference, until
     // none is left: what Include These ports. It is worked out either way,
@@ -1241,43 +1203,20 @@ fn check_copy_import_job(
     // The tags the source has first, as Include These lists what it ports
     // above what is still missing.
     chain.sort_by_cached_key(|row| (!row.in_source, crate::core::source::natural_key(&row.path)));
-    check.whole_tree = is_folder
-        && !destination.is_empty()
-        && kit_import::looks_like_whole_tree(&layout.picked, kit_root);
-    // A package's data files follow its tags into the kit's `data` folder.
-    let data = match &layout.data {
-        Some(folder) => {
-            let files = blam_tags::convert::walk_files(folder)
-                .into_iter()
-                .filter_map(|file| {
-                    let rel = file.strip_prefix(folder).ok().map(tag_path::relative_tag_path)?;
-                    Some((file, rel))
-                })
-                .collect();
-            kit_import::scan_data(files, &from, destination, &kit_data_root(kit_root), &|| false)?
-        }
-        None => Vec::new(),
-    };
     Ok(CopyCheck {
         items,
         references: check,
-        data,
         included,
         chain,
     })
 }
 
-/// Copy the planned tags in, and any data files to `data_root`, and fix the
-/// references between the tags for where they landed, all in one journal: a
-/// failure or `cancelled` puts the kit back as it was. The journal is kept
-/// afterwards, for Undo Import. `data_replaced` are the data files replaced,
-/// under `data_root`.
-#[allow(clippy::too_many_arguments)]
+/// Copy the planned tags in and fix the references between them for where
+/// they landed, all in one journal: a failure or `cancelled` puts the kit
+/// back as it was. The journal is kept afterwards, for Undo Import.
 fn apply_copy_import(
     root: &Path,
-    data_root: &Path,
     planned: kit_import::ImportPlan,
-    data_replaced: Vec<String>,
     reviewed: &[(PathBuf, disk::Fingerprint)],
     groups: &HashMap<PathBuf, u32>,
     game: Option<GameId>,
@@ -1324,17 +1263,8 @@ fn apply_copy_import(
                         &crate::core::storage::data_path("deleted-tags"),
                         base,
                     )?;
-                    // Replaced data files go in the same batch, under `data`.
-                    let relative: Vec<PathBuf> = planned
-                        .replaced
-                        .iter()
-                        .map(|rel| tag_path::to_relative(rel))
-                        .chain(
-                            data_replaced
-                                .iter()
-                                .map(|rel| Path::new("data").join(tag_path::to_relative(rel))),
-                        )
-                        .collect();
+                    let relative: Vec<PathBuf> =
+                        planned.replaced.iter().map(|rel| tag_path::to_relative(rel)).collect();
                     recovery_tree = Some(recovery::prepare_batch_paths(
                         base,
                         origin,
@@ -1343,11 +1273,7 @@ fn apply_copy_import(
                         recovery::now_secs(),
                     )?);
                 }
-                let relative = match path.strip_prefix(root) {
-                    Ok(relative) => relative.to_owned(),
-                    Err(_) => Path::new("data")
-                        .join(path.strip_prefix(data_root).map_err(|e| e.to_string())?),
-                };
+                let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
                 let saved = recovery_tree.as_ref().expect("prepared above").join(relative);
                 fs::create_dir_all(saved.parent().ok_or("Invalid recovery path")?)
                     .map_err(|e| format!("Could not create a recovery folder: {e}"))?;
@@ -1362,7 +1288,6 @@ fn apply_copy_import(
             if cancelled() {
                 return Err("Cancelled".to_owned());
             }
-            // Data files hold no tag references.
             let Some(group) = groups.get(&file.source).copied() else {
                 continue;
             };
@@ -1414,12 +1339,6 @@ fn apply_copy_import(
             message.replace("Recovery copies were retained.", "Nothing was imported.")
         });
     }
-    let data_copied = planned
-        .plan
-        .files
-        .iter()
-        .filter(|file| !groups.contains_key(&file.source))
-        .count();
     let (landed, landed_groups) = planned
         .plan
         .files
@@ -1429,14 +1348,12 @@ fn apply_copy_import(
     Ok(CopyImportDone {
         landed,
         landed_groups,
-        copied: planned.plan.files.len() - data_copied,
+        copied: planned.plan.files.len(),
         replaced: planned.replaced,
         identical: planned.identical,
         skipped: planned.skipped,
         references_fixed,
         missing: 0,
-        data_copied,
-        data_replaced: data_replaced.len(),
         undo: Some(transaction.commit_undoable()),
         recovery_batch: recovery_tree.as_ref().and_then(|tree| tree.parent()).map(Path::to_path_buf),
     })
@@ -1501,7 +1418,7 @@ mod tests {
             .prefs
             .editing_kit_paths
             .insert(source.game.to_owned(), source.root.clone());
-        app.open_tag_import_dialog(None);
+        app.open_port_tags_dialog(None);
         dialog_mut(app).source_input = picked.display().to_string();
         app.resolve_import_source(&ctx());
         pump_until(app, "the source to resolve", |app| !dialog(app).resolving);
@@ -1644,7 +1561,7 @@ mod tests {
         let destination = destination_kit();
         let mut app = app();
         destination.install(&mut app);
-        app.open_tag_import_dialog(None);
+        app.open_port_tags_dialog(None);
         dialog_mut(&mut app).source_input = destination.path("levels").display().to_string();
         app.resolve_import_source(&ctx());
         pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
@@ -1668,6 +1585,7 @@ mod tests {
             &names,
             Some(GameId::Halo3),
             false,
+            None,
         )
         .unwrap()
         .items;
@@ -1677,9 +1595,7 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let error = apply_copy_import(
             &destination.root,
-            &kit_data_root(&destination.root),
             planned,
-            Vec::new(),
             &[],
             &groups,
             Some(GameId::Halo3),
@@ -1754,7 +1670,7 @@ mod tests {
         });
         let mut app = app();
         destination.install(&mut app);
-        app.open_tag_import_dialog(None);
+        app.open_port_tags_dialog(None);
         dialog_mut(&mut app).source_input = download.join("crate").display().to_string();
         app.resolve_import_source(&ctx());
         pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
@@ -1778,101 +1694,9 @@ mod tests {
         let _ = fs::remove_dir_all(download);
     }
 
-    #[test]
-    fn a_mod_packed_as_a_whole_tags_folder_is_offered_the_top_of_the_tags_folder() {
-        let destination = destination_kit();
-        destination.write_mcc("objects\\props\\old", "render_model", |_| {});
-        // A mod's own folder holding objects and levels, as a tags folder
-        // would.
-        let download = crate::core::test_kits::unique_temp_dir("import-mod");
-        for rel in ["mymod\\objects\\props\\new", "mymod\\levels\\stock\\extra"] {
-            let tag = TagFile::new(definition("halo3_mcc", "render_model")).unwrap();
-            let path = download.join(tag_path::to_relative(&format!("{rel}.render_model")));
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            tag.write(&path).unwrap();
-        }
-        let mut app = app();
-        destination.install(&mut app);
-        app.open_tag_import_dialog(None);
-        dialog_mut(&mut app).source_input = download.join("mymod").display().to_string();
-        app.resolve_import_source(&ctx());
-        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
-        dialog_mut(&mut app).source_game = dialog(&app).target_game.clone();
-        dialog_mut(&mut app).destination_rel = "mymod".to_owned();
-        let check = |app: &mut Baboon| {
-            app.check_copy_import();
-            pump_until(app, "the review", |app| !dialog(app).copy.checking);
-            let review = dialog(app).copy.review.as_ref().unwrap();
-            (review.references.whole_tree, review.items[0].target_rel.clone())
-        };
-        assert_eq!(check(&mut app), (true, "mymod\\levels\\stock\\extra.render_model".to_owned()));
-        // What "Import at the Top of the Tags Folder" sets.
-        dialog_mut(&mut app).destination_rel = String::new();
-        assert_eq!(check(&mut app), (false, "levels\\stock\\extra.render_model".to_owned()));
-        let _ = fs::remove_dir_all(download);
-    }
-
-    /// A package beside `source`'s tags: its kit folder, with a `data`
-    /// folder holding a model source for the crate and a texture.
-    fn package_with_data(source: &LooseKit) -> PathBuf {
-        let package = source.root.parent().unwrap().to_owned();
-        for (rel, bytes) in [
-            ("data\\objects\\props\\crate.blend", &b"the package's crate"[..]),
-            ("data\\objects\\props\\crate.tif", b"the package's texture"),
-        ] {
-            let path = package.join(tag_path::to_relative(rel));
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, bytes).unwrap();
-        }
-        package
-    }
-
     fn undo(app: &mut Baboon) {
         app.undo_import();
         pump_until(app, "the undo", |app| !app.import.undoing);
-    }
-
-    #[test]
-    fn a_packages_data_files_follow_its_tags_and_undo_takes_it_all_back() {
-        let (source, destination) = (source_kit(), destination_kit());
-        let package = package_with_data(&source);
-        let data = destination.root.parent().unwrap().join("data");
-        let blend = data.join("objects\\props\\crate.blend");
-        fs::create_dir_all(blend.parent().unwrap()).unwrap();
-        fs::write(&blend, b"the kit's crate").unwrap();
-        let mut app = app();
-        review(&mut app, &source, &destination, package, Some(""));
-        {
-            let review = dialog(&app).copy.review.as_ref().unwrap();
-            assert_eq!(review.data.len(), 2);
-            assert_eq!(review.data_counts(), (1, 0, 1));
-            assert_eq!(review.unanswered(), 1, "the clashing data file waits for an answer");
-        }
-        let review = dialog_mut(&mut app).copy.review.as_mut().unwrap();
-        let clash = review.data.iter().position(|item| item.clash.needs_choice()).unwrap();
-        review.choose_data(clash, Choice::Replace);
-        import(&mut app);
-        assert_eq!(dialog(&app).error, None);
-        let summary = dialog(&app).copy.summary.clone().unwrap();
-        assert!(summary.contains("2 data file(s), 1 replaced"), "{summary}");
-        assert_eq!(fs::read(&blend).unwrap(), b"the package's crate");
-        assert_eq!(
-            fs::read(data.join("objects\\props\\crate.tif")).unwrap(),
-            b"the package's texture"
-        );
-        assert!(destination.path(MODEL).exists());
-        assert!(dialog(&app).copy.can_undo);
-
-        undo(&mut app);
-        assert_eq!(dialog(&app).error, None);
-        assert_eq!(dialog(&app).copy.summary.as_deref(), Some("Port undone"));
-        assert!(!dialog(&app).copy.can_undo);
-        assert!(app.import.undo.is_none());
-        assert_eq!(fs::read(&blend).unwrap(), b"the kit's crate", "the replaced file is back");
-        assert!(!data.join("objects\\props\\crate.tif").exists());
-        assert!(!destination.path(MODEL).exists());
-        assert!(!destination.path(RENDER).exists());
-        assert!(destination.path("levels\\stock\\stock.render_model").exists());
     }
 
     #[test]
@@ -1902,18 +1726,6 @@ mod tests {
     }
 
     #[test]
-    fn a_same_game_source_turns_import_tags_into_port_tags() {
-        let (source, destination) = (source_kit(), destination_kit());
-        let mut app = app();
-        destination.install(&mut app);
-        app.open_tag_import_dialog(None);
-        assert!(!dialog(&app).port, "opened as Import Tags, for converting");
-        review(&mut app, &source, &destination, source.path("objects"), None);
-        assert!(dialog(&app).port, "this game's tags are ported");
-        assert!(dialog(&app).is_copy());
-    }
-
-    #[test]
     fn the_conflicts_dropdown_answers_every_conflict_or_leaves_each_to_ask() {
         let (source, destination) = (source_kit(), destination_kit());
         destination.write_mcc("objects\\props\\crate", "model", |_| {});
@@ -1927,8 +1739,7 @@ mod tests {
         assert!(review.next_unanswered().is_none());
         review.apply_policy(ConflictPolicy::DecideForEach);
         assert_eq!(review.unanswered(), 2, "Decide for Each asks about each afresh");
-        let (data, first) = review.next_unanswered().unwrap();
-        assert!(!data);
+        let first = review.next_unanswered().unwrap();
         review.apply_to_rest = true;
         review.choose(first, Choice::Skip);
         assert_eq!(review.unanswered(), 0, "applied to all remaining");
@@ -2104,19 +1915,6 @@ mod tests {
         assert_eq!(dialog(&app).error, None);
         assert_eq!(dialog(&app).destination_rel, "levels");
         assert!(dialog(&app).destination_touched);
-    }
-
-    #[test]
-    fn leaving_the_data_files_out_copies_only_the_tags() {
-        let (source, destination) = (source_kit(), destination_kit());
-        let package = package_with_data(&source);
-        let mut app = app();
-        review(&mut app, &source, &destination, package, Some(""));
-        dialog_mut(&mut app).copy.review.as_mut().unwrap().include_data = false;
-        import(&mut app);
-        assert_eq!(dialog(&app).error, None);
-        assert!(destination.path(MODEL).exists());
-        assert!(!destination.root.parent().unwrap().join("data").exists());
     }
 
     #[test]

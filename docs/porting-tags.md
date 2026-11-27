@@ -1,9 +1,9 @@
 # Porting tags
 
-**Port Tags** brings in tags of the game your kit is for, from another kit of
-that game or a download, and copies them as they are. Nothing is converted.
-(Tags from another game are converted by **Import Tags**; see
-[Importing tags](importing-tags.md).)
+**Port Tags** brings in tags from another kit or a download. Tags of the
+game your kit is for are copied as they are; another game's are converted
+for your kit as they're ported (see [Converting another game's
+tags](#converting-another-games-tags)).
 
 Open it from:
 
@@ -23,9 +23,11 @@ downloaded package. Its first dropdown says where you pick it from:
 - **Choose Folder**: a folder of tags, a download, or a whole kit. Paste a
   path, or use the folder button.
 - **Choose Tag**: one tag file.
-- **Editing Kit**: a folder or tag in one of your editing kits of this
-  game: those open in Baboon, marked "open" and listed first, and those set
-  up under Editing Kits in Settings.
+- **Editing Kit**: a folder or tag in one of your editing kits: those open
+  in Baboon, marked "open" and listed first, and those set up under Editing
+  Kits in Settings. Your kit's own game comes first, then each game whose
+  tags convert into it, named beside the kit. A kit of another game is
+  converted from.
 
 For a folder or tag, the second dropdown is the game the tags are from. When
 Baboon knows it, from the kit they're in or from the tags themselves, it is
@@ -34,27 +36,67 @@ tell, it assumes your kit's game, and you can change it. For a kit, the
 second dropdown picks the kit, and the path below is inside it: type one (it
 suggests paths in an open kit) or use the folder button, which opens in that
 kit. Your own kit can't be picked; hover it for why. The X clears the source.
+How many tags there are is left to the summary below; under the path the
+Source only notes a folder with no tags, or files in it that aren't tags.
 
-**Destination** says which kit the tags go into, and where in it. Its
-dropdown shows the kit Port Tags is in and lists your other editing kits of
+**Destination** says which kit the tags go into, and where in it. Its first
+dropdown always reads Editing Kit, greyed out, so its rows line up with the
+Source's. The next dropdown shows the kit Port Tags is in and lists your other editing kits of
 the game, the open ones marked. Picking another kit moves Port Tags there,
 with the source and your choices kept. Below is the folder in the kit, as a
 path. It suggests a folder as you type; hover it for the full path. Use the
 folder button to pick one, or the X for the top of the tags folder.
 
-The window can be made taller: the Missing References and Conflicts boxes
-take the room.
+The window can be made taller: the box below the summary takes the room.
 
-If the source's tags are from another game, an amber **Tag Conversion**
-banner says so, with **Open in Import Tags** to convert them instead.
-Otherwise a green **Tag Compatibility** banner says they're copied as they
-are.
+A green **Tag Compatibility** banner says how the tags come across: copied
+as they are when they're your kit's game, or brought across to it as
+they're ported when they're another game's, with anything it has no place
+for listed below. When Baboon can't convert that game's tags into your
+kit's yet, an amber **Tag Conversion** banner says so instead.
 
-**Porting N Tags** says how many are new, how many are already here and
-identical (they're left alone), and how many are already here but different.
-A package's data files are counted too.
+**Porting N Tags** says how many are new, how many are already here but
+identical (they're ignored), and how many are already here but have changes
+(listed under Conflicts). For another game's tags it also says how many
+come across in full, how many leave some fields behind, and how many can't
+be ported. Between near games, such as ODST and Halo 3, most come across in
+full.
 
-Two boxes follow when they have something to show.
+A box follows with a tab for each list that has something to show, each
+with its count: **Conflicts** and **Missing References**, and for a
+conversion, **Can't Port** and **Field Losses**. It opens on Conflicts;
+click a tab to switch. With only one list, the box shows just that one.
+
+Conflicts and Missing References each have a dropdown at the bottom, and
+both choices apply whichever tab is showing. Neither has a default: each
+starts on **Choose…**, as the tab that isn't showing would otherwise hide
+what it was set to. A tab still waiting for an answer has an amber dot, and
+**Port** stays unavailable until every such tab has one; hover it for
+which. Answers are kept when you change the source or destination, even if
+a list goes away and comes back. Can't Port and Field Losses are there to
+read: there is nothing to choose on them.
+
+### Conflicts
+
+These are tags that your kit already has with different contents. Rows with unsaved edits in an open tab say so. The
+dropdown at the bottom decides what happens to all of them:
+
+- **Replace All**: the ported tags take their places. Your kit's go to its
+  Deleted Tags folder (see [Deleted tags and folders](file-recovery.md)), one
+  batch per port. Where a folder has the tag's name, the ported tag gets a
+  numbered name instead.
+- **Skip All**: your kit keeps its own. References in the ported tags to
+  those paths then point at your kit's tags.
+- **Keep Both**: the ported tags get numbered names, such as
+  `rifle_2.weapon`, so they sit beside your own.
+- **Decide for Each**: after you click **Port**, a window asks
+  about each conflict in turn. It shows the incoming and existing file's
+  size and date, with **Replace**, **Skip** and **Keep Both**, and
+  **Apply this choice to all remaining conflicts**. **Cancel** goes back to
+  Port Tags without porting anything.
+
+Replacing a tag that is open with unsaved edits discards those edits, and its
+tab closes after the port. An open tag without edits reloads from disk.
 
 ### Missing References
 
@@ -78,42 +120,40 @@ The dropdown at the bottom decides what happens to them:
   counts above include them. Rows still "not in the source" are what the
   port will be missing.
 
-### Conflicts
+For another game's tags, "the source" is the kit they come from: a missing
+tag that kit has can be included, even outside what you picked. Choosing
+Include These brings those tags across to your kit's game too, and what
+they reference, while the window says "Bringing the tags they reference
+across to" it; between near games this takes seconds. They join the
+summary's counts and the Field Losses tab like the rest. One that can't be
+converted reads "can't be ported" here, and is listed under Can't Port.
+Until a review of the converted tags runs, the list follows the references
+of the picked tags only.
 
-These are tags, and a package's data files, that your kit already has with
-different contents. Rows with unsaved edits in an open tab say so. The
-dropdown at the bottom decides what happens to all of them:
+### Can't Port
 
-- **Replace All**: the ported tags take their places. Your kit's go to its
-  Deleted Tags folder (see [Deleted tags and folders](file-recovery.md)), one
-  batch per port. Where a folder has the tag's name, the ported tag gets a
-  numbered name instead.
-- **Skip All**: your kit keeps its own. References in the ported tags to
-  those paths then point at your kit's tags.
-- **Keep Both**: the ported tags get numbered names, such as
-  `rifle_2.weapon`, so they sit beside your own.
-- **Decide for Each** (the default): after you click **Port**, a window asks
-  about each conflict in turn. It shows the incoming and existing file's
-  size and date, with **Replace**, **Skip** and **Keep Both**, and
-  **Apply this choice to all remaining conflicts**. **Cancel** goes back to
-  Port Tags without porting anything.
+These are the source's tags that don't convert into your kit's game, with
+why on hover: a type your kit's game doesn't have, say. They are left out
+of the port, and anything that references them is listed under Missing
+References.
 
-Replacing a tag that is open with unsaved edits discards those edits, and its
-tab closes after the port. An open tag without edits reloads from disk.
+### Field Losses
 
-### Hints
+These are the source's tags that convert, but leave behind fields your
+kit's game has no place for: an ODST biped's crouch walking camera height,
+or a model's per-variant voice, in Halo 3. Each row says how many; hover it
+for the fields, named once each rather than once per element. They are
+ported without those fields. Runtime data that the tools rebuild when the
+tag is saved, such as a shader's runtime queryable properties table, isn't
+listed.
 
-Amber banners appear when Baboon thinks the destination could be better:
+### No suggestions
 
-- **These Tags Expect to Live Elsewhere**: a folder taken out of its kit's
-  tree (a download holding `rifle\rifle.weapon`, whose references name
-  `objects\weapons\rifle\rifle`). **Put Them There** sets the destination to
-  where they belong. Either way, their references to each other are fixed
-  for wherever they land.
-- **This Looks Like a Whole Tags Folder**: the source's folders are your
-  kit's own top-level ones (a mod packed as `MyMod\objects` and
-  `MyMod\levels`). **Port at the Top** puts them beside your kit's folders
-  instead of inside `MyMod`.
+Port Tags doesn't guess where tags should go: it ports them where the
+Destination says. Wherever they land, their references to each other are
+fixed for their new paths, so a download can go where its references expect
+(replacing your versions) or into a folder of its own beside them, with
+nothing to fix by hand either way.
 
 ## Where ported tags land
 
@@ -128,19 +168,9 @@ the tags have in their own kit, so `objects\weapons\rifle` lands at
 keeping the source folder's name. The review is checked again when you leave
 the box.
 
-Only tags, and a package's data files, are copied. Other files, such as a
-readme, are left where they are. Tags already in your kit can't be ported
+Only tags are copied. Other files, such as a readme or a package's `data`
+folder, are left where they are. Tags already in your kit can't be ported
 into it; use Copy or Move for those.
-
-## Data files
-
-A package holding `tags` and `data` side by side brings its `data` folder too:
-the models, bitmaps and other source files its tags were built from. **Port
-its data files too**, in the Source box, is ticked by default. Data files
-follow the tags into your kit's own `data` folder: data that sat beside a
-folder of tags lands beside it again, and other data keeps its path. Data
-files your kit already has with different contents join the Conflicts box.
-Untick the box to leave them out.
 
 ## References
 
@@ -155,15 +185,43 @@ Every reference in the ported tags is sorted:
 Only the ported copies are edited, never tags already in your kit, and never
 the source.
 
+## Converting another game's tags
+
+Another game's tags are converted before the review: Baboon converts them
+into a temporary folder, and the review and the port work on the converted
+copies, so Conflicts and Missing References describe the tags as they'll
+land. While it runs the window says "Bringing the tags across to" your
+kit's game, with how far it has got; a large folder can take a while (a
+level's BSPs take longest). The temporary
+folder is deleted when the window closes.
+
+- Baboon works out which game the tags are from, from the kit they're in or
+  from the tags themselves. When it can't tell, choose the game in the
+  Source's second dropdown.
+- The **file extension follows your kit's game**: a Reach `.shader` ported
+  into Halo 4 lands as a `.material`.
+- Converted tags start from your kit's own tags of the same type where it
+  has them, so they take its layout.
+- When two games can't carry a tag directly, Baboon converts it by way of
+  the games in between, without leaving anything behind on the way.
+- A tag picked on its own, or dropped on its own, converts the same way as
+  a folder of them.
+
+Halo CE, Halo 2, Halo 3, ODST, Reach, Halo 4 and H2A convert between each
+other in either direction; Campaign Evolved pairs with Reach only.
+
 ## Porting into another kit
 
 From the kit the tags are in, these all open Port Tags in the other kit with
-the tags already picked:
+the tags already picked. The other kit can be for another game, as long as
+Baboon converts between the two; the tags are then converted.
 
 - **Port to Another Kit…** on a tag or folder's right-click menu lists the
-  other kits of this game: the open ones, then the configured ones (Editing
-  Kits in Settings). A kit that isn't open is opened first. A read-only kit
-  is listed but can't be chosen; hover it for why.
+  other kits: this game's first, then each game the tags convert into, with
+  "converted to" and the game beside them. The open ones come before the
+  configured ones (Editing Kits in Settings). A kit that isn't open is
+  opened first. A read-only kit is listed but can't be chosen; hover it for
+  why.
 - **Drag** a tag or folder from Flat view onto another kit's tab, one item
   at a time. The label beside the pointer says where it goes ("Port to Halo
   3"), or why it can't.
@@ -173,7 +231,7 @@ the tags already picked:
 - **Copy To** on a folder, or **Copy** on a selection, with a folder picked
   inside another kit.
 - In Port Tags, the Destination's folder button, with a folder picked inside
-  another kit of this game, moves the port to that kit.
+  another kit, moves the port to that kit.
 
 Moving into another kit isn't offered: port the tags there, then delete them
 here.
@@ -193,8 +251,8 @@ recovery folder) · 2 already here". A folder tab opens at the destination,
 or comes forward if one is already open there, with the ported tags
 selected.
 
-**Undo Port** takes the whole port back in one step: every tag and data file
-it added is removed, and every one it replaced is put back. It is also in the
+**Undo Port** takes the whole port back in one step: every tag it added is
+removed, and every one it replaced is put back. It is also in the
 **Edit** menu as **Undo Import**. It is offered until Baboon closes or
 another file operation starts, and refuses, saying why, when a file the port
 wrote has changed since or is open with unsaved edits.

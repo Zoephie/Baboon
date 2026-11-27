@@ -25,6 +25,8 @@ pub(in crate::app) enum KitTarget {
 #[derive(Clone, Debug)]
 pub(in crate::app) struct OtherKit {
     pub(in crate::app) name: String,
+    /// The game the kit is for.
+    pub(in crate::app) game: GameId,
     pub(in crate::app) tags: PathBuf,
     pub(in crate::app) target: KitTarget,
     /// Why the tags can't go there, when they can't.
@@ -38,8 +40,8 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     key_identity(&a.to_string_lossy()) == key_identity(&b.to_string_lossy())
 }
 
-/// The kits of the same game as kit `from` that its tags could be copied
-/// into: the open ones first, then the configured ones that aren't open.
+/// The kits kit `from`'s tags could be ported into: those of its own game,
+/// then those of each game its tags convert into, each open ones first.
 /// Worked out without touching the disk, so a window can ask every frame.
 pub(in crate::app) fn other_kits(model: &Model, from: usize) -> Vec<OtherKit> {
     let Some(source) = model.kits.get(from).and_then(|kit| kit.source.as_ref()) else {
@@ -48,62 +50,40 @@ pub(in crate::app) fn other_kits(model: &Model, from: usize) -> Vec<OtherKit> {
     let Some(game) = source.game else {
         return Vec::new();
     };
-    let mut seen: Vec<PathBuf> = Vec::new();
-    if let TagSource::LooseFolder { root, .. } = &source.source {
-        seen.push(root.clone());
-    }
-    let mut kits = Vec::new();
-    for (index, kit) in model.kits.iter().enumerate() {
-        if index == from {
-            continue;
+    let own = match &source.source {
+        TagSource::LooseFolder { root, .. } => Some(root.clone()),
+        _ => None,
+    };
+    let games = std::iter::once(game).chain(
+        CONVERSION_PROFILES
+            .iter()
+            .filter(|target| **target != game.as_str() && conversion_pair_supported(game.as_str(), target))
+            .filter_map(|target| GameId::from_id(target)),
+    );
+    let mut kits: Vec<OtherKit> = Vec::new();
+    for game in games {
+        for kit in kits_of_game(model, game) {
+            let mine = own.as_deref().is_some_and(|own| same_folder(own, &kit.tags));
+            if !mine && !kits.iter().any(|seen| same_folder(&seen.tags, &kit.tags)) {
+                kits.push(kit);
+            }
         }
-        let Some(open) = kit.source.as_ref() else {
+    }
+    kits
+}
+
+/// The kits Port Tags in a `target` kit can pick its source from: those of
+/// its own game, then those of each game that converts into it.
+pub(in crate::app) fn port_source_kits(model: &Model, target: GameId) -> Vec<OtherKit> {
+    let mut kits = kits_of_game(model, target);
+    for game in import_sources_for(target.as_str()) {
+        let Some(game) = GameId::from_id(game).filter(|game| *game != target) else {
             continue;
         };
-        let TagSource::LooseFolder { root, .. } = &open.source else {
-            continue;
-        };
-        if open.game != Some(game) || seen.iter().any(|seen| same_folder(seen, root)) {
-            continue;
-        }
-        seen.push(root.clone());
-        kits.push(OtherKit {
-            name: crate::app::kits::kit_strip_label(kit),
-            tags: root.clone(),
-            target: KitTarget::Open(kit.id),
-            refusal: model.editing_kit_is_read_only(index).then(|| READ_ONLY.to_owned()),
-        });
-    }
-    for profile in &model.prefs.custom_editing_kit_profiles {
-        if profile.game != game.as_str() {
-            continue;
-        }
-        let tags = profile_tags_folder_unchecked(profile);
-        if seen.iter().any(|seen| same_folder(seen, &tags)) {
-            continue;
-        }
-        seen.push(tags.clone());
-        kits.push(OtherKit {
-            name: profile.name.clone(),
-            refusal: profile.is_read_only_for(None, Some(&tags)).then(|| READ_ONLY.to_owned()),
-            tags,
-            target: KitTarget::Profile(profile.id.clone()),
-        });
-    }
-    if let Some(root) = model.prefs.editing_kit_paths.get(game.as_str()) {
-        let tags = import_tags_root(root);
-        if !seen.iter().any(|seen| same_folder(seen, &tags)) {
-            let read_only = model
-                .prefs
-                .custom_editing_kit_profiles
-                .iter()
-                .any(|profile| profile.is_read_only_for(None, Some(&tags)));
-            kits.push(OtherKit {
-                name: game.display_name().to_owned(),
-                refusal: read_only.then(|| READ_ONLY.to_owned()),
-                tags,
-                target: KitTarget::Builtin(game),
-            });
+        for kit in kits_of_game(model, game) {
+            if !kits.iter().any(|seen| same_folder(&seen.tags, &kit.tags)) {
+                kits.push(kit);
+            }
         }
     }
     kits
@@ -133,6 +113,7 @@ pub(in crate::app) fn kits_of_game(model: &Model, game: GameId) -> Vec<OtherKit>
     let mut kits = Vec::new();
     for (index, root) in &open {
         push(&mut kits, OtherKit {
+            game,
             name: crate::app::kits::kit_strip_label(&model.kits[*index]),
             tags: root.clone(),
             target: KitTarget::Open(model.kits[*index].id),
@@ -150,6 +131,7 @@ pub(in crate::app) fn kits_of_game(model: &Model, game: GameId) -> Vec<OtherKit>
         }
         let tags = profile_tags_folder_unchecked(profile);
         push(&mut kits, OtherKit {
+            game,
             name: profile.name.clone(),
             refusal: profile.is_read_only_for(None, Some(&tags)).then(|| READ_ONLY.to_owned()),
             target: opened(&tags).unwrap_or_else(|| KitTarget::Profile(profile.id.clone())),
@@ -164,6 +146,7 @@ pub(in crate::app) fn kits_of_game(model: &Model, game: GameId) -> Vec<OtherKit>
             .iter()
             .any(|profile| profile.is_read_only_for(None, Some(&tags)));
         push(&mut kits, OtherKit {
+            game,
             name: game.display_name().to_owned(),
             refusal: read_only.then(|| READ_ONLY.to_owned()),
             target: opened(&tags).unwrap_or(KitTarget::Builtin(game)),
@@ -248,7 +231,7 @@ fn kit_drop(
     let kit = other_kits(model, from)
         .into_iter()
         .find(|kit| kit.target == KitTarget::Open(target))
-        .ok_or_else(|| "Drop onto a kit of the same game".to_owned())?;
+        .ok_or_else(|| "Baboon can't port these tags into that kit".to_owned())?;
     if let Some(refusal) = kit.refusal {
         return Err(refusal);
     }
@@ -291,11 +274,11 @@ impl Dialog for CopyToKitDialog {
             .show(cx.egui, |ui| {
                 ui.set_min_width(380.0);
                 if kits.is_empty() {
-                    ui.label(format!("There is no other {game} kit to port into."));
+                    ui.label(format!("There is no other kit to port {game} tags into."));
                     ui.label(
                         RichText::new(
-                            "Open another kit of this game, or set one up under Editing Kits \
-                             in Settings, and it is listed here.",
+                            "Open another kit, or set one up under Editing Kits in Settings, \
+                             and it is listed here.",
                         )
                         .color(subtle_dark())
                         .small(),
@@ -326,6 +309,12 @@ impl Dialog for CopyToKitDialog {
                             (Some(_), _) => "read-only",
                             (None, true) => "open",
                             (None, false) => "opens it first",
+                        };
+                        // Another game's kit converts the tags.
+                        let note = if kit.game.display_name() == game {
+                            note.to_owned()
+                        } else {
+                            format!("{note} \u{b7} converted to {}", kit.game.display_name())
                         };
                         ui.label(RichText::new(note).color(subtle_dark()).small());
                     });
@@ -524,6 +513,12 @@ impl Baboon {
 
     /// Open Import Tags in the active kit with `pending`'s source picked.
     fn start_copy_into_active(&mut self, pending: PendingCopy, ctx: &egui::Context) {
+        let from_game = self
+            .model
+            .kit_index(pending.kit)
+            .and_then(|index| self.model.kits[index].source.as_ref())
+            .and_then(|source| source.game)
+            .map(|game| game.as_str().to_owned());
         self.open_port_tags_dialog(pending.destination_base);
         let kit = self.model.active_kit_id();
         let Some(dialog) = self
@@ -542,13 +537,14 @@ impl Baboon {
             return;
         };
         if let Some(from_name) = pending.from_name {
-            // Copied as they are: the source is a kit of this game, whatever
-            // its layout says. The Source pane shows the kit it is in.
-            dialog.source_game = dialog.target_game.clone();
+            // The source is that kit's game, whatever its layout says: copied
+            // as they are into a kit of the same game, converted into
+            // another's. The Source pane shows the kit it is in.
+            dialog.source_game = from_game.unwrap_or_else(|| dialog.target_game.clone());
             let input = source.display().to_string();
             dialog.copied_from = Some((input, format!("From {from_name}")));
             if let Some(game) = GameId::from_id(&dialog.target_game) {
-                let kits = kits_of_game(&self.model, game);
+                let kits = port_source_kits(&self.model, game);
                 if let Some((kit, _)) = kit_holding(&kits, &source) {
                     dialog.port_from = PortFrom::Kit;
                     dialog.source_kit = Some(kit.tags.clone());
@@ -623,7 +619,13 @@ mod tests {
             .prefs
             .editing_kit_paths
             .insert("halo3_mcc".to_owned(), destination.root.clone());
-        let kits = other_kits(&app.model, 0);
+        let all = other_kits(&app.model, 0);
+        // The Reach kit comes after this game's: Halo 3 tags convert into it.
+        assert_eq!(all.last().map(|kit| kit.game), Some(GameId::HaloReach), "{all:?}");
+        let halo3 = |kits: Vec<OtherKit>| -> Vec<OtherKit> {
+            kits.into_iter().filter(|kit| kit.game == GameId::Halo3).collect()
+        };
+        let kits = halo3(all);
         assert_eq!(kits.len(), 1, "{kits:?}");
         assert_eq!(kits[0].target, KitTarget::Open(app.model.kits[1].id));
         assert_eq!(kits[0].refusal, None);
@@ -633,7 +635,7 @@ mod tests {
             .prefs
             .editing_kit_paths
             .insert("halo3_mcc".to_owned(), closed.root.clone());
-        let kits = other_kits(&app.model, 0);
+        let kits = halo3(other_kits(&app.model, 0));
         assert_eq!(kits.len(), 2);
         assert_eq!(kits[1].target, KitTarget::Builtin(GameId::from_id("halo3_mcc").unwrap()));
         assert!(same_folder(&kits[1].tags, &import_tags_root(&closed.root)));
@@ -714,8 +716,31 @@ mod tests {
         assert_eq!(dialog.source_kit.as_deref(), Some(source.path("").as_path()));
     }
 
+    /// Port Tags in a Reach kit lists the open Halo 3 kit as a source, and
+    /// porting from it, as a drop does, converts the tags.
     #[test]
-    fn a_drag_onto_another_kits_tab_copies_one_item_of_the_same_game() {
+    fn another_games_kit_is_a_source_and_its_tags_are_converted() {
+        let (source, destination) =
+            (source_kit(), LooseKit::new("into-kit-reach", "haloreach_mcc"));
+        let mut app = two_kits(&source, &destination);
+        let halo3 = app.model.kits[0].id;
+        let kits = port_source_kits(&app.model, GameId::HaloReach);
+        assert!(
+            kits.iter().any(|kit| kit.game == GameId::Halo3 && kit.target == KitTarget::Open(halo3)),
+            "{kits:?}"
+        );
+        let reach = KitTarget::Open(app.model.kits[1].id);
+        app.copy_into_kit(halo3, reach, source.path("objects\\props"), None, &ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        let dialog = dialog(&app);
+        assert_eq!(dialog.target_game, "haloreach_mcc");
+        assert_eq!(dialog.source_game, "halo3_mcc", "{}", dialog.source_game_note);
+        assert!(dialog.is_conversion());
+        assert_eq!(dialog.port_from, PortFrom::Kit);
+    }
+
+    #[test]
+    fn a_drag_onto_another_kits_tab_copies_one_item_into_it() {
         use crate::app::browser::drag_move::{DraggedItem, DraggedItems};
         let (source, destination, other) = (
             source_kit(),
@@ -751,16 +776,17 @@ mod tests {
             kit_tab_drop(&app.model, &two, app.model.kits[1].id).unwrap_err(),
             "Drop one tag or folder at a time"
         );
+        // Another game's kit takes them too, converted.
         assert_eq!(
-            kit_tab_drop(&app.model, &drag(&[("objects", true)]), app.model.kits[2].id).unwrap_err(),
-            "Drop onto a kit of the same game"
+            kit_tab_drop(&app.model, &drag(&[("objects", true)]), app.model.kits[2].id).unwrap().0,
+            "Port to Halo: Reach"
         );
     }
 
     /// A folder dragged from one kit onto a folder of another kit open beside
-    /// it opens that kit's Import Tags, with the destination inside the folder
-    /// it was dropped on. Several items, or a kit of another game, are
-    /// refused there, as on a kit tab.
+    /// it opens that kit's Port Tags, with the destination inside the folder
+    /// it was dropped on. Several items are refused there, as on a kit tab;
+    /// a kit of another game takes them, converted.
     #[test]
     fn a_drag_onto_another_kits_folder_copies_into_that_folder() {
         use crate::app::browser::BrowserAction;
@@ -840,7 +866,7 @@ mod tests {
         assert_eq!(hint, Some(Err("Drop one tag or folder at a time".to_owned())));
         assert!(action.is_none());
         let (hint, _) = drop(drag(&["objects\\props"]), elsewhere);
-        assert_eq!(hint, Some(Err("Drop onto a kit of the same game".to_owned())));
+        assert_eq!(hint, Some(Ok("Port to shared in Halo: Reach".to_owned())));
 
         // As the browser sends it: to the kit dropped on, which comes forward.
         app.focus_kit(1);

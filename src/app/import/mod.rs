@@ -16,6 +16,8 @@ pub(in crate::app) mod tags;
 pub(in crate::app) use tags::*;
 pub(in crate::app) mod copy_import;
 pub(in crate::app) use copy_import::*;
+pub(in crate::app) mod port_convert;
+pub(in crate::app) use port_convert::*;
 pub(in crate::app) mod into_kit;
 pub(in crate::app) mod undo_import;
 pub(in crate::app) use undo_import::*;
@@ -44,11 +46,6 @@ pub(in crate::app) use state::*;
 /// cache import, single-tag import and its discard prompt — are dialogs in
 /// the host.
 pub(in crate::app) struct ImportFeature {
-    /// The last import's index of native layout templates, kept for the next
-    /// one. Building it walks the destination kit's whole tag tree — about a
-    /// second for a real kit — and the result depends only on which kit it is,
-    /// so paying that once per session beats paying it once per tag.
-    pub(in crate::app) native_template_cache: Option<NativeTemplateCache>,
     /// Copy to Another Kit asked for a kit that is still loading: Import
     /// Tags opens in it once the load lands.
     pub(in crate::app) pending_copy: Option<(KitId, PendingCopy)>,
@@ -71,12 +68,14 @@ pub(in crate::app) enum ImportCommand {
     BrowseSourceFolder,
     /// Import Tags: run the import.
     Import,
-    /// Import Tags: write the tag whose data loss the user has accepted.
-    AcceptLosses,
-    /// Import Tags: write the tags a folder run held back, same bargain.
-    AcceptHeldBack,
     /// Import Tags, same game: check what the tags meet in the kit.
     CheckCopy,
+    /// Port Tags, another game's tags: convert them into a staging folder
+    /// to review and port.
+    StageConversion,
+    /// Port Tags, another game's tags, Include These: convert the tags
+    /// they reference too.
+    IncludeConversion,
     /// Import Tags, same game: stop copying and put the kit back.
     CancelCopy,
     /// Take the last same-game import back.
@@ -118,9 +117,9 @@ impl Baboon {
             ImportCommand::BrowseSourceFile => self.choose_import_source_file(&ctx),
             ImportCommand::BrowseSourceFolder => self.choose_import_source_folder(&ctx),
             ImportCommand::Import => self.begin_tag_import(),
-            ImportCommand::AcceptLosses => self.accept_import_losses(&ctx),
-            ImportCommand::AcceptHeldBack => self.accept_held_back_imports(),
             ImportCommand::CheckCopy => self.check_copy_import(),
+            ImportCommand::StageConversion => self.stage_conversion(ctx),
+            ImportCommand::IncludeConversion => self.include_conversion(ctx),
             ImportCommand::CancelCopy => self.cancel_copy_import(),
             ImportCommand::UndoImport => self.undo_import(),
             ImportCommand::BrowsePortDestination => self.choose_port_destination(&ctx),

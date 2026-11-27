@@ -15,8 +15,8 @@ use crate::app::kits::{
 use crate::app::tag_ops::{DuplicateBackupPaths, install_root_for_paks};
 use crate::app::mods::{ClearStashConfirm, TagHistory};
 use crate::app::import::{
-    BLAM_KEY, BLAM_TITLE, BlamLogKind, FolderConversionReport, ImportAnalysis, ImportSourceFacts,
-    NativeTemplateCache, OutsideReference, draw_blam_pane,
+    BLAM_KEY, BLAM_TITLE, BlamLogKind, FolderConversionReport, ImportSourceFacts,
+    OutsideReference, draw_blam_pane,
 };
 use crate::app::references::ReferencesFeature;
 use crate::app::search::{FieldValueSearchWindow, FindOccurrence, SearchFeature};

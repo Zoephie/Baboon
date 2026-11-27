@@ -3777,7 +3777,7 @@ mod tests {
     fn seed_port_review(h: &mut Harness) {
         use crate::app::import::{CopyReview, ImportSourceFacts, MissingRow, TagImportDialog};
         use crate::core::kit_import::{
-            Clash, Incoming, IncomingData, MissingReference, ReferenceCheck,
+            Clash, Incoming, MissingReference, ReferenceCheck,
             SourceLayout,
         };
         h.app.open_port_tags_dialog(None);
@@ -3800,7 +3800,6 @@ mod tests {
             is_folder: true,
             tag_files: 2,
             skipped_files: 0,
-            group_tag: None,
             detected_game: None,
             layout: SourceLayout {
                 tags_root: source.clone(),
@@ -3817,11 +3816,6 @@ mod tests {
         };
         dialog.copy.checked_for =
             Some((dialog.resolved_input.clone(), "objects".to_owned(), false));
-        let data_clash = Clash::Differs {
-            existing: existing.clone(),
-            incoming_info: info.clone(),
-            existing_info: info.clone(),
-        };
         dialog.copy.review = Some(CopyReview {
             items: vec![
                 incoming(
@@ -3844,22 +3838,7 @@ mod tests {
                     in_source: true,
                 }],
                 expected_prefix: Some("objects\\props".to_owned()),
-                whole_tree: true,
             },
-            data: vec![
-                IncomingData {
-                    source: source.join("crate.blend"),
-                    target_rel: "objects\\crate.blend".to_owned(),
-                    clash: data_clash,
-                },
-                IncomingData {
-                    source: source.join("crate.tif"),
-                    target_rel: "objects\\crate.tif".to_owned(),
-                    clash: Clash::None,
-                },
-            ],
-            data_choices: vec![None, None],
-            include_data: true,
             included: Vec::new(),
             chain: vec![
                 MissingRow {
@@ -3882,6 +3861,32 @@ mod tests {
                 },
             ],
         });
+    }
+
+    /// [`seed_port_review`] as a conversion from another game: one tag
+    /// that can't be ported and one that loses two fields.
+    fn seed_port_conversion(h: &mut Harness) {
+        use crate::app::import::{CantPort, FieldLoss, Staged, TagImportDialog, import_sources_for};
+        seed_port_review(h);
+        let dialog = h.app.dialogs.get_mut::<TagImportDialog>().unwrap();
+        dialog.source_game = import_sources_for(&dialog.target_game)
+            .first()
+            .expect("something converts into the smoke kit's game")
+            .to_string();
+        let picked = dialog.facts.as_ref().unwrap().path.clone();
+        dialog.copy.staged = Some(Staged::for_test(
+            dialog.stage_key(),
+            Some(picked),
+            vec![CantPort {
+                path: "objects\\odd\\odd.sound_looping".to_owned(),
+                why: "Target profile has no sound_looping group".to_owned(),
+            }],
+            vec![FieldLoss {
+                path: "objects\\crate.model".to_owned(),
+                fields: vec!["variants/voice".to_owned(), "lod distances".to_owned()],
+            }],
+        ));
+        dialog.copy.staged.as_mut().unwrap().complete = 1;
     }
 
     fn loose_root(h: &Harness) -> PathBuf {
@@ -5120,12 +5125,48 @@ mod tests {
                 &["Discard unsaved changes?"],
             ),
             case(
-                "tag_import",
+                "port_tags_conversion",
                 &["dialog:TagImportDialog"],
-                &["import/tags_window.rs"],
+                &["import/port_window.rs"],
                 loose_kit,
-                |h| h.app.open_tag_import_dialog(Some("objects".to_owned())),
-                &["Import Tags"],
+                seed_port_conversion,
+                &[
+                    "Port Tags",
+                    "Tag Compatibility",
+                    "They're brought across to",
+                    "1 tag comes across to",
+                    "in full",
+                    "1 tag leaves some fields behind - see Field Losses below",
+                    "1 tag can't be ported, and is left out - see Can't Port below",
+                    "Can't Port",
+                    "Field Losses",
+                ],
+            ),
+            case(
+                "port_tags_cant_port_tab",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
+                loose_kit,
+                |h| {
+                    seed_port_conversion(h);
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.tab = crate::app::import::PortTab::CantPort;
+                },
+                &["Can't Port", "left out", "Nothing to choose"],
+            ),
+            case(
+                "port_tags_field_losses_tab",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
+                loose_kit,
+                |h| {
+                    seed_port_conversion(h);
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.tab = crate::app::import::PortTab::FieldLosses;
+                },
+                &["Field Losses", "2 fields left behind", "Nothing to choose"],
             ),
             case(
                 "port_tags_review",
@@ -5137,16 +5178,26 @@ mod tests {
                     "Port Tags",
                     "Tag Compatibility",
                     "Porting 2 Tags",
-                    "These Tags Expect to Live Elsewhere",
-                    "This Looks Like a Whole Tags Folder",
-                    "3 Missing References",
-                    "in the source",
-                    "Fix Later",
-                    "2 Conflicts",
+                    "1 tag is already here, but has changes - see Conflicts below",
+                    "Conflicts",
+                    "Missing References",
                     "unsaved changes",
-                    "Decide for Each",
-                    "Port its data files too (2)",
+                    "Choose\u{2026}",
+                    "Choose what happens to the Conflicts first",
                 ],
+            ),
+            case(
+                "port_tags_missing_tab",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
+                loose_kit,
+                |h| {
+                    seed_port_review(h);
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.tab = crate::app::import::copy_import::PortTab::MissingReferences;
+                },
+                &["Conflicts", "Missing References", "in the source", "Choose\u{2026}"],
             ),
             case(
                 "port_tags_decide_for_each",
@@ -5157,10 +5208,10 @@ mod tests {
                     seed_port_review(h);
                     let dialog =
                         h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.review.as_mut().unwrap().choices = vec![None, None];
                     dialog.copy.deciding = true;
                 },
-                // The seeded tag conflict is answered, so the data file is asked about.
-                &["Conflict 2 of 2", "Incoming", "Existing", "Keep Both", "Replace"],
+                &["Conflict 1 of 1", "Incoming", "Existing", "Keep Both", "Replace"],
             ),
             case(
                 "copy_to_another_kit",
@@ -5618,7 +5669,6 @@ mod tests {
     const NOT_WINDOWS: &[(&str, &str)] = &[
         ("window_state", "native window geometry tracker"),
         ("native_clock", "the clock of the latest input"),
-        ("import.native_template_cache", "import cache"),
         ("import.pending_copy", "an Import Tags waiting for a kit to load"),
         ("import.undo", "the last import's undo, offered in Import Tags' summary and the Edit menu"),
         ("import.undoing", "Undo Import running on a worker"),
@@ -9205,20 +9255,33 @@ mod tests {
         };
         let dir = std::path::PathBuf::from(dir);
         for dark in [false, true] {
-            for shot in ["port_tags", "port_tags_hints", "port_tags_decide", "port_tags_menu"] {
+            for shot in [
+                "port_tags",
+                "port_tags_missing",
+                "port_tags_decide",
+                "port_tags_menu",
+                "port_tags_conversion",
+                "port_tags_cant_port",
+                "port_tags_losses",
+            ] {
                 let mut h = Harness::recording();
                 h.app.model.prefs.follow_system_theme = false;
                 h.app.model.prefs.dark_mode = dark;
                 h.frame(Vec::new());
                 loose_kit(&mut h);
                 h.frame(Vec::new());
-                seed_port_review(&mut h);
+                if matches!(shot, "port_tags_conversion" | "port_tags_cant_port" | "port_tags_losses") {
+                    seed_port_conversion(&mut h);
+                } else {
+                    seed_port_review(&mut h);
+                }
                 let dialog =
                     h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
-                if shot != "port_tags_hints" {
-                    let review = dialog.copy.review.as_mut().unwrap();
-                    review.references.expected_prefix = None;
-                    review.references.whole_tree = false;
+                if shot == "port_tags_cant_port" {
+                    dialog.copy.tab = crate::app::import::PortTab::CantPort;
+                }
+                if shot == "port_tags_losses" {
+                    dialog.copy.tab = crate::app::import::PortTab::FieldLosses;
                 }
                 if shot == "port_tags_decide" {
                     dialog.copy.review.as_mut().unwrap().choices = vec![None, None];
@@ -9227,8 +9290,14 @@ mod tests {
                 for _ in 0..30 {
                     h.frame(Vec::new());
                 }
+                if shot == "port_tags_missing" {
+                    h.click("Missing References", 0);
+                    for _ in 0..5 {
+                        h.frame(Vec::new());
+                    }
+                }
                 if shot == "port_tags_menu" {
-                    h.click("Decide for Each", 0);
+                    h.click("Choose\u{2026}", 0);
                     for _ in 0..5 {
                         h.frame(Vec::new());
                     }
@@ -9237,6 +9306,37 @@ mod tests {
                 h.shoot(&dir.join(format!("{shot}_{theme}.png")));
             }
         }
+    }
+
+    /// Port waits until every tab with a dropdown has been answered.
+    #[test]
+    fn port_waits_for_a_choice_on_each_tab() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_review(&mut h);
+        h.idle(30);
+        assert!(h.painted_contains("Choose what happens to the Conflicts first"));
+
+        // Answering the Conflicts tab leaves the other one to answer.
+        h.click("Choose\u{2026}", 0);
+        h.idle(5);
+        h.click("Skip All\nThe kit keeps its own; the ported tags point at them", 0);
+        h.idle(5);
+        assert!(h.painted_contains("Skip All"));
+        assert!(h.painted_contains("Choose what happens to the Missing References first"));
+
+        h.click("Missing References", 0);
+        h.idle(5);
+        h.click("Choose\u{2026}", 0);
+        h.idle(5);
+        h.click("Fix Later\nPort without them, and fix their references afterwards", 0);
+        h.idle(5);
+        assert!(!h.painted_contains("first"), "Port still waits for a choice");
+        let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+        assert!(dialog.copy.conflicts_chosen && dialog.copy.missing_chosen);
+        assert!(!dialog.copy.include_missing);
     }
 
     /// Port Tags moves only by its header, and its contents fill it, so

@@ -230,7 +230,7 @@ fn kit_verdict(
         .data(|data| data.get_temp::<KitDrops>(kit_drops_id()))
         .filter(|drops| drops.frame == frame)
         .and_then(|drops| drops.verdicts.get(&kit).cloned())
-        .unwrap_or_else(|| Err("Drop onto a kit of the same game".into()))?;
+        .unwrap_or_else(|| Err("Baboon can't port these tags into that kit".into()))?;
     let target = if folder.is_empty() {
         "the tags folder".to_owned()
     } else {

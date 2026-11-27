@@ -49,6 +49,7 @@ fn ek_folder(game: &str) -> &'static str {
         "halo2amp_mcc" => "H2AMPEK",
         "halo4_mcc" => "H4EK",
         "halo3_mcc" => "H3EK",
+        "halo3odst_mcc" => "H3ODSTEK",
         "haloreach_mcc" => "HREK",
         other => panic!("no fixture editing kit for {other}"),
     }

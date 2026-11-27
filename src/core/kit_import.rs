@@ -234,106 +234,6 @@ fn clash_at(source: &Path, target: &Path, cancelled: &impl Fn() -> bool) -> Resu
     })
 }
 
-/// One of a package's data files on its way into the kit's `data` folder.
-#[derive(Clone, Debug)]
-pub(crate) struct IncomingData {
-    pub source: PathBuf,
-    /// Its path under the kit's `data` folder, before any Keep Both renaming.
-    pub target_rel: String,
-    pub clash: Clash,
-}
-
-/// Find where each data file lands under `kit_data_root`, following the
-/// tags: `files` are (file, path under the package's `data` folder), and
-/// `from` and `to` are the tags' own, as for [`retarget`], so data that sat
-/// beside a folder of tags lands beside it again. Files outside `from` keep
-/// their path.
-pub(crate) fn scan_data(
-    files: Vec<(PathBuf, String)>,
-    from: &str,
-    to: &str,
-    kit_data_root: &Path,
-    cancelled: &impl Fn() -> bool,
-) -> Result<Vec<IncomingData>, String> {
-    let mut incoming = Vec::with_capacity(files.len());
-    for (source, rel) in files {
-        if cancelled() {
-            return Err("Import cancelled; no files changed".into());
-        }
-        let target_rel = retarget(&rel, from, to).unwrap_or(rel);
-        let target = kit_data_root.join(tag_path::to_relative(&target_rel));
-        let clash = clash_at(&source, &target, cancelled)?;
-        incoming.push(IncomingData {
-            source,
-            target_rel,
-            clash,
-        });
-    }
-    incoming.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
-    Ok(incoming)
-}
-
-/// What copying the data files will do.
-#[derive(Debug, Default)]
-pub(crate) struct DataPlan {
-    pub files: Vec<PlannedFile>,
-    /// Paths under the kit's `data` folder whose files are replaced.
-    pub replaced: Vec<String>,
-    pub identical: usize,
-    pub skipped: usize,
-}
-
-/// [`plan`] for data files: the same choices, the same Keep Both names.
-pub(crate) fn plan_data(
-    items: &[IncomingData],
-    choices: &[Option<Choice>],
-    kit_data_root: &Path,
-) -> Result<DataPlan, String> {
-    if items.len() != choices.len() {
-        return Err("The review changed; check it again".into());
-    }
-    let mut reserved: HashSet<String> =
-        items.iter().map(|item| key_identity(&item.target_rel)).collect();
-    let mut planned = DataPlan::default();
-    for (item, choice) in items.iter().zip(choices) {
-        let target = kit_data_root.join(tag_path::to_relative(&item.target_rel));
-        match (&item.clash, choice) {
-            (Clash::None, _) => planned.files.push(PlannedFile {
-                source: item.source.clone(),
-                target,
-                replace: false,
-            }),
-            (Clash::Identical, _) => planned.identical += 1,
-            (_, None) => return Err(format!("Choose what to do with data\\{}", item.target_rel)),
-            (_, Some(Choice::Skip)) => planned.skipped += 1,
-            (Clash::Differs { existing, .. }, Some(Choice::Replace)) => {
-                planned.files.push(PlannedFile {
-                    source: item.source.clone(),
-                    target: existing.clone(),
-                    replace: true,
-                });
-                planned.replaced.push(item.target_rel.clone());
-            }
-            (Clash::Folder, Some(Choice::Replace)) => {
-                return Err(format!(
-                    "data\\{} is a folder in this kit, so it can't be replaced",
-                    item.target_rel
-                ));
-            }
-            (_, Some(Choice::KeepBoth)) => {
-                let rel = keep_both_name(&item.target_rel, kit_data_root, &reserved)?;
-                reserved.insert(key_identity(&rel));
-                planned.files.push(PlannedFile {
-                    source: item.source.clone(),
-                    target: kit_data_root.join(tag_path::to_relative(&rel)),
-                    replace: false,
-                });
-            }
-        }
-    }
-    Ok(planned)
-}
-
 /// A tag the incoming tags reference that neither they nor the kit supply.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MissingReference {
@@ -359,10 +259,6 @@ pub(crate) struct ReferenceCheck {
     /// (`objects\weapons`); their paths in `items` have been moved under it,
     /// so references to them are fixed wherever they land.
     pub expected_prefix: Option<String>,
-    /// The picked folder looks like a whole `tags` folder (its folders are
-    /// the kit's own top-level ones), so it likely belongs at the top of the
-    /// tags folder rather than inside a folder of its own name.
-    pub whole_tree: bool,
 }
 
 /// Sort every reference the incoming tags make into supplied by the set,
@@ -432,32 +328,7 @@ pub(crate) fn check_references(
     ReferenceCheck {
         missing,
         expected_prefix,
-        whole_tree: false,
     }
-}
-
-/// Whether `picked`, a folder, looks like a whole `tags` folder: it has at
-/// least two folders, and every one of them is a top-level folder of the kit
-/// at `kit_root` (`objects`, `levels`, `globals`...). A mod packed as
-/// `MyMod\objects\...` and `MyMod\levels\...` is one.
-pub(crate) fn looks_like_whole_tree(picked: &Path, kit_root: &Path) -> bool {
-    let folders = |folder: &Path| -> Vec<String> {
-        std::fs::read_dir(folder)
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-                    .map(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let picked = folders(picked);
-    if picked.len() < 2 {
-        return false;
-    }
-    let kit: HashSet<String> = folders(kit_root).into_iter().collect();
-    picked.iter().all(|name| kit.contains(name))
 }
 
 /// The folder the most references say the incoming tags sit under: a
@@ -888,24 +759,6 @@ mod tests {
         );
         assert_eq!(check, ReferenceCheck::default());
         assert_eq!(items[0].rel, "rifle\\rifle.weapon");
-    }
-
-    #[test]
-    fn a_folder_of_the_kits_own_top_level_folders_looks_like_a_whole_tree() {
-        let folders = Folders::new();
-        folders.write("kit\\objects\\a.weapon", b"a");
-        folders.write("kit\\levels\\b.scenario", b"b");
-        folders.write("kit\\globals\\c.globals", b"c");
-        folders.write("mod\\Objects\\a.weapon", b"a");
-        folders.write("mod\\levels\\b.scenario", b"b");
-        folders.write("rifle\\fp\\a.render_model", b"a");
-        folders.write("rifle\\tp\\b.render_model", b"b");
-        folders.write("single\\objects\\a.weapon", b"a");
-        let kit = folders.0.join("kit");
-        assert!(looks_like_whole_tree(&folders.0.join("mod"), &kit));
-        assert!(!looks_like_whole_tree(&folders.0.join("rifle"), &kit));
-        // One folder is just a folder that shares a name.
-        assert!(!looks_like_whole_tree(&folders.0.join("single"), &kit));
     }
 
     #[test]

@@ -718,11 +718,11 @@ mod tests {
                 status: FolderConversionFileStatus::GeneratedLayout,
                 overwritten: true,
                 detail: "Built from the target profile's own definitions".to_owned(),
+                left_behind: Vec::new(),
             }],
             ignored_files: Vec::new(),
             held_back: vec![FolderConversionHeldBack {
                 source: "objects/weapons/rifle/fp_assault_rifle.model_animation_graph".to_owned(),
-                key: r"cache:jmad:objects\weapons\rifle\fp_assault_rifle".to_owned(),
                 losses: vec!["the animation payload has no way across".to_owned()],
             }],
             outside_references: vec![

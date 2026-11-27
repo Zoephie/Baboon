@@ -2278,24 +2278,14 @@ fn loose_folder_import_menu_item(ui: &mut Ui, rel_path: &Path) -> Option<Browser
     }
     if context_menu_button(ui, "Port tags here...")
         .on_hover_text(
-            "Bring in tags of this game from another kit or a download, copied as they are",
+            "Bring in tags from another kit or a download: this game's are copied as they \
+             are, and another game's are converted",
         )
         .clicked()
     {
         close_menu(ui);
         return Some(BrowserAction::ImportTagsIntoLooseFolder {
             rel_path: rel_path.to_path_buf(),
-            port: true,
-        });
-    }
-    if context_menu_button(ui, "Import tags here...")
-        .on_hover_text("Bring in another game's tags, converted for this one")
-        .clicked()
-    {
-        close_menu(ui);
-        return Some(BrowserAction::ImportTagsIntoLooseFolder {
-            rel_path: rel_path.to_path_buf(),
-            port: false,
         });
     }
     None
@@ -2305,7 +2295,10 @@ fn loose_folder_import_menu_item(ui: &mut Ui, rel_path: &Path) -> Option<Browser
 /// or tag (its file).
 fn copy_to_another_kit_menu_item(ui: &mut Ui, rel_path: &Path) -> Option<BrowserAction> {
     if context_menu_button(ui, "Port to Another Kit...")
-        .on_hover_text("Copy this into another kit of the same game, after reviewing what it already has")
+        .on_hover_text(
+            "Copy this into another kit, converted if that kit is for another game, after \
+             reviewing what it already has",
+        )
         .clicked()
     {
         close_menu(ui);
@@ -4243,8 +4236,8 @@ mod tests {
                 })
                 .collect();
             let y = |label| labels.iter().find(|(text, _)| *text == label).unwrap().1;
-            assert!(y("Add to Favorites") < y("Import tags here..."));
-            assert!(y("Import tags here...") < y("Extract >"));
+            assert!(y("Add to Favorites") < y("Port tags here..."));
+            assert!(y("Port tags here...") < y("Extract >"));
             let separators: Vec<_> = output
                 .shapes
                 .iter()
@@ -4259,12 +4252,12 @@ mod tests {
             assert!(
                 separators
                     .iter()
-                    .any(|s| *s > y("Add to Favorites") && *s < y("Import tags here..."))
+                    .any(|s| *s > y("Add to Favorites") && *s < y("Port tags here..."))
             );
             assert!(
                 !separators
                     .iter()
-                    .any(|s| *s > y("Import tags here...") && *s < y("Extract >"))
+                    .any(|s| *s > y("Port tags here...") && *s < y("Extract >"))
             );
         }
     }

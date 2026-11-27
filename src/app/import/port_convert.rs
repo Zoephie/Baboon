@@ -1,0 +1,788 @@
+//! Port Tags for another game's tags. They are converted into a staging
+//! folder first, and the port then reviews and copies the converted tags as
+//! it would a same-game source: the same Conflicts, Missing References,
+//! journal and Undo. What doesn't convert is listed under Can't Port, and
+//! what converts but leaves fields behind (anything the kit's game has no
+//! place for, audited or not) under Field Losses. The rest come across in
+//! full, and the window says so: most of a near game's tags do.
+//!
+//! The conversion run is the folder job's (`conversion`), pointed at the
+//! staging folder but taking its layouts from the destination kit.
+//!
+//! Include These converts the referenced tags too, only once it is chosen:
+//! what the converted tags need from the source's kit that the destination
+//! hasn't got, and what those need in turn. They land in the same staging
+//! folder at their own paths, so the review finds them there as it would in
+//! a same-game source, and what doesn't convert joins Can't Port.
+
+use super::*;
+use crate::core::tag_key::key_identity;
+use std::collections::VecDeque;
+use std::sync::atomic::AtomicU64;
+
+/// What a staging run converted: the source and the game it is converted
+/// from.
+pub(in crate::app) type StageKey = (String, String);
+
+/// A source tag that doesn't convert, and why.
+pub(in crate::app) struct CantPort {
+    /// The tag's path in its own kit.
+    pub(in crate::app) path: String,
+    pub(in crate::app) why: String,
+}
+
+/// A source tag that converts but leaves fields behind.
+pub(in crate::app) struct FieldLoss {
+    /// The tag's path in its own kit.
+    pub(in crate::app) path: String,
+    /// The fields, by path without element numbers.
+    pub(in crate::app) fields: Vec<String>,
+}
+
+/// The converted copy of a source, in a staging folder of its own. The
+/// folder goes when this does.
+pub(in crate::app) struct Staged {
+    pub(in crate::app) key: StageKey,
+    dir: PathBuf,
+    /// The converted copy of what was picked, inside the staging `tags`
+    /// folder. `None` when none of it converted.
+    pub(in crate::app) picked: Option<PathBuf>,
+    pub(in crate::app) cant_port: Vec<CantPort>,
+    pub(in crate::app) losses: Vec<FieldLoss>,
+    /// How many tags converted with nothing left behind.
+    pub(in crate::app) complete: usize,
+    /// The `tags` folder the source sits in, where Include These finds the
+    /// tags it references.
+    pub(in crate::app) source_root: PathBuf,
+    /// The referenced tags, once Include These has converted them.
+    pub(in crate::app) included: Option<Included>,
+}
+
+/// The referenced tags Include These converted, and how they came across.
+#[derive(Default)]
+pub(in crate::app) struct Included {
+    pub(in crate::app) cant_port: Vec<CantPort>,
+    pub(in crate::app) losses: Vec<FieldLoss>,
+    pub(in crate::app) complete: usize,
+}
+
+impl Staged {
+    /// The Include These part, when the port takes it.
+    fn taken(&self, include: bool) -> Option<&Included> {
+        self.included.as_ref().filter(|_| include)
+    }
+
+    /// The tags left out, the referenced ones' too under Include These.
+    pub(in crate::app) fn cant_port_rows(&self, include: bool) -> Vec<&CantPort> {
+        let extra = self.taken(include).map(|part| part.cant_port.as_slice()).unwrap_or_default();
+        self.cant_port.iter().chain(extra).collect()
+    }
+
+    /// The tags that leave fields behind, the referenced ones' too under
+    /// Include These.
+    pub(in crate::app) fn loss_rows(&self, include: bool) -> Vec<&FieldLoss> {
+        let extra = self.taken(include).map(|part| part.losses.as_slice()).unwrap_or_default();
+        self.losses.iter().chain(extra).collect()
+    }
+
+    /// How many tags come across in full, the referenced ones too under
+    /// Include These.
+    pub(in crate::app) fn complete_count(&self, include: bool) -> usize {
+        self.complete + self.taken(include).map_or(0, |part| part.complete)
+    }
+
+    /// Whether Include These tried a referenced tag and couldn't convert
+    /// it, by its path without the extension, which the games may name
+    /// differently.
+    pub(in crate::app) fn refused(&self, path: &str) -> bool {
+        let wanted = key_identity(tag_path::without_extension(path));
+        self.included.as_ref().is_some_and(|part| {
+            part.cant_port
+                .iter()
+                .any(|row| key_identity(tag_path::without_extension(&row.path)) == wanted)
+        })
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl TagImportDialog {
+    /// The source's tags are another game's, so the port converts them.
+    pub(in crate::app) fn is_conversion(&self) -> bool {
+        !self.is_copy()
+    }
+
+    /// Whether Baboon converts the source's game into the kit's.
+    pub(in crate::app) fn conversion_supported(&self) -> bool {
+        conversion_pair_supported(&self.source_game, &self.target_game)
+    }
+
+    pub(in crate::app) fn stage_key(&self) -> StageKey {
+        (self.resolved_input.clone(), self.source_game.clone())
+    }
+
+    /// The staged conversion of the source in the window, once it is ready.
+    pub(in crate::app) fn staged(&self) -> Option<&Staged> {
+        self.copy.staged.as_ref().filter(|staged| staged.key == self.stage_key())
+    }
+
+    /// Whether the window should start converting the source: it is
+    /// another game's, resolved, and not converted already.
+    pub(in crate::app) fn stage_wanted(&self) -> bool {
+        self.is_conversion()
+            && self.conversion_supported()
+            && self.facts_are_current()
+            && self.facts.as_ref().is_some_and(|facts| facts.tag_files > 0)
+            && self.copy.staging.is_none()
+            && !self.copy.applying
+            && self.staged().is_none()
+    }
+
+    /// Whether the window should convert the referenced tags: Include
+    /// These is chosen for a conversion, and they haven't been yet.
+    pub(in crate::app) fn include_wanted(&self) -> bool {
+        self.is_conversion()
+            && self.copy.include_missing
+            && !self.copy.including
+            && !self.copy.applying
+            && self.staged().is_some_and(|staged| staged.included.is_none())
+    }
+
+    /// Where else the review counts a missing tag as the source's: its
+    /// kit, for a conversion whose referenced tags aren't converted yet.
+    /// They can be, so Include These is offered for them.
+    pub(in crate::app) fn unconverted_source(&self) -> Option<PathBuf> {
+        self.staged()
+            .filter(|staged| staged.included.is_none())
+            .map(|staged| staged.source_root.clone())
+    }
+}
+
+/// A fresh, empty staging folder.
+fn staging_dir() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|time| time.as_nanos())
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!(
+        "baboon-port-{}-{stamp}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ))
+}
+
+impl Baboon {
+    /// Convert the source into a staging folder, on a worker.
+    pub(in crate::app) fn stage_conversion(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.dialogs.get::<TagImportDialog>() else {
+            return;
+        };
+        if !dialog.stage_wanted() {
+            return;
+        }
+        let Some(facts) = dialog.facts.as_ref() else {
+            return;
+        };
+        let key = dialog.stage_key();
+        let layout = facts.layout.clone();
+        let source_game = dialog.source_game.clone();
+        let target_game = dialog.target_game.clone();
+        let templates_root = dialog.target_tags_root.clone();
+        let definitions_root = locate_definitions_root();
+        let names = self
+            .model
+            .source()
+            .map(|source| source.names.clone())
+            .unwrap_or_else(|| TagNameIndex::load_from_definitions(&definitions_root));
+        let kit_roots: HashMap<String, PathBuf> = self
+            .model
+            .prefs
+            .editing_kit_paths
+            .iter()
+            .map(|(game, root)| (game.clone(), import_tags_root(root)))
+            .collect();
+        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+            dialog.copy.staging = Some(key.clone());
+            dialog.copy.review = None;
+            dialog.copy.checked_for = None;
+            dialog.copy.summary = None;
+            dialog.progress = None;
+            dialog.error = None;
+        }
+        let tx = self.tx.clone();
+        let failed_key = key.clone();
+        spawn_worker(
+            &self.tx,
+            ctx,
+            move || WorkerMessage::ConversionStaged {
+                result: stage_conversion_job(StageJob {
+                    key: key.clone(),
+                    layout,
+                    source_game,
+                    target_game,
+                    templates_root,
+                    kit_roots,
+                    names,
+                    tx,
+                }),
+                key,
+            },
+            move |error| WorkerMessage::ConversionStaged {
+                key: failed_key,
+                result: Err(format!("Converting the tags failed: {error}")),
+            },
+        );
+    }
+
+    /// Convert the tags the staged ones reference, for Include These, on a
+    /// worker. They land beside the staged tags.
+    pub(in crate::app) fn include_conversion(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.dialogs.get::<TagImportDialog>() else {
+            return;
+        };
+        if !dialog.include_wanted() {
+            return;
+        }
+        let Some(staged) = dialog.staged() else {
+            return;
+        };
+        let key = staged.key.clone();
+        let job = IncludeJob {
+            dir: staged.dir.clone(),
+            source_root: staged.source_root.clone(),
+            kit_root: dialog.target_tags_root.clone(),
+            source_game: dialog.source_game.clone(),
+            target_game: dialog.target_game.clone(),
+            kit_roots: self
+                .model
+                .prefs
+                .editing_kit_paths
+                .iter()
+                .map(|(game, root)| (game.clone(), import_tags_root(root)))
+                .collect(),
+            names: self
+                .model
+                .source()
+                .map(|source| source.names.clone())
+                .unwrap_or_else(|| TagNameIndex::load_from_definitions(&locate_definitions_root())),
+            tx: self.tx.clone(),
+        };
+        if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+            dialog.copy.including = true;
+            dialog.copy.review = None;
+            dialog.copy.checked_for = None;
+            dialog.progress = None;
+            dialog.error = None;
+        }
+        let failed_key = key.clone();
+        spawn_worker(
+            &self.tx,
+            ctx,
+            move || WorkerMessage::ConversionIncluded { result: include_job(job), key },
+            move |error| WorkerMessage::ConversionIncluded {
+                key: failed_key,
+                result: Err(format!("Converting the referenced tags failed: {error}")),
+            },
+        );
+    }
+
+    pub(in crate::app) fn handle_conversion_included(
+        &mut self,
+        key: StageKey,
+        result: Result<Included, String>,
+    ) -> bool {
+        let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
+            return false;
+        };
+        dialog.copy.including = false;
+        dialog.progress = None;
+        match result {
+            Ok(included) => {
+                if let Some(staged) = dialog.copy.staged.as_mut().filter(|staged| staged.key == key) {
+                    staged.included = Some(included);
+                }
+            }
+            Err(error) => {
+                // Back to unanswered, so the window doesn't try again at once.
+                dialog.copy.include_missing = false;
+                dialog.copy.missing_chosen = false;
+                dialog.error = Some(error);
+            }
+        }
+        true
+    }
+
+    pub(in crate::app) fn handle_conversion_staged(
+        &mut self,
+        key: StageKey,
+        result: Result<Staged, String>,
+    ) -> bool {
+        let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
+            return false;
+        };
+        // A run for a source or game the window has moved on from is
+        // dropped, and its folder with it.
+        if dialog.copy.staging.as_ref() != Some(&key) {
+            return true;
+        }
+        dialog.copy.staging = None;
+        dialog.progress = None;
+        match result {
+            Ok(staged) => dialog.copy.staged = Some(staged),
+            Err(error) => dialog.error = Some(error),
+        }
+        true
+    }
+}
+
+struct StageJob {
+    key: StageKey,
+    layout: crate::core::kit_import::SourceLayout,
+    source_game: String,
+    target_game: String,
+    templates_root: PathBuf,
+    kit_roots: HashMap<String, PathBuf>,
+    names: TagNameIndex,
+    tx: std::sync::mpsc::Sender<WorkerMessage>,
+}
+
+/// Convert the picked tags into a new staging folder, at the paths they
+/// have in their own kit, accepting what they lose but noting it.
+fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
+    let dir = staging_dir();
+    let staged_tags = dir.join("tags");
+    fs::create_dir_all(&staged_tags)
+        .map_err(|error| format!("Could not make a folder to convert the tags in: {error}"))?;
+    // Owned from here, so a failure below still clears the folder away.
+    let mut staged = Staged {
+        key: job.key,
+        dir: dir.clone(),
+        picked: None,
+        cant_port: Vec::new(),
+        losses: Vec::new(),
+        complete: 0,
+        source_root: job.layout.tags_root.clone(),
+        included: None,
+    };
+    let picked_rel = job.layout.picked_rel();
+    let is_file = job.layout.picked.is_file();
+    let landing = if is_file {
+        tag_path::without_extension(&picked_rel).to_owned()
+    } else {
+        picked_rel.clone()
+    };
+    let plan = plan_folder_import(&job.layout.picked, &dir, &tag_path::join("tags", &landing))?;
+    // A row's `source` is relative to the folder above the picked one.
+    let above = tag_path::parent(&picked_rel).unwrap_or("").to_owned();
+    let definitions_root = locate_definitions_root();
+    let report = run_folder_conversion_job(
+        FolderConversionJob {
+            source: TagSource::LooseFolder {
+                root: plan.source_root,
+                game: GameId::from_id(&job.source_game),
+                definitions_root,
+            },
+            names: job.names,
+            scope: FolderConversionScope::LooseSubtree {
+                source_rel_path: plan.source_rel_path,
+                destination_label: plan.destination_label,
+                destination_parent: plan.destination_parent,
+            },
+            source_game: job.source_game,
+            target_game: job.target_game,
+            target_tags_root: staged_tags.clone(),
+            templates_root: Some(job.templates_root),
+            kit_roots: job.kit_roots,
+            accept_loss: true,
+            replace: ReplacePolicy::Always,
+            only: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        },
+        &job.tx,
+    )?;
+    // A whole `tags` folder's rows start with its own name.
+    let whole = picked_rel.is_empty();
+    let in_kit = |source: &str| {
+        let source = if whole {
+            source.split_once(tag_path::SEPARATOR).map_or(source, |(_, rest)| rest)
+        } else {
+            source
+        };
+        tag_path::join(&above, source)
+    };
+    for file in &report.files {
+        match file.status {
+            FolderConversionFileStatus::Failed => staged.cant_port.push(CantPort {
+                path: in_kit(&file.source),
+                why: file.detail.clone(),
+            }),
+            _ if !file.left_behind.is_empty() => staged.losses.push(FieldLoss {
+                path: in_kit(&file.source),
+                fields: file.left_behind.clone(),
+            }),
+            _ => staged.complete += 1,
+        }
+    }
+    let converted = report.converted_count() > 0;
+    staged.picked = if !converted {
+        None
+    } else if is_file {
+        report.files.iter().find_map(|file| file.output.clone())
+    } else if whole {
+        Some(staged_tags)
+    } else {
+        Some(staged_tags.join(tag_path::to_relative(&picked_rel)))
+    };
+    Ok(staged)
+}
+
+struct IncludeJob {
+    dir: PathBuf,
+    source_root: PathBuf,
+    kit_root: PathBuf,
+    source_game: String,
+    target_game: String,
+    kit_roots: HashMap<String, PathBuf>,
+    names: TagNameIndex,
+    tx: std::sync::mpsc::Sender<WorkerMessage>,
+}
+
+/// The source-kit tags the staged ones need that neither the staging folder
+/// nor the destination kit has, followed down through what those need, by
+/// tag path with extension. The staged tags are read as converted; the
+/// rest as the source's game.
+fn referenced_from_source(job: &IncludeJob, staged_tags: &Path) -> Vec<String> {
+    let definitions_root = locate_definitions_root();
+    let staged_source = TagSource::LooseFolder {
+        root: staged_tags.to_path_buf(),
+        game: GameId::from_id(&job.target_game),
+        definitions_root: definitions_root.clone(),
+    };
+    let source = TagSource::LooseFolder {
+        root: job.source_root.clone(),
+        game: GameId::from_id(&job.source_game),
+        definitions_root,
+    };
+    let exists = |root: &Path, path: &str| root.join(tag_path::to_relative(path)).is_file();
+    let references = |source: &TagSource, root: &Path, file: &Path| -> Vec<(u32, String)> {
+        let Ok(Some(entry)) = loose_file_entry(root, file, &job.names) else {
+            return Vec::new();
+        };
+        read_entry_dependencies(source, &entry)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|found| (found.group_tag, found.rel_path))
+            .collect()
+    };
+    let mut seen = HashSet::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    let mut want = |found: Vec<(u32, String)>, queue: &mut VecDeque<String>| {
+        for (group, path) in found {
+            let Some(extension) = job.names.name_for(group) else {
+                continue;
+            };
+            let wanted = format!("{path}.{extension}");
+            if seen.insert(key_identity(&wanted))
+                && !exists(staged_tags, &wanted)
+                && !exists(&job.kit_root, &wanted)
+                && exists(&job.source_root, &wanted)
+            {
+                queue.push_back(wanted);
+            }
+        }
+    };
+    for file in blam_tags::convert::walk_files(staged_tags) {
+        want(references(&staged_source, staged_tags, &file), &mut queue);
+    }
+    let mut found = Vec::new();
+    while let Some(rel) = queue.pop_front() {
+        let file = job.source_root.join(tag_path::to_relative(&rel));
+        want(references(&source, &job.source_root, &file), &mut queue);
+        found.push(rel);
+    }
+    found
+}
+
+/// Convert the referenced tags into the staging folder, at their own
+/// paths: copied into a `tags` folder of their own first, so one run over
+/// it converts them all, then gone.
+fn include_job(job: IncludeJob) -> Result<Included, String> {
+    let staged_tags = job.dir.join("tags");
+    // The window may have closed, and the staging folder with it.
+    if !staged_tags.is_dir() {
+        return Err("The converted tags are gone".to_owned());
+    }
+    let wanted = referenced_from_source(&job, &staged_tags);
+    let mut included = Included::default();
+    if wanted.is_empty() {
+        return Ok(included);
+    }
+    let from = job.dir.join("from");
+    let copied = (|| {
+        for rel in &wanted {
+            let to = from.join("tags").join(tag_path::to_relative(rel));
+            if let Some(parent) = to.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(job.source_root.join(tag_path::to_relative(rel)), &to)?;
+        }
+        Ok::<_, std::io::Error>(())
+    })();
+    let report = copied
+        .map_err(|error| format!("Could not gather the referenced tags: {error}"))
+        .and_then(|()| {
+            run_folder_conversion_job(
+                FolderConversionJob {
+                    source: TagSource::LooseFolder {
+                        root: from.clone(),
+                        game: GameId::from_id(&job.source_game),
+                        definitions_root: locate_definitions_root(),
+                    },
+                    names: job.names.clone(),
+                    scope: FolderConversionScope::LooseSubtree {
+                        source_rel_path: PathBuf::from("tags"),
+                        destination_label: "tags".to_owned(),
+                        destination_parent: job.dir.clone(),
+                    },
+                    source_game: job.source_game.clone(),
+                    target_game: job.target_game.clone(),
+                    target_tags_root: staged_tags.clone(),
+                    templates_root: Some(job.kit_root.clone()),
+                    kit_roots: job.kit_roots.clone(),
+                    accept_loss: true,
+                    replace: ReplacePolicy::Always,
+                    only: None,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                },
+                &job.tx,
+            )
+        });
+    let _ = fs::remove_dir_all(&from);
+    // A row's `source` starts with the `tags` folder's own name.
+    let in_kit = |source: &str| {
+        source.split_once(tag_path::SEPARATOR).map_or(source, |(_, rest)| rest).to_owned()
+    };
+    for file in &report?.files {
+        match file.status {
+            FolderConversionFileStatus::Failed => included.cant_port.push(CantPort {
+                path: in_kit(&file.source),
+                why: file.detail.clone(),
+            }),
+            _ if !file.left_behind.is_empty() => included.losses.push(FieldLoss {
+                path: in_kit(&file.source),
+                fields: file.left_behind.clone(),
+            }),
+            _ => included.complete += 1,
+        }
+    }
+    Ok(included)
+}
+
+#[cfg(test)]
+impl Staged {
+    /// A staged conversion for drawing tests: nothing on disk.
+    pub(in crate::app) fn for_test(
+        key: StageKey,
+        picked: Option<PathBuf>,
+        cant_port: Vec<CantPort>,
+        losses: Vec<FieldLoss>,
+    ) -> Self {
+        Self {
+            key,
+            dir: staging_dir(),
+            picked,
+            cant_port,
+            losses,
+            complete: 0,
+            source_root: PathBuf::new(),
+            included: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::loose_fixture::*;
+
+    fn dialog(app: &Baboon) -> &TagImportDialog {
+        app.dialogs.get::<TagImportDialog>().expect("Port Tags is open")
+    }
+
+    /// Halo 3 tags picked in a Reach kit's Port Tags are converted into a
+    /// staging folder, reviewed against the kit like a same-game source,
+    /// and ported from there; the staging folder goes with the window.
+    #[test]
+    fn another_games_tags_are_converted_reviewed_and_ported() {
+        let source = LooseKit::new("port-convert-source", "halo3_mcc");
+        source.write_mcc("objects\\weapons\\rifle\\rifle", "weapon", |_| {});
+        let destination = LooseKit::new("port-convert-destination", "haloreach_mcc");
+        let mut app = app();
+        destination.install(&mut app);
+        app.model
+            .prefs
+            .editing_kit_paths
+            .insert(source.game.to_owned(), source.root.clone());
+        app.open_port_tags_dialog(None);
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
+            source.path("objects").display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        assert!(dialog(&app).is_conversion(), "{}", dialog(&app).source_game_note);
+        assert!(dialog(&app).stage_wanted());
+
+        app.stage_conversion(&ctx());
+        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+        assert_eq!(dialog(&app).error, None);
+        let staged = dialog(&app).staged().expect("staged for this source");
+        assert!(staged.cant_port.is_empty(), "{}", staged.cant_port.iter().map(|row| row.why.as_str()).collect::<Vec<_>>().join("; "));
+        let picked = staged.picked.clone().expect("the weapon converted");
+        assert!(picked.join("weapons\\rifle\\rifle.weapon").is_file());
+        let staging = staged.dir.clone();
+
+        app.check_copy_import();
+        pump_until(&mut app, "the review", |app| !dialog(app).copy.checking);
+        assert_eq!(dialog(&app).error, None);
+        assert!(dialog(&app).copy_review_is_current());
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        assert_eq!(review.items.len(), 1);
+        assert_eq!(review.items[0].target_rel, "objects\\weapons\\rifle\\rifle.weapon");
+
+        app.begin_tag_import();
+        pump_until(&mut app, "the port", |app| !dialog(app).copy.applying);
+        assert_eq!(dialog(&app).error, None);
+        let ported = destination.path("objects\\weapons\\rifle\\rifle.weapon");
+        assert!(ported.is_file(), "the converted weapon is in the Reach kit");
+        assert!(dialog(&app).copy.can_undo);
+
+        app.dialogs.close::<TagImportDialog>();
+        assert!(!staging.exists(), "the staging folder goes with the window");
+    }
+
+    /// A converted tag's missing references that its own kit has can be
+    /// included before they're converted; choosing Include These converts
+    /// them beside it, and the port brings both.
+    #[test]
+    fn include_these_converts_the_referenced_tags() {
+        let source = LooseKit::new("port-convert-include-source", "halo3_mcc");
+        let mode = group_tag("halo3_mcc", "render_model");
+        source.write_mcc(r"objects\props\crate", "model", |tag| {
+            set_reference(tag, "render model", mode, r"objects\props\crate");
+        });
+        source.write_mcc(r"objects\props\crate", "render_model", |_| {});
+        let destination = LooseKit::new("port-convert-include-destination", "haloreach_mcc");
+        let mut app = app();
+        destination.install(&mut app);
+        app.model
+            .prefs
+            .editing_kit_paths
+            .insert(source.game.to_owned(), source.root.clone());
+        app.open_port_tags_dialog(None);
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
+            source.path(r"objects\props\crate.model").display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        app.stage_conversion(&ctx());
+        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+        assert_eq!(dialog(&app).error, None);
+        app.check_copy_import();
+        pump_until(&mut app, "the review", |app| !dialog(app).copy.checking);
+        assert_eq!(dialog(&app).error, None);
+
+        // Not converted yet, but its kit has it, so it can be included.
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        assert_eq!(review.chain.len(), 1);
+        assert!(review.chain[0].path.ends_with("crate.render_model"));
+        assert!(review.chain[0].in_source, "the source's kit has it");
+        assert!(!dialog(&app).include_wanted());
+
+        let state = &mut app.dialogs.get_mut::<TagImportDialog>().unwrap().copy;
+        state.include_missing = true;
+        state.missing_chosen = true;
+        assert!(dialog(&app).include_wanted());
+        assert!(!dialog(&app).copy_check_wanted(), "the review waits for the conversion");
+        app.include_conversion(&ctx());
+        pump_until(&mut app, "the referenced tags", |app| !dialog(app).copy.including);
+        assert_eq!(dialog(&app).error, None);
+        let staged = dialog(&app).staged().unwrap();
+        let included = staged.included.as_ref().expect("converted for Include These");
+        assert!(included.cant_port.is_empty(), "{:?}", included.cant_port.iter().map(|row| &row.why).collect::<Vec<_>>());
+        assert_eq!(included.complete + included.losses.len(), 1);
+        assert_eq!(staged.complete_count(true) + staged.loss_rows(true).len(), 2);
+        assert_eq!(staged.complete_count(false) + staged.loss_rows(false).len(), 1);
+        assert!(!staged.dir.join("from").exists(), "the gathered copies are gone");
+
+        assert!(dialog(&app).copy_check_wanted());
+        app.check_copy_import();
+        pump_until(&mut app, "the review", |app| !dialog(app).copy.checking);
+        assert_eq!(dialog(&app).error, None);
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        assert_eq!(review.included.len(), 1, "{:?}", review.included);
+        app.begin_tag_import();
+        pump_until(&mut app, "the port", |app| !dialog(app).copy.applying);
+        assert_eq!(dialog(&app).error, None);
+        let landed: Vec<_> = blam_tags::convert::walk_files(&destination.root)
+            .into_iter()
+            .map(|file| file.display().to_string())
+            .collect();
+        assert!(
+            destination.path(r"objects\props\crate.model").is_file(),
+            "{landed:?} {:?}",
+            dialog(&app).copy_destination()
+        );
+        assert!(destination.path(r"objects\props\crate.render_model").is_file());
+    }
+
+    /// A referenced tag Include These couldn't convert is named as such,
+    /// whatever extension either game gives it.
+    #[test]
+    fn a_refused_reference_is_known_by_its_path() {
+        let mut staged = Staged::for_test(Default::default(), None, Vec::new(), Vec::new());
+        assert!(!staged.refused(r"objects\a.bitmap"));
+        staged.included = Some(Included {
+            cant_port: vec![CantPort { path: r"Objects\A.bitmap".to_owned(), why: String::new() }],
+            ..Included::default()
+        });
+        assert!(staged.refused(r"objects\a.bitmap"));
+        assert!(!staged.refused(r"objects\b.bitmap"));
+        assert_eq!(staged.cant_port_rows(true).len(), 1);
+        assert!(staged.cant_port_rows(false).is_empty());
+    }
+
+    /// One picked tag of another game, as a drop brings, converts on its
+    /// own: it used to be refused as landing outside its own destination.
+    #[test]
+    fn a_single_tag_of_another_game_is_converted() {
+        let source = LooseKit::new("port-convert-single-source", "halo3_mcc");
+        source.write_mcc(r"objects\weapons\rifle\rifle", "weapon", |_| {});
+        let destination = LooseKit::new("port-convert-single-destination", "haloreach_mcc");
+        let mut app = app();
+        destination.install(&mut app);
+        app.model
+            .prefs
+            .editing_kit_paths
+            .insert(source.game.to_owned(), source.root.clone());
+        app.open_port_tags_dialog(None);
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
+            source.path(r"objects\weapons\rifle\rifle.weapon").display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        assert!(dialog(&app).is_conversion(), "{}", dialog(&app).source_game_note);
+
+        app.stage_conversion(&ctx());
+        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+        assert_eq!(dialog(&app).error, None);
+        let staged = dialog(&app).staged().expect("staged for this source");
+        assert!(staged.cant_port.is_empty(), "{}", staged.cant_port.iter().map(|row| row.why.as_str()).collect::<Vec<_>>().join("; "));
+        let picked = staged.picked.clone().expect("the weapon converted");
+        assert!(picked.is_file() && picked.ends_with("rifle.weapon"), "{}", picked.display());
+    }
+}
+
+
+

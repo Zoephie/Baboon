@@ -155,7 +155,7 @@ tests is `foo.rs`, not a folder:
 | `references` | The reverse-dependency index, the Content Explorer, reference jumps |
 | `compare` | Git Review, Compare Tags, and the tag diff they share |
 | `tag_ops` | New Tag, renaming and moving tags and folders, duplicating, deleting |
-| `import` | Import Tags across games, single-tag import, cache import, Blam! assets |
+| `import` | Port Tags (copying a game's own tags, converting another game's), single-tag import, cache import, Blam! assets |
 | `export` | Extracting raw tags, bitmaps, sounds, geometry, animations, sources |
 | `mods` | Campaign Evolved projects, container writes, Export Mod |
 | `kits` | Loading and indexing sources, kit profiles, the kit's tools and terminal |

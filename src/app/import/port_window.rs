@@ -1,20 +1,22 @@
-//! The Port Tags window: tags of the kit's own game, from another kit or a
-//! download, copied in as they are. Source and Destination side by side, a
-//! banner saying the tags need no converting, what the port brings, and two
-//! boxes: the references the port leaves missing, and the tags already here.
-//! Each box ends in one dropdown; Decide for Each asks about the conflicts
-//! one at a time after Port is clicked.
+//! The Port Tags window: tags from another kit or a download. The kit's own
+//! game's are copied in as they are; another game's are converted first.
+//! Source and Destination side by side, a banner saying which, what the
+//! port brings, and one box with a tab per list: the tags already here, the
+//! references the port leaves missing, and for a conversion, the tags that
+//! can't be ported and the ones that lose fields. The first two tabs end in
+//! a dropdown; Decide for Each asks about the conflicts one at a time after
+//! Port is clicked.
 //!
 //! It is [`TagImportDialog`] with `port` set: the review, the worker and
-//! Undo are the copy half's (`copy_import`). Another game's tags hand over to
-//! Import Tags, which converts them.
+//! Undo are the copy half's (`copy_import`), and a conversion is staged
+//! first (`port_convert`).
 
 use super::*;
 use super::tags_window::{ImportDialogAction, describe_file, dispatch_import_action};
 use crate::app::browser::bulk_rename::{RenameIcon, draw_item_row};
 use crate::app::editor::{TagPathCompletion, add_completing};
-use crate::app::import::copy_import::ConflictPolicy;
-use crate::app::import::into_kit::{KitTarget, OtherKit, kit_holding, kits_of_game};
+use crate::app::import::copy_import::{ConflictPolicy, PortTab};
+use crate::app::import::into_kit::{KitTarget, OtherKit, kit_holding, kits_of_game, port_source_kits};
 use crate::core::folder_merge::Choice;
 use crate::core::game::GameFacts;
 use crate::core::kit_import::Clash;
@@ -34,11 +36,13 @@ const OPTION_GAP: f32 = 2.0;
 const HEADER_BUTTONS_WIDTH: f32 = 64.0;
 /// The space above and below a box's footer, inside its band.
 const FOOTER_PADDING: f32 = 8.0;
+/// Between the window's contents and its footer band.
+const FOOTER_GAP: f32 = 10.0;
 /// Added to the window's own margin, so the sections sit about 10 points in
 /// from its edges.
 const BODY_INSET: i8 = 4;
-/// The two boxes are never shorter than this; a taller window gives them
-/// the rest of its height.
+/// The review box is never shorter than this; a taller window gives it the
+/// rest of its height.
 const MIN_BOXES_HEIGHT: f32 = 200.0;
 
 /// [`GAP`] down the window, counting the spacing egui adds anyway.
@@ -142,22 +146,35 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
                     ),
                     None,
                 );
-            } else if banner(
-                ui,
-                Look::Warning,
-                "Tag Conversion",
-                &format!(
-                    "These are {} tags, so they need converting to {}. Import Tags converts \
-                     them.",
-                    game_name(&dialog.source_game),
-                    game_name(&dialog.target_game)
-                ),
-                Some(("Open in Import Tags", !busy)),
-            ) {
-                action = Some(ImportDialogAction::OpenInImport);
+            } else if dialog.conversion_supported() {
+                banner(
+                    ui,
+                    Look::Good,
+                    "Tag Compatibility",
+                    &format!(
+                        "These are {} tags. They're brought across to {} as they're ported, \
+                         and anything {} has no place for is listed below.",
+                        game_name(&dialog.source_game),
+                        game_name(&dialog.target_game),
+                        game_name(&dialog.target_game)
+                    ),
+                    None,
+                );
+            } else {
+                banner(
+                    ui,
+                    Look::Warning,
+                    "Tag Conversion",
+                    &format!(
+                        "These are {} tags, and Baboon can't convert those to {} yet.",
+                        game_name(&dialog.source_game),
+                        game_name(&dialog.target_game)
+                    ),
+                    None,
+                );
             }
         }
-        if current && dialog.is_copy() {
+        if current {
             draw_review(ui, dialog, cx.model.names(), game, busy, footer_room);
         }
         current
@@ -166,8 +183,11 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
         // The footer sits at the bottom, however tall the window is. The
         // contents fill the window exactly: any shortfall is what egui
         // resizes from when a side edge is dragged, shrinking the window.
+        // When the contents are taller than the window allows, the footer
+        // still keeps its gap from them.
         let spare = ui.available_height() - footer_room;
-        ui.add_space(spare.max(0.0));
+        let spacing = ui.spacing().item_spacing.y;
+        ui.add_space(spare.max(FOOTER_GAP - spacing));
         let top = ui.cursor().top();
         popup_footer(ui, |ui| footer(ui, dialog, current, busy, &mut action));
         let room = ui.min_rect().bottom() - top;
@@ -198,6 +218,12 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
     }
     if std::mem::take(&mut dialog.copy.fix_requested) {
         cx.send(ImportCommand::FixPortedDependencies);
+    }
+    if dialog.stage_wanted() {
+        cx.send(ImportCommand::StageConversion);
+    }
+    if dialog.include_wanted() {
+        cx.send(ImportCommand::IncludeConversion);
     }
     if dialog.copy_check_wanted() && !destination_focused {
         cx.send(ImportCommand::CheckCopy);
@@ -374,7 +400,7 @@ fn kit_box(
                         None => kit.tags.display().to_string(),
                     };
                     ui.add_enabled_ui(refusal.is_none(), |ui| {
-                        let icon = game_icon(ui, game);
+                        let icon = game_icon(ui, kit.game.as_str());
                         let mut label = egui::text::LayoutJob::default();
                         let style = ui.style().clone();
                         RichText::new(&kit.name).append_to(
@@ -383,6 +409,17 @@ fn kit_box(
                             egui::FontSelection::Default,
                             egui::Align::Center,
                         );
+                        if kit.game.as_str() != game {
+                            RichText::new(format!("   {}", kit.game.display_name()))
+                                .small()
+                                .color(subtle_dark())
+                                .append_to(
+                                    &mut label,
+                                    &style,
+                                    egui::FontSelection::Default,
+                                    egui::Align::Center,
+                                );
+                        }
                         if matches!(kit.target, KitTarget::Open(_)) {
                             RichText::new("   open").small().color(subtle_dark()).append_to(
                                 &mut label,
@@ -454,7 +491,7 @@ fn switch_source(dialog: &mut TagImportDialog, cx: &Ctx, to: PortFrom, action: &
         return;
     }
     let kits = GameId::from_id(&dialog.target_game)
-        .map(|game| kits_of_game(cx.model, game))
+        .map(|game| port_source_kits(cx.model, game))
         .unwrap_or_default();
     let holding = (!input.is_empty())
         .then(|| kit_holding(&kits, Path::new(&input)))
@@ -498,19 +535,23 @@ fn source_panel(
     let game = GameId::from_id(&dialog.target_game);
     let kit_mode = dialog.port_from.is_kit();
     if kit_mode {
-        let kits = game.map(|game| kits_of_game(cx.model, game)).unwrap_or_default();
-        let chosen = dialog.source_kit.as_deref().map(|tags| {
-            let name = kits
-                .iter()
+        let kits = game.map(|game| port_source_kits(cx.model, game)).unwrap_or_default();
+        let chosen_kit = dialog.source_kit.as_deref().and_then(|tags| {
+            kits.iter()
                 .find(|kit| key_identity(&kit.tags.to_string_lossy()) == key_identity(&tags.to_string_lossy()))
-                .map_or_else(|| tags.display().to_string(), |kit| kit.name.clone());
+        });
+        let chosen = dialog.source_kit.as_deref().map(|tags| {
+            let name = chosen_kit.map_or_else(|| tags.display().to_string(), |kit| kit.name.clone());
             (name, tags)
         });
-        let target_game = dialog.target_game.clone();
+        // The chosen kit's game; the kit's own before one is chosen.
+        let shown_game = chosen_kit
+            .map(|kit| kit.game.as_str().to_owned())
+            .unwrap_or_else(|| dialog.target_game.clone());
         let picked = kit_box(
             ui,
             "port_tags_source_kit",
-            &target_game,
+            &shown_game,
             &kits,
             chosen.as_ref().map(|(name, tags)| (name.as_str(), *tags)),
             Some(&dialog.target_tags_root),
@@ -520,6 +561,14 @@ fn source_panel(
             *action = Some(ImportDialogAction::ClearSource);
             dialog.source_kit = Some(kit.tags);
             dialog.source_rel.clear();
+        }
+        // The tags are the kit's game: copied as they are, or converted.
+        if let Some(kit) = chosen_kit
+            && dialog.source_game != kit.game.as_str()
+        {
+            dialog.source_game = kit.game.as_str().to_owned();
+            dialog.source_game_note = format!("From {}", kit.name);
+            dialog.copy = CopyImport::default();
         }
     } else {
         // Known from a kit or the tags themselves, the game is shown, not asked.
@@ -657,36 +706,17 @@ fn source_panel(
             }
         });
     } else if let Some(facts) = dialog.facts.as_ref() {
-        let text = if facts.is_folder {
-            let mut text = match facts.tag_files {
-                1 => "1 tag found".to_owned(),
-                count => format!("{count} tags found"),
+        // How many tags is the summary's to say; this only notes what it
+        // wouldn't: an empty folder, or files that aren't tags.
+        if facts.tag_files == 0 {
+            ui.label(RichText::new("No tags found").color(error_text()).small());
+        } else if facts.is_folder && facts.skipped_files > 0 {
+            let text = match facts.skipped_files {
+                1 => "1 file that isn't a tag is left out".to_owned(),
+                count => format!("{count} files that aren't tags are left out"),
             };
-            if facts.skipped_files > 0 {
-                text.push_str(&format!(", {} other files left out", facts.skipped_files));
-            }
-            text
-        } else {
-            "One tag".to_owned()
-        };
-        ui.label(
-            RichText::new(text)
-                .color(if facts.tag_files == 0 { error_text() } else { subtle_dark() })
-                .small(),
-        );
-    }
-    // A package's data folder: brought along unless this is unticked.
-    if let Some(review) = dialog.copy.review.as_mut().filter(|review| !review.data.is_empty()) {
-        ui.add_enabled_ui(!busy, |ui| {
-            ui.baboon_checkbox(
-                &mut review.include_data,
-                format!("Port its data files too ({})", review.data.len()),
-            )
-            .on_hover_text(
-                "The package's data folder: the models, bitmaps and other source files its tags \
-                 were built from. They go into this kit's data folder, beside where the tags land.",
-            );
-        });
+            ui.label(RichText::new(text).color(subtle_dark()).small());
+        }
     }
 }
 
@@ -715,6 +745,10 @@ fn destination_panel(
 ) -> bool {
     ui.label(RichText::new("Destination").strong());
     ui.add_space(4.0);
+    // Tags only ever land in an editing kit, so this is shown, not asked:
+    // it keeps the two sides' rows level.
+    mode_box(ui, "port_tags_to", PortFrom::Kit.label(), false, |_| {});
+    ui.add_space(6.0);
     let kits = GameId::from_id(&dialog.target_game)
         .map(|game| kits_of_game(cx.model, game))
         .unwrap_or_default();
@@ -840,8 +874,8 @@ fn banner(ui: &mut Ui, look: Look, title: &str, text: &str, button: Option<(&str
 }
 
 
-/// Everything under the banner: the hints, what the port brings, the
-/// missing references and the conflicts, or once it has run, what it did.
+/// Everything under the banner: what the port brings, the missing
+/// references and the conflicts, or once it has run, what it did.
 fn draw_review(
     ui: &mut Ui,
     dialog: &mut TagImportDialog,
@@ -855,6 +889,28 @@ fn draw_review(
         draw_done(ui, dialog, &summary, busy);
         return;
     }
+    if dialog.copy.staging.is_some() || dialog.copy.including {
+        let what = if dialog.copy.including { "the tags they reference" } else { "the tags" };
+        gap(ui);
+        ui.horizontal(|ui| {
+            ui.spinner();
+            let progress = dialog
+                .progress
+                .as_ref()
+                .filter(|progress| progress.total > 0)
+                .map(|progress| format!(" ({} of {})", progress.processed, progress.total))
+                .unwrap_or_default();
+            ui.label(
+                RichText::new(format!(
+                    "Bringing {what} across to {}{progress}...",
+                    game_name(&dialog.target_game)
+                ))
+                .color(subtle_dark()),
+            );
+        });
+        ui.ctx().request_repaint();
+        return;
+    }
     if dialog.copy.checking {
         gap(ui);
         ui.horizontal(|ui| {
@@ -864,138 +920,205 @@ fn draw_review(
         ui.ctx().request_repaint();
         return;
     }
-    let destination = dialog.copy_destination();
-    let (picked, from) = dialog
-        .facts
-        .as_ref()
-        .map(|facts| {
-            let picked = facts.layout.picked_rel();
-            let from = if facts.is_folder {
-                picked.clone()
-            } else {
-                tag_path::without_extension(&picked).to_owned()
-            };
-            (picked, from)
-        })
-        .unwrap_or_default();
-    let mut moved = None;
-    let Some(review) = dialog.copy.review.as_mut() else {
+    // A conversion's lists, when it has been staged.
+    let include = dialog.copy.include_missing;
+    let (cant_port, losses, complete) = dialog.staged().map_or((0, 0, 0), |staged| {
+        (
+            staged.cant_port_rows(include).len(),
+            staged.loss_rows(include).len(),
+            staged.complete_count(include),
+        )
+    });
+    let target_name = game_name(&dialog.target_game);
+    let nothing_converted = dialog.staged().is_some_and(|staged| staged.picked.is_none());
+    if dialog.copy.review.is_none() && !nothing_converted {
         return;
-    };
-    // Hints: where the tags expect to live, and a whole tags folder.
-    if let Some(prefix) = review.references.expected_prefix.as_deref() {
-        let home = if picked.is_empty() { prefix.to_owned() } else { tag_path::join(prefix, &picked) };
-        let home_destination = tag_path::join(prefix, &from);
-        if key_identity(&home_destination) != key_identity(&destination) {
-            gap(ui);
-            if banner(
-                ui,
-                Look::Warning,
-                "These Tags Expect to Live Elsewhere",
-                &format!(
-                    "Their references say they belong in {home}. Wherever they land, their \
-                     references to each other are fixed."
-                ),
-                Some(("Put Them There", !busy)),
-            ) {
-                moved = Some(home_destination);
-            }
-        }
     }
-    if review.references.whole_tree {
-        gap(ui);
-        if banner(
-            ui,
-            Look::Warning,
-            "This Looks Like a Whole Tags Folder",
-            &format!(
-                "Its folders are this kit's own top-level ones, so they would land inside \
-                 {destination}."
-            ),
-            Some(("Port at the Top", !busy)),
-        ) {
-            moved = Some(String::new());
-        }
-    }
+    let review = dialog.copy.review.as_ref();
 
     // What the port brings.
     gap(ui);
     panel(ui, |ui| {
-        ui.label(RichText::new(match review.items.len() {
+        let porting = review.map_or(0, |review| review.items.len());
+        ui.label(RichText::new(match porting {
             1 => "Porting 1 Tag".to_owned(),
             count => format!("Porting {count} Tags"),
         }).strong());
         ui.add_space(4.0);
-        let mut bullets = vec![match review.new_tags() {
+        let mut bullets = Vec::new();
+        let Some(review) = review else {
+            bullets.push("None of these tags can be ported - see Can't Port below".to_owned());
+            for bullet in bullets {
+                ui.label(format!("\u{2022}  {bullet}"));
+            }
+            return;
+        };
+        bullets.push(match review.new_tags() {
             1 => "1 new tag".to_owned(),
             count => format!("{count} new tags"),
-        }];
+        });
         if !review.included.is_empty() {
             bullets.push(format!(
                 "{} of them referenced by the others, from the source",
                 review.included.len()
             ));
         }
-        if review.identical() > 0 {
-            bullets.push(format!(
-                "{} already here and identical, so they're left alone",
-                review.identical()
-            ));
+        match review.identical() {
+            0 => {}
+            1 => bullets.push("1 tag is already here, but is identical - it will be ignored".to_owned()),
+            count => bullets.push(format!(
+                "{count} tags are already here, but are identical - these will be ignored"
+            )),
         }
-        if review.clashes() > 0 {
-            bullets.push(format!("{} already here but different", review.clashes()));
+        match review.clashes() {
+            0 => {}
+            1 => bullets.push("1 tag is already here, but has changes - see Conflicts below".to_owned()),
+            count => bullets.push(format!(
+                "{count} tags are already here, but have changes - see Conflicts below"
+            )),
         }
-        if review.include_data && !review.data.is_empty() {
-            let (new, identical, differs) = review.data_counts();
-            let mut data = format!("{} data files: {new} new", review.data.len());
-            if identical > 0 {
-                data.push_str(&format!(", {identical} already here"));
-            }
-            if differs > 0 {
-                data.push_str(&format!(", {differs} different"));
-            }
-            bullets.push(data);
+        // Only a conversion counts these; a same-game copy has nothing to
+        // bring across.
+        match complete {
+            0 => {}
+            1 => bullets.push(format!("1 tag comes across to {target_name} in full")),
+            count => bullets.push(format!("{count} tags come across to {target_name} in full")),
+        }
+        match losses {
+            0 => {}
+            1 => bullets.push(
+                "1 tag leaves some fields behind - see Field Losses below".to_owned(),
+            ),
+            count => bullets.push(format!(
+                "{count} tags leave some fields behind - see Field Losses below"
+            )),
+        }
+        match cant_port {
+            0 => {}
+            1 => bullets.push("1 tag can't be ported, and is left out - see Can't Port below".to_owned()),
+            count => bullets.push(format!(
+                "{count} tags can't be ported, and are left out - see Can't Port below"
+            )),
         }
         for bullet in bullets {
             ui.label(format!("\u{2022}  {bullet}"));
         }
     });
 
-    // The two boxes, side by side when both are there.
-    let missing = review.chain.len();
-    let conflicts = review.clashes() + review.data_clashes();
-    if missing > 0 || conflicts > 0 {
-        gap(ui);
-        let both = missing > 0 && conflicts > 0;
-        // The boxes take the rest of the window's height.
-        // Below them: the gap above the footer, at least the spacing egui
-        // adds after the boxes and after the window's body.
-        let below = GAP.max(2.0 * ui.spacing().item_spacing.y);
-        let height = (ui.available_height() - footer_room - below).max(MIN_BOXES_HEIGHT);
-        let column = if both { ((ui.available_width() - GAP) / 2.0).floor() } else { ui.available_width() };
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
-            if missing > 0 {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(column, height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| missing_box(ui, &mut dialog.copy.include_missing, review, names, game, busy),
-                );
-            }
-            if conflicts > 0 {
-                ui.allocate_ui_with_layout(
-                    Vec2::new(column, height),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| conflicts_box(ui, &mut dialog.copy.conflicts, review, game, busy),
-                );
-            }
-        });
+    // One box, with a tab for each list that has rows. Can't Port and Field
+    // Losses have nothing to choose, so they never wait on an answer.
+    let missing = review.map_or(0, |review| review.chain.len());
+    let conflicts = review.map_or(0, |review| review.clashes());
+    // Answers are kept while the source or destination changes, so a list
+    // that goes away and comes back keeps its choice.
+    let mut tabs = Vec::new();
+    if conflicts > 0 {
+        tabs.push((PortTab::Conflicts, "Conflicts", conflicts, !dialog.copy.conflicts_chosen));
     }
-    if let Some(destination) = moved {
-        dialog.destination_rel = destination;
-        dialog.destination_touched = true;
+    if missing > 0 {
+        tabs.push((PortTab::MissingReferences, "Missing References", missing, !dialog.copy.missing_chosen));
     }
+    if cant_port > 0 {
+        tabs.push((PortTab::CantPort, "Can't Port", cant_port, false));
+    }
+    if losses > 0 {
+        tabs.push((PortTab::FieldLosses, "Field Losses", losses, false));
+    }
+    let Some(first) = tabs.first().map(|(tab, ..)| *tab) else {
+        return;
+    };
+    // A tab with nothing left to show hands over to the other.
+    let tab = if tabs.iter().any(|(tab, ..)| *tab == dialog.copy.tab) { dialog.copy.tab } else { first };
+    gap(ui);
+    // The box takes the rest of the window's height.
+    // Below it: the gap above the footer, which takes in the spacing egui
+    // adds after the box and after the window's body.
+    let below = FOOTER_GAP.max(2.0 * ui.spacing().item_spacing.y);
+    let height = (ui.available_height() - footer_room - below).max(MIN_BOXES_HEIGHT);
+    let width = ui.available_width();
+    let mut picked = None;
+    let source_game = game_name(&dialog.source_game);
+    let target_game = game_name(&dialog.target_game);
+    // Their rows are the source's tags, so they take its game's icons.
+    let source_id = GameId::from_id(&dialog.source_game);
+    ui.allocate_ui_with_layout(Vec2::new(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+        let mut header = |ui: &mut Ui| {
+            let (clicked, bar) = tab_strip(ui, &tabs, tab);
+            picked = clicked;
+            bar
+        };
+        let copy = &mut dialog.copy;
+        match (tab, copy.review.as_ref()) {
+            (PortTab::MissingReferences, Some(review)) => missing_box(
+                ui,
+                &mut header,
+                &mut copy.include_missing,
+                &mut copy.missing_chosen,
+                review,
+                copy.staged.as_ref(),
+                names,
+                game,
+                busy,
+            ),
+            (PortTab::Conflicts, Some(review)) => conflicts_box(
+                ui,
+                &mut header,
+                &mut copy.conflicts,
+                &mut copy.conflicts_chosen,
+                review,
+                game,
+                busy,
+            ),
+            (PortTab::CantPort, _) => {
+                if let Some(staged) = copy.staged.as_ref() {
+                    cant_port_box(ui, &mut header, staged, copy.include_missing, &source_game, source_id, names);
+                }
+            }
+            (PortTab::FieldLosses, _) => {
+                if let Some(staged) = copy.staged.as_ref() {
+                    losses_box(ui, &mut header, staged, copy.include_missing, &target_game, source_id, names);
+                }
+            }
+            _ => {}
+        }
+    });
+    dialog.copy.tab = picked.unwrap_or(tab);
 }
+
+/// The box's header: a band with one tab per list, drawn like the switch
+/// between a tag's fields and its preview. A tab still waiting for its
+/// dropdown to be answered has an amber dot. The tab clicked, if any, and
+/// the band.
+fn tab_strip(ui: &mut Ui, tabs: &[(PortTab, &str, usize, bool)], chosen: PortTab) -> (Option<PortTab>, egui::Rect) {
+    let mut picked = None;
+    let bar = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (tab, title, count, pending) in tabs {
+                let mut response = crate::app::editor::view_counted_tab_button(ui, title, *count, *tab == chosen);
+                if *pending {
+                    let rect = response.rect;
+                    ui.painter().circle_filled(
+                        egui::pos2(rect.right() - 10.0, rect.center().y),
+                        3.0,
+                        import_warning_text(),
+                    );
+                    response = response.on_hover_text("Choose what happens to these before porting");
+                }
+                if response.clicked() {
+                    picked = Some(*tab);
+                }
+            }
+        })
+        .response
+        .rect;
+    // A pixel under the tabs, so the selected tab's underline sits above
+    // the rule the box draws under the band rather than behind it.
+    ui.add_space(TAB_RULE_GAP);
+    (picked, bar.with_max_y(bar.bottom() + TAB_RULE_GAP))
+}
+
+const TAB_RULE_GAP: f32 = 1.0;
 
 /// One row of a box: the tag's icon, its path with the folder muted, and a
 /// note at the right in `color`. `hover` is its tooltip.
@@ -1035,12 +1158,12 @@ fn box_row(
 
 /// A box with a title, a line under it, scrolling rows, and a footer band
 /// like the window's own: a hint at the left and a dropdown at the right.
-/// It fills the height it is given, so the two boxes line up and the rows
-/// get the room.
+/// It fills the height it is given, so the rows get the room. `header`
+/// draws its tab band, and returns the band.
 fn list_box(
     ui: &mut Ui,
     id: &str,
-    title: &str,
+    header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
     subtitle: &str,
     rows: usize,
     mut draw_row: impl FnMut(&mut Ui, usize),
@@ -1048,21 +1171,24 @@ fn list_box(
 ) {
     // Painted first, so it sits under the box's border and the footer.
     let band = ui.painter().add(egui::Shape::Noop);
+    let header_band = ui.painter().add(egui::Shape::Noop);
     let stroke = Stroke::new(1.0, foundation_block_edge());
     let mut footer_top = 0.0;
+    let mut bar = egui::Rect::NOTHING;
     let frame = egui::Frame::NONE
         .stroke(stroke)
         .corner_radius(crate::app::editor::fields::FOUNDATION_CONTAINER_RADIUS)
         .inner_margin(egui::Margin {
             left: PANEL_MARGIN as i8,
             right: PANEL_MARGIN as i8,
-            top: PANEL_MARGIN as i8,
+            top: 0,
             bottom: FOOTER_PADDING as i8,
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.set_min_height(ui.available_height());
-            ui.label(RichText::new(title).strong());
+            bar = header(ui);
+            ui.add_space(4.0);
             ui.label(RichText::new(subtitle).italics().small().color(subtle_dark()));
             ui.add_space(6.0);
             // The footer from the bottom up; the rows fill what is left.
@@ -1087,6 +1213,17 @@ fn list_box(
             });
         });
     let outer = frame.response.rect.shrink(stroke.width);
+    // The tab band, ruled off from the rows below it.
+    crate::app::ui_kit::paint_frame_band(
+        ui,
+        header_band,
+        egui::Rect::from_min_max(outer.min, egui::pos2(outer.right(), bar.bottom())),
+        crate::app::editor::fields::FOUNDATION_CONTAINER_RADIUS.into(),
+        stroke,
+        foundation_block_bar(),
+        true,
+    );
+    ui.painter().hline(outer.x_range(), bar.bottom() - 0.5, stroke);
     let inner = egui::Rect::from_min_max(egui::pos2(outer.left(), footer_top - FOOTER_PADDING), outer.max);
     crate::app::ui_kit::paint_frame_band(
         ui,
@@ -1150,16 +1287,22 @@ fn box_footer(ui: &mut Ui, hint: &str, chosen: &str, busy: bool, options: impl F
 }
 
 const FIX_LATER: &str = "Fix Later";
+/// A dropdown nobody has answered yet.
+const CHOOSE: &str = "Choose\u{2026}";
 const INCLUDE_THESE: &str = "Include These";
 
 /// The Missing References box. Its rows are the same under both options:
 /// the tags the port needs that the kit hasn't got, followed down through
 /// the ones the source has. Under Fix Later, the rows only a tag Include
 /// These would port needs are greyed, as they don't matter then.
+#[allow(clippy::too_many_arguments)]
 fn missing_box(
     ui: &mut Ui,
+    header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
     include: &mut bool,
+    answered: &mut bool,
     review: &CopyReview,
+    staged: Option<&Staged>,
     names: &TagNameIndex,
     game: Option<GameId>,
     busy: bool,
@@ -1171,11 +1314,9 @@ fn missing_box(
     let group = |path: &str| {
         tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension))
     };
-    let title = match chain.len() {
-        1 => "1 Missing Reference".to_owned(),
-        count => format!("{count} Missing References"),
-    };
-    let hint = if *include {
+    let hint = if !*answered {
+        "Choose whether to port the ones the source has, or fix them later".to_owned()
+    } else if *include {
         match review.included.len() {
             0 => "None of them are in the source".to_owned(),
             1 => "1 comes from the source and is ported too".to_owned(),
@@ -1189,7 +1330,7 @@ fn missing_box(
     list_box(
         ui,
         "port_tags_missing",
-        &title,
+        header,
         "These tags are referenced by the source tags, but are not included in the port.",
         chain.len(),
         |ui, row| {
@@ -1205,6 +1346,16 @@ fn missing_box(
                     "in the source",
                     subtle_dark(),
                     format!("{}\nNeeded by:\n{needed_by}", row.path),
+                ),
+                // Include These tried it, but it doesn't convert.
+                (false, _) if staged.is_some_and(|staged| staged.refused(&row.path)) => (
+                    "can't be ported",
+                    import_warning_text(),
+                    format!(
+                        "{}\nThe source has it, but it can't be converted for this kit - see \
+                         Can't Port.\nNeeded by:\n{needed_by}",
+                        row.path
+                    ),
                 ),
                 (false, _) => (
                     "not in the source",
@@ -1225,25 +1376,31 @@ fn missing_box(
             });
         },
         |ui| {
-            let chosen = if *include { INCLUDE_THESE } else { FIX_LATER };
+            let chosen = match (*answered, *include) {
+                (false, _) => CHOOSE,
+                (true, true) => INCLUDE_THESE,
+                (true, false) => FIX_LATER,
+            };
             box_footer(ui, &hint, chosen, busy, |ui| {
                 if option_button(
                     ui,
                     FIX_LATER,
                     "Port without them, and fix their references afterwards",
-                    !*include,
+                    *answered && !*include,
                     true,
                 ) {
                     *include = false;
+                    *answered = true;
                 }
                 if option_button(
                     ui,
                     INCLUDE_THESE,
                     "Port the ones the source has too",
-                    *include,
+                    *answered && *include,
                     in_source > 0,
                 ) {
                     *include = true;
+                    *answered = true;
                 }
             });
         },
@@ -1252,7 +1409,9 @@ fn missing_box(
 
 fn conflicts_box(
     ui: &mut Ui,
+    header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
     policy: &mut ConflictPolicy,
+    answered: &mut bool,
     review: &CopyReview,
     game: Option<GameId>,
     busy: bool,
@@ -1260,26 +1419,16 @@ fn conflicts_box(
     let tags: Vec<usize> = (0..review.items.len())
         .filter(|&index| review.items[index].clash.needs_choice())
         .collect();
-    let data: Vec<usize> = if review.include_data {
-        (0..review.data.len())
-            .filter(|&index| review.data[index].clash.needs_choice())
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let rows = tags.len() + data.len();
-    let title = match rows {
-        1 => "1 Conflict".to_owned(),
-        count => format!("{count} Conflicts"),
-    };
+    let rows = tags.len();
     list_box(
         ui,
         "port_tags_conflicts",
-        &title,
+        header,
         "These tags already exist in the location you are porting tags to.",
         rows,
         |ui, row| {
-            if let Some(&index) = tags.get(row) {
+            let index = tags[row];
+            {
                 let item = &review.items[index];
                 let (note, color) = if review.unsaved[index] {
                     ("unsaved changes", import_warning_text())
@@ -1299,21 +1448,102 @@ fn conflicts_box(
                 };
                 let icon = RenameIcon::Tag(Some(item.group_tag));
                 box_row(ui, icon, game, &item.target_rel, note, color, &hover);
-            } else {
-                let item = &review.data[data[row - tags.len()]];
-                let path = format!("data\\{}", item.target_rel);
-                box_row(ui, RenameIcon::Tag(None), game, &path, "data file", subtle_dark(), &path);
             }
         },
         |ui| {
-            box_footer(ui, policy.hint(), policy.label(), busy, |ui| {
+            let (hint, chosen) = if *answered {
+                (policy.hint(), policy.label())
+            } else {
+                ("Choose what happens to the tags already here", CHOOSE)
+            };
+            box_footer(ui, hint, chosen, busy, |ui| {
                 for option in ConflictPolicy::ALL {
-                    if option_button(ui, option.label(), option.hint(), *policy == option, true) {
+                    if option_button(ui, option.label(), option.hint(), *answered && *policy == option, true) {
                         *policy = option;
+                        *answered = true;
                     }
                 }
             });
         },
+    );
+}
+
+/// The footer of a list with nothing to choose: its hint alone.
+fn note_footer(ui: &mut Ui, hint: &str) {
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        // As tall as a footer with a dropdown, so the box doesn't jump
+        // between tabs.
+        ui.set_min_height(ui.spacing().interact_size.y);
+        ui.add(egui::Label::new(RichText::new(hint).small().color(subtle_dark())).wrap());
+    });
+}
+
+/// The icon for a tag path, by its extension in `names`.
+fn path_icon(names: &TagNameIndex, path: &str) -> RenameIcon {
+    RenameIcon::Tag(tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension)))
+}
+
+/// The tags a conversion leaves out: the source's tags that don't convert,
+/// with why on hover.
+fn cant_port_box(
+    ui: &mut Ui,
+    header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
+    staged: &Staged,
+    include: bool,
+    source_game: &str,
+    game: Option<GameId>,
+    names: &TagNameIndex,
+) {
+    let rows = staged.cant_port_rows(include);
+    list_box(
+        ui,
+        "port_tags_cant_port",
+        header,
+        "These tags can't be converted, so they're left out of the port.",
+        rows.len(),
+        |ui, row| {
+            let row = &rows[row];
+            let hover = format!("{}\n{}", row.path, row.why);
+            box_row(ui, path_icon(names, &row.path), game, &row.path, "left out", import_warning_text(), &hover);
+        },
+        |ui| note_footer(ui, &format!("Nothing to choose: these {source_game} tags stay where they are.")),
+    );
+}
+
+/// The tags a conversion ports without some of their fields, listed on
+/// hover: whatever the kit's game has no place for, audited or not.
+fn losses_box(
+    ui: &mut Ui,
+    header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
+    staged: &Staged,
+    include: bool,
+    target_game: &str,
+    game: Option<GameId>,
+    names: &TagNameIndex,
+) {
+    let rows = staged.loss_rows(include);
+    list_box(
+        ui,
+        "port_tags_field_losses",
+        header,
+        &format!("These tags are ported without the fields {target_game} has no place for."),
+        rows.len(),
+        |ui, row| {
+            let row = &rows[row];
+            let note = match row.fields.len() {
+                1 => "1 field left behind".to_owned(),
+                count => format!("{count} fields left behind"),
+            };
+            let fields = row
+                .fields
+                .iter()
+                .map(|field| field.replace('/', " \u{203a} "))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let hover = format!("{}\nLeft behind:\n{fields}", row.path);
+            box_row(ui, path_icon(names, &row.path), game, &row.path, &note, subtle_dark(), &hover);
+        },
+        |ui| note_footer(ui, "Nothing to choose: these are ported without those fields."),
     );
 }
 
@@ -1365,19 +1595,44 @@ fn port_blocked(dialog: &TagImportDialog, current: bool) -> Option<String> {
     if !current {
         return Some("Choose the tags to port first".to_owned());
     }
-    if !dialog.is_copy() {
-        return Some("These tags need converting: open them in Import Tags".to_owned());
-    }
     if dialog.copy.summary.is_some() {
         return Some("Ported. Choose other tags or another destination to port again".to_owned());
+    }
+    if dialog.is_conversion() {
+        if !dialog.conversion_supported() {
+            return Some(format!(
+                "{} tags can't be converted to {} yet",
+                game_name(&dialog.source_game),
+                game_name(&dialog.target_game)
+            ));
+        }
+        match dialog.staged() {
+            None => {
+                return Some(format!(
+                    "Bringing the tags across to {} first",
+                    game_name(&dialog.target_game)
+                ));
+            }
+            Some(staged) if staged.picked.is_none() => {
+                return Some("None of these tags can be ported".to_owned());
+            }
+            Some(_) => {}
+        }
     }
     if !dialog.copy_review_is_current() {
         return Some("Checking the tags against this kit first".to_owned());
     }
     let review = dialog.copy.review.as_ref()?;
-    review
-        .nothing_new()
-        .then(|| "Every one of these tags is already here".to_owned())
+    if review.nothing_new() {
+        return Some("Every one of these tags is already here".to_owned());
+    }
+    if review.clashes() > 0 && !dialog.copy.conflicts_chosen {
+        return Some("Choose what happens to the Conflicts first".to_owned());
+    }
+    if !review.chain.is_empty() && !dialog.copy.missing_chosen {
+        return Some("Choose what happens to the Missing References first".to_owned());
+    }
+    None
 }
 
 fn footer(
@@ -1418,7 +1673,7 @@ fn footer(
             ui.ctx().request_repaint();
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            // Why Port is greyed out; the boxes say what it will do.
+            // Why Port is greyed out; the box says what it will do.
             let hint = blocked.filter(|_| current).unwrap_or_default();
             ui.add(egui::Label::new(RichText::new(hint).small().color(subtle_dark())).truncate());
         });
@@ -1437,21 +1692,20 @@ fn decide_for_each(
         dialog.copy.deciding = false;
         return;
     };
-    let Some((data, index)) = review.next_unanswered() else {
+    let Some(index) = review.next_unanswered() else {
         dialog.copy.deciding = false;
         *action = Some(ImportDialogAction::Import);
         return;
     };
-    let total = review.clashes() + review.data_clashes();
+    let total = review.clashes();
     let left = review.unanswered();
-    let (path, icon, clash, unsaved) = if data {
-        let item = &review.data[index];
-        (format!("data\\{}", item.target_rel), RenameIcon::Tag(None), item.clash.clone(), false)
-    } else {
-        let item = &review.items[index];
-        let icon = RenameIcon::Tag(Some(item.group_tag));
-        (item.target_rel.clone(), icon, item.clash.clone(), review.unsaved[index])
-    };
+    let item = &review.items[index];
+    let (path, icon, clash, unsaved) = (
+        item.target_rel.clone(),
+        RenameIcon::Tag(Some(item.group_tag)),
+        item.clash.clone(),
+        review.unsaved[index],
+    );
     let mut answer = None;
     let mut cancel = false;
     let modal = egui::Modal::new(egui::Id::unique("port_tags_decide"))
@@ -1521,11 +1775,7 @@ fn decide_for_each(
         cancel = true;
     }
     if let Some(choice) = answer {
-        if data {
-            review.choose_data(index, choice);
-        } else {
-            review.choose(index, choice);
-        }
+        review.choose(index, choice);
     }
     if cancel {
         review.apply_policy(ConflictPolicy::DecideForEach);
