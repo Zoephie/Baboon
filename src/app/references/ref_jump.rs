@@ -320,6 +320,10 @@ impl Baboon {
                 blam_tags::format_group_tag(group_tag)
             ));
         }
+        // Keyed as the scan spells the file, not as the reference does: a
+        // reference in another letter case still opens it, but a tab under
+        // that key lost its entry at the next index refresh.
+        let abs = crate::core::source::path_spelled_on_disk(&root, &abs);
         let key = file_entry_key(&abs);
         // Ensure an entry exists so the tag can be loaded. Built by the
         // scanner's own constructor: this used to derive the display path
@@ -389,6 +393,71 @@ mod tests {
         bytes[48..52].copy_from_slice(&u32::from_be_bytes(*group).to_le_bytes());
         bytes[60..64].copy_from_slice(b"MALB");
         std::fs::write(path, bytes).unwrap();
+    }
+
+    /// A bitmap opened through a reference written in another letter case
+    /// than its folders is keyed as the scan keys it, so the next index
+    /// refresh keeps its tab's entry. Keyed from the reference, the tab lost
+    /// it and read "This tag is no longer in the source" (on Windows; macOS
+    /// marked a file that was there as missing). Only where the file system
+    /// ignores case, as Windows and macOS do: elsewhere the reference names
+    /// no file.
+    #[test]
+    fn a_tag_opened_through_a_reference_in_another_case_survives_an_index_refresh() {
+        let root = scratch_root("reference-case");
+        let folder = root.join("Levels").join("A10").join("Bitmaps");
+        std::fs::create_dir_all(&folder).unwrap();
+        write_header_only_tag(&folder.join("Armor.bitmap"), b"bitm");
+        if !root.join("levels").join("a10").join("bitmaps").join("armor.bitmap").exists() {
+            let _ = std::fs::remove_dir_all(&root);
+            return;
+        }
+        let names = TagNameIndex::default();
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(LoadedSourceData {
+            label: "test".to_owned(),
+            source: TagSource::LooseFolder { root: root.clone(), game: None, definitions_root: PathBuf::new() },
+            names: names.clone(),
+            game: None,
+            entries: Vec::new(),
+            all_entries: Vec::new(),
+            tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
+            group_tree: TagTree::default(),
+            reverse_dependencies: None,
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: false,
+            chosen_kit_layout: None,
+        });
+
+        let key = app
+            .reference_entry_key(0, u32::from_be_bytes(*b"bitm"), r"levels\a10\bitmaps\armor")
+            .unwrap();
+        app.kit_and_view(0).open_tag_pane(&key);
+        let scanned = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
+        let scanned_key = scanned[0].key.clone();
+        app.apply_entry_index_refresh(
+            0,
+            crate::core::source::EntryIndexRefresh {
+                entries: scanned,
+                changed: true,
+                added: 0,
+                updated: 0,
+                removed: 0,
+                touched: Vec::new(),
+                removed_keys: Vec::new(),
+                touched_dependencies: Vec::new(),
+                errors: Vec::new(),
+            },
+            egui::Context::default(),
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(key, scanned_key, "keyed as the scan spells the file");
+        let kit = &app.model.kits[0];
+        assert_eq!(kit.open_tabs, vec![key.clone()]);
+        assert!(kit.entry_for_key(&key).is_some(), "the tab still has its entry");
+        assert!(kit.disk.missing_entry(&key).is_none(), "and the file is not missing");
     }
 
     /// A Find hit waiting for its tag to load belongs to the kit it was found
