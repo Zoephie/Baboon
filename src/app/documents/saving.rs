@@ -279,6 +279,10 @@ pub(in crate::app) fn save_as_start_dir(entry: &TagEntry) -> Option<PathBuf> {
     }
 }
 
+/// The entries `keys` name, looked up in both of the source's lists. Use this to
+/// resolve keys from a folder action. A loose kit's lazy `entries` hold only
+/// the folders the browser has expanded, so a key from the full catalogue is
+/// often missing there.
 pub(in crate::app) fn entries_for_keys(source: &LoadedSourceData, keys: &[String]) -> Vec<TagEntry> {
     let key_set = keys.iter().map(String::as_str).collect::<HashSet<_>>();
     let mut seen = HashSet::new();
@@ -747,6 +751,31 @@ mod tests {
     use crate::app::documents::saving::new_tag_output_path_from_dialog;
     use crate::app::kits::loading::persist_entry_index_changes;
     use std::path::{Path, PathBuf};
+
+    /// Right-click a collapsed bitmaps folder → Extract Bitmaps did nothing: the
+    /// menu counts tags from the full catalogue, but the handler looked them up
+    /// in the lazy list, which holds only expanded folders.
+    #[test]
+    fn keys_resolve_beneath_a_folder_the_browser_never_expanded() {
+        use crate::app::loose_fixture::LooseKit;
+        let fixture = LooseKit::new("folder-extract-collapsed", "halo3_mcc");
+        fixture.write_mcc("top", "bitmap", |_| {});
+        fixture.write_mcc("bitmaps/sub/rock", "bitmap", |_| {});
+        let mut source = fixture.source();
+        // Only the root folder is open: the lazy list lacks the nested tag.
+        source.entries.retain(|entry| !entry.display_path.contains('\\'));
+        let top = fixture.key("top.bitmap");
+        let rock = fixture.key("bitmaps\\sub\\rock.bitmap");
+        assert!(source.entries.iter().all(|entry| entry.key != rock));
+
+        let found = entries_for_keys(&source, &[rock.clone(), top.clone()]);
+        let mut keys: Vec<_> = found.iter().map(|entry| entry.key.clone()).collect();
+        keys.sort();
+        let mut expected = vec![rock, top];
+        expected.sort();
+        // Both found, and `top`, listed twice, comes back once.
+        assert_eq!(keys, expected);
+    }
 
     #[test]
     fn save_as_replacing_an_open_tab_does_not_change_recents() {
