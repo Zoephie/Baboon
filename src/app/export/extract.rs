@@ -85,11 +85,7 @@ impl Baboon {
         let Some(source_data) = self.model.source() else {
             return;
         };
-        let entries = keys
-            .iter()
-            .filter_map(|key| source_data.entries.iter().find(|entry| entry.key == *key))
-            .cloned()
-            .collect::<Vec<_>>();
+        let entries = entries_for_keys(source_data, &keys);
         if entries.is_empty() {
             self.model.status = "No loaded tags found in folder".to_owned();
             return;
@@ -189,11 +185,7 @@ impl Baboon {
         let Some(source_data) = self.model.source() else {
             return;
         };
-        let entries = keys
-            .iter()
-            .filter_map(|key| source_data.entries.iter().find(|entry| entry.key == *key))
-            .cloned()
-            .collect::<Vec<_>>();
+        let entries = entries_for_keys(source_data, &keys);
         if entries.is_empty() {
             self.model.status = "No bitmap tags found".to_owned();
             return;
@@ -226,11 +218,7 @@ impl Baboon {
         let Some(source_data) = self.model.source() else {
             return;
         };
-        let entries = keys
-            .iter()
-            .filter_map(|key| source_data.entries.iter().find(|entry| entry.key == *key))
-            .cloned()
-            .collect::<Vec<_>>();
+        let entries = entries_for_keys(source_data, &keys);
         if entries.is_empty() {
             self.model.status = "No bitmap tags found in folder".to_owned();
             return;
