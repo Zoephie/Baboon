@@ -464,6 +464,50 @@ pub fn path_on_root(root: &Path, path: &Path) -> std::io::Result<Option<PathBuf>
         .map(|relative| root.join(relative)))
 }
 
+/// `path` under `root` spelled as the folder scan spells it: the root as
+/// given, then each name below it as its directory lists it, joined with the
+/// platform's separator. A path outside `root` comes back as it is.
+///
+/// A caller's path may have been joined from a tag reference, which names
+/// folders in whatever case the tag was written with. Windows and macOS find
+/// the file either way, so the tag opens, but the scan lists the name the
+/// directory holds, and a key built from the reference's spelling is one the
+/// scan never produces: the next index refresh dropped the tab's entry and it
+/// read "This tag is no longer in the source". A name no listing holds is
+/// kept as given.
+pub fn path_spelled_on_disk(root: &Path, path: &Path) -> PathBuf {
+    let Ok(relative) = path.strip_prefix(root) else {
+        return path.to_path_buf();
+    };
+    let mut spelled = root.to_path_buf();
+    for component in relative.components() {
+        let name = component.as_os_str();
+        let listed = match component {
+            std::path::Component::Normal(_) => listed_name(&spelled, name),
+            _ => None,
+        };
+        spelled.push(listed.as_deref().unwrap_or(name));
+    }
+    spelled
+}
+
+/// The name `folder` lists for `name`: `name` itself when it is there, else
+/// the first that differs from it only in ASCII letter case.
+fn listed_name(folder: &Path, name: &std::ffi::OsStr) -> Option<std::ffi::OsString> {
+    let wanted = name.to_string_lossy();
+    let mut folded = None;
+    for item in std::fs::read_dir(folder).ok()?.flatten() {
+        let listed = item.file_name();
+        if listed == name {
+            return Some(listed);
+        }
+        if folded.is_none() && listed.to_string_lossy().eq_ignore_ascii_case(&wanted) {
+            folded = Some(listed);
+        }
+    }
+    folded
+}
+
 pub fn loose_file_entry(
     root: &Path,
     path: &Path,
@@ -472,16 +516,13 @@ pub fn loose_file_entry(
     let Some(group_tag) = probe_tag_group(path)? else {
         return Ok(None);
     };
-    let rel = path.strip_prefix(root).unwrap_or(path);
     // The folder scan's path is the root as given plus what it walked, joined
     // with the platform's separator. A caller's path may have been joined from
-    // a `/`-separated relative path instead, which on Windows leaves both
-    // separators in it and a key the scan never produces. Rebuild the
-    // relative part from its components so the two agree.
-    let path = match path.strip_prefix(root) {
-        Ok(rel) => root.join(rel.components().collect::<PathBuf>()),
-        Err(_) => path.to_path_buf(),
-    };
+    // a `/`-separated relative path, which on Windows leaves both separators
+    // in it, or from a reference in another letter case: either way a key
+    // the scan never produces. Spell it as the scan would.
+    let path = path_spelled_on_disk(root, path);
+    let rel = path.strip_prefix(root).unwrap_or(&path);
     let group_name = names.name_for(group_tag).map(str::to_owned);
     let display_path = display_path_with_friendly_extension(rel, group_tag, names);
     Ok(Some(TagEntry {
@@ -952,6 +993,38 @@ mod tests {
         assert_eq!(entry.display_path, "objects\\characters\\brute\\brute.shader");
         assert_eq!(entry.display_path, scanned[0].display_path);
         assert_eq!(entry.group_tag, scanned[0].group_tag);
+    }
+
+    /// A path written in another letter case comes back as the directories
+    /// list it, so its entry gets the key the scan gives the same file.
+    #[test]
+    fn a_path_in_another_letter_case_is_spelled_as_the_scan_spells_it() {
+        let root = temp_dir("disk_spelling");
+        let folder = root.join("Levels").join("A10").join("Bitmaps");
+        fs::create_dir_all(&folder).unwrap();
+        write_fake_tag(&folder.join("Armor.bitmap"), b"bitm");
+        let names = TagNameIndex::default();
+
+        // Only the listings are read, so this holds on a case-sensitive file
+        // system too, where the typed path names no file.
+        let typed = root.join("levels").join("a10").join("bitmaps").join("ARMOR.bitmap");
+        assert_eq!(path_spelled_on_disk(&root, &typed), folder.join("Armor.bitmap"));
+        assert_eq!(
+            path_spelled_on_disk(&root, &root.join("levels").join("gone").join("x.bitmap")),
+            root.join("Levels").join("gone").join("x.bitmap"),
+            "a name no listing holds is kept as given",
+        );
+        assert_eq!(path_spelled_on_disk(&root, Path::new("/elsewhere/Levels/x.bitmap")), Path::new("/elsewhere/Levels/x.bitmap"));
+
+        // Where the file system ignores case, the typed path opens the file,
+        // and its entry is the scan's.
+        let scanned = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
+        let entry = typed.exists().then(|| loose_file_entry(&root, &typed, &names).unwrap().unwrap());
+        fs::remove_dir_all(&root).unwrap();
+        if let Some(entry) = entry {
+            assert_eq!(entry.key, scanned[0].key);
+            assert_eq!(entry.display_path, scanned[0].display_path);
+        }
     }
 
     fn unique_game(name: &str) -> String {
