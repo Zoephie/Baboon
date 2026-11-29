@@ -247,10 +247,6 @@ impl Baboon {
 
 
 
-    pub(in crate::app) fn unload_tag(&mut self, key: &str) {
-        self.kit_and_view(self.model.active).drop_document(key);
-    }
-
     /// Drop cached previews derived from a tag's contents so they rebuild from
     /// the (newly restored) tag bytes after an undo/redo.
     /// Drop derived previews for `key` in `kit`, after its document changed.

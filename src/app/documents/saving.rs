@@ -560,8 +560,11 @@ impl Baboon {
         self.reload_previews_reading(self.model.active, &Changed::Files(&[&output]), &ctx);
         // The save also writes the index row, so the periodic refresh will
         // not see this file change; the shader grid has to hear it here.
+        let game = self.model.kits[self.model.active].source.as_ref().and_then(|source| source.game);
         if is_render_method_layout_group(entry.group_tag) {
             self.views[self.model.kits[self.model.active].id].caches.forget_render_methods();
+        } else if is_render_method_group(entry.group_tag, game) {
+            self.views[self.model.kits[self.model.active].id].caches.forget_shader_templates();
         }
         self.record_saved_tag_in_indexes(&entry, dependencies);
         Ok(output)

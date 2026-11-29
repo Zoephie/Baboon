@@ -36,7 +36,7 @@ pub(super) fn list_model_animations(
                 .clone()
                 .unwrap_or_else(|| format!("animation {}", group.index)),
             frame_count: group.frame_count.max(0) as u16,
-            kind: blam_tags::extract::animation::jma_kind_for(group).extension(),
+            kind: blam_tags::extract::animation::jma_extension_for(group),
             playable: !group.blob.is_empty(),
         })
         .collect())

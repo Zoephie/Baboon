@@ -336,7 +336,7 @@ dependencies = [
 [[package]]
 name = "blam-tags"
 version = "0.1.0"
-source = "git+https://github.com/camden-smallwood/blam-tags?rev=2c2e5d4bf8d62739498e9be025a325f06ece1c5e#2c2e5d4bf8d62739498e9be025a325f06ece1c5e"
+source = "git+https://github.com/camden-smallwood/blam-tags?rev=b4e48a98327a8cc42363a32cc1c968ef1de3028a#b4e48a98327a8cc42363a32cc1c968ef1de3028a"
 dependencies = [
  "anyhow",
  "bcdec_rs",

@@ -30,29 +30,37 @@ pub(in crate::app) struct ImportSourceFacts {
     /// Its files' names, sizes and times when resolved (`source_stamp`): a
     /// conversion staged from it is only used while this still matches.
     pub(in crate::app) stamp: u64,
+    /// When the window's conversion has an Include These part: those
+    /// source-kit files' stamp as they are now (`files_stamp`). Taken on the
+    /// resolve worker, so picking the source again notices one saved since.
+    pub(in crate::app) included_stamp: Option<u64>,
 }
 
 /// The names, sizes and modified times of every file at `path` (a tag or
 /// a folder), folded into one number. Cheaper than reading the files, and
 /// enough to tell that a source tag was saved since it was converted.
 pub(in crate::app) fn source_stamp(path: &Path) -> u64 {
+    if path.is_file() {
+        return files_stamp([path]);
+    }
+    files_stamp(blam_tags::convert::walk_files(path))
+}
+
+/// [`source_stamp`] for a list of files: those Include These converted,
+/// which are spread about the source's kit rather than in one folder.
+/// Added up, so the order they come in doesn't matter.
+pub(in crate::app) fn files_stamp<P: AsRef<Path>>(files: impl IntoIterator<Item = P>) -> u64 {
     use std::hash::{Hash, Hasher};
-    let one = |file: &Path| {
+    files.into_iter().fold(0u64, |stamp, file| {
+        let file = file.as_ref();
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         file.hash(&mut hasher);
         if let Ok(metadata) = fs::metadata(file) {
             metadata.len().hash(&mut hasher);
             metadata.modified().ok().hash(&mut hasher);
         }
-        hasher.finish()
-    };
-    if path.is_file() {
-        return one(path);
-    }
-    // Added up, so the order the folder lists in doesn't matter.
-    blam_tags::convert::walk_files(path)
-        .into_iter()
-        .fold(0u64, |stamp, file| stamp.wrapping_add(one(&file)))
+        stamp.wrapping_add(hasher.finish())
+    })
 }
 
 /// Built [`NativeTemplateIndex`]es, one per game, kept between imports.
@@ -587,6 +595,14 @@ impl Baboon {
             .names_of(dialog.kit)
             .cloned()
             .unwrap_or_else(|| TagNameIndex::load_from_definitions(&definitions_root));
+        // What Include These converted for this window, to see whether any
+        // of it has been saved since.
+        let included = dialog
+            .copy
+            .staged
+            .as_ref()
+            .and_then(|staged| staged.included.as_ref())
+            .map(|part| part.sources.clone());
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.resolving = true;
             dialog.error = None;
@@ -598,7 +614,12 @@ impl Baboon {
             &self.tx,
             ctx,
             move || WorkerMessage::ImportSourceResolved {
-                result: resolve_import_source_job(&input, &kit_roots, &tags_roots, &names),
+                result: resolve_import_source_job(&input, &kit_roots, &tags_roots, &names).map(
+                    |mut facts| {
+                        facts.included_stamp = included.as_deref().map(files_stamp);
+                        facts
+                    },
+                ),
                 input,
             },
             move |error| WorkerMessage::ImportSourceResolved {
@@ -655,6 +676,19 @@ impl Baboon {
                 // themselves.
                 if !dialog.destination_touched {
                     dialog.destination_rel = dialog.copy_seed(&facts.layout, facts.is_folder);
+                }
+                // A tag Include These converted was saved since: the whole
+                // conversion starts again. Include These alone can't redo
+                // its part, as the staging folder already holds those tags.
+                let included_changed = dialog
+                    .copy
+                    .staged
+                    .as_ref()
+                    .and_then(|staged| staged.included.as_ref())
+                    .zip(facts.included_stamp)
+                    .is_some_and(|(part, now)| now != part.stamp);
+                if included_changed {
+                    dialog.copy.staged = None;
                 }
                 dialog.facts = Some(facts);
             }
@@ -747,6 +781,7 @@ fn resolve_import_source_job(
         let detected = detect_import_game(&path, kit_roots, Some(&path));
         return Ok(ImportSourceFacts {
             stamp: source_stamp(&path),
+            included_stamp: None,
             path,
             is_folder: false,
             tag_files: 1,
@@ -780,6 +815,7 @@ fn resolve_import_source_job(
     let detected = detect_import_game(&path, kit_roots, sample.as_deref());
     Ok(ImportSourceFacts {
         stamp: source_stamp(&path),
+        included_stamp: None,
         path,
         is_folder: true,
         tag_files,
@@ -914,7 +950,11 @@ mod tests {
         app.open_port_tags_dialog(None);
         assert!(app.dialogs.get::<TagImportDialog>().is_some(), "{}", app.model.status);
         let kit = app.model.kits[0].id;
+        // The window closes with its kit (`port_tags_closes_with_its_kit`);
+        // were one left naming it, it still wouldn't write there.
+        let window = app.dialogs.close::<TagImportDialog>().unwrap();
         app.remove_kit(kit);
+        app.dialogs.open(window);
 
         app.begin_copy_import();
 

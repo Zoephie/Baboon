@@ -146,6 +146,8 @@ pub(in crate::app) const ALIASES: &[(&str, Token)] = &[
     ),
     ("settings_warning_text", Token::StatusWarning),
     ("shader_modified_accent", Token::ShaderRowModifiedMarker),
+    ("shader_template_locked", Token::ActionDestructive),
+    ("shader_template_supplied", Token::StatusSuccess),
     ("slider_rail_edge", Token::SliderRailBorder),
     ("slider_rail_fill", Token::SliderRailBackground),
     ("subtle_dark", Token::TextMuted),

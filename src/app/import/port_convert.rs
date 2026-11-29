@@ -189,6 +189,53 @@ pub(in crate::app) struct Included {
     pub(in crate::app) losses: Vec<FieldLoss>,
     pub(in crate::app) complete: usize,
     pub(in crate::app) routed: Vec<Routed>,
+    /// The source-kit files it converted. They sit outside the picked
+    /// source, so the source's own stamp doesn't cover them.
+    pub(in crate::app) sources: Vec<PathBuf>,
+    /// Those files as they were converted (`files_stamp`).
+    pub(in crate::app) stamp: u64,
+}
+
+/// What a staged conversion was converted from, checked on the Port worker
+/// just before anything is written: a tag saved in its kit since would
+/// otherwise be ported as it was before.
+pub(in crate::app) struct ConvertedFrom {
+    source: PathBuf,
+    stamp: u64,
+    /// The Include These part, when the port takes it.
+    included: Option<(Vec<PathBuf>, u64)>,
+}
+
+impl ConvertedFrom {
+    /// What the window's staged conversion read, if it has one.
+    pub(in crate::app) fn of(dialog: &TagImportDialog) -> Option<Self> {
+        let staged = dialog.staged()?;
+        let facts = dialog.facts.as_ref()?;
+        Some(Self {
+            source: facts.path.clone(),
+            stamp: staged.key.stamp,
+            included: staged
+                .taken(dialog.copy.include_missing)
+                .map(|part| (part.sources.clone(), part.stamp)),
+        })
+    }
+
+    /// Why the conversion can't be ported any more, if it can't.
+    pub(in crate::app) fn changed(&self) -> Option<String> {
+        if super::tags::source_stamp(&self.source) != self.stamp {
+            return Some(format!(
+                "{} changed after it was converted. Nothing was ported; pick it again to \
+                 convert it as it is now.",
+                self.source.display()
+            ));
+        }
+        let (sources, stamp) = self.included.as_ref()?;
+        (super::tags::files_stamp(sources) != *stamp).then(|| {
+            "A tag Include These converted changed in its kit after it was converted. Nothing \
+             was ported; pick the source again to convert it as it is now."
+                .to_owned()
+        })
+    }
 }
 
 impl Staged {
@@ -310,32 +357,94 @@ impl TagImportDialog {
     }
 }
 
-/// Take out staging folders a Baboon that crashed or was killed left
-/// behind: another process's, untouched for a day, so one still running
-/// in another Baboon is never taken. Once per run, on a worker.
+/// Staging folders and owner locks are named `baboon-port-{pid}...`.
+const STAGING_PREFIX: &str = "baboon-port-";
+
+/// The file a Baboon keeps locked for as long as it runs, beside its
+/// staging folders in `temp`: while it is locked, they're in use.
+fn owner_lock_path(temp: &Path, pid: u32) -> PathBuf {
+    temp.join(format!("{STAGING_PREFIX}{pid}.lock"))
+}
+
+/// Lock this process's owner file, once, and hold it until the process
+/// ends, which releases it however that happens. Taken before the first
+/// staging folder is made, so no sweep ever sees one of ours unowned.
+fn hold_owner_lock() {
+    static HELD: std::sync::OnceLock<Option<fs::File>> = std::sync::OnceLock::new();
+    HELD.get_or_init(|| {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(owner_lock_path(&std::env::temp_dir(), std::process::id()))
+            .ok()?;
+        file.lock().ok()?;
+        Some(file)
+    });
+}
+
+/// Take out the staging folders a Baboon that crashed or was killed left
+/// behind. Once per run, on a worker.
 fn sweep_old_staging() {
     static SWEPT: std::sync::Once = std::sync::Once::new();
-    SWEPT.call_once(|| {
-        let ours = format!("baboon-port-{}-", std::process::id());
-        let day = std::time::Duration::from_secs(24 * 60 * 60);
-        let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
-            return;
-        };
-        for entry in entries.filter_map(Result::ok) {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let stale = entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > day));
-            if name.starts_with("baboon-port-") && !name.starts_with(&ours) && stale {
-                let _ = fs::remove_dir_all(entry.path());
-            }
+    SWEPT.call_once(|| sweep_staging_in(&std::env::temp_dir(), std::process::id()));
+}
+
+/// Take out the staging folders in `temp` whose Baboon isn't running: its
+/// owner lock can be taken. A folder from a Baboon too old to hold one
+/// goes once it is a day old, as before. The process `ours` is skipped.
+fn sweep_staging_in(temp: &Path, ours: u32) {
+    use std::time::Duration;
+    let older_than = |path: &Path, age: Duration| {
+        fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|modified| modified.elapsed().is_ok_and(|elapsed| elapsed > age))
+    };
+    // Whether `pid`'s Baboon has gone. Its lock is let go of straight away,
+    // in case it is just starting up and about to take it.
+    let gone = |pid: u32| -> bool {
+        let lock = owner_lock_path(temp, pid);
+        match fs::OpenOptions::new().write(true).open(&lock) {
+            Ok(file) => file.try_lock().is_ok(),
+            Err(_) => false,
         }
-    });
+    };
+    let Ok(entries) = fs::read_dir(temp) else {
+        return;
+    };
+    // Per process, on first sight and before anything is removed: whether
+    // it has a lock, and whether it has gone.
+    let mut owners: HashMap<u32, (bool, bool)> = HashMap::new();
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(rest) = name.strip_prefix(STAGING_PREFIX) else {
+            continue;
+        };
+        let Some(pid) = rest.split(['-', '.']).next().and_then(|pid| pid.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid == ours {
+            continue;
+        }
+        let path = entry.path();
+        let (has_lock, gone) = *owners
+            .entry(pid)
+            .or_insert_with(|| (owner_lock_path(temp, pid).is_file(), gone(pid)));
+        if path.extension().is_some_and(|extension| extension == "lock") {
+            // A minute's grace, so a Baboon between making its lock file
+            // and locking it doesn't lose the file it's about to lock.
+            if gone && older_than(&path, Duration::from_secs(60)) {
+                let _ = fs::remove_file(&path);
+            }
+        } else if (has_lock && gone) || (!has_lock && older_than(&path, Duration::from_secs(24 * 60 * 60))) {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
 }
 
 /// A fresh, empty staging folder.
 fn staging_dir() -> PathBuf {
+    hold_owner_lock();
     sweep_old_staging();
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let stamp = std::time::SystemTime::now()
@@ -343,7 +452,7 @@ fn staging_dir() -> PathBuf {
         .map(|time| time.as_nanos())
         .unwrap_or_default();
     std::env::temp_dir().join(format!(
-        "baboon-port-{}-{stamp}-{}",
+        "{STAGING_PREFIX}{}-{stamp}-{}",
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ))
@@ -710,14 +819,20 @@ fn include_job(job: IncludeJob) -> Result<Included, String> {
     if wanted.is_empty() {
         return Ok(included);
     }
+    // Stamped before they're read, so a save while this runs counts too.
+    included.sources = wanted
+        .iter()
+        .map(|rel| job.source_root.join(tag_path::to_relative(rel)))
+        .collect();
+    included.stamp = super::tags::files_stamp(&included.sources);
     let from = job.dir.join("from");
     let copied = (|| {
-        for rel in &wanted {
+        for (rel, source) in wanted.iter().zip(&included.sources) {
             let to = from.join("tags").join(tag_path::to_relative(rel));
             if let Some(parent) = to.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::copy(job.source_root.join(tag_path::to_relative(rel)), &to)?;
+            fs::copy(source, &to)?;
         }
         Ok::<_, std::io::Error>(())
     })();
@@ -1263,7 +1378,141 @@ mod tests {
             crate::app::import::copy_import::IncludePlace::Alongside;
         review(&mut app, "Include Alongside");
     }
+
+    /// A tag Include These converted from elsewhere in the source's kit,
+    /// saved there since, isn't ported as it was: Port refuses, and picking
+    /// the source again converts it all afresh.
+    #[test]
+    fn a_tag_include_these_converted_saved_since_is_not_ported_from_before() {
+        let source = LooseKit::new("port-convert-include-saved-source", "halo3_mcc");
+        let mode = group_tag("halo3_mcc", "render_model");
+        source.write_mcc(r"objects\props\crate", "model", |tag| {
+            set_reference(tag, "render model", mode, r"objects\shared\crate");
+        });
+        source.write_mcc(r"objects\shared\crate", "render_model", |_| {});
+        let destination = LooseKit::new("port-convert-include-saved-destination", "haloreach_mcc");
+        let mut app = app();
+        destination.install(&mut app);
+        app.model.prefs.editing_kit_paths.insert(source.game.to_owned(), source.root.clone());
+        app.open_port_tags_dialog(None);
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
+            source.path(r"objects\props").display().to_string();
+        let resolve = |app: &mut Baboon| {
+            app.resolve_import_source(&ctx());
+            pump_until(app, "the source to resolve", |app| !dialog(app).resolving);
+        };
+        resolve(&mut app);
+        app.stage_conversion(&ctx());
+        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+        let state = &mut app.dialogs.get_mut::<TagImportDialog>().unwrap().copy;
+        state.include_missing = true;
+        state.missing_chosen = true;
+        app.include_conversion(&ctx());
+        pump_until(&mut app, "the referenced tags", |app| !dialog(app).is_including());
+        let included = dialog(&app).staged().and_then(|staged| staged.included.as_ref()).expect("included");
+        assert_eq!(included.sources, vec![source.path(r"objects\shared\crate.render_model")]);
+        app.check_copy_import();
+        pump_until(&mut app, "the review", |app| !dialog(app).copy.checking);
+        assert!(dialog(&app).copy_review_is_current());
+
+        // Picked again untouched: the conversion and its Include part stay.
+        resolve(&mut app);
+        assert!(dialog(&app).staged().is_some_and(|staged| staged.included.is_some()));
+
+        // Saved in its own kit, outside the picked folder: a byte longer.
+        let shared = source.path(r"objects\shared\crate.render_model");
+        let mut bytes = fs::read(&shared).unwrap();
+        bytes.push(0);
+        fs::write(&shared, bytes).unwrap();
+
+        app.check_copy_import();
+        pump_until(&mut app, "the review", |app| !dialog(app).copy.checking);
+        app.begin_tag_import();
+        pump_until(&mut app, "the port", |app| !dialog(app).copy.applying);
+        let error = dialog(&app).error.clone().unwrap_or_default();
+        assert!(error.contains("Include These converted changed"), "{error}");
+        assert!(!destination.path(r"objects\props\crate.model").exists());
+        assert!(!destination.path(r"objects\shared\crate.render_model").exists());
+        assert!(app.tag_ops.folder_refactor.is_none(), "unlocked");
+
+        resolve(&mut app);
+        assert!(dialog(&app).staged().is_none(), "picked again, it converts afresh");
+        assert!(dialog(&app).stage_wanted());
+    }
+
+    /// The sweep takes a staging folder whose Baboon has gone (its owner
+    /// lock is free) and leaves one whose Baboon still holds its lock, a
+    /// lockless one under a day old, and this process's own.
+    #[test]
+    fn the_sweep_takes_only_staging_whose_baboon_has_gone() {
+        let temp = crate::core::test_kits::unique_temp_dir("port-convert-sweep");
+        fs::create_dir_all(&temp).unwrap();
+        let (gone, running, lockless, ours) = (4_000_000_001u32, 4_000_000_002, 4_000_000_003, 4_000_000_004);
+        let folder = |pid: u32| {
+            let folder = temp.join(format!("{STAGING_PREFIX}{pid}-1-0"));
+            fs::create_dir_all(folder.join("tags")).unwrap();
+            folder
+        };
+        let lock = |pid: u32| {
+            let file = fs::File::create(owner_lock_path(&temp, pid)).unwrap();
+            // Old enough to be past the grace a starting Baboon gets.
+            file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+            file
+        };
+        let (gone_folder, running_folder, lockless_folder, our_folder) =
+            (folder(gone), folder(running), folder(lockless), folder(ours));
+        drop(lock(gone));
+        let held = lock(running);
+        held.lock().unwrap();
+        let unrelated = temp.join("someone-else");
+        fs::create_dir_all(&unrelated).unwrap();
+
+        sweep_staging_in(&temp, ours);
+
+        assert!(!gone_folder.exists(), "its Baboon has gone");
+        assert!(!owner_lock_path(&temp, gone).exists(), "and its lock with it");
+        assert!(running_folder.exists(), "its Baboon still holds the lock");
+        assert!(owner_lock_path(&temp, running).exists());
+        assert!(lockless_folder.exists(), "no lock, and not a day old");
+        assert!(our_folder.exists(), "this process's own");
+        assert!(unrelated.exists(), "not a staging folder");
+
+        // Let go of, as when that Baboon quits: the next sweep takes it.
+        drop(held);
+        sweep_staging_in(&temp, ours);
+        assert!(!running_folder.exists());
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    /// Port Tags closes with the kit it was opened in, taking its staged
+    /// conversion with it; closing another kit leaves it open.
+    #[test]
+    fn port_tags_closes_with_its_kit() {
+        let source = LooseKit::new("port-convert-closes-source", "halo3_mcc");
+        source.write_mcc(r"objects\weapons\rifle\rifle", "weapon", |_| {});
+        let destination = LooseKit::new("port-convert-closes-destination", "haloreach_mcc");
+        let mut app = app();
+        destination.install(&mut app);
+        app.model.prefs.editing_kit_paths.insert(source.game.to_owned(), source.root.clone());
+        app.open_port_tags_dialog(None);
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
+            source.path("objects").display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        app.stage_conversion(&ctx());
+        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+        let staging = dialog(&app).staged().expect("staged").dir.0.clone();
+        assert!(staging.exists());
+
+        let kit = dialog(&app).kit;
+        app.add_kit();
+        let other = app.model.kits[app.model.active].id;
+        assert_ne!(other, kit);
+        app.remove_kit(other);
+        assert!(app.dialogs.get::<TagImportDialog>().is_some(), "another kit closing leaves it");
+
+        app.remove_kit(kit);
+        assert!(app.dialogs.get::<TagImportDialog>().is_none(), "it closes with its kit");
+        assert!(!staging.exists(), "and its staging folder goes with it");
+    }
 }
-
-
-

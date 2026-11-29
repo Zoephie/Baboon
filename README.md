@@ -386,6 +386,13 @@ For `shader`, `material`, and `material_shader` tags, Baboon builds a
   type shown on hover.
 - Add optional **animated parameters** (e.g. bitmap transforms) from a context
   menu, and edit their animation **functions**.
+- **Shader templates** (Halo Reach, Halo 4, H2A): a shader's TEMPLATE section
+  holds `is template` and the `reference` it takes its template from. What it
+  leaves unset — a category at `-1`, a parameter it doesn't carry, an unset
+  `material name` — shows the template's value as the default, marked with a
+  green **T**, and builds with it, as tool does. Rows the template locks show a
+  red **T** and are read-only. On a template, a padlock beside each category
+  (and, inside a locked category, beside each parameter) toggles its lock.
 
 ### Function editor
 
