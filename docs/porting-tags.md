@@ -221,10 +221,14 @@ the source.
 Another game's tags are converted before the review: Baboon converts them
 into a temporary folder, and the review and the port work on the converted
 copies, so Conflicts and Missing References describe the tags as they'll
-land. While it runs the window says "Converting the tags to" your kit's
-game, with how far it has got; a large folder can take a while (a
-level's BSPs take longest). The temporary
-folder is deleted when the window closes.
+land. Converting is the only way to know: a field your kit's game has no
+place for is only lost when the tag sets it, and a tag that can't be ported
+is one the converter refuses. It also makes Port quick, since the converted
+copies are what it copies in. While it runs, the review keeps its shape
+with its lists still empty, and says "Converting the tags to" your kit's
+game with a progress bar, and that nothing is written to your kit until
+you Port. A large folder can take a while (a level's BSPs take longest).
+The temporary folder is deleted when the window closes.
 
 - Baboon works out which game the tags are from, from the kit they're in or
   from the tags themselves. When it can't tell, choose the game in the

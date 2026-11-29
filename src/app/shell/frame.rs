@@ -10363,6 +10363,7 @@ mod tests {
                 "port_tags_losses_many",
                 "port_tags_lock",
                 "port_tags_done",
+                "port_tags_converting",
             ] {
                 let mut h = Harness::recording();
                 h.app.model.prefs.follow_system_theme = false;
@@ -10370,7 +10371,7 @@ mod tests {
                 h.frame(Vec::new());
                 loose_kit(&mut h);
                 h.frame(Vec::new());
-                if matches!(shot, "port_tags_conversion" | "port_tags_cant_port" | "port_tags_losses" | "port_tags_losses_open" | "port_tags_losses_many") {
+                if matches!(shot, "port_tags_converting" | "port_tags_conversion" | "port_tags_cant_port" | "port_tags_losses" | "port_tags_losses_open" | "port_tags_losses_many") {
                     seed_port_conversion(&mut h);
                 } else {
                     seed_port_review(&mut h);
@@ -10389,6 +10390,9 @@ mod tests {
                 if shot == "port_tags_decide" {
                     dialog.copy.review.as_mut().unwrap().choices = vec![None, None];
                     dialog.copy.deciding = true;
+                }
+                if shot == "port_tags_converting" {
+                    converting(dialog);
                 }
                 if shot == "port_tags_lock" {
                     dialog.copy.applying = true;
@@ -10502,6 +10506,40 @@ mod tests {
         let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
         assert!(dialog.copy.conflicts_chosen && dialog.copy.missing_chosen);
         assert!(!dialog.copy.include_missing);
+    }
+
+    /// Port Tags part way through converting another game's tags: 34 of 120
+    /// done, with nothing to review yet.
+    fn converting(dialog: &mut crate::app::import::TagImportDialog) {
+        dialog.copy.staging = Some((dialog.source_input.clone(), dialog.source_game.clone()));
+        dialog.copy.staged = None;
+        dialog.copy.review = None;
+        dialog.progress = Some(crate::app::shell::FolderConversionProgress {
+            phase: "Converting".to_owned(),
+            current: String::new(),
+            processed: 34,
+            total: 120,
+            converted: 34,
+            failed: 0,
+        });
+    }
+
+    /// While another game's tags convert, the review keeps its shape: its
+    /// panel says what is happening and that the kit isn't touched yet, and
+    /// its box stands empty where the lists will go.
+    #[test]
+    fn converting_keeps_the_reviews_shape_and_says_the_kit_is_untouched() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_conversion(&mut h);
+        converting(h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap());
+        h.idle(5);
+        assert!(h.painted_contains("Porting Tags"));
+        assert!(h.painted_contains(": 34 of 120"), "the progress");
+        assert!(h.painted_contains("Nothing is written to your kit until you Port."));
+        assert!(!h.painted_contains("Field Losses"), "no lists until they're known");
     }
 
     /// While a port runs, the app-wide lock stands in for Port Tags, with

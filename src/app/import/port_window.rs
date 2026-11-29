@@ -894,35 +894,8 @@ fn draw_review(
     busy: bool,
     footer_room: f32,
 ) {
-    if dialog.copy.staging.is_some() || dialog.is_including() {
-        let what = if dialog.is_including() { "the tags they reference" } else { "the tags" };
-        gap(ui);
-        ui.horizontal(|ui| {
-            ui.spinner();
-            let progress = dialog
-                .progress
-                .as_ref()
-                .filter(|progress| progress.total > 0)
-                .map(|progress| format!(" ({} of {})", progress.processed, progress.total))
-                .unwrap_or_default();
-            ui.label(
-                RichText::new(format!(
-                    "Converting {what} to {}{progress}...",
-                    game_name(&dialog.target_game)
-                ))
-                .color(subtle_dark()),
-            );
-        });
-        ui.ctx().request_repaint();
-        return;
-    }
-    if dialog.copy.checking {
-        gap(ui);
-        ui.horizontal(|ui| {
-            ui.spinner();
-            ui.label(RichText::new("Checking the tags against this kit...").color(subtle_dark()));
-        });
-        ui.ctx().request_repaint();
+    if dialog.copy.staging.is_some() || dialog.is_including() || dialog.copy.checking {
+        draw_review_placeholder(ui, dialog, footer_room);
         return;
     }
     // A conversion's lists, when it has been staged.
@@ -1090,6 +1063,79 @@ fn draw_review(
         }
     });
     dialog.copy.tab = picked.unwrap_or(tab);
+}
+
+/// While the review is being worked out: its summary panel and its box, in
+/// their places but empty, so the window keeps its shape and the lists
+/// arrive into it. The panel says what is happening and how far it has got.
+fn draw_review_placeholder(ui: &mut Ui, dialog: &TagImportDialog, footer_room: f32) {
+    let target = game_name(&dialog.target_game);
+    let converting = dialog.copy.staging.is_some() || dialog.is_including();
+    let progress = dialog
+        .progress
+        .as_ref()
+        .filter(|progress| converting && progress.total > 0);
+    let (doing, why) = if dialog.is_including() {
+        (
+            format!("Converting the tags they reference to {target}"),
+            "The same way: a copy of each, to see what comes across. Nothing is written to \
+             your kit until you Port."
+                .to_owned(),
+        )
+    } else if converting {
+        (
+            format!("Converting the tags to {target}"),
+            "Baboon converts a copy of each tag to see exactly what comes across, and what \
+             can't. Nothing is written to your kit until you Port."
+                .to_owned(),
+        )
+    } else {
+        (
+            "Checking the tags against this kit".to_owned(),
+            "What's already here, and what the tags reference. Nothing is written to your \
+             kit until you Port."
+                .to_owned(),
+        )
+    };
+    gap(ui);
+    panel(ui, |ui| {
+        ui.label(RichText::new("Porting Tags").strong().color(subtle_dark()));
+        ui.add_space(4.0);
+        match progress {
+            Some(progress) => {
+                let text = format!("{doing}: {} of {}", progress.processed, progress.total);
+                let fraction = progress.processed as f32 / progress.total as f32;
+                ui.add(
+                    egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
+                        .text(RichText::new(text).color(text_dark())),
+                );
+            }
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(format!("{doing}\u{2026}")).color(text_dark()));
+                });
+            }
+        }
+        ui.add_space(4.0);
+        ui.label(RichText::new(why).small().color(subtle_dark()));
+    });
+    ui.ctx().request_repaint();
+    gap(ui);
+    // The box, as tall as it will be, with its tab band and footer empty.
+    let below = FOOTER_GAP.max(2.0 * ui.spacing().item_spacing.y);
+    let height = (ui.available_height() - footer_room - below).max(MIN_BOXES_HEIGHT);
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(Vec2::new(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+        let mut header = |ui: &mut Ui| {
+            // As tall as a tab, so the band doesn't jump when they arrive.
+            let tab = 20.0 + BUTTON_ICON_SIZE.max(ui.text_style_height(&egui::TextStyle::Button));
+            let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), tab), Sense::hover());
+            ui.add_space(TAB_RULE_GAP);
+            bar.with_max_y(bar.bottom() + TAB_RULE_GAP)
+        };
+        list_box(ui, "port_tags_placeholder", &mut header, "", 0, |_, _| {}, |ui| note_footer(ui, ""));
+    });
 }
 
 /// The box's header: a band with one tab per list, drawn like the switch
