@@ -1041,6 +1041,16 @@ pub(in crate::app) fn destructive_icon() -> Color32 {
     themes::color(themes::Token::ActionDestructive)
 }
 
+/// The "T" beside a shader row its template supplies.
+pub(in crate::app) fn shader_template_supplied() -> Color32 {
+    themes::color(themes::Token::StatusSuccess)
+}
+
+/// The "T" and padlock of a shader row its template locks.
+pub(in crate::app) fn shader_template_locked() -> Color32 {
+    themes::color(themes::Token::ActionDestructive)
+}
+
 /// A shader parameter the template no longer uses.
 pub(in crate::app) fn unused_value_text() -> Color32 {
     themes::color(themes::Token::ActionDestructive)

@@ -69,6 +69,7 @@ pub(super) fn draw_tag(
     source_game: Option<GameId>,
     rmdf_cache: &mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
     rmop_cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
+    shader_templates: &mut ShaderTemplateCache,
     h2_templates: &mut H2TemplateCache,
     color_popup: &mut Option<MaterialColorPopup>,
     function_popup: &mut Option<FunctionPopup>,
@@ -123,6 +124,7 @@ pub(super) fn draw_tag(
         source,
         rmdf_cache,
         rmop_cache,
+        shader_templates,
         h2_templates,
         color_popup,
         function_popup,
@@ -258,6 +260,7 @@ fn draw_tag_fields_scroll(
     source: Option<&TagSource>,
     rmdf_cache: &mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
     rmop_cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
+    shader_templates: &mut ShaderTemplateCache,
     h2_templates: &mut H2TemplateCache,
     color_popup: &mut Option<MaterialColorPopup>,
     function_popup: &mut Option<FunctionPopup>,
@@ -290,6 +293,7 @@ fn draw_tag_fields_scroll(
                     source,
                     rmdf_cache,
                     rmop_cache,
+                    shader_templates,
                     h2_templates,
                     color_popup,
                     function_popup,
@@ -408,6 +412,7 @@ mod responsive_page_tests {
                                 None,
                                 &mut HashMap::new(),
                                 &mut HashMap::new(),
+                                &mut ShaderTemplateCache::default(),
                                 &mut H2TemplateCache::default(),
                                 &mut None,
                                 &mut None,
@@ -481,7 +486,7 @@ mod responsive_page_tests {
                     fields::with_test_edit_context(|edit| {
                         edit.game = GameId::from_id("halo2_mcc");
                         draw_tag_fields_scroll(ui, &tag, (0, 0, 0, 0), &entry,
-                            &TagNameIndex::default(), None, &mut HashMap::new(), &mut HashMap::new(),
+                            &TagNameIndex::default(), None, &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(),
                             &mut H2TemplateCache::default(), &mut None, &mut None, false, edit, false, true, true);
                     });
                 });
@@ -519,7 +524,7 @@ mod responsive_page_tests {
                     egui::CentralPanel::default().show(ui, |ui| {
                         fields::with_test_edit_context(|edit| {
                             draw_tag_fields_scroll(ui, &tag, (0, 0, 0, 0), &entry,
-                                &TagNameIndex::default(), None, &mut HashMap::new(), &mut HashMap::new(),
+                                &TagNameIndex::default(), None, &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(),
                                 &mut H2TemplateCache::default(), &mut None, &mut None, false, edit, false, false, true);
                         });
                     });
@@ -604,6 +609,9 @@ pub(in crate::app) struct EditorCaches {
     /// shader grid, which memoises its model per document revision, rebuilds
     /// from the definitions as they are now.
     pub(in crate::app) render_method_epoch: u64,
+    /// Reach shader templates the shader grid reads; dropped with the
+    /// render-method caches.
+    pub(in crate::app) shader_templates: ShaderTemplateCache,
     pub(in crate::app) h2_templates: H2TemplateCache,
     /// Campaign Evolved Wwise bindings, cached per tag key because resolving
     /// one walks several packages.
@@ -622,6 +630,14 @@ impl EditorCaches {
     pub(in crate::app) fn forget_render_methods(&mut self) {
         self.rmdf_cache.clear();
         self.rmop_cache.clear();
+        self.forget_shader_templates();
+    }
+
+    /// Drop the cached Reach shader templates, and move the epoch on so open
+    /// shader grids rebuild: a render method was saved or changed on disk,
+    /// and any of them may be a template other shaders read.
+    pub(in crate::app) fn forget_shader_templates(&mut self) {
+        self.shader_templates.clear();
         self.render_method_epoch = self.render_method_epoch.wrapping_add(1);
     }
 }

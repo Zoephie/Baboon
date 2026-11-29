@@ -397,6 +397,13 @@ pub(in crate::app) fn draw_tag_body(
         },
         !(editing || navigating || filtering || expand_all.is_some()),
     );
+    let open_documents = source.and_then(|source| match &source.source {
+        TagSource::LooseFolder { root, .. } => Some(OpenDocuments {
+            documents: &cx.model.kits[kit_index].parsed_tags,
+            root: root.as_path(),
+        }),
+        _ => None,
+    });
     let mut edit_context = FieldEditContext {
         view_scope: scope,
         tag_key: &key,
@@ -422,6 +429,7 @@ pub(in crate::app) fn draw_tag_body(
         tag_reference_picker: &mut tag_reference_picker,
         status: Some(&mut status),
         editable: !kit_read_only && !cx.model.kits[kit_index].loading_tags.contains(&key) && is_editable_tag(entry, &doc.tag),
+        open_tags: open_documents.as_ref().map(|open| open as &dyn OpenTags),
         structure_locked: doc.tag.is_halo5(),
         index_targets: Some(crate::core::index_targets::load(source.and_then(|source| match &source.source {
             TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()),
@@ -539,11 +547,21 @@ pub(in crate::app) fn draw_tag_body(
             model_preview.show_unsaved_edits = model_preview_unsaved_edits;
             model_preview.reads_changed = true;
         }
+        // A template open in another tab feeds the shader grid its unsaved
+        // values, so its edits move the grid's revision too.
+        let game = source.and_then(|source| source.game);
+        let open_render_methods = cx.model.kits[kit_index]
+            .parsed_tags
+            .values()
+            .filter(|open| crate::app::kits::is_render_method_group(open.tag.header.group_tag, game))
+            .fold(0u64, |sum, open| {
+                sum.wrapping_add(open.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ open.dirty.revision())
+            });
         let document_revision = (
             doc.id,
             doc.dirty.revision(),
             kit.generation,
-            view.caches.render_method_epoch,
+            view.caches.render_method_epoch.wrapping_add(open_render_methods),
         );
         draw_tag(
             ui,
@@ -555,6 +573,7 @@ pub(in crate::app) fn draw_tag_body(
             source.and_then(|source| source.game),
             &mut view.caches.rmdf_cache,
             &mut view.caches.rmop_cache,
+            &mut view.caches.shader_templates,
             &mut view.caches.h2_templates,
             &mut grid_color_popup,
             &mut grid_function_popup,

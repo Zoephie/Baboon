@@ -22,6 +22,7 @@ pub(in crate::app) fn draw_material_tag(
     source: Option<&TagSource>,
     rmdf_cache: &mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
     rmop_cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
+    shader_templates: &mut ShaderTemplateCache,
     h2_templates: &mut H2TemplateCache,
     color_popup: &mut Option<MaterialColorPopup>,
     function_popup: &mut Option<FunctionPopup>,
@@ -59,6 +60,8 @@ pub(in crate::app) fn draw_material_tag(
                                         source,
                                         rmdf_cache,
                                         rmop_cache,
+                                        shader_templates,
+                                        edit.open_tags,
                                     )
                                 })
                                 .map(Arc::new);
@@ -927,6 +930,8 @@ mod tests {
                 Some(&source),
                 &mut rmdf_cache,
                 &mut rmop_cache,
+                &mut ShaderTemplateCache::default(),
+                None,
             ) {
                 Some(_) => built += 1,
                 None => failures.push(format!("{shown}: no grid")),
@@ -981,6 +986,8 @@ mod tests {
                     Some(&source),
                     &mut rmdf_cache,
                     &mut rmop_cache,
+                    &mut ShaderTemplateCache::default(),
+                    None,
                 )?;
                 Some((tag, entry))
             })
@@ -1002,6 +1009,7 @@ mod tests {
                                 Some(&source),
                                 &mut rmdf_cache,
                                 &mut rmop_cache,
+                                &mut ShaderTemplateCache::default(),
                                 &mut h2_templates,
                                 &mut None,
                                 &mut None,

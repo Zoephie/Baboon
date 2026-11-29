@@ -43,6 +43,8 @@ pub(in crate::app) fn build_h2ek_shader_editor_model(
         // an edit; these two belong to the Halo 3-era render_method grid.
         definition_edit_path: String::new(),
         shader_template_edit_path: String::new(),
+        template_rows: Vec::new(),
+        template_note: None,
         shader_template_path: None,
         categories: Vec::new(),
         unused_parameters: template_root
@@ -1062,6 +1064,7 @@ fn h2_template_base_parameter_row(
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     })
 }
 
@@ -1309,6 +1312,7 @@ fn h2_function_template_row(
                 context_menu: None,
                 create_anim_op: None,
                 constant_function_view: None,
+                template: None,
             };
             row.constant_function_view = Some(function);
             return row;
@@ -1361,6 +1365,7 @@ fn h2_function_template_row(
             context_menu: None,
             create_anim_op: None,
             constant_function_view: None,
+            template: None,
         };
         row.constant_function_view = Some(function);
         return row;
@@ -1383,6 +1388,7 @@ fn h2_function_template_row(
             context_menu: None,
             create_anim_op: None,
             constant_function_view: Some(function),
+            template: None,
         }
     } else {
         shader_function_grid_row(label, function)
@@ -1447,6 +1453,7 @@ fn h2_postprocess_constant_animation_row(
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     })
 }
 
@@ -1485,6 +1492,7 @@ fn h2_missing_function_row(
             context_menu: None,
             create_anim_op: Some(ShaderContextAction::H2ParameterOp(op)),
             constant_function_view: None,
+            template: None,
         };
     }
     ShaderGridRow {
@@ -1508,6 +1516,7 @@ fn h2_missing_function_row(
         context_menu: None,
         create_anim_op: Some(ShaderContextAction::H2ParameterOp(op)),
         constant_function_view: None,
+        template: None,
     }
 }
 
@@ -1692,6 +1701,7 @@ fn h2_compact_parameter_row(
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     })
 }
 
@@ -1735,6 +1745,7 @@ fn h2_raw_parameter_rows(root: TagStruct<'_>) -> Vec<ShaderGridRow> {
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     }]
 }
 
@@ -1869,6 +1880,7 @@ fn h2_shader_row_from_field(
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     })
 }
 
@@ -2151,6 +2163,7 @@ fn shader_row_edit_kind_name(kind: &ShaderRowEditKind) -> &'static str {
         ShaderRowEditKind::CreateScalarParam { .. } => "create_scalar_param",
         ShaderRowEditKind::H2CreateTemplateValue { .. } => "h2_create_template_value",
         ShaderRowEditKind::H2CreateTemplateColor { .. } => "h2_create_template_color",
+        ShaderRowEditKind::CreateFromAction(_) => "create_from_action",
     }
 }
 
@@ -2460,6 +2473,7 @@ pub(super) fn empty_shader_grid_row() -> ShaderGridRow {
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     }
 }
 

@@ -366,8 +366,11 @@ impl Baboon {
                 // A definition or option written by anything but a Baboon
                 // save (a recompile, an import, a new file) reaches the
                 // shader grid here.
+                let game = self.model.kits[kit_index].source.as_ref().and_then(|source| source.game);
                 if refresh_touches_render_methods(&refresh) {
                     self.views[self.model.kits[kit_index].id].caches.forget_render_methods();
+                } else if refresh_touches_shader_templates(&refresh, game) {
+                    self.views[self.model.kits[kit_index].id].caches.forget_shader_templates();
                 }
                 refresh.changed |= refresh_browser;
                 self.apply_entry_index_refresh(kit_index, refresh, ctx.clone())
@@ -390,6 +393,17 @@ fn refresh_touches_render_methods(refresh: &EntryIndexRefresh) -> bool {
         || refresh.removed_keys.iter().any(|key| {
             let key = key.to_ascii_lowercase();
             key.ends_with(".render_method_definition") || key.ends_with(".render_method_option")
+        })
+}
+
+/// Whether a refresh wrote or removed a render method, which may be a
+/// template other shaders' grids read.
+fn refresh_touches_shader_templates(refresh: &EntryIndexRefresh, game: Option<GameId>) -> bool {
+    refresh.touched.iter().any(|entry| is_render_method_group(entry.group_tag, game))
+        || refresh.removed_keys.iter().any(|key| {
+            key.rsplit_once('.')
+                .and_then(|(_, extension)| crate::core::document::value::extension_to_group_tag(extension))
+                .is_some_and(|group_tag| is_render_method_group(group_tag, game))
         })
 }
 

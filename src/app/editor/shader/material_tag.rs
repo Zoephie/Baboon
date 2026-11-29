@@ -176,6 +176,8 @@ pub(in crate::app) fn build_material_tag_editor_model(
         definition_edit_path: String::new(),
         shader_template_path: None,
         shader_template_edit_path: String::new(),
+        template_rows: Vec::new(),
+        template_note: None,
         categories: Vec::new(),
         unused_parameters,
         top_rows,
@@ -219,6 +221,7 @@ fn material_shader_row(shader_path: &str) -> ShaderGridRow {
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     }
 }
 
@@ -565,6 +568,7 @@ fn value_row(
                 context_menu: None,
                 create_anim_op: Some(create_action),
                 constant_function_view: None,
+                template: None,
             }
         }
     }
@@ -613,6 +617,7 @@ fn function_value_row(
             context_menu: None,
             create_anim_op: None,
             constant_function_view: None,
+            template: None,
         };
         row.constant_function_view = Some(view);
         return row;

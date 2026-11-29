@@ -505,6 +505,13 @@ pub(in crate::app) fn is_render_method_layout_group(group_tag: u32) -> bool {
     group_tag == u32::from_be_bytes(*b"rmdf") || group_tag == u32::from_be_bytes(*b"rmop")
 }
 
+/// Whether `group_tag` is a render method in `game`: a shader of any kind,
+/// which may be a template other shaders' grids read (see
+/// `EditorCaches::forget_shader_templates`).
+pub(in crate::app) fn is_render_method_group(group_tag: u32, game: Option<GameId>) -> bool {
+    crate::app::help::bundled_group_hierarchy(game).is_a(group_tag, u32::from_be_bytes(*b"rm  "))
+}
+
 impl Kit {
     /// Set one tag's references in the loaded reference index, or with `None`
     /// drop the tag from it. Every change made during a session goes through
