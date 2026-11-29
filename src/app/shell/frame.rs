@@ -3807,6 +3807,7 @@ mod tests {
             skipped_files: 0,
             detected_game: None,
             stamp: 0,
+            included_stamp: None,
             layout: SourceLayout {
                 tags_root: source.clone(),
                 picked: source.clone(),

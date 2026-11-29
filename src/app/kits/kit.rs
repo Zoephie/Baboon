@@ -394,6 +394,9 @@ impl Baboon {
                 _ => None,
             }
         });
+        // Port Tags belongs to its kit: there is nothing left to port into,
+        // and its staged conversion goes with it.
+        self.dialogs.close_where::<crate::app::import::TagImportDialog>(|dialog| dialog.kit == id);
         let closing_active = self.model.active == index;
         self.model.kits.remove(index);
         self.views.remove(id);

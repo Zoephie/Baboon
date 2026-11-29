@@ -272,10 +272,14 @@ with its lists still empty, and says "Converting the tags to" your kit's
 game with a progress bar, and that nothing is written to your kit until
 you Port. A large folder can take a while (a level's BSPs take longest).
 Closing the window stops the conversion, and the temporary folder is
-deleted when the window closes. A conversion is made for the kit it's
-ported into and the source as it was: saving a source tag after it was
-converted means picking the source again, and Port refuses until then, so
-nothing from before the save is ported.
+deleted when the window closes. The window also closes with the kit it was
+opened in. If Baboon crashes, the next Baboon to convert deletes the
+temporary folders it left. Folders another running Baboon is using are
+left alone. A conversion is made for the kit it's ported into and the
+source as it was, along with the tags Include These converted from the
+source's kit. If you save one of those tags after it was converted, Port
+refuses until you pick the source again, which converts it afresh. That
+way nothing from before the save is ported.
 
 - Baboon works out which game the tags are from, from the kit they're in or
   from the tags themselves. When it can't tell, choose the game in the
