@@ -1387,9 +1387,21 @@ fn check_copy_import_job(
                 |path| exists(kit_root, path),
                 |path| exists(&layout.tags_root, path),
             );
-            // What the brought-along tags need that the source hasn't got.
+            // What the brought-along tags need that the source hasn't got,
+            // and the unticked ones, already listed: those take every tag
+            // that needs them, which the walk above may not have reached.
             for row in &with_check.missing {
-                if !direct.contains(&key_identity(&row.expected)) {
+                let id = key_identity(&row.expected);
+                if direct.contains(&id) {
+                    continue;
+                }
+                if let Some(listed) = chain.iter_mut().find(|listed| key_identity(&listed.path) == id) {
+                    for by in &row.needed_by {
+                        if !listed.needed_by.contains(by) {
+                            listed.needed_by.push(by.clone());
+                        }
+                    }
+                } else {
                     chain.push(MissingRow {
                         path: row.expected.clone(),
                         in_source: row.in_source,
@@ -2242,6 +2254,47 @@ mod tests {
         assert_eq!(still, ["d\\gone.bitmap"]);
         assert_eq!(review.chain[2].needed_by, ["b\\two.lens_flare"]);
         assert_eq!(review.chain[3].needed_by, ["b\\four.lens_flare"]);
+    }
+
+    /// A missing tag further down the chain, unticked under Include, is
+    /// listed once, needed by every tag that references it.
+    #[test]
+    fn an_unticked_tag_down_the_chain_is_listed_once() {
+        // a\one and a\two need b\two and b\four, which both need c\three.
+        let source = LooseKit::new("port-chain-untick", "halo3_mcc");
+        let lens = group_tag("halo3_mcc", "lens_flare");
+        let bitmap = group_tag("halo3_mcc", "bitmap");
+        source.write_mcc("a\\one", "light", |tag| {
+            set_reference(tag, "Lens Flare", lens, "b\\two");
+        });
+        source.write_mcc("a\\two", "light", |tag| {
+            set_reference(tag, "Lens Flare", lens, "b\\four");
+        });
+        for flare in ["b\\two", "b\\four"] {
+            source.write_mcc(flare, "lens_flare", |tag| {
+                set_reference(tag, "bitmap", bitmap, "c\\three");
+            });
+        }
+        source.write_mcc("c\\three", "bitmap", |_| {});
+        let shared = "c\\three.bitmap";
+        let mut app = app();
+        let destination = destination_kit();
+        review(&mut app, &source, &destination, source.path("a"), Some("a"));
+        dialog_mut(&mut app).copy.include_missing = true;
+        recheck(&mut app);
+        dialog_mut(&mut app).tick_missing(shared, false);
+        recheck(&mut app);
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        let paths: Vec<_> = review.chain.iter().map(|row| row.path.as_str()).collect();
+        let rows: Vec<_> = review.chain.iter().filter(|row| row.path == shared).collect();
+        assert_eq!(rows.len(), 1, "listed once: {paths:?}");
+        assert!(rows[0].in_source);
+        let mut by = rows[0].needed_by.clone();
+        by.sort();
+        assert_eq!(by, ["b\\four.lens_flare", "b\\two.lens_flare"]);
+        assert_eq!(review.chain.len(), 3, "{paths:?}");
+        let landed: Vec<_> = review.included.iter().map(|tag| tag.to.as_str()).collect();
+        assert_eq!(landed, ["b\\four.lens_flare", "b\\two.lens_flare"]);
     }
 
     /// Check again after a tick, as the window does.
