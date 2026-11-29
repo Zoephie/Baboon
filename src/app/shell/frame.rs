@@ -5318,7 +5318,7 @@ mod tests {
                 },
                 &[
                     "Port Tags",
-                    "Tag Compatibility",
+                    "Good Tag Compatibility",
                     "Porting 2 Tags",
                     "1 tag is already here, but has changes - see Conflicts above",
                     "Conflicts",

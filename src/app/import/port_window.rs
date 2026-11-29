@@ -815,12 +815,12 @@ fn compatibility(dialog: &TagImportDialog) -> (Look, &'static str, String) {
     let (look, title, mut text) = match engine_gap(&dialog.source_game, &dialog.target_game) {
         EngineGap::Same => (
             Look::Good,
-            "Tag Compatibility",
+            "Good Tag Compatibility",
             format!("Both are {target} tags, so they're copied as they are, with nothing to convert."),
         ),
         EngineGap::Close => (
             Look::Good,
-            "Tag Compatibility",
+            "Good Tag Compatibility",
             format!(
                 "{source} and {target} are close engines, so most tags convert in full. Anything \
                  left behind is listed below."
