@@ -371,7 +371,6 @@ pub(in crate::app) enum WorkerMessage {
         result: Result<crate::app::tag_ops::folder_delete::DeletedFolder, String>,
     },
     FolderConversionProgress(FolderConversionProgress),
-    FolderConversionFinished(Result<FolderConversionReport, String>),
     /// The same shape, for the import that reads a monolithic cache. Kept apart
     /// from the pair above because the two have separate windows and nothing
     /// stops both running — one stream feeding both would put a cache run's
@@ -398,15 +397,30 @@ pub(in crate::app) enum WorkerMessage {
         input: String,
         result: Result<ImportSourceFacts, String>,
     },
-    /// A converted single tag, ready to write. Off-thread because it indexes
-    /// the destination kit's native layout templates, which walks its whole
-    /// tree. `templates` is that index coming back so the next import can reuse
-    /// it — it rides on the message rather than a shared handle because it
-    /// memoises internally and so is `Send` but not `Sync`.
-    ImportAnalysisFinished {
-        result: Result<ImportAnalysis, String>,
-        templates: NativeTemplateCache,
+    /// What a same-game import's tags meet in the kit, for the source and
+    /// destination in `key`; dropped if the window has moved on from them.
+    CopyImportChecked {
+        key: crate::app::import::CopyKey,
+        result: Result<crate::app::import::CopyCheck, String>,
     },
+    /// Port Tags converted another game's tags into a staging folder, for
+    /// the source and game in `key`; dropped if the window has moved on.
+    ConversionStaged {
+        key: crate::app::import::StageKey,
+        result: Result<crate::app::import::Staged, String>,
+    },
+    /// Include These converted the tags a staged conversion references.
+    ConversionIncluded {
+        key: crate::app::import::StageKey,
+        result: Result<crate::app::import::Included, String>,
+    },
+    /// Fix Dependencies of Ported Tags finished.
+    PortedDependenciesFixed(crate::app::import::PortedFix),
+    /// A same-game import finished, or failed and was rolled back.
+    CopyImportFinished(Result<crate::app::import::CopyImportDone, String>),
+    /// Undo Import finished: the kit it was in, or why not, with the import
+    /// handed back when it can be tried again.
+    ImportUndone(Result<KitId, (String, Option<Box<crate::app::import::ImportUndo>>)>),
     // Full recursive entry scan finished for a loose-folder source.
     AllEntriesScanned {
         stamp: KitStamp,

@@ -7,9 +7,21 @@ use crate::app::shell::{FolderConversionProgress, WorkerMessage, spawn_worker};
 use crate::app::kits::{KitId, KitStamp, ToolCommandArgKind, pick_tool_command_path};
 use crate::app::help::HelpCommand;
 use crate::app::editor::lost_focus_once;
+use crate::app::references::read_entry_dependencies;
+use crate::app::tag_ops::{
+    bytes_contain_any_ascii_case_insensitive, rewrite_reference_needles, rewrite_references_in_tag,
+};
 
 pub(in crate::app) mod tags;
 pub(in crate::app) use tags::*;
+pub(in crate::app) mod copy_import;
+pub(in crate::app) use copy_import::*;
+pub(in crate::app) mod port_convert;
+pub(in crate::app) use port_convert::*;
+pub(in crate::app) mod into_kit;
+pub(in crate::app) mod undo_import;
+pub(in crate::app) use undo_import::*;
+pub(in crate::app) use into_kit::*;
 pub(in crate::app) mod cache;
 pub(in crate::app) use cache::*;
 pub(in crate::app) mod conversion;
@@ -21,6 +33,7 @@ pub(in crate::app) mod blam_pane;
 pub(in crate::app) use blam_pane::draw_blam_pane;
 pub(in crate::app) mod import_tag_dialog;
 pub(in crate::app) mod tags_window;
+pub(in crate::app) mod port_window;
 pub(in crate::app) mod cache_window;
 pub(in crate::app) mod single_tag;
 
@@ -33,11 +46,20 @@ pub(in crate::app) use state::*;
 /// cache import, single-tag import and its discard prompt — are dialogs in
 /// the host.
 pub(in crate::app) struct ImportFeature {
-    /// The last import's index of native layout templates, kept for the next
-    /// one. Building it walks the destination kit's whole tag tree — about a
-    /// second for a real kit — and the result depends only on which kit it is,
-    /// so paying that once per session beats paying it once per tag.
-    pub(in crate::app) native_template_cache: Option<NativeTemplateCache>,
+    /// Copy to Another Kit asked for a kit that is still loading: Import
+    /// Tags opens in it once the load lands.
+    pub(in crate::app) pending_copy: Option<(KitId, PendingCopy)>,
+    /// The last same-game import, while it can still be undone.
+    pub(in crate::app) undo: Option<ImportUndo>,
+    /// Undo Import is running.
+    pub(in crate::app) undoing: bool,
+    /// Another file operation started while Fix Dependencies of Ported
+    /// Tags held the port's Undo, so it isn't handed back.
+    pub(in crate::app) undo_lost: bool,
+    /// The last import's Undo, set aside while a port runs: handed back if
+    /// that port writes nothing (refused, failed or cancelled), dropped once
+    /// it lands.
+    pub(in crate::app) undo_held: Option<ImportUndo>,
 }
 
 /// What the import windows commit to. Each acts on the state its window
@@ -50,10 +72,25 @@ pub(in crate::app) enum ImportCommand {
     BrowseSourceFolder,
     /// Import Tags: run the import.
     Import,
-    /// Import Tags: write the tag whose data loss the user has accepted.
-    AcceptLosses,
-    /// Import Tags: write the tags a folder run held back, same bargain.
-    AcceptHeldBack,
+    /// Import Tags, same game: check what the tags meet in the kit.
+    CheckCopy,
+    /// Port Tags, another game's tags: convert them into a staging folder
+    /// to review and port.
+    StageConversion,
+    /// Port Tags, another game's tags, Include These: convert the tags
+    /// they reference too.
+    IncludeConversion,
+    /// Take the last same-game import back.
+    UndoImport,
+    /// Port Tags: pick where the tags go. A folder of another kit of this
+    /// game moves the port to that kit.
+    BrowsePortDestination,
+    /// Port Tags, afterwards: point the ported tags' missing references at
+    /// tags of the same name and type elsewhere in the kit.
+    FixPortedDependencies,
+    /// Open Import Tags in another kit with `source`, from kit `from`,
+    /// picked, opening that kit first if it isn't.
+    CopyIntoKit { from: KitId, target: KitTarget, source: PathBuf, destination_base: Option<String> },
     /// Import into containers: preview the conversion of the chosen tag.
     AnalyzeTag,
     /// Import into containers: bring the tag in.
@@ -75,8 +112,15 @@ impl Baboon {
             ImportCommand::BrowseSourceFile => self.choose_import_source_file(&ctx),
             ImportCommand::BrowseSourceFolder => self.choose_import_source_folder(&ctx),
             ImportCommand::Import => self.begin_tag_import(),
-            ImportCommand::AcceptLosses => self.accept_import_losses(&ctx),
-            ImportCommand::AcceptHeldBack => self.accept_held_back_imports(),
+            ImportCommand::CheckCopy => self.check_copy_import(),
+            ImportCommand::StageConversion => self.stage_conversion(ctx),
+            ImportCommand::IncludeConversion => self.include_conversion(ctx),
+            ImportCommand::UndoImport => self.undo_import(),
+            ImportCommand::BrowsePortDestination => self.choose_port_destination(),
+            ImportCommand::FixPortedDependencies => self.fix_ported_dependencies(),
+            ImportCommand::CopyIntoKit { from, target, source, destination_base } => {
+                self.copy_into_kit(from, target, source, destination_base, &ctx)
+            }
             ImportCommand::AnalyzeTag => self.analyze_import_conversion(),
             ImportCommand::ConfirmTag => self.confirm_import_tag(),
             ImportCommand::Discard => self.apply_import_discard(),

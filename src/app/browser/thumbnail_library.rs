@@ -1200,6 +1200,7 @@ mod tests {
             keyword_terms: Vec::new(),
             search_folders: SearchFolders::default(),
             open_all: None,
+            select_when_listed: None,
         }
     }
 

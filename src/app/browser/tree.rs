@@ -366,6 +366,8 @@ fn context_menu_icon(label: &str) -> Option<ButtonIcon> {
             Some(ButtonIcon::Copy)
         } else if label.starts_with("Import ") {
             Some(ButtonIcon::Import)
+        } else if label.starts_with("Port ") {
+            Some(ButtonIcon::Port)
         } else if label.starts_with("Open in new tab") {
             Some(ButtonIcon::Open)
         } else if label.starts_with("New tag") {
@@ -2267,16 +2269,40 @@ pub(in crate::app) fn loose_folder_transfer_menu_items(
 }
 
 fn loose_folder_import_menu_item(ui: &mut Ui, rel_path: &Path) -> Option<BrowserAction> {
-    // Import is intentionally not Expert-gated: converting content from
-    // another game is a primary folder operation and confirms before writing.
-    if context_menu_button(ui, "Import tags here...")
+    // Import is intentionally not Expert-gated: bringing content in from
+    // another kit is a primary folder operation and reviews before writing.
+    if !rel_path.as_os_str().is_empty()
+        && let Some(copy) = copy_to_another_kit_menu_item(ui, rel_path)
+    {
+        return Some(copy);
+    }
+    if context_menu_button(ui, "Port tags here...")
         .on_hover_text(
-            "Convert a tag, or a whole folder of them, from another game into this folder",
+            "Bring in tags from another kit or a download: this game's are copied as they \
+             are, and another game's are converted",
         )
         .clicked()
     {
         close_menu(ui);
         return Some(BrowserAction::ImportTagsIntoLooseFolder {
+            rel_path: rel_path.to_path_buf(),
+        });
+    }
+    None
+}
+
+/// Port to Another Kit, for a loose folder (`rel_path` in the tags folder)
+/// or tag (its file).
+fn copy_to_another_kit_menu_item(ui: &mut Ui, rel_path: &Path) -> Option<BrowserAction> {
+    if context_menu_button(ui, "Port to Another Kit...")
+        .on_hover_text(
+            "Copy this into another kit, converted if that kit is for another game, after \
+             reviewing what it already has",
+        )
+        .clicked()
+    {
+        close_menu(ui);
+        return Some(BrowserAction::CopyToAnotherKit {
             rel_path: rel_path.to_path_buf(),
         });
     }
@@ -3243,7 +3269,8 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     if matches!(entry.location, TagEntryLocation::Monolithic { .. })
             && context_menu_button(ui, "Import into editing kit...")
                 .on_hover_text(
-                    "Convert this tag to a little-endian tag in an open editing kit, at a                      folder you choose",
+                    "Convert this tag to a little-endian tag in an open editing kit, at a \
+                     folder you choose",
                 )
                 .clicked()
         {
@@ -3429,6 +3456,12 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
         .inner;
     if extract_action.is_some() {
         action = extract_action;
+    }
+
+    if let TagEntryLocation::LooseFile(path) = &entry.location
+        && let Some(copy) = copy_to_another_kit_menu_item(ui, path)
+    {
+        action = Some(copy);
     }
 
     context_menu_separator(ui);
@@ -4203,8 +4236,8 @@ mod tests {
                 })
                 .collect();
             let y = |label| labels.iter().find(|(text, _)| *text == label).unwrap().1;
-            assert!(y("Add to Favorites") < y("Import tags here..."));
-            assert!(y("Import tags here...") < y("Extract >"));
+            assert!(y("Add to Favorites") < y("Port tags here..."));
+            assert!(y("Port tags here...") < y("Extract >"));
             let separators: Vec<_> = output
                 .shapes
                 .iter()
@@ -4219,12 +4252,12 @@ mod tests {
             assert!(
                 separators
                     .iter()
-                    .any(|s| *s > y("Add to Favorites") && *s < y("Import tags here..."))
+                    .any(|s| *s > y("Add to Favorites") && *s < y("Port tags here..."))
             );
             assert!(
                 !separators
                     .iter()
-                    .any(|s| *s > y("Import tags here...") && *s < y("Extract >"))
+                    .any(|s| *s > y("Port tags here...") && *s < y("Extract >"))
             );
         }
     }
@@ -5505,6 +5538,8 @@ mod tests {
             context_menu_icon("Import tags here..."),
             Some(ButtonIcon::Import)
         );
+        assert_eq!(context_menu_icon("Port tags here..."), Some(ButtonIcon::Port));
+        assert_eq!(context_menu_icon("Port to Another Kit..."), Some(ButtonIcon::Port));
         assert_eq!(
             context_menu_icon("New folder here..."),
             Some(ButtonIcon::FolderClosed)

@@ -382,7 +382,7 @@ pub(in crate::app) fn paint_folder_columns(
         }
     }
 }
-fn format_file_size(bytes: u64) -> String {
+pub(in crate::app) fn format_file_size(bytes: u64) -> String {
     if bytes < 1024 {
         return format!("{bytes} B");
     }

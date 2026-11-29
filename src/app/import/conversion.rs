@@ -30,6 +30,23 @@ pub(in crate::app) struct FolderConversionFileResult {
     pub(in crate::app) status: FolderConversionFileStatus,
     pub(in crate::app) overwritten: bool,
     pub(in crate::app) detail: String,
+    /// What a written tag left behind that the target game has no place
+    /// for, audited or not: fields and array elements, by path without
+    /// element numbers, each once.
+    pub(in crate::app) left_behind: Vec<LostField>,
+    /// Every game a written tag passed through, source first and target
+    /// last, when the direct pair couldn't carry it. Empty otherwise.
+    pub(in crate::app) route: Vec<String>,
+}
+
+/// A field a converted tag left behind, and the converter's reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct LostField {
+    /// Its path without element numbers: "variants/voice".
+    pub(in crate::app) path: String,
+    /// Why, as the converter put it; several reasons for one field (a
+    /// flags field's bits) are joined.
+    pub(in crate::app) why: String,
 }
 
 /// A tag the run declined to write because it would lose audited data.
@@ -39,11 +56,6 @@ pub(in crate::app) struct FolderConversionFileResult {
 /// asked with the answer in front of them.
 pub(in crate::app) struct FolderConversionHeldBack {
     pub(in crate::app) source: String,
-    /// The source tag's own identity, so a second pass can be restricted to
-    /// exactly these. A key rather than a path because a cache tag has no path
-    /// — and `TagEntry::key` is the identity every other cache in the
-    /// application already keys off.
-    pub(in crate::app) key: String,
     pub(in crate::app) losses: Vec<String>,
 }
 
@@ -230,6 +242,11 @@ pub(in crate::app) struct FolderConversionJob {
     pub(in crate::app) source_game: String,
     pub(in crate::app) target_game: String,
     pub(in crate::app) target_tags_root: PathBuf,
+    /// The kit whose tags converted ones start from, when the run writes
+    /// somewhere else: Port Tags converts into a staging folder first, but
+    /// the tags should still take the destination kit's layouts. `None` is
+    /// `target_tags_root`.
+    pub(in crate::app) templates_root: Option<PathBuf>,
     /// Every configured editing kit, so a tag the direct pair refuses can be
     /// routed through the engines in between. Only consulted when that happens:
     /// indexing a kit walks its whole tag tree.
@@ -368,6 +385,8 @@ fn scan_folder_conversion_source(
                         status: FolderConversionFileStatus::Failed,
                         overwritten: false,
                         detail: format!("Could not identify tag: {error:#}"),
+                        left_behind: Vec::new(),
+                        route: Vec::new(),
                     }),
                 }
                 send_folder_conversion_progress(
@@ -492,10 +511,15 @@ pub(in crate::app) fn run_folder_conversion_job(
     // The cache is threaded through the whole run: one index per engine the
     // tags pass through, built once. Seeded with the destination, which every
     // tag needs; anything else is built only if a tag turns out to need routing.
+    let templates_root = job
+        .templates_root
+        .as_deref()
+        .map(normalize_conversion_path)
+        .unwrap_or_else(|| target_tags_root.clone());
     let mut templates = NativeTemplateCache::default();
-    templates.ensure(&job.target_game, &target_tags_root, &definitions_root);
+    templates.ensure(&job.target_game, &templates_root, &definitions_root);
     let mut kit_roots = job.kit_roots.clone();
-    kit_roots.insert(job.target_game.clone(), target_tags_root.clone());
+    kit_roots.insert(job.target_game.clone(), templates_root);
 
     // Only the loose path can collide: two tags in one folder whose classes land
     // on the same extension. A cache tag's destination is its own name plus its
@@ -676,6 +700,7 @@ pub(in crate::app) fn run_folder_conversion_job(
             let overwritten = all_outputs.iter().any(|path| path.exists());
             let native_layout_template = draft.native_layout_template.clone();
             let route = draft.route.clone();
+            let left_behind = left_behind(&draft.report);
             let conversion_details = draft
                 .report
                 .issues
@@ -741,6 +766,8 @@ pub(in crate::app) fn run_folder_conversion_job(
                 status,
                 overwritten,
                 detail,
+                left_behind,
+                route,
             }))
         }))
         .unwrap_or_else(|payload| {
@@ -777,13 +804,14 @@ pub(in crate::app) fn run_folder_conversion_job(
                 status: FolderConversionFileStatus::Kept,
                 overwritten: false,
                 detail: "Already in the kit, and left as it was".to_owned(),
+                left_behind: Vec::new(),
+                route: Vec::new(),
             },
             // Neither converted nor failed: it is waiting on an answer, so it
             // stays out of both counts and out of the file list.
             Ok(FileOutcome::HeldBack(losses)) => {
                 held_back.push(FolderConversionHeldBack {
                     source: source_label.clone(),
-                    key: entry.key.clone(),
                     losses,
                 });
                 send_folder_conversion_progress(
@@ -812,6 +840,8 @@ pub(in crate::app) fn run_folder_conversion_job(
                     status: FolderConversionFileStatus::Failed,
                     overwritten: false,
                     detail: error,
+                    left_behind: Vec::new(),
+                    route: Vec::new(),
                 }
             }
         };
@@ -999,6 +1029,69 @@ fn landing_group_for<'a>(
     })
 }
 
+/// What a conversion left behind: the audited losses, then each field or
+/// array the target has no place for, by path without element numbers
+/// ("variants/voice", not one row per variant), each once.
+///
+/// Runtime data ("runtime queryable properties table") is left out unless
+/// it was audited: the tools rebuild it when the tag is saved or built, so
+/// listing it would put nearly every shader on the list for nothing.
+fn left_behind(report: &blam_tags::convert::TagConversionReport) -> Vec<LostField> {
+    const AUDITED: &str = "Checked field by field for these games, and there is no place for it";
+    let mut rows: HashMap<String, usize> = HashMap::new();
+    let mut fields: Vec<LostField> = Vec::new();
+    let issues = report.issues.iter().filter(|issue| {
+        matches!(issue.kind, ConversionIssueKind::Unsupported | ConversionIssueKind::Truncated)
+            && !is_runtime_data(&issue.path)
+    });
+    for (path, why) in report
+        .fail_closed_losses
+        .iter()
+        .map(|path| (path.as_str(), AUDITED))
+        .chain(issues.map(|issue| (issue.path.as_str(), issue.message.as_str())))
+    {
+        let path = without_element_numbers(path);
+        let why = why.trim();
+        match rows.get(&path.to_ascii_lowercase()) {
+            Some(&row) => {
+                // Each reason once: twelve variants losing `voice` say so once.
+                let field = &mut fields[row];
+                if !why.is_empty() && !field.why.split("; ").any(|seen| seen == why) {
+                    if !field.why.is_empty() {
+                        field.why.push_str("; ");
+                    }
+                    field.why.push_str(why);
+                }
+            }
+            None => {
+                rows.insert(path.to_ascii_lowercase(), fields.len());
+                fields.push(LostField { path, why: why.to_owned() });
+            }
+        }
+    }
+    fields
+}
+
+/// Whether a field path runs through data the engine fills in itself.
+fn is_runtime_data(path: &str) -> bool {
+    path.split('/').any(|part| part.trim_start().to_ascii_lowercase().starts_with("runtime"))
+}
+
+/// "variants[3]/voice" as "variants/voice".
+fn without_element_numbers(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let mut skipping = false;
+    for character in path.chars() {
+        match character {
+            '[' => skipping = true,
+            ']' if skipping => skipping = false,
+            _ if !skipping => out.push(character),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Where one source tag is expected to land.
 ///
 /// Expected, not decided: the extension comes from the class the converter is
@@ -1032,9 +1125,25 @@ fn target_destination_for_entry(
     // The cross-game table answers for one game per FOURCC: Halo CE's `smet`
     // is a shader_transparent_meter, the table's a structure_meta.
     let (_, extension) = landed.as_ref().map_err(String::clone)?;
+    // A single picked tag is its own source root: it lands as the
+    // destination itself, given the target's extension.
+    let single = relative.as_os_str().is_empty();
     let mut output = normalize_conversion_path(&destination_root.join(relative));
-    output.set_extension(extension);
-    if !output.starts_with(destination_root) {
+    if single {
+        // The destination has no extension yet, and its name may have dots
+        // of its own (`sky_1.0`), so the extension goes on the end rather
+        // than over whatever follows the last dot.
+        let mut named = output.into_os_string();
+        named.push(".");
+        named.push(extension);
+        output = PathBuf::from(named);
+    } else {
+        output.set_extension(extension);
+    }
+    // A single tag lands as the destination itself, so it is checked
+    // against the folder the destination is in.
+    let within = if single { destination_root.parent() } else { Some(destination_root) };
+    if !within.is_some_and(|folder| output.starts_with(normalize_conversion_path(folder))) {
         return Err("Destination escapes the selected target folder".to_owned());
     }
     Ok(output)
@@ -1049,6 +1158,50 @@ mod tests {
     // the bare name ambiguous. Name the engine's explicitly: this scaffolding is a
     // copy of the engine's own, so it should key fields the way the engine does.
     use blam_tags::convert::clean_field_key;
+
+    /// What a tag leaves behind is its audited losses, then each field the
+    /// target has no place for, once per path rather than once per element,
+    /// and never a warning or runtime data: a model with twelve variants
+    /// lists `voice` once.
+    #[test]
+    fn what_a_tag_leaves_behind_is_listed_once_per_field() {
+        use blam_tags::convert::{ConversionIssue, TagConversionReport};
+        let issue = |kind, path: &str| ConversionIssue {
+            kind,
+            path: path.to_owned(),
+            message: format!("{path} has no place"),
+        };
+        let report = TagConversionReport {
+            fail_closed_losses: vec!["animations[2]/frame events".to_owned()],
+            issues: vec![
+                issue(ConversionIssueKind::Warning, "target layout"),
+                issue(ConversionIssueKind::Unsupported, "variants[0]/voice"),
+                issue(ConversionIssueKind::Unsupported, "variants[11]/Voice"),
+                issue(ConversionIssueKind::Unsupported, "running camera height"),
+                issue(ConversionIssueKind::Truncated, "postprocess[0]/runtime table"),
+                issue(ConversionIssueKind::Truncated, "lights[1]/flags"),
+                issue(ConversionIssueKind::Unsupported, "animations[0]/frame events"),
+            ],
+            ..TagConversionReport::default()
+        };
+        // The runtime table is the tools' to rebuild, so it isn't listed.
+        let fields = left_behind(&report);
+        let paths: Vec<&str> = fields.iter().map(|field| field.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "animations/frame events",
+                "variants/voice",
+                "running camera height",
+                "lights/flags",
+            ]
+        );
+        // Each with its reason, each reason once.
+        assert!(fields[0].why.starts_with("Checked field by field"), "{}", fields[0].why);
+        assert_eq!(fields[1].why, "variants[0]/voice has no place; variants[11]/Voice has no place");
+        assert_eq!(fields[2].why, "running camera height has no place");
+        assert!(left_behind(&TagConversionReport::default()).is_empty());
+    }
 
     /// A converted tag takes its extension from the target game's name for the
     /// group, not the cross-game table, which named a Halo CE `smet` (a
@@ -1232,6 +1385,7 @@ mod tests {
                     source_game: "halo3_mcc".to_owned(),
                     target_game: "haloreach_mcc".to_owned(),
                     target_tags_root: target_tags.clone(),
+                    templates_root: None,
                     kit_roots: HashMap::new(),
                     accept_loss: false,
                     replace,
@@ -1332,6 +1486,7 @@ mod tests {
                 source_game: "halo3_mcc".to_owned(),
                 target_game: "haloreach_mcc".to_owned(),
                 target_tags_root: target_tags,
+                templates_root: None,
                 kit_roots: HashMap::new(),
                 accept_loss: false,
                 replace: ReplacePolicy::Always,
@@ -1424,6 +1579,7 @@ mod tests {
                 source_game: "halo3_mcc".to_owned(),
                 target_game: "halo4_mcc".to_owned(),
                 target_tags_root: target_tags,
+                templates_root: None,
                 kit_roots: HashMap::new(),
                 accept_loss: true,
                 replace: ReplacePolicy::Always,
@@ -1673,6 +1829,7 @@ mod tests {
                     source_game: "haloreach_mcc".to_owned(),
                     target_game: "haloreach_mcc".to_owned(),
                     target_tags_root: target_tags.clone(),
+                    templates_root: None,
                     kit_roots: HashMap::new(),
                     accept_loss: false,
                     replace: ReplacePolicy::Always,

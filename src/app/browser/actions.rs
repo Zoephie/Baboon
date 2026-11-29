@@ -693,6 +693,7 @@ impl Baboon {
                         keyword_terms: Vec::new(),
                         search_folders: SearchFolders::default(),
                         open_all: None,
+                        select_when_listed: None,
                     });
                 self.kit_and_view(self.model.active).open_tag_pane(&key);
             }
@@ -720,7 +721,13 @@ impl Baboon {
                 self.begin_refactor_loose_folder(rel_path, label, false)
             }
             BrowserAction::ImportTagsIntoLooseFolder { rel_path } => {
-                self.open_tag_import_dialog(Some(tag_path::relative_tag_path(&rel_path)))
+                self.open_port_tags_dialog(Some(tag_path::relative_tag_path(&rel_path)))
+            }
+            BrowserAction::CopyToAnotherKit { rel_path } => self.open_copy_to_kit(&rel_path),
+            BrowserAction::CopyFromKit { from, source, folder } => {
+                let target = crate::app::import::KitTarget::Open(self.model.active_kit_id());
+                let folder = tag_path::relative_tag_path(&folder);
+                self.copy_into_kit(from, target, source, Some(folder), &ctx);
             }
             BrowserAction::OpenLooseFolderInExplorer { rel_path } => {
                 self.open_loose_folder_in_explorer(&rel_path)
@@ -1528,6 +1535,8 @@ mod tests {
             A::Bulk { .. } => 52, // Dedicated batch tests cover this compound action.
             A::DropItems { .. } => 53, // So do drop tests: it is a Move or Copy.
             A::OpenTagFolder(_) => 54, // As does the search result test that opens one.
+            A::CopyToAnotherKit { .. } => 55, // `import::into_kit`'s tests cover it.
+            A::CopyFromKit { .. } => 56, // So do they this.
             A::OpenFolderBrowser { .. } => 0,
             A::ToggleFolderFavorite(_) => 1,
             A::Select(_) => 2,

@@ -540,39 +540,42 @@ resolving the layout differences across kits:
 - **material_effects**, **dialogue**, and **sound_classes** overview tables, with
   clickable references that jump to the related tags.
 
-### Importing tags from another game
+### Porting tags from another kit or game
 
-**File → Import Tags…**, or right-click any folder in the browser and choose
-**Import tags here…**, brings tags in from another game's editing kit and
-converts them to the kit you have open.
+**File → Port Tags…**, or **Port tags here…** on a folder, brings in tags
+from another kit or a downloaded folder. Tags of your kit's own game are
+copied as they are; another game's are converted first, and the review
+then lists the tags that **can't be ported** and the ones that **lose
+fields**, beside the rest. Source and Destination sit side by side; the
+review counts what's new and what's already here, and lists the references
+the port leaves missing (**Fix Later**, or **Include These** to bring the
+ones the source has) and the conflicts (**Replace All**, **Skip All**,
+**Keep Both**, or **Decide for Each**, which asks about each one after
+**Port**). References between the ported tags follow them to where they
+land, a package's `data` files come along, and a failed or cancelled port
+is undone entirely. Afterwards, **Undo Port** takes it back in one step,
+and **Fix Dependencies of Ported Tags** points missing references at the
+kit's own tags of the same name. From the other side, **Port to Another
+Kit…** on a tag or folder, or dragging one onto another kit's tab or onto
+a folder of a kit open beside it, opens that kit's Port Tags with it
+picked. See [`docs/porting-tags.md`](docs/porting-tags.md).
 
-- Point it at **one tag** or at a **folder** — a folder pulls in everything
-  beneath it, subfolders and all, recreating the same shape at the destination.
-- Give it the path however suits: the **Choose tag…** / **Choose folder…**
-  pickers, or paste a path straight into the box (quotes from Explorer's *Copy
-  as path* are fine).
-- Baboon works out **which game the tags came from** — from the editing kit they
-  live in, or failing that from the tag's own header and layout — and says how
-  it decided. Correct it from the dropdown when the guess is wrong.
-- A single tag shows a **preview before anything is written**: what copied
-  exactly, what was converted, what the target left at its defaults, and every
-  reference you will need to reconnect by hand.
+When tags come from another game:
+
+- Baboon works out **which game the tags came from**, from the editing kit
+  they live in or from the tags themselves, and says how it decided.
+  Correct it from the dropdown when the guess is wrong.
 - The **file extension follows the target group**, not the source: a Reach
-  `.shader` imported into Halo 4 is written as a `.material`.
-
+  `.shader` ported into Halo 4 is written as a `.material`.
 - When a pair **cannot** carry a tag directly, Baboon routes it through the
-  engines in between rather than refusing. A Halo 2 bitmap has nowhere to put its
-  pixels in Reach, so it goes by way of Halo 3 — and the report names the route
-  it took. Nothing is written along the way: each hop hands the next the bytes a
-  save would have produced, so there is no intermediate tag left in a kit and a
-  failed hop leaves no debris.
+  engines in between rather than refusing. A Halo 2 bitmap has nowhere to
+  put its pixels in Reach, so it goes by way of Halo 3. Nothing is written
+  along the way: each hop hands the next the bytes a save would have
+  produced.
 
 Halo CE, Halo 2, Halo 3, ODST, Reach, Halo 4 and H2A convert between each other
 in any direction; Campaign Evolved pairs with Reach only, in both directions (and
-is never a waypoint — a tag cannot reach it by way of Reach). Where a tag system
-was genuinely replaced between engines the report says so rather than quietly
-nulling the fields — see
-[`docs/tag-conversion-mappings.md`](docs/tag-conversion-mappings.md).
+is never a waypoint — a tag cannot reach it by way of Reach).
 
 ### Importing a monolithic cache into an editing kit
 

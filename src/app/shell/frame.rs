@@ -3777,6 +3777,212 @@ mod tests {
         h.app.install_loaded_source(source);
     }
 
+    /// Port Tags open in the loose kit on a two-tag download, as if checked:
+    /// one tag new, one replacing a tag the kit has.
+    fn seed_port_review(h: &mut Harness) {
+        use crate::app::import::{CopyReview, ImportSourceFacts, MissingRow, TagImportDialog};
+        use crate::core::kit_import::{
+            Clash, Incoming, MissingReference, ReferenceCheck,
+            SourceLayout,
+        };
+        h.app.open_port_tags_dialog(None);
+        let root = loose_root(h);
+        let existing = walkdir::WalkDir::new(&root)
+            .into_iter()
+            .filter_map(Result::ok)
+            .find(|entry| entry.file_type().is_file())
+            .expect("the smoke kit has a tag")
+            .into_path();
+        let info = crate::core::folder_merge::fingerprint(&existing).unwrap();
+        let source = root.with_file_name("download");
+        let dialog = h.app.dialogs.get_mut::<TagImportDialog>().unwrap();
+        dialog.source_input = source.display().to_string();
+        dialog.resolved_input = dialog.source_input.clone();
+        dialog.source_game = dialog.target_game.clone();
+        dialog.destination_rel = "objects".to_owned();
+        dialog.facts = Some(ImportSourceFacts {
+            path: source.clone(),
+            is_folder: true,
+            tag_files: 2,
+            skipped_files: 0,
+            detected_game: None,
+            stamp: 0,
+            layout: SourceLayout {
+                tags_root: source.clone(),
+                picked: source.clone(),
+                data: None,
+            },
+        });
+        let incoming = |rel: &str, clash| Incoming {
+            source: source.join(rel),
+            rel: rel.to_owned(),
+            target_rel: format!("objects\\{rel}"),
+            group_tag: 0,
+            clash,
+        };
+        dialog.copy.checked_for =
+            Some((dialog.resolved_input.clone(), "objects".to_owned(), false, Default::default(), Vec::new(), Vec::new(), dialog.kit));
+        dialog.copy.review = Some(CopyReview {
+            items: vec![
+                incoming(
+                    "crate.model",
+                    Clash::Differs {
+                        existing,
+                        incoming_info: info.clone(),
+                        existing_info: info,
+                    },
+                ),
+                incoming("barrel.model", Clash::None),
+            ],
+            choices: vec![Some(crate::core::folder_merge::Choice::Replace), None],
+            unsaved: vec![true, false],
+            apply_to_rest: false,
+            references: ReferenceCheck {
+                missing: vec![MissingReference {
+                    expected: "objects\\gone\\gone.bitmap".to_owned(),
+                    needed_by: vec!["objects\\crate.model".to_owned()],
+                    in_source: true,
+                }],
+                expected_prefix: Some("objects\\props".to_owned()),
+            },
+            included: Vec::new(),
+            chain: vec![
+                MissingRow {
+                    path: "objects\\gone\\gone.bitmap".to_owned(),
+                    in_source: true,
+                    direct: true,
+                    needed_by: vec!["objects\\crate.model".to_owned()],
+                },
+                MissingRow {
+                    path: "objects\\gone\\detail.bitmap".to_owned(),
+                    in_source: true,
+                    direct: false,
+                    needed_by: vec!["objects\\gone\\gone.bitmap".to_owned()],
+                },
+                MissingRow {
+                    path: "objects\\gone\\noise.bitmap".to_owned(),
+                    in_source: false,
+                    direct: false,
+                    needed_by: vec!["objects\\gone\\detail.bitmap".to_owned()],
+                },
+            ],
+            all: ["barrel.model", "crate.model"]
+                .into_iter()
+                .map(|rel| crate::app::import::copy_import::PickedTag { rel: rel.to_owned(), group_tag: 0 })
+                .collect(),
+        });
+    }
+
+    /// [`seed_port_review`] as a conversion from another game: one tag
+    /// that can't be ported and one that loses two fields.
+    fn seed_port_conversion(h: &mut Harness) {
+        use crate::app::import::{CantPort, FieldLoss, LostField, Staged, TagImportDialog, import_sources_for};
+        seed_port_review(h);
+        let dialog = h.app.dialogs.get_mut::<TagImportDialog>().unwrap();
+        dialog.source_game = import_sources_for(&dialog.target_game)
+            .first()
+            .expect("something converts into the smoke kit's game")
+            .to_string();
+        let picked = dialog.facts.as_ref().unwrap().path.clone();
+        dialog.copy.staged = Some(Staged::for_test(
+            dialog.stage_key(),
+            Some(picked),
+            vec![CantPort {
+                path: "objects\\odd\\odd.sound_looping".to_owned(),
+                why: "Target profile has no sound_looping group".to_owned(),
+            }],
+            vec![FieldLoss {
+                path: "objects\\crate.model".to_owned(),
+                fields: vec![
+                    LostField {
+                        path: "variants/voice".to_owned(),
+                        why: "No compatible target field for block".to_owned(),
+                    },
+                    LostField {
+                        path: "lod distances".to_owned(),
+                        why: "No compatible target field for real".to_owned(),
+                    },
+                ],
+                output: None,
+            }],
+        ));
+        dialog.copy.staged.as_mut().unwrap().complete = 1;
+    }
+
+    /// A Halo CE character's worth of field losses into Halo 3, for the
+    /// Field Losses app shot: many tags, each with a different count.
+    fn many_field_losses() -> Vec<crate::app::import::FieldLoss> {
+        use crate::app::import::{FieldLoss, LostField};
+        let tag = |path: &str, fields: &[(&str, &str)]| FieldLoss {
+            path: path.to_owned(),
+            fields: fields
+                .iter()
+                .map(|(path, why)| LostField { path: (*path).to_owned(), why: (*why).to_owned() })
+                .collect(),
+            output: None,
+        };
+        vec![
+            tag(
+                "characters\\elite\\elite.biped",
+                &[
+                    ("flags/turns without animating", "Target flags have no \"turns_without_animating\" bit"),
+                    ("flags/uses player physics", "Target flags have no \"uses_player_physics\" bit"),
+                    ("flashlight velocity scale", "No compatible target field for real"),
+                    ("moving turning speed", "No compatible target field for angle"),
+                    ("contact points", "No compatible target field for block"),
+                    ("crouching camera height", "Checked field by field for these games, and there is no place for it"),
+                ],
+            ),
+            tag(
+                "characters\\elite\\elite.model_animations",
+                &[("units/weapons/ik points", "No compatible target field for block")],
+            ),
+            tag(
+                "characters\\elite\\elite.actor_variant",
+                &[
+                    ("grenade velocity", "No compatible target field for real"),
+                    ("major upgrade", "Target enum has no \"major\" option"),
+                ],
+            ),
+            tag(
+                "weapons\\plasma rifle\\plasma rifle.weapon",
+                &[
+                    ("heat recovery threshold", "No compatible target field for real"),
+                    ("overheated threshold", "No compatible target field for real"),
+                    ("triggers/firing effects/firing damage", "No compatible target field for tag reference"),
+                    ("illumination recovery time", "Checked field by field for these games, and there is no place for it"),
+                ],
+            ),
+            tag(
+                "weapons\\plasma rifle\\bolt.projectile",
+                &[
+                    ("flags/oriented along velocity", "Target flags have no \"oriented_along_velocity\" bit"),
+                    ("material responses/potential response", "No compatible target field for block"),
+                    ("detonation started", "No compatible target field for tag reference"),
+                ],
+            ),
+            tag(
+                "effects\\impact\\plasma.effect",
+                &[("locations/marker name", "No compatible target field for string id")],
+            ),
+            tag(
+                "sound\\elite\\die.sound",
+                &[
+                    ("promotion sound", "No compatible target field for tag reference"),
+                    ("promotion count", "No compatible target field for short"),
+                ],
+            ),
+            tag(
+                "characters\\elite\\shaders\\elite armor.shader_model",
+                &[
+                    ("self illumination animation", "No compatible target field for block"),
+                    ("reflection bump scale", "No compatible target field for real"),
+                    ("detail function", "Target enum has no \"biased_add\" option"),
+                ],
+            ),
+        ]
+    }
+
     /// The tags root of the [`loose_kit`] base.
     fn loose_root(h: &Harness) -> PathBuf {
         h.app.model.loaded_tags_root().expect("a loose kit is loaded")
@@ -5042,12 +5248,142 @@ mod tests {
                 &["Discard unsaved changes?"],
             ),
             case(
-                "tag_import",
+                "port_tags_conversion",
                 &["dialog:TagImportDialog"],
-                &["import/tags_window.rs"],
+                &["import/port_window.rs"],
                 loose_kit,
-                |h| h.app.open_tag_import_dialog(Some("objects".to_owned())),
-                &["Import Tags"],
+                seed_port_conversion,
+                &[
+                    "Port Tags",
+                    "Engines Far Apart",
+                    "Halo: Combat Evolved and Halo 3 are far apart",
+                    "1 tag converts to",
+                    "in full",
+                    "1 tag leaves some fields behind - see Field Losses above",
+                    "1 tag can't be ported, and is left out - see Can't Port above",
+                    "Can't Port",
+                    "Field Losses",
+                ],
+            ),
+            case(
+                "port_tags_routed",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
+                loose_kit,
+                |h| {
+                    seed_port_conversion(h);
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    let staged = dialog.copy.staged.as_mut().unwrap();
+                    for _ in 0..2 {
+                        let via = vec!["halo2_mcc".to_owned()];
+                        staged.routed.push(crate::app::import::Routed { output: None, via });
+                    }
+                },
+                &["2 tags went through Halo 2 on the way, so they were converted more than once."],
+            ),
+            case(
+                "port_tags_cant_port_tab",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
+                loose_kit,
+                |h| {
+                    seed_port_conversion(h);
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.tab = crate::app::import::PortTab::CantPort;
+                },
+                &["Can't Port", "left out", "Nothing to choose"],
+            ),
+            case(
+                "port_tags_field_losses_tab",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
+                loose_kit,
+                |h| {
+                    seed_port_conversion(h);
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.tab = crate::app::import::PortTab::FieldLosses;
+                },
+                &["Field Losses", "2 fields left behind", "Nothing to choose"],
+            ),
+            case(
+                "port_tags_review",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
+                loose_kit,
+                |h| {
+                    seed_port_review(h);
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.tab = crate::app::import::PortTab::Conflicts;
+                },
+                &[
+                    "Port Tags",
+                    "Full Tag Compatibility",
+                    "Porting 2 Tags",
+                    "1 tag is already here, but has changes - see Conflicts above",
+                    "Conflicts",
+                    "Missing References",
+                    "unsaved changes",
+                    "Choose\u{2026}",
+                    "Action required on Conflicts and Missing References",
+                ],
+            ),
+            case(
+                "port_tags_all_tags_tab",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
+                loose_kit,
+                seed_port_review,
+                &["All Tags", "Untick any tags", "2 of 2 ticked", "barrel.model", "already here, with changes"],
+            ),
+            case(
+                "port_tags_missing_tab",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
+                loose_kit,
+                |h| {
+                    seed_port_review(h);
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.tab = crate::app::import::copy_import::PortTab::MissingReferences;
+                },
+                &["Conflicts", "Missing References", "in the source", "Choose\u{2026}"],
+            ),
+            case(
+                "port_tags_decide_for_each",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
+                loose_kit,
+                |h| {
+                    seed_port_review(h);
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.review.as_mut().unwrap().choices = vec![None, None];
+                    dialog.copy.deciding = true;
+                },
+                &["Conflict 1 of 1", "Incoming", "Existing", "Keep Both", "Replace"],
+            ),
+            case(
+                "copy_to_another_kit",
+                &["dialog:CopyToKitDialog"],
+                &["import/into_kit.rs"],
+                loose_kit,
+                |h| {
+                    // A configured kit of the same game that isn't open.
+                    h.app.model.prefs.editing_kit_paths.insert(
+                        fixture::GAME.to_owned(),
+                        std::env::temp_dir().join("baboon-smoke-other-kit"),
+                    );
+                    h.app.dialogs.open(crate::app::import::CopyToKitDialog {
+                        kit: active_id(h),
+                        source: loose_root(h).join("objects"),
+                        label: "objects".to_owned(),
+                    });
+                },
+                &["Port objects to Another Kit", "opens it first"],
             ),
             case(
                 "cache_import",
@@ -5486,7 +5822,11 @@ mod tests {
     const NOT_WINDOWS: &[(&str, &str)] = &[
         ("window_state", "native window geometry tracker"),
         ("native_clock", "the clock of the latest input"),
-        ("import.native_template_cache", "import cache"),
+        ("import.pending_copy", "an Import Tags waiting for a kit to load"),
+        ("import.undo", "the last import's undo, offered in Import Tags' summary and the Edit menu"),
+        ("import.undoing", "Undo Import running on a worker"),
+        ("import.undo_lost", "a flag beside Undo Import, not a window"),
+        ("import.undo_held", "the last import's undo, set aside while a port runs"),
         ("shell.available_update", "data shown in Settings and the status bar"),
         ("shell.last_update_check", "data shown in Settings"),
         ("export.container_dump_job", "a running job; its progress is in the status bar"),
@@ -9988,6 +10328,461 @@ mod tests {
                 set_git_review_loading(&mut h, changes, diff);
                 h.shoot(&dir.join(format!("git_review_loading_{name}_{theme}.png")));
             }
+        }
+    }
+
+    /// Field Losses: clicking a tag lists the fields it loses, each with the
+    /// converter's reason, and clicking it again hides them.
+    #[test]
+    fn a_field_losses_tag_opens_to_list_its_fields() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_conversion(&mut h);
+        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap().copy.tab =
+            crate::app::import::PortTab::FieldLosses;
+        h.idle(5);
+        assert!(!h.painted_contains("variants \u{203a} voice"), "closed to begin with");
+        h.click("2 fields left behind", 0);
+        h.idle(3);
+        assert!(h.painted_contains("variants \u{203a} voice"), "{:?}", h.painted);
+        assert!(h.painted_contains("No compatible target field for block"));
+        assert!(h.painted_contains("Collapse All"));
+        h.click("2 fields left behind", 0);
+        h.idle(3);
+        assert!(!h.painted_contains("variants \u{203a} voice"), "closed again");
+    }
+
+    /// Missing References with nothing the source has: there is nothing to
+    /// choose, so it reads Fix Later and Port doesn't wait for it.
+    #[test]
+    fn missing_references_the_source_lacks_are_fixed_later_without_asking() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_review(&mut h);
+        let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+        dialog.copy.conflicts_chosen = true;
+        dialog.copy.tab = crate::app::import::copy_import::PortTab::MissingReferences;
+        for row in &mut dialog.copy.review.as_mut().unwrap().chain {
+            row.in_source = false;
+        }
+        h.idle(5);
+        assert!(h.painted_contains("Fix Later"), "{:?}", h.painted);
+        assert!(h.painted_contains("None of these are in the source"));
+        assert!(!h.painted_contains("Action required on Missing References"));
+        assert!(!h.painted_contains("Choose\u{2026}"));
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    /// Port Tags, light and dark: as a typical port shows it, with every
+    /// hint, and asking about one conflict. `BABOON_APP_SHOTS` names the
+    /// folder for the PNGs.
+    #[test]
+    #[ignore]
+    fn app_shots_of_port_tags() {
+        let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        for dark in [false, true] {
+            for shot in [
+                "port_tags",
+                "port_tags_missing",
+                "port_tags_missing_menu",
+                "port_tags_missing_alongside",
+                "port_tags_decide",
+                "port_tags_menu",
+                "port_tags_conversion",
+                "port_tags_cant_port",
+                "port_tags_losses",
+                "port_tags_losses_open",
+                "port_tags_losses_many",
+                "port_tags_lock",
+                "port_tags_done",
+                "port_tags_converting",
+                "port_tags_unticked",
+                "port_tags_major",
+                "port_tags_close",
+                "port_tags_routed",
+            ] {
+                let mut h = Harness::recording();
+                h.app.model.prefs.follow_system_theme = false;
+                h.app.model.prefs.dark_mode = dark;
+                h.frame(Vec::new());
+                loose_kit(&mut h);
+                h.frame(Vec::new());
+                if matches!(shot, "port_tags_converting" | "port_tags_conversion" | "port_tags_cant_port" | "port_tags_losses" | "port_tags_losses_open" | "port_tags_losses_many" | "port_tags_major" | "port_tags_close" | "port_tags_routed") {
+                    seed_port_conversion(&mut h);
+                } else {
+                    seed_port_review(&mut h);
+                }
+                let dialog =
+                    h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                // Another source game, keeping the staged conversion.
+                let regame = |dialog: &mut crate::app::import::TagImportDialog, game: &str| {
+                    dialog.source_game = game.to_owned();
+                    let key = dialog.stage_key();
+                    dialog.copy.staged.as_mut().unwrap().key = key;
+                };
+                if shot == "port_tags_major" {
+                    regame(dialog, "halo2_mcc");
+                }
+                if shot == "port_tags_close" {
+                    regame(dialog, "halo3odst_mcc");
+                }
+                if shot == "port_tags_routed" {
+                    let staged = dialog.copy.staged.as_mut().unwrap();
+                    for _ in 0..2 {
+                        let via = vec!["halo2_mcc".to_owned()];
+                        staged.routed.push(crate::app::import::Routed { output: None, via });
+                    }
+                }
+                if shot == "port_tags_cant_port" {
+                    dialog.copy.tab = crate::app::import::PortTab::CantPort;
+                }
+                if shot == "port_tags_losses" || shot == "port_tags_losses_open" || shot == "port_tags_losses_many" {
+                    dialog.copy.tab = crate::app::import::PortTab::FieldLosses;
+                }
+                if shot == "port_tags_losses_many" {
+                    dialog.copy.staged.as_mut().unwrap().losses = many_field_losses();
+                }
+                if shot == "port_tags_decide" {
+                    dialog.copy.review.as_mut().unwrap().choices = vec![None, None];
+                    dialog.copy.deciding = true;
+                }
+                if shot == "port_tags_converting" {
+                    converting(dialog);
+                }
+                if shot == "port_tags_menu" || shot == "port_tags_decide" {
+                    dialog.copy.tab = crate::app::import::PortTab::Conflicts;
+                }
+                if shot == "port_tags_unticked" {
+                    // barrel.model unticked, as a check would then find it.
+                    dialog.tick_port_tags(["barrel.model"], false);
+                    let review = dialog.copy.review.as_mut().unwrap();
+                    review.items.truncate(1);
+                    review.choices.truncate(1);
+                    review.unsaved.truncate(1);
+                    dialog.copy.checked_for = Some(dialog.copy_key());
+                }
+                if shot == "port_tags_lock" {
+                    dialog.copy.applying = true;
+                    dialog.copy.cancel =
+                        Some(std::sync::Arc::new(crate::app::tag_ops::folder_merge_review::MergeControl::default()));
+                    h.app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+                        label: crate::app::import::PORT_LOCK_TITLE.to_owned(),
+                        phase: "Copying 58 of 145 tags".to_owned(),
+                        progress: Some(0.2),
+                    });
+                } else if shot == "port_tags_done" {
+                    dialog.copy.summary = Some(
+                        "136 converted \u{b7} 12 references fixed \u{b7} 5 references still missing".to_owned(),
+                    );
+                    dialog.copy.can_undo = true;
+                    dialog.copy.missing_after = 5;
+                    dialog.copy.landed = vec![(std::path::PathBuf::from("a.biped"), 0)];
+                }
+                for _ in 0..30 {
+                    h.frame(Vec::new());
+                }
+                if shot.starts_with("port_tags_missing") {
+                    h.click("Missing References", 0);
+                    for _ in 0..5 {
+                        h.frame(Vec::new());
+                    }
+                }
+                if shot == "port_tags_missing_menu" {
+                    h.click("Choose\u{2026}", 0);
+                    h.idle(5);
+                }
+                if shot == "port_tags_missing_alongside" {
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.include_missing = true;
+                    dialog.copy.include_place = crate::app::import::copy_import::IncludePlace::Alongside;
+                    dialog.copy.missing_chosen = true;
+                    // The seeded review, as a check would make it for a folder
+                    // in `objects` ported into `objects\ported`: the tags the
+                    // source has land under it, less the `objects` they share.
+                    let review = dialog.copy.review.as_mut().unwrap();
+                    for row in review.chain.iter().filter(|row| row.in_source) {
+                        let rest = row.path.strip_prefix("objects\\").unwrap_or(&row.path);
+                        review.included.push(crate::app::import::copy_import::IncludedTag {
+                            from: row.path.clone(),
+                            to: format!("objects\\ported\\{rest}"),
+                        });
+                    }
+                    dialog.copy.checked_for = Some(dialog.copy_key());
+                    h.idle(5);
+                }
+                if shot == "port_tags_losses_open" {
+                    h.click("2 fields left behind", 0);
+                    for _ in 0..5 {
+                        h.frame(Vec::new());
+                    }
+                }
+                if shot == "port_tags_losses_many" {
+                    // Drawn taller, as someone reading a long list would.
+                    let window = h
+                        .ctx
+                        .memory(|memory| memory.area_rect(egui::Id::unique("port_tags")))
+                        .expect("Port Tags is showing");
+                    drag(&mut h, egui::pos2(window.center().x, window.bottom() - 1.0), egui::vec2(0.0, 260.0));
+                    h.idle(3);
+                    // Open the biped and the weapon, so open and closed
+                    // tags sit together.
+                    h.click("4 fields left behind", 0);
+                    h.idle(3);
+                    h.click("6 fields left behind", 0);
+                    h.idle(3);
+                }
+                if shot == "port_tags_menu" {
+                    h.click("Choose\u{2026}", 0);
+                    for _ in 0..5 {
+                        h.frame(Vec::new());
+                    }
+                }
+                let theme = if dark { "dark" } else { "light" };
+                h.shoot(&dir.join(format!("{shot}_{theme}.png")));
+            }
+        }
+    }
+
+    /// Port waits until every tab with a dropdown has been answered.
+    #[test]
+    fn port_waits_for_a_choice_on_each_tab() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_review(&mut h);
+        h.idle(30);
+        assert!(h.painted_contains("Action required on Conflicts and Missing References"));
+
+        // Answering the Conflicts tab leaves the other one to answer. All
+        // Tags opens first.
+        assert!(h.painted_contains("2 of 2 ticked"));
+        h.click("Conflicts", 0);
+        h.idle(5);
+        h.click("Choose\u{2026}", 0);
+        h.idle(5);
+        h.click("Skip All\nThe kit keeps its own; the ported tags point at them", 0);
+        h.idle(5);
+        assert!(h.painted_contains("Skip All"));
+        assert!(h.painted_contains("Action required on Missing References"));
+
+        h.click("Missing References", 0);
+        h.idle(5);
+        h.click("Choose\u{2026}", 0);
+        h.idle(5);
+        h.click("Fix Later\nPort without them, and fix their references afterwards", 0);
+        h.idle(5);
+        assert!(!h.painted_contains("Action required"), "Port still waits for a choice");
+        let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+        assert!(dialog.copy.conflicts_chosen && dialog.copy.missing_chosen);
+        assert!(!dialog.copy.include_missing);
+    }
+
+    /// A tick that adds a line to the summary takes the room from the box
+    /// above it, so ticking on and off leaves the window as tall as it was:
+    /// while it checks again too, and in a window as narrow as it goes.
+    #[test]
+    fn ticking_leaves_port_tags_as_tall_as_it_was() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_review(&mut h);
+        h.idle(30);
+        let window = |h: &Harness| {
+            h.ctx
+                .memory(|memory| memory.area_rect(egui::Id::unique("port_tags")))
+                .expect("Port Tags is open")
+        };
+        let rounds = |h: &mut Harness, width: &str| {
+            let before = window(h).height();
+            for round in 0..4 {
+                for ticked in [false, true] {
+                    let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.tick_port_tags(["barrel.model"], ticked);
+                    // Checking again, as a tick does: the summary says so.
+                    dialog.copy.checking = true;
+                    h.idle(5);
+                    assert!(h.painted_contains("Updating\u{2026}"));
+                    let now = window(h).height();
+                    assert!((now - before).abs() < 1.0, "{width}, round {round}, updating: {before} became {now}");
+                    // As though its check came back unchanged.
+                    let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.checking = false;
+                    dialog.copy.checked_for = Some(dialog.copy_key());
+                    h.idle(5);
+                    assert_eq!(
+                        h.painted_contains("1 tag unticked, and left out"),
+                        !ticked,
+                        "the summary follows the tick"
+                    );
+                    let now = window(h).height();
+                    assert!((now - before).abs() < 1.0, "{width}, round {round}: {before} became {now}");
+                }
+            }
+        };
+        rounds(&mut h, "wide");
+
+        // As narrow as it goes, where the banner and footer wrap, and taller,
+        // so the box has room to give rather than sitting at its least.
+        let rect = window(&h);
+        drag(&mut h, egui::pos2(rect.right() - 1.0, rect.center().y), egui::vec2(-2000.0, 0.0));
+        let rect = window(&h);
+        drag(&mut h, egui::pos2(rect.center().x, rect.bottom() - 1.0), egui::vec2(0.0, 200.0));
+        h.idle(10);
+        assert!(window(&h).width() < 500.0, "the window narrows");
+        rounds(&mut h, "narrow");
+    }
+
+    /// Port Tags part way through converting another game's tags: 34 of 120
+    /// done, with nothing to review yet.
+    fn converting(dialog: &mut crate::app::import::TagImportDialog) {
+        dialog.copy.staging = Some(dialog.stage_key());
+        dialog.copy.staged = None;
+        dialog.copy.review = None;
+        dialog.progress = Some(crate::app::shell::FolderConversionProgress {
+            phase: "Converting".to_owned(),
+            current: String::new(),
+            processed: 34,
+            total: 120,
+            converted: 34,
+            failed: 0,
+        });
+    }
+
+    /// While another game's tags convert, the review keeps its shape: its
+    /// panel says what is happening and that the kit isn't touched yet, and
+    /// its box stands empty where the lists will go.
+    #[test]
+    fn converting_keeps_the_reviews_shape_and_says_the_kit_is_untouched() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_conversion(&mut h);
+        converting(h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap());
+        h.idle(5);
+        assert!(h.painted_contains("Porting Tags"));
+        assert!(h.painted_contains(": 34 of 120"), "the progress");
+        assert!(h.painted_contains("Nothing is written to your kit until you Port."));
+        assert!(!h.painted_contains("Field Losses"), "no lists until they're known");
+    }
+
+    /// While a port runs, the app-wide lock stands in for Port Tags, with
+    /// the port's progress and a Cancel that stops it.
+    #[test]
+    fn a_running_port_shows_the_lock_in_place_of_port_tags() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_review(&mut h);
+        h.idle(30);
+        let control = std::sync::Arc::new(crate::app::tag_ops::folder_merge_review::MergeControl::default());
+        let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+        dialog.copy.applying = true;
+        dialog.copy.cancel = Some(control.clone());
+        h.app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            label: crate::app::import::PORT_LOCK_TITLE.to_owned(),
+            phase: "Copying 3 of 10 tags".to_owned(),
+            progress: Some(0.15),
+        });
+        h.idle(5);
+        assert!(h.painted_contains("Porting Tags"));
+        assert!(h.painted_contains("Copying 3 of 10 tags"));
+        assert!(h.painted_contains("Baboon is locked until the port finishes."));
+        assert!(!h.painted_contains("Missing References"), "Port Tags is out of the way");
+        h.click("Cancel", 0);
+        h.idle(3);
+        assert!(control.cancelled());
+        assert!(h.painted_contains("Cancelling"));
+    }
+
+    /// Once the port has run, its result is a window of its own, with Undo
+    /// Port, rather than the Port Tags window.
+    #[test]
+    fn a_finished_port_says_what_it_did_in_its_own_window() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_review(&mut h);
+        h.idle(30);
+        let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+        dialog.copy.summary = Some("3 copied".to_owned());
+        dialog.copy.can_undo = true;
+        h.idle(5);
+        assert!(h.painted_contains("Tags Ported"));
+        assert!(h.painted_contains("3 copied"));
+        assert!(h.painted_contains("Undo Port"));
+        assert!(!h.painted_contains("Missing References"), "Port Tags is closed");
+        h.click("Close", 0);
+        h.idle(3);
+        assert!(h.app.dialogs.get::<crate::app::import::TagImportDialog>().is_none());
+    }
+
+    /// Port Tags moves only by its header, and its contents fill it, so
+    /// dragging a side edge keeps its height.
+    #[test]
+    fn port_tags_moves_by_its_header_and_keeps_its_height_when_widened() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_review(&mut h);
+        for _ in 0..30 {
+            h.frame(Vec::new());
+        }
+        let window = |h: &Harness| {
+            h.ctx
+                .memory(|memory| memory.area_rect(egui::Id::unique("port_tags")))
+                .expect("Port Tags is showing")
+        };
+        let start = window(&h);
+
+        // A drag in the body, away from any control, leaves it where it is.
+        let body = egui::pos2(start.center().x, start.top() + 300.0);
+        drag(&mut h, body, egui::vec2(-60.0, 40.0));
+        assert_eq!(window(&h).min, start.min, "a body drag moved the window");
+
+        // A drag on its header moves it.
+        let header = egui::pos2(start.left() + 60.0, start.top() + 14.0);
+        drag(&mut h, header, egui::vec2(30.0, 20.0));
+        let moved = window(&h);
+        assert!(
+            (moved.min - (start.min + egui::vec2(30.0, 20.0))).length() < 3.0,
+            "the header drag moved it from {:?} to {:?}",
+            start.min,
+            moved.min
+        );
+
+        // Made taller from its bottom edge, the boxes take the room.
+        let bottom = egui::pos2(moved.center().x, moved.bottom() - 1.0);
+        drag(&mut h, bottom, egui::vec2(0.0, 150.0));
+        let tall = window(&h);
+        assert!(tall.height() > moved.height() + 100.0, "{moved:?} to {tall:?}");
+
+        // Widening it from its right edge, more than once, keeps its height.
+        for _ in 0..3 {
+            let before = window(&h);
+            let edge = egui::pos2(before.right() - 1.0, before.center().y);
+            drag(&mut h, edge, egui::vec2(20.0, 0.0));
+            let widened = window(&h);
+            assert!(widened.width() > before.width() + 10.0, "{before:?} to {widened:?}");
+            assert!(
+                (widened.height() - tall.height()).abs() < 1.0,
+                "widening changed the height from {} to {}",
+                tall.height(),
+                widened.height()
+            );
         }
     }
 

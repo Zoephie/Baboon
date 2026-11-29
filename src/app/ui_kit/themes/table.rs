@@ -42,6 +42,7 @@ tokens! {
         BadgeBackground "badge.background" ["#303A42", "#E8EDF0", "#E8EDF0"] "Fill of the tag-group badge beside a tag in the tree." => by_appearance(mix(Background, Accent, 0.292), mix(Background, Accent, 0.093));
         BadgeBorder "badge.border" ["#4C5962", "#C4CED5", "#C4CED5"] "Outline of the tag-group badge.";
         BadgeText "badge.text" ["#E2EBF0", "#3A464F", "#3A464F"] "Text of the tag-group badge." => by_appearance(tint(Accent, 0.863), mix(Text, Accent, 0.27));
+        BadgeGameBackground "badge.game.background" ["#345C8C", "#4678B4", "#4678B4"] "The placeholder badge for a game without an icon of its own.";
         BadgeReadOnlyBackground "badge.read_only.background" ["#D2913C", "#D2913C", "#D2913C"] "The read-only badge on a tag or layout.";
         BadgeReadOnlyIcon "badge.read_only.icon" ["#1E1E1E", "#1E1E1E", "#1E1E1E"] "The mark drawn on the read-only badge.";
         FavouriteIcon "favourite.icon" ["#F2C430", "#F2C430", "#F2C430"] "A favourite's filled star.";
@@ -108,6 +109,8 @@ tokens! {
         BannerErrorBackground "banner.error.background" ["#4E201E", "#FCE2DF", "#FCE2DF"] "Fill of an error banner, such as a tag deleted on disk.";
         BannerErrorBorder "banner.error.border" ["#9E3E38", "#E08076", "#E08076"] "Outline of an error banner.";
         BannerErrorIcon "banner.error.icon" ["#F05C50", "#C83026", "#C83026"] "Icon on an error banner.";
+        BannerSuccessBackground "banner.success.background" ["#264228", "#DEF2DE", "#DEF2DE"] "Fill of a good-news banner, such as Port Tags' Full Tag Compatibility.";
+        BannerSuccessBorder "banner.success.border" ["#46824A", "#78BE7C", "#78BE7C"] "Outline of a good-news banner.";
     }
     group "Diff" {
         DiffAdded "diff.added" ["#7EBA6C", "#7EBA6C", "#7EBA6C"] "Text of something added.";

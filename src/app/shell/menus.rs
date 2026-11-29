@@ -26,6 +26,8 @@ pub(in crate::app) struct MenuState {
     /// The menu label and release page of an available update.
     available_update: Option<(String, String)>,
     editing_kits: Vec<EditingKitRow>,
+    /// What the last import did, while it can be undone.
+    import_undo: Option<String>,
 }
 
 /// One row of the Editing Kits menu, ready to draw.
@@ -117,6 +119,12 @@ impl Baboon {
                 )
             }),
             editing_kits,
+            import_undo: self
+                .import
+                .undo
+                .as_ref()
+                .filter(|_| !self.import.undoing)
+                .map(|undo| undo.summary.clone()),
         }
     }
 }
@@ -205,25 +213,31 @@ fn draw_file_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
         close_menu(ui);
         cx.send(AppAction::NewTag);
     }
-    // One entry, two implementations. A container tag is a
-    // package rather than a file, so it lands through the
-    // Campaign Evolved path; a loose kit converts from
-    // another game. Splitting them in the menu would make
-    // the user answer a question about Baboon's internals
-    // to do the same thing.
-    let can_import = !menu.home && (cx.model.current_source_is_container() || cx.model.can_import_tags());
-    if ui
-        .add_enabled(can_import, egui::Button::new("Import Tags..."))
-        .on_hover_text(if cx.model.current_source_is_container() {
-            "Bring a tag file into these containers"
-        } else {
-            "Bring a tag, or a whole folder of them, in from another game's editing kit"
-        })
-        .on_disabled_hover_text("Load an editing kit or a Campaign Evolved container first")
-        .clicked()
+    // Editing kits port tags in, whichever game they're from; Campaign
+    // Evolved containers import them, as a container tag is a package
+    // rather than a file.
+    if !menu.home
+        && cx.model.current_source_is_container()
+        && ui
+            .button("Import Tags...")
+            .on_hover_text("Bring a tag file into these containers")
+            .clicked()
     {
         close_menu(ui);
         cx.send(AppAction::ImportTags);
+    }
+    let can_port = !menu.home && cx.model.can_import_tags();
+    if ui
+        .add_enabled(can_port, egui::Button::new("Port Tags..."))
+        .on_hover_text(
+            "Bring in tags from another kit or a download: this game's are copied as they \
+             are, and another game's are converted",
+        )
+        .on_disabled_hover_text("Load an editing kit first")
+        .clicked()
+    {
+        close_menu(ui);
+        cx.send(AppAction::PortTags);
     }
     if ui.button("Load Tag...").clicked() {
         close_menu(ui);
@@ -480,6 +494,19 @@ fn draw_edit_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
         close_menu(ui);
         cx.send(AppAction::Redo);
     }
+    // Only while the last import can still be undone.
+    if let Some(summary) = &menu.import_undo
+        && ui
+            .button("Undo Port")
+            .on_hover_text(format!(
+                "Take back the last port ({summary}): the tags it added are \
+                 removed and any it replaced are put back"
+            ))
+            .clicked()
+    {
+        close_menu(ui);
+        cx.send(crate::app::import::ImportCommand::UndoImport);
+    }
     ui.separator();
     // The same two actions as the tab context menu and the
     // toolbar, spelled out. An unlabelled trash icon among
@@ -590,11 +617,7 @@ fn draw_tools_menu(cx: &Ctx, ui: &mut Ui) {
         && cx
             .model.source()
             .is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. }));
-    if ui
-        .add_enabled(
-            can_fix_dependencies,
-            egui::Button::new("Fix Tag Dependencies"),
-        )
+    if icon_text_button(ui, ButtonIcon::FixDependencies, "Fix Tag Dependencies", can_fix_dependencies)
         .clicked()
     {
         close_menu(ui);

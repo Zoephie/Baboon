@@ -37,6 +37,59 @@ pub(in crate::app) fn get_game_emblem_bytes(game: GameId) -> &'static [u8] {
     }
 }
 
+/// A game's tiny engine icon, drawn `size` points wide in the theme's text
+/// colour on its own disc: dark in dark themes, white in light ones. Halo 3:
+/// ODST keeps its green disc and white eyes; only its ring follows the
+/// theme. `None` for a game without one yet (Campaign Evolved).
+pub(in crate::app) fn tiny_game_icon(
+    ctx: &egui::Context,
+    game: GameId,
+    size: f32,
+) -> Option<egui::Image<'static>> {
+    let (name, svg) = match game {
+        GameId::HaloCe => ("ce", include_root_str!("assets/Game Icons/tiny/Halo CE.svg")),
+        GameId::Halo2 => ("h2", include_root_str!("assets/Game Icons/tiny/Halo 2.svg")),
+        GameId::Halo2Amp => ("h2amp", include_root_str!("assets/Game Icons/tiny/H2A MP.svg")),
+        GameId::Halo3 => ("h3", include_root_str!("assets/Game Icons/tiny/Halo 3.svg")),
+        GameId::Halo3Odst => ("odst", include_root_str!("assets/Game Icons/tiny/ODST.svg")),
+        GameId::HaloReach => ("reach", include_root_str!("assets/Game Icons/tiny/Reach.svg")),
+        GameId::Halo4 => ("h4", include_root_str!("assets/Game Icons/tiny/Halo 4.svg")),
+        GameId::CampaignEvolved => return None,
+    };
+    // fixed: light themes draw a white disc, a different picture chosen by appearance
+    let dark = super::style::is_dark_mode();
+    let [r, g, b, _] = super::style::text_dark().to_array();
+    let bytes = tiny_icon_svg(svg, [r, g, b], dark);
+    let pixels = (size * ctx.pixels_per_point()).round() as u32;
+    let uri = format!(
+        "bytes://tiny-game-icon-{name}-{r:02x}{g:02x}{b:02x}-{}-{pixels}px.svg",
+        if dark { "dark" } else { "light" }
+    );
+    Some(egui::Image::from_bytes(uri, bytes).fit_to_exact_size(egui::vec2(size, size)))
+}
+
+/// A tiny icon's artwork with `currentColor` in `color`, and its disc white
+/// in light themes. Each colouring is made once.
+fn tiny_icon_svg(svg: &'static str, color: [u8; 3], dark: bool) -> std::sync::Arc<[u8]> {
+    type Made = std::collections::HashMap<(usize, [u8; 3], bool), std::sync::Arc<[u8]>>;
+    thread_local! {
+        static MADE: std::cell::RefCell<Made> = Default::default();
+    }
+    MADE.with(|made| {
+        made.borrow_mut()
+            .entry((svg.as_ptr() as usize, color, dark))
+            .or_insert_with(|| {
+                let [r, g, b] = color;
+                let mut svg = svg.replace("currentColor", &format!("#{r:02x}{g:02x}{b:02x}"));
+                if !dark {
+                    svg = svg.replace(r#"fill="black" fill-opacity="0.5""#, r#"fill="white""#);
+                }
+                svg.into_bytes().into()
+            })
+            .clone()
+    })
+}
+
 /// The display name for a saved game id, which may be one this build does not
 /// know; a [`GameId`] in hand has [`GameFacts::display_name`].
 pub(in crate::app) fn game_display_name(game: &str) -> &'static str {
@@ -72,5 +125,18 @@ mod tests {
         );
         // A saved id this build does not know falls back to Halo CE's banner.
         assert_eq!(get_game_banner_bytes(None), get_game_banner_bytes(Some(GameId::HaloCe)));
+    }
+
+    #[test]
+    fn tiny_engine_icons_follow_the_theme_but_odst_keeps_its_green() {
+        let ce = include_root_str!("assets/Game Icons/tiny/Halo CE.svg");
+        let dark = String::from_utf8(tiny_icon_svg(ce, [1, 2, 3], true).to_vec()).unwrap();
+        assert!(dark.contains("#010203") && dark.contains(r#"fill="black""#));
+        let light = String::from_utf8(tiny_icon_svg(ce, [1, 2, 3], false).to_vec()).unwrap();
+        assert!(light.contains("#010203") && !light.contains("black"));
+        let odst = include_root_str!("assets/Game Icons/tiny/ODST.svg");
+        let light = String::from_utf8(tiny_icon_svg(odst, [1, 2, 3], false).to_vec()).unwrap();
+        assert!(light.contains("#337326") && light.contains(r#"fill="white""#));
+        assert_eq!(light.matches("#010203").count(), 1, "only ODST's ring follows the theme");
     }
 }
