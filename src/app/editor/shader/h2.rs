@@ -888,6 +888,7 @@ fn h2_template_parameter_display_rows(
                     parameter_type_index: 2,
                     animation_type_index: 12,
                     initial_function_data: h2_constant_color_function_data(rgba[0], rgba[1], rgba[2], rgba[3], None),
+                    wrapper_fields: Vec::new(),
                 }));
                 row = base;
             }
@@ -1230,6 +1231,7 @@ fn h2_template_animation_row(
                 parameter_type_index: h2_template_parameter_type_index(template_param),
                 animation_type_index: animation_type,
                 initial_function_data,
+                wrapper_fields: Vec::new(),
             },
         )
     };
@@ -3199,6 +3201,42 @@ mod tests {
         );
     }
 
+    /// A pasted function creates its Halo 2 animation property with the
+    /// copied input, range and time period, whichever name the layout gives
+    /// the time field.
+    #[test]
+    fn a_pasted_h2_function_is_created_with_its_input_range_and_time_period() {
+        let mut shader = h2_classic_shader_tag();
+        let field = |field: &str, input: &str| ShaderParamInitialField {
+            field: field.to_owned(),
+            input: input.to_owned(),
+        };
+        apply_one_h2_shader_param_op(
+            &mut shader,
+            &H2ShaderParamOp::EnsureAnimationProperty {
+                parameters_block_path: "parameters".to_owned(),
+                parameter_name: "noyze0".to_owned(),
+                parameter_type_index: 0,
+                animation_type_index: 0,
+                initial_function_data: h2_constant_scalar_function_data(7.5, None),
+                wrapper_fields: vec![
+                    field("input name", "time"),
+                    field("range name", "flicker"),
+                    field("time period", "2.5"),
+                ],
+            },
+        )
+        .unwrap();
+        let root = shader.root();
+        let property = root.descend("parameters[0]/animation properties[0]").unwrap();
+        assert_eq!(property.read_string_id("input name").as_deref(), Some("time"));
+        assert_eq!(property.read_string_id("range name").as_deref(), Some("flicker"));
+        let period = property
+            .read_real("time period")
+            .or_else(|| property.read_real("time period in seconds"));
+        assert_eq!(period, Some(2.5));
+    }
+
     #[test]
     fn h2ek_shader_existing_constant_function_rows_stay_numeric() {
         let mut shader = h2_classic_shader_tag();
@@ -3210,6 +3248,7 @@ mod tests {
                 parameter_type_index: 0,
                 animation_type_index: 0,
                 initial_function_data: h2_constant_scalar_function_data(7.5, None),
+                wrapper_fields: Vec::new(),
             },
         )
         .unwrap();
@@ -3346,6 +3385,7 @@ mod tests {
                 parameter_type_index: parameter_type,
                 animation_type_index: 11,
                 initial_function_data: h2_constant_scalar_function_data(2.5, None),
+                wrapper_fields: Vec::new(),
             }).unwrap();
             apply_one_h2_shader_param_op(&mut shader, &H2ShaderParamOp::EditTemplateBackedValue {
                 parameters_block_path: "parameters".to_owned(),
@@ -3383,6 +3423,7 @@ mod tests {
                 parameter_type_index: 2,
                 animation_type_index: 12,
                 initial_function_data: h2_constant_color_function_data(1.0, 0.0, 0.0, 1.0, None),
+                wrapper_fields: Vec::new(),
             },
         )
         .unwrap();
@@ -3864,6 +3905,7 @@ mod tests {
                 parameter_type_index: 2,
                 animation_type_index: 12,
                 initial_function_data: red,
+                wrapper_fields: Vec::new(),
             },
         )
         .unwrap();
@@ -3993,6 +4035,7 @@ mod tests {
                 parameter_type_index: 0,
                 animation_type_index: 5,
                 initial_function_data: bytes.clone(),
+                wrapper_fields: Vec::new(),
             },
         )
         .unwrap();

@@ -209,6 +209,8 @@
                 "Tag mapping functions can be edited as identity, constant, linear, or linear key functions.",
                 "Curve points, color graphs, and input or range string_ids are exposed through focused controls.",
                 "Common inputs such as time, frame, random, and shield vitality are available for selection.",
+                "Right-click a shader row, or its function button, for Copy Function and Paste Function: the whole function, its colors or min and max, input, range and time period included. Paste Function onto a row with no function yet adds one; rows that take no function don't offer it. Between a color row and a single-value row, the row keeps its own colors or min and max, and the tooltip says so.",
+                "The graph's own right-click menu has Copy Shape and Paste Shape, for the curve alone.",
                 "The raw hex blob path preserves arbitrary function data losslessly when Baboon cannot present every detail structurally."
               ]
             }

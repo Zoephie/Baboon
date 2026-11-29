@@ -90,6 +90,29 @@ pub(in crate::app) enum ShaderFunctionReset {
     Create(ShaderContextAction),
 }
 
+/// Restores a row's default, from its Clear button or its right-click menu.
+fn apply_shader_clear(
+    ui: &Ui,
+    edit: &mut FieldEditContext<'_>,
+    restored_default_id: egui::Id,
+    function_reset: Option<&ShaderFunctionReset>,
+    reset: Option<&BlockOp>,
+) {
+    // Only an in-place function reset needs a UI marker. Deleted backing
+    // already renders inherited, and a marker would survive Undo and conceal
+    // a restored default-valued override.
+    ui.data_mut(|data| data.insert_temp(restored_default_id, function_reset.is_some()));
+    if let Some(reset) = function_reset {
+        match reset {
+            ShaderFunctionReset::Field(value) => edit.pending.push(value.clone()),
+            ShaderFunctionReset::Halo2(op) => edit.h2_shader_param_ops.push(op.clone()),
+            ShaderFunctionReset::Create(action) => push_shader_context_action(edit, action),
+        }
+    } else if let Some(reset) = reset {
+        edit.block_ops.push(reset.clone());
+    }
+}
+
 /// Reset function backing in place with the encoding required by its engine.
 pub(in crate::app) fn shader_function_default_edit(
     row: &ShaderGridRow,
@@ -783,6 +806,11 @@ fn draw_shader_grid_row_body(
                     | ShaderRowEditKind::H2CreateFunctionColor { .. }
             )
         });
+    let paste_create = shader_function_create_action(row, range_control.as_ref(), create_function.as_ref());
+    let function_clipboard =
+        RowFunctionClipboard::for_row(row, paste_create.as_ref(), editable, restructurable);
+    // Set when the row draws no function button: its own menu then resets it.
+    let mut plain_row = false;
     let has_range_input = !show_override && function_capable;
     let ranged = !show_override
         && range_control.as_ref().is_some_and(|control| {
@@ -801,7 +829,29 @@ fn draw_shader_grid_row_body(
         .filter(|_| editable)
         .map(|menu| menu.items.as_slice())
         .filter(|items| !items.is_empty());
-    let graph_preview = row.function.as_ref().or(row.constant_function_view.as_ref())
+    let clear_label = if unused_delete.is_some() {
+        "Remove unused parameter"
+    } else {
+        "Reset to default"
+    };
+    // A function's right-click menu: the Clear button's reset, then Copy and
+    // Paste Function.
+    let has_function_menu = has_clear || function_clipboard.has_items();
+    let function_menu = |ui: &mut Ui, edit: &mut FieldEditContext<'_>| {
+        if has_clear {
+            if icon_text_button(ui, ButtonIcon::Clear, clear_label, true).clicked() {
+                apply_shader_clear(
+                    ui, edit, restored_default_id, function_reset.as_ref(), reset.as_ref(),
+                );
+                close_menu(ui);
+            }
+            if function_clipboard.has_items() {
+                ui.separator();
+            }
+        }
+        function_clipboard.menu(ui, edit);
+    };
+    let graph_preview =row.function.as_ref().or(row.constant_function_view.as_ref())
         .filter(|view| view.function.function_type() != FunctionType::Constant);
     let color_preview = !show_override && row.is_overridden && row.edit.as_ref().is_some_and(|edit| {
         matches!(edit.kind,
@@ -1106,7 +1156,11 @@ fn draw_shader_grid_row_body(
         let preview_response = function_graph_preview_button(
             ui, preview_rect, &function.function,
             edit.widget_id(("shader_function_preview", &row.label)),
-        ).on_hover_text("Open function editor");
+        );
+        if has_function_menu {
+            context_menu(&preview_response, |ui| function_menu(ui, edit));
+        }
+        let preview_response = preview_response.on_hover_text("Open function editor");
         if preview_response.clicked() {
             *function_popup = Some(FunctionPopup::new(
                 tag_key.to_owned(), row.label.clone(), function.clone(),
@@ -1151,8 +1205,11 @@ fn draw_shader_grid_row_body(
             ButtonIcon::Function,
             "",
             true,
-        )
-        .on_hover_text("Click to open function viewer");
+        );
+        if has_function_menu {
+            context_menu(&click_response, |ui| function_menu(ui, edit));
+        }
+        let click_response = click_response.on_hover_text("Click to open function viewer");
         if click_response.clicked() {
             *function_popup = Some(FunctionPopup::new(
                 tag_key.to_owned(),
@@ -1167,17 +1224,18 @@ fn draw_shader_grid_row_body(
             egui::pos2(next_function_x, value_rect.top()),
             ICON_BUTTON_SIZE,
         );
-        if shader_action_button(
+        let open_response = shader_action_button(
             ui,
             f_rect,
             format!("shader_cfn_open:{}", row.label),
             ButtonIcon::Function,
             "",
             true,
-        )
-        .on_hover_text("Open function graph editor")
-        .clicked()
-        {
+        );
+        if has_function_menu {
+            context_menu(&open_response, |ui| function_menu(ui, edit));
+        }
+        if open_response.on_hover_text("Open function graph editor").clicked() {
             *function_popup = Some(FunctionPopup::new(
                 tag_key.to_owned(),
                 row.label.clone(),
@@ -1198,42 +1256,62 @@ fn draw_shader_grid_row_body(
             ButtonIcon::Function,
             "",
             true,
-        )
-        .on_hover_text("Add function initialized to the default value");
+        );
+        if has_function_menu {
+            context_menu(&add_response, |ui| function_menu(ui, edit));
+        }
+        let add_response = add_response.on_hover_text("Add function initialized to the default value");
         if add_response.clicked() {
             push_shader_context_action(edit, action);
         }
     } else {
-        // context_menu takes &self so call it first; on_hover_text takes self.
-        let reset = (editable && row.is_overridden)
+        plain_row = true;
+    }
+    // A row's right-click menu, like a bitmap row's: Reset to default, then
+    // Copy and Paste Function, then any optional arguments. A function row
+    // shares its function button's menu.
+    let row_reset = plain_row
+        .then(|| (editable && row.is_overridden)
             .then(|| unused_delete.cloned().or_else(|| reset_op_for_row(row)))
-            .flatten();
-        if reset.is_some() || menu_items.is_some() {
-            context_menu(&response, |ui| {
-                if let Some(reset) = reset.clone() {
-                    if ui
-                        .button(if unused_delete.is_some() {
-                            "Remove unused parameter"
-                        } else {
-                            "Reset to default"
-                        })
-                        .clicked()
-                    {
-                        edit.block_ops.push(reset);
-                        close_menu(ui);
-                    }
+            .flatten())
+        .flatten();
+    let row_menu_items = menu_items.filter(|_| plain_row);
+    let row_has_menu = if plain_row {
+        row_reset.is_some() || row_menu_items.is_some() || function_clipboard.has_items()
+    } else {
+        has_function_menu
+    };
+    if row_has_menu {
+        // context_menu takes &self so call it first; on_hover_text takes self.
+        context_menu(&response, |ui| {
+            if !plain_row {
+                function_menu(ui, edit);
+                return;
+            }
+            if let Some(reset) = row_reset.clone()
+                && icon_text_button(ui, ButtonIcon::Clear, clear_label, true).clicked()
+            {
+                edit.block_ops.push(reset);
+                close_menu(ui);
+            }
+            let mut above = row_reset.is_some();
+            if function_clipboard.has_items() {
+                if above {
+                    ui.separator();
                 }
-                if let Some(items) = menu_items {
-                    if reset.is_some() {
-                        ui.separator();
-                    }
-                    shader_optional_arguments_menu(ui, &row.label, items, edit);
+                function_clipboard.menu(ui, edit);
+                above = true;
+            }
+            if let Some(items) = row_menu_items {
+                if above {
+                    ui.separator();
                 }
-            });
-        }
-        if let Some(parameter_type) = row.parameter_type.as_deref() {
-            response.on_hover_text(parameter_type);
-        }
+                shader_optional_arguments_menu(ui, &row.label, items, edit);
+            }
+        });
+    }
+    if plain_row && let Some(parameter_type) = row.parameter_type.as_deref() {
+        response.on_hover_text(parameter_type);
     }
     if let Some(items) = menu_items {
         const MENU_WIDTH: f32 = 200.0;
@@ -1283,21 +1361,7 @@ fn draw_shader_grid_row_body(
         })
         .clicked()
         {
-            // Only an in-place function reset needs a UI marker. Deleted
-            // backing already renders inherited, and a marker would survive
-            // Undo and conceal a restored default-valued override.
-            ui.data_mut(|data| data.insert_temp(restored_default_id, function_reset.is_some()));
-            if let Some(reset) = function_reset {
-                match reset {
-                    ShaderFunctionReset::Field(value) => edit.pending.push(value),
-                    ShaderFunctionReset::Halo2(op) => edit.h2_shader_param_ops.push(op),
-                    ShaderFunctionReset::Create(action) => {
-                        push_shader_context_action(edit, &action)
-                    }
-                }
-            } else if let Some(reset) = reset {
-                edit.block_ops.push(reset);
-            }
+            apply_shader_clear(ui, edit, restored_default_id, function_reset.as_ref(), reset.as_ref());
         }
     }
     if let Some(items) = menu_items {
@@ -1534,6 +1598,33 @@ enum ShaderRangeOwner {
 struct ShaderRangeControl {
     owner: ShaderRangeOwner,
     function: TagFunction,
+}
+
+/// How a row with no function yet gains one, starting from its default
+/// value: the way its range checkbox creates one, or its "f()+" button.
+/// Paste Function creates it so, from the copied function instead. `None`
+/// for a row that has a function, or takes none.
+fn shader_function_create_action(
+    row: &ShaderGridRow,
+    range_control: Option<&ShaderRangeControl>,
+    create_function: Option<&ShaderContextAction>,
+) -> Option<ShaderContextAction> {
+    if row.function.is_some() || row.constant_function_view.is_some() {
+        return None;
+    }
+    match range_control.map(|control| (&control.owner, &control.function)) {
+        Some((ShaderRangeOwner::Create(target), function)) => {
+            Some(shader_function_action(target, encode_hex(&function.to_bytes())))
+        }
+        Some((ShaderRangeOwner::Halo2(H2RangeControl::Create { op, data }), _)) => {
+            let mut op = op.clone();
+            if let H2ShaderParamOp::EnsureAnimationProperty { initial_function_data, .. } = &mut op {
+                *initial_function_data = data.clone();
+            }
+            Some(ShaderContextAction::H2ParameterOp(op))
+        }
+        _ => create_function.cloned(),
+    }
 }
 
 fn shader_range_control(row: &ShaderGridRow) -> Option<ShaderRangeControl> {
@@ -3220,6 +3311,7 @@ pub(in crate::app) fn shader_color_create_popup(
                 animated_block_path: animated_block_path.clone(),
                 output_type_index: *output_type_index,
                 initial_function_hex: constant_color_function_hex(r, g, b, a),
+                wrapper_fields: Vec::new(),
             },
         ),
         ShaderFunctionCreateTarget::NewParameter {
@@ -3236,6 +3328,7 @@ pub(in crate::app) fn shader_color_create_popup(
                 animated_parameters: vec![ShaderParamInitialAnimated {
                     output_type_index: *output_type_index,
                     initial_function_hex: constant_color_function_hex(r, g, b, a),
+                    wrapper_fields: Vec::new(),
                 }],
             },
         ),
@@ -3419,6 +3512,7 @@ mod tests {
                     parameter_type_index: 0,
                     animation_type_index: 0,
                     initial_function_data: h2_constant_scalar_function_data(1.0, None),
+                    wrapper_fields: Vec::new(),
                 },
             },
         });

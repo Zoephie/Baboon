@@ -15,6 +15,8 @@ mod material_tag;
 pub(in crate::app) use material_tag::build_material_tag_editor_model;
 mod widgets;
 pub(in crate::app) use widgets::*;
+mod function_clipboard;
+pub(in crate::app) use function_clipboard::RowFunctionClipboard;
 
 /// Normalized material parameter prepared before the grid is drawn.
 /// `priority` supplies stable ordering without changing the source block order.
@@ -1719,6 +1721,71 @@ mod tests {
         grid.apply();
         assert_eq!(grid.count("end:"), 0);
         assert!((grid.find("p0_3", 0).center().y - grid.find("p0_2", 0).center().y - 33.0).abs() < 0.1);
+    }
+
+    /// Copy Function on one row and Paste Function on another, which has no
+    /// function yet, brings the whole function across: its min and max and
+    /// range name too, which the graph's Paste Shape leaves behind. Rows that
+    /// take no function offer no paste.
+    #[test]
+    fn a_whole_function_is_copied_from_one_row_and_pasted_onto_another() {
+        let mut grid = Grid::new(2);
+        grid.idle(2);
+        grid.click_at(rightmost_on_row(&grid, "p0_2", "Override Default").center());
+        grid.apply();
+        grid.click_at(rightmost_on_row(&grid, "p0_2", "range:").center());
+        grid.apply();
+        let end = grid.find("end:", 0);
+        grid.click_at(egui::pos2(end.right() + 40.0, end.center().y));
+        grid.type_text("8.0");
+        grid.apply();
+        grid.click_at(rightmost_on_row(&grid, "p0_2", "Range input").center());
+        grid.type_text("random");
+        grid.apply();
+        let copied = RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters[0].animated_parameters[0]
+            .function.clone().unwrap();
+
+        grid.right_click_at(grid.find("p0_2", 0).center());
+        grid.click("Copy Function", 0);
+        assert!(grid.ops.is_empty(), "copying writes nothing");
+
+        // A bitmap (whose functions are its transform rows), an int, a bool.
+        for no_function in ["p0_0", "p0_3", "p0_4"] {
+            grid.right_click_at(grid.find(no_function, 0).center());
+            assert_eq!(grid.count("Paste Function"), 0, "{no_function} takes no function");
+            grid.frame(vec![egui::Event::Key {
+                key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            grid.idle(2);
+        }
+
+        grid.right_click_at(grid.find("p1_2", 0).center());
+        grid.click("Paste Function", 0);
+        grid.apply();
+        let method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+        let pasted = method.parameters.iter().find(|parameter| parameter.parameter_name == "p1_2")
+            .expect("the paste created the parameter");
+        let animated = &pasted.animated_parameters[0];
+        assert_eq!(animated.function.as_ref().unwrap().to_bytes(), copied.to_bytes());
+        assert_eq!(
+            TagFunctionEditor::from_function(animated.function.clone().unwrap()).clamp_range(),
+            Some((2.0, 8.0))
+        );
+        assert_eq!(animated.range_name, "random");
+
+        // The row's menu resets it too, as its Clear button does.
+        grid.right_click_at(grid.find("p1_2", 0).center());
+        grid.click("Reset to default", 0);
+        grid.apply();
+        let method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+        let reset = method.parameters.iter().find(|parameter| parameter.parameter_name == "p1_2")
+            .and_then(|parameter| parameter.animated_parameters.first())
+            .and_then(|animated| animated.function.as_ref());
+        assert!(
+            reset.is_none_or(|function| function.to_bytes() != copied.to_bytes()),
+            "Reset to default undoes the paste"
+        );
     }
 
     #[test]

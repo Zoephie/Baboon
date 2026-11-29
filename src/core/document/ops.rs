@@ -37,6 +37,8 @@ pub(crate) enum H2ShaderParamOp {
         parameter_type_index: i32,
         animation_type_index: i32,
         initial_function_data: Vec<u8>,
+        /// The function's own fields beside its data: [`ShaderOp::wrapper_fields`].
+        wrapper_fields: Vec<ShaderParamInitialField>,
     },
     EditFunctionData {
         block_path: String,
@@ -97,6 +99,10 @@ pub(crate) struct ShaderOp {
     pub(crate) output_type_index: i32,
     /// Hex-encoded initial `mapping_function` blob for `function/data`.
     pub(crate) initial_function_hex: String,
+    /// The function's own fields beside its data (`input name`, `range
+    /// name`, `time period`), set on the new element: a pasted function
+    /// brings them along. A field this tag's layout lacks is skipped.
+    pub(crate) wrapper_fields: Vec<ShaderParamInitialField>,
 }
 
 /// A deferred shader mutation: create a new `parameters[]` element, set its
@@ -124,6 +130,8 @@ pub(crate) struct ShaderParamInitialField {
 pub(crate) struct ShaderParamInitialAnimated {
     pub(crate) output_type_index: i32,
     pub(crate) initial_function_hex: String,
+    /// [`ShaderOp::wrapper_fields`].
+    pub(crate) wrapper_fields: Vec<ShaderParamInitialField>,
 }
 
 #[derive(Clone)]

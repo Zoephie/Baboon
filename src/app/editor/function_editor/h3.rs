@@ -177,7 +177,7 @@ pub(in crate::app) enum ColorTypeChoices {
 }
 
 impl ColorTypeChoices {
-    fn allows(self, kind: ColorGraphType) -> bool {
+    pub(in crate::app) fn allows(self, kind: ColorGraphType) -> bool {
         match self {
             Self::All => true,
             Self::ScalarOnly => kind == ColorGraphType::Scalar,
