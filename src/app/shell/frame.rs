@@ -5318,7 +5318,7 @@ mod tests {
                 },
                 &[
                     "Port Tags",
-                    "Good Tag Compatibility",
+                    "Full Tag Compatibility",
                     "Porting 2 Tags",
                     "1 tag is already here, but has changes - see Conflicts above",
                     "Conflicts",
@@ -10581,6 +10581,42 @@ mod tests {
         let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
         assert!(dialog.copy.conflicts_chosen && dialog.copy.missing_chosen);
         assert!(!dialog.copy.include_missing);
+    }
+
+    /// A tick that adds a line to the summary takes the room from the box
+    /// above it, so ticking on and off leaves the window as tall as it was.
+    #[test]
+    fn ticking_leaves_port_tags_as_tall_as_it_was() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_review(&mut h);
+        h.idle(30);
+        let height = |h: &Harness| {
+            h
+                .ctx
+                .memory(|memory| memory.area_rect(egui::Id::unique("port_tags")))
+                .expect("Port Tags is open")
+                .height()
+        };
+        let before = height(&h);
+        for round in 0..4 {
+            for ticked in [false, true] {
+                let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                dialog.tick_port_tags(["barrel.model"], ticked);
+                // As though its check came back unchanged.
+                dialog.copy.checked_for = Some(dialog.copy_key());
+                h.idle(5);
+                assert_eq!(
+                    h.painted_contains("1 tag unticked, and left out"),
+                    !ticked,
+                    "the summary follows the tick"
+                );
+                let now = height(&h);
+                assert!((now - before).abs() < 1.0, "round {round}: {before} became {now}");
+            }
+        }
     }
 
     /// Port Tags part way through converting another game's tags: 34 of 120

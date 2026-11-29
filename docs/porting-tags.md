@@ -56,7 +56,8 @@ window and its summary use those two words throughout. Its colour says how
 far apart the two games' engines are, taking them in families: Halo CE;
 Halo 2; Halo 3 and ODST; Reach, Halo 4 and H2A multiplayer.
 
-- **Green, Good Tag Compatibility**: the same game, or one family, such as ODST
+- **Green, Full Tag Compatibility** for the same game, and **Good Tag
+  Compatibility** for one family, such as ODST
   into Halo 3. Most tags convert in full.
 - **Amber, Major Engine Differences**: neighbouring families, such as Halo 2
   into Halo 3, and Campaign Evolved with Reach. Baboon converts what it can.

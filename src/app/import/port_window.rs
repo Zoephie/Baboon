@@ -815,7 +815,7 @@ fn compatibility(dialog: &TagImportDialog) -> (Look, &'static str, String) {
     let (look, title, mut text) = match engine_gap(&dialog.source_game, &dialog.target_game) {
         EngineGap::Same => (
             Look::Good,
-            "Good Tag Compatibility",
+            "Full Tag Compatibility",
             format!("Both are {target} tags, so they're copied as they are, with nothing to convert."),
         ),
         EngineGap::Close => (
@@ -1015,8 +1015,26 @@ fn draw_review(
     if losses > 0 {
         tabs.push((PortTab::FieldLosses, "Field Losses", losses, false));
     }
+    // The summary's room, from its last measure and how many bullets it had
+    // then: a bullet added or taken away this frame is allowed for now, so
+    // the box gives up the room rather than the window growing.
+    let left_out = all_ticks.iter().filter(|ticked| !**ticked).count();
+    let bullets = summary_bullets(
+        dialog.copy.review.as_ref(),
+        left_out,
+        complete,
+        losses,
+        cant_port,
+        &target_name,
+    );
     let summary_id = egui::Id::unique("port_tags_summary_room");
-    let summary_room = ui.data(|data| data.get_temp::<f32>(summary_id)).unwrap_or(120.0);
+    // A bullet's height is measured too, from one drawn: a guess a fraction
+    // out would still creep the window taller, tick by tick.
+    let guess = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
+    let (measured, measured_bullets, bullet_height) = ui
+        .data(|data| data.get_temp::<(f32, usize, f32)>(summary_id))
+        .unwrap_or((120.0, 3, guess));
+    let summary_room = measured + (bullets.len() as f32 - measured_bullets as f32) * bullet_height;
     let mut toggles: Vec<(String, bool)> = Vec::new();
     let mut missing_toggles: Vec<(String, bool)> = Vec::new();
     let mut tick_all = None;
@@ -1116,8 +1134,9 @@ fn draw_review(
     gap(ui);
     let top = ui.cursor().top();
     let review = dialog.copy.review.as_ref();
-    let left_out = all_ticks.iter().filter(|ticked| !**ticked).count();
     let updating = dialog.copy.checking;
+    let bullet_count = bullets.len();
+    let mut drawn_height = bullet_height;
     panel(ui, |ui| {
         let porting = review.map_or(0, |review| review.items.len());
         ui.horizontal(|ui| {
@@ -1132,76 +1151,89 @@ fn draw_review(
             }
         });
         ui.add_space(4.0);
-        let mut bullets = Vec::new();
-        let Some(review) = review else {
-            bullets.push("None of these tags can be ported - see Can't Port above".to_owned());
-            for bullet in bullets {
-                ui.label(format!("\u{2022}  {bullet}"));
-            }
-            return;
-        };
-        match review.new_tags() {
-            0 => {}
-            1 => bullets.push("1 new tag".to_owned()),
-            count => bullets.push(format!("{count} new tags")),
-        }
-        if !review.included.is_empty() {
-            bullets.push(format!(
-                "{} of them referenced by the others, from the source",
-                review.included.len()
-            ));
-        }
-        match left_out {
-            0 => {}
-            1 => bullets.push("1 tag unticked, and left out".to_owned()),
-            count => bullets.push(format!("{count} tags unticked, and left out")),
-        }
-        match review.identical() {
-            0 => {}
-            1 => bullets.push("1 tag is already here, but is identical - it will be ignored".to_owned()),
-            count => bullets.push(format!(
-                "{count} tags are already here, but are identical - these will be ignored"
-            )),
-        }
-        match review.clashes() {
-            0 => {}
-            1 => bullets.push("1 tag is already here, but has changes - see Conflicts above".to_owned()),
-            count => bullets.push(format!(
-                "{count} tags are already here, but have changes - see Conflicts above"
-            )),
-        }
-        // Only a conversion counts these; a same-game copy has nothing to
-        // bring across.
-        match complete {
-            0 => {}
-            1 => bullets.push(format!("1 tag converts to {target_name} in full")),
-            count => bullets.push(format!("{count} tags convert to {target_name} in full")),
-        }
-        match losses {
-            0 => {}
-            1 => bullets.push(
-                "1 tag leaves some fields behind - see Field Losses above".to_owned(),
-            ),
-            count => bullets.push(format!(
-                "{count} tags leave some fields behind - see Field Losses above"
-            )),
-        }
-        match cant_port {
-            0 => {}
-            1 => bullets.push("1 tag can't be ported, and is left out - see Can't Port above".to_owned()),
-            count => bullets.push(format!(
-                "{count} tags can't be ported, and are left out - see Can't Port above"
-            )),
-        }
         for bullet in bullets {
-            ui.label(format!("\u{2022}  {bullet}"));
+            let line = ui.label(format!("\u{2022}  {bullet}"));
+            drawn_height = line.rect.height() + ui.spacing().item_spacing.y;
         }
     });
     let room = ui.min_rect().bottom() - top;
-    if (room - summary_room).abs() > 0.5 {
-        ui.data_mut(|data| data.insert_temp(summary_id, room));
+    if (room - summary_room).abs() > 0.5
+        || bullet_count != measured_bullets
+        || (drawn_height - bullet_height).abs() > 0.01
+    {
+        ui.data_mut(|data| data.insert_temp(summary_id, (room, bullet_count, drawn_height)));
         ui.ctx().request_repaint();
     }
+}
+
+/// The summary's bullets: what the port brings, under the choices above.
+fn summary_bullets(
+    review: Option<&CopyReview>,
+    left_out: usize,
+    complete: usize,
+    losses: usize,
+    cant_port: usize,
+    target_name: &str,
+) -> Vec<String> {
+    let mut bullets = Vec::new();
+    let Some(review) = review else {
+        bullets.push("None of these tags can be ported - see Can't Port above".to_owned());
+        return bullets;
+    };
+    match review.new_tags() {
+        0 => {}
+        1 => bullets.push("1 new tag".to_owned()),
+        count => bullets.push(format!("{count} new tags")),
+    }
+    if !review.included.is_empty() {
+        bullets.push(format!(
+            "{} of them referenced by the others, from the source",
+            review.included.len()
+        ));
+    }
+    match left_out {
+        0 => {}
+        1 => bullets.push("1 tag unticked, and left out".to_owned()),
+        count => bullets.push(format!("{count} tags unticked, and left out")),
+    }
+    match review.identical() {
+        0 => {}
+        1 => bullets.push("1 tag is already here, but is identical - it will be ignored".to_owned()),
+        count => bullets.push(format!(
+            "{count} tags are already here, but are identical - these will be ignored"
+        )),
+    }
+    match review.clashes() {
+        0 => {}
+        1 => bullets.push("1 tag is already here, but has changes - see Conflicts above".to_owned()),
+        count => bullets.push(format!(
+            "{count} tags are already here, but have changes - see Conflicts above"
+        )),
+    }
+    // Only a conversion counts these; a same-game copy has nothing to
+    // bring across.
+    match complete {
+        0 => {}
+        1 => bullets.push(format!("1 tag converts to {target_name} in full")),
+        count => bullets.push(format!("{count} tags convert to {target_name} in full")),
+    }
+    match losses {
+        0 => {}
+        1 => bullets.push(
+            "1 tag leaves some fields behind - see Field Losses above".to_owned(),
+        ),
+        count => bullets.push(format!(
+            "{count} tags leave some fields behind - see Field Losses above"
+        )),
+    }
+    match cant_port {
+        0 => {}
+        1 => bullets.push("1 tag can't be ported, and is left out - see Can't Port above".to_owned()),
+        count => bullets.push(format!(
+            "{count} tags can't be ported, and are left out - see Can't Port above"
+        )),
+    }
+    bullets
 }
 
 /// The Field Losses rows of the tags the port takes: one whose converted
