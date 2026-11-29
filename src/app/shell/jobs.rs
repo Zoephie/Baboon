@@ -238,9 +238,6 @@ impl Baboon {
                 WorkerMessage::FolderConversionProgress(progress) => {
                     self.handle_folder_conversion_progress(progress)
                 }
-                WorkerMessage::FolderConversionFinished(report) => {
-                    self.handle_folder_conversion_finished(report, ctx)
-                }
                 WorkerMessage::CacheImportProgress(progress) => {
                     self.handle_cache_import_progress(progress)
                 }
@@ -253,8 +250,24 @@ impl Baboon {
                 WorkerMessage::ImportSourceResolved { input, result } => {
                     self.handle_import_source_resolved(input, result)
                 }
-                WorkerMessage::ImportAnalysisFinished { result, templates } => {
-                    self.handle_import_analysis_finished(result, templates, ctx)
+                WorkerMessage::CopyImportChecked { key, result } => {
+                    self.handle_copy_import_checked(key, result)
+                }
+                WorkerMessage::ConversionStaged { key, result } => {
+                    self.handle_conversion_staged(key, result)
+                }
+                WorkerMessage::ConversionIncluded { key, result } => {
+                    self.handle_conversion_included(key, result)
+                }
+                WorkerMessage::PortedDependenciesFixed(done) => {
+                    self.handle_ported_dependencies_fixed(done, ctx)
+                }
+                WorkerMessage::CopyImportFinished(result) => {
+                    self.handle_copy_import_finished(result, ctx)
+                }
+                WorkerMessage::ImportUndone(result) => {
+                    self.handle_import_undone(result, ctx);
+                    true
                 }
                 WorkerMessage::UnitWeaponsListed {
                     stamp,
@@ -466,7 +479,7 @@ mod tests {
         std::fs::create_dir_all(root.join("tags")).unwrap();
         let mut app = Baboon::for_test();
         loose_kit(&mut app, &root.join("tags"));
-        app.open_tag_import_dialog(None);
+        app.open_port_tags_dialog(None);
         let dialog = app
             .dialogs
             .get_mut::<TagImportDialog>()

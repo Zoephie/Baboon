@@ -45,6 +45,10 @@ impl Baboon {
         else {
             return;
         };
+        if !lexical_normalize_path(&destination_parent).starts_with(lexical_normalize_path(&root)) {
+            self.picked_outside_kit(&destination_parent, &[source], !move_folder);
+            return;
+        }
         let job_label = if move_folder {
             format!("Moving {label}")
         } else {
@@ -74,6 +78,7 @@ impl Baboon {
         move_folder: bool,
         job_label: String,
     ) {
+        self.forget_import_undo();
         let merge_context = new_name.is_none().then(|| self.new_merge_context());
         let names = self.model.names().clone();
         let existing_all_entries = self
@@ -464,7 +469,7 @@ impl Baboon {
         let root = lexical_normalize_path(&root);
         let destination_parent = lexical_normalize_path(&destination_parent);
         if !destination_parent.starts_with(&root) {
-            self.model.status = "Choose a destination inside the loaded tags folder".to_owned();
+            self.picked_outside_kit(&destination_parent, std::slice::from_ref(path), false);
             return;
         }
         let folder_rel =
@@ -495,6 +500,8 @@ impl Baboon {
         let stamp = self.model.kit_stamp();
         let tx = self.tx.clone();
         let job_label = job_label.to_owned();
+        // A new file operation: the last import can no longer be undone.
+        self.forget_import_undo();
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
             label: job_label.clone(),
             phase: "Preparing".to_owned(),
@@ -2312,6 +2319,109 @@ mod tests {
         assert!(!kit.path("objects\\props\\crate2.render_model").exists());
         assert_eq!(render_reference(&kit, USER).as_deref(), Some("objects\\props\\crate"), "no referrer rewritten");
         assert_eq!(fs::read(&broken).unwrap(), bytes, "the broken tag is untouched");
+    }
+
+    /// A tag Baboon can't read at all (the index never had it) whose raw
+    /// bytes name the moving tag stops the rename: a move would leave it
+    /// pointing at the old place.
+    #[test]
+    fn an_unreadable_tag_that_names_the_moving_tag_stops_the_rename() {
+        let kit = kit("refactor-unreadable-names-it");
+        let mode = group_tag("halo3_mcc", "render_model");
+        kit.write_mcc("levels\\test\\broken", "model", |tag| {
+            set_reference(tag, "render model", mode, "objects\\props\\crate");
+        });
+        let entries = kit.entries();
+        let mut index = kit.index();
+        let broken = kit.path("levels\\test\\broken.model");
+        let mut bytes = fs::read(&broken).unwrap();
+        bytes.extend_from_slice(b"not part of the tag");
+        fs::write(&broken, &bytes).unwrap();
+        index.clear_tag(&kit.key("levels\\test\\broken.model"));
+        let entry = entries
+            .iter()
+            .find(|entry| entry.display_path == RENDER)
+            .unwrap()
+            .clone();
+        let (tx, _rx) = std::sync::mpsc::channel();
+
+        let error = run_tag_rename_job(
+            kit.root.clone(),
+            entry,
+            "objects\\props\\crate2".to_owned(),
+            "Renaming tag".to_owned(),
+            kit.names(),
+            Some(GameId::Halo3),
+            entries,
+            Some(index),
+            &tx,
+        )
+        .err()
+        .expect("refused");
+
+        assert!(
+            error.contains("can't read") && error.contains(r"levels\test\broken.model"),
+            "{error}"
+        );
+        assert!(kit.path(RENDER).is_file(), "the tag stays put");
+        assert!(!kit.path("objects\\props\\crate2.render_model").exists());
+        assert_eq!(fs::read(&broken).unwrap(), bytes, "the broken tag is untouched");
+    }
+
+    /// A tag Baboon can't read that doesn't name the moving tag is skipped:
+    /// one bad tag elsewhere in the kit doesn't block every move.
+    #[test]
+    fn an_unreadable_tag_that_names_nothing_moved_does_not_stop_the_rename() {
+        let kit = kit("refactor-unrelated-unreadable");
+        kit.write_mcc("levels\\test\\unrelated", "model", |_| {});
+        let entries = kit.entries();
+        let index = kit.index();
+        // Corrupted after indexing, as above, and forgotten by the index, as
+        // a tag that never read would be.
+        let broken = kit.path("levels\\test\\unrelated.model");
+        let mut bytes = fs::read(&broken).unwrap();
+        bytes.extend_from_slice(b"not part of the tag");
+        fs::write(&broken, &bytes).unwrap();
+        let mut index = index;
+        index.clear_tag(&kit.key("levels\\test\\unrelated.model"));
+        let entry = entries
+            .iter()
+            .find(|entry| entry.display_path == RENDER)
+            .unwrap()
+            .clone();
+        assert!(
+            entries.iter().any(|entry| entry.display_path == r"levels\test\unrelated.model"),
+            "the broken tag is listed"
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        let result = run_tag_rename_job(
+            kit.root.clone(),
+            entry,
+            "objects\\props\\crate2".to_owned(),
+            "Renaming tag".to_owned(),
+            kit.names(),
+            Some(GameId::Halo3),
+            entries,
+            Some(index),
+            &tx,
+        );
+
+        assert!(result.is_ok(), "{:?}", result.err());
+        assert!(kit.path("objects\\props\\crate2.render_model").is_file());
+        assert_eq!(render_reference(&kit, USER).as_deref(), Some("objects\\props\\crate2"));
+        assert_eq!(fs::read(&broken).unwrap(), bytes, "the broken tag is untouched");
+        let lines: Vec<_> = rx
+            .try_iter()
+            .filter_map(|message| match message {
+                WorkerMessage::TerminalLine(line) => Some(line),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            lines.iter().any(|line| line.contains("Skipped 1 tag(s)") && line.contains("unrelated.model")),
+            "{lines:?}"
+        );
     }
 
     #[test]

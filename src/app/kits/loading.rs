@@ -44,10 +44,13 @@ impl Baboon {
         // but completion must not select a workspace tab or dismiss Home.
         let focused = self.model.active_kit_id();
         self.model.active = index;
+        let loaded = result.is_ok();
         let repaint = self.install_source_load_result(kit, result, recent_path, ctx);
         if let Some(index) = self.model.kit_index(focused) {
             self.model.active = index;
         }
+        // Copy to Another Kit opened this kit: its Import Tags follows.
+        self.continue_copy_into_kit(kit, loaded, ctx);
         // Session restore is an explicit focus plan, applied only once all
         // restored workspaces have settled, rather than on each arriving load.
         self.settle_restored_kit(kit);

@@ -6,6 +6,22 @@ that picking one up does not mean rediscovering it first.
 
 ---
 
+## Port Tags: show exactly what was ported
+
+**What is missing:** after a port, the folder tab at the destination
+selects one level deep: the tags that landed directly there and the
+subfolders holding the rest. A subfolder that already held other tags is
+selected whole, so a bulk action on the selection takes those too. A Tree
+view tab already open there gets no selection, as Tree view selects one
+row at a time. Neither shows every ported tag on its own.
+
+**What implementing it involves:** a "Show ported tags" button in the Tags
+Ported window, opening a folder tab filtered to exactly the landed tags
+(as search results are, across subfolders), so each is listed and can be
+acted on in bulk. `copy.landed` already holds every landed path.
+
+---
+
 ## Model Preview: an imposter's own lighting and pose (Reach, Halo 2 Anniversary)
 
 **What is missing:** each imposter vertex carries a BRDF (`raw imposter

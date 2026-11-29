@@ -265,6 +265,15 @@
           ]
         },
         {
+          "title": "Porting Tags",
+          "blocks": [
+            {
+              "kind": "markdown",
+              "file": "porting-tags.md"
+            }
+          ]
+        },
+        {
           "title": "Strings Editor",
           "blocks": [
             {

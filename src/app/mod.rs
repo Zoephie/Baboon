@@ -432,7 +432,11 @@ impl Baboon {
                 def_docs_cache: HashMap::new(),
             },
             import: ImportFeature {
-                native_template_cache: None,
+                pending_copy: None,
+                undo: None,
+                undoing: false,
+                undo_lost: false,
+                undo_held: None,
             },
             tag_ops: TagOpsFeature {
                 container_duplicate_running: HashSet::new(),

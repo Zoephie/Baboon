@@ -50,6 +50,19 @@ pub(in crate::app) enum BrowserAction {
     ImportTagsIntoLooseFolder {
         rel_path: PathBuf,
     },
+    /// Port to Another Kit: this loose tag or folder, into another kit of
+    /// the same game, through that kit's Port Tags. Relative to the tags
+    /// folder, or a tag's own file on disk.
+    CopyToAnotherKit {
+        rel_path: PathBuf,
+    },
+    /// A tag or folder of kit `from`, at `source` on disk, dropped on
+    /// `folder` (relative) of this kit: copied in through Import Tags.
+    CopyFromKit {
+        from: KitId,
+        source: PathBuf,
+        folder: PathBuf,
+    },
     /// Show this loose folder in File Explorer. Loose only: a container folder
     /// is a path inside a pak, with no directory to open.
     OpenLooseFolderInExplorer {
@@ -180,6 +193,10 @@ pub(in crate::app) struct FolderBrowserState {
     pub(in crate::app) search_folders: SearchFolders,
     /// View → Expand All (true) or Collapse All (false), for the next draw.
     pub(in crate::app) open_all: Option<bool>,
+    /// Rows to select once the listing has them, by their keys'
+    /// [`key_identity`](crate::core::tag_key::key_identity): what an import
+    /// just added, which the kit's index may not list until it refreshes.
+    pub(in crate::app) select_when_listed: Option<HashSet<String>>,
     pub(in crate::app) date_cache: FolderDateCache,
     pub(in crate::app) table_layout: FolderTableLayout,
     pub(in crate::app) search_scope: BrowserSearchScope,

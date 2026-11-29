@@ -32,6 +32,19 @@ pub(crate) fn is_within(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with(SEPARATOR))
 }
 
+/// Whether `path` stays inside the folder it is relative to, on every host:
+/// no `.` or `..` segment, nothing that names a drive (`C:`) or starts at a
+/// root, and no `/`, which macOS and Linux would split on. Everything that
+/// turns a typed or read tag path into a file to write checks this first.
+pub(crate) fn stays_inside(path: &str) -> bool {
+    !path.starts_with(SEPARATOR)
+        && !path.starts_with('/')
+        && segments(path).all(|segment| {
+            let trimmed = segment.trim();
+            trimmed != "." && trimmed != ".." && !segment.contains([':', '/'])
+        })
+}
+
 /// A tag path's last segment: `objects\props\crate` is `crate`.
 pub(crate) fn name(path: &str) -> &str {
     path.rsplit_once(SEPARATOR).map_or(path, |(_, name)| name)
@@ -91,6 +104,25 @@ pub(crate) fn from_input(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_path_that_climbs_names_a_drive_or_starts_at_a_root_leaves_its_folder() {
+        assert!(stays_inside("objects\\weapons\\rifle.weapon"));
+        assert!(stays_inside("sky_1.0.weapon"));
+        assert!(stays_inside(""));
+        for escaping in [
+            "..\\..\\evil",
+            "objects\\..\\..\\evil",
+            "objects\\ .. \\evil",
+            ".\\objects",
+            "C:\\evil",
+            "\\evil",
+            "/evil",
+            "objects/../evil",
+        ] {
+            assert!(!stays_inside(escaping), "{escaping}");
+        }
+    }
 
     #[test]
     fn a_tag_path_splits_on_backslash_only() {

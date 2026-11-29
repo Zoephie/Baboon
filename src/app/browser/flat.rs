@@ -262,6 +262,24 @@ pub(super) fn draw(
     let rows = &listing.1.rows;
     let nodes = &listing.1.nodes;
     pane.selection.rows = listing.1.selection_rows.clone();
+    // An import's tags, selected once the refreshed index lists them. The
+    // index is replaced whole, so the first listing holding any holds all.
+    if let Some(wanted) = &pane.select_when_listed {
+        let listed: Vec<String> = pane
+            .selection
+            .rows
+            .iter()
+            .filter(|row| wanted.contains(&crate::core::tag_key::key_identity(&row.0)))
+            .map(|row| row.0.clone())
+            .collect();
+        if !listed.is_empty() {
+            pane.selection.clear();
+            pane.selection.anchor = listed.first().cloned();
+            pane.selection.focus = listed.first().cloned();
+            pane.selection.keys = listed.into_iter().collect();
+            pane.select_when_listed = None;
+        }
+    }
     pane.selection.retain_rows();
     begin_multi(ui, pane_key, kit, &pane.selection, false);
     // Whether drops may change this kit's files.
@@ -661,6 +679,33 @@ mod tests {
         kit.write_mcc("src/inside", "model", |_| {});
         kit
     }
+    #[test]
+    fn rows_waiting_to_be_selected_are_selected_once_listed() {
+        use crate::core::tag_key::{file_entry_key, key_identity};
+        let kit = drag_kit("flat-select-when-listed");
+        let mut h = Harness::new(&kit);
+        let alpha = file_entry_key(&kit.path("alpha.model"));
+        let src = folder_pane_key(Path::new("src"));
+        let pane = h.pane.clone();
+        let kit_id = h.app.model.active_kit_id();
+        // Asked for in another letter case, as a typed destination may be,
+        // and with a row the listing doesn't have yet.
+        h.app.views[kit_id].browser.folder_browsers.get_mut(&pane).unwrap().select_when_listed =
+            Some(
+                [alpha.to_uppercase(), src.clone(), "file:not-listed-yet.model".to_owned()]
+                    .iter()
+                    .map(|key| key_identity(key))
+                    .collect(),
+            );
+        h.frame(Vec::new());
+        let selected = h.selected().keys.clone();
+        assert_eq!(selected, [alpha, src].into_iter().collect());
+        assert!(
+            h.app.views[kit_id].browser.folder_browsers[&pane].select_when_listed.is_none(),
+            "selected once, so later clicks are the user's own"
+        );
+    }
+
     #[test]
     fn dragging_a_folder_onto_another_moves_it_there() {
         let kit = drag_kit("flat-drag-folder");
