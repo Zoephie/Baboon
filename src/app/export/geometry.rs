@@ -1970,7 +1970,7 @@ mod tests {
                     target,
                 )
                 .expect("extract animations");
-                let files: Vec<PathBuf> = ["jmm", "jma", "jmt", "jmz", "jmo", "jmr", "jmw"]
+                let files: Vec<PathBuf> = ["jmm", "jma", "jmt", "jmz", "jmo", "jmox", "jmr", "jmrx", "jmw"]
                     .iter()
                     .flat_map(|ext| files_with_extension(&out, ext))
                     .collect();
@@ -1988,6 +1988,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A replacement that carries `object-space parent nodes` extracts as
+    /// `.JMRX`, the only extension tool rebuilds that block from; one without
+    /// stays `.JMR`.
+    #[test]
+    fn replacements_with_object_space_parents_extract_as_jmrx() {
+        let rel = "objects/characters/masterchief/masterchief.model_animation_graph";
+        let Some(root) = kit_tag(crate::core::test_kits::h3ek_tags(), rel) else {
+            return;
+        };
+        let out = fresh_dir("baboon_extract_jmrx");
+        extract_animations_for_entry(
+            &loose_source(&root, "halo3_mcc"),
+            &entry_for(&root, rel, b"jmad"),
+            &out,
+            Game::Halo3,
+        )
+        .expect("extract animations");
+        let names = |ext| -> Vec<String> {
+            files_with_extension(&out, ext)
+                .iter()
+                .map(|file| file.file_stem().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        let (jmrx, jmr) = (names("jmrx"), names("jmr"));
+        assert!(
+            jmrx.iter().any(|name| name == "combat pistol ne reload_1"),
+            "the pistol reload has object-space parents: {jmrx:?}"
+        );
+        assert!(!jmr.is_empty(), "a replacement without them stays JMR");
     }
 
     // Right-click → Extract → particle geometry actually extracts.
