@@ -10783,6 +10783,7 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
     fn app_shots_of_the_disk_banner() {

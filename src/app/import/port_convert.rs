@@ -774,7 +774,7 @@ mod tests {
         let staged = dialog(&app).staged().expect("staged for this source");
         assert!(staged.cant_port.is_empty(), "{}", staged.cant_port.iter().map(|row| row.why.as_str()).collect::<Vec<_>>().join("; "));
         let picked = staged.picked.clone().expect("the weapon converted");
-        assert!(picked.join("weapons\\rifle\\rifle.weapon").is_file());
+        assert!(picked.join(tag_path::to_relative("weapons\\rifle\\rifle.weapon")).is_file());
         let staging = staged.dir.to_path_buf();
 
         app.check_copy_import();

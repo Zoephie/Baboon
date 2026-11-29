@@ -41,6 +41,10 @@ pub(in crate::app) struct CopyImport {
     /// Set by the lock's Cancel while copying: the worker stops and rolls
     /// back.
     pub(in crate::app) cancel: Option<Arc<MergeControl>>,
+    /// Tests only: the port's worker waits here before it starts, so a test
+    /// can press Cancel while it's under way however fast the machine is.
+    #[cfg(test)]
+    pub(in crate::app) hold: Option<Arc<std::sync::Barrier>>,
     /// What the finished import did, in one line.
     pub(in crate::app) summary: Option<String>,
     /// The finished import can still be undone (see `undo_import`).
@@ -707,6 +711,8 @@ impl Baboon {
         let previous = self.import.undo.take();
         self.forget_import_undo();
         self.import.undo_held = previous;
+        #[cfg(test)]
+        let hold = self.dialogs.get_mut::<TagImportDialog>().and_then(|dialog| dialog.copy.hold.take());
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.copy.applying = true;
             dialog.copy.cancel = Some(cancel);
@@ -722,6 +728,10 @@ impl Baboon {
         self.model.status = "Porting tags".to_owned();
         self.spawn_job(
             move || {
+                #[cfg(test)]
+                if let Some(hold) = hold {
+                    hold.wait();
+                }
                 WorkerMessage::CopyImportFinished(apply_copy_import(
                     &root,
                     planned,
@@ -1838,9 +1848,12 @@ mod tests {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
         review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        let hold = Arc::new(std::sync::Barrier::new(2));
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().copy.hold = Some(hold.clone());
         app.begin_tag_import();
         // Before the worker gets to its first tag.
         dialog(&app).copy.cancel.as_ref().unwrap().cancel();
+        hold.wait();
         pump_until(&mut app, "the import", |app| !dialog(app).copy.applying);
         assert!(app.tag_ops.folder_refactor.is_none());
         assert!(dialog(&app).error.as_deref().is_some_and(|error| error.contains("cancelled")));

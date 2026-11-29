@@ -640,7 +640,7 @@ mod tests {
         let (source, destination) =
             (source_kit(), LooseKit::new("into-kit-destination", "halo3_mcc"));
         let mut app = two_kits(&source, &destination);
-        app.open_copy_to_kit(Path::new("objects\\props"));
+        app.open_copy_to_kit(&tag_path::to_relative("objects\\props"));
         assert!(app.dialogs.get::<CopyToKitDialog>().is_some());
         let target = KitTarget::Open(app.model.kits[1].id);
         let from = app.model.kits[0].id;

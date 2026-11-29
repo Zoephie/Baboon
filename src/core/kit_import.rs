@@ -495,8 +495,13 @@ mod tests {
         fn new() -> Self {
             Self(crate::core::test_kits::unique_temp_dir("kit-import"))
         }
+        /// `rel`, with `\` between its folders as tag paths have, under the
+        /// temp folder on every host.
+        fn at(&self, rel: &str) -> PathBuf {
+            self.0.join(tag_path::to_relative(rel))
+        }
         fn write(&self, rel: &str, bytes: &[u8]) -> PathBuf {
-            let path = self.0.join(rel);
+            let path = self.at(rel);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, bytes).unwrap();
             path
@@ -521,9 +526,9 @@ mod tests {
     fn a_folder_inside_a_tags_folder_is_measured_from_it() {
         let folders = Folders::new();
         folders.write("download\\tags\\objects\\rifle\\rifle.weapon", b"x");
-        let picked = folders.0.join("download\\tags\\objects\\rifle");
+        let picked = folders.at("download\\tags\\objects\\rifle");
         let layout = source_layout(&picked, &[]);
-        assert_eq!(layout.tags_root, folders.0.join("download\\tags"));
+        assert_eq!(layout.tags_root, folders.at("download\\tags"));
         assert_eq!(layout.picked_rel(), "objects\\rifle");
     }
 
@@ -532,8 +537,8 @@ mod tests {
         let folders = Folders::new();
         folders.write("package\\Tags\\objects\\rifle.weapon", b"x");
         folders.write("package\\data\\objects\\rifle.tif", b"x");
-        let layout = source_layout(&folders.0.join("package"), &[]);
-        assert_eq!(layout.tags_root, folders.0.join("package\\Tags"));
+        let layout = source_layout(&folders.at("package"), &[]);
+        assert_eq!(layout.tags_root, folders.at("package\\Tags"));
         assert_eq!(layout.picked, layout.tags_root);
         assert_eq!(layout.picked_rel(), "");
     }
@@ -542,8 +547,8 @@ mod tests {
     fn a_configured_kit_wins_over_a_folder_merely_called_tags() {
         let folders = Folders::new();
         folders.write("kit\\tags\\levels\\tags\\a.scenario", b"x");
-        let picked = folders.0.join("kit\\tags\\levels\\tags");
-        let kit = folders.0.join("kit\\tags");
+        let picked = folders.at("kit\\tags\\levels\\tags");
+        let kit = folders.at("kit\\tags");
         assert_eq!(source_layout(&picked, std::slice::from_ref(&kit)).tags_root, kit);
         // Without the kit, the closest `tags` folder is the picked one itself.
         assert_eq!(source_layout(&picked, &[]).tags_root, picked);
@@ -553,7 +558,7 @@ mod tests {
     fn a_loose_folder_keeps_its_own_name() {
         let folders = Folders::new();
         folders.write("downloads\\cool_rifle\\rifle.weapon", b"x");
-        let layout = source_layout(&folders.0.join("downloads\\cool_rifle"), &[]);
+        let layout = source_layout(&folders.at("downloads\\cool_rifle"), &[]);
         assert_eq!(layout.picked_rel(), "cool_rifle");
     }
 
@@ -579,10 +584,10 @@ mod tests {
     #[test]
     fn clashes_are_sorted_into_new_identical_differing_and_folder() {
         let folders = Folders::new();
-        let kit = folders.0.join("kit\\tags");
+        let kit = folders.at("kit\\tags");
         folders.write("kit\\tags\\objects\\same.weapon", b"same");
         folders.write("kit\\tags\\objects\\Other.weapon", b"old");
-        fs::create_dir_all(kit.join("objects\\folder.weapon")).unwrap();
+        fs::create_dir_all(kit.join(tag_path::to_relative("objects\\folder.weapon"))).unwrap();
         let tags = vec![
             tag(&folders, "objects\\new.weapon", b"new"),
             tag(&folders, "objects\\same.weapon", b"same"),
@@ -608,7 +613,7 @@ mod tests {
     #[test]
     fn a_plan_waits_for_every_clash_then_follows_each_choice() {
         let folders = Folders::new();
-        let kit = folders.0.join("kit\\tags");
+        let kit = folders.at("kit\\tags");
         folders.write("kit\\tags\\a\\replace.weapon", b"old");
         folders.write("kit\\tags\\a\\skip.weapon", b"old");
         folders.write("kit\\tags\\a\\keep.weapon", b"old");
@@ -764,7 +769,7 @@ mod tests {
     #[test]
     fn keep_both_never_takes_a_name_another_incoming_tag_will_use() {
         let folders = Folders::new();
-        let kit = folders.0.join("kit\\tags");
+        let kit = folders.at("kit\\tags");
         fs::create_dir_all(&kit).unwrap();
         let reserved = HashSet::from([key_identity("a\\rifle_2.weapon")]);
         assert_eq!(
