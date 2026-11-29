@@ -275,11 +275,19 @@ taken out and replaced tags are put back, so a package is never half
 installed. A replaced tag that changed after the review stops the port before
 anything is written.
 
+## While it runs
+
+**Port** closes Port Tags and locks Baboon, as a folder move does, until the
+tags have landed. A progress bar shows the tags being copied, then their
+references being fixed. **Cancel** stops the port and takes out every tag it
+ported so far, and Port Tags comes back with your choices as they were.
+
 ## Afterwards
 
-The window shows what the port did, such as "142 copied · 3 replaced (in
-recovery folder) · 2 already here", or "converted" for another game's
-tags. A folder tab opens at the destination,
+The **Tags Ported** window shows what the port did, such as "142 copied · 3
+replaced (in recovery folder) · 2 already here", or "converted" for another
+game's tags. It doesn't lock Baboon, so you can look at the ported tags
+before deciding whether to undo. A folder tab opens at the destination,
 or comes forward if one is already open there, with the ported tags
 selected.
 

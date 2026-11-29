@@ -94,8 +94,7 @@ impl Baboon {
                     .filter(|dialog| dialog.kit == kit)
                 {
                     dialog.copy.can_undo = false;
-                    dialog.copy.summary =
-                        Some("Port undone".to_owned());
+                    dialog.copy.summary = Some(PORT_UNDONE.to_owned());
                     dialog.error = None;
                 }
                 if self.model.kit_index(kit).is_some() {

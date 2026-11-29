@@ -51,6 +51,15 @@ fn gap(ui: &mut Ui) {
 }
 
 pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
+    // While the tags are written, the app-wide lock shows the progress and
+    // Cancel; the window comes back if the port is cancelled or fails.
+    if dialog.copy.applying {
+        return true;
+    }
+    // Once it has run, a window of its own says what it did.
+    if dialog.copy.summary.is_some() {
+        return show_ported(dialog, cx);
+    }
     let ctx = cx.egui;
     let mut open = true;
     let mut action = None;
@@ -885,11 +894,6 @@ fn draw_review(
     busy: bool,
     footer_room: f32,
 ) {
-    if let Some(summary) = dialog.copy.summary.clone() {
-        gap(ui);
-        draw_done(ui, dialog, &summary, busy);
-        return;
-    }
     if dialog.copy.staging.is_some() || dialog.is_including() {
         let what = if dialog.is_including() { "the tags they reference" } else { "the tags" };
         gap(ui);
@@ -1755,67 +1759,126 @@ const LOSS_FIELD_INSET: f32 = 26.0;
 /// A lost field's row: [`ROW_HEIGHT`], as the list scrolls by whole rows.
 const LOSS_FIELD_HEIGHT: f32 = ROW_HEIGHT;
 
-/// After the port: what it did, Undo, and Fix Dependencies of Ported Tags
-/// while references are left missing.
-fn draw_done(ui: &mut Ui, dialog: &mut TagImportDialog, summary: &str, busy: bool) {
-    panel(ui, |ui| {
-        ui.label(RichText::new("\u{2714} Ported").strong().color(match_tick()));
-        ui.label(summary);
-        // Undo doesn't last: say so while it is offered.
-        if dialog.copy.can_undo {
-            ui.label(
-                RichText::new(
-                    "You can undo this port (here or in the Edit menu) until your next file \
-                     change, or until Baboon closes.",
-                )
-                .small()
-                .color(subtle_dark()),
+/// After the port, in place of Port Tags: what it did, Undo Port, and Fix
+/// Dependencies of Ported Tags while references are left missing. It
+/// doesn't block the app, so the ported tags can be looked at before
+/// deciding to undo.
+fn show_ported(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
+    let ctx = cx.egui;
+    let summary = dialog.copy.summary.clone().unwrap_or_default();
+    let undone = summary == PORT_UNDONE;
+    let busy = dialog.copy.fixing;
+    let mut open = true;
+    let mut close = false;
+    egui::Window::new("Tags Ported")
+        .id(egui::Id::unique("port_tags_done"))
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .frame(egui::Frame::window(&ctx.global_style()))
+        .default_width(window_width(ctx, 480.0))
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            crate::app::search::draw_icon_window_header(
+                ui,
+                if undone { "Port Undone" } else { "Tags Ported" },
+                ButtonIcon::Port,
+                &mut open,
             );
-        }
-        ui.add_space(6.0);
-        ui.horizontal_wrapped(|ui| {
-            if dialog.copy.can_undo
-                && icon_text_button(ui, ButtonIcon::Undo, "Undo Port", !busy)
-                    .on_hover_text(
-                        "Take this port back: the tags it added are removed and any it replaced \
-                         are put back. Also in the Edit menu, until another file operation starts.",
-                    )
-                    .clicked()
-            {
-                dialog.copy.undo_requested = true;
-            }
-            let wanted = dialog.copy.missing_after > 0 && !dialog.copy.landed.is_empty();
-            if wanted
-                && dialog.copy.fixed.is_none()
-                && icon_text_button(ui, ButtonIcon::Find, "Fix Dependencies of Ported Tags", !busy)
-                    .on_hover_text(
-                        "Point each missing reference at a tag of the same name and type \
-                         elsewhere in this kit, where there is exactly one. Undo Port takes \
-                         this back too.",
-                    )
-                    .clicked()
-            {
-                dialog.copy.fix_requested = true;
-            }
-            if dialog.copy.fixing {
-                ui.spinner();
-                ui.label(RichText::new("Fixing dependencies...").small().color(subtle_dark()));
-                ui.ctx().request_repaint();
-            }
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(BODY_INSET, 0))
+                .show(ui, |ui| {
+                    gap(ui);
+                    if undone {
+                        ui.label(
+                            "The tags it added were taken out, and any it replaced were put back.",
+                        );
+                    } else {
+                        ui.label(RichText::new("\u{2714} Ported").strong().color(match_tick()));
+                        ui.label(&summary);
+                    }
+                    // Undo doesn't last: say so while it is offered.
+                    if dialog.copy.can_undo {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "You can undo this port (here or in the Edit menu) until your \
+                                 next file change, or until Baboon closes.",
+                            )
+                            .small()
+                            .color(subtle_dark()),
+                        );
+                    }
+                    if let Some(fixed) = dialog.copy.fixed.as_ref() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(fixed).small().color(subtle_dark()));
+                    }
+                    if let Some(error) = dialog.error.as_ref() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(error).color(error_text()));
+                    }
+                });
+            ui.add_space(FOOTER_GAP);
+            popup_footer(ui, |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_text_button(ui, ButtonIcon::Clear, "Close", !busy).clicked() {
+                        close = true;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if dialog.copy.can_undo
+                            && icon_text_button(ui, ButtonIcon::Undo, "Undo Port", !busy)
+                                .on_hover_text(
+                                    "Take this port back: the tags it added are removed and any \
+                                     it replaced are put back. Also in the Edit menu, until \
+                                     another file operation starts.",
+                                )
+                                .clicked()
+                        {
+                            dialog.copy.undo_requested = true;
+                        }
+                        let wanted = dialog.copy.missing_after > 0 && !dialog.copy.landed.is_empty();
+                        if wanted
+                            && !undone
+                            && dialog.copy.fixed.is_none()
+                            && icon_text_button(
+                                ui,
+                                ButtonIcon::FixDependencies,
+                                "Fix Dependencies of Ported Tags",
+                                !busy,
+                            )
+                            .on_hover_text(
+                                "Point each missing reference at a tag of the same name and \
+                                 type elsewhere in this kit, where there is exactly one. Undo \
+                                 Port takes this back too.",
+                            )
+                            .clicked()
+                        {
+                            dialog.copy.fix_requested = true;
+                        }
+                        if busy {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Fixing dependencies...").small().color(subtle_dark()),
+                            );
+                            ui.ctx().request_repaint();
+                        }
+                    });
+                });
+            });
         });
-        if let Some(fixed) = dialog.copy.fixed.as_ref() {
-            ui.label(RichText::new(fixed).small().color(subtle_dark()));
-        }
-    });
+    if std::mem::take(&mut dialog.copy.undo_requested) {
+        cx.send(ImportCommand::UndoImport);
+    }
+    if std::mem::take(&mut dialog.copy.fix_requested) {
+        cx.send(ImportCommand::FixPortedDependencies);
+    }
+    (open && !close) || busy
 }
 
 /// Why Port can't run yet, if it can't.
 fn port_blocked(dialog: &TagImportDialog, current: bool) -> Option<String> {
     if !current {
         return Some("Choose the tags to port first".to_owned());
-    }
-    if dialog.copy.summary.is_some() {
-        return Some("Ported. Choose other tags or another destination to port again".to_owned());
     }
     if dialog.is_conversion() {
         if !dialog.conversion_supported() {
@@ -1869,21 +1932,7 @@ fn footer(
 ) {
     let blocked = port_blocked(dialog, current);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if dialog.copy.applying {
-            if icon_text_button(ui, ButtonIcon::Clear, "Cancel", true)
-                .on_hover_text("Stops, and takes out every tag ported so far")
-                .clicked()
-            {
-                *action = Some(ImportDialogAction::CancelCopy);
-            }
-        } else if icon_text_button(
-            ui,
-            ButtonIcon::Clear,
-            if dialog.copy.summary.is_some() { "Close" } else { "Cancel" },
-            !busy,
-        )
-        .clicked()
-        {
+        if icon_text_button(ui, ButtonIcon::Clear, "Cancel", !busy).clicked() {
             *action = Some(ImportDialogAction::Close);
         }
         if icon_text_button(ui, ButtonIcon::Port, "Port", blocked.is_none() && !busy)
@@ -1891,11 +1940,6 @@ fn footer(
             .clicked()
         {
             *action = Some(ImportDialogAction::Port);
-        }
-        if dialog.copy.applying {
-            ui.spinner();
-            ui.label(RichText::new("Porting...").color(subtle_dark()).small());
-            ui.ctx().request_repaint();
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             // Why Port is greyed out; the box says what it will do.

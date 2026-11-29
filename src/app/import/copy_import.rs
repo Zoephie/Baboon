@@ -15,6 +15,15 @@ use crate::core::kit_import::{
 };
 use crate::core::recovery::{self, RecoveryOrigin};
 use crate::core::tag_key::{file_entry_key, key_identity};
+use crate::app::shell::{FolderRefactorProgress, FolderRefactorUiState};
+use crate::app::tag_ops::folder_merge_review::MergeControl;
+
+/// The lock's title while a port runs. The lock is the folder operations'
+/// one, so nothing can edit, save or reload the kit meanwhile; this title
+/// gives it the port's icon and wording.
+pub(in crate::app) const PORT_LOCK_TITLE: &str = "Porting Tags";
+/// The finished port's summary once Undo Port has taken it back.
+pub(in crate::app) const PORT_UNDONE: &str = "Port undone";
 
 /// The copy half of [`TagImportDialog`]: used when the source is already the
 /// kit's game.
@@ -28,8 +37,9 @@ pub(in crate::app) struct CopyImport {
     pub(in crate::app) checked_for: Option<CopyKey>,
     pub(in crate::app) checking: bool,
     pub(in crate::app) applying: bool,
-    /// Set by Cancel while copying: the worker stops and rolls back.
-    pub(in crate::app) cancel: Option<Arc<AtomicBool>>,
+    /// Set by the lock's Cancel while copying: the worker stops and rolls
+    /// back.
+    pub(in crate::app) cancel: Option<Arc<MergeControl>>,
     /// What the finished import did, in one line.
     pub(in crate::app) summary: Option<String>,
     /// The finished import can still be undone (see `undo_import`).
@@ -587,8 +597,9 @@ impl Baboon {
             .collect();
         let game = self.model.kits[kit].source.as_ref().and_then(|source| source.game);
         let recovery = self.loose_recovery_context(kit);
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::new(MergeControl::default());
         let job_cancel = cancel.clone();
+        let progress_tx = self.tx.clone();
         // A new file operation: once it writes, the last import can no
         // longer be undone. Until then its Undo is set aside, to hand back if
         // this port writes nothing.
@@ -600,6 +611,13 @@ impl Baboon {
             dialog.copy.cancel = Some(cancel);
             dialog.error = None;
         }
+        // The whole window locks while the tags are written, as for a folder
+        // move: an edit, save or reload meanwhile would race the port.
+        self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            label: PORT_LOCK_TITLE.to_owned(),
+            phase: "Getting ready".to_owned(),
+            progress: Some(0.0),
+        });
         self.model.status = "Porting tags".to_owned();
         self.spawn_job(
             move || {
@@ -610,7 +628,16 @@ impl Baboon {
                     &groups,
                     game,
                     recovery,
-                    &|| job_cancel.load(std::sync::atomic::Ordering::SeqCst),
+                    &|| job_cancel.cancelled(),
+                    &|phase, progress| {
+                        let _ = progress_tx.send(WorkerMessage::FolderRefactorProgress(
+                            FolderRefactorProgress {
+                                label: PORT_LOCK_TITLE.to_owned(),
+                                phase,
+                                progress: Some(progress),
+                            },
+                        ));
+                    },
                 ))
             },
             |error| WorkerMessage::CopyImportFinished(Err(format!("The port crashed: {error}"))),
@@ -623,7 +650,7 @@ impl Baboon {
             .get::<TagImportDialog>()
             .and_then(|dialog| dialog.copy.cancel.as_ref())
         {
-            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+            cancel.cancel();
         }
     }
 
@@ -633,6 +660,15 @@ impl Baboon {
         ctx: &egui::Context,
     ) -> bool {
         let held = self.import.undo_held.take();
+        // Unlocked first: the kit refreshes below, which a lock refuses.
+        if self
+            .tag_ops
+            .folder_refactor
+            .as_ref()
+            .is_some_and(|lock| lock.label == PORT_LOCK_TITLE)
+        {
+            self.tag_ops.folder_refactor = None;
+        }
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
             return false;
         };
@@ -1356,6 +1392,8 @@ fn alongside_path(rel: &str, folder: &str) -> String {
 /// Copy the planned tags in and fix the references between them for where
 /// they landed, all in one journal: a failure or `cancelled` puts the kit
 /// back as it was. The journal is kept afterwards, for Undo Import.
+/// `progress` hears what it is doing and how far through it is, from 0 to 1.
+#[allow(clippy::too_many_arguments)]
 fn apply_copy_import(
     root: &Path,
     planned: kit_import::ImportPlan,
@@ -1364,6 +1402,7 @@ fn apply_copy_import(
     game: Option<GameId>,
     recovery: Result<(PathBuf, RecoveryOrigin), String>,
     cancelled: &dyn Fn() -> bool,
+    progress: &dyn Fn(String, f32),
 ) -> Result<CopyImportDone, String> {
     for (path, info) in reviewed {
         if !disk::fingerprint(path).is_ok_and(|now| now.same_contents(info)) {
@@ -1394,6 +1433,35 @@ fn apply_copy_import(
     let mut transaction = Transaction::for_kit(root)?;
     let mut recovery_tree: Option<PathBuf> = None;
     let mut references_fixed = 0;
+    let total = planned.plan.files.len();
+    // Copying is the first half of the bar when references are fixed after.
+    let copy_share = if needles.is_empty() { 1.0 } else { 0.5 };
+    let tags = |count: usize| if count == 1 { "tag" } else { "tags" };
+    // Whole percents only, so a big port doesn't flood the window.
+    let reported = std::cell::Cell::new(None::<(bool, u32)>);
+    let report = |fixing: bool, done: usize| {
+        let share = done as f32 / total.max(1) as f32;
+        let fraction = if fixing { copy_share + (1.0 - copy_share) * share } else { copy_share * share };
+        let step = (fixing, (fraction * 100.0) as u32);
+        if reported.get() == Some(step) {
+            return;
+        }
+        reported.set(Some(step));
+        let phase = if fixing {
+            format!("Fixing references: {done} of {total} {}", tags(total))
+        } else {
+            format!("Copying {done} of {total} {}", tags(total))
+        };
+        progress(phase, fraction);
+    };
+    // The copy checks for Cancel before each file, so counting the checks
+    // counts the files.
+    let copied = std::cell::Cell::new(0usize);
+    let copy_cancelled = || {
+        report(false, copied.get().min(total));
+        copied.set(copied.get() + 1);
+        cancelled()
+    };
     let applied = (|| {
         transaction.apply_cancellable(
             &planned.plan,
@@ -1421,12 +1489,14 @@ fn apply_copy_import(
                     .map_err(|e| format!("Could not create a recovery folder: {e}"))?;
                 disk::copy_backup(path, &saved)
             },
-            cancelled,
+            &copy_cancelled,
         )?;
+        report(false, total);
         if needles.is_empty() {
             return Ok(());
         }
-        for file in &planned.plan.files {
+        for (done, file) in planned.plan.files.iter().enumerate() {
+            report(true, done);
             if cancelled() {
                 return Err("Cancelled".to_owned());
             }
@@ -1608,6 +1678,84 @@ mod tests {
         }
     }
 
+    /// The whole app locks while the tags are written, as for a folder move,
+    /// and unlocks once they've landed.
+    #[test]
+    fn a_port_locks_the_app_until_its_tags_land() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        app.begin_tag_import();
+        assert!(
+            app.tag_ops.folder_refactor.as_ref().is_some_and(|lock| lock.label == PORT_LOCK_TITLE),
+            "locked while porting"
+        );
+        assert!(dialog(&app).copy.cancel.is_some(), "the lock has a Cancel");
+        pump_until(&mut app, "the import", |app| !dialog(app).copy.applying);
+        assert!(app.tag_ops.folder_refactor.is_none(), "unlocked once the tags landed");
+        assert_eq!(dialog(&app).copy.summary.as_deref(), Some("3 copied"));
+    }
+
+    /// Cancel on the lock stops the port, takes out what it copied, and
+    /// unlocks.
+    #[test]
+    fn cancelling_from_the_lock_unlocks_with_nothing_ported() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        app.begin_tag_import();
+        // Before the worker gets to its first tag.
+        dialog(&app).copy.cancel.as_ref().unwrap().cancel();
+        pump_until(&mut app, "the import", |app| !dialog(app).copy.applying);
+        assert!(app.tag_ops.folder_refactor.is_none());
+        assert!(dialog(&app).error.as_deref().is_some_and(|error| error.contains("cancelled")));
+        assert!(dialog(&app).copy.summary.is_none(), "Port Tags comes back to try again");
+        assert!(!destination.path("objects").exists());
+    }
+
+    /// The port tells the lock how far it has got: copying first, then
+    /// fixing the references between the tags, up to the whole.
+    #[test]
+    fn a_port_reports_its_progress_up_to_the_whole() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let layout = kit_import::source_layout(&source.path("objects\\props"), std::slice::from_ref(&source.root));
+        let names = source.names();
+        let items = check_copy_import_job(
+            &layout.picked,
+            true,
+            "mods\\props",
+            &destination.root,
+            std::slice::from_ref(&source.root),
+            &names,
+            Some(GameId::Halo3),
+            false,
+            IncludePlace::Matching,
+            None,
+        )
+        .unwrap()
+        .items;
+        let choices = vec![None; items.len()];
+        let planned = kit_import::plan(&items, &choices, &destination.root).unwrap();
+        let groups = items.iter().map(|item| (item.source.clone(), item.group_tag)).collect();
+        let heard = std::cell::RefCell::new(Vec::new());
+        apply_copy_import(
+            &destination.root,
+            planned,
+            &[],
+            &groups,
+            Some(GameId::Halo3),
+            Err("no recovery needed".into()),
+            &|| false,
+            &|phase, progress| heard.borrow_mut().push((phase, progress)),
+        )
+        .unwrap();
+        let heard = heard.into_inner();
+        assert!(heard.windows(2).all(|pair| pair[0].1 <= pair[1].1), "never goes back: {heard:?}");
+        assert_eq!(heard.first().map(|(phase, _)| phase.as_str()), Some("Copying 0 of 3 tags"));
+        assert!(heard.iter().any(|(phase, progress)| phase == "Copying 3 of 3 tags" && *progress == 0.5));
+        assert!(heard.iter().any(|(phase, _)| phase.starts_with("Fixing references")), "{heard:?}");
+    }
+
     #[test]
     fn landing_elsewhere_points_the_set_at_its_new_home_and_leaves_stock_references() {
         let (source, destination) = (source_kit(), destination_kit());
@@ -1748,6 +1896,7 @@ mod tests {
                 calls.set(calls.get() + 1);
                 calls.get() > 1
             },
+            &|_, _| {},
         )
         .err()
         .unwrap();

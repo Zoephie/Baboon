@@ -10361,6 +10361,8 @@ mod tests {
                 "port_tags_losses",
                 "port_tags_losses_open",
                 "port_tags_losses_many",
+                "port_tags_lock",
+                "port_tags_done",
             ] {
                 let mut h = Harness::recording();
                 h.app.model.prefs.follow_system_theme = false;
@@ -10387,6 +10389,23 @@ mod tests {
                 if shot == "port_tags_decide" {
                     dialog.copy.review.as_mut().unwrap().choices = vec![None, None];
                     dialog.copy.deciding = true;
+                }
+                if shot == "port_tags_lock" {
+                    dialog.copy.applying = true;
+                    dialog.copy.cancel =
+                        Some(std::sync::Arc::new(crate::app::tag_ops::folder_merge_review::MergeControl::default()));
+                    h.app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+                        label: crate::app::import::PORT_LOCK_TITLE.to_owned(),
+                        phase: "Copying 58 of 145 tags".to_owned(),
+                        progress: Some(0.2),
+                    });
+                } else if shot == "port_tags_done" {
+                    dialog.copy.summary = Some(
+                        "136 converted \u{b7} 12 references fixed \u{b7} 5 references still missing".to_owned(),
+                    );
+                    dialog.copy.can_undo = true;
+                    dialog.copy.missing_after = 5;
+                    dialog.copy.landed = vec![(std::path::PathBuf::from("a.biped"), 0)];
                 }
                 for _ in 0..30 {
                     h.frame(Vec::new());
@@ -10483,6 +10502,59 @@ mod tests {
         let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
         assert!(dialog.copy.conflicts_chosen && dialog.copy.missing_chosen);
         assert!(!dialog.copy.include_missing);
+    }
+
+    /// While a port runs, the app-wide lock stands in for Port Tags, with
+    /// the port's progress and a Cancel that stops it.
+    #[test]
+    fn a_running_port_shows_the_lock_in_place_of_port_tags() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_review(&mut h);
+        h.idle(30);
+        let control = std::sync::Arc::new(crate::app::tag_ops::folder_merge_review::MergeControl::default());
+        let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+        dialog.copy.applying = true;
+        dialog.copy.cancel = Some(control.clone());
+        h.app.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            label: crate::app::import::PORT_LOCK_TITLE.to_owned(),
+            phase: "Copying 3 of 10 tags".to_owned(),
+            progress: Some(0.15),
+        });
+        h.idle(5);
+        assert!(h.painted_contains("Porting Tags"));
+        assert!(h.painted_contains("Copying 3 of 10 tags"));
+        assert!(h.painted_contains("Baboon is locked until the port finishes."));
+        assert!(!h.painted_contains("Missing References"), "Port Tags is out of the way");
+        h.click("Cancel", 0);
+        h.idle(3);
+        assert!(control.cancelled());
+        assert!(h.painted_contains("Cancelling"));
+    }
+
+    /// Once the port has run, its result is a window of its own, with Undo
+    /// Port, rather than the Port Tags window.
+    #[test]
+    fn a_finished_port_says_what_it_did_in_its_own_window() {
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed_port_review(&mut h);
+        h.idle(30);
+        let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+        dialog.copy.summary = Some("3 copied".to_owned());
+        dialog.copy.can_undo = true;
+        h.idle(5);
+        assert!(h.painted_contains("Tags Ported"));
+        assert!(h.painted_contains("3 copied"));
+        assert!(h.painted_contains("Undo Port"));
+        assert!(!h.painted_contains("Missing References"), "Port Tags is closed");
+        h.click("Close", 0);
+        h.idle(3);
+        assert!(h.app.dialogs.get::<crate::app::import::TagImportDialog>().is_none());
     }
 
     /// Port Tags moves only by its header, and its contents fill it, so

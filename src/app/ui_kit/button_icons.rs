@@ -117,6 +117,8 @@ pub(in crate::app) enum ButtonIcon {
     Move,
     /// Port Tags: Move's box with a yellow arrow.
     Port,
+    /// Fix Tag Dependencies: a red bar slotted back between two others.
+    FixDependencies,
     /// A tick in a green box: nothing to worry about.
     AllGood,
     Opened,
@@ -240,6 +242,7 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
         }
         ButtonIcon::Move => include_root_str!("assets/Button Icons/Move.svg"),
         ButtonIcon::Port => include_root_str!("assets/Button Icons/Port.svg"),
+        ButtonIcon::FixDependencies => include_root_str!("assets/Button Icons/Fix Dependencies.svg"),
         ButtonIcon::AllGood => include_root_str!("assets/Button Icons/All Good.svg"),
         ButtonIcon::Opened => include_root_str!("assets/Button Icons/Opened.svg"),
         ButtonIcon::Other => include_root_str!("assets/Button Icons/Other.svg"),
@@ -1390,6 +1393,7 @@ mod tests {
             ButtonIcon::ListDropdownRight,
             ButtonIcon::Move,
             ButtonIcon::Port,
+            ButtonIcon::FixDependencies,
             ButtonIcon::AllGood,
             ButtonIcon::Open,
             ButtonIcon::Edit,

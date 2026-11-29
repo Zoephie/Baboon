@@ -617,11 +617,7 @@ fn draw_tools_menu(cx: &Ctx, ui: &mut Ui) {
         && cx
             .model.source()
             .is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. }));
-    if ui
-        .add_enabled(
-            can_fix_dependencies,
-            egui::Button::new("Fix Tag Dependencies"),
-        )
+    if icon_text_button(ui, ButtonIcon::FixDependencies, "Fix Tag Dependencies", can_fix_dependencies)
         .clicked()
     {
         close_menu(ui);

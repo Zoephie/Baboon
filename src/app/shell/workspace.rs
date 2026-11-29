@@ -353,7 +353,11 @@ impl Baboon {
         let reviewing = self.tag_ops.folder_merge.as_ref()
             .is_some_and(|merge| merge.review.is_some() || merge.items_preview.is_some());
         if !reviewing {
-            draw_folder_refactor_lock(ctx, self.tag_ops.folder_refactor.as_ref(), self.tag_ops.folder_merge.as_ref().map(|merge| merge.control.as_ref()));
+            // A port's Cancel is the port's own; a folder operation's is its merge's.
+            let port = self.dialogs.get::<crate::app::import::TagImportDialog>()
+                .and_then(|dialog| dialog.copy.cancel.clone());
+            let control = self.tag_ops.folder_merge.as_ref().map(|merge| merge.control.clone()).or(port);
+            draw_folder_refactor_lock(ctx, self.tag_ops.folder_refactor.as_ref(), control.as_deref());
         }
         let phase = self.tag_ops.folder_refactor.as_ref().map(|progress| progress.phase.as_str());
         if let Some(merge) = &mut self.tag_ops.folder_merge {
@@ -957,7 +961,14 @@ pub(in crate::app) fn draw_folder_refactor_lock(ctx: &egui::Context, folder_refa
                     // Preparing the bulk delete review only reads; say so, so it
                     // doesn't look like the delete has already started.
                     let reviewing_delete = title == crate::app::tag_ops::folder_merge_review::DELETE_REVIEW_TITLE;
-                    let icon = if reviewing_delete { ButtonIcon::Garbage } else { ButtonIcon::FolderClosed };
+                    let porting = title == crate::app::import::PORT_LOCK_TITLE;
+                    let icon = if reviewing_delete {
+                        ButtonIcon::Garbage
+                    } else if porting {
+                        ButtonIcon::Port
+                    } else {
+                        ButtonIcon::FolderClosed
+                    };
                     crate::app::search::draw_icon_window_header_without_close(ui, title, icon);
                     ui.add_space(4.0);
                     let bar = match progress.progress {
@@ -969,6 +980,8 @@ pub(in crate::app) fn draw_folder_refactor_lock(ctx: &egui::Context, folder_refa
                     ui.label(
                         RichText::new(if reviewing_delete {
                             "Finding the tags that reference these items. Nothing is deleted until you confirm."
+                        } else if porting {
+                            "Baboon is locked until the port finishes. Cancel takes out every tag ported so far."
                         } else {
                             "Baboon is locked until the folder operation finishes."
                         })
