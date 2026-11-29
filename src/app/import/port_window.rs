@@ -884,8 +884,9 @@ fn banner(ui: &mut Ui, look: Look, title: &str, text: &str, button: Option<(&str
 }
 
 
-/// Everything under the banner: what the port brings, the missing
-/// references and the conflicts, or once it has run, what it did.
+/// Everything under the banner: the review box, with a tab for every tag
+/// picked and one for each list that has rows, and under it what the port
+/// brings, which the ticks and choices above it change.
 fn draw_review(
     ui: &mut Ui,
     dialog: &mut TagImportDialog,
@@ -894,102 +895,52 @@ fn draw_review(
     busy: bool,
     footer_room: f32,
 ) {
-    if dialog.copy.staging.is_some() || dialog.is_including() || dialog.copy.checking {
+    // A tick or a choice rechecks the same tags: the last review stays on
+    // show meanwhile.
+    if dialog.copy.staging.is_some()
+        || dialog.is_including()
+        || (dialog.copy.checking && dialog.copy.review.is_none())
+    {
         draw_review_placeholder(ui, dialog, footer_room);
         return;
     }
-    // A conversion's lists, when it has been staged.
     let include = dialog.copy.include_missing;
-    let (cant_port, losses, complete) = dialog.staged().map_or((0, 0, 0), |staged| {
-        (
-            staged.cant_port_rows(include).len(),
-            staged.loss_rows(include).len(),
-            staged.complete_count(include),
-        )
-    });
     let target_name = game_name(&dialog.target_game);
     let nothing_converted = dialog.staged().is_some_and(|staged| staged.picked.is_none());
     if dialog.copy.review.is_none() && !nothing_converted {
         return;
     }
+    // The converted copies the port takes: a tag unticked leaves Field
+    // Losses too.
+    let ported: HashSet<String> = dialog.copy.review.as_ref().map_or_else(HashSet::new, |review| {
+        review.items.iter().map(|item| key_identity(&item.source.to_string_lossy())).collect()
+    });
+    let (cant_port, losses, complete) = dialog.staged().map_or((0, 0, 0), |staged| {
+        let losses = ported_losses(staged, include, &ported).len();
+        let ported_count = dialog.copy.review.as_ref().map_or(0, |review| review.items.len());
+        (staged.cant_port_rows(include).len(), losses, ported_count.saturating_sub(losses))
+    });
+    let (all_ticks, missing_ticks): (Vec<bool>, Vec<bool>) = match dialog.copy.review.as_ref() {
+        Some(review) => (
+            review.all.iter().map(|tag| dialog.port_tag_ticked(&tag.rel)).collect(),
+            review.chain.iter().map(|row| dialog.missing_ticked(&row.path)).collect(),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
     let review = dialog.copy.review.as_ref();
 
-    // What the port brings.
-    gap(ui);
-    panel(ui, |ui| {
-        let porting = review.map_or(0, |review| review.items.len());
-        ui.label(RichText::new(match porting {
-            1 => "Porting 1 Tag".to_owned(),
-            count => format!("Porting {count} Tags"),
-        }).strong());
-        ui.add_space(4.0);
-        let mut bullets = Vec::new();
-        let Some(review) = review else {
-            bullets.push("None of these tags can be ported - see Can't Port below".to_owned());
-            for bullet in bullets {
-                ui.label(format!("\u{2022}  {bullet}"));
-            }
-            return;
-        };
-        bullets.push(match review.new_tags() {
-            1 => "1 new tag".to_owned(),
-            count => format!("{count} new tags"),
-        });
-        if !review.included.is_empty() {
-            bullets.push(format!(
-                "{} of them referenced by the others, from the source",
-                review.included.len()
-            ));
-        }
-        match review.identical() {
-            0 => {}
-            1 => bullets.push("1 tag is already here, but is identical - it will be ignored".to_owned()),
-            count => bullets.push(format!(
-                "{count} tags are already here, but are identical - these will be ignored"
-            )),
-        }
-        match review.clashes() {
-            0 => {}
-            1 => bullets.push("1 tag is already here, but has changes - see Conflicts below".to_owned()),
-            count => bullets.push(format!(
-                "{count} tags are already here, but have changes - see Conflicts below"
-            )),
-        }
-        // Only a conversion counts these; a same-game copy has nothing to
-        // bring across.
-        match complete {
-            0 => {}
-            1 => bullets.push(format!("1 tag converts to {target_name} in full")),
-            count => bullets.push(format!("{count} tags convert to {target_name} in full")),
-        }
-        match losses {
-            0 => {}
-            1 => bullets.push(
-                "1 tag leaves some fields behind - see Field Losses below".to_owned(),
-            ),
-            count => bullets.push(format!(
-                "{count} tags leave some fields behind - see Field Losses below"
-            )),
-        }
-        match cant_port {
-            0 => {}
-            1 => bullets.push("1 tag can't be ported, and is left out - see Can't Port below".to_owned()),
-            count => bullets.push(format!(
-                "{count} tags can't be ported, and are left out - see Can't Port below"
-            )),
-        }
-        for bullet in bullets {
-            ui.label(format!("\u{2022}  {bullet}"));
-        }
-    });
-
-    // One box, with a tab for each list that has rows. Can't Port and Field
-    // Losses have nothing to choose, so they never wait on an answer.
+    // One box, with a tab for every tag picked and one for each list that
+    // has rows. Can't Port and Field Losses have nothing to choose, so they
+    // never wait on an answer.
+    let all = review.map_or(0, |review| review.all.len());
     let missing = review.map_or(0, |review| review.chain.len());
     let conflicts = review.map_or(0, |review| review.clashes());
     // Answers are kept while the source or destination changes, so a list
     // that goes away and comes back keeps its choice.
     let mut tabs = Vec::new();
+    if all > 0 {
+        tabs.push((PortTab::AllTags, "All Tags", all, false));
+    }
     if conflicts > 0 {
         tabs.push((PortTab::Conflicts, "Conflicts", conflicts, !dialog.copy.conflicts_chosen));
     }
@@ -1003,66 +954,329 @@ fn draw_review(
     if losses > 0 {
         tabs.push((PortTab::FieldLosses, "Field Losses", losses, false));
     }
-    let Some(first) = tabs.first().map(|(tab, ..)| *tab) else {
-        return;
-    };
-    // A tab with nothing left to show hands over to the other.
-    let tab = if tabs.iter().any(|(tab, ..)| *tab == dialog.copy.tab) { dialog.copy.tab } else { first };
-    gap(ui);
-    // The box takes the rest of the window's height.
-    // Below it: the gap above the footer, which takes in the spacing egui
-    // adds after the box and after the window's body.
-    let below = FOOTER_GAP.max(2.0 * ui.spacing().item_spacing.y);
-    let height = (ui.available_height() - footer_room - below).max(MIN_BOXES_HEIGHT);
-    let width = ui.available_width();
+    let summary_id = egui::Id::unique("port_tags_summary_room");
+    let summary_room = ui.data(|data| data.get_temp::<f32>(summary_id)).unwrap_or(120.0);
+    let mut toggles: Vec<(String, bool)> = Vec::new();
+    let mut missing_toggles: Vec<(String, bool)> = Vec::new();
+    let mut tick_all = None;
     let mut picked = None;
-    let source_game = game_name(&dialog.source_game);
-    let target_game = game_name(&dialog.target_game);
-    // Their rows are the source's tags, so they take its game's icons.
-    let source_id = GameId::from_id(&dialog.source_game);
-    ui.allocate_ui_with_layout(Vec2::new(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
-        let mut header = |ui: &mut Ui| {
-            let (clicked, bar) = tab_strip(ui, &tabs, tab);
-            picked = clicked;
-            bar
+    let tab = tabs.first().map(|(first, ..)| {
+        // A tab with nothing left to show hands over to the first.
+        if tabs.iter().any(|(tab, ..)| *tab == dialog.copy.tab) { dialog.copy.tab } else { *first }
+    });
+    if let Some(tab) = tab {
+        gap(ui);
+        // The box takes the window's height, less the summary under it.
+        // Below the summary: the gap above the footer, which takes in the
+        // spacing egui adds after it and after the window's body.
+        let below = FOOTER_GAP.max(2.0 * ui.spacing().item_spacing.y);
+        let height =
+            (ui.available_height() - footer_room - below - summary_room - GAP).max(MIN_BOXES_HEIGHT);
+        let width = ui.available_width();
+        let source_game = game_name(&dialog.source_game);
+        let target_game = game_name(&dialog.target_game);
+        // Their rows are the source's tags, so they take its game's icons.
+        let source_id = GameId::from_id(&dialog.source_game);
+        ui.allocate_ui_with_layout(Vec2::new(width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+            let mut header = |ui: &mut Ui| {
+                let (clicked, bar) = tab_strip(ui, &tabs, tab);
+                picked = clicked;
+                bar
+            };
+            let copy = &mut dialog.copy;
+            match (tab, copy.review.as_ref()) {
+                (PortTab::AllTags, Some(review)) => all_tags_box(
+                    ui,
+                    &mut header,
+                    review,
+                    &all_ticks,
+                    names,
+                    game,
+                    busy,
+                    &mut toggles,
+                    &mut tick_all,
+                ),
+                (PortTab::MissingReferences, Some(review)) => missing_box(
+                    ui,
+                    &mut header,
+                    &mut copy.include_missing,
+                    &mut copy.include_place,
+                    &mut copy.missing_chosen,
+                    review,
+                    copy.staged.as_ref(),
+                    names,
+                    game,
+                    busy,
+                    &missing_ticks,
+                    &mut missing_toggles,
+                ),
+                (PortTab::Conflicts, Some(review)) => conflicts_box(
+                    ui,
+                    &mut header,
+                    &mut copy.conflicts,
+                    &mut copy.conflicts_chosen,
+                    review,
+                    game,
+                    busy,
+                ),
+                (PortTab::CantPort, _) => {
+                    if let Some(staged) = copy.staged.as_ref() {
+                        cant_port_box(ui, &mut header, staged, copy.include_missing, &source_game, source_id);
+                    }
+                }
+                (PortTab::FieldLosses, _) => {
+                    if let Some(staged) = copy.staged.as_ref() {
+                        let rows = ported_losses(staged, copy.include_missing, &ported);
+                        losses_box(ui, &mut header, rows, &target_game, source_id);
+                    }
+                }
+                _ => {}
+            }
+        });
+        dialog.copy.tab = picked.unwrap_or(tab);
+    }
+    if let Some(ticked) = tick_all {
+        let rels: Vec<String> = dialog
+            .copy
+            .review
+            .as_ref()
+            .map(|review| review.all.iter().map(|tag| tag.rel.clone()).collect())
+            .unwrap_or_default();
+        dialog.tick_port_tags(rels.iter().map(String::as_str), ticked);
+    }
+    for (rel, ticked) in toggles {
+        dialog.tick_port_tags([rel.as_str()], ticked);
+    }
+    for (rel, ticked) in missing_toggles {
+        dialog.tick_missing(&rel, ticked);
+    }
+
+    // What the port brings, under the choices that change it.
+    gap(ui);
+    let top = ui.cursor().top();
+    let review = dialog.copy.review.as_ref();
+    let left_out = all_ticks.iter().filter(|ticked| !**ticked).count();
+    let updating = dialog.copy.checking;
+    panel(ui, |ui| {
+        let porting = review.map_or(0, |review| review.items.len());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(match porting {
+                1 => "Porting 1 Tag".to_owned(),
+                count => format!("Porting {count} Tags"),
+            }).strong());
+            if updating {
+                ui.spinner();
+                ui.label(RichText::new("Updating\u{2026}").small().color(subtle_dark()));
+                ui.ctx().request_repaint();
+            }
+        });
+        ui.add_space(4.0);
+        let mut bullets = Vec::new();
+        let Some(review) = review else {
+            bullets.push("None of these tags can be ported - see Can't Port above".to_owned());
+            for bullet in bullets {
+                ui.label(format!("\u{2022}  {bullet}"));
+            }
+            return;
         };
-        let copy = &mut dialog.copy;
-        match (tab, copy.review.as_ref()) {
-            (PortTab::MissingReferences, Some(review)) => missing_box(
-                ui,
-                &mut header,
-                &mut copy.include_missing,
-                &mut copy.include_place,
-                &mut copy.missing_chosen,
-                review,
-                copy.staged.as_ref(),
-                names,
-                game,
-                busy,
+        match review.new_tags() {
+            0 => {}
+            1 => bullets.push("1 new tag".to_owned()),
+            count => bullets.push(format!("{count} new tags")),
+        }
+        if !review.included.is_empty() {
+            bullets.push(format!(
+                "{} of them referenced by the others, from the source",
+                review.included.len()
+            ));
+        }
+        match left_out {
+            0 => {}
+            1 => bullets.push("1 tag unticked, and left out".to_owned()),
+            count => bullets.push(format!("{count} tags unticked, and left out")),
+        }
+        match review.identical() {
+            0 => {}
+            1 => bullets.push("1 tag is already here, but is identical - it will be ignored".to_owned()),
+            count => bullets.push(format!(
+                "{count} tags are already here, but are identical - these will be ignored"
+            )),
+        }
+        match review.clashes() {
+            0 => {}
+            1 => bullets.push("1 tag is already here, but has changes - see Conflicts above".to_owned()),
+            count => bullets.push(format!(
+                "{count} tags are already here, but have changes - see Conflicts above"
+            )),
+        }
+        // Only a conversion counts these; a same-game copy has nothing to
+        // bring across.
+        match complete {
+            0 => {}
+            1 => bullets.push(format!("1 tag converts to {target_name} in full")),
+            count => bullets.push(format!("{count} tags convert to {target_name} in full")),
+        }
+        match losses {
+            0 => {}
+            1 => bullets.push(
+                "1 tag leaves some fields behind - see Field Losses above".to_owned(),
             ),
-            (PortTab::Conflicts, Some(review)) => conflicts_box(
-                ui,
-                &mut header,
-                &mut copy.conflicts,
-                &mut copy.conflicts_chosen,
-                review,
-                game,
-                busy,
-            ),
-            (PortTab::CantPort, _) => {
-                if let Some(staged) = copy.staged.as_ref() {
-                    cant_port_box(ui, &mut header, staged, copy.include_missing, &source_game, source_id);
-                }
-            }
-            (PortTab::FieldLosses, _) => {
-                if let Some(staged) = copy.staged.as_ref() {
-                    losses_box(ui, &mut header, staged, copy.include_missing, &target_game, source_id);
-                }
-            }
-            _ => {}
+            count => bullets.push(format!(
+                "{count} tags leave some fields behind - see Field Losses above"
+            )),
+        }
+        match cant_port {
+            0 => {}
+            1 => bullets.push("1 tag can't be ported, and is left out - see Can't Port above".to_owned()),
+            count => bullets.push(format!(
+                "{count} tags can't be ported, and are left out - see Can't Port above"
+            )),
+        }
+        for bullet in bullets {
+            ui.label(format!("\u{2022}  {bullet}"));
         }
     });
-    dialog.copy.tab = picked.unwrap_or(tab);
+    let room = ui.min_rect().bottom() - top;
+    if (room - summary_room).abs() > 0.5 {
+        ui.data_mut(|data| data.insert_temp(summary_id, room));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The Field Losses rows of the tags the port takes: one whose converted
+/// copy isn't among them was unticked.
+fn ported_losses<'a>(staged: &'a Staged, include: bool, ported: &HashSet<String>) -> Vec<&'a FieldLoss> {
+    staged
+        .loss_rows(include)
+        .into_iter()
+        .filter(|row| {
+            row.output
+                .as_ref()
+                .is_none_or(|output| ported.contains(&key_identity(&output.to_string_lossy())))
+        })
+        .collect()
+}
+
+/// Room for a row's checkbox, before its icon.
+const TICK_WIDTH: f32 = 26.0;
+
+/// A row with a checkbox before it. True when the checkbox was clicked.
+fn tick_row(ui: &mut Ui, ticked: &mut bool, enabled: bool, rest: impl FnOnce(&mut Ui)) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.set_min_height(ROW_HEIGHT);
+        ui.allocate_ui_with_layout(
+            Vec2::new(TICK_WIDTH, ROW_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                changed = ui.add_enabled(enabled, ThemedCheckbox::without_text(ticked)).changed();
+            },
+        );
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), ROW_HEIGHT),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                // An unticked tag is drawn faint, as it won't come.
+                if !*ticked {
+                    ui.set_opacity(0.5);
+                }
+                rest(ui);
+            },
+        );
+    });
+    changed
+}
+
+/// All Tags: every tag picked, each with a checkbox. Unticking one leaves
+/// it out of the port and every list; one the ticked tags still need then
+/// shows under Missing References, and its row here says so.
+#[allow(clippy::too_many_arguments)]
+fn all_tags_box(
+    ui: &mut Ui,
+    header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
+    review: &CopyReview,
+    ticks: &[bool],
+    names: &TagNameIndex,
+    game: Option<GameId>,
+    busy: bool,
+    toggles: &mut Vec<(String, bool)>,
+    tick_all: &mut Option<bool>,
+) {
+    let total = review.all.len();
+    let ticked = ticks.iter().filter(|ticked| **ticked).count();
+    let clashes: HashMap<String, &Clash> =
+        review.items.iter().map(|item| (key_identity(&item.rel), &item.clash)).collect();
+    let needed: HashMap<String, usize> =
+        review.chain.iter().map(|row| (key_identity(&row.path), row.needed_by.len())).collect();
+    let group = |path: &str| {
+        tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension))
+    };
+    list_box(
+        ui,
+        "port_tags_all",
+        header,
+        "Untick any tags you don't want to bring after all.",
+        total,
+        |ui, index| {
+            let tag = &review.all[index];
+            let id = key_identity(&tag.rel);
+            let mut on = ticks.get(index).copied().unwrap_or(true);
+            let (note, color, hover) = if on {
+                match clashes.get(&id) {
+                    Some(Clash::None) => ("new".to_owned(), subtle_dark(), "New to this kit".to_owned()),
+                    Some(Clash::Identical) => (
+                        "already here".to_owned(),
+                        subtle_dark(),
+                        "Already here and identical, so it's left as it is".to_owned(),
+                    ),
+                    Some(_) => (
+                        "already here, with changes".to_owned(),
+                        import_warning_text(),
+                        "Already here, but different - see Conflicts".to_owned(),
+                    ),
+                    None => (String::new(), subtle_dark(), String::new()),
+                }
+            } else {
+                match needed.get(&id).copied().unwrap_or(0) {
+                    0 => ("left out".to_owned(), subtle_dark(), "Unticked, so it isn't ported".to_owned()),
+                    count => (
+                        format!("left out \u{b7} needed by {count}"),
+                        import_warning_text(),
+                        format!(
+                            "Unticked, so it isn't ported, but {} the ported tags reference it - \
+                             see Missing References",
+                            if count == 1 { "one of".to_owned() } else { format!("{count} of") }
+                        ),
+                    ),
+                }
+            };
+            let hover = if hover.is_empty() { tag.rel.clone() } else { format!("{}\n{hover}", tag.rel) };
+            let icon = RenameIcon::Tag(Some(tag.group_tag).filter(|group| *group != 0).or_else(|| group(&tag.rel)));
+            if tick_row(ui, &mut on, !busy, |ui| box_row(ui, icon, game, &tag.rel, &note, color, &hover)) {
+                toggles.push((tag.rel.clone(), on));
+            }
+        },
+        |ui| {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_height(ui.spacing().interact_size.y);
+                let mut all_on = ticked == total;
+                let mixed = ticked > 0 && ticked < total;
+                if ui
+                    .add_enabled(!busy, ThemedCheckbox::new(&mut all_on, "All Tags").indeterminate(mixed))
+                    .changed()
+                {
+                    *tick_all = Some(all_on);
+                }
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(format!("{ticked} of {total} ticked"))
+                        .small()
+                        .color(subtle_dark()),
+                );
+            });
+        },
+    );
 }
 
 /// While the review is being worked out: its summary panel and its box, in
@@ -1362,6 +1576,8 @@ fn missing_box(
     names: &TagNameIndex,
     game: Option<GameId>,
     busy: bool,
+    ticks: &[bool],
+    toggles: &mut Vec<(String, bool)>,
 ) {
     let chain = &review.chain;
     // With nothing the source has, there is nothing to choose: Fix Later.
@@ -1399,8 +1615,12 @@ fn missing_box(
         header,
         "These tags are referenced by the source tags, but are not included in the port.",
         chain.len(),
-        |ui, row| {
-            let row = &chain[row];
+        |ui, index| {
+            let row = &chain[index];
+            // Under an Include option, each tag the source has can be
+            // unticked to leave it missing.
+            let tickable = including && row.in_source;
+            let mut ticked = !tickable || ticks.get(index).copied().unwrap_or(true);
             let needed_by = row.needed_by.join("\n");
             // Where an included row lands, which Include Alongside moves.
             let lands = review
@@ -1410,6 +1630,11 @@ fn missing_box(
                 .filter(|_| including && row.in_source);
             let shown_path = lands.map_or(row.path.as_str(), |tag| tag.to.as_str());
             let (note, color, hover) = match (row.in_source, including) {
+                (true, true) if !ticked => (
+                    "left out",
+                    subtle_dark(),
+                    format!("{}\nUnticked, so it stays missing. Needed by:\n{needed_by}", row.path),
+                ),
                 (true, true) => (
                     "included",
                     match_tick(),
@@ -1455,11 +1680,31 @@ fn missing_box(
             } else {
                 hover
             };
-            ui.scope(|ui| {
-                if !including && !row.direct {
-                    ui.set_opacity(0.4);
+            if tickable {
+                let shown = |ui: &mut Ui| {
+                    box_row(ui, RenameIcon::Tag(group(&row.path)), game, shown_path, note, color, &hover);
+                };
+                if tick_row(ui, &mut ticked, !busy, shown) {
+                    toggles.push((row.path.clone(), ticked));
                 }
-                box_row(ui, RenameIcon::Tag(group(&row.path)), game, shown_path, note, color, &hover);
+                return;
+            }
+            // In line with the ticked rows, where there are any.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if including && in_source > 0 {
+                    ui.add_space(TICK_WIDTH);
+                }
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), ROW_HEIGHT),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        if !including && !row.direct {
+                            ui.set_opacity(0.4);
+                        }
+                        box_row(ui, RenameIcon::Tag(group(&row.path)), game, shown_path, note, color, &hover);
+                    },
+                );
             });
         },
         |ui| {
@@ -1648,12 +1893,10 @@ fn loss_split(rect: egui::Rect) -> f32 {
 fn losses_box(
     ui: &mut Ui,
     header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
-    staged: &Staged,
-    include: bool,
+    rows: Vec<&FieldLoss>,
     target_game: &str,
     game: Option<GameId>,
 ) {
-    let rows = staged.loss_rows(include);
     // Which tags are open, by path, kept while the window is.
     let open_id = egui::Id::unique("port_tags_field_losses_open");
     let mut open: HashSet<String> = ui.data(|data| data.get_temp(open_id)).unwrap_or_default();
@@ -1951,6 +2194,9 @@ fn port_blocked(dialog: &TagImportDialog, current: bool) -> Option<String> {
         return Some("Checking the tags against this kit first".to_owned());
     }
     let review = dialog.copy.review.as_ref()?;
+    if review.items.is_empty() {
+        return Some("Tick the tags to port first".to_owned());
+    }
     if review.nothing_new() {
         return Some("Every one of these tags is already here".to_owned());
     }

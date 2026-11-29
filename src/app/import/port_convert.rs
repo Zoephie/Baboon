@@ -37,6 +37,9 @@ pub(in crate::app) struct FieldLoss {
     pub(in crate::app) path: String,
     /// The fields, by path without element numbers, with why each is lost.
     pub(in crate::app) fields: Vec<LostField>,
+    /// The converted copy in the staging folder, which the review ports:
+    /// unticked there, the tag leaves this list too.
+    pub(in crate::app) output: Option<PathBuf>,
 }
 
 /// A staging folder, removed once nothing holds it: the window's staged
@@ -459,6 +462,7 @@ fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
             _ if !file.left_behind.is_empty() => staged.losses.push(FieldLoss {
                 path: in_kit(&file.source),
                 fields: file.left_behind.clone(),
+                output: file.output.clone(),
             }),
             _ => staged.complete += 1,
         }
@@ -608,6 +612,7 @@ fn include_job(job: IncludeJob) -> Result<Included, String> {
             _ if !file.left_behind.is_empty() => included.losses.push(FieldLoss {
                 path: in_kit(&file.source),
                 fields: file.left_behind.clone(),
+                output: file.output.clone(),
             }),
             _ => included.complete += 1,
         }

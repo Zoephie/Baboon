@@ -36,7 +36,7 @@ tell, it assumes your kit's game, and you can change it. For a kit, the
 second dropdown picks the kit, and the path below is inside it: type one (it
 suggests paths in an open kit) or use the folder button, which opens in that
 kit. Your own kit can't be picked; hover it for why. The X clears the source.
-How many tags there are is left to the summary below; under the path the
+How many tags there are is left to the summary; under the path the
 Source only notes a folder with no tags, or files in it that aren't tags.
 
 **Destination** is always the kit Port Tags was opened in. Its two
@@ -47,7 +47,7 @@ in the kit, as a path. It suggests a folder as you type; hover it for the
 full path. Use the folder button to pick one in this kit (a folder outside
 it is refused), or the X for the top of the tags folder.
 
-The window can be made taller: the box below the summary takes the room.
+The window can be made taller: the box of tabs takes the room.
 
 A green **Tag Compatibility** banner says how the tags come across:
 **copied** as they are when they're your kit's game, or **converted** to it
@@ -56,16 +56,31 @@ for listed below. The window and its summary use those two words
 throughout. When Baboon can't convert that game's tags into your
 kit's yet, an amber **Tag Conversion** banner says so instead.
 
-**Porting N Tags** says how many are new, how many are already here but
-identical (they're ignored), and how many are already here but have changes
-(listed under Conflicts). For another game's tags it also says how many
-convert in full, how many leave some fields behind, and how many can't be
-ported. Between near games, such as ODST and Halo 3, most convert in full.
+A box follows with a tab for each list, each with its count: **All Tags**
+first, then those with something to show: **Conflicts** and **Missing
+References**, and for a conversion, **Can't Port** and **Field Losses**. It
+opens on All Tags; click a tab to switch.
 
-A box follows with a tab for each list that has something to show, each
-with its count: **Conflicts** and **Missing References**, and for a
-conversion, **Can't Port** and **Field Losses**. It opens on Conflicts;
-click a tab to switch. With only one list, the box shows just that one.
+At the bottom, above Port, **Porting N Tags** sums up what your choices above
+come to: how many are new, how many are already here but have changes
+(listed under Conflicts), how many referenced tags come along, and how many
+you unticked. For another game's tags it also says how many convert in
+full, how many leave some fields behind, and how many can't be ported.
+Between near games, such as ODST and Halo 3, most convert in full. It
+reads "Updating…" while a change you made is checked.
+
+### All Tags
+
+Every tag you picked, each with a checkbox, all ticked to start with. Untick
+the ones you don't want after all, say when you picked a whole character
+folder but only need some of it. The checkbox at the bottom ticks or unticks
+them all. Each row says whether the tag is new, already here, or already
+here with changes.
+
+An unticked tag is left out of everything: the counts, Conflicts, Field
+Losses and the port. Nothing else is unticked with it. If a tag you're still
+porting references it, it shows under Missing References like any other
+tag the port is missing, and its row here says "needed by" how many.
 
 Conflicts and Missing References each have a dropdown at the bottom, and
 both choices apply whichever tab is showing. Neither has a default: each
@@ -110,6 +125,11 @@ The list follows the references all the way down: for each missing tag the
 source has, it also lists what that tag needs, and so on. It shows the same
 tags under every option, so you can see what the Include options would bring
 before choosing one.
+
+Under an Include option, each row the source has gets a checkbox, so you can
+bring only the ones you need. An unticked row reads "left out" and stays
+missing. A tag unticked on All Tags starts unticked here too; ticking it
+here ticks it on All Tags again.
 
 The dropdown at the bottom decides what happens to them:
 

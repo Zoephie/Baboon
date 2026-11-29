@@ -3819,7 +3819,7 @@ mod tests {
             clash,
         };
         dialog.copy.checked_for =
-            Some((dialog.resolved_input.clone(), "objects".to_owned(), false, Default::default()));
+            Some((dialog.resolved_input.clone(), "objects".to_owned(), false, Default::default(), Vec::new(), Vec::new()));
         dialog.copy.review = Some(CopyReview {
             items: vec![
                 incoming(
@@ -3864,6 +3864,10 @@ mod tests {
                     needed_by: vec!["objects\\gone\\detail.bitmap".to_owned()],
                 },
             ],
+            all: ["barrel.model", "crate.model"]
+                .into_iter()
+                .map(|rel| crate::app::import::copy_import::PickedTag { rel: rel.to_owned(), group_tag: 0 })
+                .collect(),
         });
     }
 
@@ -3897,6 +3901,7 @@ mod tests {
                         why: "No compatible target field for real".to_owned(),
                     },
                 ],
+                output: None,
             }],
         ));
         dialog.copy.staged.as_mut().unwrap().complete = 1;
@@ -3912,6 +3917,7 @@ mod tests {
                 .iter()
                 .map(|(path, why)| LostField { path: (*path).to_owned(), why: (*why).to_owned() })
                 .collect(),
+            output: None,
         };
         vec![
             tag(
@@ -5250,8 +5256,8 @@ mod tests {
                     "They're converted to",
                     "1 tag converts to",
                     "in full",
-                    "1 tag leaves some fields behind - see Field Losses below",
-                    "1 tag can't be ported, and is left out - see Can't Port below",
+                    "1 tag leaves some fields behind - see Field Losses above",
+                    "1 tag can't be ported, and is left out - see Can't Port above",
                     "Can't Port",
                     "Field Losses",
                 ],
@@ -5287,18 +5293,31 @@ mod tests {
                 &["dialog:TagImportDialog"],
                 &["import/port_window.rs"],
                 loose_kit,
-                seed_port_review,
+                |h| {
+                    seed_port_review(h);
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.tab = crate::app::import::PortTab::Conflicts;
+                },
                 &[
                     "Port Tags",
                     "Tag Compatibility",
                     "Porting 2 Tags",
-                    "1 tag is already here, but has changes - see Conflicts below",
+                    "1 tag is already here, but has changes - see Conflicts above",
                     "Conflicts",
                     "Missing References",
                     "unsaved changes",
                     "Choose\u{2026}",
                     "Action required on Conflicts and Missing References",
                 ],
+            ),
+            case(
+                "port_tags_all_tags_tab",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
+                loose_kit,
+                seed_port_review,
+                &["All Tags", "Untick any tags", "2 of 2 ticked", "barrel.model", "already here, with changes"],
             ),
             case(
                 "port_tags_missing_tab",
@@ -10364,6 +10383,7 @@ mod tests {
                 "port_tags_lock",
                 "port_tags_done",
                 "port_tags_converting",
+                "port_tags_unticked",
             ] {
                 let mut h = Harness::recording();
                 h.app.model.prefs.follow_system_theme = false;
@@ -10393,6 +10413,18 @@ mod tests {
                 }
                 if shot == "port_tags_converting" {
                     converting(dialog);
+                }
+                if shot == "port_tags_menu" || shot == "port_tags_decide" {
+                    dialog.copy.tab = crate::app::import::PortTab::Conflicts;
+                }
+                if shot == "port_tags_unticked" {
+                    // barrel.model unticked, as a check would then find it.
+                    dialog.tick_port_tags(["barrel.model"], false);
+                    let review = dialog.copy.review.as_mut().unwrap();
+                    review.items.truncate(1);
+                    review.choices.truncate(1);
+                    review.unsaved.truncate(1);
+                    dialog.copy.checked_for = Some(dialog.copy_key());
                 }
                 if shot == "port_tags_lock" {
                     dialog.copy.applying = true;
@@ -10488,7 +10520,11 @@ mod tests {
         h.idle(30);
         assert!(h.painted_contains("Action required on Conflicts and Missing References"));
 
-        // Answering the Conflicts tab leaves the other one to answer.
+        // Answering the Conflicts tab leaves the other one to answer. All
+        // Tags opens first.
+        assert!(h.painted_contains("2 of 2 ticked"));
+        h.click("Conflicts", 0);
+        h.idle(5);
         h.click("Choose\u{2026}", 0);
         h.idle(5);
         h.click("Skip All\nThe kit keeps its own; the ported tags point at them", 0);

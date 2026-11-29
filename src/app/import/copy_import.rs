@@ -15,6 +15,7 @@ use crate::core::kit_import::{
 };
 use crate::core::recovery::{self, RecoveryOrigin};
 use crate::core::tag_key::{file_entry_key, key_identity};
+use std::collections::BTreeSet;
 use crate::app::shell::{FolderRefactorProgress, FolderRefactorUiState};
 use crate::app::tag_ops::folder_merge_review::MergeControl;
 
@@ -82,12 +83,21 @@ pub(in crate::app) struct CopyImport {
     /// Include These is converting the tags that staged conversion's tags
     /// reference.
     pub(in crate::app) including: Option<StageKey>,
+    /// The tags unticked on All Tags, and the missing ones unticked under an
+    /// Include option, as identity keys of their paths in the source; and
+    /// the source they were unticked for. Another source starts with every
+    /// tag ticked.
+    pub(in crate::app) left_out: BTreeSet<String>,
+    pub(in crate::app) left_missing: BTreeSet<String>,
+    pub(in crate::app) ticks_for: String,
 }
 
 /// The tabs of Port Tags' review box, one per kind of list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::app) enum PortTab {
+    /// Every tag picked, ticked or not.
     #[default]
+    AllTags,
     Conflicts,
     MissingReferences,
     CantPort,
@@ -140,8 +150,17 @@ impl ConflictPolicy {
 }
 
 /// What a check was started for: the source, the destination, whether the
-/// referenced tags the source has were included, and where they go.
-pub(in crate::app) type CopyKey = (String, String, bool, IncludePlace);
+/// referenced tags the source has were included, and where they go; and
+/// the tags unticked on All Tags and on Missing References.
+pub(in crate::app) type CopyKey = (String, String, bool, IncludePlace, Vec<String>, Vec<String>);
+
+/// A tag picked for the port, ticked or not: its path in the source and
+/// its group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct PickedTag {
+    pub(in crate::app) rel: String,
+    pub(in crate::app) group_tag: u32,
+}
 
 /// Where Port Tags' Include options put the referenced tags they bring.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,6 +201,8 @@ pub(in crate::app) struct CopyReview {
     pub(in crate::app) included: Vec<IncludedTag>,
     /// The Missing References list's rows.
     pub(in crate::app) chain: Vec<MissingRow>,
+    /// Every tag picked, the unticked ones too, in path order.
+    pub(in crate::app) all: Vec<PickedTag>,
 }
 
 impl CopyReview {
@@ -199,6 +220,7 @@ impl CopyReview {
     }
 
     /// Whether the import would bring nothing: every tag is already here.
+    /// Unticking every tag counts too; Port says to tick some first.
     pub(in crate::app) fn nothing_new(&self) -> bool {
         self.items.iter().all(|item| matches!(item.clash, Clash::Identical))
     }
@@ -296,6 +318,8 @@ pub(in crate::app) struct CopyCheck {
     /// Every row of the Missing References list, the same under both of its
     /// options.
     pub(in crate::app) chain: Vec<MissingRow>,
+    /// Every tag picked, the unticked ones too.
+    pub(in crate::app) all: Vec<PickedTag>,
 }
 
 /// A row of Port Tags' Missing References list: a tag the port needs that
@@ -375,7 +399,7 @@ impl TagImportDialog {
     /// Whether the review on show was checked for the source and
     /// destination now in the window.
     pub(in crate::app) fn copy_review_is_current(&self) -> bool {
-        self.copy.review.is_some() && self.copy.checked_for == Some(self.copy_key())
+        self.copy.review.is_some() && !self.copy.checking && self.copy.checked_for == Some(self.copy_key())
     }
 
     /// Whether the window should start a check: a same-game source is
@@ -391,18 +415,82 @@ impl TagImportDialog {
             && self.copy.checked_for.as_ref() != Some(&self.copy_key())
     }
 
-    pub(in crate::app) fn copy_key(&self) -> CopyKey {
-        let source = self
-            .port_source()
+    /// The source a check is for: what the review copies from.
+    fn copy_source(&self) -> String {
+        self.port_source()
             .map(|path| path.display().to_string())
-            .unwrap_or_else(|| self.resolved_input.clone());
+            .unwrap_or_else(|| self.resolved_input.clone())
+    }
+
+    pub(in crate::app) fn copy_key(&self) -> CopyKey {
+        let source = self.copy_source();
         // Where included tags go only matters while they're included.
         let place = if self.copy.include_missing {
             self.copy.include_place
         } else {
             IncludePlace::default()
         };
-        (source, self.copy_destination(), self.copy.include_missing, place)
+        // Ticks belong to the source they were made for.
+        let ticked_here = self.copy.ticks_for == source;
+        let left_out = if ticked_here { self.copy.left_out.iter().cloned().collect() } else { Vec::new() };
+        let left_missing = if ticked_here && self.copy.include_missing {
+            self.copy.left_missing.iter().cloned().collect()
+        } else {
+            Vec::new()
+        };
+        (source, self.copy_destination(), self.copy.include_missing, place, left_out, left_missing)
+    }
+
+    /// Whether `rel` (a tag path in the source) is ticked on All Tags.
+    pub(in crate::app) fn port_tag_ticked(&self, rel: &str) -> bool {
+        self.copy.ticks_for != self.copy_source() || !self.copy.left_out.contains(&key_identity(rel))
+    }
+
+    /// Whether a missing tag the source has is ticked to come along under
+    /// an Include option. A tag unticked on All Tags starts unticked here
+    /// too.
+    pub(in crate::app) fn missing_ticked(&self, rel: &str) -> bool {
+        let id = key_identity(rel);
+        self.copy.ticks_for != self.copy_source()
+            || !(self.copy.left_missing.contains(&id) || self.copy.left_out.contains(&id))
+    }
+
+    /// Start keeping ticks for the source now in the window, dropping any
+    /// kept for another.
+    fn ticks_here(&mut self) {
+        let source = self.copy_source();
+        if self.copy.ticks_for != source {
+            self.copy.left_out.clear();
+            self.copy.left_missing.clear();
+            self.copy.ticks_for = source;
+        }
+    }
+
+    /// Tick or untick tags on All Tags.
+    pub(in crate::app) fn tick_port_tags<'a>(&mut self, rels: impl IntoIterator<Item = &'a str>, ticked: bool) {
+        self.ticks_here();
+        for rel in rels {
+            let id = key_identity(rel);
+            if ticked {
+                self.copy.left_out.remove(&id);
+            } else {
+                self.copy.left_out.insert(id);
+            }
+        }
+    }
+
+    /// Tick or untick a missing tag under an Include option. Ticking one
+    /// that was unticked on All Tags ticks it there again, so it comes as
+    /// one of the picked tags.
+    pub(in crate::app) fn tick_missing(&mut self, rel: &str, ticked: bool) {
+        self.ticks_here();
+        let id = key_identity(rel);
+        if ticked {
+            self.copy.left_missing.remove(&id);
+            self.copy.left_out.remove(&id);
+        } else {
+            self.copy.left_missing.insert(id);
+        }
     }
 
     /// What the review and the port copy from: the picked tags, or for
@@ -468,6 +556,8 @@ impl Baboon {
         let destination = key.1.clone();
         let include_missing = key.2;
         let place = key.3;
+        let left_out: HashSet<String> = key.4.iter().cloned().collect();
+        let left_missing: HashSet<String> = key.5.iter().cloned().collect();
         let kit_root = dialog.target_tags_root.clone();
         let roots = known_tags_roots(&self.model);
         let unconverted = dialog.unconverted_source();
@@ -478,9 +568,19 @@ impl Baboon {
             .unwrap_or_else(|| TagNameIndex::load_from_definitions(&locate_definitions_root()));
         let game = GameId::from_id(&dialog.target_game);
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+            // The same tags to the same place, with a tick or an option
+            // changed: the last review stays on show until this one is in,
+            // so the window doesn't empty with every click.
+            let same_tags = dialog
+                .copy
+                .checked_for
+                .as_ref()
+                .is_some_and(|last| (&last.0, &last.1) == (&key.0, &key.1));
             dialog.copy.checking = true;
             dialog.copy.checked_for = Some(key.clone());
-            dialog.copy.review = None;
+            if !same_tags {
+                dialog.copy.review = None;
+            }
             dialog.copy.summary = None;
             dialog.error = None;
         }
@@ -489,7 +589,7 @@ impl Baboon {
             move || WorkerMessage::CopyImportChecked {
                 result: check_copy_import_job(
                     &picked, is_folder, &destination, &kit_root, &roots, &names, game,
-                    include_missing, place, unconverted.as_deref(),
+                    include_missing, place, unconverted.as_deref(), &left_out, &left_missing,
                 ),
                 key,
             },
@@ -528,7 +628,7 @@ impl Baboon {
         }
         dialog.copy.checking = false;
         match result {
-            Ok(CopyCheck { items, references, included, chain }) => {
+            Ok(CopyCheck { items, references, included, chain, all }) => {
                 let unsaved = items
                     .iter()
                     .map(|item| match &item.clash {
@@ -546,6 +646,7 @@ impl Baboon {
                     references,
                     included,
                     chain,
+                    all,
                 });
             }
             Err(error) => dialog.error = Some(error),
@@ -1075,7 +1176,10 @@ fn fix_ported_dependencies_job(
 /// they reference that the source has: ported too with `include_missing`,
 /// where `place` says.
 /// `unconverted` is a conversion's source kit, whose referenced tags count
-/// as the source's before Include These has converted them.
+/// as the source's before Include These has converted them. `left_out` are
+/// the picked tags unticked on All Tags, and `left_missing` the missing ones
+/// unticked under an Include option (identity keys of source paths): neither
+/// is ported, and a ticked tag's references to them count as missing.
 #[allow(clippy::too_many_arguments)]
 fn check_copy_import_job(
     picked: &Path,
@@ -1088,6 +1192,8 @@ fn check_copy_import_job(
     include_missing: bool,
     place: IncludePlace,
     unconverted: Option<&Path>,
+    left_out: &HashSet<String>,
+    left_missing: &HashSet<String>,
 ) -> Result<CopyCheck, String> {
     let layout = kit_import::source_layout(picked, known_roots);
     let comparable = |path: &Path| key_identity(&path.to_string_lossy());
@@ -1137,6 +1243,10 @@ fn check_copy_import_job(
     if tags.is_empty() {
         return Err("There are no tags to port here".into());
     }
+    let mut all: Vec<PickedTag> =
+        tags.iter().map(|tag| PickedTag { rel: tag.rel.clone(), group_tag: tag.group_tag }).collect();
+    all.sort_by_cached_key(|tag| crate::core::source::natural_key(&tag.rel));
+    tags.retain(|tag| !left_out.contains(&key_identity(&tag.rel)));
     let from = if is_folder {
         layout.picked_rel()
     } else {
@@ -1196,6 +1306,18 @@ fn check_copy_import_job(
         let mut extra = Vec::new();
         while let Some(rel) = queue.pop_front() {
             if !seen.insert(key_identity(&rel)) {
+                continue;
+            }
+            // Unticked: listed, but neither brought nor followed further.
+            if left_missing.contains(&key_identity(&rel)) || left_out.contains(&key_identity(&rel)) {
+                if !direct.contains(&key_identity(&rel)) {
+                    chain.push(MissingRow {
+                        path: rel.clone(),
+                        in_source: true,
+                        direct: false,
+                        needed_by: needed.remove(&key_identity(&rel)).unwrap_or_default(),
+                    });
+                }
                 continue;
             }
             let file = layout.tags_root.join(tag_path::to_relative(&rel));
@@ -1294,6 +1416,7 @@ fn check_copy_import_job(
         references: check,
         included,
         chain,
+        all,
     })
 }
 
@@ -1731,6 +1854,8 @@ mod tests {
             false,
             IncludePlace::Matching,
             None,
+            &HashSet::new(),
+            &HashSet::new(),
         )
         .unwrap()
         .items;
@@ -1877,6 +2002,8 @@ mod tests {
             false,
             IncludePlace::Matching,
             None,
+            &HashSet::new(),
+            &HashSet::new(),
         )
         .unwrap()
         .items;
@@ -2115,6 +2242,105 @@ mod tests {
         assert_eq!(still, ["d\\gone.bitmap"]);
         assert_eq!(review.chain[2].needed_by, ["b\\two.lens_flare"]);
         assert_eq!(review.chain[3].needed_by, ["b\\four.lens_flare"]);
+    }
+
+    /// Check again after a tick, as the window does.
+    fn recheck(app: &mut Baboon) {
+        assert!(dialog(app).copy_check_wanted(), "a tick checks again");
+        app.check_copy_import();
+        assert!(dialog(app).copy.review.is_some(), "the last review stays on show meanwhile");
+        pump_until(app, "the review", |app| !dialog(app).copy.checking);
+        assert_eq!(dialog(app).error, None);
+    }
+
+    /// A tag unticked on All Tags isn't ported, and still listed there. A
+    /// ticked tag that references it makes it a missing reference the
+    /// source has.
+    #[test]
+    fn an_unticked_tag_is_left_out_and_shows_as_missing_where_it_is_needed() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        dialog_mut(&mut app).tick_port_tags([RENDER], false);
+        assert!(!dialog(&app).port_tag_ticked(RENDER));
+        recheck(&mut app);
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        assert_eq!(review.all.len(), 3, "All Tags still lists it");
+        assert_eq!(review.items.len(), 2);
+        let row = review.chain.iter().find(|row| row.path == RENDER).expect("listed as missing");
+        assert!(row.in_source);
+        assert_eq!(row.needed_by, [MODEL]);
+        import(&mut app);
+        assert_eq!(dialog(&app).error, None);
+        assert!(destination.path(MODEL).exists());
+        assert!(!destination.path(RENDER).exists(), "the unticked tag stays behind");
+    }
+
+    /// Under an Include option, a tag unticked on All Tags starts unticked
+    /// on Missing References too, so it isn't brought back by the back
+    /// door. Ticking it there ticks it on All Tags again.
+    #[test]
+    fn a_tag_unticked_on_all_tags_stays_out_under_include_until_ticked_again() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        dialog_mut(&mut app).tick_port_tags([RENDER], false);
+        dialog_mut(&mut app).copy.include_missing = true;
+        recheck(&mut app);
+        assert!(!dialog(&app).missing_ticked(RENDER));
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        assert!(review.included.is_empty(), "not included: {:?}", review.included);
+        assert!(review.chain.iter().any(|row| row.path == RENDER));
+
+        dialog_mut(&mut app).tick_missing(RENDER, true);
+        assert!(dialog(&app).port_tag_ticked(RENDER), "back on All Tags");
+        recheck(&mut app);
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        assert_eq!(review.items.len(), 3);
+        assert!(!review.chain.iter().any(|row| row.path == RENDER), "no longer missing");
+    }
+
+    /// Under an Include option, a missing tag the source has can be
+    /// unticked: it stays missing, and isn't brought.
+    #[test]
+    fn an_unticked_missing_tag_stays_missing_under_include() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mode = group_tag("halo3_mcc", "render_model");
+        source.write_mcc("objects\\shared\\shared", "render_model", |_| {});
+        source.write_mcc("objects\\props\\needy", "model", |tag| {
+            set_reference(tag, "render model", mode, "objects\\shared\\shared");
+        });
+        let shared = "objects\\shared\\shared.render_model";
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        dialog_mut(&mut app).copy.include_missing = true;
+        recheck(&mut app);
+        assert_eq!(dialog(&app).copy.review.as_ref().unwrap().included.len(), 1);
+
+        dialog_mut(&mut app).tick_missing(shared, false);
+        recheck(&mut app);
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        assert!(review.included.is_empty());
+        let still: Vec<_> = review.references.missing.iter().map(|row| row.expected.as_str()).collect();
+        assert_eq!(still, [shared]);
+        import(&mut app);
+        assert!(!destination.path(shared).exists());
+    }
+
+    /// Unticking every tag leaves nothing to port, and Port says to tick
+    /// some; ticking them again from a new source starts afresh.
+    #[test]
+    fn unticking_every_tag_leaves_nothing_to_port() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        let all: Vec<String> =
+            dialog(&app).copy.review.as_ref().unwrap().all.iter().map(|tag| tag.rel.clone()).collect();
+        dialog_mut(&mut app).tick_port_tags(all.iter().map(String::as_str), false);
+        recheck(&mut app);
+        let review = dialog(&app).copy.review.as_ref().unwrap();
+        assert!(review.items.is_empty());
+        assert_eq!(review.all.len(), 3, "All Tags still lists them to tick again");
     }
 
     #[test]
