@@ -93,8 +93,9 @@ pub(in crate::app) struct GitReviewState {
 /// Why Git could not be started, in words a user can act on.
 pub(in crate::app) fn explain_git_launch_error(error: &std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
-        "Git isn't installed, or Baboon can't find it. Install Git (GitHub Desktop \
-         alone doesn't add the git command), then restart Baboon."
+        "Git isn't installed, or Baboon can't find it. Git must be installed on its \
+         own: GitHub Desktop keeps a private copy of Git that other programs can't \
+         use. Install Git from git-scm.com, then restart Baboon."
             .to_owned()
     } else {
         format!("Could not run Git: {error}")
@@ -108,20 +109,18 @@ pub(in crate::app) fn explain_git_launch_error(error: &std::io::Error) -> String
 /// on another drive. Git's message names the fix but buries it.
 pub(in crate::app) fn explain_git_error(message: &str) -> String {
     if message.contains("dubious ownership") {
+        let reason = "the folder belongs to another user account";
         let folder = message
             .split_once("repository at '")
             .and_then(|(_, rest)| rest.split_once('\''))
             .map(|(folder, _)| folder);
         return match folder {
             Some(folder) => format!(
-                "Git won't open the repository at {folder} because the folder belongs to \
-                 another user account. If you trust it, run this in a terminal, then \
-                 refresh:\n\ngit config --global --add safe.directory \"{folder}\""
+                "Git won't open the repository at {folder} because {reason}. If you \
+                 trust it, run this in a terminal, then refresh:\n\n\
+                 git config --global --add safe.directory \"{folder}\""
             ),
-            None => format!(
-                "Git won't open this repository because its folder belongs to another \
-                 user account.\n\n{message}"
-            ),
+            None => format!("Git won't open this repository because {reason}.\n\n{message}"),
         };
     }
     if message.contains("not a git repository") {
@@ -1139,6 +1138,12 @@ mod tests {
         let missing = "fatal: not a git repository (or any of the parent directories): .git";
         assert!(explain_git_error(missing).contains("No Git repository was found"));
         assert_eq!(explain_git_error("fatal: something else"), "fatal: something else");
+
+        // GitHub Desktop's own copy of Git doesn't give other programs a
+        // `git` command, so Git Review can't start it.
+        let not_found = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let explained = explain_git_launch_error(&not_found);
+        assert!(explained.contains("GitHub Desktop") && explained.contains("git-scm.com"), "{explained}");
     }
 
     /// Commit everything under `repo` so far, so the log has a commit.

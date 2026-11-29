@@ -578,6 +578,12 @@ fn draw_editing_kit_advanced(ui: &mut Ui, draft: &mut CustomEditingKitDraft,
                 .small()
                 .color(subtle_dark()),
             );
+            ui.label(
+                RichText::new("Requires Git to be installed. GitHub Desktop alone isn’t enough.")
+                    .small()
+                    .italics()
+                    .color(subtle_dark()),
+            );
         });
     }
 
