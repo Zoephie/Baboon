@@ -73,6 +73,8 @@
     "badge.border": "#4C5962",
     // Text of the tag-group badge.
     "badge.text": "#E6E7EF",
+    // The placeholder badge for a game without an icon of its own.
+    "badge.game.background": "#345C8C",
     // The read-only badge on a tag or layout.
     "badge.read_only.background": "#D2913C",
     // The mark drawn on the read-only badge.
@@ -199,6 +201,10 @@
     "banner.error.border": "#9E3E38",
     // Icon on an error banner.
     "banner.error.icon": "#F05C50",
+    // Fill of a good-news banner, such as Port Tags' Full Tag Compatibility.
+    "banner.success.background": "#264228",
+    // Outline of a good-news banner.
+    "banner.success.border": "#46824A",
 
     // Diff
     // Text of something added.

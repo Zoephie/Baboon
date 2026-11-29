@@ -1129,8 +1129,21 @@ fn target_destination_for_entry(
     // destination itself, given the target's extension.
     let single = relative.as_os_str().is_empty();
     let mut output = normalize_conversion_path(&destination_root.join(relative));
-    output.set_extension(extension);
-    if !single && !output.starts_with(destination_root) {
+    if single {
+        // The destination has no extension yet, and its name may have dots
+        // of its own (`sky_1.0`), so the extension goes on the end rather
+        // than over whatever follows the last dot.
+        let mut named = output.into_os_string();
+        named.push(".");
+        named.push(extension);
+        output = PathBuf::from(named);
+    } else {
+        output.set_extension(extension);
+    }
+    // A single tag lands as the destination itself, so it is checked
+    // against the folder the destination is in.
+    let within = if single { destination_root.parent() } else { Some(destination_root) };
+    if !within.is_some_and(|folder| output.starts_with(normalize_conversion_path(folder))) {
         return Err("Destination escapes the selected target folder".to_owned());
     }
     Ok(output)

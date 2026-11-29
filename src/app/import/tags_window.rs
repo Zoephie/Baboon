@@ -14,8 +14,6 @@ pub(super) enum ImportDialogAction {
     BrowseFile,
     BrowseFolder,
     Import,
-    /// Stop a port and put the kit back.
-    CancelCopy,
     /// Port Tags: empty the Source box.
     ClearSource,
     /// Port Tags: pick where in this kit the tags go.
@@ -41,7 +39,6 @@ pub(super) fn dispatch_import_action(dialog: &mut TagImportDialog, action: Impor
         ImportDialogAction::BrowseFile => cx.send(ImportCommand::BrowseSourceFile),
         ImportDialogAction::BrowseFolder => cx.send(ImportCommand::BrowseSourceFolder),
         ImportDialogAction::Import => cx.send(ImportCommand::Import),
-        ImportDialogAction::CancelCopy => cx.send(ImportCommand::CancelCopy),
         ImportDialogAction::ClearSource => {
             dialog.source_input.clear();
             dialog.source_rel.clear();

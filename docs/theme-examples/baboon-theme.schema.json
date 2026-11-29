@@ -202,6 +202,11 @@
           "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
           "description": "Text of the tag-group badge. (Chrome)"
         },
+        "badge.game.background": {
+          "type": "string",
+          "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
+          "description": "The placeholder badge for a game without an icon of its own. (Chrome)"
+        },
         "badge.read_only.background": {
           "type": "string",
           "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
@@ -501,6 +506,16 @@
           "type": "string",
           "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
           "description": "Icon on an error banner. (Status)"
+        },
+        "banner.success.background": {
+          "type": "string",
+          "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
+          "description": "Fill of a good-news banner, such as Port Tags' Full Tag Compatibility. (Status)"
+        },
+        "banner.success.border": {
+          "type": "string",
+          "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
+          "description": "Outline of a good-news banner. (Status)"
         },
         "diff.added": {
           "type": "string",

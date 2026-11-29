@@ -225,6 +225,7 @@ the rule it follows. Example themes are in
 | `badge.background` | Fill of the tag-group badge beside a tag in the tree. | `#303A42` | `#E8EDF0` | `#E8EDF0` | background 0.292 toward accent; background 0.093 toward accent |
 | `badge.border` | Outline of the tag-group badge. | `#4C5962` | `#C4CED5` | `#C4CED5` | nothing; nothing |
 | `badge.text` | Text of the tag-group badge. | `#E2EBF0` | `#3A464F` | `#3A464F` | accent 0.863 toward white; text 0.27 toward accent |
+| `badge.game.background` | The placeholder badge for a game without an icon of its own. | `#345C8C` | `#4678B4` | `#4678B4` | nothing; nothing |
 | `badge.read_only.background` | The read-only badge on a tag or layout. | `#D2913C` | `#D2913C` | `#D2913C` | nothing; nothing |
 | `badge.read_only.icon` | The mark drawn on the read-only badge. | `#1E1E1E` | `#1E1E1E` | `#1E1E1E` | nothing; nothing |
 | `favourite.icon` | A favourite's filled star. | `#F2C430` | `#F2C430` | `#F2C430` | nothing; nothing |
@@ -300,6 +301,8 @@ the rule it follows. Example themes are in
 | `banner.error.background` | Fill of an error banner, such as a tag deleted on disk. | `#4E201E` | `#FCE2DF` | `#FCE2DF` | nothing; nothing |
 | `banner.error.border` | Outline of an error banner. | `#9E3E38` | `#E08076` | `#E08076` | nothing; nothing |
 | `banner.error.icon` | Icon on an error banner. | `#F05C50` | `#C83026` | `#C83026` | nothing; nothing |
+| `banner.success.background` | Fill of a good-news banner, such as Port Tags' Full Tag Compatibility. | `#264228` | `#DEF2DE` | `#DEF2DE` | nothing; nothing |
+| `banner.success.border` | Outline of a good-news banner. | `#46824A` | `#78BE7C` | `#78BE7C` | nothing; nothing |
 
 ### Diff
 

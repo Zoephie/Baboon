@@ -1365,11 +1365,7 @@ pub(in crate::app) fn bitmap_error_text() -> Color32 {
 /// A game's placeholder badge in Port Tags, until each game has its own
 /// engine icon.
 pub(in crate::app) fn game_badge_fill() -> Color32 {
-    if is_dark_mode() {
-        Color32::from_rgb(52, 92, 140)
-    } else {
-        Color32::from_rgb(70, 120, 180)
-    }
+    themes::color(themes::Token::BadgeGameBackground)
 }
 
 /// The placeholder badge's label.
@@ -1380,20 +1376,12 @@ pub(in crate::app) fn game_badge_text() -> Color32 {
 /// Port Tags' good-news banner ("Tag Compatibility"): a green wash behind
 /// the window's own text colour.
 pub(in crate::app) fn port_good_fill() -> Color32 {
-    if is_dark_mode() {
-        Color32::from_rgb(38, 66, 40)
-    } else {
-        Color32::from_rgb(222, 242, 222)
-    }
+    themes::color(themes::Token::BannerSuccessBackground)
 }
 
 /// The good-news banner's border.
 pub(in crate::app) fn port_good_edge() -> Color32 {
-    if is_dark_mode() {
-        Color32::from_rgb(70, 130, 74)
-    } else {
-        Color32::from_rgb(120, 190, 124)
-    }
+    themes::color(themes::Token::BannerSuccessBorder)
 }
 
 /// The banner across a tag whose file changed on disk while it had unsaved

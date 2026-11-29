@@ -9,6 +9,7 @@
 //! why, once an imported file has changed or is open with unsaved edits.
 
 use super::*;
+use crate::app::shell::FolderRefactorUiState;
 use crate::core::folder_merge::Undoable;
 use crate::core::tag_key::{file_entry_key, key_identity};
 
@@ -38,7 +39,7 @@ impl Baboon {
 
     /// Undo the last import, on a worker.
     pub(in crate::app) fn undo_import(&mut self) {
-        if self.import.undoing {
+        if self.import.undoing || self.tag_ops.folder_refactor.is_some() {
             return;
         }
         let Some(undo) = self.import.undo.take() else {
@@ -46,30 +47,42 @@ impl Baboon {
             return;
         };
         // An imported tag open with unsaved edits would have its file taken
-        // away from under them.
-        if let Some(index) = self.model.kit_index(undo.kit) {
-            let imported: HashSet<String> = undo
-                .journal
-                .paths()
-                .map(|path| key_identity(&file_entry_key(path)))
-                .collect();
-            let edited = self.model.kits[index]
-                .parsed_tags
-                .iter()
-                .find(|(key, document)| document.dirty.is_set() && imported.contains(&key_identity(key)))
-                .map(|(key, _)| {
-                    let path = Path::new(key.strip_prefix("file:").unwrap_or(key));
-                    path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
-                });
-            if let Some(name) = edited {
-                self.refuse_import_undo(format!(
-                    "{name} has unsaved changes. Save or discard them, then try again."
-                ));
-                self.import.undo = Some(undo);
-                return;
-            }
+        // away from under them. Every open kit is checked, not only the one
+        // ported into: its tab may have been closed and the folder opened
+        // again since, and a tag's key is its file, whichever kit holds it.
+        let imported: HashSet<String> = undo
+            .journal
+            .paths()
+            .map(|path| key_identity(&file_entry_key(path)))
+            .collect();
+        let edited = self
+            .model
+            .kits
+            .iter()
+            .flat_map(|kit| kit.parsed_tags.iter())
+            .find(|(key, document)| document.dirty.is_set() && imported.contains(&key_identity(key)))
+            .map(|(key, _)| {
+                let path = Path::new(key.strip_prefix("file:").unwrap_or(key));
+                path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+            });
+        if let Some(name) = edited {
+            self.refuse_import_undo(format!(
+                "{name} has unsaved changes. Save or discard them, then try again."
+            ));
+            self.import.undo = Some(undo);
+            return;
         }
         self.import.undoing = true;
+        // Anything that starts meanwhile and sets this means a failed undo
+        // can't be offered again.
+        self.import.undo_lost = false;
+        // Locked as the port was: a save, edit or rename meanwhile would race
+        // the files going back.
+        self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
+            label: UNDO_PORT_LOCK_TITLE.to_owned(),
+            phase: "Taking the ported tags back out".to_owned(),
+            progress: None,
+        });
         self.model.status = "Undoing the port".to_owned();
         self.spawn_job(
             move || WorkerMessage::ImportUndone(undo_import_job(undo)),
@@ -83,6 +96,15 @@ impl Baboon {
         ctx: &egui::Context,
     ) {
         self.import.undoing = false;
+        // Unlocked first: the kit refreshes below, which a lock refuses.
+        if self
+            .tag_ops
+            .folder_refactor
+            .as_ref()
+            .is_some_and(|lock| lock.label == UNDO_PORT_LOCK_TITLE)
+        {
+            self.tag_ops.folder_refactor = None;
+        }
         match result {
             Ok(kit) => {
                 self.model.status =
@@ -102,6 +124,9 @@ impl Baboon {
                 }
             }
             Err((error, back)) => {
+                // Another file operation ran meanwhile, so undoing later
+                // could take part of it back too.
+                let back = back.filter(|_| !self.import.undo_lost);
                 let can_undo = back.is_some();
                 self.import.undo = back.map(|back| *back);
                 self.refuse_import_undo(error);

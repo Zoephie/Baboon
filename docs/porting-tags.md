@@ -45,7 +45,9 @@ with the Source's. To port into another kit, open Port Tags there (see
 [Porting into another kit](#porting-into-another-kit)). Below is the folder
 in the kit, as a path. It suggests a folder as you type; hover it for the
 full path. Use the folder button to pick one in this kit (a folder outside
-it is refused), or the X for the top of the tags folder.
+it is refused), or the X for the top of the tags folder. A typed path that
+would leave the kit's tags folder (with `..`, a drive or a leading `\`) is
+refused too, and so is any tag a reference would put there.
 
 The window can be made taller: the box of tabs takes the room.
 
@@ -175,10 +177,14 @@ The dropdown at the bottom decides what happens to them:
   keeps its whole path under the Destination instead. Tags the game looks
   for by path stay at matching paths; hover one to see why. These are its
   globals, and the shader templates (`shaders\shader_templates\…`, with
-  their pixel and vertex shaders) named after a shader's options.
+  their pixel and vertex shaders) named after a shader's options, along
+  with the render method definitions those names come from.
 
 The Include options are only available when the source has at least one of
-the missing tags; with none, Fix Later is chosen for you. Either way, a tag
+the missing tags; with none, Fix Later is chosen for you. A folder lifted out
+of its tree (its tags expect to live somewhere it doesn't say, as a
+download's often do) has no tree around it to bring tags from, so its
+missing references are all Fix Later. Either way, a tag
 your kit already has at a reference's path is used rather than brought in.
 The included tags are listed as "included", at the path they'll land at,
 and the counts above include them. Rows still "not in the source" are what
@@ -265,7 +271,11 @@ copies are what it copies in. While it runs, the review keeps its shape
 with its lists still empty, and says "Converting the tags to" your kit's
 game with a progress bar, and that nothing is written to your kit until
 you Port. A large folder can take a while (a level's BSPs take longest).
-The temporary folder is deleted when the window closes.
+Closing the window stops the conversion, and the temporary folder is
+deleted when the window closes. A conversion is made for the kit it's
+ported into and the source as it was: saving a source tag after it was
+converted means picking the source again, and Port refuses until then, so
+nothing from before the save is ported.
 
 - Baboon works out which game the tags are from, from the kit they're in or
   from the tags themselves. When it can't tell, choose the game in the
@@ -330,13 +340,16 @@ replaced (in recovery folder) · 2 already here", or "converted" for another
 game's tags. It doesn't lock Baboon, so you can look at the ported tags
 before deciding whether to undo. A folder tab opens at the destination,
 or comes forward if one is already open there, with the ported tags
-selected.
+selected in Flat view. A tab already open there in Tree view comes
+forward without a selection, as Tree view selects one row at a time.
 
 **Undo Port** takes the whole port back in one step: every tag it added is
-removed, and every one it replaced is put back. It is also in the
+removed, and every one it replaced is put back. Baboon is locked while it
+runs, as it is while porting. It is also in the
 **Edit** menu. It is offered until Baboon closes or another file operation
 starts, and the summary says so. It refuses, saying why, when a file the
-port wrote has changed since or is open with unsaved edits. A folder the
+port wrote has changed since or is open with unsaved edits, in any open
+kit. A folder the
 port made that you've since saved something into is left, with your file
 in it. A port that's refused or cancelled before writing anything leaves
 the previous port's Undo in place.

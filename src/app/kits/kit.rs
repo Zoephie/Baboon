@@ -695,6 +695,13 @@ impl Model {
         &self.kits[self.active].names
     }
 
+    /// The tag names of kit `id`, whichever kit is focused: for a window
+    /// that belongs to one kit and stays open while another is focused.
+    /// `None` once the kit is closed.
+    pub(in crate::app) fn names_of(&self, id: KitId) -> Option<&TagNameIndex> {
+        self.kit_index(id).map(|index| &self.kits[index].names)
+    }
+
     /// Whether any kit holds unsaved edits.
     pub(in crate::app) fn any_kit_dirty(&self) -> bool {
         self.kits.iter().any(kit_has_dirty_documents)

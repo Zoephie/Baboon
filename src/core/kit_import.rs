@@ -199,6 +199,9 @@ pub(crate) fn scan(
         let Some(target_rel) = retarget(&tag.rel, from, to) else {
             continue;
         };
+        if !tag_path::stays_inside(&target_rel) {
+            return Err(outside_the_kit(&target_rel));
+        }
         let target = kit_tags_root.join(tag_path::to_relative(&target_rel));
         let clash = clash_at(&tag.source, &target, cancelled)?;
         incoming.push(Incoming {
@@ -211,6 +214,15 @@ pub(crate) fn scan(
     }
     incoming.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
     Ok(incoming)
+}
+
+/// Why a tag whose path climbs out of the kit (`..`, a drive or a root)
+/// isn't ported.
+pub(crate) fn outside_the_kit(rel: &str) -> String {
+    format!(
+        "{rel} would land outside the kit's tags folder. A destination or \
+         reference can't use \"..\", a drive or a root."
+    )
 }
 
 /// What is at `target` already, for the file `source` coming in.
@@ -399,6 +411,10 @@ pub(crate) fn plan(
     let mut identical = 0;
     let mut skipped = 0;
     for (item, choice) in items.iter().zip(choices) {
+        // Checked again here, as the last step before anything is written.
+        if !tag_path::stays_inside(&item.target_rel) {
+            return Err(outside_the_kit(&item.target_rel));
+        }
         let target = kit_tags_root.join(tag_path::to_relative(&item.target_rel));
         let mut land = |rel: &str| landed.push((item.group_tag, item.rel.clone(), rel.to_owned()));
         match (&item.clash, choice) {
@@ -560,6 +576,29 @@ mod tests {
         folders.write("downloads\\cool_rifle\\rifle.weapon", b"x");
         let layout = source_layout(&folders.at("downloads\\cool_rifle"), &[]);
         assert_eq!(layout.picked_rel(), "cool_rifle");
+    }
+
+    /// A typed destination, or a reference, that climbs out of the kit is
+    /// refused before anything is written, by the scan and again by the plan.
+    #[test]
+    fn a_destination_that_climbs_out_of_the_kit_is_refused() {
+        let folders = Folders::new();
+        let kit = folders.at("kit\\tags");
+        fs::create_dir_all(&kit).unwrap();
+        for to in ["..\\..\\evil", "objects\\..\\..\\evil", "C:\\evil"] {
+            let tags = vec![tag(&folders, "objects\\rifle.weapon", b"x")];
+            let error = scan(tags, "objects", to, &kit, &|| false).unwrap_err();
+            assert!(error.contains("outside the kit's tags folder"), "{to}: {error}");
+        }
+        let escaping = Incoming {
+            source: folders.write("source\\tags\\a.weapon", b"x"),
+            rel: "a.weapon".to_owned(),
+            target_rel: "..\\a.weapon".to_owned(),
+            group_tag: 1,
+            clash: Clash::None,
+        };
+        assert!(plan(&[escaping], &[None], &kit).is_err());
+        assert!(!folders.at("kit\\evil").exists() && !folders.at("evil").exists());
     }
 
     #[test]

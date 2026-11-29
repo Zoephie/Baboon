@@ -3777,7 +3777,8 @@ mod tests {
         h.app.install_loaded_source(source);
     }
 
-    /// The tags root of the [`loose_kit`] base.
+    /// Port Tags open in the loose kit on a two-tag download, as if checked:
+    /// one tag new, one replacing a tag the kit has.
     fn seed_port_review(h: &mut Harness) {
         use crate::app::import::{CopyReview, ImportSourceFacts, MissingRow, TagImportDialog};
         use crate::core::kit_import::{
@@ -3805,6 +3806,7 @@ mod tests {
             tag_files: 2,
             skipped_files: 0,
             detected_game: None,
+            stamp: 0,
             layout: SourceLayout {
                 tags_root: source.clone(),
                 picked: source.clone(),
@@ -3819,7 +3821,7 @@ mod tests {
             clash,
         };
         dialog.copy.checked_for =
-            Some((dialog.resolved_input.clone(), "objects".to_owned(), false, Default::default(), Vec::new(), Vec::new()));
+            Some((dialog.resolved_input.clone(), "objects".to_owned(), false, Default::default(), Vec::new(), Vec::new(), dialog.kit));
         dialog.copy.review = Some(CopyReview {
             items: vec![
                 incoming(
@@ -3981,6 +3983,7 @@ mod tests {
         ]
     }
 
+    /// The tags root of the [`loose_kit`] base.
     fn loose_root(h: &Harness) -> PathBuf {
         h.app.model.loaded_tags_root().expect("a loose kit is loaded")
     }
@@ -10642,7 +10645,7 @@ mod tests {
     /// Port Tags part way through converting another game's tags: 34 of 120
     /// done, with nothing to review yet.
     fn converting(dialog: &mut crate::app::import::TagImportDialog) {
-        dialog.copy.staging = Some((dialog.source_input.clone(), dialog.source_game.clone()));
+        dialog.copy.staging = Some(dialog.stage_key());
         dialog.copy.staged = None;
         dialog.copy.review = None;
         dialog.progress = Some(crate::app::shell::FolderConversionProgress {

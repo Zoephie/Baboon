@@ -80,8 +80,6 @@ pub(in crate::app) enum ImportCommand {
     /// Port Tags, another game's tags, Include These: convert the tags
     /// they reference too.
     IncludeConversion,
-    /// Import Tags, same game: stop copying and put the kit back.
-    CancelCopy,
     /// Take the last same-game import back.
     UndoImport,
     /// Port Tags: pick where the tags go. A folder of another kit of this
@@ -117,7 +115,6 @@ impl Baboon {
             ImportCommand::CheckCopy => self.check_copy_import(),
             ImportCommand::StageConversion => self.stage_conversion(ctx),
             ImportCommand::IncludeConversion => self.include_conversion(ctx),
-            ImportCommand::CancelCopy => self.cancel_copy_import(),
             ImportCommand::UndoImport => self.undo_import(),
             ImportCommand::BrowsePortDestination => self.choose_port_destination(),
             ImportCommand::FixPortedDependencies => self.fix_ported_dependencies(),

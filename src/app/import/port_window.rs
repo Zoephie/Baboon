@@ -147,7 +147,9 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
             banner(ui, look, title, &text, None);
         }
         if current {
-            draw_review(ui, dialog, cx.model.names(), game, busy, footer_room);
+            // The window's own kit, which needn't be the one focused.
+            let names = cx.model.names_of(dialog.kit).unwrap_or_else(|| cx.model.names());
+            draw_review(ui, dialog, names, game, busy, footer_room);
         }
         current
             })

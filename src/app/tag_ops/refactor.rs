@@ -2321,6 +2321,53 @@ mod tests {
         assert_eq!(fs::read(&broken).unwrap(), bytes, "the broken tag is untouched");
     }
 
+    /// A tag Baboon can't read at all (the index never had it) whose raw
+    /// bytes name the moving tag stops the rename: a move would leave it
+    /// pointing at the old place.
+    #[test]
+    fn an_unreadable_tag_that_names_the_moving_tag_stops_the_rename() {
+        let kit = kit("refactor-unreadable-names-it");
+        let mode = group_tag("halo3_mcc", "render_model");
+        kit.write_mcc("levels\\test\\broken", "model", |tag| {
+            set_reference(tag, "render model", mode, "objects\\props\\crate");
+        });
+        let entries = kit.entries();
+        let mut index = kit.index();
+        let broken = kit.path("levels\\test\\broken.model");
+        let mut bytes = fs::read(&broken).unwrap();
+        bytes.extend_from_slice(b"not part of the tag");
+        fs::write(&broken, &bytes).unwrap();
+        index.clear_tag(&kit.key("levels\\test\\broken.model"));
+        let entry = entries
+            .iter()
+            .find(|entry| entry.display_path == RENDER)
+            .unwrap()
+            .clone();
+        let (tx, _rx) = std::sync::mpsc::channel();
+
+        let error = run_tag_rename_job(
+            kit.root.clone(),
+            entry,
+            "objects\\props\\crate2".to_owned(),
+            "Renaming tag".to_owned(),
+            kit.names(),
+            Some(GameId::Halo3),
+            entries,
+            Some(index),
+            &tx,
+        )
+        .err()
+        .expect("refused");
+
+        assert!(
+            error.contains("can't read") && error.contains(r"levels\test\broken.model"),
+            "{error}"
+        );
+        assert!(kit.path(RENDER).is_file(), "the tag stays put");
+        assert!(!kit.path("objects\\props\\crate2.render_model").exists());
+        assert_eq!(fs::read(&broken).unwrap(), bytes, "the broken tag is untouched");
+    }
+
     /// A tag Baboon can't read that doesn't name the moving tag is skipped:
     /// one bad tag elsewhere in the kit doesn't block every move.
     #[test]

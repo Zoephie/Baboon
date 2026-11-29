@@ -27,6 +27,32 @@ pub(in crate::app) struct ImportSourceFacts {
     pub(in crate::app) detected_game: Option<(String, String)>,
     /// What the source's tag paths are relative to, for a same-game copy.
     pub(in crate::app) layout: crate::core::kit_import::SourceLayout,
+    /// Its files' names, sizes and times when resolved (`source_stamp`): a
+    /// conversion staged from it is only used while this still matches.
+    pub(in crate::app) stamp: u64,
+}
+
+/// The names, sizes and modified times of every file at `path` (a tag or
+/// a folder), folded into one number. Cheaper than reading the files, and
+/// enough to tell that a source tag was saved since it was converted.
+pub(in crate::app) fn source_stamp(path: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let one = |file: &Path| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        file.hash(&mut hasher);
+        if let Ok(metadata) = fs::metadata(file) {
+            metadata.len().hash(&mut hasher);
+            metadata.modified().ok().hash(&mut hasher);
+        }
+        hasher.finish()
+    };
+    if path.is_file() {
+        return one(path);
+    }
+    // Added up, so the order the folder lists in doesn't matter.
+    blam_tags::convert::walk_files(path)
+        .into_iter()
+        .fold(0u64, |stamp, file| stamp.wrapping_add(one(&file)))
 }
 
 /// Built [`NativeTemplateIndex`]es, one per game, kept between imports.
@@ -341,6 +367,9 @@ pub(in crate::app) fn plan_folder_import(
     if relative.is_empty() {
         return Err("Enter a destination folder for the imported tags".to_owned());
     }
+    if !tag_path::stays_inside(&relative) {
+        return Err(crate::core::kit_import::outside_the_kit(&relative));
+    }
     let source_folder = normalize_conversion_path(source_folder);
     let output_root = normalize_conversion_path(&tags_root.join(tag_path::to_relative(&relative)));
     // Either way round is the same accident: a run that reads what it is writing.
@@ -552,9 +581,11 @@ impl Baboon {
             .collect::<Vec<_>>();
         let tags_roots = known_tags_roots(&self.model);
         let definitions_root = locate_definitions_root();
+        // The window's own kit, which needn't be the one focused.
         let names = self
-            .model.source()
-            .map(|source| source.names.clone())
+            .model
+            .names_of(dialog.kit)
+            .cloned()
             .unwrap_or_else(|| TagNameIndex::load_from_definitions(&definitions_root));
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.resolving = true;
@@ -715,6 +746,7 @@ fn resolve_import_source_job(
             })?;
         let detected = detect_import_game(&path, kit_roots, Some(&path));
         return Ok(ImportSourceFacts {
+            stamp: source_stamp(&path),
             path,
             is_folder: false,
             tag_files: 1,
@@ -747,6 +779,7 @@ fn resolve_import_source_job(
     }
     let detected = detect_import_game(&path, kit_roots, sample.as_deref());
     Ok(ImportSourceFacts {
+        stamp: source_stamp(&path),
         path,
         is_folder: true,
         tag_files,

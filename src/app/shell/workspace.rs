@@ -962,9 +962,10 @@ pub(in crate::app) fn draw_folder_refactor_lock(ctx: &egui::Context, folder_refa
                     // doesn't look like the delete has already started.
                     let reviewing_delete = title == crate::app::tag_ops::folder_merge_review::DELETE_REVIEW_TITLE;
                     let porting = title == crate::app::import::PORT_LOCK_TITLE;
+                    let undoing_port = title == crate::app::import::UNDO_PORT_LOCK_TITLE;
                     let icon = if reviewing_delete {
                         ButtonIcon::Garbage
-                    } else if porting {
+                    } else if porting || undoing_port {
                         ButtonIcon::Port
                     } else {
                         ButtonIcon::FolderClosed
@@ -982,6 +983,8 @@ pub(in crate::app) fn draw_folder_refactor_lock(ctx: &egui::Context, folder_refa
                             "Finding the tags that reference these items. Nothing is deleted until you confirm."
                         } else if porting {
                             "Baboon is locked until the port finishes. Cancel takes out every tag ported so far."
+                        } else if undoing_port {
+                            "Baboon is locked until the port is undone."
                         } else {
                             "Baboon is locked until the folder operation finishes."
                         })

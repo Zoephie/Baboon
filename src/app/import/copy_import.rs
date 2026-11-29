@@ -23,6 +23,8 @@ use crate::app::tag_ops::folder_merge_review::MergeControl;
 /// one, so nothing can edit, save or reload the kit meanwhile; this title
 /// gives it the port's icon and wording.
 pub(in crate::app) const PORT_LOCK_TITLE: &str = "Porting Tags";
+/// The lock's title while Undo Port takes a port back.
+pub(in crate::app) const UNDO_PORT_LOCK_TITLE: &str = "Undoing Port";
 /// The finished port's summary once Undo Port has taken it back.
 pub(in crate::app) const PORT_UNDONE: &str = "Port undone";
 
@@ -87,6 +89,9 @@ pub(in crate::app) struct CopyImport {
     /// Include These is converting the tags that staged conversion's tags
     /// reference.
     pub(in crate::app) including: Option<StageKey>,
+    /// Stop the staging run and the Include These run when they are let go.
+    pub(in crate::app) stage_stop: Option<StopOnDrop>,
+    pub(in crate::app) include_stop: Option<StopOnDrop>,
     /// The tags unticked on All Tags, and the missing ones unticked under an
     /// Include option, as identity keys of their paths in the source; and
     /// the source they were unticked for. Another source starts with every
@@ -155,8 +160,8 @@ impl ConflictPolicy {
 
 /// What a check was started for: the source, the destination, whether the
 /// referenced tags the source has were included, and where they go; and
-/// the tags unticked on All Tags and on Missing References.
-pub(in crate::app) type CopyKey = (String, String, bool, IncludePlace, Vec<String>, Vec<String>);
+/// the tags unticked on All Tags and on Missing References; and the kit.
+pub(in crate::app) type CopyKey = (String, String, bool, IncludePlace, Vec<String>, Vec<String>, KitId);
 
 /// A tag picked for the port, ticked or not: its path in the source and
 /// its group.
@@ -442,7 +447,7 @@ impl TagImportDialog {
         } else {
             Vec::new()
         };
-        (source, self.copy_destination(), self.copy.include_missing, place, left_out, left_missing)
+        (source, self.copy_destination(), self.copy.include_missing, place, left_out, left_missing, self.kit)
     }
 
     /// Whether `rel` (a tag path in the source) is ticked on All Tags.
@@ -565,10 +570,11 @@ impl Baboon {
         let kit_root = dialog.target_tags_root.clone();
         let roots = known_tags_roots(&self.model);
         let unconverted = dialog.unconverted_source();
+        // The window's own kit, which needn't be the one focused.
         let names = self
             .model
-            .source()
-            .map(|source| source.names.clone())
+            .names_of(dialog.kit)
+            .cloned()
             .unwrap_or_else(|| TagNameIndex::load_from_definitions(&locate_definitions_root()));
         let game = GameId::from_id(&dialog.target_game);
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
@@ -702,6 +708,12 @@ impl Baboon {
             .collect();
         let game = self.model.kits[kit].source.as_ref().and_then(|source| source.game);
         let recovery = self.loose_recovery_context(kit);
+        // A conversion ports what was converted, so the source must be as it
+        // was then: a tag saved in it since would be ported from before.
+        let converted_from = dialog
+            .staged()
+            .zip(dialog.facts.as_ref())
+            .map(|(staged, facts)| (facts.path.clone(), staged.key.stamp));
         let cancel = Arc::new(MergeControl::default());
         let job_cancel = cancel.clone();
         let progress_tx = self.tx.clone();
@@ -732,6 +744,15 @@ impl Baboon {
                 if let Some(hold) = hold {
                     hold.wait();
                 }
+                if let Some((source, stamp)) = &converted_from
+                    && super::tags::source_stamp(source) != *stamp
+                {
+                    return WorkerMessage::CopyImportFinished(Err(format!(
+                        "{} changed after it was converted. Nothing was ported; pick it \
+                         again to convert it as it is now.",
+                        source.display()
+                    )));
+                }
                 WorkerMessage::CopyImportFinished(apply_copy_import(
                     &root,
                     planned,
@@ -753,16 +774,6 @@ impl Baboon {
             },
             |error| WorkerMessage::CopyImportFinished(Err(format!("The port crashed: {error}"))),
         );
-    }
-
-    pub(in crate::app) fn cancel_copy_import(&mut self) {
-        if let Some(cancel) = self
-            .dialogs
-            .get::<TagImportDialog>()
-            .and_then(|dialog| dialog.copy.cancel.as_ref())
-        {
-            cancel.cancel();
-        }
     }
 
     pub(in crate::app) fn handle_copy_import_finished(
@@ -865,11 +876,15 @@ impl Baboon {
                 })
                 .map(|(key, _)| key.clone())
                 .collect();
-            if self.model.active == index {
-                for key in closing {
-                    self.close_tab(&key);
-                }
+            // Closing works on the focused kit, and the kit ported into
+            // needn't be it: it is focused for as long as that takes. Left
+            // open, a later Save would write the old edits over the port.
+            let focused = self.model.active;
+            self.model.active = index;
+            for key in closing {
+                self.close_tab(&key);
             }
+            self.model.active = focused;
         }
         true
     }
@@ -930,8 +945,13 @@ impl Baboon {
             .values_mut()
             .find(|pane| path_identity(&pane.rel_path) == path_identity(&rel_path))
         {
-            pane.selection.clear();
-            pane.select_when_listed = Some(wanted);
+            // Only Flat view selects more than one row, so only it is handed
+            // the ported tags. Left on a Tree view tab, they'd wait there and
+            // replace the selection whenever it next went to Flat.
+            if pane.mode == crate::app::browser::BrowserMode::Flat {
+                pane.selection.clear();
+                pane.select_when_listed = Some(wanted);
+            }
         }
     }
 }
@@ -1021,7 +1041,7 @@ impl Baboon {
                 return;
             }
         };
-        let names = self.model.names().clone();
+        let names = self.model.kits[index].names.clone();
         let candidates = crate::app::references::build_dependency_candidate_index(&entries, &names);
         let game = self.model.kits[index].source.as_ref().and_then(|source| source.game);
         let undo = self.import.undo.take_if(|undo| undo.kit == kit);
@@ -1430,6 +1450,16 @@ fn check_copy_import_job(
             }
         }
     }
+    // A set lifted out of its tree (its tags expect to live under a folder
+    // it doesn't have) has no tree around it to bring references from: what
+    // the walk above would find at those paths isn't the source's. So none
+    // counts as in the source, and Include isn't offered for something it
+    // can't bring.
+    if check.expected_prefix.is_some() {
+        for row in &mut chain {
+            row.in_source = false;
+        }
+    }
     // The tags the source has first, as Include These lists what it ports
     // above what is still missing.
     chain.sort_by_cached_key(|row| (!row.in_source, crate::core::source::natural_key(&row.path)));
@@ -1502,9 +1532,14 @@ fn place_included(
 /// making, so Include Alongside leaves them at matching paths: globals, and
 /// the shader templates Halo 3 on names after a shader's options
 /// (`shaders\shader_templates\_0_1_0_2_1_0_5_3_0_0`) with their compiled
-/// pixel and vertex shaders.
+/// pixel and vertex shaders, and the render method definitions those
+/// template paths are made from.
 fn stays_at_its_path(name: &str) -> bool {
-    name.contains("globals") || matches!(name, "render_method_template" | "pixel_shader" | "vertex_shader")
+    name.contains("globals")
+        || matches!(
+            name,
+            "render_method_template" | "render_method_definition" | "pixel_shader" | "vertex_shader"
+        )
 }
 
 /// Tag path `rel` beside folder `folder`, less the folders it shares with
@@ -1982,12 +2017,18 @@ mod tests {
         };
         assert_eq!(flagged, vec![MODEL.to_owned()]);
         choose_all(&mut app, Choice::Replace);
+        // Another kit is focused while the port runs: the tab still closes,
+        // or a later Save would write the old edits over the ported tag.
+        let ported_into = app.model.active;
+        app.add_kit();
+        assert_ne!(app.model.active, ported_into);
         import(&mut app);
         assert_eq!(dialog(&app).error, None);
         assert!(dialog(&app).copy.summary.as_deref().unwrap().contains("1 replaced"));
         assert_eq!(fs::read(destination.path(MODEL)).unwrap(), fs::read(source.path(MODEL)).unwrap());
-        let kit = &app.model.kits[app.model.active];
+        let kit = &app.model.kits[ported_into];
         assert!(!kit.open_tabs.iter().any(|open| key_identity(open) == key_identity(&key)));
+        assert!(!kit.parsed_tags.contains_key(&key), "and its edits are gone");
         let preserved = walkdir::WalkDir::new(crate::core::storage::data_path("deleted-tags"))
             .into_iter()
             .filter_map(Result::ok)
@@ -2138,9 +2179,17 @@ mod tests {
         let _ = fs::remove_dir_all(download);
     }
 
+    /// Undo Port, which locks Baboon as the port did until it's done.
     fn undo(app: &mut Baboon) {
         app.undo_import();
+        if app.import.undoing {
+            assert!(
+                app.tag_ops.folder_refactor.as_ref().is_some_and(|lock| lock.label == UNDO_PORT_LOCK_TITLE),
+                "locked while undoing"
+            );
+        }
         pump_until(app, "the undo", |app| !app.import.undoing);
+        assert!(app.tag_ops.folder_refactor.is_none(), "unlocked once undone");
     }
 
     #[test]

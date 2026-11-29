@@ -20,9 +20,44 @@ use crate::core::tag_key::key_identity;
 use std::collections::VecDeque;
 use std::sync::atomic::AtomicU64;
 
-/// What a staging run converted: the source and the game it is converted
-/// from.
-pub(in crate::app) type StageKey = (String, String);
+/// What a staging run converted: the source and its game, and the kit and
+/// game it was converted for. A run is only ever taken by a window porting
+/// that source into that kit, so a slow run for one kit can't be handed to
+/// a window opened later in another.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct StageKey {
+    pub(in crate::app) kit: KitId,
+    pub(in crate::app) target_game: String,
+    pub(in crate::app) input: String,
+    pub(in crate::app) source_game: String,
+    /// The source's files as they were resolved (`source_stamp`): a tag
+    /// saved in the source since makes a new conversion.
+    pub(in crate::app) stamp: u64,
+}
+
+#[cfg(test)]
+impl Default for StageKey {
+    fn default() -> Self {
+        Self {
+            kit: KitId(0),
+            target_game: String::new(),
+            input: String::new(),
+            source_game: String::new(),
+            stamp: 0,
+        }
+    }
+}
+
+/// Stops a staging or Include These run once the window lets go of it:
+/// closed, or a newer run started in its place. Without it a whole kit's
+/// conversion would keep going for nothing.
+pub(in crate::app) struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// A source tag that doesn't convert, and why.
 pub(in crate::app) struct CantPort {
@@ -184,6 +219,7 @@ impl Staged {
 
     /// How many tags come across in full, the referenced ones too under
     /// Include These.
+    #[cfg(test)]
     pub(in crate::app) fn complete_count(&self, include: bool) -> usize {
         self.complete + self.taken(include).map_or(0, |part| part.complete)
     }
@@ -221,7 +257,13 @@ impl TagImportDialog {
     }
 
     pub(in crate::app) fn stage_key(&self) -> StageKey {
-        (self.resolved_input.clone(), self.source_game.clone())
+        StageKey {
+            kit: self.kit,
+            target_game: self.target_game.clone(),
+            input: self.resolved_input.clone(),
+            source_game: self.source_game.clone(),
+            stamp: self.facts.as_ref().map_or(0, |facts| facts.stamp),
+        }
     }
 
     /// The staged conversion of the source in the window, once it is ready.
@@ -268,8 +310,33 @@ impl TagImportDialog {
     }
 }
 
+/// Take out staging folders a Baboon that crashed or was killed left
+/// behind: another process's, untouched for a day, so one still running
+/// in another Baboon is never taken. Once per run, on a worker.
+fn sweep_old_staging() {
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    SWEPT.call_once(|| {
+        let ours = format!("baboon-port-{}-", std::process::id());
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let Ok(entries) = fs::read_dir(std::env::temp_dir()) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let stale = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > day));
+            if name.starts_with("baboon-port-") && !name.starts_with(&ours) && stale {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    });
+}
+
 /// A fresh, empty staging folder.
 fn staging_dir() -> PathBuf {
+    sweep_old_staging();
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -300,10 +367,11 @@ impl Baboon {
         let target_game = dialog.target_game.clone();
         let templates_root = dialog.target_tags_root.clone();
         let definitions_root = locate_definitions_root();
+        // The window's own kit, which needn't be the one focused.
         let names = self
             .model
-            .source()
-            .map(|source| source.names.clone())
+            .names_of(dialog.kit)
+            .cloned()
             .unwrap_or_else(|| TagNameIndex::load_from_definitions(&definitions_root));
         let kit_roots: HashMap<String, PathBuf> = self
             .model
@@ -312,8 +380,10 @@ impl Baboon {
             .iter()
             .map(|(game, root)| (game.clone(), import_tags_root(root)))
             .collect();
+        let cancel = Arc::new(AtomicBool::new(false));
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.copy.staging = Some(key.clone());
+            dialog.copy.stage_stop = Some(StopOnDrop(cancel.clone()));
             dialog.copy.review = None;
             dialog.copy.checked_for = None;
             dialog.copy.summary = None;
@@ -335,6 +405,7 @@ impl Baboon {
                     kit_roots,
                     names,
                     tx,
+                    cancel,
                 }),
                 key,
             },
@@ -373,13 +444,15 @@ impl Baboon {
                 .collect(),
             names: self
                 .model
-                .source()
-                .map(|source| source.names.clone())
+                .names_of(dialog.kit)
+                .cloned()
                 .unwrap_or_else(|| TagNameIndex::load_from_definitions(&locate_definitions_root())),
             tx: self.tx.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
         };
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.copy.including = Some(key.clone());
+            dialog.copy.include_stop = Some(StopOnDrop(job.cancel.clone()));
             dialog.copy.review = None;
             dialog.copy.checked_for = None;
             dialog.progress = None;
@@ -462,6 +535,7 @@ struct StageJob {
     kit_roots: HashMap<String, PathBuf>,
     names: TagNameIndex,
     tx: std::sync::mpsc::Sender<WorkerMessage>,
+    cancel: Arc<AtomicBool>,
 }
 
 /// Convert the picked tags into a new staging folder, at the paths they
@@ -515,7 +589,7 @@ fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
             accept_loss: true,
             replace: ReplacePolicy::Always,
             only: None,
-            cancel: Arc::new(AtomicBool::new(false)),
+            cancel: job.cancel,
         },
         &job.tx,
     )?;
@@ -567,6 +641,7 @@ struct IncludeJob {
     kit_roots: HashMap<String, PathBuf>,
     names: TagNameIndex,
     tx: std::sync::mpsc::Sender<WorkerMessage>,
+    cancel: Arc<AtomicBool>,
 }
 
 /// The source-kit tags the staged ones need that neither the staging folder
@@ -670,7 +745,7 @@ fn include_job(job: IncludeJob) -> Result<Included, String> {
                     accept_loss: true,
                     replace: ReplacePolicy::Always,
                     only: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
+                    cancel: job.cancel.clone(),
                 },
                 &job.tx,
             )
@@ -794,6 +869,76 @@ mod tests {
 
         app.dialogs.close::<TagImportDialog>();
         assert!(!staging.exists(), "the staging folder goes with the window");
+    }
+
+    /// A conversion made for one kit is never taken by a window porting the
+    /// same source into another, however long it took.
+    #[test]
+    fn a_conversion_for_another_kit_is_not_taken() {
+        let source = LooseKit::new("port-convert-other-kit-source", "halo3_mcc");
+        source.write_mcc("objects\\weapons\\rifle\\rifle", "weapon", |_| {});
+        let destination = LooseKit::new("port-convert-other-kit-destination", "haloreach_mcc");
+        let mut app = app();
+        destination.install(&mut app);
+        app.model.prefs.editing_kit_paths.insert(source.game.to_owned(), source.root.clone());
+        app.open_port_tags_dialog(None);
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
+            source.path("objects").display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        let mine = dialog(&app).stage_key();
+        let mut elsewhere = mine.clone();
+        elsewhere.kit = KitId(mine.kit.0 + 1000);
+        elsewhere.target_game = "halo4_mcc".to_owned();
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().copy.staging = Some(mine);
+        let late = Staged::for_test(elsewhere.clone(), None, Vec::new(), Vec::new());
+        assert!(app.handle_conversion_staged(elsewhere, Ok(late)));
+        assert!(dialog(&app).copy.staged.is_none(), "another kit's run is dropped");
+        assert!(dialog(&app).copy.staging.is_some(), "this window's own run is still awaited");
+    }
+
+    /// A source tag saved after its conversion is converted again: picked
+    /// again, the old conversion no longer counts, and a Port started from
+    /// it refuses rather than port the conversion from before.
+    #[test]
+    fn a_source_saved_since_its_conversion_is_not_ported_from_before() {
+        let source = LooseKit::new("port-convert-saved-source", "halo3_mcc");
+        source.write_mcc("objects\\weapons\\rifle\\rifle", "weapon", |_| {});
+        let destination = LooseKit::new("port-convert-saved-destination", "haloreach_mcc");
+        let mut app = app();
+        destination.install(&mut app);
+        app.model.prefs.editing_kit_paths.insert(source.game.to_owned(), source.root.clone());
+        app.open_port_tags_dialog(None);
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
+            source.path("objects").display().to_string();
+        let resolve = |app: &mut Baboon| {
+            app.resolve_import_source(&ctx());
+            pump_until(app, "the source to resolve", |app| !dialog(app).resolving);
+        };
+        resolve(&mut app);
+        app.stage_conversion(&ctx());
+        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+        assert!(dialog(&app).staged().is_some());
+        app.check_copy_import();
+        pump_until(&mut app, "the review", |app| !dialog(app).copy.checking);
+        assert!(dialog(&app).copy_review_is_current());
+
+        // Saved in its own kit: a byte longer.
+        let rifle = source.path("objects\\weapons\\rifle\\rifle.weapon");
+        let mut bytes = fs::read(&rifle).unwrap();
+        bytes.push(0);
+        fs::write(&rifle, bytes).unwrap();
+
+        app.begin_tag_import();
+        pump_until(&mut app, "the port", |app| !dialog(app).copy.applying);
+        let error = dialog(&app).error.clone().unwrap_or_default();
+        assert!(error.contains("changed after it was converted"), "{error}");
+        assert!(!destination.path("objects\\weapons\\rifle\\rifle.weapon").exists());
+        assert!(app.tag_ops.folder_refactor.is_none(), "unlocked");
+
+        resolve(&mut app);
+        assert!(dialog(&app).staged().is_none(), "picked again, it converts afresh");
+        assert!(dialog(&app).stage_wanted());
     }
 
     /// A converted tag's missing references that its own kit has can be
@@ -981,6 +1126,29 @@ mod tests {
         assert!(staged.cant_port.is_empty(), "{}", staged.cant_port.iter().map(|row| row.why.as_str()).collect::<Vec<_>>().join("; "));
         let picked = staged.picked.clone().expect("the weapon converted");
         assert!(picked.is_file() && picked.ends_with("rifle.weapon"), "{}", picked.display());
+    }
+
+    /// A single tag with a dot in its name keeps all of it: `sky_1.0`
+    /// converts as `sky_1.0.weapon`, the name every reference uses, not
+    /// `sky_1.weapon`.
+    #[test]
+    fn a_single_tag_with_a_dot_in_its_name_keeps_its_whole_name() {
+        let source = LooseKit::new("port-convert-dotted-source", "halo3_mcc");
+        source.write_mcc(r"objects\weapons\sky\sky_1.0", "weapon", |_| {});
+        let destination = LooseKit::new("port-convert-dotted-destination", "haloreach_mcc");
+        let mut app = app();
+        destination.install(&mut app);
+        app.model.prefs.editing_kit_paths.insert(source.game.to_owned(), source.root.clone());
+        app.open_port_tags_dialog(None);
+        app.dialogs.get_mut::<TagImportDialog>().unwrap().source_input =
+            source.path(r"objects\weapons\sky\sky_1.0.weapon").display().to_string();
+        app.resolve_import_source(&ctx());
+        pump_until(&mut app, "the source to resolve", |app| !dialog(app).resolving);
+        app.stage_conversion(&ctx());
+        pump_until(&mut app, "the conversion", |app| dialog(app).copy.staging.is_none());
+        assert_eq!(dialog(&app).error, None);
+        let picked = dialog(&app).staged().and_then(|staged| staged.picked.clone()).expect("converted");
+        assert!(picked.is_file() && picked.ends_with("sky_1.0.weapon"), "{}", picked.display());
     }
 
     /// Ports ODST's Engineer folder into a real Halo 3 kit as far as the
