@@ -1138,6 +1138,7 @@ impl Baboon {
             errors,
             ..
         } = refresh;
+        self.follow_letter_case_renames(kit_index, &entries);
         // An open tag whose file is not in the refreshed set keeps its
         // entry, so its tab stays open, marked missing, and can still be
         // saved.
@@ -1206,6 +1207,63 @@ impl Baboon {
                 errors.len()
             );
         }
+    }
+
+    /// Move each open tag whose folders or name changed only in letter case
+    /// onto the key the refreshed `entries` give its file, carrying its
+    /// document, undo history and tabs with it.
+    ///
+    /// Windows and macOS find a file in any case, so after a folder is renamed
+    /// from `bitmaps` to `Bitmaps` outside Baboon the open tag's path still
+    /// opens it, but the scan now keys it by the new spelling. The tab kept the
+    /// old key, which the refreshed source no longer had: it read "This tag is
+    /// no longer in the source" (Windows, which counted the file as present),
+    /// or was marked missing although it was there (macOS). The test is the
+    /// file system's own: the old path must still reach a file, which on a
+    /// case-sensitive one it does only when the old name is still there, and
+    /// then it is still listed under its own key and nothing moves.
+    fn follow_letter_case_renames(&mut self, kit_index: usize, entries: &[TagEntry]) {
+        let kit = &self.model.kits[kit_index];
+        let listed: HashSet<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+        let held: Vec<String> = kit
+            .open_tabs
+            .iter()
+            .chain(kit.parsed_tags.keys())
+            .filter(|key| !listed.contains(key.as_str()))
+            .filter(|key| crate::core::tag_key::file_key_path(key).is_some_and(Path::is_file))
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        if held.is_empty() {
+            return;
+        }
+        let mut by_identity: HashMap<String, Option<&str>> = HashMap::new();
+        for entry in entries {
+            by_identity
+                .entry(crate::core::tag_key::key_identity(&entry.key))
+                .and_modify(|key| *key = None)
+                .or_insert(Some(entry.key.as_str()));
+        }
+        let moves: Vec<(String, String)> = held
+            .into_iter()
+            .filter_map(|old| {
+                // Two listed files a key could mean (a case-sensitive folder)
+                // is not a rename, and neither is a key something already
+                // holds.
+                let new = by_identity.get(&crate::core::tag_key::key_identity(&old)).copied().flatten()?;
+                (!kit.parsed_tags.contains_key(new) && !kit.open_tabs.iter().any(|tab| tab == new))
+                    .then(|| (old, new.to_owned()))
+            })
+            .collect();
+        if moves.is_empty() {
+            return;
+        }
+        let KitMut { kit, view } = self.kit_and_view(kit_index);
+        for (old, new) in &moves {
+            crate::app::tag_ops::rename_in_place::rekey_tag_in_kit(kit, view, old, new);
+        }
+        self.remap_favorites_for_folders(kit_index, &moves.into_iter().collect(), &[]);
     }
 
     /// Adopt a complete entry set for a kit: the full list and its group tree,
@@ -2263,6 +2321,57 @@ mod tests {
             assert!(document.dirty.is_set());
             assert_eq!(document.tag.write_to_bytes().unwrap(), bytes);
         }
+    }
+
+    /// A folder renamed outside Baboon only in letter case, while a tag in it
+    /// is open with an unsaved edit: the refresh moves the tab and its edit
+    /// onto the key the scan now gives the file, rather than leaving it under
+    /// a key the source no longer has ("This tag is no longer in the source"
+    /// on Windows, a false missing banner on macOS). Only where the file
+    /// system ignores case: on one that does not, the old path names no file
+    /// after the rename, and the tag is honestly missing.
+    #[test]
+    fn a_letter_case_rename_outside_baboon_carries_the_open_tag_to_its_new_key() {
+        let (mut app, cleanup, tag) = lazy_shader_kit(false);
+        let root = cleanup.0.clone();
+        let old_key = full_scan_key(&root, r"objects\characters\brute\brute.shader");
+        let bytes = tag.write_to_bytes().unwrap();
+        let ctx = egui::Context::default();
+        app.model.kits[0].parsed_tags.insert(old_key.clone(), TagDocument::modified(tag));
+        app.select_entry(old_key.clone(), ctx.clone());
+
+        std::fs::rename(root.join("objects").join("characters"), root.join("objects").join("Characters")).unwrap();
+        if !crate::core::tag_key::file_key_path(&old_key).unwrap().is_file() {
+            return;
+        }
+        let new_key = full_scan_key(&root, r"objects\Characters\brute\brute.shader");
+        assert_ne!(old_key, new_key, "the scan spells the renamed folder");
+        let entries = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
+        app.apply_entry_index_refresh(
+            0,
+            EntryIndexRefresh {
+                entries,
+                changed: true,
+                added: 0,
+                updated: 0,
+                removed: 0,
+                touched: Vec::new(),
+                removed_keys: Vec::new(),
+                touched_dependencies: Vec::new(),
+                errors: Vec::new(),
+            },
+            ctx,
+        );
+
+        let kit = &app.model.kits[0];
+        assert_eq!(kit.open_tabs, vec![new_key.clone()], "the tab follows the file");
+        assert_eq!(kit.selected_key.as_deref(), Some(new_key.as_str()));
+        assert!(kit.entry_for_key(&new_key).is_some(), "and finds its entry");
+        assert!(kit.disk.missing_entry(&new_key).is_none(), "which is not missing");
+        assert!(!kit.parsed_tags.contains_key(&old_key));
+        let document = &kit.parsed_tags[&new_key];
+        assert!(document.dirty.is_set(), "the unsaved edit came along");
+        assert_eq!(document.tag.write_to_bytes().unwrap(), bytes);
     }
 
     /// Expanding a folder: its node path is held with '/', and its children
