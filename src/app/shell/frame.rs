@@ -10584,7 +10584,8 @@ mod tests {
     }
 
     /// A tick that adds a line to the summary takes the room from the box
-    /// above it, so ticking on and off leaves the window as tall as it was.
+    /// above it, so ticking on and off leaves the window as tall as it was:
+    /// while it checks again too, and in a window as narrow as it goes.
     #[test]
     fn ticking_leaves_port_tags_as_tall_as_it_was() {
         let mut h = Harness::new();
@@ -10593,30 +10594,49 @@ mod tests {
         h.frame(Vec::new());
         seed_port_review(&mut h);
         h.idle(30);
-        let height = |h: &Harness| {
-            h
-                .ctx
+        let window = |h: &Harness| {
+            h.ctx
                 .memory(|memory| memory.area_rect(egui::Id::unique("port_tags")))
                 .expect("Port Tags is open")
-                .height()
         };
-        let before = height(&h);
-        for round in 0..4 {
-            for ticked in [false, true] {
-                let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
-                dialog.tick_port_tags(["barrel.model"], ticked);
-                // As though its check came back unchanged.
-                dialog.copy.checked_for = Some(dialog.copy_key());
-                h.idle(5);
-                assert_eq!(
-                    h.painted_contains("1 tag unticked, and left out"),
-                    !ticked,
-                    "the summary follows the tick"
-                );
-                let now = height(&h);
-                assert!((now - before).abs() < 1.0, "round {round}: {before} became {now}");
+        let rounds = |h: &mut Harness, width: &str| {
+            let before = window(h).height();
+            for round in 0..4 {
+                for ticked in [false, true] {
+                    let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.tick_port_tags(["barrel.model"], ticked);
+                    // Checking again, as a tick does: the summary says so.
+                    dialog.copy.checking = true;
+                    h.idle(5);
+                    assert!(h.painted_contains("Updating\u{2026}"));
+                    let now = window(h).height();
+                    assert!((now - before).abs() < 1.0, "{width}, round {round}, updating: {before} became {now}");
+                    // As though its check came back unchanged.
+                    let dialog = h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    dialog.copy.checking = false;
+                    dialog.copy.checked_for = Some(dialog.copy_key());
+                    h.idle(5);
+                    assert_eq!(
+                        h.painted_contains("1 tag unticked, and left out"),
+                        !ticked,
+                        "the summary follows the tick"
+                    );
+                    let now = window(h).height();
+                    assert!((now - before).abs() < 1.0, "{width}, round {round}: {before} became {now}");
+                }
             }
-        }
+        };
+        rounds(&mut h, "wide");
+
+        // As narrow as it goes, where the banner and footer wrap, and taller,
+        // so the box has room to give rather than sitting at its least.
+        let rect = window(&h);
+        drag(&mut h, egui::pos2(rect.right() - 1.0, rect.center().y), egui::vec2(-2000.0, 0.0));
+        let rect = window(&h);
+        drag(&mut h, egui::pos2(rect.center().x, rect.bottom() - 1.0), egui::vec2(0.0, 200.0));
+        h.idle(10);
+        assert!(window(&h).width() < 500.0, "the window narrows");
+        rounds(&mut h, "narrow");
     }
 
     /// Port Tags part way through converting another game's tags: 34 of 120

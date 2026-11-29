@@ -1027,14 +1027,14 @@ fn draw_review(
         cant_port,
         &target_name,
     );
+    // The bullets are laid out at the panel's width to know their height,
+    // as a long one wraps in a narrow window; the rest of the panel is
+    // measured as last drawn.
     let summary_id = egui::Id::unique("port_tags_summary_room");
-    // A bullet's height is measured too, from one drawn: a guess a fraction
-    // out would still creep the window taller, tick by tick.
-    let guess = ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y;
-    let (measured, measured_bullets, bullet_height) = ui
-        .data(|data| data.get_temp::<(f32, usize, f32)>(summary_id))
-        .unwrap_or((120.0, 3, guess));
-    let summary_room = measured + (bullets.len() as f32 - measured_bullets as f32) * bullet_height;
+    let bullet_width = ui.available_width() - 2.0 * (PANEL_MARGIN + 1.0);
+    let bullets_height = bullets_height(ui, &bullets, bullet_width);
+    let summary_frame = ui.data(|data| data.get_temp::<f32>(summary_id)).unwrap_or(60.0);
+    let summary_room = summary_frame + bullets_height;
     let mut toggles: Vec<(String, bool)> = Vec::new();
     let mut missing_toggles: Vec<(String, bool)> = Vec::new();
     let mut tick_all = None;
@@ -1135,11 +1135,12 @@ fn draw_review(
     let top = ui.cursor().top();
     let review = dialog.copy.review.as_ref();
     let updating = dialog.copy.checking;
-    let bullet_count = bullets.len();
-    let mut drawn_height = bullet_height;
+    let mut drawn = 0.0;
     panel(ui, |ui| {
         let porting = review.map_or(0, |review| review.items.len());
         ui.horizontal(|ui| {
+            // As tall with the spinner as without it.
+            ui.set_min_height(ui.spacing().interact_size.y);
             ui.label(RichText::new(match porting {
                 1 => "Porting 1 Tag".to_owned(),
                 count => format!("Porting {count} Tags"),
@@ -1153,17 +1154,29 @@ fn draw_review(
         ui.add_space(4.0);
         for bullet in bullets {
             let line = ui.label(format!("\u{2022}  {bullet}"));
-            drawn_height = line.rect.height() + ui.spacing().item_spacing.y;
+            drawn += line.rect.height() + ui.spacing().item_spacing.y;
         }
     });
-    let room = ui.min_rect().bottom() - top;
-    if (room - summary_room).abs() > 0.5
-        || bullet_count != measured_bullets
-        || (drawn_height - bullet_height).abs() > 0.01
-    {
-        ui.data_mut(|data| data.insert_temp(summary_id, (room, bullet_count, drawn_height)));
+    let frame = ui.min_rect().bottom() - top - drawn;
+    if (frame - summary_frame).abs() > 0.5 {
+        ui.data_mut(|data| data.insert_temp(summary_id, frame));
         ui.ctx().request_repaint();
     }
+}
+
+/// How tall the summary's bullets are at `width`, each with the spacing
+/// after it.
+fn bullets_height(ui: &Ui, bullets: &[String], width: f32) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let spacing = ui.spacing().item_spacing.y;
+    bullets
+        .iter()
+        .map(|bullet| {
+            let text = format!("\u{2022}  {bullet}");
+            let galley = ui.fonts_mut(|fonts| fonts.layout(text, font.clone(), Color32::PLACEHOLDER, width));
+            galley.size().y + spacing
+        })
+        .sum()
 }
 
 /// The summary's bullets: what the port brings, under the choices above.
