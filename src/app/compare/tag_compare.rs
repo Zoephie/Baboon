@@ -174,11 +174,10 @@ fn git_relative_tag_path(kit_root: &Path, tag_path: &Path) -> Result<String, Str
         .arg(kit_root)
         .args(["rev-parse", "--show-toplevel"])
         .output()
-        .map_err(|error| format!("Could not run Git: {error}"))?;
+        .map_err(|error| crate::app::compare::git_review::explain_git_launch_error(&error))?;
     if !root_output.status.success() {
-        return Err(format!(
-            "Could not find a Git repository for this editing kit: {}",
-            String::from_utf8_lossy(&root_output.stderr).trim()
+        return Err(crate::app::compare::git_review::explain_git_error(
+            String::from_utf8_lossy(&root_output.stderr).trim(),
         ));
     }
     let repo_root = PathBuf::from(String::from_utf8_lossy(&root_output.stdout).trim());

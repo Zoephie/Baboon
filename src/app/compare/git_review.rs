@@ -61,6 +61,8 @@ pub(in crate::app) struct GitReviewFile {
 #[derive(Default)]
 pub(in crate::app) struct GitReviewState {
     pub(in crate::app) repo_root: Option<PathBuf>,
+    /// Where the kit's tags folder sits in the repository ([`git_tags_prefix`]).
+    pub(in crate::app) tags_prefix: String,
     pub(in crate::app) branch: String,
     pub(in crate::app) commits: Vec<GitReviewCommit>,
     pub(in crate::app) local_files: Vec<GitReviewFile>,
@@ -88,13 +90,55 @@ pub(in crate::app) struct GitReviewState {
     pub(in crate::app) background: bool,
 }
 
+/// Why Git could not be started, in words a user can act on.
+pub(in crate::app) fn explain_git_launch_error(error: &std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        "Git isn't installed, or Baboon can't find it. Install Git (GitHub Desktop \
+         alone doesn't add the git command), then restart Baboon."
+            .to_owned()
+    } else {
+        format!("Could not run Git: {error}")
+    }
+}
+
+/// Git's own error, explained where it is one users meet setting a kit up.
+///
+/// Git refuses a repository whose folder belongs to another user account
+/// ("dubious ownership"), which is common for kits under Program Files, or
+/// on another drive. Git's message names the fix but buries it.
+pub(in crate::app) fn explain_git_error(message: &str) -> String {
+    if message.contains("dubious ownership") {
+        let folder = message
+            .split_once("repository at '")
+            .and_then(|(_, rest)| rest.split_once('\''))
+            .map(|(folder, _)| folder);
+        return match folder {
+            Some(folder) => format!(
+                "Git won't open the repository at {folder} because the folder belongs to \
+                 another user account. If you trust it, run this in a terminal, then \
+                 refresh:\n\ngit config --global --add safe.directory \"{folder}\""
+            ),
+            None => format!(
+                "Git won't open this repository because its folder belongs to another \
+                 user account.\n\n{message}"
+            ),
+        };
+    }
+    if message.contains("not a git repository") {
+        return "No Git repository was found in this kit's tags folder or any folder \
+                above it."
+            .to_owned();
+    }
+    message.to_owned()
+}
+
 fn git_output(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = background_command("git")
         .arg("-C")
         .arg(root)
         .args(args)
         .output()
-        .map_err(|error| format!("Could not run Git: {error}"))?;
+        .map_err(|error| explain_git_launch_error(&error))?;
     if output.status.success() {
         Ok(output.stdout)
     } else {
@@ -102,9 +146,39 @@ fn git_output(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
         Err(if message.is_empty() {
             format!("Git exited with {}", output.status)
         } else {
-            message
+            explain_git_error(&message)
         })
     }
+}
+
+/// Where the kit's tags folder sits in its repository, as Git names it:
+/// `monaco/tags/` for a repository two folders up, empty when the tags
+/// folder is the repository's top.
+///
+/// Git works this out itself, so it holds however the kit's folder is
+/// spelled. Git prints the repository's top as the disk spells it (and
+/// through a substituted drive, as its real path), so comparing that with
+/// the kit's folder as typed in its settings, in other letter case or
+/// through another drive letter, matched nothing and the review looked
+/// empty.
+fn git_tags_prefix(source_root: &Path) -> Result<String, String> {
+    // Not trimmed: a folder name may end in a space.
+    git_text_untrimmed(source_root, &["rev-parse", "--show-prefix"])
+        .map(|text| text.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+/// The part of a repository path below the kit's tags folder, or `None`
+/// for a file outside it. Letter case is ignored, as tag paths ignore it.
+fn path_in_tags_folder<'a>(git_path: &'a str, tags_prefix: &str) -> Option<&'a str> {
+    let head = git_path.get(..tags_prefix.len())?;
+    head.eq_ignore_ascii_case(tags_prefix)
+        .then(|| &git_path[tags_prefix.len()..])
+}
+
+/// The file a repository path names, spelled from the kit's own tags
+/// folder, so its key is the one the kit's scan made.
+fn kit_file_path(source_root: &Path, tags_prefix: &str, git_path: &str) -> Option<PathBuf> {
+    path_in_tags_folder(git_path, tags_prefix).map(|rest| git_worktree_path(source_root, rest))
 }
 
 fn git_text(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -177,8 +251,10 @@ fn parse_local_status(text: &str, groups: &GroupHierarchy) -> Vec<GitReviewFile>
         .collect()
 }
 
-fn retain_source_tags(files: &mut Vec<GitReviewFile>, repo: &Path, source_root: &Path) {
-    files.retain(|file| git_worktree_path(repo, &file.path).starts_with(source_root));
+/// Keep only the kit's own tags: a repository may hold more than one kit's
+/// tags folder, or other files beside it.
+fn retain_source_tags(files: &mut Vec<GitReviewFile>, tags_prefix: &str) {
+    files.retain(|file| path_in_tags_folder(&file.path, tags_prefix).is_some());
 }
 
 fn sort_files_by_full_path(files: &mut [GitReviewFile]) {
@@ -228,6 +304,7 @@ impl GitReviewKit {
 #[derive(Clone, Default)]
 pub(in crate::app) struct GitReviewView {
     pub(in crate::app) repo_root: Option<PathBuf>,
+    pub(in crate::app) tags_prefix: String,
     pub(in crate::app) branch: String,
     pub(in crate::app) commits: Vec<GitReviewCommit>,
     pub(in crate::app) local_files: Vec<GitReviewFile>,
@@ -277,6 +354,7 @@ impl GitReviewView {
                 source_root,
                 &["rev-parse", "--show-toplevel"],
             )?));
+            let tags_prefix = git_tags_prefix(source_root)?;
             let branch = git_text(&repo, &["branch", "--show-current"])?;
             let log = git_text(
                 &repo,
@@ -286,13 +364,14 @@ impl GitReviewView {
                 &git_text_untrimmed(&repo, &["status", "--short", "--untracked-files=all"])?,
                 &kit.groups(),
             );
-            retain_source_tags(&mut files, &repo, source_root);
+            retain_source_tags(&mut files, &tags_prefix);
             sort_files_by_full_path(&mut files);
-            Ok::<_, String>((repo, branch, parse_commits(&log), files))
+            Ok::<_, String>((repo, tags_prefix, branch, parse_commits(&log), files))
         })();
 
         match result {
-            Ok((repo, branch, commits, files)) => {
+            Ok((repo, tags_prefix, branch, commits, files)) => {
+                self.tags_prefix = tags_prefix;
                 let restore_previous = can_restore_review_selection(
                     previous_repo.as_deref(),
                     &previous_selection,
@@ -331,6 +410,7 @@ impl GitReviewView {
             }
             Err(error) => {
                 self.repo_root = None;
+                self.tags_prefix.clear();
                 self.error = Some(error);
             }
         }
@@ -360,7 +440,7 @@ impl GitReviewView {
             .map(|text| parse_name_status(&text, &groups)),
         };
         if let Ok(files) = &mut files {
-            retain_source_tags(files, &repo, &kit.source_root);
+            retain_source_tags(files, &self.tags_prefix);
         }
         let local_selected = selection == GitReviewSelection::Local;
         if local_selected && let Ok(files) = &mut files {
@@ -425,7 +505,9 @@ impl GitReviewView {
                 .map_err(|error| format!("Could not parse {path} at {revision}: {error}"))
         };
         let load_working = || -> Result<Option<TagFile>, String> {
-            let absolute = git_worktree_path(repo, path);
+            let Some(absolute) = kit_file_path(&kit.source_root, &self.tags_prefix, path) else {
+                return Ok(None);
+            };
             if !absolute.is_file() {
                 return Ok(None);
             }
@@ -457,6 +539,7 @@ impl GitReviewState {
     fn view(&self) -> GitReviewView {
         GitReviewView {
             repo_root: self.repo_root.clone(),
+            tags_prefix: self.tags_prefix.clone(),
             branch: self.branch.clone(),
             commits: self.commits.clone(),
             local_files: self.local_files.clone(),
@@ -470,6 +553,7 @@ impl GitReviewState {
 
     fn apply(&mut self, view: GitReviewView) {
         self.repo_root = view.repo_root;
+        self.tags_prefix = view.tags_prefix;
         self.branch = view.branch;
         self.commits = view.commits;
         self.local_files = view.local_files;
@@ -615,18 +699,26 @@ impl Baboon {
     }
 
     pub(in crate::app) fn open_git_review_file(&mut self, kit: usize, path: &str, ctx: &egui::Context) {
-        let Some(repo) = self.views[self.model.kits[kit].id].git_review.repo_root.as_ref() else {
+        let state = &self.views[self.model.kits[kit].id].git_review;
+        if state.repo_root.is_none() {
+            return;
+        }
+        let Some(TagSource::LooseFolder { root, .. }) =
+            self.model.kits[kit].source.as_ref().map(|source| &source.source)
+        else {
             return;
         };
-        let absolute = git_worktree_path(repo, path);
+        // Spelled from the kit's tags folder, not the repository's top as Git
+        // prints it, so this is the path the kit's own scan produced and its
+        // key is the scan's key. This used to canonicalize the path against
+        // every entry in the kit, twice, per click.
+        let Some(absolute) = kit_file_path(root, &state.tags_prefix, path) else {
+            return;
+        };
         if !absolute.is_file() {
             self.model.status = format!("Cannot open deleted tag {}", native_git_display_path(path));
             return;
         }
-        // The review only lists files under the kit's root as the kit spells
-        // it (`retain_source_tags`), so this is the path the kit's own scan
-        // produced, and its key is the scan's key. This used to canonicalize
-        // the path against every entry in the kit, twice, per click.
         let key = file_entry_key(&absolute);
         if self.model.kits[kit].entry_for_key(&key).is_none() {
             let new_entry = self.model.kits[kit].source.as_ref().and_then(|source| {
@@ -1004,6 +1096,7 @@ mod tests {
             chosen_kit_layout: None,
         });
         app.views[app.model.kits[0].id].git_review.repo_root = Some(root.clone());
+        app.views[app.model.kits[0].id].git_review.tags_prefix = "tags/".to_owned();
         let generation = app.model.kits[0].generation;
 
         app.open_git_review_file(0, "tags/objects/rifle.weapon", &egui::Context::default());
@@ -1012,6 +1105,125 @@ mod tests {
         assert_eq!(app.model.kits[0].selected_key, Some(entry.key));
         assert_eq!(app.model.kits[0].generation, generation, "no entry was added");
         assert_eq!(app.model.kits[0].source.as_ref().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn only_paths_under_the_tags_folder_belong_to_the_kit() {
+        let prefix = "monaco/tags/";
+        assert_eq!(path_in_tags_folder("monaco/tags/a/b.weapon", prefix), Some("a/b.weapon"));
+        assert_eq!(path_in_tags_folder("Monaco/TAGS/a.weapon", prefix), Some("a.weapon"), "case is ignored");
+        assert_eq!(path_in_tags_folder("other/tags/a.weapon", prefix), None);
+        assert_eq!(path_in_tags_folder("monaco/tags_old/a.weapon", prefix), None);
+        assert_eq!(path_in_tags_folder("monaco", prefix), None);
+        // The tags folder is the repository's top: everything is the kit's.
+        assert_eq!(path_in_tags_folder("a/b.weapon", ""), Some("a/b.weapon"));
+
+        let root = Path::new("kit-tags");
+        assert_eq!(
+            kit_file_path(root, prefix, "monaco/tags/objects/rifle.weapon"),
+            Some(root.join("objects").join("rifle.weapon"))
+        );
+    }
+
+    #[test]
+    fn gits_setup_errors_are_explained() {
+        let dubious = "fatal: detected dubious ownership in repository at 'D:/Kits/chelan/monaco'\n\
+                       To add an exception for this directory, call:\n\n\
+                       \tgit config --global --add safe.directory D:/Kits/chelan/monaco";
+        let explained = explain_git_error(dubious);
+        assert!(explained.contains("another user account"), "{explained}");
+        assert!(
+            explained.contains("git config --global --add safe.directory \"D:/Kits/chelan/monaco\""),
+            "{explained}"
+        );
+        let missing = "fatal: not a git repository (or any of the parent directories): .git";
+        assert!(explain_git_error(missing).contains("No Git repository was found"));
+        assert_eq!(explain_git_error("fatal: something else"), "fatal: something else");
+    }
+
+    /// Commit everything under `repo` so far, so the log has a commit.
+    fn commit_all(repo: &Path) {
+        git(repo, &["add", "-A"]);
+        git(
+            repo,
+            &["-c", "user.name=Baboon Test", "-c", "user.email=test@example.com", "commit", "-qm", "kit"],
+        );
+    }
+
+    fn review_kit(source_root: PathBuf) -> GitReviewKit {
+        GitReviewKit {
+            source_root,
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+            game: GameId::from_id("halo3_mcc"),
+        }
+    }
+
+    /// The fixture's root without Windows' `\\?\` prefix, as a kit picked
+    /// in the app is spelled.
+    fn plain(path: &Path) -> PathBuf {
+        PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\"))
+    }
+
+    /// A repository a few folders above the tags folder, holding other tags
+    /// too (one repository for several tag sets): the review finds it and
+    /// lists only this kit's tags.
+    #[test]
+    fn a_repository_above_the_tags_folder_lists_only_the_kits_tags() {
+        let fixture = LooseKit::new("git-review-above", "halo3_mcc");
+        let warthog = fixture.write_mcc("vehicles\\warthog", "model", |_| {});
+        let other_tags = fixture.base.join("other").join("tags").join("vehicles");
+        fs::create_dir_all(&other_tags).unwrap();
+        git(&fixture.base, &["init", "-q"]);
+        commit_all(&fixture.base);
+        fs::copy(&warthog, other_tags.join("mongoose.model")).unwrap();
+        let ghost = fixture.write_mcc("vehicles\\ghost", "model", |_| {});
+
+        let kit = review_kit(plain(&fixture.root));
+        let mut view = GitReviewView::default();
+        view.run(&kit, GitReviewJob::Refresh);
+        assert_eq!(view.error, None);
+        let paths: Vec<_> = view.local_files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths.len(), 1, "{paths:?}");
+        assert!(paths[0].ends_with("/tags/vehicles/ghost.model"), "{paths:?}");
+        assert_eq!(
+            kit_file_path(&kit.source_root, &view.tags_prefix, paths[0]),
+            Some(plain(&ghost))
+        );
+
+        // Its working copy reads, against the commit's missing one.
+        view.run(&kit, GitReviewJob::SelectFile(paths[0].to_owned()));
+        assert_eq!(view.error, None);
+        assert!(view.results.is_some());
+    }
+
+    /// A kit's tags folder typed in other letter case than the disk has
+    /// still lists its changes. Git prints the repository's top as the disk
+    /// spells it, which never matched a differently typed kit folder.
+    /// (Linux file systems tell the two spellings apart, so the kit could
+    /// not be typed that way there.)
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_tags_folder_typed_in_other_case_still_lists_its_changes() {
+        let fixture = LooseKit::new("git-review-case", "halo3_mcc");
+        fixture.write_mcc("vehicles\\warthog", "model", |_| {});
+        let kit_folder = fixture.root.parent().unwrap();
+        git(kit_folder, &["init", "-q"]);
+        commit_all(kit_folder);
+        fixture.write_mcc("vehicles\\ghost", "model", |_| {});
+
+        let folder_name = kit_folder.file_name().unwrap().to_string_lossy().to_uppercase();
+        let typed = plain(&fixture.base).join(folder_name).join("TAGS");
+        let kit = review_kit(typed.clone());
+        let mut view = GitReviewView::default();
+        view.run(&kit, GitReviewJob::Refresh);
+        assert_eq!(view.error, None);
+        let paths: Vec<_> = view.local_files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["tags/vehicles/ghost.model"]);
+        assert_eq!(
+            kit_file_path(&kit.source_root, &view.tags_prefix, paths[0]),
+            Some(typed.join("vehicles").join("ghost.model")),
+            "spelled as the kit is, so it opens the kit's own entry"
+        );
     }
 }
 
