@@ -34,6 +34,9 @@ pub(in crate::app) struct FolderConversionFileResult {
     /// for, audited or not: fields and array elements, by path without
     /// element numbers, each once.
     pub(in crate::app) left_behind: Vec<LostField>,
+    /// Every game a written tag passed through, source first and target
+    /// last, when the direct pair couldn't carry it. Empty otherwise.
+    pub(in crate::app) route: Vec<String>,
 }
 
 /// A field a converted tag left behind, and the converter's reason.
@@ -383,6 +386,7 @@ fn scan_folder_conversion_source(
                         overwritten: false,
                         detail: format!("Could not identify tag: {error:#}"),
                         left_behind: Vec::new(),
+                        route: Vec::new(),
                     }),
                 }
                 send_folder_conversion_progress(
@@ -763,6 +767,7 @@ pub(in crate::app) fn run_folder_conversion_job(
                 overwritten,
                 detail,
                 left_behind,
+                route,
             }))
         }))
         .unwrap_or_else(|payload| {
@@ -800,6 +805,7 @@ pub(in crate::app) fn run_folder_conversion_job(
                 overwritten: false,
                 detail: "Already in the kit, and left as it was".to_owned(),
                 left_behind: Vec::new(),
+                route: Vec::new(),
             },
             // Neither converted nor failed: it is waiting on an answer, so it
             // stays out of both counts and out of the file list.
@@ -835,6 +841,7 @@ pub(in crate::app) fn run_folder_conversion_job(
                     overwritten: false,
                     detail: error,
                     left_behind: Vec::new(),
+                    route: Vec::new(),
                 }
             }
         };

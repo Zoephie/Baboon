@@ -49,12 +49,28 @@ it is refused), or the X for the top of the tags folder.
 
 The window can be made taller: the box of tabs takes the room.
 
-A green **Tag Compatibility** banner says how the tags come across:
-**copied** as they are when they're your kit's game, or **converted** to it
-as they're ported when they're another game's, with anything it has no place
-for listed below. The window and its summary use those two words
-throughout. When Baboon can't convert that game's tags into your
-kit's yet, an amber **Tag Conversion** banner says so instead.
+A banner says how the tags come across: **copied** as they are when
+they're your kit's game, or **converted** to it as they're ported when
+they're another game's, with anything it has no place for listed below. The
+window and its summary use those two words throughout. Its colour says how
+far apart the two games' engines are, taking them in families: Halo CE;
+Halo 2; Halo 3 and ODST; Reach, Halo 4 and H2A multiplayer.
+
+- **Green, Tag Compatibility**: the same game, or one family, such as ODST
+  into Halo 3. Most tags convert in full.
+- **Amber, Major Engine Differences**: neighbouring families, such as Halo 2
+  into Halo 3, and Campaign Evolved with Reach. Baboon converts what it can.
+- **Red, Engines Far Apart**: two or more families apart, such as Halo 2
+  into Reach. Expect many tags to be left out or lose fields. You can still
+  port them.
+- **Red, No Tag Conversion**: Baboon can't convert that game's tags into
+  your kit's yet.
+
+Baboon converts each tag straight across when it can. When it can't, it
+converts it a step at a time through the games between, such as Halo 2 to
+Halo 3 to Reach. Once the tags are converted, the banner says how many
+of those being ported went that way, and through which games: they've been
+through more than one conversion.
 
 A box follows with a tab for each list, each with its count: **All Tags**
 first, then those with something to show: **Conflicts** and **Missing

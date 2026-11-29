@@ -5252,8 +5252,8 @@ mod tests {
                 seed_port_conversion,
                 &[
                     "Port Tags",
-                    "Tag Compatibility",
-                    "They're converted to",
+                    "Engines Far Apart",
+                    "Halo: Combat Evolved and Halo 3 are far apart",
                     "1 tag converts to",
                     "in full",
                     "1 tag leaves some fields behind - see Field Losses above",
@@ -5261,6 +5261,23 @@ mod tests {
                     "Can't Port",
                     "Field Losses",
                 ],
+            ),
+            case(
+                "port_tags_routed",
+                &["dialog:TagImportDialog"],
+                &["import/port_window.rs"],
+                loose_kit,
+                |h| {
+                    seed_port_conversion(h);
+                    let dialog =
+                        h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                    let staged = dialog.copy.staged.as_mut().unwrap();
+                    for _ in 0..2 {
+                        let via = vec!["halo2_mcc".to_owned()];
+                        staged.routed.push(crate::app::import::Routed { output: None, via });
+                    }
+                },
+                &["2 tags went through Halo 2 on the way, so they were converted more than once."],
             ),
             case(
                 "port_tags_cant_port_tab",
@@ -10384,6 +10401,9 @@ mod tests {
                 "port_tags_done",
                 "port_tags_converting",
                 "port_tags_unticked",
+                "port_tags_major",
+                "port_tags_close",
+                "port_tags_routed",
             ] {
                 let mut h = Harness::recording();
                 h.app.model.prefs.follow_system_theme = false;
@@ -10391,13 +10411,32 @@ mod tests {
                 h.frame(Vec::new());
                 loose_kit(&mut h);
                 h.frame(Vec::new());
-                if matches!(shot, "port_tags_converting" | "port_tags_conversion" | "port_tags_cant_port" | "port_tags_losses" | "port_tags_losses_open" | "port_tags_losses_many") {
+                if matches!(shot, "port_tags_converting" | "port_tags_conversion" | "port_tags_cant_port" | "port_tags_losses" | "port_tags_losses_open" | "port_tags_losses_many" | "port_tags_major" | "port_tags_close" | "port_tags_routed") {
                     seed_port_conversion(&mut h);
                 } else {
                     seed_port_review(&mut h);
                 }
                 let dialog =
                     h.app.dialogs.get_mut::<crate::app::import::TagImportDialog>().unwrap();
+                // Another source game, keeping the staged conversion.
+                let regame = |dialog: &mut crate::app::import::TagImportDialog, game: &str| {
+                    dialog.source_game = game.to_owned();
+                    let key = dialog.stage_key();
+                    dialog.copy.staged.as_mut().unwrap().key = key;
+                };
+                if shot == "port_tags_major" {
+                    regame(dialog, "halo2_mcc");
+                }
+                if shot == "port_tags_close" {
+                    regame(dialog, "halo3odst_mcc");
+                }
+                if shot == "port_tags_routed" {
+                    let staged = dialog.copy.staged.as_mut().unwrap();
+                    for _ in 0..2 {
+                        let via = vec!["halo2_mcc".to_owned()];
+                        staged.routed.push(crate::app::import::Routed { output: None, via });
+                    }
+                }
                 if shot == "port_tags_cant_port" {
                     dialog.copy.tab = crate::app::import::PortTab::CantPort;
                 }

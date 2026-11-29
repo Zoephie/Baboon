@@ -143,45 +143,8 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
             && dialog.facts.as_ref().is_some_and(|facts| facts.tag_files > 0);
         if current {
             gap(ui);
-            if dialog.is_copy() {
-                banner(
-                    ui,
-                    Look::Good,
-                    "Tag Compatibility",
-                    &format!(
-                        "Both are {} tags, so they're copied as they are, with nothing to \
-                         convert.",
-                        game_name(&dialog.target_game)
-                    ),
-                    None,
-                );
-            } else if dialog.conversion_supported() {
-                banner(
-                    ui,
-                    Look::Good,
-                    "Tag Compatibility",
-                    &format!(
-                        "These are {} tags. They're converted to {} as they're ported, \
-                         and anything {} has no place for is listed below.",
-                        game_name(&dialog.source_game),
-                        game_name(&dialog.target_game),
-                        game_name(&dialog.target_game)
-                    ),
-                    None,
-                );
-            } else {
-                banner(
-                    ui,
-                    Look::Warning,
-                    "Tag Conversion",
-                    &format!(
-                        "These are {} tags, and Baboon can't convert those to {} yet.",
-                        game_name(&dialog.source_game),
-                        game_name(&dialog.target_game)
-                    ),
-                    None,
-                );
-            }
+            let (look, title, text) = compatibility(dialog);
+            banner(ui, look, title, &text, None);
         }
         if current {
             draw_review(ui, dialog, cx.model.names(), game, busy, footer_room);
@@ -841,6 +804,102 @@ fn destination_panel(
 enum Look {
     Good,
     Warning,
+    Error,
+}
+
+/// The Tag Compatibility banner: how near the two games' engines are, and
+/// once the tags are converted, how many went through the games between.
+fn compatibility(dialog: &TagImportDialog) -> (Look, &'static str, String) {
+    let source = game_name(&dialog.source_game);
+    let target = game_name(&dialog.target_game);
+    let (look, title, mut text) = match engine_gap(&dialog.source_game, &dialog.target_game) {
+        EngineGap::Same => (
+            Look::Good,
+            "Tag Compatibility",
+            format!("Both are {target} tags, so they're copied as they are, with nothing to convert."),
+        ),
+        EngineGap::Close => (
+            Look::Good,
+            "Tag Compatibility",
+            format!(
+                "{source} and {target} are close engines, so most tags convert in full. Anything \
+                 left behind is listed below."
+            ),
+        ),
+        EngineGap::Major => (
+            Look::Warning,
+            "Major Engine Differences",
+            format!(
+                "You're porting {source} tags into {target}. These engines have major \
+                 differences, but Baboon converts what it can, and lists anything lost below."
+            ),
+        ),
+        EngineGap::Far => (
+            Look::Error,
+            "Engines Far Apart",
+            format!(
+                "{source} and {target} are far apart, and Baboon can convert little between \
+                 them. Expect many tags to be left out or lose fields; they're all listed below."
+            ),
+        ),
+        EngineGap::Unsupported => (
+            Look::Error,
+            "No Tag Conversion",
+            format!("These are {source} tags, and Baboon can't convert those to {target} yet."),
+        ),
+    };
+    if let Some(line) = routed_line(dialog) {
+        text.push(' ');
+        text.push_str(&line);
+    }
+    (look, title, text)
+}
+
+/// How many of the tags being ported went through other games on the
+/// way, and which: None when every one converted directly.
+fn routed_line(dialog: &TagImportDialog) -> Option<String> {
+    let staged = dialog.staged()?;
+    let review = dialog.copy.review.as_ref()?;
+    let ported: HashSet<String> =
+        review.items.iter().map(|item| key_identity(&item.source.to_string_lossy())).collect();
+    let routed: Vec<_> = staged
+        .routed_rows(dialog.copy.include_missing)
+        .into_iter()
+        .filter(|row| {
+            row.output
+                .as_ref()
+                .is_none_or(|output| ported.contains(&key_identity(&output.to_string_lossy())))
+        })
+        .collect();
+    if routed.is_empty() {
+        return None;
+    }
+    // The games between, once each, in travel order.
+    let mut via: Vec<&str> = Vec::new();
+    for game in routed.iter().flat_map(|row| row.via.iter()) {
+        if !via.contains(&game.as_str()) {
+            via.push(game);
+        }
+    }
+    let order = |game: &&str| {
+        blam_tags::convert::CONVERSION_CHAIN.iter().position(|entry| entry == game).unwrap_or(usize::MAX)
+    };
+    via.sort_by_key(order);
+    if order(&dialog.source_game.as_str()) > order(&dialog.target_game.as_str()) {
+        via.reverse();
+    }
+    let names: Vec<String> = via.iter().map(|game| game_name(game)).collect();
+    let games = match names.as_slice() {
+        [] => return None,
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    Some(match routed.len() {
+        1 => format!("1 tag went through {games} on the way, so it was converted more than once."),
+        count => format!(
+            "{count} tags went through {games} on the way, so they were converted more than once."
+        ),
+    })
 }
 
 /// A banner: a title, a sentence, and a button at its right when given
@@ -849,6 +908,7 @@ fn banner(ui: &mut Ui, look: Look, title: &str, text: &str, button: Option<(&str
     let (fill, edge) = match look {
         Look::Good => (port_good_fill(), port_good_edge()),
         Look::Warning => (disk_banner_fill(), disk_banner_edge()),
+        Look::Error => (disk_missing_fill(), disk_missing_edge()),
     };
     let mut clicked = false;
     egui::Frame::new()
@@ -864,6 +924,7 @@ fn banner(ui: &mut Ui, look: Look, title: &str, text: &str, button: Option<(&str
                 let icon = match look {
                     Look::Good => ButtonIcon::AllGood,
                     Look::Warning => ButtonIcon::Warning,
+                    Look::Error => ButtonIcon::Errors,
                 };
                 ui.add(button_icon_image(ui, icon, text_dark(), 2.0 * BUTTON_ICON_SIZE));
                 ui.add_space(4.0);

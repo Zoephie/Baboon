@@ -719,6 +719,7 @@ mod tests {
                 overwritten: true,
                 detail: "Built from the target profile's own definitions".to_owned(),
                 left_behind: Vec::new(),
+                route: Vec::new(),
             }],
             ignored_files: Vec::new(),
             held_back: vec![FolderConversionHeldBack {

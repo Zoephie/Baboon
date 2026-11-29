@@ -78,6 +78,73 @@ pub(in crate::app) struct Staged {
     pub(in crate::app) source_root: PathBuf,
     /// The referenced tags, once Include These has converted them.
     pub(in crate::app) included: Option<Included>,
+    /// The tags converted by way of the games between.
+    pub(in crate::app) routed: Vec<Routed>,
+}
+
+/// A tag the direct pair couldn't carry, converted by way of the games
+/// between: it has been through more than one conversion.
+#[derive(Clone, Debug)]
+pub(in crate::app) struct Routed {
+    /// The converted copy in the staging folder.
+    pub(in crate::app) output: Option<PathBuf>,
+    /// The games it passed through, in order, not counting either end.
+    pub(in crate::app) via: Vec<String>,
+}
+
+impl Routed {
+    fn of(file: &FolderConversionFileResult) -> Option<Self> {
+        (file.route.len() > 2).then(|| Self {
+            output: file.output.clone(),
+            via: file.route[1..file.route.len() - 1].to_vec(),
+        })
+    }
+}
+
+/// How far apart two games' engines are, which sets how the Tag
+/// Compatibility banner warns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum EngineGap {
+    /// The same game: copied as they are.
+    Same,
+    /// One engine family, such as Halo 3 and ODST.
+    Close,
+    /// Neighbouring families, such as Halo 2 and Halo 3.
+    Major,
+    /// Two or more families apart, such as Halo 2 and Reach.
+    Far,
+    /// Baboon doesn't convert between them.
+    Unsupported,
+}
+
+/// The engine family a game belongs to, in the order they descend.
+fn engine_family(game: &str) -> Option<u8> {
+    match game {
+        "haloce_mcc" => Some(0),
+        "halo2_mcc" => Some(1),
+        "halo3_mcc" | "halo3odst_mcc" => Some(2),
+        "haloreach_mcc" | "halo4_mcc" | "halo2amp_mcc" => Some(3),
+        _ => None,
+    }
+}
+
+/// How far apart `source` and `target` are. Campaign Evolved, which only
+/// converts with Reach, counts as a major difference.
+pub(in crate::app) fn engine_gap(source: &str, target: &str) -> EngineGap {
+    if source == target {
+        return EngineGap::Same;
+    }
+    if !conversion_pair_supported(source, target) {
+        return EngineGap::Unsupported;
+    }
+    match (engine_family(source), engine_family(target)) {
+        (Some(a), Some(b)) => match a.abs_diff(b) {
+            0 => EngineGap::Close,
+            1 => EngineGap::Major,
+            _ => EngineGap::Far,
+        },
+        _ => EngineGap::Major,
+    }
 }
 
 /// The referenced tags Include These converted, and how they came across.
@@ -86,12 +153,20 @@ pub(in crate::app) struct Included {
     pub(in crate::app) cant_port: Vec<CantPort>,
     pub(in crate::app) losses: Vec<FieldLoss>,
     pub(in crate::app) complete: usize,
+    pub(in crate::app) routed: Vec<Routed>,
 }
 
 impl Staged {
     /// The Include These part, when the port takes it.
     fn taken(&self, include: bool) -> Option<&Included> {
         self.included.as_ref().filter(|_| include)
+    }
+
+    /// The tags converted by way of the games between, the referenced
+    /// ones' too under Include These.
+    pub(in crate::app) fn routed_rows(&self, include: bool) -> Vec<&Routed> {
+        let extra = self.taken(include).map(|part| part.routed.as_slice()).unwrap_or_default();
+        self.routed.iter().chain(extra).collect()
     }
 
     /// The tags left out, the referenced ones' too under Include These.
@@ -406,6 +481,7 @@ fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
         complete: 0,
         source_root: job.layout.tags_root.clone(),
         included: None,
+        routed: Vec::new(),
     };
     let picked_rel = job.layout.picked_rel();
     let is_file = job.layout.picked.is_file();
@@ -454,6 +530,7 @@ fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
         tag_path::join(&above, source)
     };
     for file in &report.files {
+        staged.routed.extend(Routed::of(file));
         match file.status {
             FolderConversionFileStatus::Failed => staged.cant_port.push(CantPort {
                 path: in_kit(&file.source),
@@ -604,6 +681,7 @@ fn include_job(job: IncludeJob) -> Result<Included, String> {
         source.split_once(tag_path::SEPARATOR).map_or(source, |(_, rest)| rest).to_owned()
     };
     for file in &report?.files {
+        included.routed.extend(Routed::of(file));
         match file.status {
             FolderConversionFileStatus::Failed => included.cant_port.push(CantPort {
                 path: in_kit(&file.source),
@@ -638,12 +716,29 @@ impl Staged {
             complete: 0,
             source_root: PathBuf::new(),
             included: None,
+            routed: Vec::new(),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn engines_are_as_far_apart_as_their_families() {
+        use super::{EngineGap::*, engine_gap};
+        assert_eq!(engine_gap("halo3_mcc", "halo3_mcc"), Same);
+        assert_eq!(engine_gap("halo3odst_mcc", "halo3_mcc"), Close);
+        assert_eq!(engine_gap("halo4_mcc", "haloreach_mcc"), Close);
+        assert_eq!(engine_gap("halo2amp_mcc", "halo4_mcc"), Close);
+        assert_eq!(engine_gap("halo2_mcc", "halo3_mcc"), Major);
+        assert_eq!(engine_gap("haloce_mcc", "halo2_mcc"), Major);
+        assert_eq!(engine_gap("halo3odst_mcc", "haloreach_mcc"), Major);
+        assert_eq!(engine_gap("haloreach_mcc", "haloce_evolved"), Major);
+        assert_eq!(engine_gap("halo2_mcc", "haloreach_mcc"), Far);
+        assert_eq!(engine_gap("haloce_mcc", "halo3_mcc"), Far);
+        assert_eq!(engine_gap("halo3_mcc", "haloce_evolved"), Unsupported);
+    }
+
     use super::*;
     use crate::app::loose_fixture::*;
 
