@@ -124,8 +124,8 @@ pub(in crate::app) fn explain_git_error(message: &str) -> String {
         };
     }
     if message.contains("not a git repository") {
-        return "No Git repository was found in this kit's tags folder or any folder \
-                above it."
+        return "No Git repository was found in this kit's folders or any folder \
+                above them."
             .to_owned();
     }
     message.to_owned()
@@ -135,6 +135,9 @@ fn git_output(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = background_command("git")
         .arg("-C")
         .arg(root)
+        // Paths as they are, not C-quoted: otherwise a folder named outside
+        // plain ASCII ("Hálo") prints quoted and escaped and matches no tag.
+        .args(["-c", "core.quotePath=false"])
         .args(args)
         .output()
         .map_err(|error| explain_git_launch_error(&error))?;
@@ -1196,6 +1199,32 @@ mod tests {
         );
 
         // Its working copy reads, against the commit's missing one.
+        view.run(&kit, GitReviewJob::SelectFile(paths[0].to_owned()));
+        assert_eq!(view.error, None);
+        assert!(view.results.is_some());
+    }
+
+    /// A kit with folders named outside plain ASCII still lists its
+    /// changes: Git would otherwise quote and escape those paths.
+    #[test]
+    fn a_kit_under_a_non_ascii_folder_lists_its_changes() {
+        let fixture = LooseKit::new("git-review-hálo", "halo3_mcc");
+        fixture.write_mcc("vehicles\\warthog", "model", |_| {});
+        git(&fixture.base, &["init", "-q"]);
+        commit_all(&fixture.base);
+        let ghost = fixture.write_mcc("véhicules\\ghost", "model", |_| {});
+
+        let kit = review_kit(plain(&fixture.root));
+        let mut view = GitReviewView::default();
+        view.run(&kit, GitReviewJob::Refresh);
+        assert_eq!(view.error, None);
+        let paths: Vec<_> = view.local_files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths.len(), 1, "{paths:?}");
+        assert!(paths[0].ends_with("/tags/véhicules/ghost.model"), "{paths:?}");
+        assert_eq!(
+            kit_file_path(&kit.source_root, &view.tags_prefix, paths[0]),
+            Some(plain(&ghost))
+        );
         view.run(&kit, GitReviewJob::SelectFile(paths[0].to_owned()));
         assert_eq!(view.error, None);
         assert!(view.results.is_some());

@@ -332,6 +332,17 @@ pub(in crate::app) struct BlockClipboard {
     pub(in crate::app) whole_block: bool,
     /// One entry (Copy Entry) or every entry (Copy Entire Block).
     pub(in crate::app) elements: Vec<blam_tags::TagBlockElement>,
+    /// Which copy this is, from `BlockClipboard::next_id`: a later copy has
+    /// a larger id, so a cut's marks know when it has been replaced.
+    pub(in crate::app) id: u64,
+}
+
+impl BlockClipboard {
+    /// A fresh id for a new copy, larger than every earlier one.
+    pub(in crate::app) fn next_id() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// A pending destructive block op awaiting user confirmation. Lives on the
@@ -487,12 +498,21 @@ pub(in crate::app) struct BlockTableState {
     /// Rows just copied or cut, marked with dashed borders as in the Strings
     /// editor until the next change or Escape.
     pub(in crate::app) marked: Option<BlockTableMark>,
+    /// The shortcuts act on the table: it, or its menu, was the last thing
+    /// clicked.
+    pub(in crate::app) keys_active: bool,
+    /// Where the selection's right-click menu was last drawn, so a click in
+    /// it counts as one in the table.
+    pub(in crate::app) menu_rect: Option<egui::Rect>,
 }
 
 pub(in crate::app) struct BlockTableMark {
     /// Cut rows stay put until a paste in the table moves them.
     pub(in crate::app) cut: bool,
     pub(in crate::app) ids: std::collections::BTreeSet<u64>,
+    /// The copy the marks belong to (`BlockClipboard::id`). A later copy
+    /// replaces it, and the marks clear.
+    pub(in crate::app) clip: u64,
 }
 
 /// The open TSV-import window: the user pastes tab-separated rows and applies

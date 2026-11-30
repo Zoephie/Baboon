@@ -24,7 +24,7 @@ Choose **Reorganize Entries** from a block's right-click menu to see all of its 
 - **Right-click** the selection to **Insert Above** or **Below** (one blank entry for each selected entry, beside each run of them), **Paste**, **Cut**, **Copy**, **Duplicate** or **Delete**.
 - The shortcuts work too, once you've clicked in the table and aren't editing a name: **Ctrl+V**, **Ctrl+X**, **Ctrl+C**, **Ctrl+D** and **Delete**.
 - **Copy** puts the entries on the ordinary block clipboard, so the block header's **Paste** inserts them all, in this tag or another with the same block. **Paste** in the table inserts them after the selection.
-- Copied entries get a blue dashed border and cut ones a yellow one, as in the Strings Editor, and the footer counts them. **Cut** entries stay where they are until **Paste** in the table moves them to after the selection. **Escape**, or any other change, clears the marks.
+- Copied entries get a blue dashed border and cut ones a yellow one, as in the Strings Editor, and the footer counts them. **Cut** entries stay where they are until **Paste** in the table moves them to after the selection (pasted with only the cut entries selected, they stay put). Copying something else replaces the cut: its entries keep their places and Paste inserts the new copy. **Escape**, or any other change, clears the marks.
 - **Add Entry**, in its own row under the last entry, adds a blank entry at the end. Dropping a dragged entry on that row moves it to the end.
 - The footer counts the entries and how many are selected.
 

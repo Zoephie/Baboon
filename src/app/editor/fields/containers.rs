@@ -1406,6 +1406,7 @@ pub(in crate::app) fn draw_foundation_block(
                 element_size: Some(block.element_size()),
                 whole_block: actions.copy_block,
                 elements,
+                id: BlockClipboard::next_id(),
             });
         }
     }
@@ -1968,6 +1969,7 @@ pub(in crate::app) fn draw_foundation_array(
                 element_size: None,
                 whole_block: actions.copy_block,
                 elements,
+                id: BlockClipboard::next_id(),
             });
         }
     }

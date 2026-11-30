@@ -301,6 +301,7 @@ impl BlockTableState {
             element_size: Some(element_size),
             whole_block: false,
             elements,
+            id: BlockClipboard::next_id(),
         })
     }
 
@@ -329,7 +330,7 @@ impl BlockTableState {
     /// is selected), and select them.
     pub(in crate::app) fn paste(&mut self, clip: &BlockClipboard, names: &TagNameIndex) -> Result<(), String> {
         self.paste_count(Some(clip))?;
-        if let Some(mark) = self.marked.take_if(|mark| mark.cut && mark.ids.len() == clip.elements.len()) {
+        if let Some(mark) = self.marked.take_if(|mark| mark.cut && mark.clip == clip.id) {
             return self.move_cut(&mark.ids, names);
         }
         let at = self.selected_indices().last().map_or(self.rows.len(), |last| last + 1);
@@ -343,13 +344,46 @@ impl BlockTableState {
     /// stay until a paste in the table moves them.
     pub(in crate::app) fn mark_selection(&mut self, cut: bool) -> Result<BlockClipboard, String> {
         let clip = self.copy_selection()?;
-        self.marked = Some(crate::app::editor::state::BlockTableMark { cut, ids: self.selected.clone() });
+        self.marked = Some(crate::app::editor::state::BlockTableMark { cut, ids: self.selected.clone(), clip: clip.id });
         Ok(clip)
     }
 
+    /// The selected entries' names, one a line, for the system clipboard;
+    /// "3 variants entries" when none has a name.
+    pub(in crate::app) fn clipboard_text(&self, clip: &BlockClipboard) -> String {
+        let names: Vec<&str> = self
+            .rows
+            .iter()
+            .filter(|row| self.selected.contains(&row.id))
+            .map(|row| row.name.as_str())
+            .collect();
+        if names.iter().all(|name| name.trim().is_empty()) {
+            format!("{} {} entries", clip.elements.len(), clip.label)
+        } else {
+            names.join("\n")
+        }
+    }
+
+    /// The block clipboard now holds `clip`: marks from an earlier copy or
+    /// cut clear, and those rows stay where they are.
+    pub(in crate::app) fn clipboard_changed(&mut self, clip: Option<&BlockClipboard>) {
+        if let (Some(mark), Some(clip)) = (&self.marked, clip)
+            && clip.id > mark.clip
+        {
+            self.marked = None;
+        }
+    }
+
     /// Move the cut rows, in order, to after the selection's last row that
-    /// was not cut (to the end when there is none), and select them.
+    /// was not cut, and select them. With only cut rows selected (a paste
+    /// straight after the cut) they stay where they are; with nothing
+    /// selected they go to the end.
     fn move_cut(&mut self, cut: &std::collections::BTreeSet<u64>, names: &TagNameIndex) -> Result<(), String> {
+        if !self.selected.is_empty() && self.selected.is_subset(cut) {
+            self.selected = cut.clone();
+            self.anchor = self.selected.first().copied();
+            return Ok(());
+        }
         let before = self
             .rows
             .iter()
@@ -477,6 +511,8 @@ pub(in crate::app) fn block_table_for(
         selected: (request_selected < count).then_some(request_selected as u64).into_iter().collect(),
         anchor: (request_selected < count).then_some(request_selected as u64),
         marked: None,
+        keys_active: false,
+        menu_rect: None,
     })
 }
 
@@ -678,6 +714,8 @@ mod tests {
             selected: Default::default(),
             anchor: None,
             marked: None,
+            keys_active: false,
+            menu_rect: None,
             status: None,
             changed: false,
         }
@@ -1082,12 +1120,33 @@ mod tests {
             Some(1)
         );
 
+        // Pasting straight after the cut leaves the rows where they are.
+        select(&mut table, &[1]);
+        let clip = table.mark_selection(true).unwrap();
+        table.paste(&clip, &names).unwrap();
+        assert_eq!(names_of(&table), ["variant_1", "variant_2", "variant_0"], "cut and paste in place");
+        assert_eq!(table.selected_indices(), vec![1]);
+        assert!(table.marked.is_none());
+
+        // A later copy replaces the cut: its marks clear, the rows stay, and
+        // Paste inserts the new copy.
+        select(&mut table, &[0]);
+        let cut = table.mark_selection(true).unwrap();
+        select(&mut table, &[2]);
+        let later = BlockClipboard { id: BlockClipboard::next_id(), ..table.copy_selection().unwrap() };
+        table.clipboard_changed(Some(&cut));
+        assert!(table.marked.is_some(), "the cut's own copy keeps its marks");
+        table.clipboard_changed(Some(&later));
+        assert!(table.marked.is_none(), "a later copy clears them");
+        table.paste(&later, &names).unwrap();
+        assert_eq!(names_of(&table), ["variant_1", "variant_2", "variant_0", "variant_0"], "nothing moved");
+
         // A copy stays marked until the next change, then pastes copies.
         select(&mut table, &[0]);
         let copy = table.mark_selection(false).unwrap();
         assert!(table.marked.as_ref().is_some_and(|mark| !mark.cut));
         table.paste(&copy, &names).unwrap();
-        assert_eq!(table.rows.len(), 4);
+        assert_eq!(table.rows.len(), 5);
         assert!(table.marked.is_none(), "a change ends the marks");
     }
 

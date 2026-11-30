@@ -148,8 +148,7 @@ fn draw_block_table(
     window_style.visuals.resize_corner_size = 0.0;
     ctx.set_global_style(window_style);
     let title = format!("Block Entry Table - {}", table.request.label);
-    let keys_id = egui::Id::unique("block_table_keys");
-    let mut keys = ctx.data(|data| data.get_temp::<bool>(keys_id)).unwrap_or(false);
+    let mut menu_rect = None;
     // The rows, the tag line and the footer reach the window's sides, as the
     // Strings table fills its pane; each pads its own contents instead.
     let window_frame = egui::Frame::window(&original_style);
@@ -179,7 +178,7 @@ fn draw_block_table(
                         crate::app::ui_kit::tag_icon(Some(table.tag.group().tag), table.game), 16.0)
                         .fit_to_exact_size(Vec2::splat(16.0)));
                     let path = crate::app::browser::native_display_path(display_path);
-                    let (parent, file) = path.rsplit_once('\\')
+                    let (parent, file) = path.rsplit_once(std::path::MAIN_SEPARATOR)
                         .map_or(("", path.as_str()), |(parent, file)| (&path[..parent.len() + 1], file));
                     let mut job = egui::text::LayoutJob::default();
                     let font = egui::TextStyle::Body.resolve(ui.style());
@@ -295,8 +294,11 @@ fn draw_block_table(
                                     if response.secondary_clicked() && !selected {
                                         clicked_row = Some((index, egui::Modifiers::NONE));
                                     }
-                                    response.context_menu(|ui| draw_selection_menu(
-                                        ui, if selected { selected_count } else { 1 }, &paste, &can_grow_by, &mut picked));
+                                    if let Some(menu) = response.context_menu(|ui| draw_selection_menu(
+                                        ui, if selected { selected_count } else { 1 }, &paste, &can_grow_by, &mut picked))
+                                    {
+                                        menu_rect = Some(menu.response.rect);
+                                    }
                                 } else {
                                     editor.add(egui::Label::new(&row.name).truncate().selectable(false))
                                         .on_hover_text("This entry has no editable name field");
@@ -310,8 +312,11 @@ fn draw_block_table(
                             if response.secondary_clicked() && !selected {
                                 clicked_row = Some((index, egui::Modifiers::NONE));
                             }
-                            response.context_menu(|ui| draw_selection_menu(
-                                ui, if selected { selected_count } else { 1 }, &paste, &can_grow_by, &mut picked));
+                            if let Some(menu) = response.context_menu(|ui| draw_selection_menu(
+                                ui, if selected { selected_count } else { 1 }, &paste, &can_grow_by, &mut picked))
+                            {
+                                menu_rect = Some(menu.response.rect);
+                            }
                             // Copied or cut rows: marching ants, as in the Strings table.
                             if let Some(color) = mark_color
                                 && table.marked.as_ref().is_some_and(|mark| mark.ids.contains(&row.id))
@@ -416,11 +421,14 @@ fn draw_block_table(
     if let Some(window) = window
         && let Some(pos) = ctx.input(|input| input.pointer.press_origin().filter(|_| input.pointer.any_pressed()))
     {
-        // The menu's own popup counts as the table.
-        keys = window.response.rect.contains(pos)
-            || ctx.layer_id_at(pos).is_some_and(|layer| layer.order == egui::Order::Foreground);
+        // The table's own menu counts as the table; any other window or
+        // popup takes the shortcuts away.
+        let in_menu = menu_rect.or(table.menu_rect).is_some_and(|rect| rect.contains(pos));
+        let on_top = ctx.layer_id_at(pos).is_some_and(|layer| layer.order == egui::Order::Foreground);
+        table.keys_active = in_menu || (window.response.rect.contains(pos) && !on_top);
     }
-    ctx.data_mut(|data| data.insert_temp(keys_id, keys));
+    table.menu_rect = menu_rect;
+    let keys = table.keys_active;
     if keys && table.marked.is_some() && ctx.memory(|memory| memory.focused().is_none())
         && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
     {
@@ -459,6 +467,7 @@ impl Dialog for BlockTableState {
     /// be committed, and the window stays open until that succeeds.
     fn show(&mut self, cx: &Ctx, reads: &AppReads) -> bool {
         let clip = reads.editor.block_clipboard.as_ref();
+        self.clipboard_changed(clip);
         // The tag as the browser names it, from the kit's tags folder.
         let display_path = cx.model.kit(self.kit)
             .and_then(|kit| kit.entry_for_key(&self.tag_key))
@@ -466,8 +475,14 @@ impl Dialog for BlockTableState {
         match draw_block_table(cx.egui, self, clip, &display_path) {
             BlockTableAction::Cancel => return false,
             BlockTableAction::Selection(action @ (SelectionAction::Copy | SelectionAction::Cut)) => {
-                match self.mark_selection(action == SelectionAction::Cut) {
-                    Ok(clip) => cx.send(EditorCommand::SetBlockClipboard(Box::new(clip))),
+                let cut = action == SelectionAction::Cut;
+                match self.mark_selection(cut) {
+                    Ok(clip) => {
+                        // Text on the system clipboard too, the entries' names:
+                        // Ctrl+V only reaches the table while it holds text.
+                        cx.egui.copy_text(self.clipboard_text(&clip));
+                        cx.send(EditorCommand::SetBlockClipboard { clip: Box::new(clip), cut });
+                    }
                     Err(error) => self.status = Some(error),
                 }
                 cx.egui.request_repaint();
@@ -559,6 +574,8 @@ mod tests {
             selected: Default::default(),
             anchor: None,
             marked: None,
+            keys_active: false,
+            menu_rect: None,
             status: None,
             changed: false,
         };
@@ -749,6 +766,8 @@ mod tests {
             selected: Default::default(),
             anchor: None,
             marked: None,
+            keys_active: false,
+            menu_rect: None,
             status: None,
             changed: false,
         };
@@ -810,6 +829,15 @@ mod tests {
         let duplicate = egui::Event::Key { key: egui::Key::D, physical_key: None, pressed: true, repeat: false, modifiers: ctrl };
         let (action, _) = frame(&mut table, vec![duplicate], ctrl);
         assert!(matches!(action, BlockTableAction::Selection(SelectionAction::Duplicate)));
+
+        // A click anywhere else hands the shortcuts back.
+        let outside = egui::pos2(1090.0, 790.0);
+        frame(&mut table, vec![egui::Event::PointerMoved(outside)], none);
+        frame(&mut table, vec![egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: true, modifiers: none }], none);
+        frame(&mut table, vec![egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: false, modifiers: none }], none);
+        assert!(!table.keys_active);
+        let (action, _) = frame(&mut table, vec![key(egui::Key::Delete)], none);
+        assert!(matches!(action, BlockTableAction::None), "Delete is left for whatever was clicked");
 
         let (_, output) = frame(&mut table, Vec::new(), none);
         assert!(text_pos(&output, "4 entries · 2 selected").is_none());

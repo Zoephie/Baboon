@@ -65,29 +65,32 @@ pub(in crate::app) enum PasteKeeps {
 
 /// The copied function as the destination row takes it: whole where both
 /// have the same kind of output, otherwise its shape onto the row's own
-/// colors or min and max. `None` across Halo 2 and Halo 3+ formats.
+/// colors or min and max. An error says why it can't: across Halo 2 and
+/// Halo 3+ formats, or a shape the row can't take.
 pub(in crate::app) fn function_for_row(
     copied: &TagFunction,
     destination: &TagFunction,
     choices: ColorTypeChoices,
-) -> Option<(TagFunction, PasteKeeps)> {
+) -> Result<(TagFunction, PasteKeeps), &'static str> {
     if copied.encoding() != destination.encoding() {
-        return None;
+        return Err("Halo 2 and Halo 3+ functions use different formats");
     }
     let source = TagFunctionEditor::from_function(copied.clone());
     let target = TagFunctionEditor::from_function(destination.clone());
     let scalar = |editor: &TagFunctionEditor| editor.clamp_range().is_some();
     if scalar(&source) == scalar(&target) && choices.allows(source.color_graph_type()) {
-        return Some((copied.clone(), PasteKeeps::Nothing));
+        return Ok((copied.clone(), PasteKeeps::Nothing));
     }
     let keeps = if scalar(&target) { PasteKeeps::Bounds } else { PasteKeeps::Colors };
-    pasted_function_shape(copied, &target).map(|editor| (editor.into_function(), keeps))
+    pasted_function_shape(copied, &target)
+        .map(|editor| (editor.into_function(), keeps))
+        .ok_or("The copied function's graph doesn't fit this row")
 }
 
 /// Paste onto a row that has a function: rewrite it, and its input, range
 /// and time period, where they differ.
-fn paste_onto_function(copied: &CopiedFunction, target: &FunctionView) -> Option<(DeferredOps, PasteKeeps)> {
-    let paths = target.edit.as_ref()?;
+fn paste_onto_function(copied: &CopiedFunction, target: &FunctionView) -> Result<(DeferredOps, PasteKeeps), &'static str> {
+    let paths = target.edit.as_ref().ok_or("This function is read-only")?;
     let (function, keeps) = function_for_row(&copied.function, &target.function, target.color_types)?;
     let mut view = target.clone();
     view.function = function;
@@ -106,7 +109,7 @@ fn paste_onto_function(copied: &CopiedFunction, target: &FunctionView) -> Option
             .collect(),
         ..DeferredOps::default()
     };
-    Some((ops, keeps))
+    Ok((ops, keeps))
 }
 
 /// Paste onto a row with no function yet: the row's own "add function"
@@ -114,26 +117,27 @@ fn paste_onto_function(copied: &CopiedFunction, target: &FunctionView) -> Option
 fn paste_into_new_function(
     copied: &CopiedFunction,
     create: &ShaderContextAction,
-) -> Option<(ShaderContextAction, PasteKeeps)> {
+) -> Result<(ShaderContextAction, PasteKeeps), &'static str> {
+    const UNREADABLE: &str = "This row's starting function couldn't be read";
     let adapt = |default: &[u8]| {
-        let default = TagFunction::parse(default).ok()?;
+        let default = TagFunction::parse(default).map_err(|_| UNREADABLE)?;
         function_for_row(&copied.function, &default, ColorTypeChoices::All)
     };
-    let adapt_hex = |hex: &str| adapt(&decode_hex(hex).ok()?);
+    let adapt_hex = |hex: &str| adapt(&decode_hex(hex).map_err(|_| UNREADABLE)?);
     match create {
         ShaderContextAction::AnimatedParameter(op) => {
             let (function, keeps) = adapt_hex(&op.initial_function_hex)?;
             let mut op = op.clone();
             op.initial_function_hex = encode_hex(&function.to_bytes());
             op.wrapper_fields = copied.wrapper_fields();
-            Some((ShaderContextAction::AnimatedParameter(op), keeps))
+            Ok((ShaderContextAction::AnimatedParameter(op), keeps))
         }
         ShaderContextAction::ParameterOp(op) if op.animated_parameters.len() == 1 => {
             let (function, keeps) = adapt_hex(&op.animated_parameters[0].initial_function_hex)?;
             let mut op = op.clone();
             op.animated_parameters[0].initial_function_hex = encode_hex(&function.to_bytes());
             op.animated_parameters[0].wrapper_fields = copied.wrapper_fields();
-            Some((ShaderContextAction::ParameterOp(op), keeps))
+            Ok((ShaderContextAction::ParameterOp(op), keeps))
         }
         ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
             parameters_block_path,
@@ -144,7 +148,7 @@ fn paste_into_new_function(
             ..
         }) => {
             let (function, keeps) = adapt(initial_function_data)?;
-            Some((
+            Ok((
                 ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
                     parameters_block_path: parameters_block_path.clone(),
                     parameter_name: parameter_name.clone(),
@@ -156,7 +160,7 @@ fn paste_into_new_function(
                 keeps,
             ))
         }
-        _ => None,
+        _ => Err("This row can't take a pasted function"),
     }
 }
 
@@ -209,7 +213,7 @@ impl<'a> RowFunctionClipboard<'a> {
             PasteTarget::Create(create) => paste_into_new_function(copied, create)
                 .map(|(action, keeps)| (shader_context_action_ops(&action), keeps)),
         };
-        pasted.ok_or("Halo 2 and Halo 3+ functions use different formats")
+        pasted
     }
 
     /// Copy Function and Paste Function, for a context menu.
@@ -317,7 +321,7 @@ mod tests {
         assert_eq!(written(&paths.time_period), Some("2.5"));
         assert_eq!(written(&paths.parameter_type), None, "the row keeps its output");
 
-        assert!(paste_onto_function(&copied, &view(scalar(1.0), None)).is_none(), "no write paths");
+        assert_eq!(paste_onto_function(&copied, &view(scalar(1.0), None)).err(), Some("This function is read-only"), "no write paths");
     }
 
     #[test]
@@ -338,6 +342,22 @@ mod tests {
         assert_eq!(op.output_type_index, 1, "the row's own output");
         let fields: Vec<_> = op.wrapper_fields.iter().map(|field| (field.field.as_str(), field.input.as_str())).collect();
         assert_eq!(fields, [("input name", "time")], "empty range and period are left out");
+    }
+
+    /// A greyed-out Paste Function names the real reason, not always the
+    /// Halo 2 / Halo 3+ format difference.
+    #[test]
+    fn a_refused_paste_says_why() {
+        let copied = CopiedFunction::of(&view(scalar(0.25), None));
+        let unsupported = ShaderContextAction::FieldEdits(Vec::new());
+        assert_eq!(paste_into_new_function(&copied, &unsupported).err(), Some("This row can't take a pasted function"));
+        let unreadable = ShaderContextAction::AnimatedParameter(ShaderOp {
+            animated_block_path: "render_method/parameters[0]/animated parameters".to_owned(),
+            output_type_index: 1,
+            initial_function_hex: "zz".to_owned(),
+            wrapper_fields: Vec::new(),
+        });
+        assert_eq!(paste_into_new_function(&copied, &unreadable).err(), Some("This row's starting function couldn't be read"));
     }
 
     /// Rows that take no function (a bitmap, a bool) offer no paste, and a

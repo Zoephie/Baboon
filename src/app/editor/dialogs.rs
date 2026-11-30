@@ -335,7 +335,8 @@ pub(in crate::app) enum EditorCommand {
     /// Commit the block table's staged changes to its tag.
     SaveBlockTable,
     /// Put entries the block table copied on the block clipboard.
-    SetBlockClipboard(Box<BlockClipboard>),
+    /// The Block Entry Table copied (or cut) its selection.
+    SetBlockClipboard { clip: Box<BlockClipboard>, cut: bool },
     /// Apply a popup's edits to the tag at `tag_key` in the kit it was opened
     /// from, or the active kit when it recorded none.
     ApplyPopupOps {
@@ -451,8 +452,12 @@ impl Baboon {
             EditorCommand::ApplyTsvPaste => self.apply_tsv_paste(),
             EditorCommand::ApplyBlockConfirm => self.apply_block_confirm(),
             EditorCommand::SaveBlockTable => self.save_block_table(ctx),
-            EditorCommand::SetBlockClipboard(clip) => {
-                self.model.status = format!("Copied {} '{}' element(s)", clip.elements.len(), clip.label);
+            EditorCommand::SetBlockClipboard { clip, cut } => {
+                self.model.status = if cut {
+                    format!("Cut {} '{}' element(s). Paste in the table moves them.", clip.elements.len(), clip.label)
+                } else {
+                    format!("Copied {} '{}' element(s)", clip.elements.len(), clip.label)
+                };
                 self.editor.block_clipboard = Some(*clip);
             }
             EditorCommand::ApplyPopupOps {
