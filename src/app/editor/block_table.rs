@@ -358,7 +358,7 @@ impl BlockTableState {
             .map(|row| row.name.as_str())
             .collect();
         if names.iter().all(|name| name.trim().is_empty()) {
-            format!("{} {} entries", clip.elements.len(), clip.label)
+            clip.summary_text()
         } else {
             names.join("\n")
         }
@@ -390,7 +390,7 @@ impl BlockTableState {
             .enumerate()
             .filter(|(_, row)| self.selected.contains(&row.id) && !cut.contains(&row.id))
             .map(|(index, _)| index + 1)
-            .last()
+            .next_back()
             .unwrap_or(self.rows.len());
         let (moving, staying): (Vec<usize>, Vec<usize>) =
             (0..self.rows.len()).partition(|&index| cut.contains(&self.rows[index].id));
@@ -1119,6 +1119,13 @@ mod tests {
             table.tag.root().descend("variants[0]/regions[0]").unwrap().read_int_any("parent variant"),
             Some(1)
         );
+
+        // The system clipboard gets text too, so Ctrl+V reaches the table:
+        // the entries' names, or a count when they have none.
+        assert_eq!(table.clipboard_text(&clip), "variant_0");
+        assert_eq!(clip.summary_text(), format!("1 '{}' entry", clip.label));
+        let two = BlockClipboard { elements: vec![clip.elements[0].clone(); 2], ..clip.clone() };
+        assert_eq!(two.summary_text(), format!("2 '{}' entries", clip.label));
 
         // Pasting straight after the cut leaves the rows where they are.
         select(&mut table, &[1]);

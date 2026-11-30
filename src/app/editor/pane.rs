@@ -688,9 +688,11 @@ pub(in crate::app) fn draw_tag_body(
         confirm.opened_at = Some(layout_stamp);
         cx.open_dialog(confirm);
     }
-    // Element(s) were copied: stash them on the clipboard.
+    // Element(s) were copied: stash them on the clipboard, with text on the
+    // system clipboard too, so Ctrl+V reaches the Block Entry Table.
     if let Some(clip) = block_clip_request {
         cx.set_status(format!("Copied {} '{}' element(s)", clip.elements.len(), clip.label));
+        cx.egui.copy_text(clip.summary_text());
         editor.block_clipboard = Some(clip);
     }
     // "Update Entries from TSV…" was chosen: open the import window.

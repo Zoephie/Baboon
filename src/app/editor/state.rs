@@ -338,6 +338,15 @@ pub(in crate::app) struct BlockClipboard {
 }
 
 impl BlockClipboard {
+    /// What a block copy puts on the system clipboard when its entries have
+    /// no names to list: "3 'variants' entries". Some text has to be there,
+    /// as in the Strings editor, or Ctrl+V never reaches the Block Entry
+    /// Table.
+    pub(in crate::app) fn summary_text(&self) -> String {
+        let count = self.elements.len();
+        format!("{count} '{}' {}", self.label, if count == 1 { "entry" } else { "entries" })
+    }
+
     /// A fresh id for a new copy, larger than every earlier one.
     pub(in crate::app) fn next_id() -> u64 {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
