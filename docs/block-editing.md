@@ -12,7 +12,7 @@ A **block** is a list of entries inside a tag: a render model's nodes, a weapon'
 - Blocks support add, insert, duplicate, delete, and delete all where the tag format allows their count to change. Fixed-size arrays omit those actions but still support copy and replace.
 - Right-click a block's name in its header to copy and paste block data. **Copy element** copies the selected entry; **Copy entire block** copies every entry.
 - **Paste**, **Replace selected element** and **Replace entire block** appear when the clipboard holds the same block from the same tag group.
-- **Copy block as TSV** and **Paste TSV** let leaf fields round-trip through a spreadsheet.
+- **Copy Block as TSV** copies every entry's simple fields as tab-separated rows for a spreadsheet. **Update Entries from TSV** pastes them back: the entries are updated in order, and only the pasted columns change, so nested blocks and other fields stay as they are. It doesn't add or remove entries.
 
 ## Block Entry Table
 

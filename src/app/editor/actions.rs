@@ -403,7 +403,7 @@ impl Baboon {
             pending: edits,
             ..DeferredOps::default()
         };
-        let Some(applied) = self.apply_doc_ops(active, &tag_key, "Paste TSV", ops, UndoStep::Own)
+        let Some(applied) = self.apply_doc_ops(active, &tag_key, "Update Entries from TSV", ops, UndoStep::Own)
         else {
             return;
         };
@@ -577,10 +577,10 @@ pub(in crate::app) fn tsv_paste_summary(
         .collect();
     let pasted = outcomes.len() - failed.len();
     let mut summary = if failed.is_empty() {
-        format!("Pasted {pasted} cell(s) across {applied_rows} row(s)")
+        format!("Updated {pasted} cell(s) across {applied_rows} row(s)")
     } else {
         format!(
-            "Pasted {pasted} of {} cell(s) across {applied_rows} row(s)",
+            "Updated {pasted} of {} cell(s) across {applied_rows} row(s)",
             outcomes.len()
         )
     };
@@ -651,12 +651,12 @@ mod tests {
         let summary = tsv_paste_summary(&outcomes, 2, 0, 2);
         assert_eq!(
             summary,
-            "Pasted 1 of 2 cell(s) across 2 row(s) — 1 failed; first: regions[1]/lod = \"high\": expected i16 value"
+            "Updated 1 of 2 cell(s) across 2 row(s) — 1 failed; first: regions[1]/lod = \"high\": expected i16 value"
         );
         let clean = tsv_paste_summary(&outcomes[..1], 1, 3, 1);
         assert_eq!(
             clean,
-            "Pasted 1 cell(s) across 1 row(s) — 3 extra row(s) ignored (block has 1 elements; add more first)"
+            "Updated 1 cell(s) across 1 row(s) — 3 extra row(s) ignored (block has 1 elements; add more first)"
         );
     }
 }

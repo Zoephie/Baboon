@@ -634,7 +634,7 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// group, parsed from the JSON definition. Used to restore field tooltips
     /// and explanation rows that shipped tags strip from their layout.
     pub(in crate::app) docs: Option<&'a DefDocs>,
-    /// Set when the user picks "Paste TSV…" on a block; the caller hoists it
+    /// Set when the user picks "Update Entries from TSV…" on a block; the caller hoists it
     /// into `self.tsv_paste` to open the import window.
     pub(in crate::app) tsv_paste_request: &'a mut Option<TsvPasteRequest>,
     pub(in crate::app) block_table_request: &'a mut Option<BlockTableRequest>,

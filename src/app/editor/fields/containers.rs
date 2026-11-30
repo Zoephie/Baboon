@@ -2657,8 +2657,9 @@ fn draw_block_header_menu(
         close_menu(ui);
     }
     if allow_structural {
-        if ui.add_enabled(editable && count > 0, egui::Button::new("Paste TSV…"))
-            .on_hover_text("Paste tab-separated rows back onto this block's entries").clicked()
+        if ui.add_enabled(editable && count > 0, egui::Button::new("Update Entries from TSV…"))
+            .on_hover_text("Change this block's entries from tab-separated rows, such as a copy edited in a spreadsheet. \
+                Only the columns pasted change; nested blocks and other fields stay as they are.").clicked()
         {
             actions.paste_tsv = true;
             close_menu(ui);
@@ -3793,7 +3794,7 @@ mod tests {
             ("Paste", true, true, 3, PasteGate::Empty, false),
             ("Paste to Replace Entry", false, true, 3, PasteGate::Ready { count: 1, whole_block: false }, true),
             ("Paste to Replace Entry", false, false, 3, PasteGate::Ready { count: 1, whole_block: false }, false),
-            ("Paste TSV…", true, false, 3, PasteGate::Empty, false),
+            ("Update Entries from TSV…", true, false, 3, PasteGate::Empty, false),
         ] {
             let ctx = egui::Context::default();
             Baboon::configure_context(&ctx);

@@ -5631,7 +5631,7 @@ mod tests {
                         status: None,
                     });
                 },
-                &["Paste TSV → skies"],
+                &["Update Entries from TSV → skies"],
             ),
             case(
                 "block_table",

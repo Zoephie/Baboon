@@ -12,7 +12,7 @@ impl Dialog for TsvPasteState {
         let mut do_apply = false;
         {
             let paste = &mut *self;
-            egui::Window::new(format!("Paste TSV → {}", paste.block_label))
+            egui::Window::new(format!("Update Entries from TSV → {}", paste.block_label))
                 .constrain_to(window_work_area(ctx))
                 .id(egui::Id::unique("tsv_paste"))
                 .open(&mut open)
@@ -20,9 +20,10 @@ impl Dialog for TsvPasteState {
                 .show(ctx, |ui| {
                     ui.label(
                         RichText::new(format!(
-                            "Paste tab-separated rows (first row = field names) to overwrite \
-                             this block's {} element(s), cell by cell. Extra rows are ignored — \
-                             add elements first if you need more.",
+                            "Paste tab-separated rows (first row = field names) to update \
+                             this block's {} entries in order, cell by cell. Only the columns \
+                             pasted change. Extra rows are ignored: add entries first if you \
+                             need more.",
                             paste.element_count
                         ))
                         .color(subtle_dark()),

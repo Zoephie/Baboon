@@ -693,7 +693,7 @@ pub(in crate::app) fn draw_tag_body(
         cx.set_status(format!("Copied {} '{}' element(s)", clip.elements.len(), clip.label));
         editor.block_clipboard = Some(clip);
     }
-    // "Paste TSV…" was chosen: open the import window.
+    // "Update Entries from TSV…" was chosen: open the import window.
     if let Some(req) = tsv_paste_request {
         cx.open_dialog(TsvPasteState {
             kit: kit_id,
