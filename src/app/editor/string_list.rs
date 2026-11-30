@@ -626,7 +626,7 @@ fn draw_strings_frame(
                     RichText::new(" · ").color(subtle_dark())
                         .append_to(&mut counts, ui.style(), egui::FontSelection::Default, egui::Align::Center);
                     let mode = if active.cutting { "Pending Cut" } else { "Copied" };
-                    RichText::new(format!("{} {mode}", active.data.rows.len())).color(active.border_color())
+                    RichText::new(format!("{} {mode}", active.data.rows.len())).color(clipboard_mark_text(active.border_color()))
                         .append_to(&mut counts, ui.style(), egui::FontSelection::Default, egui::Align::Center);
                 }
                 ui.label(counts);

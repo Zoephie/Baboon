@@ -166,19 +166,8 @@
           "title": "Block and array editing",
           "blocks": [
             {
-              "kind": "bullets",
-              "items": [
-                "Blocks support add, insert, duplicate, delete, and delete all where the tag format allows count changes.",
-                "Fixed-size arrays omit count-changing actions but still support copy and replace.",
-                "Right-click a block name in the editor header to copy and paste block data.",
-                "Copy element copies the selected block entry. Copy entire block copies every entry in that block.",
-                "Paste, Replace selected element, and Replace entire block appear when the clipboard is compatible with the current tag group and block path.",
-                "Copy block as TSV and Paste TSV let leaf fields round-trip through a spreadsheet.",
-                "Click or focus a block's element selector, then use the mouse wheel to move up and down through entries.",
-                "Arrow Up and Arrow Down also move through the selected block entries.",
-                "The < and > buttons beside the selector do the same one-entry step when you prefer clicking.",
-                "Nested blocks include jump-to-parent navigation with the path shown on hover."
-              ]
+              "kind": "markdown",
+              "file": "block-editing.md"
             }
           ]
         },

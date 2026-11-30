@@ -27,6 +27,7 @@ pub(in crate::app) const RENAMING_HELP_SECTION: &str = "Renaming";
 pub(in crate::app) const PORTING_HELP_SECTION: &str = "Porting Tags";
 pub(in crate::app) const MODEL_PREVIEW_HELP_SECTION: &str = "Model Preview";
 pub(in crate::app) const SOUND_PLAYER_HELP_SECTION: &str = "Sound Player";
+pub(in crate::app) const BLOCK_EDITING_HELP_SECTION: &str = "Block and array editing";
 
 /// Help: the About and help windows, tutorials, HaloScript and field docs, tag
 /// compatibility and map names.

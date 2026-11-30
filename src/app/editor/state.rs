@@ -481,6 +481,18 @@ pub(in crate::app) struct BlockTableState {
     pub(in crate::app) next_id: u64,
     pub(in crate::app) status: Option<String>,
     pub(in crate::app) changed: bool,
+    /// The selected rows, by row id, and the row a Shift-click ranges from.
+    pub(in crate::app) selected: std::collections::BTreeSet<u64>,
+    pub(in crate::app) anchor: Option<u64>,
+    /// Rows just copied or cut, marked with dashed borders as in the Strings
+    /// editor until the next change or Escape.
+    pub(in crate::app) marked: Option<BlockTableMark>,
+}
+
+pub(in crate::app) struct BlockTableMark {
+    /// Cut rows stay put until a paste in the table moves them.
+    pub(in crate::app) cut: bool,
+    pub(in crate::app) ids: std::collections::BTreeSet<u64>,
 }
 
 /// The open TSV-import window: the user pastes tab-separated rows and applies

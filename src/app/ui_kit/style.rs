@@ -1092,6 +1092,12 @@ pub(in crate::app) fn clipboard_copy_mark() -> Color32 {
     themes::color(themes::Token::ClipboardCopyBorder)
 }
 
+/// Text naming copied or cut rows, in their mark's hue: halfway to the text
+/// colour, so a bright yellow or blue still reads on a footer.
+pub(in crate::app) fn clipboard_mark_text(mark: Color32) -> Color32 {
+    mark.lerp_to_gamma(text_dark(), 0.5)
+}
+
 /// Background behind text matching a find, and behind the match the find
 /// is on. Text over either is [`search_match_text`].
 pub(in crate::app) fn search_match_bg() -> Color32 {

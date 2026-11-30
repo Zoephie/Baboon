@@ -505,6 +505,17 @@ pub(in crate::app) fn draw_icon_window_header_with_help(
     draw_icon_window_header_impl(ui, title, icon, Some(open), Some(help), None)
 }
 
+/// A header with an About button but no Close, for windows that close from
+/// their own footer.
+pub(in crate::app) fn draw_icon_window_header_with_help_only(
+    ui: &mut Ui,
+    title: &str,
+    icon: ButtonIcon,
+    help: (&str, egui::Id),
+) -> bool {
+    draw_icon_window_header_impl(ui, title, icon, None, Some(help), None)
+}
+
 pub(in crate::app) fn draw_icon_window_header_without_close(
     ui: &mut Ui,
     title: &str,
@@ -542,6 +553,13 @@ fn draw_icon_window_header_impl(
     let galley = ui
         .painter()
         .layout_no_wrap(title.to_owned(), font, text_dark());
+    // Without Close, About takes its place: as far from the band's side as
+    // from its top.
+    let help_x = if open.is_some() {
+        rect.right() - 34.0
+    } else {
+        background.right() - background.height() * 0.5
+    };
     let group_width = TITLE_ICON_SIZE + TITLE_GAP + galley.size().x;
     let icon_rect = egui::Rect::from_min_size(
         egui::pos2(
@@ -602,7 +620,7 @@ fn draw_icon_window_header_impl(
     }
     let Some((tooltip, id)) = help else { return false };
     let help_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.right() - 34.0, background.center().y),
+        egui::pos2(help_x, background.center().y),
         Vec2::splat(20.0),
     );
     let response = ui.interact(help_rect, id, Sense::click()).on_hover_text(tooltip);
