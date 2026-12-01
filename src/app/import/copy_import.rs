@@ -710,10 +710,7 @@ impl Baboon {
         let recovery = self.loose_recovery_context(kit);
         // A conversion ports what was converted, so the source must be as it
         // was then: a tag saved in it since would be ported from before.
-        let converted_from = dialog
-            .staged()
-            .zip(dialog.facts.as_ref())
-            .map(|(staged, facts)| (facts.path.clone(), staged.key.stamp));
+        let converted_from = ConvertedFrom::of(dialog);
         let cancel = Arc::new(MergeControl::default());
         let job_cancel = cancel.clone();
         let progress_tx = self.tx.clone();
@@ -744,14 +741,8 @@ impl Baboon {
                 if let Some(hold) = hold {
                     hold.wait();
                 }
-                if let Some((source, stamp)) = &converted_from
-                    && super::tags::source_stamp(source) != *stamp
-                {
-                    return WorkerMessage::CopyImportFinished(Err(format!(
-                        "{} changed after it was converted. Nothing was ported; pick it \
-                         again to convert it as it is now.",
-                        source.display()
-                    )));
+                if let Some(changed) = converted_from.as_ref().and_then(ConvertedFrom::changed) {
+                    return WorkerMessage::CopyImportFinished(Err(changed));
                 }
                 WorkerMessage::CopyImportFinished(apply_copy_import(
                     &root,
@@ -876,15 +867,11 @@ impl Baboon {
                 })
                 .map(|(key, _)| key.clone())
                 .collect();
-            // Closing works on the focused kit, and the kit ported into
-            // needn't be it: it is focused for as long as that takes. Left
+            // In the kit ported into, which needn't be the focused one. Left
             // open, a later Save would write the old edits over the port.
-            let focused = self.model.active;
-            self.model.active = index;
             for key in closing {
-                self.close_tab(&key);
+                self.close_tab_in(index, &key);
             }
-            self.model.active = focused;
         }
         true
     }

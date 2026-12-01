@@ -84,7 +84,7 @@ pub(in crate::app) fn draw_shader_editor_model(
                 let material_row = ShaderGridRow {
                     label: material.label.clone(),
                     default_cell: Some(ShaderGridCell {
-                        text: "default_material".to_owned(),
+                        text: material.inherited.clone().unwrap_or_else(|| "default_material".to_owned()),
                         value_kind: "default",
                         color: None,
                     }),
@@ -104,6 +104,7 @@ pub(in crate::app) fn draw_shader_editor_model(
                     context_menu: None,
                     create_anim_op: None,
                     constant_function_view: None,
+                    template: material.inherited.is_some().then(|| RowTemplate { supplies: true, ..RowTemplate::default() }),
                 };
                 draw_shader_grid_row(ui, &material_row, 0, color_popup, function_popup, edit);
             }
@@ -132,6 +133,7 @@ pub(in crate::app) fn draw_shader_editor_model(
             context_menu: None,
             create_anim_op: None,
             constant_function_view: None,
+            template: None,
         };
         draw_shader_grid_row(ui, &definition_row, 0, color_popup, function_popup, edit);
     }
@@ -158,8 +160,25 @@ pub(in crate::app) fn draw_shader_editor_model(
             context_menu: None,
             create_anim_op: None,
             constant_function_view: None,
+            template: None,
         };
         draw_shader_grid_row(ui, &template_row, 0, color_popup, function_popup, edit);
+    }
+
+    if !model.template_rows.is_empty() {
+        draw_shader_section(ui, "TEMPLATE", "template", edit, |ui, edit| {
+            for row in &model.template_rows {
+                draw_shader_grid_row(ui, row, 0, color_popup, function_popup, edit);
+            }
+            if let Some(note) = model.template_note {
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(note).color(unused_value_text()).size(11.5));
+                });
+                ui.add_space(4.0);
+            }
+        });
     }
 
     if !model.categories.is_empty() {
@@ -200,6 +219,7 @@ pub(in crate::app) fn draw_shader_editor_model(
                             context_menu: None,
                             create_anim_op: None,
                             constant_function_view: None,
+                            template: None,
                         };
                         draw_shader_grid_row(ui, &option_row, 0, color_popup, function_popup, edit);
                     }
@@ -331,11 +351,11 @@ pub(in crate::app) fn draw_shader_category_row(
     );
     let default_text = category
         .options
-        .first()
+        .get(category.default_option)
         .cloned()
         .unwrap_or_else(|| "NONE".to_owned());
     let default_cell = ShaderGridCell {
-        text: default_text,
+        text: default_text.clone(),
         value_kind: "default",
         color: None,
     };
@@ -347,58 +367,101 @@ pub(in crate::app) fn draw_shader_category_row(
         &format!("category_default:{}", category.name),
         &mut no_color_popup,
     );
+    draw_template_mark(ui, default_rect, category.template.as_ref(), ("category", category.index));
+    draw_lock_toggle(ui, label_rect, category.template.as_ref(), edit, &category.name);
 
+    let locked = category.template.as_ref().is_some_and(|template| template.locked);
+    let unset = category.can_unset && category.selected == -1;
+    // Clear hands the category back to the template (or the first option).
+    let clearable = category.can_unset && !unset && edit.editable && category.edit_path.is_some();
+    let combo_width = if clearable { value_width - 28.0 } else { value_width };
     let combo_rect = egui::Rect::from_min_size(
         default_rect.right_top() + Vec2::new(6.0, 0.0),
-        Vec2::new(value_width, shader_row_inner_height(height)),
+        Vec2::new(combo_width, shader_row_inner_height(height)),
     );
-    let selected_index = category.selected.max(0) as usize;
-    let selected_text = category
-        .options
-        .get(selected_index)
-        .cloned()
-        .unwrap_or_else(|| "NONE".to_owned());
-    let editable = edit.editable && category.edit_path.is_some();
-    shader_cell_scope(ui, combo_rect, |ui| {
-        ui.add_enabled_ui(editable, |ui| {
-            let (_, wheel_delta) = combo_box_with_scroll(
-                ui,
-                crate::app::ui_kit::ValueComboBox::from_id_salt((
-                    edit.view_scope,
-                    edit.tag_key,
-                    "shader_category",
-                    category.index,
-                ))
-                .selected_text(selected_text)
-                .width(value_width),
-                |ui| {
-                    for (index, option) in category.options.iter().enumerate() {
-                        let selected = index == selected_index;
-                        if ui.selectable_label(selected, option).clicked() {
-                            if let Some(path) = category.edit_path.as_ref() {
-                                edit.pending.push(PendingFieldEdit {
-                                    path: path.clone(),
-                                    input: index.to_string(),
-                                });
-                            }
-                        }
-                    }
-                },
-            );
-            if let Some(delta) = wheel_delta
-                && let Some(next) =
-                    combo_scroll_next_index(selected_index, category.options.len(), delta)
-                && let Some(path) = category.edit_path.as_ref()
-            {
-                edit.pending.push(PendingFieldEdit {
-                    path: path.clone(),
-                    input: next.to_string(),
-                });
+    let selected_index = category.selected_option();
+    let editable = edit.editable && category.edit_path.is_some() && !locked;
+    if unset {
+        shader_cell_scope(ui, combo_rect, |ui| {
+            if editable {
+                let response = ui
+                    .add(egui::Button::new("Override Default").min_size(Vec2::new(0.0, BUTTON_HEIGHT)))
+                    .on_hover_text("Choose an option for this shader, starting from the default");
+                if response.clicked()
+                    && let Some(path) = category.edit_path.as_ref()
+                {
+                    edit.pending.push(PendingFieldEdit {
+                        path: path.clone(),
+                        input: category.default_option.to_string(),
+                    });
+                }
+            } else {
+                ui.label(RichText::new(&default_text).color(material_muted_text()));
             }
         });
-    });
+    } else {
+        let selected_text = category
+            .options
+            .get(selected_index)
+            .cloned()
+            .unwrap_or_else(|| "NONE".to_owned());
+        shader_cell_scope(ui, combo_rect, |ui| {
+            ui.add_enabled_ui(editable, |ui| {
+                let (_, wheel_delta) = combo_box_with_scroll(
+                    ui,
+                    crate::app::ui_kit::ValueComboBox::from_id_salt((
+                        edit.view_scope,
+                        edit.tag_key,
+                        "shader_category",
+                        category.index,
+                    ))
+                    .selected_text(selected_text)
+                    .width(combo_width),
+                    |ui| {
+                        for (index, option) in category.options.iter().enumerate() {
+                            let selected = index == selected_index;
+                            if ui.selectable_label(selected, option).clicked() {
+                                if let Some(path) = category.edit_path.as_ref() {
+                                    edit.pending.push(PendingFieldEdit {
+                                        path: path.clone(),
+                                        input: index.to_string(),
+                                    });
+                                }
+                            }
+                        }
+                    },
+                );
+                if let Some(delta) = wheel_delta
+                    && let Some(next) =
+                        combo_scroll_next_index(selected_index, category.options.len(), delta)
+                    && let Some(path) = category.edit_path.as_ref()
+                {
+                    edit.pending.push(PendingFieldEdit {
+                        path: path.clone(),
+                        input: next.to_string(),
+                    });
+                }
+            });
+        });
+    }
+    if clearable && let Some(path) = category.edit_path.as_ref() {
+        let clear_rect = egui::Rect::from_min_size(
+            egui::pos2(combo_rect.right() + 4.0, combo_rect.top()),
+            Vec2::splat(24.0),
+        );
+        if shader_action_button(ui, clear_rect, ("shader_category_clear", category.index), ButtonIcon::Clear, "", true)
+            .on_hover_text(if category.template.as_ref().is_some_and(|template| template.supplies || template.locked) {
+                "Unset: take the template's option"
+            } else {
+                "Unset: build with the first option"
+            })
+            .clicked()
+        {
+            edit.pending.push(PendingFieldEdit { path: path.clone(), input: "-1".to_owned() });
+        }
+    }
 
-    if !editable {
+    if category.edit_path.is_none() || !edit.editable {
         ui.painter().text(
             combo_rect.right_center() + Vec2::new(8.0, 0.0),
             Align2::LEFT_CENTER,
@@ -448,6 +511,7 @@ pub(in crate::app) fn draw_material_template_summary(
             context_menu: None,
             create_anim_op: None,
             constant_function_view: None,
+            template: None,
         };
         draw_shader_grid_row_readonly(ui, &row, 0, color_popup, &mut no_function_popup);
     }
@@ -625,6 +689,7 @@ pub(in crate::app) fn shader_grid_row_from_parameter(
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     }
 }
 

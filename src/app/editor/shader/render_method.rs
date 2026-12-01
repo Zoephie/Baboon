@@ -110,6 +110,12 @@ pub(in crate::app) struct ShaderMaterialName {
     pub(in crate::app) label: String,
     pub(in crate::app) value: String,
     pub(in crate::app) edit_path: String,
+    /// Whether the shader names a material itself, rather than leaving it
+    /// unset (shown as `default_material`).
+    pub(in crate::app) set: bool,
+    /// The material a shader that leaves its own unset takes from its
+    /// template.
+    pub(in crate::app) inherited: Option<String>,
 }
 
 /// The shader's global material types: the root's `material name` string-id
@@ -131,6 +137,8 @@ pub(in crate::app) fn read_shader_material_names(tag: &TagFile) -> Vec<ShaderMat
             };
             Some(ShaderMaterialName {
                 label: field.clean_name().into_owned(),
+                set: !value.is_empty(),
+                inherited: None,
                 value: if value.is_empty() {
                     "default_material".to_owned()
                 } else {
@@ -404,6 +412,8 @@ mod tests {
                 Some(&source),
                 &mut rmdf_cache,
                 &mut rmop_cache,
+                &mut ShaderTemplateCache::default(),
+                None,
             ) else {
                 continue;
             };
@@ -522,6 +532,8 @@ mod tests {
                 Some(&source),
                 &mut rmdf_cache,
                 &mut rmop_cache,
+                &mut ShaderTemplateCache::default(),
+                None,
             ) else {
                 continue;
             };

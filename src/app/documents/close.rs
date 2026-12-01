@@ -97,18 +97,29 @@ impl Baboon {
     }
 
     pub(in crate::app) fn close_tab(&mut self, key: &str) {
-        self.remember_closed_tag_keys(self.model.active, vec![key.to_owned()]);
-        self.close_tab_without_history(key);
+        self.close_tab_in(self.model.active, key);
+    }
+
+    /// [`Self::close_tab`] in kit `kit`, whichever kit is focused: for work
+    /// that finishes in a kit the user has since moved off, such as a port.
+    pub(in crate::app) fn close_tab_in(&mut self, kit: usize, key: &str) {
+        self.remember_closed_tag_keys(kit, vec![key.to_owned()]);
+        self.close_tab_without_history_in(kit, key);
     }
 
     /// Retire a replaced tab during Save As without recording a user close.
     pub(in crate::app) fn close_tab_without_history(&mut self, key: &str) {
+        self.close_tab_without_history_in(self.model.active, key);
+    }
+
+    fn close_tab_without_history_in(&mut self, kit: usize, key: &str) {
         // `close_tag_pane` re-derives the open set and moves the selection off
         // a removed tag, so there is nothing to fix up afterwards.
-        self.kit_and_view(self.model.active).close_tag_pane(key);
-        self.unload_tag(key);
-        let kit = self.model.kits[self.model.active].id;
-        self.close_tag_popups(kit, |tag| tag == key);
+        let mut both = self.kit_and_view(kit);
+        both.close_tag_pane(key);
+        both.drop_document(key);
+        let id = self.model.kits[kit].id;
+        self.close_tag_popups(id, |tag| tag == key);
     }
 
     /// Save the active kit's document at `key` wherever its kind of tag

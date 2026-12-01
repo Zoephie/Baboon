@@ -70,11 +70,16 @@ pub(super) fn unused_render_method_parameters(
         .collect()
 }
 
+/// The rows for `option`'s parameters. `template` says how a Reach shader
+/// template is involved: a shader that uses one shows the template's values
+/// as its defaults and its locks, and a template shows the locks its author
+/// can toggle.
 pub(in crate::app) fn shader_rows_from_option(
     tag: &TagFile,
     render_method: &RenderMethod,
     option: &RenderMethodOption,
     edit_prefix: &str,
+    template: RowTemplateContext<'_>,
 ) -> Vec<ShaderGridRow> {
     let mut rows = Vec::new();
     for parameter in &option.parameters {
@@ -86,8 +91,9 @@ pub(in crate::app) fn shader_rows_from_option(
             .iter()
             .position(|value| value.parameter_name == parameter.parameter_name);
         let instance = instance_index.map(|i| &render_method.parameters[i]);
+        let mut own = Vec::new();
         push_shader_parameter_rows(
-            &mut rows,
+            &mut own,
             option,
             parameter,
             instance,
@@ -95,6 +101,25 @@ pub(in crate::app) fn shader_rows_from_option(
             instance_index,
             tag,
         );
+        match template {
+            RowTemplateContext::None => {}
+            RowTemplateContext::Child { template, category } => {
+                let cx = ChildParameter {
+                    template,
+                    category,
+                    parameter,
+                    own: instance,
+                    own_index: instance_index,
+                    edit_prefix,
+                };
+                let template_rows = template_parameter_rows(option, &cx);
+                own = merge_template_rows(own, template_rows, &cx);
+            }
+            RowTemplateContext::Template { category } => {
+                add_lock_toggles(&mut own, render_method, category, parameter, edit_prefix);
+            }
+        }
+        rows.extend(own);
     }
     rows
 }
@@ -384,6 +409,60 @@ pub(in crate::app) const BITMAP_SAMPLER_OVERRIDES: &[BitmapSamplerOverride] = &[
     },
 ];
 
+/// The edit that gives a bitmap parameter its own `sampler` field at `value`:
+/// the field's bit set in `bitmap flags` (whose other bits are
+/// `current_flags`) and the field written, on the shader's parameter
+/// `param_index`, or on a new parameter holding `bitmap` (left empty without
+/// one, which a template's bitmap then fills).
+pub(in crate::app) fn sampler_override_action(
+    sampler: &BitmapSamplerOverride,
+    parameter: &RenderMethodOptionParameter,
+    edit_prefix: &str,
+    param_index: Option<usize>,
+    current_flags: i16,
+    value: i16,
+    bitmap: Option<String>,
+) -> ShaderContextAction {
+    if let Some(pidx) = param_index {
+        return ShaderContextAction::FieldEdits(vec![
+            PendingFieldEdit {
+                path: append_field_path(edit_prefix, &format!("parameters[{pidx}]/bitmap flags")),
+                input: (current_flags | sampler.flag_bit).to_string(),
+            },
+            PendingFieldEdit {
+                path: append_field_path(edit_prefix, &format!("parameters[{pidx}]/{}", sampler.field)),
+                input: value.to_string(),
+            },
+        ]);
+    }
+    let mut initial_fields = vec![shader_parameter_type_initial_field(shader_parameter_type_index(parameter))];
+    if let Some(bitmap) = bitmap {
+        initial_fields.push(ShaderParamInitialField { field: "bitmap".to_owned(), input: bitmap });
+    }
+    initial_fields.push(ShaderParamInitialField { field: "bitmap flags".to_owned(), input: sampler.flag_bit.to_string() });
+    initial_fields.push(ShaderParamInitialField { field: sampler.field.to_owned(), input: value.to_string() });
+    ShaderContextAction::ParameterOp(ShaderParamOp {
+        parameters_block_path: append_field_path(edit_prefix, "parameters"),
+        parameter_name: parameter.parameter_name.clone(),
+        initial_fields,
+        animated_parameters: Vec::new(),
+    })
+}
+
+/// The sampler field a template locks as `part`, for the four a shader can
+/// override through `bitmap flags`.
+pub(in crate::app) fn bitmap_sampler_override(part: blam_tags::render_method::LockedPart) -> Option<&'static BitmapSamplerOverride> {
+    use blam_tags::render_method::LockedPart;
+    let flag = match part {
+        LockedPart::FilterMode => BITMAP_FLAG_FILTER,
+        LockedPart::AddressMode => BITMAP_FLAG_ADDRESS,
+        LockedPart::AddressModeX => BITMAP_FLAG_ADDRESS_X,
+        LockedPart::AddressModeY => BITMAP_FLAG_ADDRESS_Y,
+        _ => return None,
+    };
+    BITMAP_SAMPLER_OVERRIDES.iter().find(|sampler| sampler.flag_bit == flag)
+}
+
 pub(in crate::app) fn shader_bitmap_row(
     parameter: &RenderMethodOptionParameter,
     instance: Option<&RenderMethodParameter>,
@@ -497,42 +576,22 @@ pub(in crate::app) fn shader_bitmap_row(
                     ),
                     confirm_disable: shader_sampler_raw_index(tag, edit_prefix, param_index, sampler.field)
                         .is_some_and(|current| current != initial_index),
-                    action: ShaderContextAction::FieldEdits(vec![
-                        PendingFieldEdit {
-                            path: flag_path,
-                            input: (current_flags | sampler.flag_bit).to_string(),
-                        },
-                        PendingFieldEdit {
-                            path: field_path,
-                            input: initial_value.clone(),
-                        },
-                    ]),
+                    action: sampler_override_action(sampler, parameter, edit_prefix, param_index, current_flags, initial_index, None),
                 });
             } else {
                 items.push(ShaderContextItem {
                     label: sampler.menu_label.to_owned(),
                     disable: None,
                     confirm_disable: false,
-                    action: ShaderContextAction::ParameterOp(ShaderParamOp {
-                        parameters_block_path: append_field_path(edit_prefix, "parameters"),
-                        parameter_name: parameter.parameter_name.clone(),
-                        initial_fields: vec![
-                            shader_parameter_type_initial_field(parameter_type_index),
-                            ShaderParamInitialField {
-                                field: "bitmap".to_owned(),
-                                input: bitmap_input.clone(),
-                            },
-                            ShaderParamInitialField {
-                                field: "bitmap flags".to_owned(),
-                                input: sampler.flag_bit.to_string(),
-                            },
-                            ShaderParamInitialField {
-                                field: sampler.field.to_owned(),
-                                input: initial_value.clone(),
-                            },
-                        ],
-                        animated_parameters: Vec::new(),
-                    }),
+                    action: sampler_override_action(
+                        sampler,
+                        parameter,
+                        edit_prefix,
+                        None,
+                        0,
+                        initial_index,
+                        Some(bitmap_input.clone()),
+                    ),
                 });
             }
         }
@@ -631,6 +690,7 @@ pub(in crate::app) fn shader_bitmap_row(
         context_menu,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     }
 }
 
@@ -784,6 +844,7 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
                     context_menu: None,
                     create_anim_op: None,
                     constant_function_view: None,
+                    template: None,
                     // FunctionView stored here so the user can open the full
                     // graph editor via the "f()" button in draw_shader_grid_row.
                 });
@@ -865,6 +926,7 @@ pub(in crate::app) fn shader_scalar_row(
                     context_menu: None,
                     create_anim_op: None,
                     constant_function_view: None,
+                    template: None,
                 };
                 row.constant_function_view = Some(view);
                 return row;
@@ -904,6 +966,7 @@ pub(in crate::app) fn shader_scalar_row(
             context_menu: None,
             create_anim_op: None,
             constant_function_view: None,
+            template: None,
         };
     }
 
@@ -934,6 +997,7 @@ pub(in crate::app) fn shader_scalar_row(
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     }
 }
 
@@ -1122,6 +1186,7 @@ pub(in crate::app) fn shader_color_row(
                     context_menu: None,
                     create_anim_op: None,
                     constant_function_view: None,
+                    template: None,
                 };
                 row.constant_function_view = Some(view);
                 return row;
@@ -1169,6 +1234,7 @@ pub(in crate::app) fn shader_color_row(
             context_menu: None,
             create_anim_op: Some(create_action),
             constant_function_view: None,
+            template: None,
         };
     }
 
@@ -1210,6 +1276,7 @@ pub(in crate::app) fn shader_color_row(
         context_menu: None,
         create_anim_op: Some(create_action),
         constant_function_view: None,
+        template: None,
     }
 }
 
@@ -1300,6 +1367,7 @@ pub(in crate::app) fn shader_alpha_row(
                     context_menu: None,
                     create_anim_op: None,
                     constant_function_view: None,
+                    template: None,
                 };
                 row.constant_function_view = Some(view);
                 return row;
@@ -1350,6 +1418,7 @@ pub(in crate::app) fn shader_alpha_row(
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     }
 }
 
@@ -1567,6 +1636,7 @@ pub(in crate::app) fn shader_plain_value_row(
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     }
 }
 
@@ -1593,6 +1663,7 @@ pub(in crate::app) fn shader_function_grid_row(
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
+        template: None,
     }
 }
 
@@ -1823,7 +1894,7 @@ mod tests {
         }
         let render_method = RenderMethod::from_tag(&shader).unwrap();
 
-        let rows = shader_rows_from_option(&shader, &render_method, &option, &prefix);
+        let rows = shader_rows_from_option(&shader, &render_method, &option, &prefix, RowTemplateContext::None);
         let row = |label: &str| {
             rows.iter()
                 .find(|row| row.label == label)
@@ -1841,7 +1912,7 @@ mod tests {
         for value in ["99", "-1"] {
             set(&mut shader, &format!("{parameters}[0]/bitmap filter mode"), value);
             let method = RenderMethod::from_tag(&shader).unwrap();
-            let raw_rows = shader_rows_from_option(&shader, &method, &option, &prefix);
+            let raw_rows = shader_rows_from_option(&shader, &method, &option, &prefix, RowTemplateContext::None);
             let row = raw_rows.iter().find(|row| row.label == "base_map_filter_mode").unwrap();
             assert_eq!(row.value_cell.text, value, "unknown modes must remain visible as their stored index");
             assert_eq!(row.edit.as_ref().unwrap().current, value);

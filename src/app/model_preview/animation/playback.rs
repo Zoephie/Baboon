@@ -7,7 +7,8 @@ use super::pose::{ANIMATION_FRAME_RATE, PreviewAnimationPose};
 pub(crate) struct PreviewAnimationEntry {
     pub name: String,
     pub frame_count: u16,
-    /// A JMA-family label (`jma`, `jmo`, `jmr`, …) for the row.
+    /// The JMA-family extension extraction writes this animation under
+    /// (`JMA`, `JMO`, `JMR`, `JMRX`, …), as the row's label.
     pub kind: &'static str,
     /// False when the build kept no payload for this animation (a monolithic
     /// capture's unpaged resource, or a runtime-blend composite) — listed,

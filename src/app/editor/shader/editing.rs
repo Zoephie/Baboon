@@ -78,6 +78,7 @@ pub(super) fn reset_op_for_row(row: &ShaderGridRow) -> Option<BlockOp> {
             | ShaderRowEditKind::H2CreateFunctionColor { .. }
             | ShaderRowEditKind::H2CreateTemplateValue { .. }
             | ShaderRowEditKind::H2CreateTemplateColor { .. }
+            | ShaderRowEditKind::CreateFromAction(_)
     ) {
         return None;
     }
@@ -315,6 +316,10 @@ fn push_shader_override_create(edit: &mut FieldEditContext<'_>, row_edit: &Shade
             edit.h2_shader_param_ops.push(create_op.clone());
             true
         }
+        ShaderRowEditKind::CreateFromAction(action) => {
+            push_shader_context_action(edit, action);
+            true
+        }
         ShaderRowEditKind::H2CreateFunctionScalar { create_op } => {
             let value = row_edit.current.trim().parse::<f32>().unwrap_or_default();
             let mut op = create_op.clone();
@@ -516,7 +521,7 @@ pub(super) fn shader_reference_name(path: &str) -> &str {
 }
 
 /// Native buttons in shader cells share the app's theme, hover, and focus styles.
-fn shader_action_button(
+pub(super) fn shader_action_button(
     ui: &mut Ui,
     rect: egui::Rect,
     id: impl std::hash::Hash + std::fmt::Debug,
@@ -773,6 +778,7 @@ fn draw_shader_grid_row_body(
                     | ShaderRowEditKind::H2CreateFunctionColor { .. }
                     | ShaderRowEditKind::H2CreateTemplateValue { .. }
                     | ShaderRowEditKind::H2CreateTemplateColor { .. }
+                    | ShaderRowEditKind::CreateFromAction(_)
             )
         })));
     let range_control = shader_range_control(row);
@@ -822,7 +828,12 @@ fn draw_shader_grid_row_body(
         .flatten()
         .filter(|reset| restructurable || !matches!(reset, ShaderFunctionReset::Create(_)));
     let reset = (restructurable && function_reset.is_none())
-        .then(|| unused_delete.cloned().or_else(|| reset_op_for_row(row)))
+        .then(|| {
+            unused_delete
+                .cloned()
+                .or_else(|| reset_op_for_row(row))
+                .or_else(|| row.template.as_ref().and_then(|template| template.revert.clone()))
+        })
         .flatten();
     let has_clear = !show_override && (function_reset.is_some() || reset.is_some());
     let menu_items = row.context_menu.as_ref()
@@ -1049,6 +1060,8 @@ fn draw_shader_grid_row_body(
             edit.game,
         );
     }
+    draw_template_mark(ui, default_rect, row.template.as_ref(), &row.label);
+    draw_lock_toggle(ui, label_rect, row.template.as_ref(), edit, &row.label);
 
     let value_left = default_rect.right() + 6.0;
     let controls_left = rect.right() - right_controls_width;
@@ -2021,6 +2034,10 @@ fn draw_shader_editable_value_with_color_preview(
 ) {
     let buffer_key = format!("{}|{}", edit.tag_key, row_edit.path);
     match &row_edit.kind {
+        // Nothing to edit in place: Override Default creates the backing.
+        ShaderRowEditKind::CreateFromAction(_) => {
+            draw_shader_grid_cell(ui, rect, Some(&shader_value_cell(row_edit.current.clone())), &buffer_key, color_popup);
+        }
         ShaderRowEditKind::Enum(options) => {
             let current_idx = row_edit.current.parse::<usize>().unwrap_or(usize::MAX);
             let selected_text = options

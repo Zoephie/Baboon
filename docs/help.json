@@ -193,7 +193,8 @@
                 "Bitmap-reference rows can show thumbnails with a larger hover preview.",
                 "Changed rows get a differs-from-default indicator and can be reset from the context menu.",
                 "The label column is resizable, and full parameter names and types are shown on hover.",
-                "Optional animated parameters can be added from context menus and edited through their functions."
+                "Optional animated parameters can be added from context menus and edited through their functions.",
+                "Halo Reach, Halo 4 and Halo 2 Anniversary shaders can take a template through their reference (the TEMPLATE section). Whatever the shader leaves unset shows the template's value as its default, with a green T, and builds with it. A row the template locks shows a red T and is read-only; Clear hands it back to the template. On a template, the padlock beside a category, or beside a parameter inside a locked category, locks it for the shaders that use the template."
               ]
             }
           ]

@@ -394,6 +394,9 @@ impl Baboon {
                 _ => None,
             }
         });
+        // Port Tags belongs to its kit: there is nothing left to port into,
+        // and its staged conversion goes with it.
+        self.dialogs.close_where::<crate::app::import::TagImportDialog>(|dialog| dialog.kit == id);
         let closing_active = self.model.active == index;
         self.model.kits.remove(index);
         self.views.remove(id);
@@ -503,6 +506,13 @@ impl Baboon {
 /// `rmop_cache`.
 pub(in crate::app) fn is_render_method_layout_group(group_tag: u32) -> bool {
     group_tag == u32::from_be_bytes(*b"rmdf") || group_tag == u32::from_be_bytes(*b"rmop")
+}
+
+/// Whether `group_tag` is a render method in `game`: a shader of any kind,
+/// which may be a template other shaders' grids read (see
+/// `EditorCaches::forget_shader_templates`).
+pub(in crate::app) fn is_render_method_group(group_tag: u32, game: Option<GameId>) -> bool {
+    crate::app::help::bundled_group_hierarchy(game).is_a(group_tag, u32::from_be_bytes(*b"rm  "))
 }
 
 impl Kit {

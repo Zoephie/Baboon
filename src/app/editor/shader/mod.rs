@@ -17,6 +17,8 @@ mod widgets;
 pub(in crate::app) use widgets::*;
 mod function_clipboard;
 pub(in crate::app) use function_clipboard::RowFunctionClipboard;
+mod template;
+pub(in crate::app) use template::*;
 
 /// Normalized material parameter prepared before the grid is drawn.
 /// `priority` supplies stable ordering without changing the source block order.
@@ -65,6 +67,31 @@ pub(in crate::app) struct ShaderGridRow {
     /// paths) so the user can open the graph editor via an "f()" button and
     /// optionally switch to curve mode without losing the existing parameter.
     constant_function_view: Option<FunctionView>,
+    /// The row's place in Reach's shader templates; `None` where none is
+    /// involved.
+    template: Option<RowTemplate>,
+}
+
+/// What a shader's template does to one row, or a template's own lock on it.
+#[derive(Clone, Default)]
+pub(in crate::app) struct RowTemplate {
+    /// The shader's template has a value here (Foundation's green "T").
+    supplies: bool,
+    /// The shader's template locks this row (Foundation's red "T"): it draws
+    /// read-only.
+    locked: bool,
+    /// On a template: its lock on this row, and the edit that flips it.
+    lock_toggle: Option<LockToggle>,
+    /// Under a lock: the edit that removes the shader's own value, so the
+    /// template's applies again.
+    revert: Option<BlockOp>,
+}
+
+/// A template's lock on a row, as its author toggles it.
+#[derive(Clone)]
+pub(in crate::app) struct LockToggle {
+    locked: bool,
+    toggle: ShaderContextAction,
 }
 
 /// Items shown in the options and right-click menus on a shader grid row.
@@ -194,6 +221,9 @@ pub(in crate::app) enum ShaderRowEditKind {
         /// render method's, `real` or `int/bool` for a Halo 4 material's.
         field: &'static str,
     },
+    /// No backing exists yet: Override Default makes it with this edit,
+    /// which carries its initial value (a template's sampler field).
+    CreateFromAction(ShaderContextAction),
     H2CreateTemplateValue {
         parameters_block_path: String,
         parameter_name: String,
@@ -253,6 +283,11 @@ pub(in crate::app) struct ShaderEditorModel {
     definition_edit_path: String,
     shader_template_path: Option<String>,
     shader_template_edit_path: String,
+    /// Reach's TEMPLATE rows (`is template`, `reference`); empty in games
+    /// without them.
+    template_rows: Vec<ShaderGridRow>,
+    /// Why tool ignores the shader's `reference`, when it does.
+    template_note: Option<&'static str>,
     categories: Vec<ShaderEditorCategory>,
     unused_parameters: Vec<UnusedShaderParameter>,
     top_rows: Vec<ShaderGridRow>,
@@ -276,8 +311,26 @@ pub(in crate::app) struct ShaderEditorCategory {
     index: usize,
     name: String,
     options: Vec<String>,
+    /// The shader's own option; -1 leaves it unset.
     selected: i16,
+    /// The option an unset category builds with: its template's, or the
+    /// first.
+    default_option: usize,
+    /// Whether the game reads -1 as unset (Reach, Halo 4 and H2A, which have
+    /// shader templates), so the row offers Override Default and Clear.
+    can_unset: bool,
     edit_path: Option<String>,
+    template: Option<RowTemplate>,
+}
+
+impl ShaderEditorCategory {
+    /// The option the category builds with.
+    fn selected_option(&self) -> usize {
+        match self.selected {
+            -1 => self.default_option,
+            selected => usize::try_from(selected).ok().filter(|&at| at < self.options.len()).unwrap_or(0),
+        }
+    }
 }
 
 pub(in crate::app) struct ShaderEditorSection {
@@ -318,6 +371,8 @@ pub(in crate::app) fn build_shader_editor_model(
     source: Option<&TagSource>,
     rmdf_cache: &mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
     rmop_cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
+    templates: &mut ShaderTemplateCache,
+    open_tags: Option<&dyn OpenTags>,
 ) -> Option<ShaderEditorModel> {
     let source = source?;
     // Guarded: a recompiled shader can carry animated-parameter type names
@@ -333,6 +388,19 @@ pub(in crate::app) fn build_shader_editor_model(
     let definition =
         cached_render_method_definition(source, &render_method.definition_path, rmdf_cache)?;
     let edit_prefix = render_method_edit_prefix(tag);
+    // Reach's template fields; Halo 3 and ODST have none.
+    let has_template_fields =
+        tag.root().field_path(&append_field_path(&edit_prefix, "is template")).is_some();
+    let link = if has_template_fields {
+        template_link(&render_method, source, templates, open_tags)
+    } else {
+        TemplateLink::None
+    };
+    let template = link.template();
+    let template_method = template.map(|template| &template.method);
+    let authoring_locks = has_template_fields
+        && render_method.is_template
+        && tag.root().field_path(&append_field_path(&edit_prefix, "locked options")).is_some();
 
     let mut active_names = std::collections::HashSet::new();
     let mut options_loaded = true;
@@ -346,21 +414,42 @@ pub(in crate::app) fn build_shader_editor_model(
     let mut categories = Vec::new();
     let mut sections = Vec::new();
     for (index, category) in definition.categories.iter().enumerate() {
-        let selected = render_method.options.get(index).copied().unwrap_or(0);
         let option_names = category
             .options
             .iter()
             .map(|option| option.option_name.clone())
             .collect::<Vec<_>>();
-        let selected_index = selected.max(0) as usize;
+        let option_count = category.options.len();
+        // Every generation's tool builds an unset (-1) or out-of-range option
+        // as the first one unless a template supplies it: Halo 3's and ODST's
+        // `c_render_method::postprocess` (0x140C53290, 0x140CCA8F0) reset it
+        // to 0, and Reach's onward take the template's first. Only the games
+        // with templates show -1 as unset, since only there it means more
+        // than the first option.
+        let selected = render_method.options.get(index).copied().unwrap_or(-1);
+        let selected_index = render_method.resolved_option(index, option_count, template_method);
+        let default_option = RenderMethod::inherited_option(index, option_count, template_method);
         let selected_option = category.options.get(selected_index);
+        let category_template = if authoring_locks {
+            category_lock_toggle(&render_method, index, &edit_prefix)
+                .map(|toggle| RowTemplate { lock_toggle: Some(toggle), ..RowTemplate::default() })
+        } else {
+            template_method.map(|template| RowTemplate {
+                supplies: template.options.get(index).is_some_and(|option| *option != -1),
+                locked: template.option_locked(index),
+                ..RowTemplate::default()
+            })
+        };
         categories.push(ShaderEditorCategory {
             index,
             name: category.category_name.clone(),
             options: option_names,
             selected,
+            default_option,
+            can_unset: has_template_fields,
             edit_path: (index < render_method.options.len())
                 .then(|| append_field_path(&edit_prefix, &format!("options[{index}]/short"))),
+            template: category_template,
         });
 
         let Some(selected_option) = selected_option else {
@@ -377,7 +466,12 @@ pub(in crate::app) fn build_shader_editor_model(
             continue;
         };
         active_names.extend(option.parameters.iter().map(|parameter| parameter.parameter_name.clone()));
-        let rows = shader_rows_from_option(tag, &render_method, &option, &edit_prefix);
+        let row_template = match template {
+            Some(template) => RowTemplateContext::Child { template, category: index },
+            None if authoring_locks => RowTemplateContext::Template { category: index },
+            None => RowTemplateContext::None,
+        };
+        let rows = shader_rows_from_option(tag, &render_method, &option, &edit_prefix, row_template);
         if rows.is_empty() {
             continue;
         }
@@ -388,7 +482,18 @@ pub(in crate::app) fn build_shader_editor_model(
         });
     }
 
-    let materials = read_shader_material_names(tag);
+    let mut materials = read_shader_material_names(tag);
+    // Reach's `shader` postprocess hands an unset `material name` the
+    // template's (0x141186740; Halo 4's and H2A's do the same).
+    if render_method.class == blam_tags::render_method::RenderMethodClass::Shader
+        && let Some(template) = template
+        && let Some(own) = materials.iter_mut().find(|material| material.label == "material name")
+        && let Some(inherited) = read_shader_material_names(template.tag())
+            .into_iter()
+            .find(|material| material.label == "material name" && material.set)
+    {
+        own.inherited = Some(inherited.value);
+    }
     // Empty when the field is not there, so the row stays read-only rather than
     // offering an edit that would fail to commit. `render_method_existing_field_path`
     // falls back to its first candidate whether or not it exists, which is the
@@ -455,12 +560,67 @@ pub(in crate::app) fn build_shader_editor_model(
         sort_layer_path,
     );
 
+    let mut template_rows = Vec::new();
+    if has_template_fields {
+        template_rows.push(ShaderGridRow {
+            label: "is template".to_owned(),
+            default_cell: None,
+            value_cell: shader_value_cell(render_method.is_template.to_string()),
+            parameter_type: Some("long integer".to_owned()),
+            is_overridden: true,
+            function: None,
+            edit: Some(ShaderRowEdit {
+                path: append_field_path(&edit_prefix, "is template"),
+                current: i32::from(render_method.is_template).to_string(),
+                kind: ShaderRowEditKind::Bool { create: None },
+            }),
+            context_menu: None,
+            create_anim_op: None,
+            constant_function_view: None,
+            template: None,
+        });
+        let reference_path = append_field_path(&edit_prefix, "reference");
+        if let Some(extension) = blam_tags::paths::group_tag_to_extension(group_tag)
+            && tag.root().field_path(&reference_path).is_some()
+        {
+            let current = render_method
+                .reference
+                .as_ref()
+                .filter(|(_, path)| !path.is_empty())
+                .map(|(group, path)| {
+                    format!("{path}.{}", blam_tags::paths::group_tag_to_extension(*group).unwrap_or(extension))
+                })
+                .unwrap_or_else(|| "NONE".to_owned());
+            template_rows.push(ShaderGridRow {
+                label: "reference".to_owned(),
+                default_cell: None,
+                value_cell: shader_value_cell(current.clone()),
+                parameter_type: Some("tag reference".to_owned()),
+                is_overridden: true,
+                function: None,
+                edit: Some(ShaderRowEdit {
+                    path: reference_path,
+                    current,
+                    kind: ShaderRowEditKind::StructuralRef { group_tag, extension },
+                }),
+                context_menu: None,
+                create_anim_op: None,
+                constant_function_view: None,
+                template: None,
+            });
+        }
+    }
+    let template_note = match &link {
+        TemplateLink::Ignored(why) => Some(*why),
+        _ => None,
+    };
+
     let mut unused_parameters = if options_loaded { unused_render_method_parameters(tag, &render_method, &edit_prefix, &active_names) } else { Vec::new() };
     place_unused_parameters_in_categories(source, &definition, rmop_cache, &mut unused_parameters);
     for (index, category) in definition.categories.iter().enumerate() {
         let title = category.category_name.to_ascii_uppercase();
         if unused_parameters.iter().any(|parameter| parameter.category.as_ref() == Some(&title)) && !sections.iter().any(|section| section.title == title) {
-            let selected = render_method.options.get(index).copied().unwrap_or(0).max(0) as usize;
+            let selected = categories[index].selected_option();
             sections.push(ShaderEditorSection { title, option_name: category.options.get(selected).map(|option| option.option_name.clone()).unwrap_or_default(), rows: Vec::new() });
         }
     }
@@ -471,6 +631,8 @@ pub(in crate::app) fn build_shader_editor_model(
         definition_path: render_method.definition_path,
         definition_edit_path,
         shader_template_edit_path,
+        template_rows,
+        template_note,
         shader_template_path: render_method
             .postprocess_definition
             .as_ref()
@@ -690,6 +852,7 @@ mod tests {
         source: TagSource,
         rmdf: HashMap<String, Option<Arc<RenderMethodDefinition>>>,
         rmop: HashMap<String, Option<Arc<RenderMethodOption>>>,
+        templates: ShaderTemplateCache,
         h2_templates: H2TemplateCache,
         buffers: EditDrafts,
         ops: DeferredOps,
@@ -755,6 +918,7 @@ mod tests {
                 },
                 rmdf,
                 rmop,
+                templates: ShaderTemplateCache::default(),
                 h2_templates: H2TemplateCache::default(),
                 buffers: EditDrafts::default(),
                 ops: DeferredOps::default(),
@@ -770,6 +934,7 @@ mod tests {
         fn frame(&mut self, events: Vec<egui::Event>) -> &Painted {
             self.ctx.data_mut(|d| d.remove::<Vec<egui::Rect>>(egui::Id::unique("shader_clear_test_rects")));
             self.ctx.data_mut(|d| d.remove::<Vec<(String, egui::Rect)>>(egui::Id::unique("shader_options_test_rects")));
+            self.ctx.data_mut(|d| d.remove::<Vec<(String, egui::Rect)>>(egui::Id::unique("shader_lock_test_rects")));
             self.time += 1.0 / 60.0;
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -791,6 +956,7 @@ mod tests {
                 source,
                 rmdf,
                 rmop,
+                templates,
                 h2_templates,
                 buffers,
                 ops,
@@ -829,6 +995,7 @@ mod tests {
                         Some(source),
                         rmdf,
                         rmop,
+                        templates,
                         h2_templates,
                         color_popup,
                         function_popup,
@@ -854,6 +1021,10 @@ mod tests {
                 egui::Id::unique("shader_options_test_rects"),
             )).unwrap_or_default();
             self.painted.extend(menu_rects.into_iter().map(|(label, rect)| (format!("Options:{label}"), rect)));
+            let lock_rects = self.ctx.data(|d| d.get_temp::<Vec<(String, egui::Rect)>>(
+                egui::Id::unique("shader_lock_test_rects"),
+            )).unwrap_or_default();
+            self.painted.extend(lock_rects.into_iter().map(|(label, rect)| (format!("Lock:{label}"), rect)));
             &self.painted
         }
 
@@ -1600,6 +1771,105 @@ mod tests {
         assert_eq!(grid.count("UNUSED PARAMETERS"), 0);
     }
 
+    /// A Reach shader that leaves `bump_mapping` to its template: the row
+    /// shows the template's option as the default, Override Default writes
+    /// that option, and Clear on a category it sets writes -1 back.
+    #[test]
+    fn an_unset_category_is_overridden_from_its_templates_option_and_cleared_back() {
+        let Some(mut grid) = Grid::for_kit_tag(
+            "haloreach_mcc",
+            GameId::HaloReach,
+            "objects/props/human/unsc/mobile_station_trailer/shaders/metal_tech_bits_dan_don_a.shader",
+        ) else {
+            return;
+        };
+        grid.idle(3);
+        assert!(grid.count("TEMPLATE") >= 1, "{:?}", grid.texts());
+        grid.click_at(rightmost_on_row(&grid, "bump_mapping", "Override Default").center());
+        let written: Vec<_> = grid.ops.pending.iter().map(|edit| (edit.path.clone(), edit.input.clone())).collect();
+        assert_eq!(written, [("render_method/options[1]/short".to_owned(), "2".to_owned())], "the template's detail option");
+        grid.ops = DeferredOps::default();
+        grid.click_at(rightmost_on_row(&grid, "specular_mask", "×").center());
+        let written: Vec<_> = grid.ops.pending.iter().map(|edit| (edit.path.clone(), edit.input.clone())).collect();
+        assert_eq!(written, [("render_method/options[3]/short".to_owned(), "-1".to_owned())]);
+    }
+
+    /// A sampler field only the template sets (here `base_map`'s filter mode,
+    /// on a shader without a `base_map` of its own) is overridden by a new
+    /// parameter claiming the field at the template's value, its bitmap left
+    /// empty for the template's to fill.
+    #[test]
+    fn a_templates_sampler_field_is_overridden_at_its_value() {
+        let Some(mut grid) = Grid::for_kit_tag(
+            "haloreach_mcc",
+            GameId::HaloReach,
+            "levels/dlc/cex_damnation/scenery/cex_damnation_forge_bridges/ca_damnation_cov_metal_shell_blue.shader",
+        ) else {
+            return;
+        };
+        let template = RenderMethod::from_tag(
+            &TagFile::read(PathBuf::from(crate::core::test_kits::tag_path(
+                "haloreach_mcc",
+                "levels/dlc/cex_damnation/shader_templates/ca_t_cov_corvette_shell_int.shader",
+            )))
+            .unwrap(),
+        )
+        .unwrap();
+        let from = template.parameters.iter().find(|parameter| parameter.parameter_name == "base_map").unwrap();
+        assert_eq!(from.bitmap_flags & 1, 1, "the template claims base_map's filter");
+        let parsed = |grid: &Grid| RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters;
+        assert!(parsed(&grid).iter().all(|parameter| parameter.parameter_name != "base_map"));
+        grid.idle(3);
+        grid.click_at(rightmost_on_row(&grid, "base_map_filter_mode", "Override Default").center());
+        grid.apply();
+        let parameters = parsed(&grid);
+        let own = parameters.iter().find(|parameter| parameter.parameter_name == "base_map").expect("created");
+        assert_eq!(own.bitmap_flags, 1);
+        assert_eq!(own.bitmap_filter_mode, from.bitmap_filter_mode, "the template's mode");
+        assert!(own.bitmap_path.is_empty(), "the template's bitmap still applies");
+    }
+
+    /// A template's locked category offers no Override Default on the shaders
+    /// using it.
+    #[test]
+    fn a_locked_category_offers_no_override() {
+        let Some(mut grid) = Grid::for_kit_tag(
+            "haloreach_mcc",
+            GameId::HaloReach,
+            "levels/multi/dlc/dlc_invasion/shaders/metal/dlc_clean_metal_oni_int_panel_d.shader",
+        ) else {
+            return;
+        };
+        grid.idle(3);
+        let on_row = |grid: &Grid, label: &str| {
+            let y = grid.find(label, 0).center().y;
+            grid.painted.iter().filter(|(text, rect)| text == "Override Default" && (rect.center().y - y).abs() < 4.0).count()
+        };
+        assert_eq!(on_row(&grid, "material_model"), 0, "locked");
+        assert_eq!(on_row(&grid, "albedo"), 1, "a category the template leaves open");
+    }
+
+    /// The padlock beside a template's category flips its bit in `locked
+    /// options`.
+    #[test]
+    fn a_templates_padlock_flips_its_category_lock() {
+        let Some(mut grid) = Grid::for_kit_tag(
+            "haloreach_mcc",
+            GameId::HaloReach,
+            "levels/multi/dlc/dlc_invasion/shaders/metal/templates/dlc_invasion_metal_template.shader",
+        ) else {
+            return;
+        };
+        grid.idle(3);
+        grid.click("Lock:albedo", 0);
+        let written: Vec<_> = grid.ops.pending.iter().map(|edit| (edit.path.clone(), edit.input.clone())).collect();
+        assert_eq!(written, [("render_method/locked options".to_owned(), (0xA10 | 1).to_string())]);
+        grid.ops = DeferredOps::default();
+        grid.click("Lock:material_model", 0);
+        let written: Vec<_> = grid.ops.pending.iter().map(|edit| (edit.path.clone(), edit.input.clone())).collect();
+        assert_eq!(written, [("render_method/locked options".to_owned(), (0xA10 & !(1 << 4)).to_string())], "unlocks");
+    }
+
     #[test]
     fn known_unused_fields_resolve_to_categories_in_h3_and_reach_kits() {
         for (root, game, relative, name, category) in [
@@ -1610,7 +1880,7 @@ mod tests {
             if !path.exists() { continue; }
             let tag = TagFile::read(&path).unwrap();
             let source = TagSource::LooseFolder { root, game: Some(game), definitions_root: locate_definitions_root() };
-            let model = build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut HashMap::new(), &mut HashMap::new()).unwrap();
+            let model = build_shader_editor_model(&tag, tag.header.group_tag, Some(&source), &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(), None).unwrap();
             let unused = model.unused_parameters.iter().find(|parameter| parameter.name == name).unwrap();
             assert_eq!(unused.category.as_deref(), Some(category), "{relative}: {name}");
             assert!(model.sections.iter().any(|section| section.title == category));

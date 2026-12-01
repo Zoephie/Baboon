@@ -375,6 +375,7 @@ mod tests {
             context_menu: None,
             create_anim_op: None,
             constant_function_view: None,
+            template: None,
         };
         let plain = row(None);
         let clipboard = RowFunctionClipboard::for_row(&plain, None, true, true);

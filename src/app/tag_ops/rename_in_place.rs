@@ -1139,6 +1139,7 @@ mod tests {
             rmdf_cache: _,
             rmop_cache: _,
             render_method_epoch: _,
+            shader_templates: _,
             h2_templates: _,
         } = EditorCaches::default();
     }
