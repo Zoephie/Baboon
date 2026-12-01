@@ -27,4 +27,4 @@ The **⋯** button beside the comparison's title holds:
 - **Swap Sides**, to put the other version on the left.
 - **Copy Comparison**, which copies the comparison as plain text, laid out as it is on screen: block and entry headings, then each change as `name: before → after (+4)`. An added or removed entry is one line (`+ 1. secondary (10 fields)`). It pastes cleanly into Discord or a GitHub comment.
 
-The count beside the title is the number of changes: each changed field, added or removed entry, and moved entry counts as one. A comparison stops at 5,000 changes and says so.
+The count beside the title is the number of changes: each changed field, added or removed entry, and moved entry counts as one. A very large comparison (5,000 changes, or a new or removed tag of some 200,000 lines) is cut short and says so.

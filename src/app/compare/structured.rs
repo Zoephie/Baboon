@@ -73,7 +73,8 @@ pub(in crate::app) struct EntrySide {
 pub(in crate::app) struct DiffEntry {
     /// Names the entry for its expanded state: where it sits in the tag
     /// (its blocks and entry numbers), so it stays open when the same
-    /// comparison is rebuilt. Stable across a swap.
+    /// comparison is rebuilt while the entries keep their places (one added
+    /// above it passes its open state to its neighbour). Stable across a swap.
     pub(in crate::app) id: u64,
     pub(in crate::app) before: Option<EntrySide>,
     pub(in crate::app) after: Option<EntrySide>,
@@ -174,8 +175,8 @@ impl DiffTree {
     }
 
     /// The comparison of a tag that moved, its old and new tag paths first.
-    pub(in crate::app) fn moved(mut self, group: u32, from: String, to: String) -> Self {
-        let path = |path| DiffValue::Reference { group: Some(group), path };
+    pub(in crate::app) fn moved(mut self, from: (u32, String), to: (u32, String)) -> Self {
+        let path = |(group, path): (u32, String)| DiffValue::Reference { group: Some(group), path };
         self.nodes.insert(
             0,
             DiffNode::Field(DiffField {
@@ -259,10 +260,7 @@ impl DiffTree {
         }
         write_nodes(&self.nodes, 0, &mut lines);
         if self.capped {
-            lines.push(format!(
-                "(stopped at {} changes; more exist)",
-                group_thousands(DIFF_CHANGE_LIMIT)
-            ));
+            lines.push("(cut short at its size limit; more differences exist)".to_owned());
         }
         lines.join("\n")
     }
@@ -308,18 +306,6 @@ fn mirror_node(node: &DiffNode) -> DiffNode {
             })
         }
     }
-}
-
-fn group_thousands(value: usize) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
 }
 
 fn fields_text(count: usize) -> String {
@@ -559,6 +545,8 @@ impl<'n> Builder<'n> {
             let label = display_field_name(fa.name());
             if let (Some(ba), Some(bb)) = (fa.as_block(), fb.as_block()) {
                 let pairs = pair_block_elements(&ba, &bb, self.names);
+                // Looked up once per entry: a re-sorted block moves most.
+                let moved: std::collections::HashSet<(usize, usize)> = pairs.moved.iter().copied().collect();
                 let mut children = Vec::new();
                 for (ai, bi) in pairs.pairs {
                     if !self.room() {
@@ -570,7 +558,7 @@ impl<'n> Builder<'n> {
                                 continue;
                             };
                             let inner = self.diff_struct(&ea, &eb);
-                            let moved = pairs.moved.contains(&(ai, bi));
+                            let moved = moved.contains(&(ai, bi));
                             if moved {
                                 self.change();
                             }

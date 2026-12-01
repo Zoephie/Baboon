@@ -9739,10 +9739,6 @@ mod tests {
         h.shoot(&dir.join("app_banshee_model_with_imposter.png"));
     }
 
-    /// The Compare Tags window over a real weapon and an edited copy: changed
-    /// values, an added entry, a removed one and a move. With
-    /// `BABOON_APP_SHOTS` naming a folder for the pictures and
-    /// `BLAM_TEST_H3EK` the kit's tags.
     /// The Help window on each of its tabs, as PNGs in `BABOON_APP_SHOTS`.
     #[cfg(any(target_os = "macos", windows))]
     #[test]
@@ -9770,6 +9766,10 @@ mod tests {
         }
     }
 
+    /// The Compare Tags window over a real weapon and an edited copy: changed
+    /// values, an added entry, a removed one and a move. With
+    /// `BABOON_APP_SHOTS` naming a folder for the pictures and
+    /// `BLAM_TEST_H3EK` the kit's tags.
     #[cfg(any(target_os = "macos", windows))]
     #[test]
     #[ignore = "writes pictures; run with BABOON_APP_SHOTS and BLAM_TEST_H3EK"]

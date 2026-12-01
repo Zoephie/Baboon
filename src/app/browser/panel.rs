@@ -23,8 +23,6 @@ const FOLDER_HEADER_ACTIONS_SINGLE_ROW_BREAKPOINT: f32 = 900.0;
 const FOLDER_HEADER_LAUNCHER_WIDTH: f32 = 190.0;
 const FOLDER_BROWSER_SEARCH_STACK_BREAKPOINT: f32 = 600.0;
 
-/// A full-width, borderless navigation row like the entries in a menu/list.
-/// It stays transparent at rest and uses only a soft fill for hover/press.
 /// A Shortcuts row with a tinted button icon; the tests' stand-in for one.
 #[cfg(test)]
 fn sidebar_list_button(ui: &mut Ui, icon: ButtonIcon, label: &str) -> egui::Response {

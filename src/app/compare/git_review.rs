@@ -247,14 +247,41 @@ fn parse_name_status(text: &str, groups: &GroupHierarchy) -> Vec<GitReviewFile> 
             let second = fields.next();
             let path = second.unwrap_or(first);
             let status = status.chars().next().unwrap_or('?');
-            Some(GitReviewFile {
-                status: status.to_string(),
-                path: path.to_owned(),
-                group_tag: tag_group_for_path(path, groups)?,
-                from: (status == 'R' && second.is_some()).then(|| first.to_owned()),
-            })
+            let from = (status == 'R' && second.is_some()).then_some(first);
+            settled_move(status.to_string(), path, from, groups)
         })
         .collect()
+}
+
+/// A changed file as Git Review lists it, if it is a tag on either side. A
+/// move is only a move between two tags: one from a tag to another kind of
+/// file (`rifle.weapon` to `rifle.weapon.bak`) is the tag removed, and one
+/// the other way is a tag added.
+fn settled_move(status: String, path: &str, from: Option<&str>, groups: &GroupHierarchy) -> Option<GitReviewFile> {
+    let group = tag_group_for_path(path, groups);
+    let from_group = from.and_then(|from| tag_group_for_path(from, groups));
+    match (group, from, from_group) {
+        (Some(group_tag), Some(from), Some(_)) => Some(GitReviewFile {
+            status,
+            path: path.to_owned(),
+            group_tag,
+            from: Some(from.to_owned()),
+        }),
+        (Some(group_tag), Some(_), None) => Some(GitReviewFile {
+            status: "A".to_owned(),
+            path: path.to_owned(),
+            group_tag,
+            from: None,
+        }),
+        (Some(group_tag), None, _) => Some(GitReviewFile { status, path: path.to_owned(), group_tag, from: None }),
+        (None, Some(from), Some(group_tag)) => Some(GitReviewFile {
+            status: "D".to_owned(),
+            path: from.to_owned(),
+            group_tag,
+            from: None,
+        }),
+        (None, _, _) => None,
+    }
 }
 
 fn parse_local_status(text: &str, groups: &GroupHierarchy) -> Vec<GitReviewFile> {
@@ -292,7 +319,7 @@ fn local_status(repo: &Path, groups: &GroupHierarchy) -> Result<Vec<GitReviewFil
         groups,
     );
     for (from, to) in local_moves(repo, &files) {
-        let Some(moved) = files.iter_mut().find(|file| file.path == to && file.status == "?") else {
+        let Some(moved) = files.iter_mut().find(|file| file.path == to && matches!(file.status.as_str(), "?" | "A")) else {
             continue;
         };
         moved.status = "R".to_owned();
@@ -305,12 +332,14 @@ fn local_status(repo: &Path, groups: &GroupHierarchy) -> Result<Vec<GitReviewFil
 /// `(from, to)` for each unstaged move among `files`; none if Git can't say.
 fn local_moves(repo: &Path, files: &[GitReviewFile]) -> Vec<(String, String)> {
     let removed = files.iter().any(|file| file.status.starts_with('D'));
+    // Staged new tags are already in the index; untracked ones are marked.
+    let staged = files.iter().any(|file| file.status == "A");
     let new: Vec<&str> = files
         .iter()
         .filter(|file| file.status == "?")
         .map(|file| file.path.as_str())
         .collect();
-    if !removed || new.is_empty() {
+    if !removed || (new.is_empty() && !staged) {
         return Vec::new();
     }
     let Ok(index) = git_text(repo, &["rev-parse", "--git-path", "index"]) else {
@@ -323,15 +352,27 @@ fn local_moves(repo: &Path, files: &[GitReviewFile]) -> Vec<(String, String)> {
     if std::fs::copy(repo.join(index), &scratch).is_err() {
         return Vec::new();
     }
+    // The paths go in a file, as a command line can't hold thousands.
+    let list = scratch.with_extension("paths");
     let found = (|| {
-        for chunk in new.chunks(200) {
-            let mut args = vec!["add", "--intent-to-add", "--"];
-            args.extend_from_slice(chunk);
-            git_output_with_index(repo, &args, Some(&scratch))?;
+        if !new.is_empty() {
+            let mut paths = Vec::new();
+            for path in &new {
+                paths.extend_from_slice(path.as_bytes());
+                paths.push(0);
+            }
+            std::fs::write(&list, paths).map_err(|error| error.to_string())?;
+            let from_file = format!("--pathspec-from-file={}", list.display());
+            git_output_with_index(
+                repo,
+                &["add", "--intent-to-add", &from_file, "--pathspec-file-nul"],
+                Some(&scratch),
+            )?;
         }
         git_output_with_index(repo, &["diff", "--name-status", "-M", "HEAD"], Some(&scratch))
     })();
     let _ = std::fs::remove_file(&scratch);
+    let _ = std::fs::remove_file(&list);
     let Ok(text) = found else {
         return Vec::new();
     };
@@ -346,9 +387,31 @@ fn local_moves(repo: &Path, files: &[GitReviewFile]) -> Vec<(String, String)> {
 }
 
 /// Keep only the kit's own tags: a repository may hold more than one kit's
-/// tags folder, or other files beside it.
-fn retain_source_tags(files: &mut Vec<GitReviewFile>, tags_prefix: &str) {
-    files.retain(|file| path_in_tags_folder(&file.path, tags_prefix).is_some());
+/// tags folder, or other files beside it. A tag moved out of the kit is
+/// removed from it, and one moved in is added.
+fn retain_source_tags(files: &mut Vec<GitReviewFile>, tags_prefix: &str, groups: &GroupHierarchy) {
+    let inside = |path: &str| path_in_tags_folder(path, tags_prefix).is_some();
+    files.retain_mut(|file| {
+        let Some(from) = file.from.clone() else {
+            return inside(&file.path);
+        };
+        match (inside(&from), inside(&file.path)) {
+            (true, true) => true,
+            (false, true) => {
+                file.status = "A".to_owned();
+                file.from = None;
+                true
+            }
+            (true, false) => {
+                file.group_tag = tag_group_for_path(&from, groups).unwrap_or(file.group_tag);
+                file.status = "D".to_owned();
+                file.path = from;
+                file.from = None;
+                true
+            }
+            (false, false) => false,
+        }
+    });
 }
 
 fn sort_files_by_full_path(files: &mut [GitReviewFile]) {
@@ -456,8 +519,9 @@ impl GitReviewView {
                 &repo,
                 &["log", "-n", "100", "--format=%H%x09%h%x09%cs%x09%an%x09%s"],
             )?;
-            let mut files = local_status(&repo, &kit.groups())?;
-            retain_source_tags(&mut files, &tags_prefix);
+            let groups = kit.groups();
+            let mut files = local_status(&repo, &groups)?;
+            retain_source_tags(&mut files, &tags_prefix, &groups);
             sort_files_by_full_path(&mut files);
             Ok::<_, String>((repo, tags_prefix, branch, parse_commits(&log), files))
         })();
@@ -531,7 +595,7 @@ impl GitReviewView {
             .map(|text| parse_name_status(&text, &groups)),
         };
         if let Ok(files) = &mut files {
-            retain_source_tags(files, &self.tags_prefix);
+            retain_source_tags(files, &self.tags_prefix, &groups);
         }
         let local_selected = selection == GitReviewSelection::Local;
         if local_selected && let Ok(files) = &mut files {
@@ -579,9 +643,15 @@ impl GitReviewView {
             .ok_or_else(|| "The selected tag is no longer in this change set.".to_owned())?;
         let definitions_root = kit.definitions_root.as_path();
         let game = kit.game;
-        // A moved tag's earlier version is under its old path.
+        // A moved tag's earlier version is under its old path, and read as
+        // that path's type: Git pairs alike files of different types too.
         let before_path = file.from.as_deref().unwrap_or(path);
-        let load_revision = |revision: &str, path: &str| -> Result<Option<TagFile>, String> {
+        let before_group = file
+            .from
+            .as_deref()
+            .and_then(|from| tag_group_for_path(from, &kit.groups()))
+            .unwrap_or(file.group_tag);
+        let load_revision = |revision: &str, path: &str, group: u32| -> Result<Option<TagFile>, String> {
             let object = format!("{revision}:{path}");
             let exists = background_command("git")
                 .arg("-C")
@@ -593,7 +663,7 @@ impl GitReviewView {
                 return Ok(None);
             }
             let bytes = git_output(repo, &["show", &object])?;
-            crate::core::source::read_tag_from_bytes(&bytes, game, Some(definitions_root), file.group_tag)
+            crate::core::source::read_tag_from_bytes(&bytes, game, Some(definitions_root), group)
                 .map(Some)
                 .map_err(|error| format!("Could not parse {path} at {revision}: {error}"))
         };
@@ -609,7 +679,7 @@ impl GitReviewView {
                 .map_err(|error| format!("Could not parse working tag {path}: {error}"))
         };
         let (before, after) = match &self.selection {
-            GitReviewSelection::Local => (load_revision("HEAD", before_path)?, load_working()?),
+            GitReviewSelection::Local => (load_revision("HEAD", before_path, before_group)?, load_working()?),
             GitReviewSelection::Commit(hash) => {
                 let parent = git_text(repo, &["rev-list", "--parents", "-n", "1", hash])?
                     .split_whitespace()
@@ -617,10 +687,10 @@ impl GitReviewView {
                     .map(str::to_owned);
                 let before = parent
                     .as_deref()
-                    .map(|parent| load_revision(parent, before_path))
+                    .map(|parent| load_revision(parent, before_path, before_group))
                     .transpose()?
                     .flatten();
-                (before, load_revision(hash, path)?)
+                (before, load_revision(hash, path, file.group_tag)?)
             }
         };
         let mut tree = crate::app::compare::tag_compare::comparison_tree_with_missing(
@@ -635,7 +705,7 @@ impl GitReviewView {
                     .unwrap_or(git_path)
                     .replace('/', "\\")
             };
-            tree = tree.moved(file.group_tag, tag_path(from), tag_path(path));
+            tree = tree.moved((before_group, tag_path(from)), (file.group_tag, tag_path(path)));
         }
         Ok(crate::app::compare::TagDiffResults::new(tree))
     }
@@ -1053,6 +1123,57 @@ mod tests {
         assert_eq!(files.len(), 2);
         assert_eq!(files[0].status, "M");
         assert_eq!(files[1].path, "new.weapon");
+    }
+
+    #[test]
+    fn a_move_to_or_from_another_kind_of_file_is_a_removal_or_an_addition() {
+        let groups = bundled_group_hierarchy(Some(GameId::HaloReach));
+        let files = parse_name_status(
+            "R100	tags/rifle.weapon	tags/rifle.weapon.bak
+R095	tags/notes.txt	tags/pistol.weapon
+             R090	tags/a.shader	tags/a.shader_screen
+",
+            &groups,
+        );
+        let summary: Vec<_> = files
+            .iter()
+            .map(|file| (file.status.as_str(), file.path.as_str(), file.from.as_deref()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("D", "tags/rifle.weapon", None),
+                ("A", "tags/pistol.weapon", None),
+                ("R", "tags/a.shader_screen", Some("tags/a.shader")),
+            ]
+        );
+        assert_eq!(files[0].group_tag, u32::from_be_bytes(*b"weap"));
+    }
+
+    #[test]
+    fn a_move_across_the_tags_folder_edge_is_a_removal_or_an_addition() {
+        let groups = bundled_group_hierarchy(Some(GameId::HaloReach));
+        let mut files = parse_name_status(
+            "R100	tags/rifle.weapon	backup/rifle.weapon
+R100	backup/pistol.weapon	tags/pistol.weapon
+             R100	other/a.weapon	other/b.weapon
+R100	tags/c.weapon	tags/d.weapon
+",
+            &groups,
+        );
+        retain_source_tags(&mut files, "tags/", &groups);
+        let summary: Vec<_> = files
+            .iter()
+            .map(|file| (file.status.as_str(), file.path.as_str(), file.from.as_deref()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("D", "tags/rifle.weapon", None),
+                ("A", "tags/pistol.weapon", None),
+                ("R", "tags/d.weapon", Some("tags/c.weapon")),
+            ]
+        );
     }
 
     #[test]
