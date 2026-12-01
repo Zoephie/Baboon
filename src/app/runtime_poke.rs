@@ -2953,8 +2953,11 @@ impl Dialog for PokeDialog {
             .collapsible(false)
             .resizable(true)
             .default_width(window_width(ctx, 620.0))
-            .open(&mut open)
-            .show(ctx, |ui| match &dialog.state {
+            .title_bar(false)
+            .show(ctx, |ui| {
+                crate::app::search::draw_icon_window_header(ui, "Poke Current Tag", ButtonIcon::Poke, &mut open);
+                ui.add_space(8.0);
+                match &dialog.state {
                 PokeDialogState::Scanning => {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -3022,6 +3025,7 @@ impl Dialog for PokeDialog {
                         }
                     });
                 }
+            }
             });
         if !open || close {
             if cancellable {

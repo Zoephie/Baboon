@@ -335,10 +335,14 @@ pub(in crate::app) fn draw_layout_diff_window(
     }
     egui::Window::new(format!("Layout differences: {title}"))
         .id(id.with("window"))
-        .open(&mut open)
         .default_size([640.0, 520.0])
         .vscroll(true)
-        .show(ctx, |ui| draw_layout_diff(ui, &report.diff, game, Some((report, preview, tag_key))));
+        .title_bar(false)
+        .show(ctx, |ui| {
+            crate::app::search::draw_icon_window_header(ui, &format!("Layout differences: {title}"), ButtonIcon::Compare, &mut open);
+            ui.add_space(8.0);
+            draw_layout_diff(ui, &report.diff, game, Some((report, preview, tag_key)))
+        });
     ctx.data_mut(|data| data.insert_temp(id, open));
 }
 

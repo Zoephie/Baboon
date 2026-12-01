@@ -172,20 +172,13 @@ fn draw_block_table(
             let band_left = ui.max_rect().left();
             let band_right = ui.max_rect().right();
             let pad = inset.round() as i8;
-            Frame::NONE.inner_margin(egui::Margin { left: pad, right: pad, top: 4, bottom: 4 }).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(crate::app::ui_kit::tag_icon_image(ctx,
-                        crate::app::ui_kit::tag_icon(Some(table.tag.group().tag), table.game), 16.0)
-                        .fit_to_exact_size(Vec2::splat(16.0)));
-                    let path = crate::app::browser::native_display_path(display_path);
-                    let (parent, file) = path.rsplit_once(std::path::MAIN_SEPARATOR)
-                        .map_or(("", path.as_str()), |(parent, file)| (&path[..parent.len() + 1], file));
-                    let mut job = egui::text::LayoutJob::default();
-                    let font = egui::TextStyle::Body.resolve(ui.style());
-                    job.append(parent, 0.0, egui::TextFormat::simple(font.clone(), subtle_dark()));
-                    job.append(file, 0.0, egui::TextFormat::simple(bold_font(font.size), text_dark()));
-                    ui.add(egui::Label::new(job).truncate()).on_hover_text(&path);
-                });
+            // The tag, on the band the Content Explorer and Compare Tags show
+            // theirs on. The window has no side margin, so the band's text is
+            // inset as the rows are, and its fill still reaches the sides.
+            Frame::NONE.inner_margin(egui::Margin { left: pad, right: pad, top: 0, bottom: 0 }).show(ui, |ui| {
+                ui.spacing_mut().window_margin = egui::Margin { left: pad, right: pad, top: 0, bottom: 0 };
+                let path = crate::app::browser::native_display_path(display_path);
+                crate::app::browser::bulk_rename::draw_tag_band(ui, table.tag.group().tag, table.game, &path);
             });
             // A rule between the tag and the table's own header.
             painter.hline(band_left..=band_right, ui.cursor().top(), Stroke::new(1.0_f32, grid_line()));

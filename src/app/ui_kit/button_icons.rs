@@ -119,6 +119,8 @@ pub(in crate::app) enum ButtonIcon {
     Move,
     /// Port Tags: Move's box with a yellow arrow.
     Port,
+    /// Poke Current Tag: writing a tag into the running game.
+    Poke,
     /// Fix Tag Dependencies: a red bar slotted back between two others.
     FixDependencies,
     /// A tick in a green box: nothing to worry about.
@@ -269,6 +271,7 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
         ButtonIcon::Sort => include_root_str!("assets/Button Icons/Sort.svg"),
         ButtonIcon::Stop => include_root_str!("assets/Button Icons/Stop.svg"),
         ButtonIcon::Tag => include_root_str!("assets/Button Icons/Tag.svg"),
+        ButtonIcon::Poke => include_root_str!("assets/Button Icons/Poke.svg"),
         ButtonIcon::Template => include_root_str!("assets/Button Icons/Template.svg"),
         ButtonIcon::ToolMove => include_root_str!("assets/Button Icons/tool-move.svg"),
         ButtonIcon::ToolRotate => include_root_str!("assets/Button Icons/tool-rotate.svg"),
@@ -1429,6 +1432,7 @@ mod tests {
             ButtonIcon::Sort,
             ButtonIcon::Stop,
             ButtonIcon::Tag,
+            ButtonIcon::Poke,
             ButtonIcon::Template,
             ButtonIcon::ToolMove,
             ButtonIcon::ToolRotate,

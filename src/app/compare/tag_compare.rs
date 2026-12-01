@@ -749,7 +749,23 @@ impl Dialog for TagDiffState {
                     &mut open,
                     ("About Comparing Tags", egui::Id::unique("tag_diff_help")),
                 );
-                ui.add_space(8.0);
+                // The tag being compared, on the band the Content Explorer
+                // shows its tag on: its path in the kit, or the file's.
+                let current = match file_key_path(&state.a_key) {
+                    Some(path) => match path.strip_prefix(tags_root) {
+                        Ok(relative) if !tags_root.as_os_str().is_empty() => {
+                            relative.to_string_lossy().replace('/', "\\")
+                        }
+                        _ => native_display_path(&path.display().to_string()),
+                    },
+                    None => key_label(&state.a_key).to_owned(),
+                };
+                if let Some(group) = group {
+                    crate::app::browser::bulk_rename::draw_tag_band(ui, group, game, &current);
+                } else {
+                    crate::app::browser::bulk_rename::draw_folder_band(ui, &current);
+                }
+                ui.add_space(10.0);
                 let label_width = ui
                     .painter()
                     .layout_no_wrap(
@@ -765,21 +781,6 @@ impl Dialog for TagDiffState {
                     .num_columns(2)
                     .spacing([14.0, 10.0])
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(if state.source == TagCompareSource::GitHistory {
-                                "Tag Path:"
-                            } else {
-                                "Current Tag:"
-                            })
-                            .strong(),
-                        );
-                        let current = match file_key_path(&state.a_key) {
-                            Some(path) => native_display_path(&path.display().to_string()),
-                            None => key_label(&state.a_key).to_owned(),
-                        };
-                        path_label(ui, &current, field_width);
-                        ui.end_row();
-
                         ui.label(RichText::new("Compare Source:").strong());
                         let source_name = match state.source {
                             TagCompareSource::OpenTag => "Open Tag",

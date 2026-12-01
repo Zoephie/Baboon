@@ -4800,7 +4800,7 @@ mod tests {
                         confirm_discard: false,
                     });
                 },
-                &["Baboon - Save Changes?", "objects\\smoke.biped"],
+                &["Save Changes?", "objects\\smoke.biped"],
             ),
             case(
                 "last_opened_windows",
