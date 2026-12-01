@@ -106,7 +106,7 @@
                 "Tools > Manage Keywords lists every keyword in your order: drag to reorder, click a pill to colour it, and search, rename, merge or delete it across every game.",
                 "With Keywords ticked, a search box suggests keywords as you type; picking one makes a pill that matches that keyword exactly, alongside any text you type.",
                 "Scenario map ID and sound tools expose common kit-wide lists without hand-searching raw tags.",
-                "Tag Diff compares the current tag against another open tab or a tag on disk and can export differences as TSV."
+                "Compare Tags compares the current tag against another open tab, a tag on disk, another editing kit or its Git history. See Comparing tags."
               ]
             }
           ]
@@ -159,6 +159,15 @@
                 "Search fields collapses the editor to matching fields and their ancestors. Use its jump button or press Enter repeatedly to cycle through matches; use a matching block's jump button to clear the search and anchor that block in the full editor.",
                 "Expert mode reveals advanced fields that are normally hidden."
               ]
+            }
+          ]
+        },
+        {
+          "title": "Comparing tags",
+          "blocks": [
+            {
+              "kind": "markdown",
+              "file": "comparing-tags.md"
             }
           ]
         },

@@ -41,6 +41,8 @@ pub(in crate::app) enum ButtonIcon {
     Camera,
     ChangeAdded,
     ChangeModified,
+    /// A tag Git saw move (a rename).
+    ChangeMoved,
     ChangeRemoved,
     ChangeSame,
     ChannelAlpha,
@@ -163,6 +165,7 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
         ButtonIcon::ChangeModified => {
             include_root_str!("assets/Button Icons/change-modified.svg")
         }
+        ButtonIcon::ChangeMoved => include_root_str!("assets/Button Icons/change-move.svg"),
         ButtonIcon::ChangeRemoved => include_root_str!("assets/Button Icons/change-removed.svg"),
         ButtonIcon::ChangeSame => include_root_str!("assets/Button Icons/change-same.svg"),
         ButtonIcon::ChannelAlpha => include_root_str!("assets/Button Icons/channel-alpha.svg"),
@@ -624,6 +627,7 @@ fn recolored_icon_svg(icon: ButtonIcon, color: Color32) -> String {
         icon,
         ButtonIcon::ChangeAdded
             | ButtonIcon::ChangeModified
+            | ButtonIcon::ChangeMoved
             | ButtonIcon::ChangeRemoved
             | ButtonIcon::ChangeSame
     ) {

@@ -1,4 +1,4 @@
-//! Tag Compare's and Git Review's state: the diff, its filters, and Git
+//! Tag Compare's and Git Review's state: the diff, how it's viewed, and Git
 //! history.
 
 use super::*;
@@ -42,23 +42,6 @@ pub(in crate::app) struct GitHistoryState {
     pub(in crate::app) error: Option<String>,
 }
 
-#[derive(Clone, Copy)]
-pub(in crate::app) struct TagDiffFilters {
-    pub(in crate::app) both: bool,
-    pub(in crate::app) current_only: bool,
-    pub(in crate::app) comparison_only: bool,
-}
-
-impl Default for TagDiffFilters {
-    fn default() -> Self {
-        Self {
-            both: true,
-            current_only: true,
-            comparison_only: true,
-        }
-    }
-}
-
 /// The launch tag stays fixed while the comparison source and tag are chosen.
 pub(in crate::app) struct TagDiffState {
     /// Kit containing the current tag.
@@ -75,19 +58,92 @@ pub(in crate::app) struct TagDiffState {
     pub(in crate::app) comparison_kit_root: Option<PathBuf>,
     pub(in crate::app) git_history: GitHistoryState,
     pub(in crate::app) error: Option<String>,
-    pub(in crate::app) filters: TagDiffFilters,
-    /// Reverses which tag is on the left in the results table.
-    pub(in crate::app) swapped: bool,
+    /// Which side is on the left, and which entries are open.
+    pub(in crate::app) view: DiffViewState,
     pub(in crate::app) results: Option<TagDiffResults>,
     /// The Git read this window is waiting on, if any.
     pub(in crate::app) git_pending: Option<u64>,
 }
 
+/// A comparison, ready to draw either way round.
 #[derive(Clone)]
 pub(in crate::app) struct TagDiffResults {
-    pub(in crate::app) diffs: Vec<TagFieldDiff>,
-    /// True when the diff hit the cap and more differences exist.
-    pub(in crate::app) truncated: bool,
-    pub(in crate::app) reverse_diffs: Vec<TagFieldDiff>,
-    pub(in crate::app) reverse_truncated: bool,
+    pub(in crate::app) tree: std::sync::Arc<DiffTree>,
+    /// The same comparison with its sides swapped.
+    pub(in crate::app) mirrored: std::sync::Arc<DiffTree>,
+}
+
+impl TagDiffResults {
+    pub(in crate::app) fn new(tree: DiffTree) -> Self {
+        let mirrored = tree.mirrored();
+        Self {
+            tree: std::sync::Arc::new(tree),
+            mirrored: std::sync::Arc::new(mirrored),
+        }
+    }
+
+    /// The comparison as shown: swapped or not.
+    pub(in crate::app) fn shown(&self, swapped: bool) -> &DiffTree {
+        if swapped { &self.mirrored } else { &self.tree }
+    }
+}
+
+/// How a comparison is being viewed: which way round, and which added or
+/// removed entries are open.
+#[derive(Default, Clone)]
+pub(in crate::app) struct DiffViewState {
+    pub(in crate::app) swapped: bool,
+    pub(in crate::app) expanded: HashSet<u64>,
+    /// Entries that open by themselves (`DiffTree::lone_entries`) and were
+    /// closed.
+    pub(in crate::app) closed: HashSet<u64>,
+    /// The comparison `expanded` belongs to.
+    pub(in crate::app) generation: u64,
+    /// What is being compared (a tag, a revision), so a different one
+    /// starts closed while a rebuilt one keeps its open entries.
+    pub(in crate::app) subject: u64,
+}
+
+impl DiffViewState {
+    /// Keep the entries still open in a rebuilt comparison (Git Review
+    /// refreshing, say) and forget any that are gone.
+    pub(in crate::app) fn follow(&mut self, tree: &DiffTree) {
+        if self.generation != tree.generation {
+            self.generation = tree.generation;
+            let present: HashSet<u64> = tree.collapsible_entries().into_iter().collect();
+            self.expanded.retain(|id| present.contains(id));
+            self.closed.retain(|id| present.contains(id));
+        }
+    }
+
+    /// Whether an entry is open; `lone` ones start open.
+    pub(in crate::app) fn is_open(&self, id: u64, lone: bool) -> bool {
+        if lone { !self.closed.contains(&id) } else { self.expanded.contains(&id) }
+    }
+
+    pub(in crate::app) fn toggle(&mut self, id: u64, lone: bool) {
+        let set = if lone { &mut self.closed } else { &mut self.expanded };
+        if !set.remove(&id) {
+            set.insert(id);
+        }
+    }
+
+    /// Back to how a comparison starts: only lone entries open.
+    pub(in crate::app) fn clear(&mut self) {
+        self.expanded.clear();
+        self.closed.clear();
+    }
+
+    /// Close everything when the comparison is of something else: another
+    /// tag, revision or comparison source.
+    pub(in crate::app) fn compare(&mut self, subject: impl std::hash::Hash) {
+        use std::hash::Hasher;
+        let mut hasher = std::hash::DefaultHasher::new();
+        subject.hash(&mut hasher);
+        let subject = hasher.finish();
+        if self.subject != subject {
+            self.subject = subject;
+            self.clear();
+        }
+    }
 }

@@ -25,6 +25,8 @@ const FOLDER_BROWSER_SEARCH_STACK_BREAKPOINT: f32 = 600.0;
 
 /// A full-width, borderless navigation row like the entries in a menu/list.
 /// It stays transparent at rest and uses only a soft fill for hover/press.
+/// A Shortcuts row with a tinted button icon; the tests' stand-in for one.
+#[cfg(test)]
 fn sidebar_list_button(ui: &mut Ui, icon: ButtonIcon, label: &str) -> egui::Response {
     sidebar_shortcut_button(ui, label, |ui, rect| paint_button_icon_at(ui, icon, rect, text_dark()))
 }
@@ -1166,7 +1168,8 @@ fn draw_kit_browser_inner(
                                 let response = match key.as_str() {
                                     "builtin:git_review" if git_review_enabled => {
                                         let app = crate::app::shell::shortcuts::builtin_shortcut(&cx.model.prefs, &shortcut_kit, &key, tool_root.as_deref(), cx.model.tag_test_executable_for(kit_index));
-                                        let response = sidebar_list_button(ui, ButtonIcon::Git, &app.name);
+                                        let response = sidebar_kit_app_button(ui, &app.name, None,
+                                            crate::app::compare::GIT_REVIEW_ICON_URI, crate::app::compare::GIT_REVIEW_ICON_BYTES, true);
                                         if browser_shortcut_open_requested(&response, double_click_to_open) { shortcut = Some(KitShortcut::GitReview); }
                                         response
                                     }

@@ -4664,8 +4664,7 @@ mod tests {
                         comparison_kit_root: None,
                         git_history: Default::default(),
                         error: None,
-                        filters: Default::default(),
-                        swapped: false,
+                        view: Default::default(),
                         results: None,
                         git_pending: None,
                     });
@@ -7811,8 +7810,7 @@ mod tests {
             comparison_kit_root: None,
             git_history: Default::default(),
             error: None,
-            filters: Default::default(),
-            swapped: false,
+            view: Default::default(),
             results: None,
             git_pending: None,
         });
@@ -9741,6 +9739,169 @@ mod tests {
         h.shoot(&dir.join("app_banshee_model_with_imposter.png"));
     }
 
+    /// The Compare Tags window over a real weapon and an edited copy: changed
+    /// values, an added entry, a removed one and a move. With
+    /// `BABOON_APP_SHOTS` naming a folder for the pictures and
+    /// `BLAM_TEST_H3EK` the kit's tags.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    #[ignore = "writes pictures; run with BABOON_APP_SHOTS and BLAM_TEST_H3EK"]
+    fn app_shots_of_the_compare_view() {
+        let (Some(dir), Ok(root)) = (
+            std::env::var_os("BABOON_APP_SHOTS"),
+            std::env::var("BLAM_TEST_H3EK"),
+        ) else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let dir = std::path::PathBuf::from(dir);
+        let mut h = Harness::recording();
+        h.frame(Vec::new());
+        let folder = "objects/weapons/rifle/assault_rifle";
+        let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, folder);
+        let mut path = root.clone();
+        for part in folder.split('/') {
+            path.push(part);
+        }
+        path.push("assault_rifle.weapon");
+        let bytes = std::fs::read(&path).expect("read the weapon");
+        let shipped = TagFile::read_from_bytes(&bytes).expect("parse the weapon");
+        let mut edited = TagFile::read_from_bytes(&bytes).expect("parse the weapon");
+        let mut dirty = Dirty::default();
+        for (field, value) in [
+            ("magazines[0]/rounds loaded maximum", "36"),
+            ("magazines[0]/rounds total initial", "200"),
+            ("magazines[0]/flags", "3"),
+            ("barrels[0]/shots per fire", "2"),
+            ("barrels[0]/error angle", "1.5"),
+        ] {
+            let applied = crate::core::document::apply::apply_pending_edits(
+                &mut edited,
+                vec![PendingFieldEdit {
+                    path: field.to_owned(),
+                    input: value.to_owned(),
+                }],
+                &mut dirty,
+            );
+            eprintln!("{field}: {:?}", applied.status);
+        }
+        fn blocks(st: blam_tags::TagStruct<'_>, path: &str, out: &mut Vec<(String, usize)>) {
+            for field in st.fields_all() {
+                let here = crate::core::document::value::append_field_path(path, field.name());
+                if let Some(block) = field.as_block() {
+                    out.push((here, block.len()));
+                } else if let Some(inner) = field.as_struct() {
+                    blocks(inner, &here, out);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        blocks(edited.root(), "", &mut found);
+        eprintln!("{found:?}");
+        let path_of = |name: &str| {
+            found
+                .iter()
+                .find(|(path, len)| path.rsplit('/').next() == Some(name) && *len > 1)
+                .map(|(path, _)| path.clone())
+        };
+        let mut ops = vec![BlockOp {
+            path: "barrels".to_owned(),
+            kind: BlockOpKind::Duplicate(0),
+        }];
+        if let Some(path) = path_of("attachments") {
+            ops.push(BlockOp {
+                path,
+                kind: BlockOpKind::Delete(0),
+            });
+        }
+        if let Some(path) = path_of("first person") {
+            ops.push(BlockOp {
+                path,
+                kind: BlockOpKind::Reorder { order: vec![1, 0] },
+            });
+        }
+        for op in ops {
+            let status = crate::core::document::apply::apply_block_ops(&mut edited, vec![op], &mut dirty);
+            eprintln!("{status:?}");
+        }
+        let results =
+            crate::app::compare::tag_compare::comparison_results_with_missing(
+                Some(&shipped),
+                Some(&edited),
+                &h.app.model.kits[h.app.model.active].names,
+            );
+        eprintln!("{}", results.tree.copy_text("Before", "After"));
+        let kit = h.app.model.kits[h.app.model.active].id;
+        let key = entries
+            .iter()
+            .find(|entry| entry.display_path.ends_with("assault_rifle.weapon"))
+            .map(|entry| entry.key.clone())
+            .unwrap_or_default();
+        h.app.dialogs.open(TagDiffState {
+            kit,
+            a_key: key,
+            source: TagCompareSource::File,
+            b_kit: None,
+            b_key: None,
+            b_path: None,
+            comparison_kit_root: None,
+            git_history: Default::default(),
+            error: None,
+            view: Default::default(),
+            results: Some(results.clone()),
+            git_pending: None,
+        });
+        for _ in 0..6 {
+            h.frame(Vec::new());
+        }
+        h.shoot(&dir.join("app_compare_collapsed.png"));
+        if let Some(state) = h.app.dialogs.get_mut::<TagDiffState>() {
+            state.view.expanded.extend(results.tree.collapsible_entries());
+        }
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        h.shoot(&dir.join("app_compare_expanded.png"));
+        crate::app::ui_kit::style::with_built_in(crate::app::ui_kit::themes::BuiltIn::Dark, || {
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            h.shoot(&dir.join("app_compare_expanded_dark.png"));
+        });
+        // Only the added barrel open: its own blocks, named after barrels.
+        if let Some(state) = h.app.dialogs.get_mut::<TagDiffState>() {
+            state.view.expanded.clear();
+            use crate::app::compare::DiffNode;
+            let barrel = results.tree.nodes.iter().find_map(|node| match node {
+                DiffNode::Group(group) if group.label == "barrels" => group.children.iter().find_map(|child| match child {
+                    DiffNode::Entry(entry) => Some(entry.id),
+                    _ => None,
+                }),
+                _ => None,
+            });
+            state.view.expanded.extend(barrel);
+        }
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        // Scrolled to the barrel, which opens below the window's edge.
+        let over_list = egui::pos2(330.0, 600.0);
+        h.frame(vec![egui::Event::PointerMoved(over_list)]);
+        for _ in 0..12 {
+            h.frame(vec![egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Unknown,
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -150.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            }]);
+        }
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        h.shoot(&dir.join("app_compare_nested_blocks.png"));
+    }
+
     /// A real model's preview notes every tag file its jobs read, its
     /// shaders and bitmaps among them: what a save or the folder watch checks
     /// to reload it. Reads the kit only. With `BLAM_TEST_H3EK` naming the
@@ -10264,11 +10425,13 @@ mod tests {
                 status: "M".to_owned(),
                 path: "tags/objects/weapons/rifle/rifle.biped".to_owned(),
                 group_tag: u32::from_be_bytes(*b"bipd"),
+                from: None,
             },
             GitReviewFile {
                 status: "?".to_owned(),
                 path: "tags/levels/smoke/smoke.scenario".to_owned(),
                 group_tag: u32::from_be_bytes(*b"scnr"),
+                from: None,
             },
         ];
         state.local_files = state.files.clone();

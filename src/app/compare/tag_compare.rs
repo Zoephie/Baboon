@@ -1,10 +1,7 @@
 //! Source selection and results for comparing a tag with another tag.
 
 use super::*;
-use egui_extras::{Column, TableBuilder};
-use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
-use crate::app::ui_kit::autoscroll::AutoscrollTable;
 
 /// `text`, cut from the start with an ellipsis until `measure` says it fits.
 pub(in crate::app) fn truncate_start(text: &str, max_width: f32, measure: impl Fn(&str) -> f32) -> String {
@@ -315,6 +312,7 @@ fn git_revision_comparison(
     game: Option<GameId>,
     definitions_root: Option<&Path>,
     group: u32,
+    names: &TagNameIndex,
 ) -> Result<TagDiffResults, String> {
     let load_tag = |revision: &str| -> Result<Option<TagFile>, String> {
         git_tag_bytes_if_present(tags_root, path, revision)?
@@ -338,6 +336,7 @@ fn git_revision_comparison(
     Ok(comparison_results_with_missing(
         before.as_ref(),
         after.as_ref(),
+        names,
     ))
 }
 
@@ -414,17 +413,18 @@ impl Baboon {
                 Err(error) => state.git_history.error = Some(error),
             },
             TagCompareGitUpdate::Head(result) => {
-                let current = self
-                    .model.kits
-                    .iter()
-                    .find(|kit| kit.id == state.kit)
-                    .and_then(|kit| kit.parsed_tags.get(&state.a_key));
+                let kit = self.model.kits.iter().find(|kit| kit.id == state.kit);
+                let current = kit.and_then(|kit| kit.parsed_tags.get(&state.a_key));
                 match (result, current) {
                     (_, None) => {
                         state.error = Some("The tag is no longer open.".to_owned());
                     }
                     (Ok(head), Some(current)) if head.group().tag == current.tag.group().tag => {
-                        state.results = Some(comparison_results(&current.tag, &head));
+                        state.results = Some(comparison_results(
+                            &head,
+                            &current.tag,
+                            &kit.map(|kit| kit.names.clone()).unwrap_or_default(),
+                        ));
                         state.error = None;
                     }
                     (Ok(_), Some(_)) => {
@@ -460,344 +460,33 @@ fn selected_open_tag<'a>(
         .map(|document| &document.tag)
 }
 
-fn show_diff(filters: TagDiffFilters, diff: &TagFieldDiff) -> bool {
-    match (diff.a.is_empty(), diff.b.is_empty()) {
-        (false, false) | (true, true) => filters.both,
-        (false, true) => filters.current_only,
-        (true, false) => filters.comparison_only,
-    }
+/// Compare `before` with `after`. `names` are the kit's tag types, which
+/// name references by their extension.
+fn comparison_results(before: &TagFile, after: &TagFile, names: &TagNameIndex) -> TagDiffResults {
+    TagDiffResults::new(DiffTree::between(before, after, names))
 }
 
-fn filters_for_display(filters: TagDiffFilters, swapped: bool) -> TagDiffFilters {
-    if swapped {
-        TagDiffFilters {
-            both: filters.both,
-            current_only: filters.comparison_only,
-            comparison_only: filters.current_only,
-        }
-    } else {
-        filters
-    }
-}
-
-fn comparison_results(a: &TagFile, b: &TagFile) -> TagDiffResults {
-    let names = TagNameIndex::default();
-    let (diffs, truncated) = diff_tags(a, b, &names, 5000);
-    let (reverse_diffs, reverse_truncated) = diff_tags(b, a, &names, 5000);
-    TagDiffResults {
-        diffs,
-        truncated,
-        reverse_diffs,
-        reverse_truncated,
-    }
-}
-
+/// Compare two versions of a tag, either of which may be missing: a tag
+/// added or removed is listed whole, on its side.
 pub(in crate::app) fn comparison_results_with_missing(
     before: Option<&TagFile>,
     after: Option<&TagFile>,
+    names: &TagNameIndex,
 ) -> TagDiffResults {
+    TagDiffResults::new(comparison_tree_with_missing(before, after, names))
+}
+
+pub(in crate::app) fn comparison_tree_with_missing(
+    before: Option<&TagFile>,
+    after: Option<&TagFile>,
+    names: &TagNameIndex,
+) -> DiffTree {
     match (before, after) {
-        (Some(before), Some(after)) => comparison_results(before, after),
-        (Some(tag), None) | (None, Some(tag)) => {
-            let names = TagNameIndex::default();
-            let (mut added, truncated) = describe_tag(tag, &names, 4999);
-            added.insert(
-                0,
-                TagFieldDiff {
-                    path: "Tag".to_owned(),
-                    base_path: None,
-                    a: String::new(),
-                    b: "added — tag".to_owned(),
-                },
-            );
-            let removed = added
-                .iter()
-                .map(|diff| TagFieldDiff {
-                    path: diff.path.clone(),
-                    base_path: Some(diff.path.clone()),
-                    a: if diff.path == "Tag" {
-                        "removed — tag".to_owned()
-                    } else {
-                        diff.b.clone()
-                    },
-                    b: String::new(),
-                })
-                .collect();
-            let (diffs, reverse_diffs) = if before.is_some() {
-                (removed, added)
-            } else {
-                (added, removed)
-            };
-            TagDiffResults {
-                diffs,
-                truncated,
-                reverse_diffs,
-                reverse_truncated: truncated,
-            }
-        }
-        (None, None) => TagDiffResults {
-            diffs: Vec::new(),
-            truncated: false,
-            reverse_diffs: Vec::new(),
-            reverse_truncated: false,
-        },
+        (Some(before), Some(after)) => DiffTree::between(before, after, names),
+        (Some(tag), None) => DiffTree::one_sided(tag, DiffSide::Before, names),
+        (None, Some(tag)) => DiffTree::one_sided(tag, DiffSide::After, names),
+        (None, None) => DiffTree::default(),
     }
-}
-
-fn displayed_results(results: &TagDiffResults, swapped: bool) -> (&[TagFieldDiff], bool) {
-    if swapped {
-        (&results.reverse_diffs, results.reverse_truncated)
-    } else {
-        (&results.diffs, results.truncated)
-    }
-}
-
-fn decimal_places(value: &str) -> usize {
-    let (mantissa, exponent) = value
-        .split_once(['e', 'E'])
-        .map(|(mantissa, exponent)| (mantissa, exponent.parse::<i32>().unwrap_or(0)))
-        .unwrap_or((value, 0));
-    let fraction = mantissa
-        .split_once('.')
-        .map_or(0, |(_, fraction)| fraction.len()) as i32;
-    (fraction - exponent).clamp(0, 15) as usize
-}
-
-fn numeric_delta(diff: &TagFieldDiff) -> Option<(Ordering, String)> {
-    let current = diff.a.trim().parse::<f64>().ok()?;
-    let comparison = diff.b.trim().parse::<f64>().ok()?;
-    if !current.is_finite() || !comparison.is_finite() {
-        return None;
-    }
-    let direction = comparison
-        .partial_cmp(&current)
-        .filter(|order| *order != Ordering::Equal)?;
-    let amount = (comparison - current).abs();
-    if !amount.is_finite() {
-        return None;
-    }
-    let precision = decimal_places(&diff.a).max(decimal_places(&diff.b));
-    let mut formatted = format!("{amount:.precision$}");
-    if formatted.parse::<f64>().ok() == Some(0.0) {
-        formatted = format!("{amount:e}");
-    }
-    Some((direction, formatted))
-}
-
-fn block_change_icon(diff: &TagFieldDiff) -> Option<ButtonIcon> {
-    if diff.a.is_empty() && diff.base_path.is_none() && diff.b.starts_with("added — ") {
-        Some(ButtonIcon::Add)
-    } else if diff.b.is_empty() && diff.base_path.is_some() && diff.a.starts_with("removed — ") {
-        Some(ButtonIcon::Remove)
-    } else {
-        None
-    }
-}
-
-/// Draw the reusable field/before/delta/after results view used by Compare
-/// Tags and by Git Review. Keeping the presentation here makes Git history
-/// comparisons read exactly like the editor's ordinary semantic tag diff.
-pub(in crate::app) fn draw_tag_diff_list(
-    ui: &mut Ui,
-    results: &TagDiffResults,
-    filters: &mut TagDiffFilters,
-    swapped: &mut bool,
-    before_label: &str,
-    after_label: &str,
-    id_salt: &str,
-) {
-    if displayed_results(results, *swapped).0.is_empty() {
-        ui.label(RichText::new("No differences.").color(subtle_dark()));
-        return;
-    }
-    Frame::NONE
-        .inner_margin(egui::Margin {
-            left: 10,
-            right: 10,
-            top: 4,
-            bottom: 8,
-        })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                icon_text_dropdown_button(ui, ButtonIcon::Filter, "Filter", |ui| {
-                    ui.baboon_checkbox(&mut filters.both, "Both versions");
-                    ui.baboon_checkbox(&mut filters.current_only, "Before only");
-                    ui.baboon_checkbox(&mut filters.comparison_only, "After only");
-                });
-                if icon_text_button(ui, ButtonIcon::Swap, "Swap", true)
-                    .on_hover_text("Swap the two sides of the comparison")
-                    .clicked()
-                {
-                    *swapped = !*swapped;
-                }
-                let (diffs, truncated) = displayed_results(results, *swapped);
-                let display_filters = filters_for_display(*filters, *swapped);
-                let visible: Vec<&TagFieldDiff> = diffs
-                    .iter()
-                    .filter(|diff| show_diff(display_filters, diff))
-                    .collect();
-                let count = if visible.len() == diffs.len() {
-                    format!("{} differing field(s)", visible.len())
-                } else {
-                    format!("{} of {} differing field(s)", visible.len(), diffs.len())
-                };
-                ui.label(
-                    RichText::new(format!(
-                        "{}{}",
-                        count,
-                        if truncated { " (capped)" } else { "" }
-                    ))
-                    .small()
-                    .color(subtle_dark()),
-                );
-                if icon_text_button(ui, ButtonIcon::Copy, "Copy", !visible.is_empty())
-                    .on_hover_text("Copy the diff as tab-separated rows")
-                    .clicked()
-                {
-                    let (left_label, right_label) = if *swapped {
-                        (after_label, before_label)
-                    } else {
-                        (before_label, after_label)
-                    };
-                    let text = std::iter::once(format!("field\t{left_label}\t{right_label}"))
-                        .chain(
-                            visible
-                                .iter()
-                                .map(|diff| format!("{}\t{}\t{}", diff.path, diff.a, diff.b)),
-                        )
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    ui.copy_text(text);
-                }
-            })
-        });
-    ui.separator();
-
-    let (diffs, _) = displayed_results(results, *swapped);
-    let display_filters = filters_for_display(*filters, *swapped);
-    let (left_label, right_label) = if *swapped {
-        (after_label, before_label)
-    } else {
-        (before_label, after_label)
-    };
-    let visible: Vec<&TagFieldDiff> = diffs
-        .iter()
-        .filter(|diff| show_diff(display_filters, diff))
-        .collect();
-    if visible.is_empty() {
-        ui.label(RichText::new("No differences match these filters.").color(subtle_dark()));
-    }
-    ui.scope(|ui| {
-        ui.visuals_mut().widgets.noninteractive.bg_stroke =
-            Stroke::new(1.0_f32, foundation_group_edge());
-        let width = ui.available_width();
-        let height = ui.available_height().max(120.0);
-        let mut header_rect: Option<egui::Rect> = None;
-        let site = ui.make_persistent_id(id_salt);
-        let offset = crate::app::ui_kit::autoscroll::offset(ui, site);
-        let scroll = TableBuilder::new(ui)
-            .id_salt(id_salt)
-            .autoscroll(offset)
-            .striped(true)
-            .resizable(true)
-            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .max_scroll_height(height)
-            .min_scrolled_height(0.0)
-            .column(Column::initial(width * 0.36).at_least(100.0).clip(true))
-            .column(Column::initial(width * 0.28).at_least(80.0).clip(true))
-            .column(Column::initial(96.0).at_least(55.0).clip(true))
-            .column(Column::remainder().at_least(80.0).clip(true))
-            .header(25.0, |mut header| {
-                for title in ["Field", left_label] {
-                    header.col(|ui| {
-                        let rect = ui.max_rect();
-                        header_rect = Some(header_rect.map_or(rect, |seen| seen.union(rect)));
-                        ui.painter().with_clip_rect(rect).text(
-                            egui::pos2(rect.left() + 8.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            title,
-                            bold_font(14.0),
-                            text_dark(),
-                        );
-                    });
-                }
-                header.col(|ui| {
-                    let rect = ui.max_rect();
-                    header_rect = Some(header_rect.map_or(rect, |seen| seen.union(rect)));
-                    ui.centered_and_justified(|ui| {
-                        ui.label(RichText::new("Diff.").font(bold_font(14.0)));
-                    });
-                });
-                header.col(|ui| {
-                    let rect = ui.max_rect();
-                    header_rect = Some(header_rect.map_or(rect, |seen| seen.union(rect)));
-                    ui.painter().with_clip_rect(rect).text(
-                        egui::pos2(rect.left() + 8.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        right_label,
-                        bold_font(14.0),
-                        text_dark(),
-                    );
-                });
-            })
-            .body(|body| {
-                body.rows(24.0, visible.len(), |mut row| {
-                    let diff = visible[row.index()];
-                    row.col(|ui| {
-                        ui.add_space(8.0);
-                        ui.add(
-                            egui::Label::new(RichText::new(&diff.path).monospace().small())
-                                .truncate()
-                                .halign(egui::Align::Min),
-                        );
-                    });
-                    row.col(|ui| {
-                        ui.add_space(8.0);
-                        ui.add(
-                            egui::Label::new(RichText::new(&diff.a).color(text_dark()))
-                                .truncate()
-                                .halign(egui::Align::Min),
-                        );
-                    });
-                    row.col(|ui| {
-                        let rect = ui.max_rect();
-                        if let Some(icon) = block_change_icon(diff) {
-                            let icon_rect =
-                                egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0));
-                            paint_button_icon_at(ui, icon, icon_rect, text_dark());
-                        } else if let Some((direction, amount)) = numeric_delta(diff) {
-                            let (arrow, color) = match direction {
-                                Ordering::Greater => ("▲", good_news()),
-                                Ordering::Less => ("▼", value_decreased()),
-                                Ordering::Equal => unreachable!(),
-                            };
-                            ui.painter().text(
-                                rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                format!("{arrow} {amount}"),
-                                egui::TextStyle::Body.resolve(ui.style()),
-                                color,
-                            );
-                        }
-                    });
-                    row.col(|ui| {
-                        ui.add_space(8.0);
-                        ui.add(
-                            egui::Label::new(RichText::new(&diff.b).color(text_dark()))
-                                .truncate()
-                                .halign(egui::Align::Min),
-                        );
-                    });
-                });
-            });
-        crate::app::ui_kit::autoscroll::register(ui, site, &scroll, egui::Vec2b::new(false, true));
-        if let Some(rect) = header_rect {
-            ui.painter().line_segment(
-                [rect.left_bottom(), rect.right_bottom()],
-                Stroke::new(1.0_f32, foundation_group_edge()),
-            );
-        }
-    });
 }
 
 /// The editing kits of `game` other than the one at `current_root` that a tag
@@ -1034,9 +723,9 @@ impl Dialog for TagDiffState {
                 .as_ref()
                 .map(|profile| profile.name.clone())
                 .or_else(|| source.map(|source| native_display_path(&source.label)))
-                .unwrap_or_else(|| "Current tag".to_owned())
+                .unwrap_or_else(|| "This tag".to_owned())
         } else {
-            "Current tag".to_owned()
+            "This tag".to_owned()
         };
         let mut open = true;
         let mut browse = false;
@@ -1044,6 +733,7 @@ impl Dialog for TagDiffState {
         let had_results = state.results.is_some();
         let mut older_commits: Option<(usize, PathBuf)> = None;
         let mut selection_changed = false;
+        let mut help = false;
         egui::Window::new("Compare Tags")
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("tag_diff_window"))
@@ -1052,11 +742,12 @@ impl Dialog for TagDiffState {
             .default_width(window_width(ctx, 620.0))
             .resizable(true)
             .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(
+                help = crate::app::search::draw_icon_window_header_with_help(
                     ui,
                     "Compare Tags",
                     ButtonIcon::Compare,
                     &mut open,
+                    ("About Comparing Tags", egui::Id::unique("tag_diff_help")),
                 );
                 ui.add_space(8.0);
                 let label_width = ui
@@ -1464,268 +1155,32 @@ impl Dialog for TagDiffState {
 
                 if let Some(results) = &state.results {
                     ui.separator();
-                    if displayed_results(results, state.swapped).0.is_empty() {
-                        ui.label(RichText::new("No differences.").color(subtle_dark()));
-                    } else {
-                        ui.horizontal(|ui| {
-                            icon_text_dropdown_button(ui, ButtonIcon::Filter, "Filter", |ui| {
-                                let history = state.source == TagCompareSource::GitHistory;
-                                ui.baboon_checkbox(
-                                    &mut state.filters.both,
-                                    if history {
-                                        "Both versions"
-                                    } else {
-                                        "Both tags"
-                                    },
-                                );
-                                ui.baboon_checkbox(
-                                    &mut state.filters.current_only,
-                                    if history {
-                                        "Before only"
-                                    } else {
-                                        "Current tag only"
-                                    },
-                                );
-                                ui.baboon_checkbox(
-                                    &mut state.filters.comparison_only,
-                                    if history {
-                                        "After only"
-                                    } else {
-                                        "Comparison tag only"
-                                    },
-                                );
-                            });
-                            if icon_text_button(ui, ButtonIcon::Swap, "Swap", true)
-                                .on_hover_text("Swap the two sides of the comparison")
-                                .clicked()
-                            {
-                                state.swapped = !state.swapped;
-                            }
-                            let (diffs, truncated) = displayed_results(results, state.swapped);
-                            let display_filters = filters_for_display(state.filters, state.swapped);
-                            let visible: Vec<&TagFieldDiff> = diffs
-                                .iter()
-                                .filter(|diff| show_diff(display_filters, diff))
-                                .collect();
-                            let count = if visible.len() == diffs.len() {
-                                format!("{} differing field(s)", visible.len())
-                            } else {
-                                format!("{} of {} differing field(s)", visible.len(), diffs.len())
-                            };
-                            ui.label(
-                                RichText::new(format!(
-                                    "{}{}",
-                                    count,
-                                    if truncated { " (capped)" } else { "" }
-                                ))
-                                .small()
-                                .color(subtle_dark()),
-                            );
-                            if icon_text_button(ui, ButtonIcon::Copy, "Copy", !visible.is_empty())
-                                .on_hover_text("Copy the diff as tab-separated rows")
-                                .clicked()
-                            {
-                                let (left_label, right_label) = if state.swapped {
-                                    (&comparison_label, &current_label)
-                                } else {
-                                    (&current_label, &comparison_label)
-                                };
-                                let text =
-                                    std::iter::once(format!("field\t{left_label}\t{right_label}"))
-                                        .chain(
-                                            visible
-                                                .iter()
-                                                .map(|d| format!("{}\t{}\t{}", d.path, d.a, d.b)),
-                                        )
-                                        .collect::<Vec<_>>()
-                                        .join("\n");
-                                ui.copy_text(text);
-                            }
-                        });
-                        ui.separator();
-                        let (diffs, _) = displayed_results(results, state.swapped);
-                        let display_filters = filters_for_display(state.filters, state.swapped);
-                        let (left_label, right_label) = if state.swapped {
-                            (&comparison_label, &current_label)
+                    // The older version on the left: a commit's parent, or
+                    // the tag being compared against this one.
+                    let (before_label, after_label) =
+                        if state.source == TagCompareSource::GitHistory {
+                            (current_label.as_str(), comparison_label.as_str())
                         } else {
-                            (&current_label, &comparison_label)
+                            (comparison_label.as_str(), current_label.as_str())
                         };
-                        let visible: Vec<&TagFieldDiff> = diffs
-                            .iter()
-                            .filter(|diff| show_diff(display_filters, diff))
-                            .collect();
-                        if visible.is_empty() {
-                            ui.label(
-                                RichText::new("No differences match these filters.")
-                                    .color(subtle_dark()),
-                            );
-                        }
-                        ui.scope(|ui| {
-                            ui.visuals_mut().widgets.noninteractive.bg_stroke =
-                                Stroke::new(1.0_f32, foundation_group_edge());
-                            let width = ui.available_width();
-                            let mut header_rect: Option<egui::Rect> = None;
-                            let site = ui.make_persistent_id("tag_diff_table");
-                            let offset = crate::app::ui_kit::autoscroll::offset(ui, site);
-                            let scroll = TableBuilder::new(ui)
-                                .id_salt("tag_diff_table")
-                                .autoscroll(offset)
-                                .striped(true)
-                                .resizable(true)
-                                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                                .max_scroll_height(460.0)
-                                .min_scrolled_height(0.0)
-                                .column(Column::initial(width * 0.36).at_least(100.0).clip(true))
-                                .column(Column::initial(width * 0.28).at_least(80.0).clip(true))
-                                .column(Column::initial(96.0).at_least(55.0).clip(true))
-                                .column(Column::remainder().at_least(80.0).clip(true))
-                                .header(25.0, |mut header| {
-                                    for title in ["Field", left_label] {
-                                        header.col(|ui| {
-                                            let rect = ui.max_rect();
-                                            header_rect = Some(
-                                                header_rect.map_or(rect, |seen| seen.union(rect)),
-                                            );
-                                            ui.painter().with_clip_rect(rect).text(
-                                                egui::pos2(rect.left() + 8.0, rect.center().y),
-                                                egui::Align2::LEFT_CENTER,
-                                                title,
-                                                bold_font(14.0),
-                                                text_dark(),
-                                            );
-                                        });
-                                    }
-                                    header.col(|ui| {
-                                        let rect = ui.max_rect();
-                                        header_rect =
-                                            Some(header_rect.map_or(rect, |seen| seen.union(rect)));
-                                        let font = bold_font(14.0);
-                                        let text_width = ui
-                                            .painter()
-                                            .layout_no_wrap(
-                                                "Diff.".to_owned(),
-                                                font.clone(),
-                                                text_dark(),
-                                            )
-                                            .size()
-                                            .x;
-                                        ui.add_space(
-                                            ((ui.available_width() - text_width) / 2.0).max(0.0),
-                                        );
-                                        ui.add(egui::Label::new(RichText::new("Diff.").font(font)));
-                                    });
-                                    header.col(|ui| {
-                                        let rect = ui.max_rect();
-                                        header_rect =
-                                            Some(header_rect.map_or(rect, |seen| seen.union(rect)));
-                                        ui.painter().with_clip_rect(rect).text(
-                                            egui::pos2(rect.left() + 8.0, rect.center().y),
-                                            egui::Align2::LEFT_CENTER,
-                                            right_label,
-                                            bold_font(14.0),
-                                            text_dark(),
-                                        );
-                                    });
-                                })
-                                .body(|body| {
-                                    body.rows(24.0, visible.len(), |mut row| {
-                                        let diff = visible[row.index()];
-                                        row.col(|ui| {
-                                            ui.add_space(8.0);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&diff.path).monospace().small(),
-                                                )
-                                                .truncate()
-                                                .halign(egui::Align::Min),
-                                            );
-                                        });
-                                        row.col(|ui| {
-                                            ui.add_space(8.0);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&diff.a).color(text_dark()),
-                                                )
-                                                .truncate()
-                                                .halign(egui::Align::Min),
-                                            );
-                                        });
-                                        row.col(|ui| {
-                                            let rect = ui.max_rect();
-                                            if let Some(icon) = block_change_icon(diff) {
-                                                let icon_rect = egui::Rect::from_center_size(
-                                                    rect.center(),
-                                                    Vec2::splat(16.0),
-                                                );
-                                                paint_button_icon_at(
-                                                    ui,
-                                                    icon,
-                                                    icon_rect,
-                                                    text_dark(),
-                                                );
-                                                ui.interact(
-                                                    rect,
-                                                    ui.scope_id().with("delta"),
-                                                    egui::Sense::hover(),
-                                                )
-                                                .on_hover_text(format!(
-                                                    "{} in {right_label}",
-                                                    if icon == ButtonIcon::Add {
-                                                        "Added"
-                                                    } else {
-                                                        "Removed"
-                                                    }
-                                                ));
-                                            } else if let Some((direction, amount)) =
-                                                numeric_delta(diff)
-                                            {
-                                                let (arrow, color, description) = match direction {
-                                                    Ordering::Greater => {
-                                                        ("▲", good_news(), "Increased")
-                                                    }
-                                                    Ordering::Less => {
-                                                        ("▼", value_decreased(), "Decreased")
-                                                    }
-                                                    Ordering::Equal => unreachable!(),
-                                                };
-                                                ui.painter().text(
-                                                    rect.center(),
-                                                    egui::Align2::CENTER_CENTER,
-                                                    format!("{arrow} {amount}"),
-                                                    egui::TextStyle::Body.resolve(ui.style()),
-                                                    color,
-                                                );
-                                                ui.interact(
-                                                    rect,
-                                                    ui.scope_id().with("delta"),
-                                                    egui::Sense::hover(),
-                                                )
-                                                .on_hover_text(format!(
-                                                    "{description} in {right_label} by {amount}"
-                                                ));
-                                            }
-                                        });
-                                        row.col(|ui| {
-                                            ui.add_space(8.0);
-                                            ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&diff.b).color(text_dark()),
-                                                )
-                                                .truncate()
-                                                .halign(egui::Align::Min),
-                                            );
-                                        });
-                                    });
-                                });
-                            crate::app::ui_kit::autoscroll::register(ui, site, &scroll, egui::Vec2b::new(false, true));
-                            if let Some(rect) = header_rect {
-                                ui.painter().line_segment(
-                                    [rect.left_bottom(), rect.right_bottom()],
-                                    Stroke::new(1.0_f32, foundation_group_edge()),
-                                );
-                            }
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(diff_summary(results)).small().color(subtle_dark()),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            diff_menu(ui, results, &mut state.view, before_label, after_label);
                         });
-                    }
+                    });
+                    draw_diff(
+                        ui,
+                        results,
+                        &mut state.view,
+                        before_label,
+                        after_label,
+                        game,
+                        "tag_diff_table",
+                        Some(460.0),
+                    );
                 }
             });
 
@@ -1757,6 +1212,8 @@ impl Dialog for TagDiffState {
         compare |= had_results && selection_changed;
         if compare {
             state.results = None;
+            // A comparison asked for afresh starts with its entries closed.
+            state.view.clear();
             let selected_path = match state.source {
                 TagCompareSource::File => state.b_path.clone(),
                 TagCompareSource::EditingKit => state
@@ -1773,7 +1230,7 @@ impl Dialog for TagDiffState {
                 _ => None,
             };
             if let (Some(a), Some(b)) = (a, b) {
-                state.results = Some(comparison_results(&a.tag, b));
+                state.results = Some(comparison_results(b, &a.tag, &cx.model.kits[diff_kit].names));
                 state.error = None;
             } else if state.source == TagCompareSource::GitHead {
                 if let (Some(_), Some(path), Some(group)) = (a, current_path.clone(), group) {
@@ -1803,6 +1260,7 @@ impl Dialog for TagDiffState {
                 ) {
                     let tags_root = tags_root.to_path_buf();
                     let definitions_root = definitions_root.map(Path::to_path_buf);
+                    let names = cx.model.kits[diff_kit].names.clone();
                     run_tag_compare_git(cx, state, move || {
                         TagCompareGitUpdate::Revision(git_revision_comparison(
                             &tags_root,
@@ -1811,13 +1269,14 @@ impl Dialog for TagDiffState {
                             game,
                             definitions_root.as_deref(),
                             group,
+                            &names,
                         ))
                     });
                 }
             } else if let (Some(a), Some(group), Some(path)) = (a, group, selected_path) {
                 match crate::core::source::read_tag_at_path(&path, game, definitions_root, group) {
                     Ok(b) if b.group().tag == group => {
-                        state.results = Some(comparison_results(&a.tag, &b));
+                        state.results = Some(comparison_results(&b, &a.tag, &cx.model.kits[diff_kit].names));
                         state.error = None;
                     }
                     Ok(_) => {
@@ -1829,6 +1288,11 @@ impl Dialog for TagDiffState {
                 }
             }
             ctx.request_repaint();
+        }
+        if help {
+            cx.send(crate::app::help::HelpCommand::ShowDocSection(
+                crate::app::help::COMPARING_TAGS_HELP_SECTION,
+            ));
         }
         open
     }
@@ -1967,21 +1431,12 @@ mod tests {
     #[test]
     fn missing_tag_is_shown_as_added_or_removed() {
         let tag = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
-        let added = comparison_results_with_missing(None, Some(&tag));
-        assert_eq!(added.diffs[0].b, "added — tag");
-        assert_eq!(block_change_icon(&added.diffs[0]), Some(ButtonIcon::Add));
-        assert_eq!(added.reverse_diffs[0].a, "removed — tag");
-        assert_eq!(
-            block_change_icon(&added.reverse_diffs[0]),
-            Some(ButtonIcon::Remove)
-        );
-
-        let removed = comparison_results_with_missing(Some(&tag), None);
-        assert_eq!(removed.diffs[0].a, "removed — tag");
-        assert_eq!(
-            block_change_icon(&removed.diffs[0]),
-            Some(ButtonIcon::Remove)
-        );
+        let names = TagNameIndex::default();
+        let added = comparison_results_with_missing(None, Some(&tag), &names);
+        assert_eq!(added.shown(false).whole_tag, Some(DiffSide::After));
+        assert_eq!(added.shown(true).whole_tag, Some(DiffSide::Before));
+        let removed = comparison_results_with_missing(Some(&tag), None, &names);
+        assert_eq!(removed.shown(false).whole_tag, Some(DiffSide::Before));
     }
 
     #[test]
@@ -2047,8 +1502,7 @@ mod tests {
             comparison_kit_root: None,
             git_history: GitHistoryState::default(),
             error: None,
-            filters: TagDiffFilters::default(),
-            swapped: false,
+            view: DiffViewState::default(),
             results: None,
             git_pending: Some(2),
         });
@@ -2097,131 +1551,37 @@ mod tests {
     }
 
     #[test]
-    fn diff_filters_follow_which_columns_have_values() {
-        let row = |a: &str, b: &str| TagFieldDiff {
-            path: "field".to_owned(),
-            base_path: None,
-            a: a.to_owned(),
-            b: b.to_owned(),
-        };
-        let mut filters = TagDiffFilters::default();
-        assert!(show_diff(filters, &row("old", "new")));
-        assert!(show_diff(filters, &row("old", "")));
-        assert!(show_diff(filters, &row("", "new")));
-
-        filters.both = false;
-        assert!(!show_diff(filters, &row("old", "new")));
-        assert!(show_diff(filters, &row("old", "")));
-        assert!(show_diff(filters, &row("", "new")));
-
-        filters.current_only = false;
-        assert!(!show_diff(filters, &row("old", "")));
-        assert!(show_diff(filters, &row("", "new")));
-        filters.comparison_only = false;
-        assert!(!show_diff(filters, &row("", "new")));
+    fn numeric_changes_are_precise_and_signed() {
+        use std::cmp::Ordering;
+        assert_eq!(numeric_change("3", "4.5"), Some((Ordering::Greater, "+1.5".to_owned())));
+        assert_eq!(numeric_change("-2", "-3"), Some((Ordering::Less, "−1".to_owned())));
+        assert_eq!(numeric_change("0.2", "0.3"), Some((Ordering::Greater, "+0.1".to_owned())));
+        assert_eq!(numeric_change("1e-3", "2e-3"), Some((Ordering::Greater, "+0.001".to_owned())));
+        assert_eq!(numeric_change("0", "1e-16"), Some((Ordering::Greater, "+1e-16".to_owned())));
+        assert_eq!(numeric_change("1e2", "100"), None);
+        assert_eq!(numeric_change("", "3"), None);
+        assert_eq!(numeric_change("1", "NaN"), None);
+        assert_eq!(numeric_change("1 red", "2 blue"), None);
     }
 
+    /// Swapping shows the same comparison the other way round: an added
+    /// entry reads as removed.
     #[test]
-    fn numeric_delta_shows_precise_finite_numeric_changes() {
-        let row = |a: &str, b: &str| TagFieldDiff {
-            path: "field".to_owned(),
-            base_path: None,
-            a: a.to_owned(),
-            b: b.to_owned(),
-        };
-        assert_eq!(
-            numeric_delta(&row("3", "4.5")),
-            Some((Ordering::Greater, "1.5".to_owned()))
-        );
-        assert_eq!(
-            numeric_delta(&row("-2", "-3")),
-            Some((Ordering::Less, "1".to_owned()))
-        );
-        assert_eq!(
-            numeric_delta(&row("0.2", "0.3")),
-            Some((Ordering::Greater, "0.1".to_owned()))
-        );
-        assert_eq!(
-            numeric_delta(&row("1e-3", "2e-3")),
-            Some((Ordering::Greater, "0.001".to_owned()))
-        );
-        assert_eq!(
-            numeric_delta(&row("0", "1e-16")),
-            Some((Ordering::Greater, "1e-16".to_owned()))
-        );
-        assert_eq!(numeric_delta(&row("1e2", "100")), None);
-        assert_eq!(numeric_delta(&row("", "3")), None);
-        assert_eq!(numeric_delta(&row("1", "NaN")), None);
-        assert_eq!(numeric_delta(&row("1 red", "2 blue")), None);
-    }
-
-    #[test]
-    fn block_change_icons_only_mark_added_or_removed_elements() {
-        let row = |base_path: Option<&str>, a: &str, b: &str| TagFieldDiff {
-            path: "variants[0]".to_owned(),
-            base_path: base_path.map(str::to_owned),
-            a: a.to_owned(),
-            b: b.to_owned(),
-        };
-        assert_eq!(
-            block_change_icon(&row(None, "", "added — variant")),
-            Some(ButtonIcon::Add)
-        );
-        assert_eq!(
-            block_change_icon(&row(Some("variants[0]"), "removed — variant", "")),
-            Some(ButtonIcon::Remove)
-        );
-        assert_eq!(block_change_icon(&row(None, "", "field value")), None);
-        assert_eq!(
-            block_change_icon(&row(Some("variants[0]"), "variant", "variant")),
-            None
-        );
-    }
-
-    #[test]
-    fn swap_recomputes_block_changes_in_the_opposite_direction() {
+    fn swap_shows_an_added_entry_as_removed() {
         let a = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
         let mut b = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
         crate::core::document::apply::add_block_element(&mut b, "sound classes").unwrap();
-        let results = comparison_results(&a, &b);
-        assert!(
-            results
-                .diffs
-                .iter()
-                .any(|diff| block_change_icon(diff) == Some(ButtonIcon::Add))
-        );
-        assert!(
-            results
-                .reverse_diffs
-                .iter()
-                .any(|diff| block_change_icon(diff) == Some(ButtonIcon::Remove))
-        );
-    }
-
-    #[test]
-    fn swap_keeps_one_sided_filters_tied_to_the_same_tag() {
-        let filters = TagDiffFilters {
-            both: false,
-            current_only: true,
-            comparison_only: false,
+        let results = comparison_results(&a, &b, &TagNameIndex::default());
+        let side = |tree: &DiffTree| {
+            let DiffNode::Group(group) = &tree.nodes[0] else {
+                panic!("a block heading first");
+            };
+            let DiffNode::Entry(entry) = &group.children[0] else {
+                panic!("an entry under it");
+            };
+            entry.only_side()
         };
-        let swapped = filters_for_display(filters, true);
-        assert!(!swapped.current_only);
-        assert!(swapped.comparison_only);
-        let reverse_row = TagFieldDiff {
-            path: "field".to_owned(),
-            base_path: None,
-            a: String::new(),
-            b: "current value".to_owned(),
-        };
-        assert!(show_diff(swapped, &reverse_row));
-        assert_eq!(
-            numeric_delta(&TagFieldDiff {
-                a: "40".to_owned(),
-                b: "70".to_owned(),
-                ..reverse_row
-            }),
-            Some((Ordering::Greater, "30".to_owned()))
-        );
+        assert_eq!(side(results.shown(false)), Some(DiffSide::After));
+        assert_eq!(side(results.shown(true)), Some(DiffSide::Before));
     }
 }
