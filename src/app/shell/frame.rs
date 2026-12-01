@@ -10287,6 +10287,16 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+        // BABOON_SHOT_POSE turns Pose mode on, for its strip of tools.
+        if std::env::var_os("BABOON_SHOT_POSE").is_some() {
+            let id = h.app.model.kits[h.app.model.active].id;
+            let state = h.app.views[id].caches.model_previews.get_mut(&key).unwrap();
+            state.pose.on = true;
+            for _ in 0..30 {
+                h.frame(Vec::new());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         h.shoot(&dir.join(format!("model_{theme}.png")));
         // BABOON_SHOT_CLIP names an animation to play, by part of its name,
         // for a shot of the Animation Player's scrubber.

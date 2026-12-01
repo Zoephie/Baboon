@@ -495,14 +495,16 @@ pub(in crate::app::model_preview) fn draw_pose_tools(
             .on_hover_text("Keep the joints the physics model limits (shoulders, hips, elbows, knees, head) within their ragdoll limits")
             .clicked()
             .then(|| state.pose.limits = !state.pose.limits);
+        ui.separator();
     }
     use super::super::pose::GizmoMode;
-    for (mode, label, tip) in [
-        (GizmoMode::Move, "Move", "The selected joint's gizmo moves it: an arrow along one axis, a square within one plane"),
-        (GizmoMode::Rotate, "Rotate", "The selected joint's gizmo turns it: drag round a ring to turn it about that axis"),
-        (GizmoMode::Scale, "Scale", "The selected joint's gizmo scales it and what hangs below it, alike along every axis as the game's nodes scale: drag the circle outward to grow it, inward to shrink it"),
+    use crate::app::ui_kit::button_icons::{ButtonIcon, selectable_icon_text_button};
+    for (mode, icon, label, tip) in [
+        (GizmoMode::Move, ButtonIcon::ToolMove, "Move", "The selected joint's gizmo moves it: an arrow along one axis, a square within one plane"),
+        (GizmoMode::Rotate, ButtonIcon::ToolRotate, "Rotate", "The selected joint's gizmo turns it: drag round a ring to turn it about that axis"),
+        (GizmoMode::Scale, ButtonIcon::ToolScale, "Scale", "The selected joint's gizmo scales it and what hangs below it, alike along every axis as the game's nodes scale: drag the circle outward to grow it, inward to shrink it"),
     ] {
-        if ui.selectable_label(state.pose.gizmo == mode, label).on_hover_text(tip).clicked() {
+        if selectable_icon_text_button(ui, icon, label, state.pose.gizmo == mode).on_hover_text(tip).clicked() {
             state.pose.gizmo = mode;
         }
     }
@@ -529,9 +531,12 @@ pub(in crate::app::model_preview) fn draw_pose_tools(
                 state.pose.local = local;
             }
         }
+    }
+    // A line before Reset pose only when it shows, so none ends the strip.
+    let posed = state.pose.is_posed() || !state.pose.pins.is_empty();
+    if posed {
         ui.separator();
     }
-    let posed = state.pose.is_posed() || !state.pose.pins.is_empty();
     if posed && ui.button("Reset pose").on_hover_text("Undo every joint posed, scaled or pinned by hand").clicked() {
         state.pose.reset();
     }
