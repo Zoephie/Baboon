@@ -6273,6 +6273,41 @@ mod tests {
         }
     }
 
+    /// The Material Editor always shows a shader Simplified, with no tabs to
+    /// change it, and leaves the shader pages' choice (Classic, here) alone.
+    #[test]
+    fn the_material_editor_is_always_simplified() {
+        let mut h = Harness::new();
+        h.app.model.prefs.shader_grid_classic = true;
+        let kit = crate::app::loose_fixture::LooseKit::new("material_editor_simplified", "halo3_mcc");
+        kit.write_mcc("objects\\smoke", "render_model", |_| {});
+        kit.write_mcc("shaders\\smoke", "shader", |_| {});
+        kit.install(&mut h.app);
+        let model = kit.open(&mut h.app, "objects\\smoke.render_model");
+        let shader = kit.key("shaders\\smoke.shader");
+        let id = h.app.model.kits[h.app.model.active].id;
+        h.app.views[id].caches.model_previews.insert(
+            model.clone(),
+            crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test(
+                &model,
+                &[(b"rmsh", "shaders\\smoke")],
+            ),
+        );
+        idle(&mut h);
+        h.click("Materials", 0);
+        idle(&mut h);
+        h.click("None", 0);
+        idle(&mut h);
+        let smoke = h.painted_rects.iter().filter(|(text, _)| text.trim() == "smoke").map(|(_, rect)| *rect).next_back().unwrap();
+        h.click_at(smoke.center());
+        frames_until(&mut h, "the shader to open", |h| h.app.model.kits[0].parsed_tags.contains_key(&shader));
+        idle(&mut h);
+        assert!(!h.painted_contains("Default Value"), "no Default column: {:?}", h.painted);
+        assert!(!h.painted_contains("Override Value"), "no column header: {:?}", h.painted);
+        assert!(!h.painted.iter().any(|text| text.trim() == "Classic"), "no view tabs: {:?}", h.painted);
+        assert!(h.app.model.prefs.shader_grid_classic, "the shader pages keep Classic");
+    }
+
     /// The Material Editor is the sidebar's Materials card, after
     /// Permutations and before Weapons, closed at first. Opened, it shows its
     /// dropdown alone, on "None", holding nothing; a material picked, it
@@ -9738,6 +9773,63 @@ mod tests {
             h.frame(Vec::new());
         }
         h.shoot(&dir.join("app_banshee_model_with_imposter.png"));
+    }
+
+    /// A shader page in its Simplified and Classic views, as
+    /// `shader_simplified.png` and `shader_classic.png` in `BABOON_APP_SHOTS`.
+    /// `BLAM_TEST_H2EK` names the kit's tags (any game's, with
+    /// `BABOON_SHOT_GAME`), and `BABOON_SHOT_TAG` the shader.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+    fn app_shots_of_a_shader_page() {
+        let (Some(dir), Ok(root), Ok(tag)) = (
+            std::env::var_os("BABOON_APP_SHOTS"),
+            std::env::var("BLAM_TEST_H2EK"),
+            std::env::var("BABOON_SHOT_TAG"),
+        ) else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let dir = std::path::PathBuf::from(dir);
+        let game = std::env::var("BABOON_SHOT_GAME")
+            .map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
+        let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
+        let mut h = Harness::recording();
+        h.app.model.prefs.follow_system_theme = false;
+        h.app.model.prefs.dark_mode = std::env::var_os("BABOON_SHOT_DARK").is_some();
+        h.frame(Vec::new());
+        let entries = install_kit_subtree(&mut h, &root, game, &subtree);
+        let wanted = tag.replace('/', "\\").to_ascii_lowercase();
+        let key = entries
+            .iter()
+            .find(|entry| entry.display_path.replace('/', "\\").to_ascii_lowercase().ends_with(&wanted))
+            .unwrap_or_else(|| panic!("{tag} is not in the kit"))
+            .key
+            .clone();
+        h.app.select_entry(key, h.ctx.clone());
+        frames_until(&mut h, "the shader page", |h| h.painted.iter().any(|text| text == "Classic"));
+        settle(&mut h, 30);
+        // BABOON_SHOT_SCROLL scrolls the page down by that many points first.
+        let scroll = std::env::var("BABOON_SHOT_SCROLL").ok().map(|points| points.parse::<f32>().unwrap());
+        let scroll_down = |h: &mut Harness| {
+            if let Some(points) = scroll {
+                h.frame(vec![pointer_at(egui::pos2(1000.0, 700.0))]);
+                h.frame(vec![egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Unknown,
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -points),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+                settle(h, 30);
+            }
+        };
+        scroll_down(&mut h);
+        h.shoot(&dir.join("shader_simplified.png"));
+        h.click("Classic", 0);
+        settle(&mut h, 30);
+        h.shoot(&dir.join("shader_classic.png"));
     }
 
     /// The Help window on each of its tabs, as PNGs in `BABOON_APP_SHOTS`.

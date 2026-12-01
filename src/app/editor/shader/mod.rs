@@ -307,6 +307,25 @@ pub(in crate::app) fn shader_type_has_material_row(group_tag: u32) -> bool {
     )
 }
 
+impl ShaderEditorModel {
+    /// Whether a template marks any of the shader's rows, so the Simplified
+    /// grid keeps a strip for the mark.
+    fn has_template_marks(&self) -> bool {
+        let marks = |template: Option<&RowTemplate>| {
+            template.is_some_and(|mark| mark.lock_toggle.is_none() && (mark.supplies || mark.locked))
+        };
+        (self.has_material_row && self.materials.iter().any(|material| material.inherited.is_some()))
+            || self.categories.iter().any(|category| marks(category.template.as_ref()))
+            || self
+                .top_rows
+                .iter()
+                .chain(&self.template_rows)
+                .chain(self.sections.iter().flat_map(|section| &section.rows))
+                .chain(self.unused_parameters.iter().flat_map(|unused| &unused.rows))
+                .any(|row| marks(row.template.as_ref()))
+    }
+}
+
 pub(in crate::app) struct ShaderEditorCategory {
     index: usize,
     name: String,

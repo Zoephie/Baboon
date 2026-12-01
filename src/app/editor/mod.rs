@@ -99,6 +99,12 @@ pub(super) fn draw_tag(
     if is_model {
         draw_model_tag_panel_tabs(ui, model_preview, entry.group_tag);
     }
+    // A shader page's view: Simplified (one Value column) or Classic
+    // (Default and Override columns). Not in the Material Editor, which is
+    // always Simplified.
+    if own_pane && is_shaderish && uses_shader_grid(entry, &bundled_group_hierarchy(edit.game)) {
+        draw_shader_view_tabs(ui, &mut edit.shader_grid_classic);
+    }
     ui.add_space(6.0);
 
     if is_model && model_preview.active_tab == ModelTagPanelTab::ModelPreview {
@@ -145,6 +151,26 @@ fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState,
         preview_panel_title(group_tag),
         ButtonIcon::RenderModel,
     );
+}
+
+/// The Simplified | Classic tabs over a shader page, where a model page has
+/// Tag Fields | Model Preview.
+fn draw_shader_view_tabs(ui: &mut Ui, classic: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if view_text_tab_button(ui, "Simplified", !*classic)
+            .on_hover_text("One Value column: values left at their default show it dimmed, ready to change.")
+            .clicked()
+        {
+            *classic = false;
+        }
+        if view_text_tab_button(ui, "Classic", *classic)
+            .on_hover_text("Default Value and Override Value columns side by side.")
+            .clicked()
+        {
+            *classic = true;
+        }
+    });
 }
 
 pub(in crate::app) fn draw_preview_panel_toggle<T: Copy + PartialEq>(
@@ -299,6 +325,7 @@ fn draw_tag_fields_scroll(
         // cells are editable inline; when the grid can't be built it falls
         // back to the standard editable field tree (inside draw_material_tag).
         let is_shader = uses_shader_grid(entry, &bundled_group_hierarchy(edit.game));
+        set_shader_grid_simplified(ui.ctx(), !edit.shader_grid_classic);
         let scope = (edit.view_scope, "fields");
         let mut contents = |ui: &mut Ui| {
             scroll_during_drag(ui);

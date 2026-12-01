@@ -162,6 +162,11 @@ impl EditDraft {
         }
     }
 
+    /// Show the value the draft started from again, as after an Escape.
+    pub(in crate::app) fn restore_baseline(&mut self) {
+        self.text = self.baseline.clone();
+    }
+
     pub(in crate::app) fn set_clean(&mut self, value: impl Into<String>) {
         let value = value.into();
         self.text = value.clone();
@@ -591,6 +596,9 @@ pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) hud_message_usage: super::hud_messages::HudMessageUsage,
     pub(in crate::app) string_list_checkboxes: bool,
     pub(in crate::app) string_list_wrap_text: bool,
+    /// Shader pages draw the Classic grid, with Default and Override columns,
+    /// rather than the Simplified one. The tabs over a shader page set it.
+    pub(in crate::app) shader_grid_classic: bool,
     pub(in crate::app) string_list_help_requested: bool,
     /// The Sound Player's About was pressed.
     pub(in crate::app) sound_help_requested: bool,
@@ -843,6 +851,7 @@ impl<'a> FieldEditContext<'a> {
             hud_message_usage: Default::default(),
             string_list_checkboxes: false,
             string_list_wrap_text: false,
+            shader_grid_classic: false,
             string_list_help_requested: false,
             sound_help_requested: false,
             string_row_document: None,

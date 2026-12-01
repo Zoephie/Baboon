@@ -439,6 +439,7 @@ pub(in crate::app) fn draw_tag_body(
         show_block_sizes: cx.model.prefs.show_block_sizes,
         string_list_checkboxes: cx.model.prefs.string_list_checkboxes,
         string_list_wrap_text: cx.model.prefs.string_list_wrap_text,
+        shader_grid_classic: cx.model.prefs.shader_grid_classic,
         string_list_help_requested: false,
         sound_help_requested: false,
         string_row_document: Some(string_row_clipboard::RowDocument { kit: kit_id, key: key.clone(), id: doc.id }),
@@ -563,6 +564,13 @@ pub(in crate::app) fn draw_tag_body(
             kit.generation,
             view.caches.render_method_epoch.wrapping_add(open_render_methods),
         );
+        // The Material Editor draws a shader in the Model Preview's sidebar,
+        // always Simplified, and leaves the shader pages' choice alone.
+        let own_pane = live_preview.is_none();
+        let shader_grid_classic = edit_context.shader_grid_classic;
+        if !own_pane {
+            edit_context.shader_grid_classic = false;
+        }
         draw_tag(
             ui,
             &doc.tag,
@@ -580,9 +588,12 @@ pub(in crate::app) fn draw_tag_body(
             model_preview,
             &mut model_setup_width,
             cx.model.prefs.expert_mode,
-            live_preview.is_none(),
+            own_pane,
             &mut edit_context,
         );
+        if !own_pane {
+            edit_context.shader_grid_classic = shader_grid_classic;
+        }
         if crate::app::editor::string_list::supports_group(entry.group_tag) {
             if edit_context.string_list_help_requested {
                 cx.send(crate::app::help::HelpCommand::ShowDocSection(crate::app::help::STRING_EDITOR_HELP_SECTION));
@@ -596,6 +607,10 @@ pub(in crate::app) fn draw_tag_body(
                 let wrap = edit_context.string_list_wrap_text;
                 cx.edit_prefs(move |prefs| prefs.string_list_wrap_text = wrap);
             }
+        }
+        if edit_context.shader_grid_classic != cx.model.prefs.shader_grid_classic {
+            let classic = edit_context.shader_grid_classic;
+            cx.edit_prefs(move |prefs| prefs.shader_grid_classic = classic);
         }
         if model_preview.perspective != model_preview_perspective {
             let perspective = model_preview.perspective;

@@ -143,6 +143,8 @@ pub(in crate::app) enum ButtonIcon {
     Sort,
     Stop,
     Tag,
+    /// A shader template's mark beside a value it supplies or locks.
+    Template,
     /// Pose mode's gizmo tools.
     ToolMove,
     ToolRotate,
@@ -267,6 +269,7 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
         ButtonIcon::Sort => include_root_str!("assets/Button Icons/Sort.svg"),
         ButtonIcon::Stop => include_root_str!("assets/Button Icons/Stop.svg"),
         ButtonIcon::Tag => include_root_str!("assets/Button Icons/Tag.svg"),
+        ButtonIcon::Template => include_root_str!("assets/Button Icons/Template.svg"),
         ButtonIcon::ToolMove => include_root_str!("assets/Button Icons/tool-move.svg"),
         ButtonIcon::ToolRotate => include_root_str!("assets/Button Icons/tool-rotate.svg"),
         ButtonIcon::ToolScale => include_root_str!("assets/Button Icons/tool-scale.svg"),
@@ -1426,6 +1429,7 @@ mod tests {
             ButtonIcon::Sort,
             ButtonIcon::Stop,
             ButtonIcon::Tag,
+            ButtonIcon::Template,
             ButtonIcon::ToolMove,
             ButtonIcon::ToolRotate,
             ButtonIcon::ToolScale,
