@@ -56,27 +56,51 @@ impl Dialog for HelpWindow {
             .constrain_to(window_work_area(ctx))
             .id(id)
             .order(order)
+            .title_bar(false)
             .collapsible(false)
             .resizable(true)
             .constrain(true)
-            .open(&mut open)
             .default_size(window_size(ctx, Vec2::new(780.0, 560.0), true))
             .min_size(window_size(ctx, Vec2::new(520.0, 360.0), true))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.tab, HelpPanelTab::About, "About");
-                    ui.selectable_value(&mut self.tab, HelpPanelTab::Doc, "Doc");
-                    ui.selectable_value(&mut self.tab, HelpPanelTab::Tutorials, "Tutorials");
-                    ui.selectable_value(&mut self.tab, HelpPanelTab::ScriptDoc, "Script Doc");
-                    ui.selectable_value(
-                        &mut self.tab,
-                        HelpPanelTab::TagCompat,
-                        "Tag Compatibility",
-                    );
-                    ui.selectable_value(&mut self.tab, HelpPanelTab::MapNames, "Map Names");
-                });
-                ui.separator();
-                ui.add_space(8.0);
+                crate::app::search::draw_icon_window_header(ui, "Baboon Help", ButtonIcon::About, &mut open);
+                // The view tabs Tag Fields and Model Preview use, text only;
+                // they scroll sideways when the window is narrower than them.
+                ScrollArea::horizontal()
+                    .id_salt("help_tabs_scroll")
+                    .max_height(BUTTON_ICON_SIZE + 20.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            for (tab, label) in [
+                                (HelpPanelTab::About, "About"),
+                                (HelpPanelTab::Doc, "Doc"),
+                                (HelpPanelTab::Tutorials, "Tutorials"),
+                                (HelpPanelTab::ScriptDoc, "Script Doc"),
+                                (HelpPanelTab::TagCompat, "Tag Compatibility"),
+                                (HelpPanelTab::MapNames, "Map Names"),
+                            ] {
+                                if crate::app::editor::view_text_tab_button(ui, label, self.tab == tab).clicked() {
+                                    self.tab = tab;
+                                }
+                            }
+                        });
+                    });
+                // A rule under the tabs across the whole window. A side
+                // panel meets it; other pages keep a gap.
+                let margin = ui.spacing().window_margin;
+                ui.add_space(-ui.spacing().item_spacing.y);
+                let (rule, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), egui::Sense::hover());
+                ui.painter().hline(
+                    (rule.left() - f32::from(margin.left))..=(rule.right() + f32::from(margin.right)),
+                    rule.center().y,
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                );
+                ui.add_space(-ui.spacing().item_spacing.y);
+                if !matches!(self.tab, HelpPanelTab::Doc | HelpPanelTab::Tutorials | HelpPanelTab::MapNames) {
+                    ui.add_space(8.0);
+                }
                 match self.tab {
                     HelpPanelTab::About => draw_about_tab(ui),
                     HelpPanelTab::Doc => draw_doc_tab(ui, &self.docs, &mut self.doc_section, &mut self.doc_reveal_selection),
@@ -621,19 +645,28 @@ fn draw_about_tab(ui: &mut Ui) {
     ui.hyperlink_to(BABOON_GITHUB_URL, BABOON_GITHUB_URL);
 }
 
-fn help_sidebar<R>(ui: &mut Ui, size: Vec2, contents: impl FnOnce(&mut Ui) -> R) -> R {
+/// A page's side navigation. Its fill runs out over the window's padding to
+/// the window's left and bottom edges, so the panel fills its side of the
+/// window, the bottom-left corner rounded as the window's is.
+pub(super) fn help_sidebar<R>(ui: &mut Ui, size: Vec2, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let margin = ui.spacing().window_margin;
+    let corner = ui.visuals().window_corner_radius.sw;
     ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
-        Frame::NONE.fill(left_panel())
-            .inner_margin(egui::Margin { left: 8, right: 8, top: 6, bottom: 6 })
+        let mut fill = egui::Rect::from_min_size(ui.max_rect().min, size);
+        fill.min.x -= f32::from(margin.left);
+        fill.max.y += f32::from(margin.bottom);
+        ui.painter().rect_filled(fill, egui::CornerRadius { sw: corner, ..Default::default() }, left_panel());
+        Frame::NONE
+            .inner_margin(egui::Margin { left: 0, right: 8, top: 8, bottom: 6 })
             .show(ui, |ui| {
-                ui.set_width((size.x - 16.0).max(0.0));
-                ui.set_min_height((size.y - 12.0).max(0.0));
+                ui.set_width((size.x - 8.0).max(0.0));
+                ui.set_min_height((size.y - 14.0).max(0.0));
                 contents(ui)
             }).inner
     }).inner
 }
 
-fn help_sidebar_button(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
+pub(super) fn help_sidebar_button(ui: &mut Ui, selected: bool, label: &str) -> egui::Response {
     ui.add(egui::Button::selectable(selected, label).right_text("").wrap()
         .min_size(Vec2::new(ui.available_width(), BUTTON_HEIGHT)))
 }
@@ -661,9 +694,11 @@ fn draw_doc_tab(ui: &mut Ui, docs: &HelpDocsState, selected: &mut Option<String>
             ui, Vec2::new(sidebar_width, available.y),
             |ui| {
                 ui.label(RichText::new("Sections").color(subtle_dark()).strong());
-                ui.add_space(4.0);
+                ui.add_space(2.0);
                 ScrollArea::vertical().id_salt("documentation_sidebar")
                     .auto_shrink([false, false]).show(ui, |ui| {
+                        // Room for the first button's hover outline, which the list clips.
+                        ui.add_space(2.0);
                         for section in &tab.sections {
                             let active = selected.as_deref() == Some(section.title.as_str());
                             let response = help_sidebar_button(ui, active, &section.title);
@@ -673,13 +708,15 @@ fn draw_doc_tab(ui: &mut Ui, docs: &HelpDocsState, selected: &mut Option<String>
                     });
             },
         );
-        ui.separator();
+        ui.add_space(8.0);
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), available.y),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
                 ScrollArea::vertical().id_salt(("help documentation", selected.as_deref()))
                     .auto_shrink([false, false]).show(ui, |ui| {
+                        // Clear of the rule under the tabs.
+                        ui.add_space(10.0);
                         if let Some(section) = tab.sections.iter().find(|section| Some(section.title.as_str()) == selected.as_deref()) {
                             doc_section(ui, section);
                         }
@@ -702,11 +739,13 @@ fn draw_tutorials_tab(
             ui, Vec2::new(190.0, available.y),
             |ui| {
                 ui.label(RichText::new("Games").color(subtle_dark()).strong());
-                ui.add_space(4.0);
+                ui.add_space(2.0);
                 ScrollArea::vertical()
                     .id_salt("tutorial_game_sidebar")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        // Room for the first button's hover outline, which the list clips.
+                        ui.add_space(2.0);
                         for shortcut in EDITING_KIT_SHORTCUTS {
                             if help_sidebar_button(
                                     ui,
@@ -721,11 +760,13 @@ fn draw_tutorials_tab(
                     });
             },
         );
-        ui.separator();
+        ui.add_space(8.0);
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), available.y),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
+                // Clear of the rule under the tabs.
+                ui.add_space(10.0);
                 ui.heading(RichText::new(game_display_name(selected_game)).color(text_dark()));
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {

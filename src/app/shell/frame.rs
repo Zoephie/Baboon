@@ -9743,6 +9743,33 @@ mod tests {
     /// values, an added entry, a removed one and a move. With
     /// `BABOON_APP_SHOTS` naming a folder for the pictures and
     /// `BLAM_TEST_H3EK` the kit's tags.
+    /// The Help window on each of its tabs, as PNGs in `BABOON_APP_SHOTS`.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    #[ignore = "writes pictures; run with BABOON_APP_SHOTS"]
+    fn app_shots_of_the_help_window() {
+        let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        for (tab, name) in [
+            (HelpPanelTab::About, "about"),
+            (HelpPanelTab::Doc, "doc"),
+            (HelpPanelTab::Tutorials, "tutorials"),
+            (HelpPanelTab::ScriptDoc, "script_doc"),
+            (HelpPanelTab::TagCompat, "tag_compat"),
+            (HelpPanelTab::MapNames, "map_names"),
+        ] {
+            let mut h = Harness::recording();
+            h.frame(Vec::new());
+            h.app.dialogs.open(HelpWindow::new(&h.app.help, tab));
+            for _ in 0..6 {
+                h.frame(Vec::new());
+            }
+            h.shoot(&dir.join(format!("help_{name}.png")));
+        }
+    }
+
     #[cfg(any(target_os = "macos", windows))]
     #[test]
     #[ignore = "writes pictures; run with BABOON_APP_SHOTS and BLAM_TEST_H3EK"]
