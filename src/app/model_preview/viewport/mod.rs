@@ -131,7 +131,17 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
         .and_then(|pointer| {
             // Whatever is shown, render, collision or physics: the nearest.
             let batches = [frame.visible_batches.as_slice(), &frame.overlay_batches].concat();
-            inspect::face_under(&frame.preview, &batches, &camera, skinning_rows, pointer, !frame.show_backfaces)
+            inspect::face_under_cached(
+                ui,
+                response.id.with("inspect"),
+                data.mesh_id,
+                &frame.preview,
+                &batches,
+                &camera,
+                skinning_rows,
+                pointer,
+                !frame.show_backfaces,
+            )
         });
     painter.add(egui::PaintCallback {
         rect,

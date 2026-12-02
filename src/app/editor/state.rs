@@ -779,7 +779,9 @@ type RowPlace = Option<(f32, f32)>;
 #[derive(Clone, Copy, PartialEq)]
 struct FindMarksKey {
     revision: u64,
-    occurrences: (usize, usize),
+    /// The matches by what they are, not where they are kept: a new list
+    /// can land where an old one was.
+    occurrences: u64,
     content_height: f32,
     track_height: f32,
 }
@@ -998,7 +1000,16 @@ impl RowHeights {
     ) -> &[(f32, f32)] {
         let key = FindMarksKey {
             revision: self.revision,
-            occurrences: (occurrences.as_ptr() as usize, occurrences.len()),
+            occurrences: {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                for occurrence in occurrences {
+                    occurrence.tag_key.hash(&mut hasher);
+                    occurrence.field_path.hash(&mut hasher);
+                    occurrence.range.hash(&mut hasher);
+                }
+                hasher.finish()
+            },
             content_height,
             track_height,
         };

@@ -1215,7 +1215,6 @@ mod tests {
         }
     }
 
-    /// Where `text` is drawn, if it is.
     /// The Campaign Evolved picker draws only the rows in view, finds its
     /// matches once per search, and picks the row clicked.
     #[test]
@@ -1306,6 +1305,7 @@ mod tests {
         assert_eq!(picked.as_deref(), Some(entry_reference_input(&entries[1000]).as_str()));
     }
 
+    /// Where `text` is drawn, if it is.
     fn drawn_at(output: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
         output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(shown) if shown.galley.text() == text => Some(shown.pos + shown.galley.size() * 0.5),

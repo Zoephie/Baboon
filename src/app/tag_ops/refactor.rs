@@ -1174,7 +1174,8 @@ pub(in crate::app) fn copy_items_to_free_targets(
     }
     context.control.begin_apply()?;
     send_folder_refactor_progress(tx, label, "Copying items", None);
-    // What this copy made, removed again if a later item fails.
+    // What this copy made, folders it had to create included, removed
+    // again if anything after fails.
     let mut made: Vec<PathBuf> = Vec::new();
     let copy_all = (|| -> Result<(), String> {
         for (source, target) in roots {
@@ -1183,6 +1184,11 @@ pub(in crate::app) fn copy_items_to_free_targets(
                 copy_folder_recursive_progress(source, target, label, tx)?;
             } else {
                 if let Some(parent) = target.parent() {
+                    // The outermost folder that is not there yet: removing
+                    // it takes every one made under it.
+                    if let Some(new) = parent.ancestors().take_while(|folder| !folder.exists()).last() {
+                        made.push(new.to_path_buf());
+                    }
                     fs::create_dir_all(parent)
                         .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
                 }
@@ -1193,11 +1199,14 @@ pub(in crate::app) fn copy_items_to_free_targets(
         }
         Ok(())
     })();
-    if let Err(error) = copy_all {
+    let undo = |error: String| {
         for path in made.iter().rev() {
             let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
         }
-        return Err(format!("{error}; no files changed"));
+        format!("{error}; no files changed")
+    };
+    if let Err(error) = copy_all {
+        return Err(undo(error));
     }
     send_folder_refactor_progress(tx, label, "Rewriting copied references", None);
     let rewrite_source = TagSource::LooseFolder {
@@ -1215,10 +1224,12 @@ pub(in crate::app) fn copy_items_to_free_targets(
         label,
         tx,
         dependency_schema_path.as_deref(),
-    )?;
+    )
+    // Only the copies were rewritten, so taking them away undoes it all.
+    .map_err(undo)?;
 
     send_folder_refactor_progress(tx, label, "Refreshing browser", None);
-    let tree = crate::core::source::build_folder_directory_tree(root).map_err(|e| e.to_string())?;
+    let tree = crate::core::source::build_folder_directory_tree(root).map_err(|e| undo(e.to_string()))?;
     let all_entries = merge_refactored_entries(existing_all_entries, &old_entries, &new_entries, false);
     let mut reverse_dependencies = existing_reverse_dependencies;
     if let Some(index) = reverse_dependencies.as_mut() {

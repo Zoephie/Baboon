@@ -116,6 +116,79 @@ pub(in crate::app::model_preview) fn face_under(
     nearest.map(|(_, face)| face)
 }
 
+/// What a pick was made against: the mesh, the batches drawn, the view,
+/// the pose (hashed) and the pointer. The same again finds the same face.
+#[derive(Clone, PartialEq)]
+struct PickKey {
+    mesh: u64,
+    batches: Vec<usize>,
+    view: [u32; 12],
+    perspective: bool,
+    cull_backs: bool,
+    pointer: Pos2,
+    pose: u64,
+}
+
+/// The last pick, its key, and when it was made.
+#[derive(Clone)]
+struct LastPick {
+    key: PickKey,
+    face: Option<InspectedFace>,
+    at: f64,
+}
+
+/// How often a moving pose is picked again while the pointer and view stay
+/// put: an animation repaints every frame, but its outline needs no more.
+const POSE_REPICK_SECONDS: f64 = 0.1;
+
+/// [`face_under`], made again only when something it depends on changed:
+/// a still pointer over a still model costs nothing, and a playing
+/// animation repicks a few times a second rather than every frame.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app::model_preview) fn face_under_cached(
+    ui: &Ui,
+    id: egui::Id,
+    mesh: u64,
+    preview: &RenderModelPreview,
+    batches: &[usize],
+    camera: &PreviewCamera,
+    rows: Option<&[[f32; 4]]>,
+    pointer: Pos2,
+    cull_backs: bool,
+) -> Option<InspectedFace> {
+    use std::hash::{Hash, Hasher};
+    let mut pose = std::collections::hash_map::DefaultHasher::new();
+    for row in rows.unwrap_or_default() {
+        row.map(f32::to_bits).hash(&mut pose);
+    }
+    let rect = camera.rect;
+    let key = PickKey {
+        mesh,
+        batches: batches.to_vec(),
+        view: [
+            rect.min.x, rect.min.y, rect.max.x, rect.max.y,
+            camera.center[0], camera.center[1], camera.center[2],
+            camera.radius, camera.depth_radius, camera.yaw, camera.pitch, camera.scale,
+        ]
+        .map(f32::to_bits),
+        perspective: camera.perspective,
+        cull_backs,
+        pointer,
+        pose: pose.finish(),
+    };
+    let now = ui.input(|input| input.time);
+    let last: Option<LastPick> = ui.data(|data| data.get_temp(id));
+    if let Some(last) = &last {
+        let only_posed = PickKey { pose: key.pose, ..last.key.clone() } == key;
+        if last.key == key || (only_posed && now - last.at < POSE_REPICK_SECONDS) {
+            return last.face;
+        }
+    }
+    let face = face_under(preview, batches, camera, rows, pointer, cull_backs);
+    ui.data_mut(|data| data.insert_temp(id, LastPick { key, face, at: now }));
+    face
+}
+
 /// `point`'s weights over the corners of the triangle `a b c`, twice whose
 /// signed area is `area`, or `None` outside it.
 fn barycentric(point: Pos2, a: Pos2, b: Pos2, c: Pos2, area: f32) -> Option<[f32; 3]> {
@@ -341,6 +414,38 @@ mod tests {
             let far = face_under(&preview, &[0], &camera, None, egui::pos2(100.0, 100.0), false);
             assert_eq!(far.map(|face| face.batch), Some(0));
         }
+    }
+
+    #[test]
+    fn a_pick_is_kept_until_what_it_was_made_against_changes() {
+        let preview = two_squares();
+        // Nothing to pick in this one: a pick that comes back anyway was kept.
+        let mut empty = two_squares();
+        empty.indices.clear();
+        let camera = camera(false);
+        let context = egui::Context::default();
+        let id = egui::Id::NULL.with("inspect");
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let moved = [[1.0, 0.0, 0.0, 0.5], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let pick = |time: f64, preview: &RenderModelPreview, rows: &[[f32; 4]], pointer: Pos2| {
+            let mut found = None;
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let mut output = context.run_ui(input, |ui| {
+                found = face_under_cached(ui, id, 1, preview, &[0, 1], &camera, Some(rows), pointer, false);
+            });
+            output.textures_delta.clear();
+            found.map(|face| face.batch)
+        };
+        let middle = egui::pos2(100.0, 100.0);
+        assert_eq!(pick(1.0, &preview, &identity, middle), Some(1));
+        // The same pointer, view and pose: the last pick stands.
+        assert_eq!(pick(1.02, &empty, &identity, middle), Some(1));
+        // A pose moving under a still pointer is picked again only now and then.
+        assert_eq!(pick(1.05, &empty, &moved, middle), Some(1));
+        assert_eq!(pick(1.2, &empty, &moved, middle), None);
+        // The pointer moved: picked again at once.
+        assert_eq!(pick(1.21, &preview, &moved, egui::pos2(101.0, 100.0)), Some(1));
+        assert_eq!(pick(1.22, &empty, &moved, middle), None);
     }
 
     #[test]
