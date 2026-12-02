@@ -332,7 +332,7 @@ impl Dialog for FindWindow {
                         run_selection |= icon_text_button(ui, ButtonIcon::Find, "Find", enabled)
                             .on_hover_text(hint).on_disabled_hover_text(hint).clicked();
                     }
-                    if ui.add_enabled_ui(!manual || find.filter_run.as_ref().is_some_and(|run| run.kit == cx.model.active_kit_id()), |ui| selectable_icon_text_button(
+                    if ui.add_enabled_ui(!manual || find.filter_run.as_ref().is_some_and(|run| run.kit == cx.model.active_kit_id()), |ui| toggle_icon_text_button(
                         ui,
                         ButtonIcon::Filter,
                         "Filter Results",

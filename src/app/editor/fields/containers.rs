@@ -237,7 +237,7 @@ fn draw_fields_with_docs_inner(
         // A row wholly out of view stands in as the space it took last time.
         if let Some((height, trailing_gap)) = edit
             .row_heights
-            .as_deref()
+            .as_deref_mut()
             .and_then(|heights| heights.skip(ui, &field_path))
         {
             // Allocated like a row, so the spacing after it lies outside what
@@ -249,6 +249,9 @@ fn draw_fields_with_docs_inner(
             continue;
         }
         let top = ui.cursor().min.y;
+        if let Some(heights) = edit.row_heights.as_deref_mut() {
+            heights.enter(&field_path, top);
+        }
         // Resolve a block-index field's target block (sibling or ancestor) for
         // the element dropdown; `None` falls back to the numeric editor.
         let root = edit.root;

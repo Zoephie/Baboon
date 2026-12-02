@@ -11321,6 +11321,53 @@ mod tests {
         assert_eq!(find.active, Some(1), "still on the match stepped to");
     }
 
+    /// While Find's box holds text, the tag pane's scroll bar marks where
+    /// its matches are, the active one in its own colour; not while Find
+    /// filters the fields, nor once it closes.
+    #[test]
+    fn find_marks_its_matches_along_the_tag_scroll_bar() {
+        let mut h = Harness::recording();
+        let tag = fixture::new_tag("scenario");
+        pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
+        fixture::open_document(&mut h.app, SCENARIO, tag);
+        settle(&mut h, 3);
+        let marks = |h: &Harness, color: egui::Color32| -> Vec<egui::Rect> {
+            h.recording.as_ref().unwrap().shapes.iter().filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == color && rect.rect.height() > 0.0 => Some(rect.rect),
+                _ => None,
+            }).collect()
+        };
+        assert!(marks(&h, search_match_bg()).is_empty(), "no marks before Find");
+        h.app.open_find();
+        settle(&mut h, 2);
+        h.frame(vec![egui::Event::Text("name".to_owned())]);
+        frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
+        assert!(!h.app.search.find.occurrences.is_empty(), "matches to mark");
+        settle(&mut h, 3);
+        let found = marks(&h, search_match_bg());
+        let bar = h.ctx.global_style().spacing.scroll.bar_width;
+        assert!(!found.is_empty(), "marks drawn");
+        for mark in &found {
+            assert_eq!(mark.width(), bar, "marks span the bar");
+            assert!(mark.height() >= 2.0, "marks are at least two points tall: {mark:?}");
+        }
+        let right = found[0].right();
+        assert!(found.iter().all(|mark| mark.right() == right), "all on one bar");
+        let active = marks(&h, search_active_match_bg());
+        assert_eq!(active.len(), 1, "the active match: {active:?}");
+        assert_eq!(active[0].right(), right);
+
+        h.app.search.find.filter_results = true;
+        settle(&mut h, 3);
+        assert!(marks(&h, search_match_bg()).iter().all(|mark| mark.right() != right), "none while filtering");
+        h.app.search.find.filter_results = false;
+        settle(&mut h, 3);
+        assert!(!marks(&h, search_match_bg()).is_empty());
+        h.app.search.find.close();
+        settle(&mut h, 3);
+        assert!(marks(&h, search_match_bg()).iter().all(|mark| mark.right() != right), "none once Find closes");
+    }
+
     /// How Find feels on a large scenario: frame times with Find closed,
     /// open and showing matches, and for each keystroke of a query, its own
     /// frame, the slowest frame until its results are in, and how long they

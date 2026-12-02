@@ -690,6 +690,22 @@ pub(in crate::app) fn selectable_icon_text_button(
     selectable_option_button(ui, Some(icon), label, selected)
 }
 
+/// A button that stays on once clicked, such as Find's Filter Results:
+/// framed and filled like any button while off, in the selection colour
+/// while on. [`selectable_icon_text_button`] is for options in a menu,
+/// which show no frame until chosen.
+pub(in crate::app) fn toggle_icon_text_button(
+    ui: &mut Ui,
+    icon: ButtonIcon,
+    label: impl Into<egui::WidgetText>,
+    on: bool,
+) -> egui::Response {
+    let image = button_icon_image(ui, icon, text_dark(), BUTTON_ICON_SIZE);
+    ui.add(egui::Button::image_and_text(image, label)
+        .selected(on)
+        .min_size(Vec2::new(0.0, BUTTON_HEIGHT)))
+}
+
 pub(in crate::app) fn selectable_icon_button(
     ui: &mut Ui,
     icon: ButtonIcon,

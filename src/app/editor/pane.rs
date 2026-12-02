@@ -493,6 +493,12 @@ pub(in crate::app) fn draw_tag_body(
         expand_all,
         nested_default: cx.model.prefs.nested_default,
         row_heights: Some(row_heights),
+        find_marks: (find.open
+            && !find.query.is_empty()
+            && !find.filter_results
+            && find.strings.is_none()
+            && supports_field_search)
+            .then_some(FindScrollMarks { occurrences: &find.occurrences, active: find.active }),
         hud_message_usage,
         string_editor_tag: source.map(|source| crate::app::editor::fields::string_editors::EditedTag {
             tag: &doc.tag,
