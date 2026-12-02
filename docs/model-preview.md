@@ -13,6 +13,10 @@ The preview draws its shaders, bitmaps, render model and the rest from the files
 
 ## The header
 
+The header's first button picks the **mode**, what the pointer does over the model:
+
+- **Inspect**, the default: hover over the model to outline the face under the pointer. A box in the viewport's bottom-left corner names it: the permutation and region it belongs to, by a render model icon, then its shader's name, by the shader's icon. It shows the model's own faces, or a collision or physics model's where nothing else is drawn, and passes over faces turned away unless **Shading > Render Backfaces** is on. Nothing is outlined while a button is held or the camera moves.
+- **Pose**, for a model with an armature: drag a joint to pose the skeleton. See [Pose mode](pose-mode-plan.md).
 
 The buttons at the left of the header show or hide each part of the model: the **Render Model**, **Collision Model**, **Physics Model** and **Armature**. A button takes its tag icon's colour while its part is shown. A model, or an object such as a biped or vehicle, gets buttons for the parts its `.model` names; a part with nothing to draw is greyed out. Halo CE objects have no physics model, so they get no Physics Model button. Hover a joint of the armature to see its name.
 
@@ -22,7 +26,7 @@ Collision and physics draw in their own colours (pink and red) over the render m
 - **Alt-click** shows only that part, hiding the others.
 - **Shift-click** hides only that part, showing the others.
 
-In a narrow preview the header gives up room rather than drawing one button over another: first **View**, **Shading** and **Refresh Model** lose their labels (hover one for its name), then the part buttons move into the top row of the **Other** menu (`···`).
+In a narrow preview the header gives up room rather than drawing one button over another: first **View**, **Shading** and **Refresh Model** lose their labels (hover one for its name), then the part buttons move into the top row of the **Other** menu (`···`) and the mode button shows only its icon.
 
 A Reach or Halo 2 Anniversary model whose `.model` names an **imposter** (the low, untextured stand-in the game draws far away) gets an **Imposter** button. It draws the imposter where the model is, each triangle in the colour baked into its vertices, and it doesn't take the model's animation. It starts hidden. Tool names an imposter's regions and permutations by position (`region_00`, `permutation_00` and on), and the game matches them to the render model's the same way, so the imposter follows the sidebar's region and permutation picks. If the render model's regions or permutations have changed since the imposter was made, they no longer line up: the game then unloads the imposter, and the button is greyed out; it needs generating again. An `.imposter_model` opened on its own previews in its own Model Preview tab, with its own `region_00` names.
 

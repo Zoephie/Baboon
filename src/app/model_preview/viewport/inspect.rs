@@ -1,0 +1,319 @@
+//! Inspect mode: the face under the pointer, outlined, and what it belongs
+//! to in a box in the viewport's bottom-left corner, as the bitmap preview
+//! names the pixel under it.
+
+use super::super::{ModelPreviewData, PreviewCamera, RenderModelPreview};
+use crate::app::ui_kit::style::{foundation_group_bg, foundation_group_edge, text_dark};
+use crate::app::ui_kit::tag_icons::{tag_icon, tag_icon_image};
+use crate::core::game::GameId;
+use eframe::egui;
+use eframe::egui::{Color32, Pos2, Stroke, Ui};
+
+/// The hovered face's outline.
+const FACE_COLOR: Color32 = Color32::from_rgb(80, 230, 90);
+
+/// A face under the pointer: the batch it is drawn in, and its corners on
+/// screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(in crate::app::model_preview) struct InspectedFace {
+    pub(in crate::app::model_preview) batch: usize,
+    pub(in crate::app::model_preview) corners: [Pos2; 3],
+}
+
+/// A vertex as the vertex shader places it: skinned by `rows` (three rows
+/// of an affine matrix per node) by its weights over their sum, or where
+/// the tag put it while nothing animates.
+fn skinned_position(position: [f32; 3], indices: [f32; 4], weights: [f32; 4], rows: Option<&[[f32; 4]]>) -> [f32; 3] {
+    let Some(rows) = rows else {
+        return position;
+    };
+    let total: f32 = weights.iter().sum();
+    if total <= 0.0001 {
+        return position;
+    }
+    let mut result = [0.0; 3];
+    for (&index, &weight) in indices.iter().zip(&weights) {
+        if weight <= 0.0 {
+            continue;
+        }
+        let start = (index + 0.5) as usize * 3;
+        let Some(matrix) = rows.get(start..start + 3) else {
+            continue;
+        };
+        for axis in 0..3 {
+            result[axis] += weight
+                * (matrix[axis][0] * position[0]
+                    + matrix[axis][1] * position[1]
+                    + matrix[axis][2] * position[2]
+                    + matrix[axis][3]);
+        }
+    }
+    result.map(|axis| axis / total)
+}
+
+/// The nearest face of `batches` under `pointer`, or `None` where the
+/// pointer is over none. With `cull_backs`, faces turned away are passed
+/// over, as the picture leaves them out.
+pub(in crate::app::model_preview) fn face_under(
+    preview: &RenderModelPreview,
+    batches: &[usize],
+    camera: &PreviewCamera,
+    rows: Option<&[[f32; 4]]>,
+    pointer: Pos2,
+    cull_backs: bool,
+) -> Option<InspectedFace> {
+    // Each vertex placed once, the first time a face needs it: its spot on
+    // screen, and its depth and 1/w to find how near a point of a face is.
+    let mut placed: Vec<Option<Option<(Pos2, f32, f32)>>> = vec![None; preview.vertices.len()];
+    let mut place = |index: u32| -> Option<(Pos2, f32, f32)> {
+        let slot = placed.get_mut(index as usize)?;
+        *slot.get_or_insert_with(|| {
+            let vertex = &preview.vertices[index as usize];
+            let point = skinned_position(vertex.position, vertex.node_indices, vertex.node_weights, rows);
+            let (projected, depth, w) = camera.project_with_depth(point);
+            projected.in_front.then_some((projected.pos, depth, 1.0 / w))
+        })
+    };
+    let mut nearest: Option<(f32, InspectedFace)> = None;
+    for &batch_index in batches {
+        let Some(batch) = preview.batches.get(batch_index) else {
+            continue;
+        };
+        let start = batch.index_start as usize;
+        let end = (start + batch.index_count as usize).min(preview.indices.len());
+        let Some(indices) = preview.indices.get(start..end) else {
+            continue;
+        };
+        for face in indices.as_chunks::<3>().0 {
+            let (Some(a), Some(b), Some(c)) = (place(face[0]), place(face[1]), place(face[2])) else {
+                continue;
+            };
+            // Twice the signed area on screen, y down: the picture's front
+            // faces wind counterclockwise with y up, so negative here.
+            let area = (b.0.x - a.0.x) * (c.0.y - a.0.y) - (c.0.x - a.0.x) * (b.0.y - a.0.y);
+            if area.abs() <= f32::EPSILON || (cull_backs && area > 0.0) {
+                continue;
+            }
+            let Some([wa, wb, wc]) = barycentric(pointer, a.0, b.0, c.0, area) else {
+                continue;
+            };
+            // Depth over w is even across the screen, as is 1/w.
+            let inverse_w = wa * a.2 + wb * b.2 + wc * c.2;
+            let depth = (wa * a.1 * a.2 + wb * b.1 * b.2 + wc * c.1 * c.2) / inverse_w;
+            if nearest.is_none_or(|(closest, _)| depth < closest) {
+                nearest = Some((depth, InspectedFace { batch: batch_index, corners: [a.0, b.0, c.0] }));
+            }
+        }
+    }
+    nearest.map(|(_, face)| face)
+}
+
+/// `point`'s weights over the corners of the triangle `a b c`, twice whose
+/// signed area is `area`, or `None` outside it.
+fn barycentric(point: Pos2, a: Pos2, b: Pos2, c: Pos2, area: f32) -> Option<[f32; 3]> {
+    let edge = |from: Pos2, to: Pos2| (to.x - from.x) * (point.y - from.y) - (point.x - from.x) * (to.y - from.y);
+    let wa = edge(b, c) / area;
+    let wb = edge(c, a) / area;
+    let wc = edge(a, b) / area;
+    (wa >= 0.0 && wb >= 0.0 && wc >= 0.0).then_some([wa, wb, wc])
+}
+
+/// The hovered face's outline, over a dark one so it reads on any surface.
+pub(in crate::app::model_preview) fn draw_face_outline(painter: &egui::Painter, face: &InspectedFace) {
+    let closed = vec![face.corners[0], face.corners[1], face.corners[2], face.corners[0]];
+    painter.line(closed.clone(), Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 160)));
+    painter.line(closed, Stroke::new(1.5_f32, FACE_COLOR));
+}
+
+/// What the box says of a face: its permutation and region, and its shader's
+/// name and group. `None` for a batch not in the preview.
+pub(in crate::app::model_preview) fn face_details(
+    preview: &RenderModelPreview,
+    face: &InspectedFace,
+) -> Option<(String, Option<(String, u32)>)> {
+    let batch = preview.batches.get(face.batch)?;
+    let part = [batch.permutation_name.as_str(), batch.region_name.as_str()]
+        .into_iter()
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let shader = preview
+        .materials
+        .get(usize::from(batch.material_index))
+        .filter(|material| !material.shader_path.is_empty())
+        .map(|material| {
+            let name = material.shader_path.rsplit('\\').next().unwrap_or(&material.shader_path);
+            (name.to_owned(), material.shader_group)
+        });
+    Some((part, shader))
+}
+
+/// The box in the viewport's bottom-left corner naming the hovered face: a
+/// render model's icon by its permutation and region, then its shader's
+/// icon by its name.
+pub(in crate::app::model_preview) fn draw_face_details(
+    ui: &mut Ui,
+    data: &ModelPreviewData,
+    face: &InspectedFace,
+    viewport: egui::Rect,
+) {
+    let Some((part, shader)) = face_details(&data.preview, face) else {
+        return;
+    };
+    let game = data.preview.game;
+    let model_group = u32::from_be_bytes(if game == Some(GameId::HaloCe) { *b"mod2" } else { *b"mode" });
+    let mut lines = vec![(Some(model_group), part)];
+    if let Some((name, group)) = shader {
+        lines.push((Some(group), name));
+    }
+    let font = egui::FontId::proportional(12.0);
+    let galleys = lines
+        .into_iter()
+        .map(|(group, text)| (group, ui.painter().layout_no_wrap(text, font.clone(), text_dark())))
+        .collect::<Vec<_>>();
+    let (pad, icon, gap, row) = (6.0, 14.0, 6.0, 18.0);
+    let text_width = galleys.iter().map(|(_, galley)| galley.size().x).fold(0.0, f32::max);
+    let size = egui::vec2(pad + icon + gap + text_width + pad, pad * 2.0 + row * galleys.len() as f32);
+    let rect = egui::Rect::from_min_size(egui::pos2(viewport.left() + 8.0, viewport.bottom() - 8.0 - size.y), size);
+    // Cut off at the viewport's edge in a very narrow card.
+    let mut clipped = ui.new_child(egui::UiBuilder::new().max_rect(viewport));
+    clipped.set_clip_rect(viewport.intersect(clipped.clip_rect()));
+    let painter = clipped.painter().clone();
+    painter.rect(rect, 5.0, foundation_group_bg(), Stroke::new(1.0_f32, foundation_group_edge()), egui::StrokeKind::Inside);
+    for (line, (group, galley)) in galleys.into_iter().enumerate() {
+        let center_y = rect.top() + pad + row * (line as f32 + 0.5);
+        let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + pad + icon * 0.5, center_y), egui::Vec2::splat(icon));
+        tag_icon_image(clipped.ctx(), tag_icon(group, game), icon)
+            .fit_to_exact_size(icon_rect.size())
+            .paint_at(&clipped, icon_rect);
+        painter.galley(egui::pos2(icon_rect.right() + gap, center_y - galley.size().y * 0.5), galley, text_dark());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::{RenderModelPreviewBatch, RenderModelPreviewMaterial, RenderModelPreviewVertex};
+
+    fn vertex(position: [f32; 3]) -> RenderModelPreviewVertex {
+        RenderModelPreviewVertex { position, ..Default::default() }
+    }
+
+    #[test]
+    fn skinning_follows_the_shader() {
+        // Node 1 moves everything one unit along x; node 0 stays put.
+        let rows = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        let half = skinned_position([0.0; 3], [0.0, 1.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0], Some(&rows));
+        assert_eq!(half, [0.5, 0.0, 0.0]);
+        let unweighted = skinned_position([2.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0; 4], Some(&rows));
+        assert_eq!(unweighted, [2.0, 0.0, 0.0]);
+        assert_eq!(skinned_position([3.0; 3], [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], None), [3.0; 3]);
+    }
+
+    #[test]
+    fn barycentric_weights_inside_and_out() {
+        let (a, b, c) = (egui::pos2(0.0, 0.0), egui::pos2(10.0, 0.0), egui::pos2(0.0, 10.0));
+        let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+        let inside = barycentric(egui::pos2(2.0, 2.0), a, b, c, area).expect("inside");
+        assert!((inside.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        assert!(barycentric(egui::pos2(8.0, 8.0), a, b, c, area).is_none());
+    }
+
+    /// Two squares facing the camera, one behind the other, each its own
+    /// batch: the pointer over both finds the nearer.
+    fn two_squares() -> RenderModelPreview {
+        // The preview's camera looks along +y; x runs right and z up.
+        let square = |y: f32| {
+            [
+                vertex([-1.0, y, -1.0]),
+                vertex([1.0, y, -1.0]),
+                vertex([1.0, y, 1.0]),
+                vertex([-1.0, y, 1.0]),
+            ]
+        };
+        let mut vertices = square(1.0).to_vec();
+        vertices.extend(square(-1.0));
+        let quad = |base: u32| [base, base + 1, base + 2, base, base + 2, base + 3];
+        let mut indices = quad(0).to_vec();
+        indices.extend(quad(4));
+        let batch = |start: u32, permutation: &str, material_index: u16| RenderModelPreviewBatch {
+            region_name: "helmet".into(),
+            permutation_name: permutation.into(),
+            material_index,
+            index_start: start,
+            index_count: 6,
+            ..Default::default()
+        };
+        let material = |path: &str| RenderModelPreviewMaterial {
+            shader_path: path.into(),
+            shader_group: u32::from_be_bytes(*b"rmsh"),
+            ..Default::default()
+        };
+        RenderModelPreview {
+            vertices,
+            indices,
+            batches: vec![batch(0, "far", 0), batch(6, "near", 1)],
+            materials: vec![material("objects\\far"), material("objects\\characters\\masterchief\\shaders\\masterchief")],
+            bounds_min: [-1.0; 3],
+            bounds_max: [1.0; 3],
+            ..Default::default()
+        }
+    }
+
+    fn camera(perspective: bool) -> PreviewCamera {
+        PreviewCamera {
+            rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 200.0)),
+            center: [0.0; 3],
+            radius: 3.0,
+            depth_radius: 4.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            scale: 1.0,
+            perspective,
+        }
+    }
+
+    #[test]
+    fn the_nearest_face_under_the_pointer_is_found() {
+        let preview = two_squares();
+        for perspective in [false, true] {
+            let camera = camera(perspective);
+            let face = face_under(&preview, &[0, 1], &camera, None, egui::pos2(100.0, 100.0), false)
+                .expect("a face under the middle");
+            assert_eq!(face.batch, 1, "perspective {perspective}");
+            // Off the squares, nothing.
+            assert_eq!(face_under(&preview, &[0, 1], &camera, None, egui::pos2(2.0, 2.0), false), None);
+            // The far square alone, when it is all there is.
+            let far = face_under(&preview, &[0], &camera, None, egui::pos2(100.0, 100.0), false);
+            assert_eq!(far.map(|face| face.batch), Some(0));
+        }
+    }
+
+    #[test]
+    fn culled_faces_are_passed_over() {
+        let preview = two_squares();
+        let camera = camera(false);
+        let pointer = egui::pos2(100.0, 100.0);
+        let shown = face_under(&preview, &[1], &camera, None, pointer, false).expect("the near square");
+        let area = |[a, b, c]: [Pos2; 3]| (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+        // Whichever way the square winds, culling keeps it only facing us.
+        let culled = face_under(&preview, &[1], &camera, None, pointer, true);
+        assert_eq!(culled.is_some(), area(shown.corners) < 0.0);
+    }
+
+    #[test]
+    fn the_details_name_the_part_and_its_shader() {
+        let preview = two_squares();
+        let face = InspectedFace { batch: 1, corners: [Pos2::ZERO; 3] };
+        let (part, shader) = face_details(&preview, &face).expect("details");
+        assert_eq!(part, "near helmet");
+        assert_eq!(shader, Some(("masterchief".to_owned(), u32::from_be_bytes(*b"rmsh"))));
+    }
+}

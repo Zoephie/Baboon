@@ -147,6 +147,9 @@ pub(in crate::app) enum ButtonIcon {
     Tag,
     /// A shader template's mark beside a value it supplies or locks.
     Template,
+    /// The model preview's modes.
+    ToolInspect,
+    ToolPose,
     /// Pose mode's gizmo tools.
     ToolMove,
     ToolRotate,
@@ -273,6 +276,8 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
         ButtonIcon::Tag => include_root_str!("assets/Button Icons/Tag.svg"),
         ButtonIcon::Poke => include_root_str!("assets/Button Icons/Poke.svg"),
         ButtonIcon::Template => include_root_str!("assets/Button Icons/Template.svg"),
+        ButtonIcon::ToolInspect => include_root_str!("assets/Button Icons/tool-inspect.svg"),
+        ButtonIcon::ToolPose => include_root_str!("assets/Button Icons/tool-pose.svg"),
         ButtonIcon::ToolMove => include_root_str!("assets/Button Icons/tool-move.svg"),
         ButtonIcon::ToolRotate => include_root_str!("assets/Button Icons/tool-rotate.svg"),
         ButtonIcon::ToolScale => include_root_str!("assets/Button Icons/tool-scale.svg"),
@@ -1450,6 +1455,8 @@ mod tests {
             ButtonIcon::Tag,
             ButtonIcon::Poke,
             ButtonIcon::Template,
+            ButtonIcon::ToolInspect,
+            ButtonIcon::ToolPose,
             ButtonIcon::ToolMove,
             ButtonIcon::ToolRotate,
             ButtonIcon::ToolScale,

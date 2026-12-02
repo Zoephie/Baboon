@@ -237,6 +237,12 @@ impl PreviewCamera {
     }
 
     pub(in crate::app::model_preview) fn project(&self, point: [f32; 3]) -> ProjectedPoint {
+        self.project_with_depth(point).0
+    }
+
+    /// [`Self::project`], with how deep the point lies (smaller nearer) and
+    /// the perspective divide `w` it was drawn with.
+    pub(in crate::app::model_preview) fn project_with_depth(&self, point: [f32; 3]) -> (ProjectedPoint, f32, f32) {
         let x = (point[0] - self.center[0]) * self.scale;
         let y = (point[1] - self.center[1]) * self.scale;
         let z = (point[2] - self.center[2]) * self.scale;
@@ -250,10 +256,14 @@ impl PreviewCamera {
         let in_front = w >= PERSPECTIVE_NEAR_FRACTION;
         let w = w.max(PERSPECTIVE_NEAR_FRACTION);
         let screen = self.rect.center() + Vec2::new(rotated[0] * fit / w, -rotated[2] * fit / w);
-        ProjectedPoint {
-            pos: screen,
-            in_front,
-        }
+        (
+            ProjectedPoint {
+                pos: screen,
+                in_front,
+            },
+            rotated[1],
+            w,
+        )
     }
 
     /// The point under `pos` on screen at the same depth as `beside`: on

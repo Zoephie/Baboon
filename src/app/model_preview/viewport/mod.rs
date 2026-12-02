@@ -18,6 +18,7 @@ pub(in crate::app) use bounds::BoundingSphere;
 pub(in crate::app::model_preview) use bounds::*;
 mod errors;
 pub(in crate::app::model_preview) use errors::*;
+mod inspect;
 mod markers;
 mod pose_gizmo;
 pub(in crate::app::model_preview) use markers::*;
@@ -119,6 +120,20 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     // drawn before this pass's frame so nothing has moved on.
     let snapshot = ask_snapshot(ui.ctx(), state);
     let shown = frame.clone();
+    // Inspect mode: the face under the pointer, while nothing is held.
+    let inspecting = !(state.pose.on && !data.preview.nodes.is_empty())
+        && response.hovered()
+        && !camera_settling
+        && !ui.input(|i| i.pointer.any_down());
+    let inspected = inspecting
+        .then(|| ui.input(|i| i.pointer.hover_pos()))
+        .flatten()
+        .and_then(|pointer| {
+            // The model's own faces; a collision or physics model's where
+            // they are all there is.
+            let batches = if frame.visible_batches.is_empty() { &frame.overlay_batches } else { &frame.visible_batches };
+            inspect::face_under(&frame.preview, batches, &camera, skinning_rows, pointer, !frame.show_backfaces)
+        });
     painter.add(egui::PaintCallback {
         rect,
         callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
@@ -311,6 +326,11 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
         }
     }
     keep_snapshot_source(ui, state, shown, rect, painter.layer_id(), helpers_from);
+    // After the helpers kept for a snapshot: a snapshot leaves it out.
+    if let Some(face) = &inspected {
+        inspect::draw_face_outline(&painter, face);
+        inspect::draw_face_details(ui, data, face, rect);
+    }
 }
 
 /// A gizmo handle a press takes.
