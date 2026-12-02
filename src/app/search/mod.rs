@@ -126,6 +126,8 @@ impl Baboon {
                 self.search.find.unreadable = 0;
                 self.search.pending_find_jump = None;
                 self.search.find.occurrences.clear();
+                self.search.find.capped = false;
+                self.search.find.full_results = false;
                 self.search.find.matching_cells = Default::default();
                 self.search.find.replace_status = None;
                 self.search.find.set_query(query);

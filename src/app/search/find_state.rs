@@ -200,12 +200,22 @@ pub(in crate::app) struct FindDialogState {
     /// The latest Current Tag and Open Tags results, oldest first, so going
     /// back over typed letters, or typing more, needs no new walk.
     pub(in crate::app) recent: Vec<FindRecent>,
+    /// `occurrences` stops at [`super::FIND_TYPING_LIMIT`] matches: the
+    /// counter shows a `+`.
+    pub(in crate::app) capped: bool,
+    /// Search for every match even while typing: set by stepping through
+    /// capped results, until the query changes.
+    pub(in crate::app) full_results: bool,
+    /// The typing limit, when not [`super::FIND_TYPING_LIMIT`] (tests).
+    pub(in crate::app) typing_limit: Option<usize>,
 }
 
 /// One remembered set of Find results and the results key they are for.
 pub(in crate::app) struct FindRecent {
     pub(in crate::app) key: String,
     pub(in crate::app) occurrences: Vec<FindOccurrence>,
+    /// Every match, not just the first [`super::FIND_TYPING_LIMIT`].
+    pub(in crate::app) complete: bool,
 }
 
 /// A Current Tag or Open Tags search, walked a slice each frame so that a
@@ -213,6 +223,8 @@ pub(in crate::app) struct FindRecent {
 pub(in crate::app) struct FindRun {
     /// The results key it is for: a different one starts a new search.
     pub(in crate::app) key: String,
+    /// The most matches it keeps, if not all.
+    pub(in crate::app) limit: Option<usize>,
     /// When it may start, in egui time.
     pub(in crate::app) start_at: f64,
     /// The tags to search, in order, and which of them is under way.
@@ -338,6 +350,8 @@ impl FindDialogState {
         self.filter_run = None;
         self.run = None;
         self.recent.clear();
+        self.capped = false;
+        self.full_results = false;
         self.jump_on_results = false;
     }
 }

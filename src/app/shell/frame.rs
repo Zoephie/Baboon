@@ -11284,6 +11284,42 @@ mod tests {
         assert!(run.start_at > now && run.slices == 0, "it waits for typing to pause");
     }
 
+    /// While typing, Find keeps only the first matches, and the counter
+    /// says there are more; stepping through them searches for the rest,
+    /// keeping the step's match active.
+    #[test]
+    fn find_keeps_the_first_matches_while_typing_and_the_rest_on_enter() {
+        let mut h = Harness::new();
+        let tag = fixture::new_tag("scenario");
+        pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
+        fixture::open_document(&mut h.app, SCENARIO, tag);
+        settle(&mut h, 3);
+        h.app.search.find.typing_limit = Some(3);
+        h.app.open_find();
+        settle(&mut h, 2);
+        h.frame(vec![egui::Event::Text("0".to_owned())]);
+        frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
+        assert_eq!(h.app.search.find.occurrences.len(), 3);
+        assert!(h.app.search.find.capped);
+        h.frame(Vec::new());
+        assert!(h.painted.iter().any(|text| text == "1/3+"), "{:?}", h.painted);
+        let first = h.app.search.find.occurrences.clone();
+        h.frame(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(h.app.search.find.full_results, "Enter asks for every match");
+        h.frame(Vec::new());
+        frames_until(&mut h, "every match", |h| !h.app.search.find.busy());
+        let find = &h.app.search.find;
+        assert!(!find.capped && find.occurrences.len() > 3, "{} {}", find.capped, find.occurrences.len());
+        assert_eq!(find.occurrences[..3], first[..]);
+        assert_eq!(find.active, Some(1), "still on the match stepped to");
+    }
+
     /// How Find feels on a large scenario: frame times with Find closed,
     /// open and showing matches, and for each keystroke of a query, its own
     /// frame, the slowest frame until its results are in, and how long they
@@ -11321,17 +11357,21 @@ mod tests {
             let own = h.frame(vec![event]).total();
             let mut slowest = Duration::ZERO;
             let deadline = started + Duration::from_secs(60);
-            while h.app.search.find.busy() {
+            // At least one frame: a command takes effect in the next.
+            loop {
                 assert!(std::time::Instant::now() < deadline, "Find never settled");
                 slowest = slowest.max(h.frame(Vec::new()).total());
+                if !h.app.search.find.busy() {
+                    break;
+                }
                 std::thread::sleep(Duration::from_millis(2));
             }
-            slowest = slowest.max(h.frame(Vec::new()).total());
             eprintln!(
-                "{:>8?}: own frame {own:>10.1?}, slowest after {slowest:>10.1?}, results in {:>10.1?}, {} matches",
+                "{:>8?}: own frame {own:>10.1?}, slowest after {slowest:>10.1?}, results in {:>10.1?}, {}{} matches",
                 h.app.search.find.query,
                 started.elapsed(),
-                h.app.search.find.occurrences.len()
+                h.app.search.find.occurrences.len(),
+                if h.app.search.find.capped { "+" } else { "" }
             );
         };
         for letter in ["m", "a", "r", "i", "n", "e"] {
@@ -11350,6 +11390,15 @@ mod tests {
         }
         press(&mut h, egui::Event::Text("a".to_owned()));
         eprintln!("showing \"a\": {:?}", frames(&mut h));
+        eprint!("Enter, every match: ");
+        press(&mut h, egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        eprintln!("showing every \"a\": {:?}", frames(&mut h));
     }
 
     /// `BABOON_APP_SHOTS` shots of the theme with `BABOON_SHOT_TAG` open.

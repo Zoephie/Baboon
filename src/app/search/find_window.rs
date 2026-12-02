@@ -363,9 +363,13 @@ impl Dialog for FindWindow {
                     let counter = if find.run.is_some() {
                         "Searching\u{2026}".to_owned()
                     } else {
-                        find.active
-                            .map(|index| format!("{}/{}", index + 1, find.occurrences.len()))
-                            .unwrap_or_else(|| format!("0/{}", find.occurrences.len()))
+                        // "10,000+" while the matches stop at the typing limit.
+                        let total = if find.capped {
+                            format!("{}+", thousands(find.occurrences.len()))
+                        } else {
+                            find.occurrences.len().to_string()
+                        };
+                        format!("{}/{total}", find.active.map_or(0, |index| index + 1))
                     };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if icon_button(
@@ -688,6 +692,19 @@ fn draw_icon_window_header_impl(
     paint_button_icon_at(ui, ButtonIcon::About, help_rect.shrink(2.0),
         if response.hovered() { text_dark() } else { subtle_dark() });
     response.clicked()
+}
+
+/// A count with thousands separated by commas: `10,000`.
+fn thousands(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 #[cfg(test)]

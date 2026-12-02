@@ -321,7 +321,7 @@ pub(in crate::app) fn collect_find_occurrences(
     expert_mode: bool,
 ) -> Vec<FindOccurrence> {
     let mut out = Vec::new();
-    let search = FindSearch { query, look_in, match_case, whole_word, expert_mode };
+    let search = FindSearch { query, look_in, match_case, whole_word, expert_mode, limit: None };
     collect_find_occurrences_slice(tag, tag_key, names, docs, &search, &mut FindCursor::default(), None, &mut out);
     out
 }
@@ -334,6 +334,9 @@ pub(in crate::app) struct FindSearch<'a> {
     pub(in crate::app) match_case: bool,
     pub(in crate::app) whole_word: bool,
     pub(in crate::app) expert_mode: bool,
+    /// Stop once the results hold this many matches (counting any already
+    /// in them): the walk then stops as at a deadline.
+    pub(in crate::app) limit: Option<usize>,
 }
 
 /// Where a sliced walk of a tag stands: for each struct from the root down,
@@ -369,6 +372,7 @@ pub(in crate::app) fn collect_find_occurrences_slice(
         path: String::new(),
         out,
         deadline: None,
+        limit: search.limit,
     };
     walk.deadline = deadline;
     match walk.collect_struct_from(tag.root(), true, &cursor.0) {
@@ -398,11 +402,16 @@ struct FindWalk<'a> {
     out: &'a mut Vec<FindOccurrence>,
     /// Where a sliced walk stops, between fields or elements.
     deadline: Option<std::time::Instant>,
+    /// Stop there too once `out` holds this many matches.
+    limit: Option<usize>,
 }
 
 impl FindWalk<'_> {
+    /// Time to stop: past the deadline, or holding as many matches as
+    /// were asked for.
     fn past_deadline(&self) -> bool {
-        self.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
+        self.limit.is_some_and(|limit| self.out.len() >= limit)
+            || self.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
     }
 
     /// A struct's fields from `resume` (empty: from the start), or where
@@ -592,19 +601,35 @@ const FIND_KEY_QUERY: char = '\u{1e}';
 const FIND_RECENT_SEARCHES: usize = 8;
 const FIND_RECENT_MATCHES: usize = 100_000;
 
+/// The most matches a search while typing keeps. A letter or two in a large
+/// tag matches hundreds of thousands of fields; stepping through the
+/// matches searches for all of them.
+pub(in crate::app) const FIND_TYPING_LIMIT: usize = 10_000;
+
 /// Results for `key` without walking any tag: kept from a recent search
 /// with the same query, or narrowed from one whose query this one
 /// contains. Any text holding the longer query holds the shorter one, so
 /// rechecking the shorter one's matches finds every match, in walk order.
 /// Not with Whole Word, where "rifle" can be a word in text whose "rif"
 /// isn't one.
-fn recall_find_results(find: &mut FindDialogState, key: &str) -> Option<Vec<FindOccurrence>> {
+///
+/// `limit` is the most matches wanted, if not all: results cut short at it
+/// answer only a search with one. The bool says whether they were cut short.
+fn recall_find_results(
+    find: &mut FindDialogState,
+    key: &str,
+    limit: Option<usize>,
+) -> Option<(Vec<FindOccurrence>, bool)> {
     let (base, query) = key.split_once(FIND_KEY_QUERY)?;
-    if let Some(index) = find.recent.iter().position(|recent| recent.key == key) {
+    if let Some(index) = find
+        .recent
+        .iter()
+        .position(|recent| recent.key == key && (recent.complete || limit.is_some()))
+    {
         let recent = find.recent.remove(index);
-        let occurrences = recent.occurrences.clone();
+        let found = (recent.occurrences.clone(), !recent.complete);
         find.recent.push(recent);
-        return Some(occurrences);
+        return Some(found);
     }
     if find.whole_word {
         return None;
@@ -616,17 +641,29 @@ fn recall_find_results(find: &mut FindDialogState, key: &str) -> Option<Vec<Find
         .iter()
         .filter_map(|recent| {
             let (recent_base, recent_query) = recent.key.split_once(FIND_KEY_QUERY)?;
-            (recent_base == base && !recent_query.is_empty() && folded.contains(&fold(recent_query)))
-                .then_some((recent_query.len(), recent))
+            (recent.complete
+                && recent_base == base
+                && !recent_query.is_empty()
+                && folded.contains(&fold(recent_query)))
+            .then_some((recent_query.len(), recent))
         })
         .max_by_key(|(len, _)| *len)?
         .1;
-    let occurrences = narrow_find_occurrences(&wider.occurrences, query, find.match_case);
-    remember_find_results(find, key, &occurrences);
-    Some(occurrences)
+    let mut occurrences = narrow_find_occurrences(&wider.occurrences, query, find.match_case);
+    let capped = limit.is_some_and(|limit| occurrences.len() > limit);
+    if let Some(limit) = limit.filter(|_| capped) {
+        occurrences.truncate(limit);
+    }
+    remember_find_results(find, key, &occurrences, !capped);
+    Some((occurrences, capped))
 }
 
-fn remember_find_results(find: &mut FindDialogState, key: &str, occurrences: &[FindOccurrence]) {
+fn remember_find_results(
+    find: &mut FindDialogState,
+    key: &str,
+    occurrences: &[FindOccurrence],
+    complete: bool,
+) {
     find.recent.retain(|recent| recent.key != key);
     if occurrences.len() > FIND_RECENT_MATCHES {
         return;
@@ -634,7 +671,7 @@ fn remember_find_results(find: &mut FindDialogState, key: &str, occurrences: &[F
     if find.recent.len() >= FIND_RECENT_SEARCHES {
         find.recent.remove(0);
     }
-    find.recent.push(FindRecent { key: key.to_owned(), occurrences: occurrences.to_vec() });
+    find.recent.push(FindRecent { key: key.to_owned(), occurrences: occurrences.to_vec(), complete });
 }
 
 /// The matches of `query` within the texts `wider` matched, in order. One
@@ -736,6 +773,7 @@ impl Baboon {
         if !self.search.find.open || self.search.find.query.is_empty() || nothing {
             self.search.find.run = None;
             self.search.find.occurrences.clear();
+            self.search.find.capped = false;
             self.search.find.active = None;
             self.search.find.results_key = None;
             self.search.find.matching_cells = Default::default();
@@ -752,8 +790,10 @@ impl Baboon {
         }
         let old_active = self.search.find.active_occurrence().cloned();
         if self.search.find.strings.is_some() {
+            self.search.find.capped = false;
             self.refresh_string_find();
         } else if self.search.find.within == FindWithin::AllTags {
+            self.search.find.capped = false;
             self.refresh_all_tag_find(ctx);
         } else if !self.step_find_run(ctx, key) {
             self.publish_find_snapshot(ctx);
@@ -780,12 +820,15 @@ impl Baboon {
             return true;
         };
         let now = ctx.input(|input| input.time);
-        if self.search.find.run.as_ref().is_none_or(|run| run.key != key) {
+        let limit = (!self.search.find.full_results)
+            .then(|| self.search.find.typing_limit.unwrap_or(FIND_TYPING_LIMIT));
+        if self.search.find.run.as_ref().is_none_or(|run| run.key != key || run.limit != limit) {
             // Searched a moment ago, or narrowing what an earlier query
             // found: no walk needed.
-            if let Some(occurrences) = recall_find_results(&mut self.search.find, &key) {
+            if let Some((occurrences, capped)) = recall_find_results(&mut self.search.find, &key, limit) {
                 self.search.find.run = None;
                 self.search.find.occurrences = occurrences;
+                self.search.find.capped = capped;
                 return true;
             }
             let kit = &self.model.kits[self.model.active];
@@ -796,9 +839,11 @@ impl Baboon {
             };
             // Typing in a tag too large to search within a frame: wait for a
             // pause, rather than walk it again for every letter.
-            let start_at = if self.search.find.slow_search { now + FIND_TYPING_PAUSE } else { now };
+            let typing = limit.is_some() && self.search.find.slow_search;
+            let start_at = if typing { now + FIND_TYPING_PAUSE } else { now };
             self.search.find.run = Some(FindRun {
                 key,
+                limit,
                 start_at,
                 tags,
                 tag: 0,
@@ -823,7 +868,8 @@ impl Baboon {
         let match_case = self.search.find.match_case;
         let whole_word = self.search.find.whole_word;
         let expert_mode = self.model.prefs.expert_mode;
-        let search = FindSearch { query: &query, look_in, match_case, whole_word, expert_mode };
+        let search = FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit: run.limit };
+        let mut capped = false;
         while let Some(tag_key) = run.tags.get(run.tag).cloned() {
             let entry = self
                 .model
@@ -846,6 +892,12 @@ impl Baboon {
                 ),
                 _ => true,
             };
+            if let Some(limit) = run.limit.filter(|&limit| run.occurrences.len() >= limit) {
+                // Enough for now; the rest are searched for on request.
+                capped = run.occurrences.len() > limit || !finished || run.tag + 1 < run.tags.len();
+                run.occurrences.truncate(limit);
+                break;
+            }
             if !finished {
                 self.search.find.run = Some(run);
                 ctx.request_repaint();
@@ -855,8 +907,9 @@ impl Baboon {
             run.cursor = FindCursor::default();
         }
         self.search.find.slow_search = run.slices > 1;
-        remember_find_results(&mut self.search.find, &run.key, &run.occurrences);
+        remember_find_results(&mut self.search.find, &run.key, &run.occurrences, !capped);
         self.search.find.occurrences = run.occurrences;
+        self.search.find.capped = capped;
         true
     }
 
@@ -963,6 +1016,7 @@ impl Baboon {
             ));
         }
         self.search.find.occurrences = occurrences;
+        self.search.find.capped = false;
     }
 
     pub(super) fn finish_find_refresh(&mut self, ctx: &egui::Context, old_active: Option<FindOccurrence>) {
@@ -1249,6 +1303,13 @@ impl Baboon {
 
     /// Move the active Find occurrence with wraparound and reveal its field.
     pub(in crate::app) fn step_find(&mut self, ctx: &egui::Context, delta: isize) {
+        if self.search.find.capped {
+            // Stepping wants every match: search for the rest, keeping
+            // this one active once they arrive.
+            self.search.find.full_results = true;
+            self.search.find.results_key = None;
+            ctx.request_repaint();
+        }
         let len = self.search.find.occurrences.len();
         if len == 0 {
             self.search.find.active = None;
@@ -1734,6 +1795,7 @@ mod tests {
             path: "field".to_owned(),
             out: &mut out,
             deadline: None,
+            limit: None,
         };
         walk.append(FindTargetKind::Label, "needle label");
         walk.append(FindTargetKind::Value, "needle value");
@@ -1790,7 +1852,7 @@ mod tests {
         for query in ["e", "point", "0"] {
             let whole = collect_find_occurrences(&tag, "k", &names, Some(&docs), query, look_in, false, false, true);
             assert!(whole.len() > 100, "{query}: the fixture has matches to find ({})", whole.len());
-            let search = FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true };
+            let search = FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None };
             let mut cursor = FindCursor::default();
             let mut sliced = Vec::new();
             let mut slices = 0;
@@ -1952,18 +2014,40 @@ mod tests {
         };
         let key = |base: &str, query: &str| format!("{base}{FIND_KEY_QUERY}{query}");
         let mut find = FindDialogState::default();
-        assert_eq!(recall_find_results(&mut find, &key("a", "ri")), None);
-        remember_find_results(&mut find, &key("a", "ri"), &[hit("rifle rig", 0, 2), hit("rifle rig", 6, 8)]);
-        assert_eq!(recall_find_results(&mut find, &key("a", "ri")).map(|hits| hits.len()), Some(2));
-        assert_eq!(recall_find_results(&mut find, &key("a", "RIF")), Some(vec![hit("rifle rig", 0, 3)]));
-        assert_eq!(recall_find_results(&mut find, &key("b", "rif")), None, "another tag");
-        assert_eq!(recall_find_results(&mut find, &key("a", "r")), None, "a shorter query can match more");
+        let recall = |find: &mut FindDialogState, base: &str, query: &str, limit: Option<usize>| {
+            recall_find_results(find, &key(base, query), limit)
+        };
+        assert_eq!(recall(&mut find, "a", "ri", None), None);
+        remember_find_results(&mut find, &key("a", "ri"), &[hit("rifle rig", 0, 2), hit("rifle rig", 6, 8)], true);
+        assert_eq!(recall(&mut find, "a", "ri", None).map(|(hits, capped)| (hits.len(), capped)), Some((2, false)));
+        assert_eq!(recall(&mut find, "a", "RIF", None), Some((vec![hit("rifle rig", 0, 3)], false)));
+        assert_eq!(recall(&mut find, "b", "rif", None), None, "another tag");
+        assert_eq!(recall(&mut find, "a", "r", None), None, "a shorter query can match more");
+        // Every match answers a search with a limit too.
+        assert_eq!(recall(&mut find, "a", "ri", Some(1)).map(|(hits, capped)| (hits.len(), capped)), Some((2, false)));
+        let mut find = FindDialogState::default();
+        remember_find_results(&mut find, &key("a", "i"), &[hit("rifle rig", 1, 2), hit("rifle rig", 7, 8)], true);
+        assert_eq!(recall(&mut find, "a", "ri", Some(1)), Some((vec![hit("rifle rig", 0, 2)], true)));
+        // Results cut short answer only another search with a limit, and
+        // aren't narrowed: matches past the limit are missing from them.
+        assert_eq!(recall(&mut find, "a", "ri", Some(1)), Some((vec![hit("rifle rig", 0, 2)], true)));
+        assert_eq!(
+            recall(&mut find, "a", "ri", None),
+            Some((vec![hit("rifle rig", 0, 2), hit("rifle rig", 6, 8)], false)),
+            "from the whole \"i\" instead"
+        );
+        assert_eq!(recall(&mut find, "a", "rif", Some(1)), Some((vec![hit("rifle rig", 0, 3)], false)), "from the whole \"i\"");
+        let mut find = FindDialogState::default();
+        remember_find_results(&mut find, &key("a", "i"), &[hit("rifle rig", 1, 2)], false);
+        assert_eq!(recall(&mut find, "a", "rig", Some(5)), None);
         find.match_case = true;
-        assert_eq!(recall_find_results(&mut find, &key("a", "RIFL")), Some(Vec::new()));
+        remember_find_results(&mut find, &key("a", "RI"), &[], true);
+        assert_eq!(recall(&mut find, "a", "RIFL", None), Some((Vec::new(), false)));
+        assert_eq!(recall(&mut find, "a", "rif", None), None, "Match Case: \"rif\" doesn't hold \"RI\"");
         find.whole_word = true;
-        assert_eq!(recall_find_results(&mut find, &key("a", "rifle")), None);
+        assert_eq!(recall(&mut find, "a", "rifle", None), None);
         for index in 0..FIND_RECENT_SEARCHES {
-            remember_find_results(&mut find, &key("c", &index.to_string()), &[]);
+            remember_find_results(&mut find, &key("c", &index.to_string()), &[], true);
         }
         assert_eq!(find.recent.len(), FIND_RECENT_SEARCHES);
         assert!(find.recent.iter().all(|recent| recent.key.starts_with('c')), "the oldest go first");
