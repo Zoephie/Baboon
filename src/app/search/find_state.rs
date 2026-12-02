@@ -229,6 +229,11 @@ pub(in crate::app) struct ReplaceRun {
 }
 
 impl FindDialogState {
+    /// Whether a search is still on its way to `occurrences`.
+    pub(in crate::app) fn busy(&self) -> bool {
+        self.searching
+    }
+
     pub(in crate::app) fn explicit_find(&self) -> bool {
         self.replace_mode || self.within == FindWithin::AllTags
             || self.strings.as_ref().is_some_and(|options| options.selected_rows)

@@ -383,9 +383,13 @@ pub(in crate::app) fn draw_tag_body(
     // for a field (it has to be drawn to be scrolled to), on the frame that
     // expands or collapses everything, and while Find filters the fields.
     let filtering = matches!(field_filter, Some(FieldFilterAction::Apply(_)));
-    let navigating = field_nav.is_some_and(|nav| nav.kit == kit_id && nav.tag_key == key)
+    // A jump needs every row only until it has scrolled to its field, which
+    // takes the target; the glow that follows (2.5 s, renewed by each Find
+    // keystroke) is drawn where the field already is.
+    let navigating = (field_nav.is_some_and(|nav| nav.kit == kit_id && nav.tag_key == key)
+        && ui.ctx().data(|data| data.get_temp::<String>(field_jump_target_id()).is_some()))
         || ui.ctx().data(|data| data.get_temp::<String>(parent_block_jump_id(scope, &key)).is_some());
-    let editing = ui.ctx().memory(|memory| memory.focused().is_some());
+    let editing = pane_has_focus(ui);
     let row_heights = view.row_heights.entry(format!("{scope}\u{1f}{key}")).or_default();
     row_heights.begin(
         RowHeightsBasis {
@@ -771,6 +775,30 @@ pub(in crate::app) fn draw_tag_body(
 
 /// The definitions a kit's tags are compared with: a loose kit's own, else
 /// the bundled ones.
+/// Whether the focused widget is one of this pane's own (a field being
+/// edited, or a popup it opened), which keeps every row drawn so the edit
+/// survives being scrolled away. A text box anywhere else (Find's query,
+/// another window, the browser's search) leaves rows out of view skipped:
+/// with Find open on a scenario, drawing all of them cost 30 ms a frame.
+fn pane_has_focus(ui: &Ui) -> bool {
+    let Some(id) = ui.ctx().memory(|memory| memory.focused()) else {
+        return false;
+    };
+    // Not drawn last frame: whose it is can't be told, so as before.
+    let Some(focused) = ui.ctx().read_response(id) else {
+        return true;
+    };
+    match focused.layer_id.order {
+        egui::Order::Foreground | egui::Order::Tooltip | egui::Order::Debug => true,
+        _ => {
+            let pane = ui.max_rect();
+            focused.layer_id == ui.layer_id()
+                && focused.rect.max.x > pane.min.x
+                && focused.rect.min.x < pane.max.x
+        }
+    }
+}
+
 fn layout_definitions_root(kit: &Kit) -> Option<&Path> {
     static BUNDLED: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     Some(match &kit.source.as_ref()?.source {
@@ -1114,5 +1142,44 @@ fn draw_tag_header_common_actions(cx: &Ctx, ui: &mut Ui, kit_index: usize, entry
 
     if let Some(action) = action {
         cx.send(BrowserCommand::Action { kit, action });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `pane_has_focus` says from a pane in the central panel, with a
+    /// text box focused in that pane or in a window over it (as Find is).
+    fn pane_focus_with(focus_window: bool) -> bool {
+        let ctx = egui::Context::default();
+        let field = egui::Id::unique("pane field");
+        let query = egui::Id::unique("window query");
+        let mut seen = false;
+        for pass in 0..3 {
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let mut text = String::new();
+                    ui.add(egui::TextEdit::singleline(&mut text).id(field));
+                    seen = pane_has_focus(ui);
+                });
+                egui::Window::new("Find").show(ui.ctx(), |ui| {
+                    let mut text = String::new();
+                    ui.add(egui::TextEdit::singleline(&mut text).id(query));
+                });
+                if pass == 0 {
+                    ui.ctx().memory_mut(|memory| memory.request_focus(if focus_window { query } else { field }));
+                }
+            });
+        }
+        seen
+    }
+
+    /// Find's query box having focus doesn't stop the editor skipping rows
+    /// out of view; a field of its own being edited does.
+    #[test]
+    fn only_the_panes_own_focus_keeps_every_row_drawn() {
+        assert!(pane_focus_with(false));
+        assert!(!pane_focus_with(true));
     }
 }

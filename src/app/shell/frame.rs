@@ -11227,6 +11227,74 @@ mod tests {
     }
 
 
+    /// How Find feels on a large scenario: frame times with Find closed,
+    /// open and showing matches, and for each keystroke of a query, its own
+    /// frame, the slowest frame until its results are in, and how long they
+    /// took. `BLAM_TEST_H3EK` names an H3EK `tags` folder; the scenario is
+    /// 100_citadel's (3.5 million fields).
+    #[test]
+    #[ignore = "a timing probe; run with BLAM_TEST_H3EK and --nocapture"]
+    fn probe_find_on_a_large_scenario() {
+        let Ok(root) = std::env::var("BLAM_TEST_H3EK") else { return; };
+        let root = std::path::PathBuf::from(root);
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, "levels/solo/100_citadel");
+        let key = entries
+            .iter()
+            .find(|entry| entry.display_path.ends_with("100_citadel.scenario"))
+            .expect("100_citadel.scenario")
+            .key
+            .clone();
+        h.app.select_entry(key.clone(), h.ctx.clone());
+        frames_until(&mut h, "the scenario", |h| {
+            h.app.model.kits[h.app.model.active].parsed_tags.contains_key(&key)
+        });
+        settle(&mut h, 30);
+        let frames = |h: &mut Harness| -> Vec<Duration> {
+            (0..5).map(|_| h.frame(Vec::new()).total()).collect()
+        };
+        eprintln!("Find closed: {:?}", frames(&mut h));
+        h.app.open_find();
+        settle(&mut h, 2);
+        eprintln!("Find open, empty: {:?}", frames(&mut h));
+        // One input, then frames until Find has settled on its results.
+        let press = |h: &mut Harness, event: egui::Event| {
+            let started = std::time::Instant::now();
+            let own = h.frame(vec![event]).total();
+            let mut slowest = Duration::ZERO;
+            let deadline = started + Duration::from_secs(60);
+            while h.app.search.find.busy() {
+                assert!(std::time::Instant::now() < deadline, "Find never settled");
+                slowest = slowest.max(h.frame(Vec::new()).total());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            slowest = slowest.max(h.frame(Vec::new()).total());
+            eprintln!(
+                "{:>8?}: own frame {own:>10.1?}, slowest after {slowest:>10.1?}, results in {:>10.1?}, {} matches",
+                h.app.search.find.query,
+                started.elapsed(),
+                h.app.search.find.occurrences.len()
+            );
+        };
+        for letter in ["m", "a", "r", "i", "n", "e"] {
+            press(&mut h, egui::Event::Text(letter.to_owned()));
+        }
+        eprintln!("showing matches: {:?}", frames(&mut h));
+        let backspace = || egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for _ in 0..6 {
+            press(&mut h, backspace());
+        }
+        press(&mut h, egui::Event::Text("a".to_owned()));
+        eprintln!("showing \"a\": {:?}", frames(&mut h));
+    }
+
     /// `BABOON_APP_SHOTS` shots of the theme with `BABOON_SHOT_TAG` open.
     #[cfg(any(target_os = "macos", windows))]
     #[test]
