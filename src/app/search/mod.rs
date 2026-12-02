@@ -137,6 +137,9 @@ impl Baboon {
                 if let Some(hit) = self.search.find.active_occurrence().cloned() {
                     self.activate_find_occurrence(&ctx, hit);
                 }
+                // A large tag's results come over the next frames: reveal
+                // the first when they do.
+                self.search.find.jump_on_results = self.search.find.run.is_some();
             }
             SearchCommand::FindFilter(filter) => self.search.find.filter_results = filter,
             SearchCommand::FindMode(replace) => self.set_find_mode(replace, ctx),
@@ -160,6 +163,7 @@ impl Baboon {
                     self.search.find.results_key = None;
                     self.refresh_find(ctx);
                     if let Some(hit) = self.search.find.active_occurrence().cloned() { self.activate_find_occurrence(ctx, hit); }
+                    self.search.find.jump_on_results = self.search.find.run.is_some();
                 }
             }
             SearchCommand::FindClose => self.search.find.close(),

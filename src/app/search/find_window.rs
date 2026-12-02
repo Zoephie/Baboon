@@ -102,7 +102,7 @@ impl Dialog for FindWindow {
                                 input.modifiers.shift,
                             )
                         });
-                        if in_query && enter && !find.searching {
+                        if in_query && enter && !find.busy() {
                             if replace_mode || query.within == FindWithin::AllTags || query.strings.as_ref().is_some_and(|options| options.selected_rows) {
                                 run_selection = !query.text.is_empty() && (query.strings.as_ref().is_none_or(|options| !options.selected_rows)
                                     || find.string_context.as_ref().is_some_and(|context| !context.selected.is_empty()));
@@ -357,11 +357,16 @@ impl Dialog for FindWindow {
                         if icon_text_button(ui, ButtonIcon::Replace, "Replace", ready && find.active_occurrence().is_some()).clicked() { replace_action = Some(false); }
                         if icon_text_button(ui, ButtonIcon::Replace, "Replace All", ready && !find.occurrences.is_empty()).clicked() { replace_action = Some(true); }
                     }
-                    let can_navigate = !changed && !find.occurrences.is_empty() && !find.searching;
-                    let counter = find
-                        .active
-                        .map(|index| format!("{}/{}", index + 1, find.occurrences.len()))
-                        .unwrap_or_else(|| format!("0/{}", find.occurrences.len()));
+                    let can_navigate = !changed && !find.occurrences.is_empty() && !find.busy();
+                    // A large tag's search takes a few frames; until it
+                    // finishes, the matches shown are the last query's.
+                    let counter = if find.run.is_some() {
+                        "Searching\u{2026}".to_owned()
+                    } else {
+                        find.active
+                            .map(|index| format!("{}/{}", index + 1, find.occurrences.len()))
+                            .unwrap_or_else(|| format!("0/{}", find.occurrences.len()))
+                    };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if icon_button(
                             ui,

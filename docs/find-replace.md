@@ -8,7 +8,7 @@ Enter the text to find and choose **Within** and **Look In**. **Match Case** and
 - **Strings Editor:** search the Current Tag or Selected Rows, targeting String IDs, String Text, or both. Language can be the current language, one specific language, or all languages. Halo CE string lists have no String IDs.
 - Selecting multiple string rows before opening Replace defaults Within to **Selected Rows**.
 
-Ordinary Current Tag and Open Tags Find searches update as you type. **All Tags**, **Selected Rows**, and every **Replace** scope require the **Find** button, or Enter in the Find field, to run or refresh the search.
+Ordinary Current Tag and Open Tags Find searches update as you type. In a large tag, such as a campaign scenario, the search runs over the next few frames so the window never stops responding: the counter shows **Searching…** until the results arrive, then the first match is revealed. Once a tag has needed that, Find waits for a short pause in typing before searching it again. **All Tags**, **Selected Rows**, and every **Replace** scope require the **Find** button, or Enter in the Find field, to run or refresh the search.
 
 **Filter Results** shows only the matching fields or string rows. In scopes with an explicit Find button, the filter stays tied to the last Find run while you edit the query or settings. Press Find to apply those changes. Replacement and its Undo/Redo keep the captured results visible, even after their values stop matching.
 

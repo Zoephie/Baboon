@@ -270,20 +270,63 @@ pub(in crate::app) fn collect_find_occurrences(
     expert_mode: bool,
 ) -> Vec<FindOccurrence> {
     let mut out = Vec::new();
+    let search = FindSearch { query, look_in, match_case, whole_word, expert_mode };
+    collect_find_occurrences_slice(tag, tag_key, names, docs, &search, &mut FindCursor::default(), None, &mut out);
+    out
+}
+
+/// What a walk looks for, as one value: [`collect_find_occurrences`]'s
+/// options.
+pub(in crate::app) struct FindSearch<'a> {
+    pub(in crate::app) query: &'a str,
+    pub(in crate::app) look_in: FindLookIn,
+    pub(in crate::app) match_case: bool,
+    pub(in crate::app) whole_word: bool,
+    pub(in crate::app) expert_mode: bool,
+}
+
+/// Where a sliced walk of a tag stands: for each struct from the root down,
+/// the field it had reached and, in a block or array, the element. A walk
+/// stops between elements at any depth: a scenario's few zones each hold
+/// thousands of firing positions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::app) struct FindCursor(Vec<(usize, usize)>);
+
+/// [`collect_find_occurrences`] from `cursor`, appending to `out`, until
+/// the walk ends (`true`) or passes `deadline` (`false`, with `cursor`
+/// where to pick up). Matches come in the same order either way.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn collect_find_occurrences_slice(
+    tag: &TagFile,
+    tag_key: &str,
+    names: &TagNameIndex,
+    docs: Option<&DefDocs>,
+    search: &FindSearch<'_>,
+    cursor: &mut FindCursor,
+    deadline: Option<std::time::Instant>,
+    out: &mut Vec<FindOccurrence>,
+) -> bool {
     let mut walk = FindWalk {
         tag_key,
         names,
-        plans: FindPlans::new(docs, query, match_case, whole_word),
-        query,
-        look_in,
-        match_case,
-        whole_word,
-        expert_mode,
+        plans: FindPlans::new(docs, search.query, search.match_case, search.whole_word),
+        query: search.query,
+        look_in: search.look_in,
+        match_case: search.match_case,
+        whole_word: search.whole_word,
+        expert_mode: search.expert_mode,
         path: String::new(),
-        out: &mut out,
+        out,
+        deadline: None,
     };
-    walk.collect_struct(tag.root(), true);
-    out
+    walk.deadline = deadline;
+    match walk.collect_struct_from(tag.root(), true, &cursor.0) {
+        Some(stop) => {
+            cursor.0 = stop;
+            false
+        }
+        None => true,
+    }
 }
 
 /// One occurrence walk. `path` is the renderer path of the node being
@@ -302,83 +345,147 @@ struct FindWalk<'a> {
     expert_mode: bool,
     path: String,
     out: &'a mut Vec<FindOccurrence>,
+    /// Where a sliced walk stops, between fields or elements.
+    deadline: Option<std::time::Instant>,
 }
 
 impl FindWalk<'_> {
-    fn collect_struct(&mut self, tag_struct: TagStruct<'_>, following_inherited_chain: bool) {
-        let plan = self.plans.plan(&tag_struct);
-        for (field, field_plan) in tag_struct.fields().zip(&plan.fields) {
-            self.documentation(&plan, field_plan.docs_before.clone());
-            if field_plan.hidden && !self.expert_mode {
-                continue;
-            }
-            let inherited_wrapper = following_inherited_chain && field_plan.inherited_parent;
-            let parent_len = self.path.len();
-            if parent_len > 0 {
-                self.path.push('/');
-            }
-            self.path.push_str(if inherited_wrapper {
-                &field_plan.clean
-            } else {
-                &field_plan.segment
-            });
-            // TODO(find-phantom-results): these schema entries can inflate the counter
-            // with matches that have no corresponding rendered widget. Audit inherited
-            // parent wrapper labels skipped by Foundation, advanced/internal fields
-            // hidden by the editor, and inline function structures rendered as one
-            // consolidated row.
-            let label_kind = if field_plan.is_documentation {
-                FindTargetKind::Documentation
-            } else if field_plan.is_block {
-                FindTargetKind::Block
-            } else {
-                FindTargetKind::Label
-            };
-            let include_label = if field_plan.is_block || field_plan.is_documentation {
-                self.look_in.includes_blocks()
-            } else {
-                self.look_in.includes_field_names()
-            };
-            if include_label {
-                if field_plan.label_matches {
-                    self.append(label_kind, &field_plan.label);
-                }
-                if field_plan.is_documentation && field_plan.explanation_matches {
-                    if let Some(body) = field.explanation() {
-                        self.append(FindTargetKind::Documentation, body.trim_end());
-                    }
-                }
-            }
-            if let Some(block) = field.as_block() {
-                for index in 0..block.len() {
-                    if let Some(child) = block.element(index) {
-                        self.collect_element(child, index);
-                    }
-                }
-            } else if let Some(array) = field.as_array() {
-                for index in 0..array.len() {
-                    if let Some(child) = array.element(index) {
-                        self.collect_element(child, index);
-                    }
-                }
-            } else if let Some(child) = field.as_struct() {
-                self.collect_struct(child, inherited_wrapper);
-            } else if self.look_in.includes_values() {
-                if let Some(value) = field.value() {
-                    let text = format_foundation_scalar_value(self.names, &value);
-                    self.append(FindTargetKind::Value, &text);
-                }
-            }
-            self.path.truncate(parent_len);
-        }
-        self.documentation(&plan, plan.trailing_docs.clone());
+    fn past_deadline(&self) -> bool {
+        self.deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline)
     }
 
-    fn collect_element(&mut self, element: TagStruct<'_>, index: usize) {
-        let len = self.path.len();
-        let _ = write!(self.path, "[{index}]");
-        self.collect_struct(element, false);
-        self.path.truncate(len);
+    /// A struct's fields from `resume` (empty: from the start), or where
+    /// the walk stopped at its deadline: this struct's field and element,
+    /// then the cursor inside that element.
+    fn collect_struct_from(
+        &mut self,
+        tag_struct: TagStruct<'_>,
+        following_inherited_chain: bool,
+        resume: &[(usize, usize)],
+    ) -> Option<Vec<(usize, usize)>> {
+        let plan = self.plans.plan(&tag_struct);
+        let (first, element, inner) = match resume.split_first() {
+            Some((&(field, element), inner)) => (field, element, inner),
+            None => (0, 0, &[][..]),
+        };
+        let count = plan.fields.len();
+        for (index, (field, field_plan)) in tag_struct.fields().zip(&plan.fields).enumerate().skip(first) {
+            let (element, inner) = if index == first { (element, inner) } else { (0, &[][..]) };
+            if let Some((element, mut stop)) =
+                self.collect_field(&plan, field_plan, field, following_inherited_chain, element, inner)
+            {
+                stop.insert(0, (index, element));
+                return Some(stop);
+            }
+            // Between fields, once at least one is done.
+            if index + 1 < count && self.past_deadline() {
+                return Some(vec![(index + 1, 0)]);
+            }
+        }
+        self.documentation(&plan, plan.trailing_docs.clone());
+        None
+    }
+
+    /// One field of a struct, resuming at `element` of its block or array
+    /// and `inner` within it. Its documentation and label come only when it
+    /// starts afresh. `Some` where the walk stopped: the element, and the
+    /// cursor inside it.
+    fn collect_field(
+        &mut self,
+        plan: &FindStructPlan<'_>,
+        field_plan: &FindFieldPlan,
+        field: TagField<'_>,
+        following_inherited_chain: bool,
+        element: usize,
+        inner: &[(usize, usize)],
+    ) -> Option<(usize, Vec<(usize, usize)>)> {
+        let resuming = element > 0 || !inner.is_empty();
+        if !resuming {
+            self.documentation(plan, field_plan.docs_before.clone());
+        }
+        if field_plan.hidden && !self.expert_mode {
+            return None;
+        }
+        let inherited_wrapper = following_inherited_chain && field_plan.inherited_parent;
+        let parent_len = self.path.len();
+        if parent_len > 0 {
+            self.path.push('/');
+        }
+        self.path.push_str(if inherited_wrapper {
+            &field_plan.clean
+        } else {
+            &field_plan.segment
+        });
+        // TODO(find-phantom-results): these schema entries can inflate the counter
+        // with matches that have no corresponding rendered widget. Audit inherited
+        // parent wrapper labels skipped by Foundation, advanced/internal fields
+        // hidden by the editor, and inline function structures rendered as one
+        // consolidated row.
+        let label_kind = if field_plan.is_documentation {
+            FindTargetKind::Documentation
+        } else if field_plan.is_block {
+            FindTargetKind::Block
+        } else {
+            FindTargetKind::Label
+        };
+        let include_label = if field_plan.is_block || field_plan.is_documentation {
+            self.look_in.includes_blocks()
+        } else {
+            self.look_in.includes_field_names()
+        };
+        if include_label && !resuming {
+            if field_plan.label_matches {
+                self.append(label_kind, &field_plan.label);
+            }
+            if field_plan.is_documentation && field_plan.explanation_matches {
+                if let Some(body) = field.explanation() {
+                    self.append(FindTargetKind::Documentation, body.trim_end());
+                }
+            }
+        }
+        let stop = if let Some(block) = field.as_block() {
+            self.collect_elements(block.len(), |index| block.element(index), element, inner)
+        } else if let Some(array) = field.as_array() {
+            self.collect_elements(array.len(), |index| array.element(index), element, inner)
+        } else if let Some(child) = field.as_struct() {
+            self.collect_struct_from(child, inherited_wrapper, inner).map(|stop| (0, stop))
+        } else {
+            if self.look_in.includes_values()
+                && let Some(value) = field.value()
+            {
+                let text = format_foundation_scalar_value(self.names, &value);
+                self.append(FindTargetKind::Value, &text);
+            }
+            None
+        };
+        self.path.truncate(parent_len);
+        stop
+    }
+
+    /// A block's or array's elements from `start` (and `inner` within it),
+    /// stopping between elements at the deadline once one is done.
+    fn collect_elements<'s>(
+        &mut self,
+        len: usize,
+        element: impl Fn(usize) -> Option<TagStruct<'s>>,
+        start: usize,
+        inner: &[(usize, usize)],
+    ) -> Option<(usize, Vec<(usize, usize)>)> {
+        for index in start..len {
+            if index > start && self.past_deadline() {
+                return Some((index, Vec::new()));
+            }
+            let Some(child) = element(index) else { continue };
+            let resume = if index == start { inner } else { &[] };
+            let len = self.path.len();
+            let _ = write!(self.path, "[{index}]");
+            let stop = self.collect_struct_from(child, false, resume);
+            self.path.truncate(len);
+            if let Some(stop) = stop {
+                return Some((index, stop));
+            }
+        }
+        None
     }
 
     /// Injected documentation rows, addressed like `documentation_path`.
@@ -422,6 +529,13 @@ impl FindWalk<'_> {
         }
     }
 }
+
+/// How long a frame spends on a Current Tag or Open Tags search.
+const FIND_SLICE: std::time::Duration = std::time::Duration::from_millis(8);
+
+/// How long typing must pause, in a tag whose last search took more than a
+/// slice, before the next search starts (seconds).
+const FIND_TYPING_PAUSE: f64 = 0.2;
 
 impl Baboon {
     /// Refresh synchronous Current/Open Tag results and publish render highlights.
@@ -488,6 +602,7 @@ impl Baboon {
         }
         let nothing = self.search.find.strings.as_ref().map_or_else(|| self.search.find.look_in.is_empty(), |options| !options.ids && !options.text);
         if !self.search.find.open || self.search.find.query.is_empty() || nothing {
+            self.search.find.run = None;
             self.search.find.occurrences.clear();
             self.search.find.active = None;
             self.search.find.results_key = None;
@@ -497,6 +612,9 @@ impl Baboon {
         }
         let key = self.find_results_key();
         if key.is_some() && key == self.search.find.results_key {
+            // Back to what the results already show: a search started since
+            // is for something no longer asked.
+            self.search.find.run = None;
             self.publish_find_snapshot(ctx);
             return;
         }
@@ -505,13 +623,101 @@ impl Baboon {
             self.refresh_string_find();
         } else if self.search.find.within == FindWithin::AllTags {
             self.refresh_all_tag_find(ctx);
-        } else {
-            self.refresh_open_tag_find();
+        } else if !self.step_find_run(ctx, key) {
+            self.publish_find_snapshot(ctx);
+            return;
         }
         // Taken after the refresh: starting an All Tags search moves the
         // request id and `searching`, both part of the key.
         self.search.find.results_key = self.find_results_key();
         self.finish_find_refresh(ctx, old_active);
+        if std::mem::take(&mut self.search.find.jump_on_results)
+            && let Some(hit) = self.search.find.active_occurrence().cloned()
+        {
+            self.activate_find_occurrence(ctx, hit);
+        }
+    }
+
+    /// Walk the Current Tag or Open Tags search for `key` a slice further,
+    /// starting it if it is new. `true` once it has finished and
+    /// `occurrences` holds its results; a small tag finishes in its first
+    /// slice, the same frame.
+    fn step_find_run(&mut self, ctx: &egui::Context, key: Option<String>) -> bool {
+        let Some(key) = key else {
+            self.refresh_open_tag_find();
+            return true;
+        };
+        let now = ctx.input(|input| input.time);
+        if self.search.find.run.as_ref().is_none_or(|run| run.key != key) {
+            let kit = &self.model.kits[self.model.active];
+            let tags = match self.search.find.within {
+                FindWithin::CurrentTag => kit.selected_key.iter().cloned().collect(),
+                FindWithin::OpenTags => kit.open_tabs.clone(),
+                FindWithin::AllTags => unreachable!(),
+            };
+            // Typing in a tag too large to search within a frame: wait for a
+            // pause, rather than walk it again for every letter.
+            let start_at = if self.search.find.slow_search { now + FIND_TYPING_PAUSE } else { now };
+            self.search.find.run = Some(FindRun {
+                key,
+                start_at,
+                tags,
+                tag: 0,
+                cursor: FindCursor::default(),
+                slices: 0,
+                occurrences: Vec::new(),
+            });
+        }
+        let Some(mut run) = self.search.find.run.take() else {
+            return false;
+        };
+        if now < run.start_at {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(run.start_at - now));
+            self.search.find.run = Some(run);
+            return false;
+        }
+        let deadline = std::time::Instant::now() + self.search.find.slice.unwrap_or(FIND_SLICE);
+        run.slices += 1;
+        let groups = self.active_group_hierarchy();
+        let query = self.search.find.query.clone();
+        let look_in = self.search.find.look_in;
+        let match_case = self.search.find.match_case;
+        let whole_word = self.search.find.whole_word;
+        let expert_mode = self.model.prefs.expert_mode;
+        let search = FindSearch { query: &query, look_in, match_case, whole_word, expert_mode };
+        while let Some(tag_key) = run.tags.get(run.tag).cloned() {
+            let entry = self
+                .model
+                .entry_for_key(&tag_key)
+                .cloned()
+                .filter(|entry| supports_field_search(entry, &groups));
+            let docs = entry
+                .as_ref()
+                .and_then(|entry| self.def_docs_for_entry(self.model.active, entry));
+            let finished = match (&entry, self.model.kits[self.model.active].parsed_tags.get(&tag_key)) {
+                (Some(_), Some(doc)) => collect_find_occurrences_slice(
+                    &doc.tag,
+                    &tag_key,
+                    self.model.names(),
+                    docs.as_deref(),
+                    &search,
+                    &mut run.cursor,
+                    Some(deadline),
+                    &mut run.occurrences,
+                ),
+                _ => true,
+            };
+            if !finished {
+                self.search.find.run = Some(run);
+                ctx.request_repaint();
+                return false;
+            }
+            run.tag += 1;
+            run.cursor = FindCursor::default();
+        }
+        self.search.find.slow_search = run.slices > 1;
+        self.search.find.occurrences = run.occurrences;
+        true
     }
 
     /// Everything Find's results depend on, or `None` while they cannot be
@@ -1367,6 +1573,7 @@ mod tests {
             expert_mode: true,
             path: "field".to_owned(),
             out: &mut out,
+            deadline: None,
         };
         walk.append(FindTargetKind::Label, "needle label");
         walk.append(FindTargetKind::Value, "needle value");
@@ -1385,6 +1592,58 @@ mod tests {
         assert_eq!(find_text_ranges("Ünit UNIT", "unit", false, false), vec![6..10]);
         assert!(find_text_has_match("Needle", "needle", false, false));
         assert!(!find_text_has_match("Needle", "needle", true, false));
+    }
+
+    /// Every block of `tag_struct`, `depth` levels down, given three
+    /// elements: nested blocks for a sliced walk to stop inside.
+    fn fill_blocks(tag_struct: &mut blam_tags::TagStructMut<'_>, depth: usize) {
+        let mut ordinal = 0;
+        while let Some(mut field) = tag_struct.field_at_mut(ordinal) {
+            if let Some(mut block) = field.as_block_mut() {
+                if depth > 0 {
+                    for _ in 0..3 {
+                        block.add_element();
+                    }
+                    for index in 0..block.len() {
+                        if let Some(mut element) = block.element_mut(index) {
+                            fill_blocks(&mut element, depth - 1);
+                        }
+                    }
+                }
+            } else if let Some(mut child) = field.as_struct_mut() {
+                fill_blocks(&mut child, depth);
+            }
+            ordinal += 1;
+        }
+    }
+
+    /// A walk stopped at every chance (its deadline already passed) and
+    /// resumed each time finds what one unbroken walk does, in its order:
+    /// labels, values, blocks and documentation, at every depth.
+    #[test]
+    fn a_sliced_walk_finds_what_an_unbroken_one_does() {
+        let mut tag = TagFile::new(test_definition_path("halo3_mcc/scenario.json")).unwrap();
+        fill_blocks(&mut tag.root_mut(), 2);
+        let names = TagNameIndex::load_game(std::path::Path::new("definitions"), GameId::Halo3).unwrap();
+        let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "scenario");
+        let look_in = FindLookIn { field_names: true, field_values: true, blocks: true };
+        for query in ["e", "point", "0"] {
+            let whole = collect_find_occurrences(&tag, "k", &names, Some(&docs), query, look_in, false, false, true);
+            assert!(whole.len() > 100, "{query}: the fixture has matches to find ({})", whole.len());
+            let search = FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true };
+            let mut cursor = FindCursor::default();
+            let mut sliced = Vec::new();
+            let mut slices = 0;
+            while !collect_find_occurrences_slice(
+                &tag, "k", &names, Some(&docs), &search, &mut cursor,
+                Some(std::time::Instant::now()), &mut sliced,
+            ) {
+                slices += 1;
+                assert!(slices < 1_000_000, "the walk moves forward");
+            }
+            assert!(slices > 50, "{query}: stopped often ({slices})");
+            assert_eq!(sliced, whole, "{query}");
+        }
     }
 
     #[test]

@@ -11227,6 +11227,44 @@ mod tests {
     }
 
 
+    /// Typing in Find over a tag too large to search within a frame: the
+    /// keystroke's frame doesn't wait for the search, the counter says
+    /// Searching... meanwhile, and once the results are in, the first match
+    /// is revealed, as it is at once in a small tag.
+    #[test]
+    fn find_searches_a_large_tag_over_frames_and_reveals_the_first_match() {
+        let mut h = Harness::new();
+        let tag = fixture::new_tag("scenario");
+        pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
+        let key = fixture::open_document(&mut h.app, SCENARIO, tag);
+        settle(&mut h, 3);
+        // Stopping at every chance: too large for a frame, on any machine.
+        h.app.search.find.slice = Some(Duration::ZERO);
+        h.app.open_find();
+        settle(&mut h, 2);
+        h.frame(vec![egui::Event::Text("0".to_owned())]);
+        assert_eq!(h.app.search.find.query, "0");
+        assert!(h.app.search.find.run.is_some(), "still searching after the keystroke's frame");
+        h.frame(Vec::new());
+        assert!(h.painted.iter().any(|text| text == "Searching\u{2026}"), "{:?}", h.painted);
+        let mut frames = 0;
+        while h.app.search.find.busy() {
+            frames += 1;
+            assert!(frames < 5_000, "the search moves forward");
+            h.frame(Vec::new());
+        }
+        assert!(frames > 10, "searched over many frames ({frames})");
+        let first = h.app.search.find.occurrences.first().expect("matches").clone();
+        assert_eq!(h.app.search.find.active, Some(0));
+        let nav = h.app.references.field_nav.as_ref().expect("the first match is revealed");
+        assert_eq!((nav.tag_key.as_str(), nav.field_path.as_str()), (key.as_str(), first.field_path.as_str()));
+        assert!(h.app.search.find.slow_search, "the next search waits for a pause in typing");
+        h.frame(vec![egui::Event::Text("1".to_owned())]);
+        let now = h.ctx.input(|input| input.time);
+        let run = h.app.search.find.run.as_ref().expect("the next search is waiting");
+        assert!(run.start_at > now && run.slices == 0, "it waits for typing to pause");
+    }
+
     /// How Find feels on a large scenario: frame times with Find closed,
     /// open and showing matches, and for each keystroke of a query, its own
     /// frame, the slowest frame until its results are in, and how long they
