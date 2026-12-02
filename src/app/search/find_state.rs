@@ -142,7 +142,8 @@ pub(in crate::app) struct FindOccurrence {
     pub(in crate::app) tag_key: String,
     pub(in crate::app) field_path: String,
     pub(in crate::app) kind: FindTargetKind,
-    pub(in crate::app) text: String,
+    /// The matched text, shared by every match in it.
+    pub(in crate::app) text: std::sync::Arc<str>,
     pub(in crate::app) range: std::ops::Range<usize>,
 }
 
@@ -196,6 +197,15 @@ pub(in crate::app) struct FindDialogState {
     /// How long a frame spends on such a search, when not the usual: tests
     /// set none at all, so a search stops at every chance on any machine.
     pub(in crate::app) slice: Option<std::time::Duration>,
+    /// The latest Current Tag and Open Tags results, oldest first, so going
+    /// back over typed letters, or typing more, needs no new walk.
+    pub(in crate::app) recent: Vec<FindRecent>,
+}
+
+/// One remembered set of Find results and the results key they are for.
+pub(in crate::app) struct FindRecent {
+    pub(in crate::app) key: String,
+    pub(in crate::app) occurrences: Vec<FindOccurrence>,
 }
 
 /// A Current Tag or Open Tags search, walked a slice each frame so that a
@@ -327,6 +337,7 @@ impl FindDialogState {
         self.filter_results = false;
         self.filter_run = None;
         self.run = None;
+        self.recent.clear();
         self.jump_on_results = false;
     }
 }

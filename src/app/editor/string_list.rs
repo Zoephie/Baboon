@@ -2482,7 +2482,7 @@ fn string_find_job(
     } else {
         string_find_ranges(shown, &snapshot.query, syntax, snapshot.match_case, snapshot.whole_word)
     };
-    let active = snapshot.active.as_ref().filter(|hit| hit.tag_key == key && hit.kind == kind && hit.text == shown).map(|hit| &hit.range);
+    let active = snapshot.active.as_ref().filter(|hit| hit.tag_key == key && hit.kind == kind && *hit.text == *shown).map(|hit| &hit.range);
     let mut job = egui::text::LayoutJob::default();
     for section in base.sections {
         let start = section.byte_range.start.0;
@@ -3123,7 +3123,7 @@ mod tests {
         let mut view = panel.ctx.data(|data| data.get_temp::<StringListView>(view_id)).unwrap();
         view.selected = BTreeSet::from([0, 1]);
         panel.ctx.data_mut(|data| data.insert_temp(view_id, view));
-        let hit = FindOccurrence { tag_key: key.to_owned(), field_path: String::new(), text: "Trouver".to_owned(), range: 0..7,
+        let hit = FindOccurrence { tag_key: key.to_owned(), field_path: String::new(), text: "Trouver".into(), range: 0..7,
             kind: FindTargetKind::StringText { index: 1, language: 1 } };
         let snapshot = Arc::new(FindRenderSnapshot {
             query: "Trouver".to_owned(), match_case: false, whole_word: false, active: Some(hit.clone()),
@@ -3928,7 +3928,7 @@ mod tests {
         set_display(&panel,true,StringSort::Index,false,&[]);
         set_selection(&panel,&[1]);
         let key = "strings.multilingual_unicode_string_list";
-        let hit = FindOccurrence { tag_key: key.to_owned(), field_path: String::new(), text: "Message text".to_owned(),
+        let hit = FindOccurrence { tag_key: key.to_owned(), field_path: String::new(), text: "Message text".into(),
             range: 0..7, kind: FindTargetKind::StringText { index: 2, language: 0 } };
         let snapshot = Arc::new(FindRenderSnapshot {
             query: "Message".to_owned(), match_case: false, whole_word: false, active: Some(hit.clone()),

@@ -143,6 +143,54 @@ pub(in crate::app) struct FindFieldPlan {
     /// expert mode. The marker comes from the definition, as the editor's does.
     pub(in crate::app) hidden: bool,
     pub(in crate::app) read_only: bool,
+    /// Whether this field's value text could hold the query at all. A
+    /// number's text has only a few characters, so a query with any other
+    /// skips formatting it: most of a large tag's fields are numbers.
+    pub(in crate::app) value_can_match: bool,
+}
+
+/// Every character a value of `field_type` can show as Find text (see
+/// `format_foundation_scalar_value`), or `None` when any can. `f32`s
+/// print without exponents, and as `inf` or `NaN` when not finite.
+fn value_text_alphabet(field_type: TagFieldType) -> Option<&'static [u8]> {
+    const INTEGER: &[u8] = b"-0123456789";
+    const HEX: &[u8] = b"x0123456789ABCDEF";
+    const REAL: &[u8] = b"-.0123456789infNa";
+    const POINT: &[u8] = b"-.0123456789infNaxyz=, ";
+    const VECTOR: &[u8] = b"-.0123456789infNaijkwd=, ";
+    const EULER: &[u8] = b"-.0123456789infNayawpitchrol=, ";
+    const COLOR: &[u8] = b"-.0123456789infNargbhsv ";
+    use TagFieldType as T;
+    Some(match field_type {
+        T::CharInteger | T::ShortInteger | T::LongInteger | T::Int64Integer
+        | T::ByteInteger | T::WordInteger | T::DwordInteger | T::QwordInteger => INTEGER,
+        T::Point2d | T::Rectangle2d => b"-0123456789, ",
+        T::ShortIntegerBounds => b"-.0123456789",
+        T::RgbColor | T::ArgbColor
+        | T::ByteBlockFlags | T::WordBlockFlags | T::LongBlockFlags => HEX,
+        T::CharBlockIndex | T::CustomCharBlockIndex | T::ShortBlockIndex
+        | T::CustomShortBlockIndex | T::LongBlockIndex | T::CustomLongBlockIndex => {
+            b"-0123456789NOE"
+        }
+        T::Angle | T::Real | T::RealSlider | T::RealFraction
+        | T::AngleBounds | T::RealBounds | T::FractionBounds => REAL,
+        T::RealPoint2d | T::RealPoint3d => POINT,
+        T::RealVector2d | T::RealVector3d | T::RealQuaternion
+        | T::RealPlane2d | T::RealPlane3d => VECTOR,
+        T::RealEulerAngles2d | T::RealEulerAngles3d => EULER,
+        T::RealRgbColor | T::RealArgbColor | T::RealHsvColor | T::RealAhsvColor => COLOR,
+        _ => return None,
+    })
+}
+
+/// Whether text of `alphabet`'s characters could contain `query`, folding
+/// case as [`find_text_matches`] does.
+fn query_fits_alphabet(query: &str, alphabet: &[u8], match_case: bool) -> bool {
+    query.bytes().all(|byte| {
+        alphabet.iter().any(|&letter| {
+            if match_case { letter == byte } else { letter.eq_ignore_ascii_case(&byte) }
+        })
+    })
 }
 
 /// Plans for one walk, keyed by struct definition index within the tag's layout.
@@ -242,6 +290,9 @@ impl<'a> FindPlans<'a> {
                     is_documentation,
                     hidden,
                     read_only,
+                    value_can_match: value_text_alphabet(field.field_type()).is_none_or(
+                        |alphabet| query_fits_alphabet(self.query, alphabet, self.match_case),
+                    ),
                     label: label.into(),
                     clean: clean.into(),
                 }
@@ -451,6 +502,7 @@ impl FindWalk<'_> {
             self.collect_struct_from(child, inherited_wrapper, inner).map(|stop| (0, stop))
         } else {
             if self.look_in.includes_values()
+                && field_plan.value_can_match
                 && let Some(value) = field.value()
             {
                 let text = format_foundation_scalar_value(self.names, &value);
@@ -518,16 +570,96 @@ impl FindWalk<'_> {
 
     /// Record every match of the query in `text` at the current path.
     fn append(&mut self, kind: FindTargetKind, text: &str) {
+        let mut shared: Option<std::sync::Arc<str>> = None;
         for range in find_text_matches(text, self.query, self.match_case, self.whole_word) {
+            let text = shared.get_or_insert_with(|| text.into()).clone();
             self.out.push(FindOccurrence {
                 tag_key: self.tag_key.to_owned(),
                 field_path: self.path.clone(),
                 kind,
-                text: text.to_owned(),
+                text,
                 range,
             });
         }
     }
+}
+
+/// Where a results key's query starts (see `find_results_key`).
+const FIND_KEY_QUERY: char = '\u{1e}';
+
+/// How many recent searches Find keeps the results of, and the most matches
+/// it keeps for one: enough to go back over a few typed letters.
+const FIND_RECENT_SEARCHES: usize = 8;
+const FIND_RECENT_MATCHES: usize = 100_000;
+
+/// Results for `key` without walking any tag: kept from a recent search
+/// with the same query, or narrowed from one whose query this one
+/// contains. Any text holding the longer query holds the shorter one, so
+/// rechecking the shorter one's matches finds every match, in walk order.
+/// Not with Whole Word, where "rifle" can be a word in text whose "rif"
+/// isn't one.
+fn recall_find_results(find: &mut FindDialogState, key: &str) -> Option<Vec<FindOccurrence>> {
+    let (base, query) = key.split_once(FIND_KEY_QUERY)?;
+    if let Some(index) = find.recent.iter().position(|recent| recent.key == key) {
+        let recent = find.recent.remove(index);
+        let occurrences = recent.occurrences.clone();
+        find.recent.push(recent);
+        return Some(occurrences);
+    }
+    if find.whole_word {
+        return None;
+    }
+    let fold = |text: &str| if find.match_case { text.to_owned() } else { text.to_ascii_lowercase() };
+    let folded = fold(query);
+    let wider = find
+        .recent
+        .iter()
+        .filter_map(|recent| {
+            let (recent_base, recent_query) = recent.key.split_once(FIND_KEY_QUERY)?;
+            (recent_base == base && !recent_query.is_empty() && folded.contains(&fold(recent_query)))
+                .then_some((recent_query.len(), recent))
+        })
+        .max_by_key(|(len, _)| *len)?
+        .1;
+    let occurrences = narrow_find_occurrences(&wider.occurrences, query, find.match_case);
+    remember_find_results(find, key, &occurrences);
+    Some(occurrences)
+}
+
+fn remember_find_results(find: &mut FindDialogState, key: &str, occurrences: &[FindOccurrence]) {
+    find.recent.retain(|recent| recent.key != key);
+    if occurrences.len() > FIND_RECENT_MATCHES {
+        return;
+    }
+    if find.recent.len() >= FIND_RECENT_SEARCHES {
+        find.recent.remove(0);
+    }
+    find.recent.push(FindRecent { key: key.to_owned(), occurrences: occurrences.to_vec() });
+}
+
+/// The matches of `query` within the texts `wider` matched, in order. One
+/// text's matches are consecutive, their starts rising, so each text is
+/// searched once.
+fn narrow_find_occurrences(wider: &[FindOccurrence], query: &str, match_case: bool) -> Vec<FindOccurrence> {
+    let mut out = Vec::new();
+    let mut last: Option<&FindOccurrence> = None;
+    for hit in wider {
+        let same_text = last.is_some_and(|last| {
+            last.range.start < hit.range.start
+                && last.kind == hit.kind
+                && last.text == hit.text
+                && last.field_path == hit.field_path
+                && last.tag_key == hit.tag_key
+        });
+        last = Some(hit);
+        if same_text {
+            continue;
+        }
+        for range in find_text_matches(&hit.text, query, match_case, false) {
+            out.push(FindOccurrence { range, ..hit.clone() });
+        }
+    }
+    out
 }
 
 /// How long a frame spends on a Current Tag or Open Tags search.
@@ -649,6 +781,13 @@ impl Baboon {
         };
         let now = ctx.input(|input| input.time);
         if self.search.find.run.as_ref().is_none_or(|run| run.key != key) {
+            // Searched a moment ago, or narrowing what an earlier query
+            // found: no walk needed.
+            if let Some(occurrences) = recall_find_results(&mut self.search.find, &key) {
+                self.search.find.run = None;
+                self.search.find.occurrences = occurrences;
+                return true;
+            }
             let kit = &self.model.kits[self.model.active];
             let tags = match self.search.find.within {
                 FindWithin::CurrentTag => kit.selected_key.iter().cloned().collect(),
@@ -716,17 +855,27 @@ impl Baboon {
             run.cursor = FindCursor::default();
         }
         self.search.find.slow_search = run.slices > 1;
+        remember_find_results(&mut self.search.find, &run.key, &run.occurrences);
         self.search.find.occurrences = run.occurrences;
         true
     }
 
     /// Everything Find's results depend on, or `None` while they cannot be
-    /// cached (All Tags waiting on the tag index).
+    /// cached (All Tags waiting on the tag index). The query comes last,
+    /// after [`FIND_KEY_QUERY`], so searches of the same tags with other
+    /// queries can be told apart from the rest (see [`recall_find_results`]).
     fn find_results_key(&self) -> Option<String> {
+        let mut key = self.find_results_key_without_query()?;
+        key.push(FIND_KEY_QUERY);
+        key.push_str(&self.search.find.query);
+        Some(key)
+    }
+
+    fn find_results_key_without_query(&self) -> Option<String> {
         use std::fmt::Write as _;
         let kit = &self.model.kits[self.model.active];
         let mut key = format!(
-            "{:?}|{}|{:?}|{:?}|{}|{}|{}|{}|{}|{}",
+            "{:?}|{}|{:?}|{:?}|{}|{}|{}",
             kit.id,
             kit.generation,
             self.search.find.within,
@@ -735,10 +884,12 @@ impl Baboon {
             self.search.find.whole_word,
             // Hidden (`!`) fields are searched only in expert mode.
             self.model.prefs.expert_mode,
-            self.search.find.all_request_id,
-            self.search.find.searching,
-            self.search.find.query,
         );
+        // Every edit of the query moves the All Tags request: only its own
+        // searches depend on it, and others are remembered across queries.
+        if self.search.find.within == FindWithin::AllTags {
+            let _ = write!(key, "|{}|{}", self.search.find.all_request_id, self.search.find.searching);
+        }
         if let Some(options) = &self.search.find.strings {
             let context = self.search.find.string_context.as_ref()?;
             let current = if options.language == StringFindLanguage::Current { context.language } else { 0 };
@@ -819,10 +970,19 @@ impl Baboon {
             .and_then(|active| self.search.find.occurrences.iter().position(|hit| *hit == active))
             .or_else(|| (!self.search.find.occurrences.is_empty()).then_some(0));
         let parsed_tags = &self.model.kits[self.model.active].parsed_tags;
+        // A field's matches come together: copy its names once, not per match.
+        let mut last: Option<&FindOccurrence> = None;
         self.search.find.matching_cells = std::sync::Arc::new(
             self.search.find
                 .occurrences
                 .iter()
+                .filter(|hit| {
+                    let repeat = last.is_some_and(|last| {
+                        last.kind == hit.kind && last.field_path == hit.field_path && last.tag_key == hit.tag_key
+                    });
+                    last = Some(hit);
+                    !repeat
+                })
                 .filter(|hit| parsed_tags.contains_key(&hit.tag_key))
                 .map(|hit| (hit.tag_key.clone(), hit.field_path.clone(), hit.kind))
                 .collect(),
@@ -1278,7 +1438,7 @@ mod tests {
                 expert_mode,
             )
             .into_iter()
-            .map(|hit| hit.text)
+            .map(|hit| hit.text.to_string())
             .collect()
         };
         assert_eq!(hits(false), ["shown needle"]);
@@ -1388,7 +1548,7 @@ mod tests {
         );
         let hit = occurrences
             .iter()
-            .find(|hit| hit.text == "ai type name")
+            .find(|hit| &*hit.text == "ai type name")
             .expect("nested label should be collected");
         assert_eq!(hit.field_path, expected);
     }
@@ -1527,7 +1687,7 @@ mod tests {
         );
         let hit = occurrences
             .iter()
-            .find(|hit| hit.text == "ai type name")
+            .find(|hit| &*hit.text == "ai type name")
             .expect("inherited nested label should be collected");
         assert_eq!(hit.field_path, expected);
         assert!(expected.starts_with("unit/object/ai properties#"));
@@ -1646,13 +1806,176 @@ mod tests {
         }
     }
 
+    /// Every number kind's Find text, at its extremes (negative, tiny,
+    /// huge, infinite, not a number, `NONE`), stays within the characters
+    /// [`value_text_alphabet`] gives it, so a query outside them can skip
+    /// formatting without missing a match.
+    #[test]
+    fn number_values_show_only_their_alphabets_characters() {
+        use blam_tags::math::*;
+        let names = TagNameIndex::default();
+        let mut values = Vec::new();
+        for v in [0.0, -0.0, -1.5, 1e-7, -3.4e38, f32::MIN_POSITIVE, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.1234567, 720.0] {
+            values.extend([
+                TagFieldData::Angle(v),
+                TagFieldData::Real(v),
+                TagFieldData::RealSlider(v),
+                TagFieldData::RealFraction(v),
+                TagFieldData::RealPoint2d(RealPoint2d { x: v, y: v }),
+                TagFieldData::RealPoint3d(RealPoint3d { x: v, y: v, z: v }),
+                TagFieldData::RealVector2d(RealVector2d { i: v, j: v }),
+                TagFieldData::RealVector3d(RealVector3d { i: v, j: v, k: v }),
+                TagFieldData::RealQuaternion(RealQuaternion { i: v, j: v, k: v, w: v }),
+                TagFieldData::RealEulerAngles2d(RealEulerAngles2d { yaw: v, pitch: v }),
+                TagFieldData::RealEulerAngles3d(RealEulerAngles3d { yaw: v, pitch: v, roll: v }),
+                TagFieldData::RealPlane2d(RealPlane2d { i: v, j: v, d: v }),
+                TagFieldData::RealPlane3d(RealPlane3d { i: v, j: v, k: v, d: v }),
+                TagFieldData::RealRgbColor(RealRgbColor { red: v, green: v, blue: v }),
+                TagFieldData::RealArgbColor(RealArgbColor { alpha: v, red: v, green: v, blue: v }),
+                TagFieldData::RealHsvColor(RealHsvColor { hue: v, saturation: v, value: v }),
+                TagFieldData::RealAhsvColor(RealAhsvColor { alpha: v, hue: v, saturation: v, value: v }),
+                TagFieldData::AngleBounds(Bounds { lower: v, upper: v }),
+                TagFieldData::RealBounds(Bounds { lower: v, upper: v }),
+                TagFieldData::FractionBounds(Bounds { lower: v, upper: v }),
+            ]);
+        }
+        for v in [0i64, -1, 1, i64::MIN, i64::MAX, -129, 255] {
+            values.extend([
+                TagFieldData::CharInteger(v as i8),
+                TagFieldData::ShortInteger(v as i16),
+                TagFieldData::LongInteger(v as i32),
+                TagFieldData::Int64Integer(v),
+                TagFieldData::ByteInteger(v as u8),
+                TagFieldData::WordInteger(v as u16),
+                TagFieldData::DwordInteger(v as u32),
+                TagFieldData::QwordInteger(v as u64),
+                TagFieldData::Point2d(Point2d { x: v as i16, y: v as i16 }),
+                TagFieldData::Rectangle2d(Rectangle2d { top: v as i16, left: v as i16, bottom: v as i16, right: v as i16 }),
+                TagFieldData::ShortIntegerBounds(Bounds { lower: v as i16, upper: v as i16 }),
+                TagFieldData::RgbColor(RgbColor(v as u32)),
+                TagFieldData::ArgbColor(ArgbColor(v as u32)),
+                TagFieldData::ByteBlockFlags(v as u8),
+                TagFieldData::WordBlockFlags(v as u16),
+                TagFieldData::LongBlockFlags(v as i32),
+                TagFieldData::CharBlockIndex(v as i8),
+                TagFieldData::CustomCharBlockIndex(v as i8),
+                TagFieldData::ShortBlockIndex(v as i16),
+                TagFieldData::CustomShortBlockIndex(v as i16),
+                TagFieldData::LongBlockIndex(v as i32),
+                TagFieldData::CustomLongBlockIndex(v as i32),
+            ]);
+        }
+        for value in &values {
+            let alphabet = value_text_alphabet(value.field_type()).expect("a number kind");
+            let text = format_foundation_scalar_value(&names, value);
+            assert!(
+                text.bytes().all(|byte| alphabet.contains(&byte)),
+                "{:?} shows {text:?}", value.field_type()
+            );
+        }
+        assert!(value_text_alphabet(TagFieldType::String).is_none());
+        assert!(query_fits_alphabet("NONE", b"-0123456789NOE", true));
+        assert!(query_fits_alphabet("none", b"-0123456789NOE", false));
+        assert!(!query_fits_alphabet("none", b"-0123456789NOE", true));
+        assert!(!query_fits_alphabet("marine", b"-.0123456789infNa", false));
+    }
+
+    /// Searches that skip numbers they can't match find what formatting
+    /// every value would: the scenario's many number fields included.
+    #[test]
+    fn skipping_numbers_finds_every_value_match() {
+        let mut tag = TagFile::new(test_definition_path("halo3_mcc/scenario.json")).unwrap();
+        fill_blocks(&mut tag.root_mut(), 1);
+        let names = TagNameIndex::load_game(std::path::Path::new("definitions"), GameId::Halo3).unwrap();
+        let look_in = FindLookIn { field_names: false, field_values: true, blocks: false };
+        fn every_value(tag_struct: TagStruct<'_>, names: &TagNameIndex, query: &str, count: &mut usize) {
+            for field in tag_struct.fields() {
+                if let Some(block) = field.as_block() {
+                    for index in 0..block.len() {
+                        every_value(block.element(index).unwrap(), names, query, count);
+                    }
+                } else if let Some(array) = field.as_array() {
+                    for index in 0..array.len() {
+                        every_value(array.element(index).unwrap(), names, query, count);
+                    }
+                } else if let Some(child) = field.as_struct() {
+                    every_value(child, names, query, count);
+                } else if let Some(value) = field.value() {
+                    let text = format_foundation_scalar_value(names, &value);
+                    *count += find_text_ranges(&text, query, false, false).len();
+                }
+            }
+        }
+        for query in ["0", "-1", "NONE", "none", "x=", "0x", "inf", "e", "marine", "0.5", " "] {
+            let found = collect_find_occurrences(&tag, "k", &names, None, query, look_in, false, false, true);
+            let mut expected = 0;
+            every_value(tag.root(), &names, query, &mut expected);
+            assert_eq!(found.len(), expected, "{query}");
+        }
+    }
+
+    /// Typing more of a query narrows the last results rather than walk
+    /// the tag again, and finds just what a fresh walk does: labels,
+    /// values, blocks and documentation, with and without Match Case.
+    #[test]
+    fn narrowing_finds_what_a_fresh_walk_does() {
+        let mut tag = TagFile::new(test_definition_path("halo3_mcc/scenario.json")).unwrap();
+        fill_blocks(&mut tag.root_mut(), 1);
+        let names = TagNameIndex::load_game(std::path::Path::new("definitions"), GameId::Halo3).unwrap();
+        let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "scenario");
+        let look_in = FindLookIn { field_names: true, field_values: true, blocks: true };
+        let walk = |query: &str, match_case: bool| {
+            collect_find_occurrences(&tag, "k", &names, Some(&docs), query, look_in, match_case, false, true)
+        };
+        for (wider, query, match_case) in [
+            ("e", "en", false), ("o", "point", false), ("0", "0, 0", false),
+            ("P", "Po", true), ("p", "Point", false), ("a", "a", false), ("x=", "x=0", false),
+        ] {
+            let previous = walk(wider, match_case);
+            assert!(previous.len() > 50, "{wider}: matches to narrow ({})", previous.len());
+            let fresh = walk(query, match_case);
+            assert_eq!(narrow_find_occurrences(&previous, query, match_case), fresh, "{wider} -> {query}");
+        }
+    }
+
+    /// Searches come back from the recent ones: the same query at once,
+    /// and a longer one by narrowing, but never across other tags or
+    /// options, nor with Whole Word.
+    #[test]
+    fn recent_results_answer_the_same_or_a_longer_query() {
+        let hit = |text: &str, start: usize, end: usize| FindOccurrence {
+            tag_key: "t".to_owned(),
+            field_path: "f".to_owned(),
+            kind: FindTargetKind::Value,
+            text: text.into(),
+            range: start..end,
+        };
+        let key = |base: &str, query: &str| format!("{base}{FIND_KEY_QUERY}{query}");
+        let mut find = FindDialogState::default();
+        assert_eq!(recall_find_results(&mut find, &key("a", "ri")), None);
+        remember_find_results(&mut find, &key("a", "ri"), &[hit("rifle rig", 0, 2), hit("rifle rig", 6, 8)]);
+        assert_eq!(recall_find_results(&mut find, &key("a", "ri")).map(|hits| hits.len()), Some(2));
+        assert_eq!(recall_find_results(&mut find, &key("a", "RIF")), Some(vec![hit("rifle rig", 0, 3)]));
+        assert_eq!(recall_find_results(&mut find, &key("b", "rif")), None, "another tag");
+        assert_eq!(recall_find_results(&mut find, &key("a", "r")), None, "a shorter query can match more");
+        find.match_case = true;
+        assert_eq!(recall_find_results(&mut find, &key("a", "RIFL")), Some(Vec::new()));
+        find.whole_word = true;
+        assert_eq!(recall_find_results(&mut find, &key("a", "rifle")), None);
+        for index in 0..FIND_RECENT_SEARCHES {
+            remember_find_results(&mut find, &key("c", &index.to_string()), &[]);
+        }
+        assert_eq!(find.recent.len(), FIND_RECENT_SEARCHES);
+        assert!(find.recent.iter().all(|recent| recent.key.starts_with('c')), "the oldest go first");
+    }
+
     #[test]
     fn all_tag_merge_uses_source_order() {
         let occurrence = |key: &str| FindOccurrence {
             tag_key: key.to_owned(),
             field_path: "field".to_owned(),
             kind: FindTargetKind::Value,
-            text: "hit".to_owned(),
+            text: "hit".into(),
             range: 0..3,
         };
         let by_key = HashMap::from([

@@ -11259,7 +11259,26 @@ mod tests {
         let nav = h.app.references.field_nav.as_ref().expect("the first match is revealed");
         assert_eq!((nav.tag_key.as_str(), nav.field_path.as_str()), (key.as_str(), first.field_path.as_str()));
         assert!(h.app.search.find.slow_search, "the next search waits for a pause in typing");
-        h.frame(vec![egui::Event::Text("1".to_owned())]);
+        // Typing more narrows those results, and going back recalls them:
+        // neither walks the tag again.
+        let zeros = h.app.search.find.occurrences.len();
+        h.frame(vec![egui::Event::Text(".".to_owned())]);
+        assert_eq!(h.app.search.find.query, "0.");
+        assert!(h.app.search.find.run.is_none(), "narrowed at once");
+        assert!(h.app.search.find.occurrences.iter().all(|hit| &hit.text[hit.range.clone()] == "0."));
+        h.frame(vec![egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(h.app.search.find.query, "0");
+        assert!(h.app.search.find.run.is_none(), "recalled at once");
+        assert_eq!(h.app.search.find.occurrences.len(), zeros);
+        // Anything else walks again, once typing pauses.
+        h.app.search.find.match_case = true;
+        h.frame(Vec::new());
         let now = h.ctx.input(|input| input.time);
         let run = h.app.search.find.run.as_ref().expect("the next search is waiting");
         assert!(run.start_at > now && run.slices == 0, "it waits for typing to pause");

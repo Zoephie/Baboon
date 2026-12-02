@@ -842,7 +842,7 @@ mod tests {
             tag_key: "file:missing".to_owned(),
             field_path: field_path.to_owned(),
             kind: FindTargetKind::Value,
-            text: "match".to_owned(),
+            text: "match".into(),
             range: 0..5,
         }
     }
