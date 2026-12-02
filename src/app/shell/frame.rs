@@ -4733,6 +4733,7 @@ mod tests {
                             field_path: "model".to_owned(),
                             allowed_groups: vec![u32::from_be_bytes(*b"hlmt")],
                             search: String::new(),
+                            matches: Default::default(),
                         },
                         shader_switch: None,
                         kit,

@@ -428,6 +428,20 @@ pub(in crate::app) struct TagReferencePickerState {
     pub(in crate::app) field_path: String,
     pub(in crate::app) allowed_groups: Vec<u32>,
     pub(in crate::app) search: String,
+    /// The tags `search` matched, kept until it or the catalog changes.
+    pub(in crate::app) matches: TagReferencePickerMatches,
+}
+
+/// The picker's matching tags by group, and what they were found for: a
+/// Campaign Evolved catalog holds tens of thousands of tags, too many to
+/// check every frame.
+#[derive(Default)]
+pub(in crate::app) struct TagReferencePickerMatches {
+    /// The query, groups, expert mode and catalog (its entries' address and
+    /// count) these are for.
+    pub(in crate::app) key: Option<(String, Vec<u32>, bool, usize, usize)>,
+    /// Each group with matches: its label and its matching entries' indices.
+    pub(in crate::app) groups: Vec<(String, Vec<usize>)>,
 }
 
 /// A request to (re)import a geometry tag via `tool` (from the Import button on

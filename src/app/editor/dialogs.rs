@@ -60,8 +60,7 @@ impl Dialog for TagReferencePickerWindow {
                     ui,
                     egui::Id::unique("campaign_evolved_tag_reference_picker_contents"),
                     catalog,
-                    &picker.allowed_groups,
-                    &mut picker.search,
+                    picker,
                 );
             });
 
