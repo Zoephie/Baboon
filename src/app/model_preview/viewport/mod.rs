@@ -327,7 +327,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     keep_snapshot_source(ui, state, shown, rect, painter.layer_id(), helpers_from);
     // After the helpers kept for a snapshot: a snapshot leaves it out.
     if let Some(face) = &inspected {
-        inspect::draw_face_outline(&painter, face);
+        inspect::draw_face_outline(&painter, &data.preview, face);
         inspect::draw_face_details(ui, data, face, rect);
     }
 }

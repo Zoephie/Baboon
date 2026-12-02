@@ -4,13 +4,14 @@
 
 use super::super::{BatchOutline, ModelPreviewData, ModelPreviewLayer, PreviewCamera, RenderModelPreview};
 use crate::app::ui_kit::style::{foundation_group_bg, foundation_group_edge, text_dark};
-use crate::app::ui_kit::tag_icons::{tag_icon, tag_icon_image};
+use super::super::load::derived::{COLLISION_COLOR, PHYSICS_COLOR};
+use crate::app::ui_kit::tag_icons::{MATERIAL_EFFECTS_ICON, tag_icon, tag_icon_image};
 use crate::core::game::GameId;
 use eframe::egui;
 use eframe::egui::{Color32, Pos2, Stroke, Ui};
 
-/// The hovered face's outline.
-const FACE_COLOR: Color32 = Color32::from_rgb(80, 230, 90);
+/// A render face's outline: the render model icon's green.
+const RENDER_FACE_COLOR: [u8; 3] = [80, 230, 90];
 
 /// A face under the pointer: the batch it is drawn in, and its corners on
 /// screen.
@@ -125,28 +126,45 @@ fn barycentric(point: Pos2, a: Pos2, b: Pos2, c: Pos2, area: f32) -> Option<[f32
     (wa >= 0.0 && wb >= 0.0 && wc >= 0.0).then_some([wa, wb, wc])
 }
 
-/// The hovered face's outline, over a dark one so it reads on any surface.
-pub(in crate::app::model_preview) fn draw_face_outline(painter: &egui::Painter, face: &InspectedFace) {
+/// The hovered face's outline in its layer's colour (the render model's
+/// green, collision's pink, physics' red), over a dark one so it reads on
+/// any surface.
+pub(in crate::app::model_preview) fn draw_face_outline(
+    painter: &egui::Painter,
+    preview: &RenderModelPreview,
+    face: &InspectedFace,
+) {
+    let [r, g, b] = match preview.batches.get(face.batch).map(|batch| batch.layer) {
+        Some(ModelPreviewLayer::Collision) => COLLISION_COLOR,
+        Some(ModelPreviewLayer::Physics) => PHYSICS_COLOR,
+        _ => RENDER_FACE_COLOR,
+    };
     let closed = vec![face.corners[0], face.corners[1], face.corners[2], face.corners[0]];
-    painter.line(closed.clone(), Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 160)));
-    painter.line(closed, Stroke::new(1.5_f32, FACE_COLOR));
+    painter.line(closed.clone(), Stroke::new(3.5_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 170)));
+    painter.line(closed, Stroke::new(1.75_f32, Color32::from_rgb(r, g, b)));
 }
-
-/// A shader's file name, and its group.
-type ShaderName = (String, u32);
 
 /// Collision and physics: drawn see-through over the model, both sides.
 fn is_overlay(layer: ModelPreviewLayer) -> bool {
     matches!(layer, ModelPreviewLayer::Collision | ModelPreviewLayer::Physics)
 }
 
+/// What the box's second line names.
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::app::model_preview) enum FaceMaterial {
+    /// A render face's shader: its file name, and its group.
+    Shader(String, u32),
+    /// A collision face's material, by name.
+    Collision(String),
+}
+
 /// What the box says of a face: the layer it is in, its permutation and
-/// region (a physics model has neither of its own), and its shader's name
-/// and group. `None` for a batch not in the preview.
+/// region (a physics model has neither of its own), and its shader or
+/// collision material. `None` for a batch not in the preview.
 pub(in crate::app::model_preview) fn face_details(
     preview: &RenderModelPreview,
     face: &InspectedFace,
-) -> Option<(ModelPreviewLayer, String, Option<ShaderName>)> {
+) -> Option<(ModelPreviewLayer, String, Option<FaceMaterial>)> {
     let batch = preview.batches.get(face.batch)?;
     if batch.layer == ModelPreviewLayer::Physics {
         return Some((batch.layer, "Physics Model".to_owned(), None));
@@ -156,27 +174,30 @@ pub(in crate::app::model_preview) fn face_details(
         .filter(|name| !name.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    let shader = preview
-        .materials
-        .get(usize::from(batch.material_index))
-        .filter(|material| !material.shader_path.is_empty())
-        .map(|material| {
+    let material = preview.materials.get(usize::from(batch.material_index)).and_then(|material| {
+        if !material.surface.is_empty() {
+            Some(FaceMaterial::Collision(material.surface.clone()))
+        } else if !material.shader_path.is_empty() {
             let name = material.shader_path.rsplit('\\').next().unwrap_or(&material.shader_path);
-            (name.to_owned(), material.shader_group)
-        });
-    Some((batch.layer, part, shader))
+            Some(FaceMaterial::Shader(name.to_owned(), material.shader_group))
+        } else {
+            None
+        }
+    });
+    Some((batch.layer, part, material))
 }
 
 /// The box in the viewport's bottom-left corner naming the hovered face: its
 /// model's icon (render, collision or physics) by its permutation and
-/// region, then its shader's icon by its name.
+/// region, then its shader's icon by its name, or for collision, the
+/// material effects icon by its collision material.
 pub(in crate::app::model_preview) fn draw_face_details(
     ui: &mut Ui,
     data: &ModelPreviewData,
     face: &InspectedFace,
     viewport: egui::Rect,
 ) {
-    let Some((layer, part, shader)) = face_details(&data.preview, face) else {
+    let Some((layer, part, material)) = face_details(&data.preview, face) else {
         return;
     };
     let game = data.preview.game;
@@ -186,14 +207,16 @@ pub(in crate::app::model_preview) fn draw_face_details(
         _ if game == Some(GameId::HaloCe) => *b"mod2",
         _ => *b"mode",
     });
-    let mut lines = vec![(Some(model_group), part)];
-    if let Some((name, group)) = shader {
-        lines.push((Some(group), name));
+    let mut lines = vec![(tag_icon(Some(model_group), game), part)];
+    match material {
+        Some(FaceMaterial::Shader(name, group)) => lines.push((tag_icon(Some(group), game), name)),
+        Some(FaceMaterial::Collision(name)) => lines.push((MATERIAL_EFFECTS_ICON, name)),
+        None => {}
     }
     let font = egui::FontId::proportional(12.0);
     let galleys = lines
         .into_iter()
-        .map(|(group, text)| (group, ui.painter().layout_no_wrap(text, font.clone(), text_dark())))
+        .map(|(icon, text)| (icon, ui.painter().layout_no_wrap(text, font.clone(), text_dark())))
         .collect::<Vec<_>>();
     let (pad, icon, gap, row) = (6.0, 14.0, 6.0, 18.0);
     let text_width = galleys.iter().map(|(_, galley)| galley.size().x).fold(0.0, f32::max);
@@ -204,10 +227,10 @@ pub(in crate::app::model_preview) fn draw_face_details(
     clipped.set_clip_rect(viewport.intersect(clipped.clip_rect()));
     let painter = clipped.painter().clone();
     painter.rect(rect, 5.0, foundation_group_bg(), Stroke::new(1.0_f32, foundation_group_edge()), egui::StrokeKind::Inside);
-    for (line, (group, galley)) in galleys.into_iter().enumerate() {
+    for (line, (line_icon, galley)) in galleys.into_iter().enumerate() {
         let center_y = rect.top() + pad + row * (line as f32 + 0.5);
         let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + pad + icon * 0.5, center_y), egui::Vec2::splat(icon));
-        tag_icon_image(clipped.ctx(), tag_icon(group, game), icon)
+        tag_icon_image(clipped.ctx(), line_icon, icon)
             .fit_to_exact_size(icon_rect.size())
             .paint_at(&clipped, icon_rect);
         painter.galley(egui::pos2(icon_rect.right() + gap, center_y - galley.size().y * 0.5), galley, text_dark());
@@ -358,6 +381,11 @@ mod tests {
         let (layer, part, shader) = face_details(&preview, &face).expect("details");
         assert_eq!(layer, ModelPreviewLayer::Render);
         assert_eq!(part, "near helmet");
-        assert_eq!(shader, Some(("masterchief".to_owned(), u32::from_be_bytes(*b"rmsh"))));
+        assert_eq!(shader, Some(FaceMaterial::Shader("masterchief".to_owned(), u32::from_be_bytes(*b"rmsh"))));
+        // A collision face names its material, not a shader.
+        let mut preview = preview;
+        preview.materials[1].surface = "cyborg_armor".to_owned();
+        let (_, _, material) = face_details(&preview, &face).expect("details");
+        assert_eq!(material, Some(FaceMaterial::Collision("cyborg_armor".to_owned())));
     }
 }

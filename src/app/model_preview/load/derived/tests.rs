@@ -1136,3 +1136,28 @@ fn a_capsule_outline_lies_on_the_pill() {
     }
     assert!((min_z - -0.25).abs() < 1e-4 && (max_z - 1.25).abs() < 1e-4);
 }
+
+#[test]
+fn collision_materials_take_steady_colours_clear_of_pink() {
+    use super::collision::collision_material_color;
+    // Unnamed faces keep collision's pink; a name gives the same colour
+    // each time, whatever its case.
+    assert_eq!(collision_material_color(""), COLLISION_COLOR);
+    assert_eq!(collision_material_color("cyborg_armor"), collision_material_color("Cyborg_Armor"));
+    let names = ["cyborg_armor", "cyborg_flesh", "hard_metal_thin", "glass", "dirt", "wood", "energy_shield"];
+    let colors = names.map(collision_material_color);
+    assert!(colors.iter().any(|color| *color != colors[0]), "{colors:?}");
+    for name in (0..500).map(|index| format!("material_{index}")) {
+        let [r, g, b] = collision_material_color(&name).map(|channel| f32::from(channel) / 255.0);
+        // The hue, in degrees: collision's pink is about 320.
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        let hue = if max == r {
+            60.0 * ((g - b) / (max - min)).rem_euclid(6.0)
+        } else if max == g {
+            60.0 * ((b - r) / (max - min) + 2.0)
+        } else {
+            60.0 * ((r - g) / (max - min) + 4.0)
+        };
+        assert!(!(291.0..349.0).contains(&hue), "{name}: hue {hue}");
+    }
+}

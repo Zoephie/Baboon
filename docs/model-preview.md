@@ -15,12 +15,12 @@ The preview draws its shaders, bitmaps, render model and the rest from the files
 
 The header's first button picks the **mode**, what the pointer does over the model:
 
-- **Inspect**, the default: hover over the model to outline the face under the pointer. Whatever is shown counts, render, collision and physics alike: the face nearest the camera wins. A box in the viewport's bottom-left corner names it: the permutation and region it belongs to, by its model's icon (render, collision or physics), then a render face's shader name, by the shader's icon. The render model's faces turned away are passed over unless **Shading > Render Backfaces** is on; collision and physics show both sides, so theirs never are. Nothing is outlined while a button is held or the camera moves.
+- **Inspect**, the default: hover over the model to outline the face under the pointer. Whatever is shown counts, render, collision and physics alike: the face nearest the camera wins, outlined in its model's colour (green for the render model, pink for collision, red for physics). A box in the viewport's bottom-left corner names it: the permutation and region it belongs to, by its model's icon, then a render face's shader name, by the shader's icon, or a collision face's material, by the material effects icon. The render model's faces turned away are passed over unless **Shading > Render Backfaces** is on; collision and physics show both sides, so theirs never are. Nothing is outlined while a button is held or the camera moves.
 - **Pose**, for a model with an armature: drag a joint to pose the skeleton. See [Pose mode](pose-mode-plan.md).
 
 The buttons at the left of the header show or hide each part of the model: the **Render Model**, **Collision Model**, **Physics Model** and **Armature**. A button takes its tag icon's colour while its part is shown. A model, or an object such as a biped or vehicle, gets buttons for the parts its `.model` names; a part with nothing to draw is greyed out. Halo CE objects have no physics model, so they get no Physics Model button. Hover a joint of the armature to see its name.
 
-Collision and physics draw in their own colours (pink and red) over the render model: faces at half strength, so the model shows through, with solid edges. The Shading menu changes only the render model; its Wireframe option leaves collision and physics as they are.
+Collision and physics draw over the render model: a collision model in a colour for each of its materials (the same material always takes the same colour, and none are pink, which Inspect keeps for its outline; faces with no material are pink), physics in red. Both draw faces at half strength, so the model shows through, with solid edges. The Shading menu changes only the render model; its Wireframe option leaves collision and physics as they are.
 
 - **Click** a button to show or hide its part.
 - **Alt-click** shows only that part, hiding the others.
