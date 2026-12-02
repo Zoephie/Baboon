@@ -3,7 +3,7 @@
 
 use super::super::super::GameId;
 use super::super::super::ui_kit::button_icons::{
-    ButtonIcon, fixed_width_icon_text_menu_button, icon_dropdown_button, icon_text_dropdown_button,
+    ButtonIcon, fixed_width_icon_text_menu_button, icon_dropdown_button, icon_menu_button, icon_text_dropdown_button,
     paint_button_icon_at, paint_checkbox_row_hover, selectable_icon_text_button, selectable_text_button,
 };
 use super::super::super::ui_kit::checkbox::ThemedCheckbox;
@@ -261,7 +261,7 @@ pub(in crate::app::model_preview) fn draw_model_other_menu(
     state: &mut ModelPreviewState,
     folded: Option<&mut dyn FnMut(&mut Ui, &mut ModelPreviewState) -> bool>,
 ) {
-    icon_dropdown_button(ui, ButtonIcon::Other, "Other: markers, errors and level of detail", |ui| {
+    icon_menu_button(ui, ButtonIcon::Other, "Other: markers, errors and level of detail", |ui| {
         // Fix both bounds: a menu's sizing pass can otherwise let the
         // full-width marker filter grow wider than the rest.
         ui.set_width(MENU_WIDTH);
@@ -512,6 +512,9 @@ This model has no armature to pose.")
             .clicked()
         {
             state.pose.on = true;
+            // Posing starts on the joints, shown; the Armature toggle can
+            // hide them again while the selected joint's gizmo stays.
+            state.show_armature = true;
             ui.close();
         }
     };

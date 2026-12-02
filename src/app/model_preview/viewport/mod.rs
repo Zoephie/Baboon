@@ -195,7 +195,10 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
             .then(|| ui.input(|i| i.pointer.hover_pos()))
             .flatten();
         let mut hovered: Option<(usize, egui::Pos2, f32)> = None;
-        for (index, node) in data.preview.nodes.iter().enumerate() {
+        // Posing with the Armature toggle off, the joints are hidden but the
+        // selected joint's gizmo stays, and a press can still take a joint.
+        let joints_shown = state.show_armature;
+        for (index, node) in data.preview.nodes.iter().enumerate().filter(|_| joints_shown) {
             let Some(&Some(joint)) = projected.get(index) else {
                 continue;
             };
