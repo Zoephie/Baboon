@@ -2,7 +2,7 @@
 //! to in a box in the viewport's bottom-left corner, as the bitmap preview
 //! names the pixel under it.
 
-use super::super::{ModelPreviewData, PreviewCamera, RenderModelPreview};
+use super::super::{BatchOutline, ModelPreviewData, ModelPreviewLayer, PreviewCamera, RenderModelPreview};
 use crate::app::ui_kit::style::{foundation_group_bg, foundation_group_edge, text_dark};
 use crate::app::ui_kit::tag_icons::{tag_icon, tag_icon_image};
 use crate::core::game::GameId;
@@ -52,8 +52,11 @@ fn skinned_position(position: [f32; 3], indices: [f32; 4], weights: [f32; 4], ro
 }
 
 /// The nearest face of `batches` under `pointer`, or `None` where the
-/// pointer is over none. With `cull_backs`, faces turned away are passed
-/// over, as the picture leaves them out.
+/// pointer is over none: render, collision and physics alike, whichever is
+/// nearest the camera. With `cull_backs`, the render model's faces turned
+/// away are passed over, as the picture leaves them out; collision and
+/// physics draw both sides, so theirs never are. A physics model's outline
+/// (index pairs, not faces) is never picked.
 pub(in crate::app::model_preview) fn face_under(
     preview: &RenderModelPreview,
     batches: &[usize],
@@ -79,6 +82,10 @@ pub(in crate::app::model_preview) fn face_under(
         let Some(batch) = preview.batches.get(batch_index) else {
             continue;
         };
+        if batch.outline == BatchOutline::Lines {
+            continue;
+        }
+        let cull = cull_backs && !is_overlay(batch.layer);
         let start = batch.index_start as usize;
         let end = (start + batch.index_count as usize).min(preview.indices.len());
         let Some(indices) = preview.indices.get(start..end) else {
@@ -91,7 +98,7 @@ pub(in crate::app::model_preview) fn face_under(
             // Twice the signed area on screen, y down: the picture's front
             // faces wind counterclockwise with y up, so negative here.
             let area = (b.0.x - a.0.x) * (c.0.y - a.0.y) - (c.0.x - a.0.x) * (b.0.y - a.0.y);
-            if area.abs() <= f32::EPSILON || (cull_backs && area > 0.0) {
+            if area.abs() <= f32::EPSILON || (cull && area > 0.0) {
                 continue;
             }
             let Some([wa, wb, wc]) = barycentric(pointer, a.0, b.0, c.0, area) else {
@@ -125,13 +132,25 @@ pub(in crate::app::model_preview) fn draw_face_outline(painter: &egui::Painter, 
     painter.line(closed, Stroke::new(1.5_f32, FACE_COLOR));
 }
 
-/// What the box says of a face: its permutation and region, and its shader's
-/// name and group. `None` for a batch not in the preview.
+/// A shader's file name, and its group.
+type ShaderName = (String, u32);
+
+/// Collision and physics: drawn see-through over the model, both sides.
+fn is_overlay(layer: ModelPreviewLayer) -> bool {
+    matches!(layer, ModelPreviewLayer::Collision | ModelPreviewLayer::Physics)
+}
+
+/// What the box says of a face: the layer it is in, its permutation and
+/// region (a physics model has neither of its own), and its shader's name
+/// and group. `None` for a batch not in the preview.
 pub(in crate::app::model_preview) fn face_details(
     preview: &RenderModelPreview,
     face: &InspectedFace,
-) -> Option<(String, Option<(String, u32)>)> {
+) -> Option<(ModelPreviewLayer, String, Option<ShaderName>)> {
     let batch = preview.batches.get(face.batch)?;
+    if batch.layer == ModelPreviewLayer::Physics {
+        return Some((batch.layer, "Physics Model".to_owned(), None));
+    }
     let part = [batch.permutation_name.as_str(), batch.region_name.as_str()]
         .into_iter()
         .filter(|name| !name.is_empty())
@@ -145,23 +164,28 @@ pub(in crate::app::model_preview) fn face_details(
             let name = material.shader_path.rsplit('\\').next().unwrap_or(&material.shader_path);
             (name.to_owned(), material.shader_group)
         });
-    Some((part, shader))
+    Some((batch.layer, part, shader))
 }
 
-/// The box in the viewport's bottom-left corner naming the hovered face: a
-/// render model's icon by its permutation and region, then its shader's
-/// icon by its name.
+/// The box in the viewport's bottom-left corner naming the hovered face: its
+/// model's icon (render, collision or physics) by its permutation and
+/// region, then its shader's icon by its name.
 pub(in crate::app::model_preview) fn draw_face_details(
     ui: &mut Ui,
     data: &ModelPreviewData,
     face: &InspectedFace,
     viewport: egui::Rect,
 ) {
-    let Some((part, shader)) = face_details(&data.preview, face) else {
+    let Some((layer, part, shader)) = face_details(&data.preview, face) else {
         return;
     };
     let game = data.preview.game;
-    let model_group = u32::from_be_bytes(if game == Some(GameId::HaloCe) { *b"mod2" } else { *b"mode" });
+    let model_group = u32::from_be_bytes(match layer {
+        ModelPreviewLayer::Collision => *b"coll",
+        ModelPreviewLayer::Physics => *b"phmo",
+        _ if game == Some(GameId::HaloCe) => *b"mod2",
+        _ => *b"mode",
+    });
     let mut lines = vec![(Some(model_group), part)];
     if let Some((name, group)) = shader {
         lines.push((Some(group), name));
@@ -309,10 +333,30 @@ mod tests {
     }
 
     #[test]
+    fn collision_on_top_is_picked_and_drawn_both_sides() {
+        let mut preview = two_squares();
+        // The near square is collision now: nearer than the render one, it
+        // wins, and culling never passes it over.
+        preview.batches[1].layer = ModelPreviewLayer::Collision;
+        let camera = camera(false);
+        let pointer = egui::pos2(100.0, 100.0);
+        for cull in [false, true] {
+            let face = face_under(&preview, &[0, 1], &camera, None, pointer, cull);
+            assert_eq!(face.map(|face| face.batch), Some(1), "cull {cull}");
+        }
+        // A physics outline's index pairs are never faces.
+        preview.batches[1].layer = ModelPreviewLayer::Physics;
+        preview.batches[1].outline = BatchOutline::Lines;
+        let face = face_under(&preview, &[0, 1], &camera, None, pointer, false);
+        assert_eq!(face.map(|face| face.batch), Some(0));
+    }
+
+    #[test]
     fn the_details_name_the_part_and_its_shader() {
         let preview = two_squares();
         let face = InspectedFace { batch: 1, corners: [Pos2::ZERO; 3] };
-        let (part, shader) = face_details(&preview, &face).expect("details");
+        let (layer, part, shader) = face_details(&preview, &face).expect("details");
+        assert_eq!(layer, ModelPreviewLayer::Render);
         assert_eq!(part, "near helmet");
         assert_eq!(shader, Some(("masterchief".to_owned(), u32::from_be_bytes(*b"rmsh"))));
     }

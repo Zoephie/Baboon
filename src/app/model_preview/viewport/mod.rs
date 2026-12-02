@@ -129,10 +129,9 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
         .then(|| ui.input(|i| i.pointer.hover_pos()))
         .flatten()
         .and_then(|pointer| {
-            // The model's own faces; a collision or physics model's where
-            // they are all there is.
-            let batches = if frame.visible_batches.is_empty() { &frame.overlay_batches } else { &frame.visible_batches };
-            inspect::face_under(&frame.preview, batches, &camera, skinning_rows, pointer, !frame.show_backfaces)
+            // Whatever is shown, render, collision or physics: the nearest.
+            let batches = [frame.visible_batches.as_slice(), &frame.overlay_batches].concat();
+            inspect::face_under(&frame.preview, &batches, &camera, skinning_rows, pointer, !frame.show_backfaces)
         });
     painter.add(egui::PaintCallback {
         rect,
