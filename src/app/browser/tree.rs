@@ -3285,6 +3285,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     let deletable = browser_deletable_keys(ui);
     let delete_enabled = supports_delete_menu(entry, deletable.as_deref());
     let extract_enabled = supports_tag_extract_menu(entry);
+    let copy_enabled = matches!(entry.location, TagEntryLocation::LooseFile(_));
     const PRIMARY_BUTTON_GAP: f32 = 4.0;
     let primary_button_width = (ui.available_width() - PRIMARY_BUTTON_GAP * 3.0) / 4.0;
     ui.horizontal(|ui| {
@@ -3298,10 +3299,16 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
             action = Some(BrowserAction::MoveTag(entry.key.clone()));
             close_menu(ui);
         }
-        if context_menu_primary_button(ui, "Duplicate", duplicate_enabled, primary_button_width)
+        // The same Copy To as a selection's: one key, the folder picked next.
+        if context_menu_primary_button(ui, "Copy To", copy_enabled, primary_button_width)
+            .on_disabled_hover_text("Only loose tags can be copied to another folder")
             .clicked()
         {
-            action = Some(BrowserAction::DuplicateTag(entry.key.clone()));
+            action = Some(BrowserAction::Bulk {
+                pane: multi(ui).map(|state| state.pane).unwrap_or_default(),
+                keys: vec![entry.key.clone()],
+                action: BulkAction::Copy,
+            });
             close_menu(ui);
         }
         if context_menu_primary_button(ui, "Delete", delete_enabled, primary_button_width)
@@ -3314,6 +3321,14 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
             close_menu(ui);
         }
     });
+
+    if duplicate_enabled {
+        context_menu_separator(ui);
+        if context_menu_button(ui, "Duplicate").clicked() {
+            action = Some(BrowserAction::DuplicateTag(entry.key.clone()));
+            close_menu(ui);
+        }
+    }
 
     // Whole-tag operations, inline: the raw payload, and the scenario's
     // script source. Per-asset extraction lives in the Extract submenu lower
@@ -6415,6 +6430,17 @@ mod script_tag_menu_tests {
         // Other tags never have them.
         let other = menu_labels(&unnamed_entry_of(b"bipd"), false);
         assert!(!other.iter().any(|label| label == "Open in VS Code"), "{other:?}");
+    }
+
+    /// One tag's top row matches a folder's and a selection's (Rename, Move,
+    /// Copy To, Delete); Duplicate is a list item below it.
+    #[test]
+    fn a_tags_top_row_has_copy_to_and_duplicate_sits_below() {
+        let labels = menu_labels(&unnamed_entry_of(b"bipd"), false);
+        let at = |name: &str| labels.iter().position(|label| label == name)
+            .unwrap_or_else(|| panic!("{name} missing from {labels:?}"));
+        assert!(at("Rename") < at("Move") && at("Move") < at("Copy To") && at("Copy To") < at("Delete"), "{labels:?}");
+        assert!(at("Delete") < at("Duplicate"), "{labels:?}");
     }
 
     #[test]

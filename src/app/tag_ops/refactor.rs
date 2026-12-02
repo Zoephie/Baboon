@@ -1091,6 +1091,188 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
     })
 }
 
+/// Copy items picked in the browser, each `(source, target)` a file or
+/// folder, when nothing is in the way of any target. A copy changes no
+/// reference outside what it copies, so only the copied tags are read: the
+/// rest of the kit is neither scanned nor checked. Copies that name each
+/// other are repointed at each other; a reference to anything else still
+/// names the original, which stays. `None` when a target is taken (or a
+/// tag isn't known), for the reviewed copy to handle.
+pub(in crate::app) fn copy_items_to_free_targets(
+    root: &Path,
+    roots: &[(PathBuf, PathBuf)],
+    names: &TagNameIndex,
+    game: Option<GameId>,
+    // Taken only once the quick copy goes ahead, so a `None` leaves them
+    // for the reviewed copy.
+    existing_all_entries: &mut Vec<TagEntry>,
+    existing_reverse_dependencies: &mut Option<ReverseDependencyIndex>,
+    context: &super::folder_merge_ops::MergeContext,
+    label: &str,
+    tx: &Sender<WorkerMessage>,
+) -> Result<Option<FolderRefactorFinished>, String> {
+    if existing_all_entries.is_empty() {
+        return Ok(None);
+    }
+    for (_, target) in roots {
+        if crate::core::folder_merge::matching_path(target)?.is_some() {
+            return Ok(None);
+        }
+    }
+    send_folder_refactor_progress(tx, label, "Reading the selected items", None);
+    let known: HashMap<_, _> = existing_all_entries
+        .iter()
+        .map(|entry| (crate::core::tag_key::key_identity(&entry.key), entry))
+        .collect();
+    // Each copied tag and where its copy goes.
+    let mut copied: Vec<(TagEntry, PathBuf)> = Vec::new();
+    for (source, target) in roots {
+        if source.is_dir() {
+            let rel = source.strip_prefix(root).map_err(|_| "Selected items must be inside the tags folder")?;
+            for entry in scan_folder_subtree_entries(root, rel, names).map_err(|e| e.to_string())? {
+                if let TagEntryLocation::LooseFile(path) = &entry.location
+                    && let Ok(inner) = path.strip_prefix(source)
+                {
+                    let new_path = target.join(inner);
+                    copied.push((entry, new_path));
+                }
+            }
+        } else {
+            let Some(entry) = known.get(&crate::core::tag_key::key_identity(&file_entry_key(source))) else {
+                return Ok(None);
+            };
+            copied.push(((*entry).clone(), target.clone()));
+        }
+    }
+    let mut rewrites = HashMap::new();
+    for (entry, new_path) in &copied {
+        let TagEntryLocation::LooseFile(old_path) = &entry.location else { continue };
+        if let (Some(from), Some(to)) = (
+            reference_path_from_abs_file(root, old_path, entry.group_tag, names),
+            reference_path_from_abs_file(root, new_path, entry.group_tag, names),
+        ) {
+            rewrites.insert((entry.group_tag, from.to_ascii_lowercase()), to);
+        }
+    }
+    drop(known);
+    let existing_all_entries = std::mem::take(existing_all_entries);
+    let existing_reverse_dependencies = existing_reverse_dependencies.take();
+    let old_entries: Vec<_> = copied.iter().map(|(entry, _)| entry.clone()).collect();
+    let new_entries: Vec<_> = copied
+        .iter()
+        .map(|(entry, new_path)| TagEntry {
+            key: file_entry_key(new_path),
+            display_path: tag_path::relative_tag_path(new_path.strip_prefix(root).unwrap_or(new_path)),
+            group_tag: entry.group_tag,
+            group_name: entry.group_name.clone(),
+            location: TagEntryLocation::LooseFile(new_path.clone()),
+        })
+        .collect();
+
+    if context.control.cancelled() {
+        return Err("Folder operation cancelled; no files changed".into());
+    }
+    context.control.begin_apply()?;
+    send_folder_refactor_progress(tx, label, "Copying items", None);
+    // What this copy made, removed again if a later item fails.
+    let mut made: Vec<PathBuf> = Vec::new();
+    let copy_all = (|| -> Result<(), String> {
+        for (source, target) in roots {
+            if source.is_dir() {
+                made.push(target.clone());
+                copy_folder_recursive_progress(source, target, label, tx)?;
+            } else {
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+                }
+                made.push(target.clone());
+                fs::copy(source, target)
+                    .map_err(|error| format!("Could not copy {}: {error}", source.display()))?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = copy_all {
+        for path in made.iter().rev() {
+            let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+        }
+        return Err(format!("{error}; no files changed"));
+    }
+    send_folder_refactor_progress(tx, label, "Rewriting copied references", None);
+    let rewrite_source = TagSource::LooseFolder {
+        root: root.to_owned(),
+        game,
+        definitions_root: locate_definitions_root(),
+    };
+    let dependency_schema_path = game
+        .map(|game| locate_definitions_root().join(game.as_str()).join("tag_dependency_list.json"))
+        .filter(|path| path.is_file());
+    let rewrite_result = rewrite_references_in_entries(
+        &rewrite_source,
+        &new_entries,
+        &rewrites,
+        label,
+        tx,
+        dependency_schema_path.as_deref(),
+    )?;
+
+    send_folder_refactor_progress(tx, label, "Refreshing browser", None);
+    let tree = crate::core::source::build_folder_directory_tree(root).map_err(|e| e.to_string())?;
+    let all_entries = merge_refactored_entries(existing_all_entries, &old_entries, &new_entries, false);
+    let mut reverse_dependencies = existing_reverse_dependencies;
+    if let Some(index) = reverse_dependencies.as_mut() {
+        refresh_reverse_dependency_index_after_refactor(
+            index,
+            &rewrite_source,
+            false,
+            &old_entries,
+            &new_entries,
+            &rewrite_result.changed_keys,
+            &all_entries,
+        );
+    }
+    let mut index_changes = RefactorIndexChanges::default();
+    index_changes.touched.extend(new_entries.iter().map(|entry| entry.key.clone()));
+    index_changes.touched.extend(rewrite_result.changed_keys.iter().cloned());
+    persist_refactor_indexes(root, game, &all_entries, reverse_dependencies.as_ref(), &index_changes, tx);
+
+    let mut status = format!(
+        "Copied {} tag(s), updated {} reference(s) in {} tag(s)",
+        new_entries.len(),
+        rewrite_result.references_changed,
+        rewrite_result.tags_changed
+    );
+    if !rewrite_result.failed.is_empty() {
+        status.push_str(&format!(
+            "; {} tag(s) could NOT be updated and may still reference the old path (see terminal)",
+            rewrite_result.failed.len()
+        ));
+    }
+    let mut lines: Vec<_> = roots
+        .iter()
+        .map(|(source, target)| {
+            format!(
+                "Copied: {} -> {}",
+                tag_path::relative_tag_path(source.strip_prefix(root).unwrap_or(source)),
+                tag_path::relative_tag_path(target.strip_prefix(root).unwrap_or(target)),
+            )
+        })
+        .collect();
+    lines.extend(rewrite_failure_lines(&rewrite_result.failed));
+    Ok(Some(FolderRefactorFinished {
+        status,
+        lines,
+        tree,
+        all_entries,
+        reverse_dependencies,
+        old_to_new_keys: HashMap::new(),
+        moved: false,
+        moved_folders: Vec::new(),
+        moved_folder: None,
+    }))
+}
+
 pub(in crate::app) fn send_folder_refactor_progress(
     tx: &Sender<WorkerMessage>,
     label: &str,

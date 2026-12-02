@@ -507,8 +507,8 @@ fn run_files(
     request: BulkRequest,
     names: TagNameIndex,
     game: Option<GameId>,
-    previous: Vec<TagEntry>,
-    index: Option<ReverseDependencyIndex>,
+    mut previous: Vec<TagEntry>,
+    mut index: Option<ReverseDependencyIndex>,
     context: folder_merge_ops::MergeContext,
     note: Option<String>,
     tx: &Sender<WorkerMessage>,
@@ -564,6 +564,24 @@ fn run_files(
         delete_files(&root, &paths, &names, game, previous, index, &context, tx)?
     } else if roots.is_empty() {
         return Err("All selected items are already at the destination; no files changed".into());
+    } else if let Some(done) = (request.action == BulkAction::Copy)
+        .then(|| {
+            crate::app::tag_ops::refactor::copy_items_to_free_targets(
+                &root,
+                &roots,
+                &names,
+                game,
+                &mut previous,
+                &mut index,
+                &context,
+                "Copying Items",
+                tx,
+            )
+        })
+        .transpose()?
+        .flatten()
+    {
+        done
     } else {
         folder_merge_ops::run_many(
             root.clone(),
@@ -1139,6 +1157,72 @@ mod tests {
             Some("from\\a")
         );
     }
+    /// A copy into free places reads only what it copies: no step checks the
+    /// rest of the kit. Copies that name each other are repointed at each
+    /// other; a reference to anything not copied still names the original.
+    #[test]
+    fn a_free_copy_repoints_only_its_own_tags_and_never_checks_the_kit() {
+        let kit = mixed_kit();
+        let (tx, rx) = mpsc::channel();
+        let phases = std::thread::spawn(move || {
+            let mut phases = Vec::new();
+            while let Ok(message) = rx.recv() {
+                match message {
+                    WorkerMessage::FolderRefactorProgress(progress) => phases.push(progress.phase),
+                    // Any question would mean the reviewed copy ran.
+                    WorkerMessage::FolderMergeReview(request) => {
+                        phases.push("review".into());
+                        let _ = request.answer.send(None);
+                    }
+                    _ => {}
+                }
+            }
+            phases
+        });
+        let paths = vec![
+            (kit.key("outside/uses_a.model"), kit.path("outside/uses_a.model")),
+            (kit.key("outside/uses_b.model"), kit.path("outside/uses_b.model")),
+            (kit.key("from/a.render_model"), kit.path("from/a.render_model")),
+        ];
+        let request = BulkRequest {
+            destination: None,
+            stamp: KitStamp { kit: KitId(0), generation: 0 },
+            pane: "test".into(),
+            keys: paths.iter().map(|(key, _)| key.clone()).collect(),
+            action: BulkAction::Copy,
+        };
+        let outcome = run_files(
+            kit.root.clone(),
+            paths,
+            Some(kit.path("dest")),
+            request,
+            kit.names(),
+            GameId::from_id(kit.game),
+            kit.entries(),
+            Some(kit.index()),
+            context(&kit),
+            None,
+            &tx,
+        )
+        .unwrap();
+        drop(tx);
+        let phases = phases.join().unwrap();
+        assert!(
+            !phases.iter().any(|phase| phase == "review" || phase.contains("index") || phase.contains("Verifying")),
+            "{phases:?}"
+        );
+        let reference = |rel: &str| {
+            reference_of(&TagFile::read(kit.path(rel)).unwrap(), "render model")
+        };
+        assert_eq!(reference("dest/uses_a.model").as_deref(), Some("dest\\a"));
+        assert_eq!(reference("dest/uses_b.model").as_deref(), Some("from\\group\\b"));
+        assert_eq!(reference("outside/uses_a.model").as_deref(), Some("from\\a"));
+        assert!(kit.path("from/a.render_model").is_file());
+        assert!(
+            outcome.done.all_entries.iter().any(|entry| entry.display_path == "dest\\a.render_model"),
+            "the browser learns of the copies"
+        );
+    }
     #[test]
     fn incoming_name_collisions_stop_without_touching_any_source() {
         let kit = mixed_kit();
@@ -1422,6 +1506,29 @@ mod tests {
         assert!(error.contains("already at the destination"));
         assert_eq!(std::fs::read(path).unwrap(), before);
         assert!(!kit.base.join("recovery").exists());
+    }
+    /// Copy To asks nothing when nothing clashes: the folder was the user's
+    /// choice already. Every review is refused here, so any question would
+    /// stop the copy.
+    #[test]
+    fn a_copy_without_clashes_runs_without_a_review() {
+        let kit = mixed_kit();
+        let path = kit.path("from/a.render_model");
+        let destination = kit.path("elsewhere");
+        std::fs::create_dir_all(&destination).unwrap();
+        let outcome = run_to(
+            &kit,
+            vec![(kit.key("from/a.render_model"), path.clone())],
+            BulkAction::Copy,
+            false,
+            destination.clone(),
+        )
+        .unwrap();
+        assert!(outcome.completed.is_empty());
+        assert_eq!(
+            std::fs::read(destination.join("a.render_model")).unwrap(),
+            std::fs::read(path).unwrap()
+        );
     }
     #[test]
     fn ten_new_tabs_require_confirmation_and_already_open_tabs_do_not_count() {
