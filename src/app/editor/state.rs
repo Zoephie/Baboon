@@ -1041,18 +1041,23 @@ impl RowHeights {
                     spans.push(find_mark_span(top, height, content_height, track_height));
                 }
             }
-            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut merged: Vec<(f32, f32)> = Vec::with_capacity(spans.len());
-            for (start, end) in spans {
-                match merged.last_mut() {
-                    Some(last) if start <= last.1 => last.1 = last.1.max(end),
-                    _ => merged.push((start, end)),
-                }
-            }
-            self.marks = Some((key, merged));
+            self.marks = Some((key, merge_find_marks(spans)));
         }
         self.marks.as_ref().map_or(&[], |(_, marks)| marks)
     }
+}
+
+/// Find's marks in order down the bar, overlapping ones merged.
+pub(in crate::app) fn merge_find_marks(mut spans: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f32, f32)> = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
 }
 
 /// A row `height` tall at `top` in content `content_height` tall, as a span

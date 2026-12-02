@@ -378,13 +378,7 @@ fn draw_tag_fields_scroll(
     let marks = edit.find_marks;
     let previous_scroll = ui.spacing().scroll;
     if marks.is_some() {
-        // While Find has text, the bar stays at full width over its track,
-        // with the matches marked along it.
-        let scroll = &mut ui.spacing_mut().scroll;
-        scroll.floating_width = scroll.bar_width;
-        scroll.dormant_background_opacity = 1.0;
-        scroll.active_background_opacity = 1.0;
-        scroll.dormant_handle_opacity = scroll.active_handle_opacity;
+        show_find_scroll_bar(ui);
     }
     let output = ScrollArea::vertical()
         .id_salt(("tag_scroll", edit.view_scope))
@@ -408,6 +402,16 @@ fn draw_tag_fields_scroll(
     }
 }
 
+/// While Find's field holds text, a scroll bar it marks stays at full
+/// width over its track. Set on `ui` before the scroll area is shown.
+pub(in crate::app) fn show_find_scroll_bar(ui: &mut Ui) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating_width = scroll.bar_width;
+    scroll.dormant_background_opacity = 1.0;
+    scroll.active_background_opacity = 1.0;
+    scroll.dormant_handle_opacity = scroll.active_handle_opacity;
+}
+
 /// Find's matches along the tag pane's scroll bar: a mark per matching row,
 /// its share of the bar tall, and the match Find is on over them.
 fn paint_find_scroll_marks<R>(
@@ -417,10 +421,29 @@ fn paint_find_scroll_marks<R>(
     tag_key: &str,
     heights: &mut RowHeights,
 ) {
-    let inner = output.inner_rect;
     let content_height = output.content_size.y;
-    // No bar when everything fits.
-    if content_height <= inner.height() + 0.5 {
+    let track = output.inner_rect.height();
+    let active = marks
+        .active
+        .and_then(|index| marks.occurrences.get(index))
+        .filter(|active| active.tag_key == tag_key)
+        .and_then(|active| heights.locate(&active.field_path))
+        .map(|(top, height)| find_mark_span(top, height, content_height, track));
+    let spans = heights.find_marks(marks.occurrences, tag_key, content_height, track);
+    paint_find_marks_on_bar(ui, output, spans, active);
+}
+
+/// Paint Find's marks, as spans from the top of the bar of the scroll area
+/// `output` describes, and the active match's over them; nothing when the
+/// content fits and there is no bar.
+pub(in crate::app) fn paint_find_marks_on_bar<R>(
+    ui: &Ui,
+    output: &egui::scroll_area::ScrollAreaOutput<R>,
+    spans: &[(f32, f32)],
+    active: Option<(f32, f32)>,
+) {
+    let inner = output.inner_rect;
+    if output.content_size.y <= inner.height() + 0.5 {
         return;
     }
     let scroll = ui.spacing().scroll;
@@ -435,14 +458,11 @@ fn paint_find_scroll_marks<R>(
             color,
         );
     };
-    for &span in heights.find_marks(marks.occurrences, tag_key, content_height, track.span()) {
+    for &span in spans {
         mark(span, search_match_bg());
     }
-    if let Some(active) = marks.active.and_then(|index| marks.occurrences.get(index))
-        && active.tag_key == tag_key
-        && let Some((top, height)) = heights.locate(&active.field_path)
-    {
-        mark(find_mark_span(top, height, content_height, track.span()), search_active_match_bg());
+    if let Some(span) = active {
+        mark(span, search_active_match_bg());
     }
 }
 
