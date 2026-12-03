@@ -209,6 +209,7 @@
               "items": [
                 "Tag mapping functions can be edited as identity, constant, linear, or linear key functions.",
                 "Curve points, color graphs, and input or range string_ids are exposed through focused controls.",
+                "The Input and Range name boxes and the Time Period only show where the tag has those fields, as shader parameters do. Most functions, such as a particle property's, take their input and range from elsewhere (the property's Input Variable and Range Variable), so they show only the Range tick box, which makes the function ranged: two curves, with the range picking a point between them.",
                 "Common inputs such as time, frame, random, and shield vitality are available for selection.",
                 "The raw hex blob path preserves arbitrary function data losslessly when Baboon cannot present every detail structurally."
               ]

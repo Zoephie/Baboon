@@ -424,6 +424,10 @@ fn draw_function_editor_contents(
             .edit
             .as_ref()
             .is_some_and(|paths| !paths.time_period.is_empty());
+    // Most functions (particle properties, beams, lights, GUI animations...)
+    // take their input and range from elsewhere and have no name or time
+    // period fields of their own; only show the ones the tag has.
+    let (has_input, has_range, has_time) = function_wrapper_fields(view);
 
     if !show_wrapper {
         changed |= draw_function_type_row(
@@ -455,6 +459,8 @@ fn draw_function_editor_contents(
                             .corner_radius(4.0)
                             .inner_margin(8.0)
                             .show(&mut columns[slot], |ui| {
+                                // Fill the column even with no name box to widen it.
+                                ui.set_min_width(ui.available_width());
                                 if slot == 1 {
                                     ui.set_min_height(input_height);
                                 }
@@ -465,15 +471,17 @@ fn draw_function_editor_contents(
                                             RichText::new("Input").strong().color(text_dark()),
                                         );
                                     });
-                                    ui.horizontal(|ui| {
-                                        changed |= function_name_input(
-                                            ui,
-                                            "foundation_fn_input",
-                                            &mut view.input_name,
-                                            input_editable,
-                                            view.function_inputs.as_deref(),
-                                        );
-                                    });
+                                    if has_input {
+                                        ui.horizontal(|ui| {
+                                            changed |= function_name_input(
+                                                ui,
+                                                "foundation_fn_input",
+                                                &mut view.input_name,
+                                                input_editable,
+                                                view.function_inputs.as_deref(),
+                                            );
+                                        });
+                                    }
                                 } else {
                                     let mut ranged = editor.is_ranged();
                                     ui.horizontal(|ui| {
@@ -494,25 +502,17 @@ fn draw_function_editor_contents(
                                             RichText::new("Range").strong().color(text_dark()),
                                         );
                                     });
-                                    ui.horizontal(|ui| {
-                                        if ranged {
+                                    if has_range {
+                                        ui.horizontal(|ui| {
                                             changed |= function_name_input(
                                                 ui,
                                                 "foundation_fn_range",
                                                 &mut view.range_name,
-                                                range_editable,
+                                                ranged && range_editable,
                                                 view.function_inputs.as_deref(),
                                             );
-                                        } else {
-                                            changed |= function_name_input(
-                                                ui,
-                                                "foundation_fn_range",
-                                                &mut view.range_name,
-                                                false,
-                                                view.function_inputs.as_deref(),
-                                            );
-                                        }
-                                    });
+                                        });
+                                    }
                                 }
                                 if slot < editor.graph_count() {
                                     changed |= draw_function_slot(ui, &mut editor, editable, slot);
@@ -555,7 +555,7 @@ fn draw_function_editor_contents(
         ui.add_space(8.0);
         changed |= draw_foundation_right_rail(ui, &mut editor, editable, color_popup, None);
         ui.add_space(6.0);
-        if show_wrapper {
+        if show_wrapper && has_time {
             changed |=
                 draw_function_time_period(ui, &mut view.time_period_in_seconds, time_editable);
         }
@@ -592,7 +592,7 @@ fn draw_function_editor_contents(
                         .0,
                 );
             }
-            if show_wrapper {
+            if show_wrapper && has_time {
                 ui.add_space(8.0);
                 changed |=
                     draw_function_time_period(ui, &mut view.time_period_in_seconds, time_editable);
@@ -734,6 +734,24 @@ fn function_shortcut_hint(ui: &mut Ui, keys: &str, action: &str) {
     );
     ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
 }
+/// Whether the function has an input name, a range name and a time period of
+/// its own to show. With write paths, a field shows when the tag has it; a
+/// read-only view (no paths) shows whatever it carries a value for.
+fn function_wrapper_fields(view: &FunctionView) -> (bool, bool, bool) {
+    match &view.edit {
+        Some(paths) => (
+            !paths.input_name.is_empty(),
+            !paths.range_name.is_empty(),
+            !paths.time_period.is_empty(),
+        ),
+        None => (
+            !view.input_name.is_empty(),
+            !view.range_name.is_empty(),
+            view.time_period_in_seconds != 0.0,
+        ),
+    }
+}
+
 fn draw_function_time_period(ui: &mut Ui, value: &mut f32, editable: bool) -> bool {
     // Include the frame's horizontal padding and 1pt border in the graph width.
     let content_width = FUNCTION_GRAPH_SIZE.x - 22.0;
@@ -1522,6 +1540,46 @@ mod tests {
         bytes[0] = FunctionType::Constant as u8;
         bytes[8..12].copy_from_slice(&1.0f32.to_le_bytes());
         TagFunctionEditor::parse(&bytes).expect("constant function")
+    }
+
+    #[test]
+    fn name_and_time_period_fields_show_only_when_the_tag_has_them() {
+        let painted = |paths: FunctionEditPaths| {
+            let mut view = FunctionView::from_function(constant_editor().into_function()).with_edit(paths);
+            let ctx = egui::Context::default();
+            let mut frame = || crate::app::run_ui_test(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 1000.0))),
+                ..Default::default()
+            }, |ui| {
+                draw_function_editor(ui, &mut view, true, &mut 0, &mut 0, &mut None);
+            });
+            frame();
+            frame().shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let has = |texts: &[String], label: &str| texts.iter().any(|text| text == label);
+
+        // A particle property's mapping: its input and range come from the
+        // property's own dropdowns, and it has no time period.
+        let bare = painted(crate::app::editor::fields::foundation_function_edit_paths(
+            "mapping", FunctionEncoding::Blob,
+        ));
+        assert!(!has(&bare, "none"), "no name boxes: {bare:?}");
+        assert!(!has(&bare, "Time Period"), "no time period: {bare:?}");
+        assert!(has(&bare, "Range"), "the ranged toggle stays: {bare:?}");
+
+        // A shader's animated parameter has all three.
+        let mut paths = crate::app::editor::fields::foundation_function_edit_paths(
+            "function", FunctionEncoding::Blob,
+        );
+        paths.input_name = "input name".to_owned();
+        paths.range_name = "range name".to_owned();
+        paths.time_period = "time period".to_owned();
+        let shader = painted(paths);
+        assert_eq!(shader.iter().filter(|text| *text == "none").count(), 2, "{shader:?}");
+        assert!(has(&shader, "Time Period"), "{shader:?}");
     }
 
     #[test]
