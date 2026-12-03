@@ -70,9 +70,15 @@ impl Baboon {
             .map(|_| DeferredOps { string_list_ops: ops.string_list_ops.clone(), block_ops: ops.block_ops.clone(), ..Default::default() });
         let kit = &mut self.model.kits[kit_index];
         let kit_id = kit.id;
+        // The game this kit's tags are written for, from the kit's own source:
+        // the same place the read-only check and the index targets above get it.
+        // A typed reference's extension is resolved against it, so `foo.shader`
+        // in an H3 kit means H3's `rmsh` and not whichever game's `_meta.json`
+        // happened to be read first when the app started.
+        let game = kit.source.as_ref().and_then(|source| source.game);
         let view = &mut self.views[kit.id];
         let doc = kit.parsed_tags.get_mut(tag_key)?;
-        let applied = apply_deferred_ops(doc, ops, label);
+        let applied = apply_deferred_ops(doc, ops, label, game);
         if step == UndoStep::Own {
             doc.journal.end_edit_window();
         }

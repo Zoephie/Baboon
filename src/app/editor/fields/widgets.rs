@@ -1480,7 +1480,7 @@ mod tests {
 
         // Typing 0.15 means 0.15 degrees, not 0.15 radians.
         let angle = root.field("angle").unwrap();
-        let TagFieldData::Angle(stored) = parse_gui_field_value(&angle, "0.15").unwrap() else {
+        let TagFieldData::Angle(stored) = parse_gui_field_value_in_game(&angle, "0.15", None).unwrap() else {
             panic!("expected an angle");
         };
         assert!(
@@ -1504,7 +1504,7 @@ mod tests {
         // Bounds are two angles, and get the same treatment.
         let bounds = root.field("angle bounds").unwrap();
         let TagFieldData::AngleBounds(stored) =
-            parse_gui_field_value(&bounds, "0.05..0.5").unwrap()
+            parse_gui_field_value_in_game(&bounds, "0.05..0.5", None).unwrap()
         else {
             panic!("expected angle bounds");
         };
@@ -1537,7 +1537,7 @@ mod tests {
 
         // 0.15 typed now means 0.15 radians, stored verbatim.
         let angle = root.field("angle").unwrap();
-        let TagFieldData::Angle(stored) = parse_gui_field_value(&angle, "0.15").unwrap() else {
+        let TagFieldData::Angle(stored) = parse_gui_field_value_in_game(&angle, "0.15", None).unwrap() else {
             panic!("expected an angle");
         };
         assert_eq!(stored, 0.15, "radians mode must store what was typed");
@@ -1549,7 +1549,7 @@ mod tests {
         );
 
         let bounds = root.field("angle bounds").unwrap();
-        let TagFieldData::AngleBounds(stored) = parse_gui_field_value(&bounds, "0.25..2").unwrap()
+        let TagFieldData::AngleBounds(stored) = parse_gui_field_value_in_game(&bounds, "0.25..2", None).unwrap()
         else {
             panic!("expected angle bounds");
         };
@@ -1580,7 +1580,7 @@ mod tests {
         let mut value = 0.34906584f32;
         for step in 0..8 {
             let shown = format_foundation_scalar_value(&names, &TagFieldData::Angle(value));
-            let TagFieldData::Angle(reparsed) = parse_gui_field_value(&angle, &shown).unwrap()
+            let TagFieldData::Angle(reparsed) = parse_gui_field_value_in_game(&angle, &shown, None).unwrap()
             else {
                 panic!("expected an angle");
             };
@@ -1635,7 +1635,7 @@ mod tests {
         for typed in [
             "0.01", "0.15", "20", "45", "70", "360", "1440", "-90", "8.59437",
         ] {
-            let TagFieldData::Angle(stored) = parse_gui_field_value(&field, typed).unwrap() else {
+            let TagFieldData::Angle(stored) = parse_gui_field_value_in_game(&field, typed, None).unwrap() else {
                 panic!("expected an angle");
             };
             let shown = format_foundation_scalar_value(&names, &TagFieldData::Angle(stored));
@@ -1643,7 +1643,7 @@ mod tests {
 
             // And again, from what was shown — the fixed point that matters when a
             // field is opened, committed, reopened and committed again.
-            let TagFieldData::Angle(second) = parse_gui_field_value(&field, &shown).unwrap() else {
+            let TagFieldData::Angle(second) = parse_gui_field_value_in_game(&field, &shown, None).unwrap() else {
                 panic!("expected an angle");
             };
             assert_eq!(
@@ -1666,7 +1666,7 @@ mod tests {
         let names = TagNameIndex::default();
 
         let real = root.field("real").unwrap();
-        let TagFieldData::Real(stored) = parse_gui_field_value(&real, "0.15").unwrap() else {
+        let TagFieldData::Real(stored) = parse_gui_field_value_in_game(&real, "0.15", None).unwrap() else {
             panic!("expected a real");
         };
         assert_eq!(stored, 0.15);
@@ -1676,7 +1676,7 @@ mod tests {
         );
 
         let bounds = root.field("real bounds").unwrap();
-        let TagFieldData::RealBounds(stored) = parse_gui_field_value(&bounds, "0.05..0.5").unwrap()
+        let TagFieldData::RealBounds(stored) = parse_gui_field_value_in_game(&bounds, "0.05..0.5", None).unwrap()
         else {
             panic!("expected real bounds");
         };

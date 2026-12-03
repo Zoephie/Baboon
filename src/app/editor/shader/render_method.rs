@@ -541,6 +541,10 @@ mod tests {
                     input: format!("{after}.render_method_definition"),
                 }],
                 &mut dirty,
+                // `render_method_definition` is in no hand-written table: only
+                // this game's own definitions answer it, and this commit is what
+                // used to be refused as an unknown tag group.
+                source.game(),
             );
             assert!(
                 applied

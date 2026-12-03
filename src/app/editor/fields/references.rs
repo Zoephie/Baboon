@@ -532,6 +532,8 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                         start_ref,
                         accepted.as_deref(),
                         edit.names,
+                        edit.definitions_root,
+                        edit.game,
                     ) {
                         Ok(Some(input)) => {
                             draft.set_clean(input.clone());
@@ -801,6 +803,8 @@ pub(in crate::app) fn choose_tag_reference_input(
     start_ref: Option<&str>,
     accepted: Option<&[u32]>,
     names: Option<&TagNameIndex>,
+    definitions_root: Option<&Path>,
+    game: Option<GameId>,
 ) -> Result<Option<String>, String> {
     let start_dir = start_ref
         .map(|rel_path| tag_reference_start_dir(tags_root, rel_path))
@@ -820,7 +824,7 @@ pub(in crate::app) fn choose_tag_reference_input(
         .extension()
         .and_then(|ext| ext.to_str())
         .ok_or_else(|| "Selected tag file has no extension".to_owned())?;
-    let group_tag = tag_reference_group_for_extension(extension, accepted, names)?;
+    let group_tag = tag_reference_group_for_extension(extension, accepted, names, definitions_root, game)?;
     let path = tag_path::relative_tag_path(&rel.with_extension(""));
     Ok(Some(format_tag_reference_input(group_tag, &path)))
 }
@@ -843,10 +847,21 @@ pub(super) fn tag_reference_dialog_filter(
     Some((group_extension(accepted[0], names), extensions))
 }
 
+/// The group a picked file's `extension` names, checked against what the field
+/// takes.
+///
+/// An extension is a group's name in *some* game, and games name different groups
+/// alike — `.shader` is Campaign Evolved's `shdr`, Halo 2's `shad` and Halo 3's
+/// `rmsh`. So the answer is asked of this game's definitions first. The kit's index
+/// comes second, and used to come first: it is merged from every game's
+/// `_meta.json` with first-write-wins over folders in name order, so it answers
+/// Halo 2 for all of them, which is the same accident the game removes.
 pub(super) fn tag_reference_group_for_extension(
     extension: &str,
     accepted: Option<&[u32]>,
     names: Option<&TagNameIndex>,
+    definitions_root: Option<&Path>,
+    game: Option<GameId>,
 ) -> Result<u32, String> {
     if let Some(accepted) = accepted.filter(|accepted| !accepted.is_empty()) {
         if let Some(&group) = accepted
@@ -861,8 +876,12 @@ pub(super) fn tag_reference_group_for_extension(
         ));
     }
 
-    names
-        .and_then(|names| names.group_tag_for(extension))
+    let from_game = group_hierarchy(definitions_root, game)
+        .group_named(extension)
+        // A kit with no definitions folder of its own still has the bundled ones.
+        .or_else(|| crate::app::help::bundled_group_hierarchy(game).group_named(extension));
+    from_game
+        .or_else(|| names.and_then(|names| names.group_tag_for(extension)))
         .or_else(|| extension_to_group_tag(extension))
         .ok_or_else(|| format!("Unknown tag extension: {extension}"))
 }
@@ -2077,7 +2096,13 @@ mod tests {
             ("vehicle", "vehi"),
         ] {
             assert_eq!(
-                tag_reference_group_for_extension(extension, Some(&accepted), Some(&names)),
+                tag_reference_group_for_extension(
+                    extension,
+                    Some(&accepted),
+                    Some(&names),
+                    Some(&definitions_root),
+                    Some(crate::core::game::GameId::HaloReach),
+                ),
                 Ok(parse_group_tag(group).unwrap()),
                 "{extension}"
             );
@@ -2100,7 +2125,13 @@ mod tests {
             );
         }
         assert!(!extensions.iter().any(|e| e == "bitmap"));
-        let refused = tag_reference_group_for_extension("bitmap", Some(&accepted), Some(&names));
+        let refused = tag_reference_group_for_extension(
+            "bitmap",
+            Some(&accepted),
+            Some(&names),
+            Some(&definitions_root),
+            Some(crate::core::game::GameId::HaloReach),
+        );
         assert!(
             refused
                 .as_ref()
@@ -2231,6 +2262,8 @@ mod tests {
                     "structure_design",
                     Some(&[structure_design]),
                     Some(&names),
+                    Some(&definitions_root),
+                    GameId::from_id(game),
                 )
                 .unwrap(),
                 structure_design,

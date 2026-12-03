@@ -17,9 +17,8 @@ use crate::core::document::ops::{
     ModelVariantRegionChoice, PendingFieldEdit, ShaderOp, ShaderParamInitialField, ShaderParamOp,
     StringListOp,
 };
-use crate::core::document::value::{
-    append_field_path_for, escape_field_path_segment, parse_gui_field_value,
-};
+use crate::core::document::value::{append_field_path_for, escape_field_path_segment,
+    parse_gui_field_value_in_game};
 use crate::core::document::{Dirty, TagDocument};
 
 pub(crate) struct FieldEditOutcome {
@@ -101,10 +100,20 @@ pub(crate) struct AppliedDeferredOps {
 /// The undo decision used to list the op kinds by hand, and missed the H2
 /// shader-parameter and function-data ops: the H2 shader grid's main edits
 /// changed the tag with no snapshot to undo to.
+/// Apply one frame's edits to `doc`, resolving typed tag references against `game`.
+///
+/// The game has to come from the caller because a `TagDocument` does not carry one:
+/// the same bytes can be open in a Campaign Evolved kit and a Halo 3 kit through a
+/// reimport, and more usefully, an extension is spelled the same in two games and
+/// means different groups — `shader` is CE's `shdr`, Halo 2's `shad` and Halo 3's
+/// `rmsh`. `None` is allowed and answers from the curated fallback table, which is
+/// right for most of the corpus and wrong in exactly the cases above, so a caller
+/// that knows the game should say so.
 pub(crate) fn apply_deferred_ops(
     doc: &mut TagDocument,
     ops: DeferredOps,
     label: &str,
+    game: Option<crate::core::game::GameId>,
 ) -> AppliedDeferredOps {
     let mut ops = ops;
     // An edit that sets a field to the value it already holds changes
@@ -113,7 +122,7 @@ pub(crate) fn apply_deferred_ops(
     // it came from settles.
     let unchanged: Vec<FieldEditOutcome> = ops
         .pending
-        .extract_if(.., |edit| edit_changes_nothing(&doc.tag, edit))
+        .extract_if(.., |edit| edit_changes_nothing(&doc.tag, edit, game))
         .map(|edit| FieldEditOutcome {
             path: edit.path,
             input: edit.input,
@@ -139,13 +148,13 @@ pub(crate) fn apply_deferred_ops(
         return refused_batch(ops, unchanged, &error);
     }
     if doc.tag.is_halo5() {
-        return apply_halo5_ops(doc, ops, label, unchanged);
+        return apply_halo5_ops(doc, ops, label, unchanged, game);
     }
     doc.journal.begin_edit(&doc.tag, label);
     if ops.change_layout() {
         doc.note_layout_change();
     }
-    let mut applied = apply_ops_to(&mut doc.tag, &mut doc.dirty, ops);
+    let mut applied = apply_ops_to(&mut doc.tag, &mut doc.dirty, ops, game);
     applied.outcomes.extend(unchanged);
     applied
 }
@@ -159,6 +168,7 @@ fn apply_halo5_ops(
     ops: DeferredOps,
     label: &str,
     unchanged: Vec<FieldEditOutcome>,
+    game: Option<crate::core::game::GameId>,
 ) -> AppliedDeferredOps {
     let change_layout = ops.change_layout();
     let group_tag = doc.tag.group().tag;
@@ -172,7 +182,7 @@ fn apply_halo5_ops(
         Err(error) => return refused_batch(ops, unchanged, &error.to_string()),
     };
     let mut trial_dirty = Dirty::default();
-    let mut applied = apply_ops_to(&mut trial, &mut trial_dirty, ops);
+    let mut applied = apply_ops_to(&mut trial, &mut trial_dirty, ops, game);
     if let Err(error) = trial.write_to_bytes() {
         let reason = error.to_string();
         for outcome in &mut applied.outcomes {
@@ -227,7 +237,12 @@ fn block_edit_targets(ops: &DeferredOps) -> Result<Option<Arc<IndexTargets>>, St
     }
 }
 
-fn apply_ops_to(tag: &mut TagFile, dirty: &mut Dirty, ops: DeferredOps) -> AppliedDeferredOps {
+fn apply_ops_to(
+    tag: &mut TagFile,
+    dirty: &mut Dirty,
+    ops: DeferredOps,
+    game: Option<crate::core::game::GameId>,
+) -> AppliedDeferredOps {
     let targets = match block_edit_targets(&ops) {
         Ok(targets) => targets,
         Err(error) => return refused_batch(ops, Vec::new(), &error),
@@ -243,7 +258,7 @@ fn apply_ops_to(tag: &mut TagFile, dirty: &mut Dirty, ops: DeferredOps) -> Appli
         function_data_ops,
         string_list_ops,
     } = ops;
-    let applied = apply_pending_edits(tag, pending, dirty);
+    let applied = apply_pending_edits(tag, pending, dirty, game);
     let mut status = applied.status;
     let mut keep = |next: Option<String>| {
         if next.is_some() {
@@ -258,7 +273,7 @@ fn apply_ops_to(tag: &mut TagFile, dirty: &mut Dirty, ops: DeferredOps) -> Appli
     }
     keep(apply_shader_ops(tag, shader_ops, dirty));
     keep(apply_shader_param_ops(tag, shader_param_ops, dirty));
-    keep(apply_h2_shader_param_ops(tag, h2_shader_param_ops, dirty));
+    keep(apply_h2_shader_param_ops(tag, h2_shader_param_ops, dirty, game));
     let variant_status = apply_model_variant_ops(tag, model_variant_ops, dirty);
     let model_variants_changed = variant_status.is_some();
     keep(variant_status);
@@ -273,12 +288,18 @@ fn apply_ops_to(tag: &mut TagFile, dirty: &mut Dirty, ops: DeferredOps) -> Appli
 /// Whether `edit` would set its field to the value the field already holds.
 /// Compared through the values' `Debug` forms, which are exact: `TagFieldData`
 /// has no equality of its own.
-fn edit_changes_nothing(tag: &TagFile, edit: &PendingFieldEdit) -> bool {
+fn edit_changes_nothing(
+    tag: &TagFile,
+    edit: &PendingFieldEdit,
+    game: Option<crate::core::game::GameId>,
+) -> bool {
     let root = tag.root();
     let Some(field) = root.field_path(&edit.path) else {
         return false;
     };
-    let (Some(current), Ok(parsed)) = (field.value(), parse_gui_field_value(&field, &edit.input)) else {
+    let (Some(current), Ok(parsed)) =
+        (field.value(), parse_gui_field_value_in_game(&field, &edit.input, game))
+    else {
         return false;
     };
     format!("{current:?}") == format!("{parsed:?}")
@@ -301,11 +322,13 @@ pub(crate) fn apply_pending_edits(
     tag: &mut TagFile,
     edits: Vec<PendingFieldEdit>,
     dirty: &mut Dirty,
+    game: Option<crate::core::game::GameId>,
 ) -> AppliedFieldEdits {
     let mut status = None;
     let mut outcomes = Vec::with_capacity(edits.len());
     for edit in edits {
-        let result = catch_edit_unwind(|| apply_field_edit(tag, &edit.path, &edit.input));
+        let result =
+            catch_edit_unwind(|| apply_field_edit_in_game(tag, &edit.path, &edit.input, game));
         match &result {
             Ok(()) => {
                 dirty.touch();
@@ -473,11 +496,12 @@ pub(crate) fn apply_h2_shader_param_ops(
     tag: &mut TagFile,
     ops: Vec<H2ShaderParamOp>,
     dirty: &mut Dirty,
+    game: Option<crate::core::game::GameId>,
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            apply_one_h2_shader_param_op(tag, &op)
+            apply_one_h2_shader_param_op(tag, &op, game)
         }))
         .map_err(panic_message)
         .and_then(|result| result);
@@ -494,9 +518,17 @@ pub(crate) fn apply_h2_shader_param_ops(
     status
 }
 
+/// Apply one Halo 2 shader-parameter op, resolving a typed tag reference against
+/// `game`.
+///
+/// The game is not decoration here: a Halo 2 parameter whose template type is a
+/// shader holds a tag reference, and `shader` is Halo 2's `shad`. The no-game path
+/// answers from the curated table, whose entry is the majority one — `rmsh`, Halo 3
+/// and later — which in an H2 tag is a group the game has never heard of.
 pub(crate) fn apply_one_h2_shader_param_op(
     tag: &mut TagFile,
     op: &H2ShaderParamOp,
+    game: Option<crate::core::game::GameId>,
 ) -> Result<String, String> {
     match op {
         H2ShaderParamOp::EnsureAnimationProperty {
@@ -583,7 +615,7 @@ pub(crate) fn apply_one_h2_shader_param_op(
             );
             // A value that does not parse must not leave behind the empty
             // parameter created to hold it.
-            if let Err(error) = apply_field_edit(tag, &path, input) {
+            if let Err(error) = apply_field_edit_in_game(tag, &path, input, game) {
                 if parameter.created {
                     delete_block_element(tag, parameters_block_path, parameter.index);
                 }
@@ -1174,6 +1206,20 @@ pub(crate) fn apply_field_edit(
     path: &str,
     input: &str,
 ) -> Result<(), String> {
+    apply_field_edit_in_game(tag, path, input, None)
+}
+
+/// [`apply_field_edit`] with the game the tag belongs to.
+///
+/// Only one thing about a field edit needs the game: resolving the extension of a
+/// typed tag reference. Passing `None` is safe but coarser — the curated fallback
+/// table answers for the majority of games rather than for this one.
+pub(crate) fn apply_field_edit_in_game(
+    tag: &mut TagFile,
+    path: &str,
+    input: &str,
+    game: Option<crate::core::game::GameId>,
+) -> Result<(), String> {
     let mut root = tag.root_mut();
     let mut field = root
         .field_path_mut(path)
@@ -1182,7 +1228,7 @@ pub(crate) fn apply_field_edit(
     if is_subchunk_backed_field(field_ref.field_type()) && field_ref.value().is_none() {
         return Err("field data is absent in this tag version".to_owned());
     }
-    let value = parse_gui_field_value(&field_ref, input)?;
+    let value = parse_gui_field_value_in_game(&field_ref, input, game)?;
     field.set(value).map_err(|error| format!("{error:?}"))
 }
 
@@ -1943,7 +1989,7 @@ mod tests {
         let mut doc = halo5_document();
         let scalar = halo5_scalar_path(&doc);
 
-        let applied = apply_deferred_ops(&mut doc, field_edit(&scalar, "7"), "edit");
+        let applied = apply_deferred_ops(&mut doc, field_edit(&scalar, "7"), "edit", None);
 
         assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_ok()));
         assert!(doc.tag.is_halo5());
@@ -1960,20 +2006,20 @@ mod tests {
         let mut doc = halo5_document();
         let scalar = halo5_scalar_path(&doc);
         let block = halo5_block_path(&doc);
-        apply_deferred_ops(&mut doc, field_edit(&scalar, "7"), "first");
+        apply_deferred_ops(&mut doc, field_edit(&scalar, "7"), "first", None);
         doc.journal.end_edit_window();
         let before = doc.tag.write_to_bytes().unwrap();
         let revision = doc.dirty.revision();
         let undo_steps = doc.journal.top_id();
 
-        let applied = apply_deferred_ops(&mut doc, block_add(&block), "add");
+        let applied = apply_deferred_ops(&mut doc, block_add(&block), "add", None);
 
         assert!(applied.status.unwrap().starts_with("Edit refused"));
         assert_eq!(doc.tag.write_to_bytes().unwrap(), before);
         assert_eq!(doc.dirty.revision(), revision);
         assert_eq!(doc.journal.top_id(), undo_steps);
 
-        apply_deferred_ops(&mut doc, field_edit(&scalar, "9"), "second");
+        apply_deferred_ops(&mut doc, field_edit(&scalar, "9"), "second", None);
         assert_ne!(doc.journal.top_id(), undo_steps);
         assert!(halo5_scalar(&doc, &scalar).contains('9'));
     }
@@ -1986,7 +2032,7 @@ mod tests {
         let mut ops = field_edit(&scalar, "7");
         ops.block_ops = block_add(&block).block_ops;
 
-        let applied = apply_deferred_ops(&mut doc, ops, "both");
+        let applied = apply_deferred_ops(&mut doc, ops, "both", None);
 
         assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_err()));
         assert!(!halo5_scalar(&doc, &scalar).contains('7'));
@@ -2001,7 +2047,7 @@ mod tests {
             let mut ops = field_edit("node list checksum", "42");
             ops.block_ops.push(BlockOp { path: "nodes".into(), kind: BlockOpKind::Add });
             ops.index_targets = metadata;
-            let applied = apply_deferred_ops(&mut doc, ops, "refused structural edit");
+            let applied = apply_deferred_ops(&mut doc, ops, "refused structural edit", None);
             assert!(applied.status.is_some());
             assert!(applied.outcomes.iter().all(|outcome| outcome.result.is_err()));
             assert_eq!(doc.tag.write_to_bytes().unwrap(), before);
@@ -2033,8 +2079,7 @@ mod tests {
                 }],
                 ..DeferredOps::default()
             },
-            "Edit",
-        );
+            "Edit", None);
         assert!(h2_param.journal.can_undo(), "H2 shader parameter op");
 
         let mut function_data = document();
@@ -2047,8 +2092,7 @@ mod tests {
                 }],
                 ..DeferredOps::default()
             },
-            "Edit",
-        );
+            "Edit", None);
         assert!(function_data.journal.can_undo(), "function data op");
         assert!(
             applied
@@ -2064,8 +2108,7 @@ mod tests {
                 string_list_ops: vec![StringListOp { game: None, edit: StringListEdit::Remove { indices: vec![0] } }],
                 ..DeferredOps::default()
             },
-            "Edit",
-        );
+            "Edit", None);
         assert!(string_list.journal.can_undo(), "string list edit");
         assert!(
             applied.status.is_some_and(|status| status.starts_with("String list edit failed")),
@@ -2073,7 +2116,7 @@ mod tests {
         );
 
         let mut untouched = document();
-        apply_deferred_ops(&mut untouched, DeferredOps::default(), "Edit");
+        apply_deferred_ops(&mut untouched, DeferredOps::default(), "Edit", None);
         assert!(!untouched.journal.can_undo(), "a frame with no ops");
     }
 
@@ -2101,7 +2144,7 @@ mod tests {
                 index_targets: Some(Ok(std::sync::Arc::new(Default::default()))),
                 block_ops: vec![BlockOp { path: "string references".to_owned(), kind: BlockOpKind::Reorder { order: vec![2, 0, 1] } }],
                 ..DeferredOps::default()
-            }, "Reorder strings");
+            }, "Reorder strings", None);
             let bytes = doc.tag.write_to_bytes().unwrap();
             let reopened = TagFile::read_from_bytes(&bytes).unwrap();
             let list = read_string_list(&reopened).unwrap();
@@ -2122,7 +2165,7 @@ mod tests {
         let entries=vec![StringEntry {id:Some("pickup".into()),texts:vec![Some("Hold %{18} %{32}".into())]},StringEntry {id:Some("exit".into()),texts:vec![Some("%{13}".into())]}];
         strings::apply_string_list_edits(&mut tag,Some(GameId::HaloCe),&[StringListEdit::Insert {at:0,entries:entries.clone()}]).unwrap();
         let mut doc=TagDocument::clean(tag); let before=doc.tag.write_to_bytes().unwrap();
-        apply_deferred_ops(&mut doc,DeferredOps {index_targets: Some(Ok(std::sync::Arc::new(Default::default()))), block_ops:vec![BlockOp {path:"messages".into(),kind:BlockOpKind::Reorder {order:vec![1,0]}}],..Default::default()},"Reorder HUD messages");
+        apply_deferred_ops(&mut doc,DeferredOps {index_targets: Some(Ok(std::sync::Arc::new(Default::default()))), block_ops:vec![BlockOp {path:"messages".into(),kind:BlockOpKind::Reorder {order:vec![1,0]}}],..Default::default()},"Reorder HUD messages", None);
         assert_eq!(strings::read_string_list(&doc.tag).unwrap().entries,vec![entries[1].clone(),entries[0].clone()]);
         strings::apply_string_list_edits(&mut doc.tag,Some(GameId::HaloCe),&[StringListEdit::SetText {index:0,language:0,text:"Changed %{26}".into()}]).unwrap();
         let bytes=doc.tag.write_to_bytes().unwrap();
@@ -2151,8 +2194,7 @@ mod tests {
                 .collect(),
                 ..DeferredOps::default()
             },
-            "Edit",
-        );
+            "Edit", None);
         assert_eq!(applied.status.as_deref(), Some("Edited string 0"));
         assert!(doc.dirty.revision() > 0, "marked modified");
         let list = blam_tags::string_list::read_string_list(&doc.tag).unwrap();
@@ -2266,6 +2308,8 @@ mod tests {
                 input: "-0.65, 0, 1.25".to_owned(),
             }],
             &mut dirty,
+            // A Campaign Evolved tag: `shader_model` is CE's `mod  `.
+            Some(GameId::HaloCe),
         );
 
         assert_eq!(
@@ -2361,6 +2405,7 @@ mod tests {
                 },
             ],
             &mut dirty,
+            None,
         );
 
         assert_eq!(

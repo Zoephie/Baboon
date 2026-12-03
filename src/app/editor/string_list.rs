@@ -3523,7 +3523,7 @@ mod tests {
                     block_ops:dropped.orders.into_iter().map(|order|crate::core::document::ops::BlockOp {
                         path:"string references".into(),kind:crate::core::document::ops::BlockOpKind::Reorder {order},
                     }).collect(),..Default::default()
-                },"Drag selected groups");
+                },"Drag selected groups", None);
                 let (snapshot,_)=doc.journal.undo(&doc.tag).unwrap();
                 assert_eq!(snapshot.as_slice(),original.as_slice());
                 assert!(!doc.journal.can_undo(),"moving or copying several groups is one undo step");
@@ -3541,7 +3541,7 @@ mod tests {
             index_targets: Some(Ok(std::sync::Arc::new(Default::default()))),
             block_ops:vec![crate::core::document::ops::BlockOp {path:"string references".into(),
                 kind:crate::core::document::ops::BlockOpKind::Reorder {order}}],..Default::default()
-        },"Move three groups");
+        },"Move three groups", None);
         panel.tag=TagFile::read_from_bytes(&doc.tag.write_to_bytes().unwrap()).unwrap();
         panel.content_revision+=1;
         set_selection(&panel,&[3,4,5,6,7,8]);
@@ -3638,7 +3638,7 @@ mod tests {
         crate::core::document::apply::apply_deferred_ops(&mut doc,crate::core::document::apply::DeferredOps {
             string_list_ops:committed.edits.into_iter().map(|edit|StringListOp {game:Some(GameId::Halo3),edit}).collect(),
             ..Default::default()
-        },"Rename String Group");
+        },"Rename String Group", None);
         let list=strings::read_string_list(&doc.tag).unwrap();
         assert_eq!(list.entries[1].id.as_deref(),Some("plain"));
         assert_eq!(list.entries[0].texts[0].as_deref(),Some("Message text"));
@@ -4180,7 +4180,7 @@ mod tests {
                     crate::core::document::apply::apply_deferred_ops(&mut doc,crate::core::document::apply::DeferredOps {
                         string_list_ops:dropped.edits.into_iter().map(|edit|StringListOp {game:Some(GameId::Halo3),edit}).collect(),
                         ..Default::default()
-                    },"Transfer strings between prefix groups");
+                    },"Transfer strings between prefix groups", None);
                     let list=strings::read_string_list(&doc.tag).unwrap();
                     assert_eq!(list.entries.len(),if copy {5}else{4});
                     assert_eq!(list.entries.iter().any(|entry|entry.id.as_deref()==Some("A_pickup")),copy);
@@ -4243,7 +4243,7 @@ mod tests {
                     crate::core::document::apply::apply_deferred_ops(&mut doc,crate::core::document::apply::DeferredOps {
                         string_list_ops:dropped.edits.into_iter().map(|edit|StringListOp {game:Some(GameId::Halo3),edit}).collect(),
                         ..Default::default()
-                    },"Duplicate strings by dragging");
+                    },"Duplicate strings by dragging", None);
                     assert_eq!(strings::read_string_list(&doc.tag).unwrap().entries.len(),if whole_group {7}else{6});
                     let (snapshot,_)=doc.journal.undo(&doc.tag).unwrap();
                     assert_eq!(snapshot.as_slice(),original.as_slice());
@@ -4335,7 +4335,7 @@ mod tests {
                 crate::core::document::apply::apply_deferred_ops(&mut doc,crate::core::document::apply::DeferredOps {
                     string_list_ops:dropped.edits.into_iter().map(|edit|StringListOp {game:Some(GameId::Halo3),edit}).collect(),
                     ..Default::default()
-                },"Drag selected strings");
+                },"Drag selected strings", None);
                 let list=strings::read_string_list(&doc.tag).unwrap();
                 if !copy {
                     assert_eq!(list.entries.iter().map(|entry|entry.id.as_deref().unwrap()).collect::<Vec<_>>(),
@@ -4576,7 +4576,7 @@ mod tests {
                     block_ops: vec![crate::core::document::ops::BlockOp { path: "string references".to_owned(),
                         kind: crate::core::document::ops::BlockOpKind::Reorder { order: dropped.orders[0].clone() } }],
                     ..Default::default()
-                },"Move string group");
+                },"Move string group", None);
                 let reordered = strings::read_string_list(&doc.tag).unwrap();
                 assert_eq!(reordered.entries.iter().map(|entry|entry.texts[1].clone().unwrap()).collect::<Vec<_>>(),
                     vec!["Japanese 1","Japanese 3","Japanese 4","Japanese 0","Japanese 2"]);

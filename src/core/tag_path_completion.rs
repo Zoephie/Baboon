@@ -23,6 +23,7 @@ pub(crate) enum Catalog<'a> {
     Loose {
         root: &'a Path,
         names: Option<&'a TagNameIndex>,
+        game: Option<crate::core::game::GameId>,
     },
     /// Every tag a container source holds.
     Entries(&'a [TagEntry]),
@@ -49,7 +50,7 @@ pub(crate) struct ListedTag {
 /// top of the tags folder). A folder that can't be read lists nothing.
 pub(crate) fn list_folder(catalog: Catalog<'_>, folder: &str) -> FolderListing {
     let mut listing = match catalog {
-        Catalog::Loose { root, names } => list_loose_folder(root, names, folder),
+        Catalog::Loose { root, names, game } => list_loose_folder(root, names, game, folder),
         Catalog::Entries(entries) => list_entries_folder(entries, folder),
     };
     listing.folders.sort_by_cached_key(|name| natural_key(name));
@@ -59,7 +60,12 @@ pub(crate) fn list_folder(catalog: Catalog<'_>, folder: &str) -> FolderListing {
     listing
 }
 
-fn list_loose_folder(root: &Path, names: Option<&TagNameIndex>, folder: &str) -> FolderListing {
+fn list_loose_folder(
+    root: &Path,
+    names: Option<&TagNameIndex>,
+    game: Option<crate::core::game::GameId>,
+    folder: &str,
+) -> FolderListing {
     let mut listing = FolderListing::default();
     let Ok(read) = std::fs::read_dir(root.join(tag_path::to_relative(folder))) else {
         return listing;
@@ -84,10 +90,12 @@ fn list_loose_folder(root: &Path, names: Option<&TagNameIndex>, folder: &str) ->
         let Some((name, extension)) = tag_path::split_extension(file_name) else {
             continue;
         };
-        let group_tag = match names {
-            Some(names) => names.group_tag_for(extension),
-            None => crate::core::document::value::extension_to_group_tag(extension),
-        };
+        // This game's definitions first: the kit's index is merged across every
+        // game with first-write-wins, so it answers Halo 2 for all of them, and
+        // `.shader` is Campaign Evolved's `shdr` and Halo 3's `rmsh` too.
+        let group_tag = crate::core::document::value::extension_to_group_tag_in_game(extension, game)
+            .or_else(|| names.and_then(|names| names.group_tag_for(extension)))
+            .or_else(|| crate::core::document::value::extension_to_group_tag(extension));
         if let Some(group_tag) = group_tag {
             listing.tags.push(ListedTag {
                 name: name.to_owned(),
@@ -396,7 +404,11 @@ mod tests {
             crate::core::game::GameId::Halo2,
         )
         .expect("Halo 2's bundled names load");
-        let catalog = Catalog::Loose { root: &root, names: Some(&names) };
+        let catalog = Catalog::Loose {
+            root: &root,
+            names: Some(&names),
+            game: None,
+        };
         let listing = list_folder(catalog, r"altis\sky");
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(listing.folders, ["snow"]);

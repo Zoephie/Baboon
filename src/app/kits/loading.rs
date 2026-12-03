@@ -405,7 +405,9 @@ fn refresh_touches_shader_templates(refresh: &EntryIndexRefresh, game: Option<Ga
     refresh.touched.iter().any(|entry| is_render_method_group(entry.group_tag, game))
         || refresh.removed_keys.iter().any(|key| {
             key.rsplit_once('.')
-                .and_then(|(_, extension)| crate::core::document::value::extension_to_group_tag(extension))
+                .and_then(|(_, extension)| {
+                    crate::core::document::value::extension_to_group_tag_in_game(extension, game)
+                })
                 .is_some_and(|group_tag| is_render_method_group(group_tag, game))
         })
 }

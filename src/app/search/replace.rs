@@ -510,7 +510,24 @@ impl Baboon {
                                     .ok_or("The field is no longer editable.")?;
                                 if *current != *hit.text { return Err("Search results changed. Run Find again.".to_owned()); }
                                 let input = replace_ranges(&current, group, &replacement)?;
-                                crate::core::document::apply::apply_field_edit(candidate, &hit.field_path, &input)?;
+                                // The kit's game, not a process-wide guess: the
+                                // text being parsed came from this tag, and an
+                                // extension like `shader` means Halo 2's `shad`
+                                // and Halo 3's `rmsh`. Replacing text in a search
+                                // across several kits used to resolve every one of
+                                // them the same way, and write that group in.
+                                let game = self
+                                    .model
+                                    .kits[index]
+                                    .source
+                                    .as_ref()
+                                    .and_then(|source| source.game);
+                                crate::core::document::apply::apply_field_edit_in_game(
+                                    candidate,
+                                    &hit.field_path,
+                                    &input,
+                                    game,
+                                )?;
                             }
                             FindTargetKind::StringId(row) | FindTargetKind::StringText { index: row, .. } => {
                                 let context = self.search.find.string_context.as_ref().ok_or("The string context has closed.")?;
@@ -913,6 +930,136 @@ mod tests {
             app.open_find();
             app.set_find_mode(true, &ctx);
             (app, fixture, ctx, key)
+    }
+
+
+    /// Find & Replace must not change which group a reference names.
+    ///
+    /// The search replaces text, and the text a reference is replaced *in* is its
+    /// formatted form: `path.extension`, where the extension is this game's name
+    /// for that group. Campaign Evolved spells its `shdr` group `shader`; Halo 2
+    /// spells `shad` that way and Halo 3, ODST, Reach and Halo 4 spell `rmsh` so.
+    /// The parser used to settle that question with one table shared by the whole
+    /// process — filled from every loaded game's `_meta.json` in folder order,
+    /// first write wins, and `halo2_mcc` sorts first. So renaming a shader in a CE
+    /// flag wrote Halo 2's `shad` into the tag: a group Halo 2 owns and Campaign
+    /// Evolved has never heard of, from an edit that only meant to rename a file
+    /// (the audit's WP01a-01).
+    #[test]
+    fn replacing_text_in_a_reference_keeps_the_group_this_game_gives_that_extension() {
+        use crate::app::loose_fixture::{definition, edit_field, group_tag, set_reference};
+
+        let shader = group_tag("haloce_mcc", "shader");
+        assert_eq!(
+            shader,
+            u32::from_be_bytes(*b"shdr"),
+            "Campaign Evolved's shader group is `shdr`"
+        );
+        let mut tag = blam_tags::TagFile::new_classic(
+            definition("haloce_mcc", "flag"),
+            blam_tags::classic::ClassicEngine::HaloCe,
+        )
+        .unwrap();
+        set_reference(&mut tag, "red flag shader", shader, "shaders\\capture_the_flag");
+        let fixture = LooseKit::new("ce-flag-shader-replace", "haloce_mcc");
+        fs::write(
+            fixture.path("capture_the_flag.flag"),
+            tag.write_to_bytes().unwrap(),
+        )
+        .unwrap();
+
+        let mut app = Baboon::for_test();
+        fixture.install(&mut app);
+        let key = fixture.open(&mut app, "capture_the_flag.flag");
+        let held = |app: &Baboon| {
+            let value = app.model.kits[0].parsed_tags[&key]
+                .tag
+                .root()
+                .field_path("red flag shader")
+                .and_then(|field| field.value())
+                .expect("the field is there");
+            match value {
+                blam_tags::TagFieldData::TagReference(reference) => {
+                    reference.group_tag_and_name
+                }
+                other => panic!("the field stopped being a reference: {other:?}"),
+            }
+        };
+        assert_eq!(held(&app), Some((shader, "shaders\\capture_the_flag".into())));
+
+        // What the replace loop works on: the formatted value, which is where the
+        // ambiguity lives. `model.names()` is the app-wide index, so the name it
+        // prints is CE's `shader` — the same text Halo 2 uses for `shad`.
+        let current = format_foundation_scalar_value(
+            app.model.names(),
+            &app.model.kits[0].parsed_tags[&key]
+                .tag
+                .root()
+                .field_path("red flag shader")
+                .and_then(|field| field.value())
+                .unwrap(),
+        );
+        assert!(
+            current.ends_with(".shader"),
+            "the reference was not formatted as an extension-typed path: {current}"
+        );
+
+        edit_field(&mut app, &key, "red flag shader", &current.replace("capture_the_flag", "wave"));
+        assert_eq!(
+            held(&app),
+            Some((shader, "shaders\\wave".to_owned())),
+            "renaming the target changed the group: CE's `shdr` became {:?} — Halo 2's `shad` is {:?}, Halo 3's `rmsh` is {:?}",
+            held(&app).map(|(group, _)| group),
+            u32::from_be_bytes(*b"shad"),
+            u32::from_be_bytes(*b"rmsh"),
+        );
+    }
+
+    /// The same edit in the other direction: Halo 2's `shader` is `shad`, and the
+    /// no-game answer — the curated table, whose entry is the majority one — says
+    /// `rmsh`. A reference in a Halo 2 kit has to come back as Halo 2's group
+    /// whether or not any other game is loaded.
+    #[test]
+    fn a_replaced_halo_2_reference_keeps_halos_2_group() {
+        use crate::app::loose_fixture::{edit_field, group_tag, set_reference};
+
+        let shader = group_tag("halo2_mcc", "shader");
+        assert_eq!(shader, u32::from_be_bytes(*b"shad"), "Halo 2's `shad`");
+        let fixture = LooseKit::new("h2-light-shader-replace", "halo2_mcc");
+        fixture.write_mcc("effects\\beam", "light", |tag| {
+            set_reference(tag, "shader", shader, "effects\\beam")
+        });
+
+        let mut app = Baboon::for_test();
+        fixture.install(&mut app);
+        let key = fixture.open(&mut app, "effects\\beam.light");
+        let value = app.model.kits[0].parsed_tags[&key]
+            .tag
+            .root()
+            .field_path("shader")
+            .and_then(|field| field.value())
+            .expect("a light has a shader");
+        let current = format_foundation_scalar_value(app.model.names(), &value);
+        assert!(current.ends_with(".shader"), "{current}");
+
+        edit_field(&mut app, &key, "shader", &current.replace("beam", "lance"));
+        let after = app.model.kits[0].parsed_tags[&key]
+            .tag
+            .root()
+            .field_path("shader")
+            .and_then(|field| field.value())
+            .unwrap();
+        let blam_tags::TagFieldData::TagReference(reference) = &after else {
+            panic!("the field stopped being a reference: {after:?}");
+        };
+        let held = reference.group_tag_and_name.clone();
+        let group = held.as_ref().map(|(group, _)| *group);
+        assert_eq!(
+            held,
+            Some((shader, "effects\\lance".to_owned())),
+            "a Halo 2 `shader` reference was re-parsed as {group:?}; Halo 3's `rmsh` is {:?}",
+            u32::from_be_bytes(*b"rmsh"),
+        );
     }
 
     #[test]

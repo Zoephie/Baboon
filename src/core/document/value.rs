@@ -156,9 +156,19 @@ fn angle_to_radians(typed: f32) -> f32 {
     }
 }
 
-pub(crate) fn parse_gui_field_value(
+/// Parse what the UI typed for `field`, resolving a tag reference against `game`.
+pub(crate) fn parse_gui_field_value_in_game(
     field: &TagField<'_>,
     input: &str,
+    game: Option<crate::core::game::GameId>,
+) -> Result<TagFieldData, String> {
+    parse_gui_field_value_inner(field, input, game)
+}
+
+fn parse_gui_field_value_inner(
+    field: &TagField<'_>,
+    input: &str,
+    game: Option<crate::core::game::GameId>,
 ) -> Result<TagFieldData, String> {
     let trimmed = input.trim();
     match field.field_type() {
@@ -339,7 +349,9 @@ pub(crate) fn parse_gui_field_value(
         TagFieldType::OldStringId => Ok(TagFieldData::OldStringId(StringIdData {
             string: parse_none_string(trimmed),
         })),
-        TagFieldType::TagReference => parse_tag_reference(trimmed).map(TagFieldData::TagReference),
+        TagFieldType::TagReference => {
+            parse_tag_reference_in_game(trimmed, game).map(TagFieldData::TagReference)
+        }
         // Color values: comma-separated floats, written by the color picker
         // swatch. RGB = "r, g, b"; ARGB = "a, r, g, b".
         TagFieldType::RgbColor => {
@@ -632,7 +644,34 @@ fn mask_bits(input: &str, bits: u32) -> Result<u64, String> {
 }
 
 /// A tag reference as a person types it: `GROUP:path` or `path.group`.
+///
+/// Without a game, an extension that two games spell the same way cannot be
+/// told apart — see [`parse_tag_reference_in_game`].
 pub(crate) fn parse_tag_reference(input: &str) -> Result<TagReferenceData, String> {
+    parse_tag_reference_in_game(input, None)
+}
+
+/// [`parse_tag_reference`] with the game whose group names are being spelled.
+///
+/// An extension is not a group: `shader` is Halo 2's `shad` and Halo 3, ODST,
+/// Reach, Halo 4 and Campaign Evolved's `rmsh`; `model` is Campaign Evolved's
+/// `hlmt` and Halo 4's `hlmt`/`mod2`; the same FOURCC can name different groups
+/// in different games. The parser used to settle this with one process-wide
+/// table, filled from every loaded game's `_meta.json` in folder order with
+/// first-write-wins — so `halo2_mcc`, which sorts first, decided it for
+/// everything. A typed `x.shader` in an H3 tag became `shad` on the way back in,
+/// and Find & Replace wrote that group into the tag: a reference to a group the
+/// field does not allow and the game cannot load. `TagField::set` does not check
+/// allowed groups, so nothing downstream noticed.
+///
+/// With a game the answer comes from that game's own definitions. Without one
+/// it comes from [`FALLBACK_GROUPS`], which is curated and majority-correct —
+/// strictly better than the accident it replaces, and still worth avoiding:
+/// callers that know the game should pass it.
+pub(crate) fn parse_tag_reference_in_game(
+    input: &str,
+    game: Option<crate::core::game::GameId>,
+) -> Result<TagReferenceData, String> {
     if input.eq_ignore_ascii_case("none") || input.is_empty() {
         return Ok(TagReferenceData {
             group_tag_and_name: None,
@@ -649,7 +688,7 @@ pub(crate) fn parse_tag_reference(input: &str) -> Result<TagReferenceData, Strin
     let Some((path, extension)) = tag_path::split_extension(&input) else {
         return Err("expected <path>.<group> or GROUP:<path>".to_owned());
     };
-    let group_tag = extension_to_group_tag(extension)
+    let group_tag = extension_to_group_tag_in_game(extension, game)
         .or_else(|| parse_group_tag(extension))
         .ok_or_else(|| format!("unknown tag group {extension:?}"))?;
     Ok(TagReferenceData {
@@ -657,14 +696,27 @@ pub(crate) fn parse_tag_reference(input: &str) -> Result<TagReferenceData, Strin
     })
 }
 
+/// The group a file extension names, without a game: the curated table only.
+///
+/// Prefer [`extension_to_group_tag_in_game`], or a loaded kit's own
+/// [`crate::core::format::TagNameIndex::group_tag_for`] when one is in hand.
 pub(crate) fn extension_to_group_tag(extension: &str) -> Option<u32> {
-    // The games' own `_meta.json` first — it covers every group Baboon can
-    // open, and does not have to be kept in step by hand. The table below
-    // remains for the cases that run before any definitions are loaded.
-    if let Some(group_tag) = crate::core::format::process_group_tag_for(extension) {
-        return Some(group_tag);
-    }
     fallback_extension_to_group_tag(extension)
+}
+
+/// The group `extension` names in `game`, from that game's definitions.
+///
+/// Every group Baboon can open is covered, because the answer comes from the
+/// game's own `_meta.json` and schema headers rather than a hand-kept list.
+/// `None` game falls back to [`fallback_extension_to_group_tag`].
+pub(crate) fn extension_to_group_tag_in_game(
+    extension: &str,
+    game: Option<crate::core::game::GameId>,
+) -> Option<u32> {
+    let group_tag = game.and_then(|game| {
+        crate::core::group_hierarchy::bundled_group_hierarchy(Some(game)).group_named(extension)
+    });
+    group_tag.or_else(|| fallback_extension_to_group_tag(extension))
 }
 
 /// Extension and group, for [`fallback_extension_to_group_tag`]. Each is the
@@ -844,35 +896,35 @@ mod tests {
     fn a_typed_value_that_does_not_fit_its_field_is_refused() {
         with_field(TagFieldType::CharBlockIndex, |field| {
             assert!(
-                parse_gui_field_value(field, "200").is_err(),
+                parse_gui_field_value_in_game(field, "200", None).is_err(),
                 "200 in a char block index"
             );
             assert!(matches!(
-                parse_gui_field_value(field, "none"),
+                parse_gui_field_value_in_game(field, "none", None),
                 Ok(TagFieldData::CharBlockIndex(-1))
             ));
             assert!(matches!(
-                parse_gui_field_value(field, "127"),
+                parse_gui_field_value_in_game(field, "127", None),
                 Ok(TagFieldData::CharBlockIndex(127))
             ));
         });
         with_field(TagFieldType::ByteFlags, |field| {
             assert!(
-                parse_gui_field_value(field, "0x1FF").is_err(),
+                parse_gui_field_value_in_game(field, "0x1FF", None).is_err(),
                 "0x1FF in byte flags"
             );
             assert!(matches!(
-                parse_gui_field_value(field, "0xFF"),
+                parse_gui_field_value_in_game(field, "0xFF", None),
                 Ok(TagFieldData::ByteFlags { value: 0xFF, .. })
             ));
         });
         with_field(TagFieldType::LongFlags, |field| {
             // A mask is a bit pattern: every bit of the field is fair game.
             assert!(matches!(
-                parse_gui_field_value(field, "0xFFFFFFFF"),
+                parse_gui_field_value_in_game(field, "0xFFFFFFFF", None),
                 Ok(TagFieldData::LongFlags { value: -1, .. })
             ));
-            assert!(parse_gui_field_value(field, "0x100000000").is_err());
+            assert!(parse_gui_field_value_in_game(field, "0x100000000", None).is_err());
         });
         with_field(TagFieldType::CharEnum, |field| {
             let Some(blam_tags::TagOptions::Enum { names, .. }) = field.options() else {
@@ -880,15 +932,15 @@ mod tests {
             };
             let past_the_end = names.len().to_string();
             assert!(
-                parse_gui_field_value(field, &past_the_end).is_err(),
+                parse_gui_field_value_in_game(field, &past_the_end, None).is_err(),
                 "index {past_the_end} of {} options",
                 names.len()
             );
             assert!(
-                parse_gui_field_value(field, "300").is_err(),
+                parse_gui_field_value_in_game(field, "300", None).is_err(),
                 "300 in a char enum"
             );
-            assert!(parse_gui_field_value(field, "0").is_ok());
+            assert!(parse_gui_field_value_in_game(field, "0", None).is_ok());
         });
     }
 
@@ -905,7 +957,7 @@ mod tests {
 
         // Typed in degrees, stored in radians — the editor's angle contract.
         let TagFieldData::RealEulerAngles2d(value) =
-            parse_gui_field_value(&euler2d, "0.25, -0.5").unwrap()
+            parse_gui_field_value_in_game(&euler2d, "0.25, -0.5", None).unwrap()
         else {
             panic!("expected real euler angles 2d");
         };
@@ -913,7 +965,7 @@ mod tests {
         assert!((value.pitch + 0.5f32.to_radians()).abs() < 0.0001);
 
         let TagFieldData::RealEulerAngles3d(value) =
-            parse_gui_field_value(&euler3d, "-0.65 0 1.25").unwrap()
+            parse_gui_field_value_in_game(&euler3d, "-0.65 0 1.25", None).unwrap()
         else {
             panic!("expected real euler angles 3d");
         };
@@ -923,7 +975,7 @@ mod tests {
 
         for invalid in ["1, 2", "1, 2, 3, 4", "yaw, pitch, roll"] {
             assert!(
-                parse_gui_field_value(&euler3d, invalid).is_err(),
+                parse_gui_field_value_in_game(&euler3d, invalid, None).is_err(),
                 "{invalid:?} should be rejected"
             );
         }

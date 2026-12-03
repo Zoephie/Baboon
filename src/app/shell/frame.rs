@@ -7358,7 +7358,17 @@ mod tests {
         let paths: Vec<String> = drafted.pending.iter().map(|edit| edit.path.clone()).collect();
         assert!(!paths.is_empty(), "the draft wrote something");
         let mut copy = crate::core::document::TagDocument::clean(TagFile::read_from_bytes(&before).unwrap());
-        crate::core::document::apply::apply_deferred_ops(&mut copy, drafted, "draft");
+        // The same game the pane applied with, so the copy the test builds and
+        // the document it compares against cannot disagree about a group.
+        crate::core::document::apply::apply_deferred_ops(
+            &mut copy,
+            drafted,
+            "draft",
+            h.app.model.kits[0]
+                .source
+                .as_ref()
+                .and_then(|source| source.game),
+        );
         let document = &h.app.model.kits[0].parsed_tags[&material].tag;
         for path in &paths {
             let value = |tag: &TagFile| format!("{:?}", tag.root().field_path(path).and_then(|field| field.value()));
@@ -10169,6 +10179,7 @@ mod tests {
                     input: value.to_owned(),
                 }],
                 &mut dirty,
+                Some(GameId::Halo3),
             );
             eprintln!("{field}: {:?}", applied.status);
         }

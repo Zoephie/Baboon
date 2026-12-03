@@ -1073,6 +1073,7 @@ mod tests {
                     input: input.to_owned(),
                 }],
                 &mut Dirty::default(),
+                Some(crate::core::game::GameId::Halo3),
             );
             assert!(applied.status.is_some(), "the edit has to land");
             tag
@@ -1135,6 +1136,7 @@ mod tests {
                 input: "7".to_owned(),
             }],
             &mut dirty,
+            Some(crate::core::game::GameId::Halo3),
         );
         assert!(applied.status.is_some(), "the edit has to land");
         let tree = DiffTree::between(&a, &b, &names);

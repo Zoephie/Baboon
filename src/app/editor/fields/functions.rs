@@ -953,7 +953,12 @@ mod tests {
         frame(vec![egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
         drop(frame);
         assert_eq!(pending.len(), 1, "one inline graph edit on release");
-        crate::core::document::apply::apply_one_h2_shader_param_op(&mut tag, &pending[0]).unwrap();
+        crate::core::document::apply::apply_one_h2_shader_param_op(
+            &mut tag,
+            &pending[0],
+            Some(crate::core::game::GameId::Halo2),
+        )
+        .unwrap();
         let bytes = tag.write_to_bytes().unwrap();
         let reloaded = blam_tags::classic::read_classic_tag_file(&bytes,
             blam_tags::layout::TagLayout::from_json(test_definition_path("halo2_mcc/new_hud_definition.json")).unwrap()).unwrap();

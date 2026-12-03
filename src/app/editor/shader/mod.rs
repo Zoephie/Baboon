@@ -1152,10 +1152,16 @@ mod tests {
         fn apply(&mut self) -> AppliedDeferredOps {
             let mut ops = std::mem::take(&mut self.ops);
             ops.index_targets = Some(crate::core::index_targets::load(None, GameId::from_id(self.game), false));
-            let applied = apply_deferred_ops(&mut self.doc, ops, "test");
+            let applied =
+                apply_deferred_ops(&mut self.doc, ops, "test", GameId::from_id(self.game));
             // The pane applies every frame; the next frame's empty batch is what
             // closes the undo step.
-            apply_deferred_ops(&mut self.doc, DeferredOps::default(), "test");
+            apply_deferred_ops(
+                &mut self.doc,
+                DeferredOps::default(),
+                "test",
+                GameId::from_id(self.game),
+            );
             self.revision += 1;
             self.idle(2);
             applied
@@ -2536,6 +2542,7 @@ mod tests {
                 &mut document,
                 shader_context_action_ops(&shader_function_action(target, constant_color_function_hex(1.0, 0.0, 0.0, 1.0))),
                 "test",
+                game_id,
             );
             let root_struct = document.tag.root();
             let parameters = root_struct.field("material parameters").and_then(|field| field.as_block()).unwrap();

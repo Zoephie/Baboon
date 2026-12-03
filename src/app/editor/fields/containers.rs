@@ -4655,7 +4655,7 @@ mod tests {
                 input: "objects/vehicles/warthog/warthog.vehicle".to_owned(),
             };
             let applied =
-                crate::core::document::apply::apply_pending_edits(&mut tag, vec![edit], &mut dirty);
+                crate::core::document::apply::apply_pending_edits(&mut tag, vec![edit], &mut dirty, GameId::from_id(game));
             let labelled = options(&tag).unwrap_or_default();
             let last = labelled.last().cloned().unwrap_or_default();
             eprintln!("{game}: new label {last:?} ({:?})", applied.status);

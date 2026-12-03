@@ -2135,7 +2135,7 @@ mod tests {
                         "editing x must preserve y: {path}");
                     let field = tag.root().field_path(&path).unwrap();
                     for invalid in ["32768, 0", "0, -32769", "NaN, 0", "inf, 0", "1", "1, 2, 3", "1,,2", ",2"] {
-                        assert!(crate::core::document::value::parse_gui_field_value(&field, invalid).is_err(), "{invalid}");
+                        assert!(crate::core::document::value::parse_gui_field_value_in_game(&field, invalid, None).is_err(), "{invalid}");
                     }
                     crate::core::document::apply::apply_field_edit(
                         &mut tag, &path, "-32768, 32767",

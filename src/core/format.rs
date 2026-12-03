@@ -9,20 +9,6 @@ use crate::core::game::GameId;
 use blam_tags::{StringIdData, TagFieldData, TagReferenceData, format_group_tag, parse_group_tag};
 use serde_json::Value;
 
-/// Extension -> group tag, accumulated from every `_meta.json` the app loads.
-/// Consulted by the field editor, which has no game in hand at the point it
-/// parses a reference.
-fn process_group_names() -> &'static std::sync::RwLock<BTreeMap<String, u32>> {
-    static NAMES: std::sync::OnceLock<std::sync::RwLock<BTreeMap<String, u32>>> =
-        std::sync::OnceLock::new();
-    NAMES.get_or_init(|| std::sync::RwLock::new(BTreeMap::new()))
-}
-
-/// The group tag for a definition name, from the loaded games' `_meta.json`.
-pub fn process_group_tag_for(name: &str) -> Option<u32> {
-    process_group_names().read().ok()?.get(name).copied()
-}
-
 /// Whether angle-typed fields are shown and typed in degrees rather than the
 /// radians they hold on disk. On by default, because that is what Guerilla and
 /// every other Halo tool does.
@@ -199,26 +185,6 @@ impl TagNameIndex {
 
     pub fn group_tag_for(&self, name: &str) -> Option<u32> {
         self.group_tag_for_name.get(name).copied()
-    }
-
-    /// Publish this index as the process-wide extension -> group lookup.
-    ///
-    /// Parsing a typed tag reference (`<path>.<extension>`) has to turn the
-    /// extension back into a group tag, and it happens deep inside the field
-    /// editor, far from any loaded game. The alternative was a hand-written
-    /// table in the value parser, which is exactly the shape that silently
-    /// omits entries: it had no `render_method_definition`, so committing an
-    /// edit to a shader's definition was refused as an unknown group and the
-    /// row accepted input while changing nothing. Every mapping here comes
-    /// from the games' own `_meta.json`, so a group Baboon can open is a group
-    /// it can parse a reference to.
-    pub fn publish_as_process_group_names(&self) {
-        let Ok(mut registry) = process_group_names().write() else {
-            return;
-        };
-        for (name, group_tag) in &self.group_tag_for_name {
-            registry.entry(name.clone()).or_insert(*group_tag);
-        }
     }
 
     /// Adds only unknown mappings, preserving the receiver's precedence.
@@ -536,36 +502,59 @@ mod tests {
     // Shader model, editing, and thumbnail unit tests.
     // It owns test-only characterization and does not participate in runtime application behavior.
 
-    /// The extension a tag reference is typed with has to resolve to a group tag,
+        /// The extension a tag reference is typed with has to resolve to a group tag,
     /// and that used to come from a hand-written table in the value parser — which
     /// had no `render_method_definition`, so committing a shader's definition was
-    /// refused as an unknown group and the row changed nothing. The mapping now
-    /// comes from the games' own `_meta.json`, so anything Baboon can open is
-    /// something it can parse a reference to.
+    /// refused as an unknown group and the row changed nothing. The answer now
+    /// comes from one game's metadata, which fixes both problems: it covers every
+    /// group that game has, and it covers no group that game does not have.
     #[test]
     fn reference_extensions_resolve_from_the_games_own_metadata() {
-        let names =
-            crate::core::format::TagNameIndex::load_from_definitions(&crate::core::bundled::locate_definitions_root());
-        names.publish_as_process_group_names();
-        for (extension, fourcc) in [
-            ("render_method_definition", b"rmdf"),
-            ("render_method_template", b"rmt2"),
-            ("shader_template", b"stem"),
+        use crate::core::game::GameId;
+        for (extension, fourcc, game) in [
+            // The one that used to be refused: Halo 2 owns `stem`, the later games
+            // own `rmdf`, and the merged table could only ever give one of them.
+            ("render_method_definition", b"rmdf", GameId::Halo3),
+            ("shader_template", b"stem", GameId::Halo2),
+            // And the same extension meaning different groups, which is the
+            // finding: one answer for all games cannot be right for most of them.
+            ("shader", b"shad", GameId::Halo2),
+            ("shader", b"rmsh", GameId::Halo3),
+            ("shader", b"shdr", GameId::HaloCe),
+            ("model", b"hlmt", GameId::Halo3),
+            ("model", b"mode", GameId::HaloCe),
+            ("light_volume", b"MGS2", GameId::Halo2),
+            ("light_volume", b"mgs2", GameId::HaloCe),
         ] {
-            assert_eq!(
-                crate::core::format::process_group_tag_for(extension),
-                Some(u32::from_be_bytes(*fourcc)),
-                "{extension} is not in any game's tag_index"
-            );
-            // And the parser that the field editor commits through agrees.
-            let parsed = crate::core::document::value::parse_tag_reference(&format!(
-                "shaders\\example.{extension}"
-            ))
-            .unwrap_or_else(|error| panic!("{extension}: {error}"));
+            let parsed = crate::core::document::value::parse_tag_reference_in_game(
+                &format!("shaders\\example.{extension}"),
+                Some(game),
+            )
+            .unwrap_or_else(|error| panic!("{extension} in {game}: {error}"));
             assert_eq!(
                 parsed.group_tag_and_name,
-                Some((u32::from_be_bytes(*fourcc), "shaders\\example".to_owned()))
+                Some((u32::from_be_bytes(*fourcc), "shaders\\example".to_owned())),
+                "{extension} is not resolved from {game}'s own metadata"
             );
         }
+    }
+
+    /// An extension that this game has no group for is refused, not borrowed from
+    /// whichever game's `_meta.json` was read first. Typing `x.shader_template` in
+    /// a Halo 3 tag used to write `stem` into it — a group Halo 3 cannot load —
+    /// because the merged table knew it from Halo 2.
+    #[test]
+    fn an_extension_from_another_game_is_refused_rather_than_borrowed() {
+        let refused = crate::core::document::value::parse_tag_reference_in_game(
+            "shaders\\example.shader_template",
+            Some(crate::core::game::GameId::Halo3),
+        );
+        // Only the curated no-game table can answer, and it has no such entry —
+        // so the honest result is a refusal that says what is unknown.
+        assert_eq!(
+            refused.err().as_deref(),
+            Some("unknown tag group \"shader_template\""),
+            "a Halo 2 group was resolved for a Halo 3 tag"
+        );
     }
 }

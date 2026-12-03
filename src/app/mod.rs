@@ -276,7 +276,6 @@ impl Baboon {
         cc.egui_ctx.set_theme(crate::app::ui_kit::style::egui_theme());
         cc.egui_ctx.set_visuals(foundation_visuals());
         let names = TagNameIndex::load_from_definitions(&locate_definitions_root());
-        names.publish_as_process_group_names();
         let last_session = (!suppress_startup_popups && first_run_wizard.is_none())
             .then(load_last_session)
             .flatten()

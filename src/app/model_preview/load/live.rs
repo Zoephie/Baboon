@@ -127,7 +127,14 @@ impl Baboon {
                     // The draft made on a copy, as OK will make it on the
                     // document.
                     let mut copy = crate::core::document::TagDocument::clean(tag);
-                    crate::core::document::apply::apply_deferred_ops(&mut copy, ops, "Material Editor preview");
+                    // The same game the tag was read with, so a reference the
+                    // preview drafts resolves to the group OK will write.
+                    crate::core::document::apply::apply_deferred_ops(
+                        &mut copy,
+                        ops,
+                        "Material Editor preview",
+                        source.game(),
+                    );
                     Some(Arc::new(copy.tag))
                 });
                 let mut caches = caches.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

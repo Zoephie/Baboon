@@ -958,6 +958,7 @@ mod tests {
                 input: "12345".to_owned(),
             }],
             &mut dirty,
+            None,
         );
         assert!(
             applied.status.is_some(),

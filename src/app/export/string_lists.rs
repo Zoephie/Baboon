@@ -116,7 +116,7 @@ mod tests {
             apply_deferred_ops(&mut doc, DeferredOps {
                 string_list_ops: plan.edits.into_iter().map(|edit| StringListOp { game: Some(game), edit }).collect(),
                 ..Default::default()
-            }, "Import strings");
+            }, "Import strings", Some(game));
             let bytes = doc.tag.write_to_bytes().unwrap();
             let reopened = TagFile::read_from_bytes(&bytes).unwrap();
             let after = strings::read_string_list(&reopened).unwrap();

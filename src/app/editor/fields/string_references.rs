@@ -1224,7 +1224,7 @@ mod tests {
                 ..Default::default()
             },
             "Manual string ID",
-        );
+        None);
         assert!(
             applied
                 .outcomes

@@ -3275,7 +3275,7 @@ mod tests {
                     field("time period", "2.5"),
                 ],
             },
-        )
+        Some(crate::core::game::GameId::Halo2))
         .unwrap();
         let root = shader.root();
         let property = root.descend("parameters[0]/animation properties[0]").unwrap();
@@ -3300,7 +3300,7 @@ mod tests {
                 initial_function_data: h2_constant_scalar_function_data(7.5, None),
                 wrapper_fields: Vec::new(),
             },
-        )
+        Some(crate::core::game::GameId::Halo2))
         .unwrap();
         let mut template =
             TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
@@ -3351,7 +3351,7 @@ mod tests {
         let ShaderFunctionReset::Halo2(reset) = shader_function_default_edit(row).unwrap() else {
             panic!("Halo 2 Clear must use the byte-block writer");
         };
-        apply_one_h2_shader_param_op(&mut shader, &reset).unwrap();
+        apply_one_h2_shader_param_op(&mut shader, &reset, Some(crate::core::game::GameId::Halo2)).unwrap();
         assert_eq!(
             h2_template_row_value_text_for_test(&shader, &template, "noyze0_scale").as_deref(),
             Some("value: 2.25")
@@ -3492,13 +3492,13 @@ mod tests {
                 animation_type_index: 11,
                 initial_function_data: h2_constant_scalar_function_data(2.5, None),
                 wrapper_fields: Vec::new(),
-            }).unwrap();
+            }, Some(crate::core::game::GameId::Halo2)).unwrap();
             apply_one_h2_shader_param_op(&mut shader, &H2ShaderParamOp::EditTemplateBackedValue {
                 parameters_block_path: "parameters".to_owned(),
                 parameter_name: "example".to_owned(),
                 parameter_type_index: parameter_type,
                 field: "const value".to_owned(), input: "7".to_owned(),
-            }).unwrap();
+            }, Some(crate::core::game::GameId::Halo2)).unwrap();
             let mut template = TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
             for path in ["categories", "categories[0]/parameters"] {
                 apply_one_block_op(&mut template, &BlockOp { path: path.to_owned(), kind: BlockOpKind::Add }).unwrap();
@@ -3531,7 +3531,7 @@ mod tests {
                 initial_function_data: h2_constant_color_function_data(1.0, 0.0, 0.0, 1.0, None),
                 wrapper_fields: Vec::new(),
             },
-        )
+        Some(crate::core::game::GameId::Halo2))
         .unwrap();
         let mut template =
             TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
@@ -3582,7 +3582,7 @@ mod tests {
         editor.set_function_type(FunctionType::Periodic).unwrap();
         apply_one_h2_shader_param_op(&mut shader, &H2ShaderParamOp::EditFunctionData {
             block_path: path.clone(), data: editor.to_bytes(),
-        }).unwrap();
+        }, Some(crate::core::game::GameId::Halo2)).unwrap();
         let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
         let color = rows.iter().find(|row| row.label == "color_sharp").unwrap();
         assert!(color.function.is_some(), "the single color row retains an active graph");
@@ -3980,7 +3980,7 @@ mod tests {
                     .to_owned(),
                 data: h2_constant_color_function_data(0.0, 0.0, 0.0, 1.0, None),
             },
-        )
+        Some(crate::core::game::GameId::Halo2))
         .unwrap();
         let overlay = shader
             .root()
@@ -4013,7 +4013,7 @@ mod tests {
                 initial_function_data: red,
                 wrapper_fields: Vec::new(),
             },
-        )
+        Some(crate::core::game::GameId::Halo2))
         .unwrap();
 
         let parameters = tag
@@ -4037,7 +4037,7 @@ mod tests {
                 block_path: data_path.to_owned(),
                 data: grey.clone(),
             },
-        )
+        Some(crate::core::game::GameId::Halo2))
         .unwrap();
 
         let mapping = tag
@@ -4111,7 +4111,7 @@ mod tests {
                 field: "const value".to_owned(),
                 input: "1.25".to_owned(),
             },
-        )
+        Some(crate::core::game::GameId::Halo2))
         .unwrap();
 
         let parameters = tag
@@ -4143,7 +4143,7 @@ mod tests {
                 initial_function_data: bytes.clone(),
                 wrapper_fields: Vec::new(),
             },
-        )
+        Some(crate::core::game::GameId::Halo2))
         .unwrap();
 
         let parameters = tag

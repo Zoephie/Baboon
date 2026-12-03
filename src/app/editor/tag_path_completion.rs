@@ -75,7 +75,7 @@ impl<'a> TagPathCompletion<'a> {
     ) -> Option<Self> {
         let catalog = match (entries, tags_root) {
             (Some(entries), _) => Catalog::Entries(entries),
-            (None, Some(root)) => Catalog::Loose { root, names },
+            (None, Some(root)) => Catalog::Loose { root, names, game },
             (None, None) => return None,
         };
         Some(Self { catalog, wanted, game, extensions: true })
@@ -86,7 +86,13 @@ impl<'a> TagPathCompletion<'a> {
         let kit = model.kits.get(kit)?;
         let source = kit.source.as_ref()?;
         let catalog = match &source.source {
-            TagSource::LooseFolder { root, .. } => Catalog::Loose { root, names: Some(&kit.names) },
+            TagSource::LooseFolder { root, .. } => {
+                Catalog::Loose {
+                    root,
+                    names: Some(&kit.names),
+                    game: source.game,
+                }
+            }
             TagSource::IoStoreContainerSet { .. } => Catalog::Entries(&source.entries),
             _ => return None,
         };
@@ -295,7 +301,11 @@ mod tests {
             self.time += 1.0 / 60.0;
             let mut changed = false;
             let mut completion = TagPathCompletion {
-                catalog: Catalog::Loose { root: &self.fixture.root, names: Some(&self.names) },
+                catalog: Catalog::Loose {
+                    root: &self.fixture.root,
+                    names: Some(&self.names),
+                    game: None,
+                },
                 wanted: self.wanted,
                 game: Some(GameId::Halo3),
                 extensions: true,
@@ -400,7 +410,16 @@ mod tests {
         assert!(TagPathCompletion::for_model_kit(&app.model, 0, Wanted::Folders).is_none());
         fixture.install(&mut app);
         let completion = TagPathCompletion::for_model_kit(&app.model, 0, Wanted::Folders).unwrap();
-        assert!(matches!(completion.catalog, Catalog::Loose { root, names: Some(_) } if root == fixture.root));
+        // The catalog carries the kit's game, which is what makes a loose
+        // `.shader` file Halo 3's `rmsh` rather than Halo 2's `shad`.
+        assert!(matches!(
+            completion.catalog,
+            Catalog::Loose {
+                root,
+                names: Some(_),
+                game: Some(GameId::Halo3)
+            } if root == fixture.root
+        ));
         assert_eq!(completion.game, Some(GameId::Halo3));
         assert!(TagPathCompletion::for_model_kit(&app.model, 5, Wanted::Folders).is_none());
     }
