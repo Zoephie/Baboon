@@ -16,18 +16,82 @@ fn foundation_function_row(
     }
 }
 
-pub(in crate::app) fn draw_foundation_function_row(
+/// The function row for a field whose blob has not been parsed -- and, when the row is
+/// off screen, is not parsed at all.
+///
+/// `draw_field` used to call `field.as_function()` first and hand the parsed function to
+/// the row drawer, whose height key then re-serialized it (`TagFunction::to_bytes`, an
+/// allocation) and hashed the result. Every function field in a tag paid a parse, a
+/// serialize and a hash on every frame, and only afterwards did anything ask whether the
+/// row was on screen -- so culling saved the editor draw and not the round trip (the
+/// audit's WP05a-03).
+///
+/// The key is now a hash of the raw bytes the field already holds. The one thing bytes
+/// cannot answer is whether they *parse* as a function, which is what decides whether the
+/// caller draws a plain value row instead; the frame that parses remembers the answer, and
+/// every later frame with the same bytes reuses it.
+///
+/// Returns whether this field's row is a function row. `false` lets the caller fall
+/// through to value drawing, as it always has for bytes that do not parse.
+pub(in crate::app) fn draw_foundation_function_row_for_field(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
-    function: &TagFunction,
+    field: &blam_tags::TagField<'_>,
     depth: usize,
     path: &str,
     edit: &mut FieldEditContext<'_>,
-) {
-    let key = function_row_key(ui, function, &meta.label, depth, edit.editable);
+) -> bool {
+    let Some(bytes) = field.as_data() else {
+        return false;
+    };
+    let key = function_bytes_key(ui, bytes, &meta.label, depth, edit.editable);
     draw_function_row_unless_offscreen(ui, ("function_row", path), key, |ui| {
-        draw_foundation_function_row_contents(ui, meta, function, depth, path, edit);
-    });
+        note_function_parse();
+        let Ok(function) = blam_tags::TagFunction::parse(bytes) else {
+            return false;
+        };
+        draw_foundation_function_row_contents(ui, meta, &function, depth, path, edit);
+        true
+    })
+}
+
+/// Everything a function row's height depends on, computed from the blob's bytes rather
+/// than from a parsed-then-re-serialized copy of them.
+///
+/// The encoding the parsed key folded in is implicit here: the two layouts write
+/// different bytes, so bytes that differ cannot share a height and bytes that are equal
+/// describe the same function.
+fn function_bytes_key(ui: &Ui, bytes: &[u8], label: &str, depth: usize, editable: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    label.hash(&mut hasher);
+    depth.hash(&mut hasher);
+    editable.hash(&mut hasher);
+    // The viewport's width, not `available_width`: a scroll area's content grows to the
+    // widest row laid out so far, so that one depends on which rows above were culled.
+    ui.clip_rect().width().to_bits().hash(&mut hasher);
+    ui.ctx().pixels_per_point().to_bits().hash(&mut hasher);
+    hasher.finish()
+}
+
+// How many function blobs this thread parsed while drawing a field row, under
+// `cfg(test)` only: what is being asserted is that an off-screen row parses nothing,
+// which needs the parse to be countable.
+#[cfg(test)]
+thread_local! {
+    static FUNCTION_BLOBS_PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::app) fn function_blobs_parsed() -> usize {
+    FUNCTION_BLOBS_PARSED.with(std::cell::Cell::get)
+}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn note_function_parse() {
+    #[cfg(test)]
+    FUNCTION_BLOBS_PARSED.with(|count| count.set(count.get() + 1));
 }
 
 fn draw_foundation_function_row_contents(
@@ -132,10 +196,17 @@ fn draw_foundation_wrapped_function_row(
     depth: usize,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let key = function_row_key(ui, &view.function, &label, depth, edit.editable);
+    let key = function_bytes_key(
+        ui,
+        &view.function.to_bytes(),
+        &label,
+        depth,
+        edit.editable,
+    );
     let id_source = ("wrapped_function_row", data_path_id(&view).to_owned());
     draw_function_row_unless_offscreen(ui, id_source, key, |ui| {
         draw_foundation_wrapped_function_row_contents(ui, label, view, depth, edit);
+        true
     });
 }
 
@@ -227,30 +298,6 @@ fn function_rows_culled() -> bool {
     true
 }
 
-/// Everything a function row's height depends on: the function itself, what
-/// the row shows around it, and the space it is laid out in.
-fn function_row_key(
-    ui: &Ui,
-    function: &TagFunction,
-    label: &str,
-    depth: usize,
-    editable: bool,
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    function.to_bytes().hash(&mut hasher);
-    (function.encoding() == FunctionEncoding::H2).hash(&mut hasher);
-    label.hash(&mut hasher);
-    depth.hash(&mut hasher);
-    editable.hash(&mut hasher);
-    // The viewport's width, not `available_width`: a scroll area's content
-    // grows to the widest row laid out so far, so that one depends on which
-    // rows above were culled.
-    ui.clip_rect().width().to_bits().hash(&mut hasher);
-    ui.ctx().pixels_per_point().to_bits().hash(&mut hasher);
-    hasher.finish()
-}
-
 /// Draw a function row, unless the height it had when last drawn puts all of
 /// it outside the clip rect: then reserve that height instead. Each row
 /// builds a full function editor, graphs sampled and all, so a tag
@@ -264,36 +311,59 @@ fn draw_function_row_unless_offscreen(
     ui: &mut Ui,
     id_source: impl std::hash::Hash + std::fmt::Debug,
     key: u64,
-    draw: impl FnOnce(&mut Ui),
-) {
+    draw: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
     let top_down = ui.layout().main_dir() == egui::Direction::TopDown;
     if !top_down {
-        draw(ui);
-        return;
+        return draw(ui);
     }
     let id = ui.make_persistent_id(id_source);
     let gesture_active = ui.data(|data| data.get_temp::<bool>(id.with("gesture_active"))).unwrap_or(false);
     let spacing = ui.spacing().item_spacing.y;
     if function_rows_culled()
         && !gesture_active
-        && let Some((cached_key, height)) = ui.data(|data| data.get_temp::<(u64, f32)>(id))
-        && cached_key == key
-        && height > spacing
+        && let Some(memo) = ui.data(|data| data.get_temp::<FunctionRowMemo>(id))
+        && memo.key == key
+        && memo.height > spacing
     {
-        let rect =
-            egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), height));
+        let rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), memo.height),
+        );
         if !ui.is_rect_visible(rect) {
-            ui.allocate_space(egui::vec2(0.0, height - spacing));
-            return;
+            ui.allocate_space(egui::vec2(0.0, memo.height - spacing));
+            // The frame that measured this row also decided whether these bytes are a
+            // function at all. The answer travels with the height, so an off-screen row
+            // costs neither a parse nor a value row drawn in its place.
+            return memo.is_function;
         }
     }
     let top = ui.cursor().top();
     let current_row = egui::Id::unique("drawing_function_row");
     ui.data_mut(|data| data.insert_temp(current_row, id));
-    draw(ui);
+    let is_function = draw(ui);
     ui.data_mut(|data| data.remove::<egui::Id>(current_row));
     let height = ui.cursor().top() - top;
-    ui.data_mut(|data| data.insert_temp(id, (key, height)));
+    ui.data_mut(|data| {
+        data.insert_temp(
+            id,
+            FunctionRowMemo {
+                key,
+                height,
+                is_function,
+            },
+        )
+    });
+    is_function
+}
+
+/// What the culling memo keeps about one function row: the content it measured, the height
+/// that content had, and whether its bytes parsed as a function.
+#[derive(Clone, Copy)]
+struct FunctionRowMemo {
+    key: u64,
+    height: f32,
+    is_function: bool,
 }
 
 fn data_path_id(view: &FunctionView) -> &str {
@@ -493,11 +563,88 @@ mod tests {
     use crate::app::editor::FieldDisplayMeta;
     use crate::app::editor::fields::with_test_edit_context;
     use eframe::egui;
-    use super::{FUNCTION_PREVIEWS_BUILT, FUNCTION_ROWS_CULLED, draw_foundation_function_row};
+    use super::{
+        FUNCTION_PREVIEWS_BUILT, FUNCTION_ROWS_CULLED, draw_function_row_unless_offscreen,
+        draw_foundation_function_row_contents, function_bytes_key,
+    };
+
 
     fn constant_view() -> FunctionView {
         let bytes = decode_hex(&constant_function_hex(0.0)).expect("constant function bytes");
         FunctionView::from_function(TagFunction::parse(&bytes).expect("constant function"))
+    }
+
+    /// An off-screen function row parses nothing.
+    ///
+    /// `draw_field` used to parse the blob (`field.as_function()`) and build the height
+    /// key from a re-serialized copy of it (`to_bytes`, then a hash) before anything asked
+    /// whether the row was on screen, so a tag with many functions paid for every one of
+    /// them each frame and culling only skipped the editor draw. Both now live inside the
+    /// closure the culling test skips (the audit's WP05a-03).
+    #[test]
+    fn an_off_screen_function_row_parses_nothing() {
+        let defs = crate::core::test_kits::definitions();
+        let mut tag =
+            blam_tags::TagFile::new(defs.join("halo3_mcc/render_method_option.json")).unwrap();
+        crate::core::document::apply::add_block_element(&mut tag, "parameters").unwrap();
+        // The row's work is what a function field holds: bytes that parse as a function,
+        // in a `data` field. `draw_field` reaches the same helper for the real `fned`
+        // fields; this fixture supplies the same shape from the definition the tests
+        // already build on.
+        crate::core::document::apply::apply_field_edit(
+            &mut tag,
+            "parameters[0]/help text",
+            &constant_function_hex(0.5),
+        )
+        .unwrap();
+        let block = tag.root().field("parameters").unwrap().as_block().unwrap();
+        let element = block.element(0).unwrap();
+        let field = element.field("help text").unwrap();
+        let meta = meta("help text".to_owned());
+
+        let ctx = eframe::egui::Context::default();
+        let frame = |offset: f32| -> usize {
+            let before = function_blobs_parsed();
+            let draws = std::cell::Cell::new(0usize);
+            let counted = &draws;
+            let input = eframe::egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 400.0),
+                )),
+                time: Some(offset as f64),
+                ..Default::default()
+            };
+            let _ = crate::app::run_ui_test(&ctx, input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    crate::app::ScrollArea::vertical()
+                        .vertical_scroll_offset(offset)
+                        .show(ui, |ui| {
+                            with_test_edit_context(|edit| {
+                                counted.set(counted.get() + 1);
+                                draw_foundation_function_row_for_field(
+                                    ui, &meta, &field, 0, "parameters[0]/help text", edit,
+                                );
+                            });
+                        });
+                });
+            });
+            function_blobs_parsed() - before
+        };
+
+        // The first frame has no height to reserve, so it must draw and parse once.
+        assert_eq!(frame(10_000.0), 1, "the measuring frame did not parse");
+        // Every frame after that knows the height and where the row sits: off screen, so
+        // it reserves the space and parses nothing.
+        for frame_number in 2..8 {
+            assert_eq!(
+                frame(10_000.0),
+                0,
+                "frame {frame_number} parsed a function blob for a row that is off screen"
+            );
+        }
+        // Scroll it into view and it draws again, because that is the work worth doing.
+        assert!(frame(0.0) >= 1, "an on-screen row parsed nothing at all");
     }
 
     #[test]
@@ -1451,7 +1598,20 @@ mod tests {
                                     tops.push((index, ui.cursor().top()));
                                     let path = format!("functions[{index}]/function");
                                     let meta = meta(format!("function {index}"));
-                                    draw_foundation_function_row(ui, &meta, function, 0, &path, edit);
+                                    let bytes = function.to_bytes();
+                                    let key =
+                                        function_bytes_key(ui, &bytes, &meta.label, 0, edit.editable);
+                                    draw_function_row_unless_offscreen(
+                                        ui,
+                                        ("function_row", path.as_str()),
+                                        key,
+                                        |ui| {
+                                            draw_foundation_function_row_contents(
+                                                ui, &meta, function, 0, &path, edit,
+                                            );
+                                            true
+                                        },
+                                    );
                                 }
                             });
                         });

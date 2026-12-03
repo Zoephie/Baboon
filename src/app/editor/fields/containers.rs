@@ -410,15 +410,22 @@ pub(in crate::app) fn draw_field(
         .field_nav
         .is_some_and(|_| edit.field_nav_glow(&field_path, ui.input(|i| i.time)));
     let glow_fill = jump_glow();
-    if let Some(function) = field.as_function() {
-        if glow {
-            egui::Frame::NONE.fill(glow_fill).show(ui, |ui| {
-                draw_foundation_function_row(ui, &meta, &function, depth, &field_path, edit);
-            });
+    // A function field's row is measured, culled and parsed together: see
+    // `draw_foundation_function_row_for_field` for why the parse cannot happen out here.
+    if field.is_function_data() {
+        let is_function_row = if glow {
+            egui::Frame::NONE
+                .fill(glow_fill)
+                .show(ui, |ui| {
+                    draw_foundation_function_row_for_field(ui, &meta, &field, depth, &field_path, edit)
+                })
+                .inner
         } else {
-            draw_foundation_function_row(ui, &meta, &function, depth, &field_path, edit);
+            draw_foundation_function_row_for_field(ui, &meta, &field, depth, &field_path, edit)
+        };
+        if is_function_row {
+            return;
         }
-        return;
     }
     if let Some(value) = field_value_with_legacy_inline_old_string_id(field, parent_raw) {
         if is_hidden_value(&value) {
