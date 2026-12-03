@@ -1935,10 +1935,28 @@ impl Baboon {
         project
             .latest_write_revision
             .store(revision, Ordering::SeqCst);
-        project.save_in_flight = None;
+        // A background autosave may be mid-write. Taking the marker is what
+        // discards its result: `handle_campaign_project_saved` matches on
+        // `save_in_flight`, so its `CampaignProjectSaved` is dropped and
+        // `saved_digests` is never told what those bytes were.
+        let in_flight = project.save_in_flight.take();
+        project.pending_digests = None;
         let write_lock = project.write_lock.clone();
         let _write_guard = lock_campaign_project_writer(&write_lock);
-        let on_disk = project.saved_digests.clone();
+        // Which is why a checkpoint that waited for that write cannot reconcile
+        // against `saved_digests`: it still describes the file as it was *before*
+        // the write it just let finish. Two ways to be wrong, both silent -- a row
+        // that write added and this snapshot drops is not in `on_disk`, so nothing
+        // deletes it and it survives every later save; and an overlay whose bytes
+        // this snapshot gives back the pre-write digest is skipped as unchanged,
+        // leaving the file holding the other snapshot's bytes. Reconciling against
+        // nothing costs one full rewrite of a few hundred kilobytes, on a path the
+        // user takes when closing something.
+        let on_disk = if in_flight.is_some() {
+            None
+        } else {
+            project.saved_digests.clone()
+        };
         save_campaign_project(
             &project.recovery_path,
             &snapshot,
@@ -4214,6 +4232,109 @@ mod tests {
             real_of(&next.model.kits[0].parsed_tags[&key("objects/rock")].tag, FRICTION),
             Some(0.5),
             "one undo back from 0.75"
+        );
+    }
+
+    /// A checkpoint that overtakes a background write replaces the file instead
+    /// of merging into it.
+    ///
+    /// The audit's WP10d-03. `checkpoint_campaign_project` cleared `save_in_flight`
+    /// and then blocked on the writer lock, so the write it was waiting for
+    /// finished, had its result thrown away for want of a matching revision, and
+    /// left `saved_digests` describing the file as it was *before* it. Reconciling
+    /// against that belief is what made the two wrong outcomes: the rows the lost
+    /// write added were never deleted, and the bytes it changed were skipped as
+    /// already matching.
+    #[test]
+    fn a_checkpoint_after_an_overtaken_write_replaces_what_the_file_holds() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-checkpoint-overtake");
+        let rock = kit.identity("objects/rock");
+        let mut app = kit.app(&["objects/rock", "objects/stone"]);
+        edit_field(&mut app, &key("objects/rock"), FRICTION, "0.5");
+        app.checkpoint_campaign_project(0, 1.0).unwrap();
+        let before = project(&app).saved_digests.clone().unwrap();
+
+        // The write a background autosave is carrying out right now: both tags
+        // stashed, rock at 0.7. Written to the file the way the worker writes it,
+        // against the digests it read when it started.
+        edit_field(&mut app, &key("objects/rock"), FRICTION, "0.7");
+        edit_field(&mut app, &key("objects/stone"), FRICTION, "0.25");
+        let overtaken = app.capture_campaign_project(0, 1.5).unwrap().unwrap();
+        save_campaign_project(
+            &project(&app).recovery_path,
+            &overtaken,
+            Some(&before),
+            ProjectScope::Session,
+        )
+        .unwrap();
+        assert_eq!(
+            load_campaign_project(&kit.recovery())
+                .unwrap()
+                .overlays
+                .len(),
+            2,
+            "the write that is in flight put both overlays on disk"
+        );
+        let revision = project(&app).revision + 1;
+        let active = app.model.kits[0].project.active.as_mut().unwrap();
+        active.revision = revision;
+        active.save_in_flight = Some(revision);
+        active.pending_digests = Some(overtaken.digests());
+
+        // Then the user takes it all back, so this checkpoint's snapshot is the
+        // file as it was before that write -- except for the undo history.
+        edit_field(&mut app, &key("objects/rock"), FRICTION, "0.5");
+        // Stone's edit is discarded rather than retyped: a dirty document is
+        // captured again, and the point is a snapshot that no longer holds it.
+        app.model.kits[0].parsed_tags.remove(&key("objects/stone"));
+        app.model.kits[0]
+            .open_tabs
+            .retain(|open| open != &key("objects/stone"));
+        app.model.kits[0]
+            .project
+            .active
+            .as_mut()
+            .unwrap()
+            .overlays
+            .remove(&kit.identity("objects/stone"));
+
+        let wrote = app.checkpoint_campaign_project(0, 2.0).unwrap();
+        assert!(wrote, "the snapshot differs from the file, so it is written");
+        let saved = load_campaign_project(&kit.recovery()).unwrap();
+        assert_eq!(
+            saved.overlays.keys().collect::<Vec<_>>(),
+            vec![&rock],
+            "the lost write's extra overlay survived a checkpoint that reconciled \
+             against digests it had never seen: {:?}",
+            saved.overlays.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            friction_in(&saved.overlays[&rock].bytes).map(|friction| (friction * 100.0).round() / 100.0),
+            Some(0.5),
+            "rock's digest matched the stale belief, so the file kept the other \
+             snapshot's bytes"
+        );
+        // What the project believes is on disk, against the rows the file really
+        // holds. `history` itself is left out: a revision counter is not stored, so
+        // a read-back snapshot digests differently by design (see
+        // `without_revisions`).
+        let believed = app.model.kits[0]
+            .project
+            .active
+            .as_ref()
+            .unwrap()
+            .saved_digests
+            .clone()
+            .unwrap();
+        let written = without_revisions(&saved).digests();
+        assert_eq!(
+            believed.overlays, written.overlays,
+            "the project's overlay digests do not describe the file"
+        );
+        assert_eq!(
+            believed.history_rows, written.history_rows,
+            "and neither do its history rows"
         );
     }
 
