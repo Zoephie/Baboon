@@ -256,12 +256,24 @@ fn c_style_calls(text: &str) -> Vec<(usize, usize, &str)> {
                 index += 1;
             }
             let name = &text[start..index];
-            let mut cursor = index;
-            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                cursor += 1;
-            }
-            if cursor < bytes.len() && bytes[cursor] == b'(' {
-                calls.push((start, cursor, name));
+            // The parenthesis has to follow the name immediately. That is not
+            // stylistic nitpicking: it is the difference between a C call and a
+            // Lisp form head, and these files hold both by game — Campaign
+            // Evolved, Halo 2, Halo 3, ODST and Reach scripts are Lisp, where
+            // `(if (= x 0))` puts a space between the head and its argument
+            // list. Walking that whitespace made every Lisp head taking a
+            // compound first argument look like a call: `if`, `and`, `begin`.
+            // `matching_paren` then closed on the first argument, so the row
+            // stored `if (= mission_start 0)` and discarded the rest of the
+            // form — 606 of the shipped database's 5,375 examples.
+            //
+            // The genuine C-style calls in Halo 4 and Halo 2 Anniversary are
+            // written `name(`, which is why this rule keeps those 743 real
+            // examples and drops all 606 false ones, including the ones nested
+            // inside a Lisp form — which a rule keyed on what *precedes* the
+            // name would have thrown out with the rest.
+            if index < bytes.len() && bytes[index] == b'(' {
+                calls.push((start, index, name));
             }
         } else {
             index += 1;
@@ -523,6 +535,50 @@ mod tests {
         assert_eq!(parsed.globals.len(), 1);
         assert_eq!(parsed.globals[0].name, "debug_enabled");
         assert_eq!(parsed.globals[0].value_type, "boolean");
+    }
+
+    /// A Lisp head with a compound first argument is not a C call.
+    ///
+    /// The shipped database carries 606 examples of this shape — `if (=
+    /// mission_start 0)`, `and (vehicle_test_seat_list v)`, `begin (vehicle_unload
+    /// squad)`, all in the five Lisp-only games. Each is doubly wrong: the name is
+    /// not a call at all, and the stored code was truncated at the first argument
+    /// besides. The rows then occupied the three example slots a function gets, so
+    /// a documented function could ship no usable example.
+    #[test]
+    fn a_lisp_head_is_not_read_as_a_c_call() {
+        let names = |text: &str| {
+            c_style_calls(text)
+                .into_iter()
+                .map(|(_, _, name)| name.to_owned())
+                .collect::<Vec<String>>()
+        };
+        assert!(names(r#"(if (= mission_start 0) (print "go"))"#).is_empty());
+        assert!(names(r#"(begin (vehicle_unload squad))"#).is_empty());
+        assert!(names(r#"(and (vehicle_test_seat_list v) (> x 0))"#).is_empty());
+        assert!(names("sleep (1);").is_empty());
+    }
+
+    /// A real call inside a Lisp form is still found. The rule keys on the
+    /// parenthesis, not on what precedes the name — which is what keeps the 743
+    /// genuine Halo 4 and Halo 2 Anniversary examples that the alternative fix
+    /// ("skip a name preceded by `(`") would have dropped along with the false
+    /// ones, since those calls sit inside exactly such parentheses.
+    #[test]
+    fn a_c_call_nested_in_a_lisp_form_is_still_found() {
+        let names = |text: &str| {
+            c_style_calls(text)
+                .into_iter()
+                .map(|(_, _, name)| name.to_owned())
+                .collect::<Vec<String>>()
+        };
+        let found = names(r#"(if (IsMultiplayer()) (print("mp")))"#);
+        assert!(found.contains(&"IsMultiplayer".to_owned()), "{found:?}");
+        assert!(found.contains(&"print".to_owned()), "{found:?}");
+        assert!(
+            !found.contains(&"if".to_owned()),
+            "the Lisp head was still taken as a call: {found:?}"
+        );
     }
 
     #[test]
