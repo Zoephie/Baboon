@@ -1289,13 +1289,7 @@ pub(in crate::app) fn browser_sound_extract_items(
 
     let mut items = Vec::new();
     for language in languages {
-        let data_language = if h2.is_some() {
-            language.as_deref().and_then(h2_data_language)
-        } else {
-            language
-                .as_deref()
-                .filter(|language| !is_default_external_language(language))
-        };
+        let data_language = extract_data_language(h2.is_some(), language.as_deref());
         let Some(base) = reimport_base_dir_lang(layout, abs_tag_path, data_language) else {
             continue;
         };
@@ -1328,6 +1322,52 @@ fn is_default_external_language(language: &str) -> bool {
 /// default (`data\`), the rest `data_<language>\`.
 fn h2_data_language(language: &str) -> Option<&str> {
     (!language.eq_ignore_ascii_case(H2_DEFAULT_LANGUAGE)).then_some(language)
+}
+
+/// The `data\` sub-folder a language's extracts belong in, as the `Option`
+/// `reimport_base_dir_lang` takes: `None` is `data\` itself.
+///
+/// English is each layout's default language -- Halo 2's `H2_DEFAULT_LANGUAGE`, the
+/// FMOD games' `english` / `english(us)` in the bank list -- and the default means
+/// no sub-folder. Returning the name instead writes a `data_english\\` that no kit
+/// has and no `tool.exe` reads back.
+fn extract_data_language(is_h2: bool, language: Option<&str>) -> Option<&str> {
+    let language = language?;
+    if is_h2 {
+        h2_data_language(language)
+    } else if is_default_external_language(language) {
+        None
+    } else {
+        Some(language)
+    }
+}
+
+/// What the language picker means for a *referenced* sound: which bank its streams
+/// live in, and which `data\` sub-folder it is extracted beside.
+///
+/// Neither is the picker's string, and the two referenced-sound paths -- a dialogue
+/// row's down arrow, and the looping player's Extract / Extract All -- passed it to
+/// both. FMOD choices are always `Some` (`language_choices`), so extracting an H3,
+/// ODST or Reach sound asked for `data_english\\`; the main player and the browser
+/// were the only callers that mapped the default language to `None`, and these two
+/// paths had never gone through that logic. A sound whose permutations all come from
+/// the shared `sfx.fsb` has no localized stream either, which is why the main player
+/// forces the language away for those; the referenced paths did not, so they looked
+/// for the event in `sfx_japanese.fsb` and named the output folder after a language
+/// the sound does not have (the audit's WP07c-01).
+fn referenced_sound_languages<'a>(
+    sound: &TagFile,
+    game: Option<GameId>,
+    sound_rel: Option<&str>,
+    language: Option<&'a str>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    let shared_fmod_audio = is_fmod_language_game(game)
+        && sound_rel.is_some_and(|path| !sound_path_may_have_languages(path));
+    let language = (!shared_fmod_audio).then_some(language).flatten();
+    (
+        language,
+        extract_data_language(h2_sound_for_game(sound, game).is_some(), language),
+    )
 }
 
 /// Per-game one-line note on the format `tool.exe` requires when reimporting the
@@ -1939,14 +1979,8 @@ pub(in crate::app) fn draw_sound_player(
         // to the user via the game's tool.exe.)
         let raw_ce_id = ui.make_persistent_id(("sound_raw_ce", edit.tag_key));
         let mut raw_ce = ui.data(|d| d.get_temp::<bool>(raw_ce_id)).unwrap_or(false);
-        let data_language = |language: Option<&str>| -> Option<String> {
-            if h2.is_some() {
-                language.and_then(h2_data_language).map(str::to_owned)
-            } else {
-                language
-                    .filter(|language| !is_default_external_language(language))
-                    .map(str::to_owned)
-            }
+        let data_language = |language: Option<&str>| {
+            extract_data_language(h2.is_some(), language).map(str::to_owned)
         };
         let base_for = |language: Option<&str>| {
             abs_tag_path
@@ -2444,21 +2478,25 @@ fn draw_referenced_sound_cell(
                         });
                     } else if let Some((sound, abs)) =
                         load_referenced_sound(game, tags_root, definitions_root, path, *group)
-                        && let Some(base) = kit_layout
-                            .and_then(|layout| reimport_base_dir_lang(layout, &abs, language))
                     {
-                        let items = referenced_sound_extract_items(
-                            &sound,
-                            game,
-                            &base,
-                            Some(path.as_str()),
-                            language,
-                        );
-                        click.extract = Some(ExtractRequest {
-                            items,
-                            tags_root: tags_root.map(std::path::Path::to_path_buf),
-                            label,
-                        });
+                        let (bank_language, folder) =
+                            referenced_sound_languages(&sound, game, Some(path.as_str()), language);
+                        if let Some(base) = kit_layout
+                            .and_then(|layout| reimport_base_dir_lang(layout, &abs, folder))
+                        {
+                            let items = referenced_sound_extract_items(
+                                &sound,
+                                game,
+                                &base,
+                                Some(path.as_str()),
+                                bank_language,
+                            );
+                            click.extract = Some(ExtractRequest {
+                                items,
+                                tags_root: tags_root.map(std::path::Path::to_path_buf),
+                                label,
+                            });
+                        }
                     }
                 }
                 if let Some(request) = ref_open_label(ui, *group, path) {
@@ -2745,9 +2783,19 @@ pub(in crate::app) fn draw_sound_looping_player(
     let extract_items = |group: u32, path: &str| -> Vec<ExtractItem> {
         load_referenced_sound(game, tags_root, defs, path, group)
             .and_then(|(sound, abs)| {
+                let (bank_language, folder) =
+                    referenced_sound_languages(&sound, game, Some(path), language);
                 kit_layout
-                    .and_then(|layout| reimport_base_dir_lang(layout, &abs, language))
-                    .map(|base| referenced_sound_extract_items(&sound, game, &base, Some(path), language))
+                    .and_then(|layout| reimport_base_dir_lang(layout, &abs, folder))
+                    .map(|base| {
+                        referenced_sound_extract_items(
+                            &sound,
+                            game,
+                            &base,
+                            Some(path),
+                            bank_language,
+                        )
+                    })
             })
             .unwrap_or_default()
     };
@@ -3014,6 +3062,71 @@ mod tests {
         assert!(is_default_pitch_range("pitch range 12"));
         assert!(!is_default_pitch_range("close"));
         assert!(!is_default_pitch_range("pitch range x"));
+    }
+
+    /// An FMOD game's default language extracts to `data\`, and a sound whose
+    /// permutations live in the shared `sfx.fsb` has no language to extract for at
+    /// all (WP07c-01). Both rules already governed the main player and the browser;
+    /// the two referenced-sound paths were reading the picker's string directly.
+    #[test]
+    fn a_referenced_sound_extracts_where_its_own_language_rules_put_it() {
+        let halo3 = TagFile::new(
+            crate::core::test_kits::definitions().join("halo3_mcc/sound.json"),
+        )
+        .unwrap();
+        let english = Some("english");
+        let (bank, folder) = referenced_sound_languages(
+            &halo3,
+            Some(GameId::Halo3),
+            Some(r"sound\dialog\scn_ambush"),
+            english,
+        );
+        assert_eq!(bank, english, "a dialogue sound is localized: read English's bank");
+        assert_eq!(
+            folder, None,
+            "and English is the default language, so its files go under `data\\`, not \
+             `data_english\\`"
+        );
+
+        // The same rules decide a real path, end to end -- and the second half is
+        // what passing the picker's string used to produce.
+        let layout = KitLayout::from_tags_folder(std::path::Path::new("/h3ek/tags")).unwrap();
+        let abs = std::path::Path::new("/h3ek/tags/sound/dialog/scn_ambush.sound");
+        assert_eq!(
+            reimport_base_dir_lang(&layout, abs, folder),
+            Some(std::path::PathBuf::from("/h3ek/data/sound/dialog/scn_ambush")),
+            "an H3 dialogue extract with the default language lands in `data\\`"
+        );
+        assert_eq!(
+            reimport_base_dir_lang(&layout, abs, english),
+            Some(std::path::PathBuf::from("/h3ek/data_english/sound/dialog/scn_ambush")),
+            "the folder the referenced paths were writing"
+        );
+
+        // A language that is not the default keeps its folder.
+        assert_eq!(
+            referenced_sound_languages(
+                &halo3,
+                Some(GameId::Halo3),
+                Some(r"sound\dialog\scn_ambush"),
+                Some("japanese"),
+            ),
+            (Some("japanese"), Some("japanese")),
+        );
+
+        // And a non-dialogue sound's permutations are all in `sfx.fsb`: no bank
+        // language to ask for, and so nothing to name a folder after either.
+        assert_eq!(
+            referenced_sound_languages(
+                &halo3,
+                Some(GameId::Halo3),
+                Some(r"sound\weapons\assrifle_fire"),
+                Some("japanese"),
+            ),
+            (None, None),
+            "the main player forces the language away for shared-bank audio, and the \
+             referenced paths did not"
+        );
     }
 
     #[test]
