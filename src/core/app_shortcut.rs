@@ -29,18 +29,23 @@ fn extension_is(path: &Path, extension: &str) -> bool {
 /// elsewhere -- was being asked sixty times a second for every shortcut row on
 /// screen (the audit's WP04b-07). The same hook shape `core::bundled` uses for its
 /// probe count: a counter, not a behaviour.
+/// Counted per thread, like the frame harness's work counters: a process-wide tally
+/// would let a parallel test move the number `the_sidebar_validates_an_overridden_tool_path_when_it_is_clicked`
+/// is asserting about.
 #[cfg(test)]
-static VALIDATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 pub(crate) fn validation_probes() -> usize {
-    VALIDATIONS.load(std::sync::atomic::Ordering::Relaxed)
+    VALIDATIONS.with(std::cell::Cell::get)
 }
 
 /// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
 fn note_validation() {
     #[cfg(test)]
-    VALIDATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    VALIDATIONS.with(|count| count.set(count.get() + 1));
 }
 
 pub(crate) fn validate_app_path(path: &Path) -> Result<(), String> {

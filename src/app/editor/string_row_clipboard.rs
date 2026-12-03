@@ -114,6 +114,7 @@ fn consume_cut(ctx: &egui::Context, rows: &RowData) -> Result<(), String> {
     let current = read(ctx).filter(|(text, html)| html.as_deref().and_then(decode)
         .is_some_and(|(data, visible)| data == *rows && visible == *text));
     cancel_mode(ctx);
+    invalidate_paste_memo(ctx);
     ctx.data_mut(|memory| {
         memory.remove::<(String, String)>(egui::Id::unique(CLIPBOARD_ID));
         if let Some((text, html)) = &current {
@@ -144,6 +145,7 @@ pub(in crate::app) fn dismiss(ctx: &egui::Context) {
         .or_else(|| ctx.data(|data| data.get_temp::<[u8; 32]>(egui::Id::unique(CURRENT_ID))));
     if let Some(identity) = identity { ctx.data_mut(|data| data.insert_temp(egui::Id::unique(DISMISSED_ID), identity)); }
     cancel_mode(ctx);
+    invalidate_paste_memo(ctx);
 }
 
 pub(in crate::app) fn insert_active(ctx: &egui::Context) -> bool {
@@ -231,6 +233,7 @@ pub(in crate::app) fn write(ctx: &egui::Context, data: &RowData, syntax: &TextSy
         .map_err(|error| format!("Could not write the clipboard: {error}"))?;
     ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(CLIPBOARD_ID), (text.clone(), html)));
     ctx.data_mut(|memory| memory.remove::<[u8; 32]>(egui::Id::unique(DISMISSED_ID)));
+    invalidate_paste_memo(ctx);
     #[cfg(test)]
     ctx.copy_text(text);
     Ok(())
@@ -253,7 +256,122 @@ fn read(_ctx: &egui::Context) -> Option<(String, Option<String>)> {
     }
 }
 
+/// What the paste payload was last parsed for, and when.
+///
+/// Three menus ask [`clipboard`] from inside their draw -- the Insert dropdown and both
+/// row context-menu closures -- so while one is open the question is asked sixty times a
+/// second. Each answer took an `arboard::Clipboard::new()` plus a text read and an HTML
+/// read, a SHA-256 over up to `MAX_CLIPBOARD`, a hex decode and a `serde_json` of that
+/// payload, or a `delimited_rows` parse of whatever arbitrary text was there (the audit's
+/// WP07d-01, the last row in theme 7's disk cluster).
+///
+/// 250 ms is the window the cut check already keeps (`refresh_cut`), so a menu and the
+/// cut state refresh on one clock. The memo is one slot rather than one per list: egui
+/// has a single open popup at a time, and a slot that is replaced whenever the scope
+/// changes cannot accumulate stale 16 MiB payloads the way a keyed map would.
+#[derive(Clone)]
+struct PasteMemo {
+    scope: PasteScope,
+    read_at: f64,
+    parsed: Option<RowData>,
+}
+
+/// What a parsed payload was parsed *for*, so a menu drawing over another list can never
+/// be handed the wrong rows. The classic/HUD/multilingual shape, the target language, and
+/// the language names decide the row shape; the syntax signature decides how text inside
+/// a cell is read. Two syntaxes matching on all four counts have the same tables in the
+/// same order, which is what makes their parses identical -- Halo 3 and Reach, for
+/// instance, and they differ in nothing a paste can see.
+type PasteScope = (u8, usize, u64, (bool, usize, usize, usize));
+
+fn paste_scope(list: &StringList, language: usize, syntax: &TextSyntax) -> PasteScope {
+    use std::hash::{Hash, Hasher};
+    let storage = match list.storage {
+        Storage::Multilingual => 0,
+        Storage::Classic => 1,
+        Storage::HudMessages => 2,
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for name in &list.languages {
+        name.name.hash(&mut hasher);
+    }
+    (
+        storage,
+        language,
+        hasher.finish(),
+        (
+            syntax.has_glyphs(),
+            syntax.glyph_names().len(),
+            syntax.keywords().len(),
+            syntax.hud_tokens().len(),
+        ),
+    )
+}
+
+/// The parsed paste payload, re-read from the clipboard at most once per
+/// [`PASTE_RECHECK_SECONDS`] for the list currently drawing.
 pub(in crate::app) fn clipboard(ctx: &egui::Context, list: &StringList, language: usize, syntax: &TextSyntax) -> Option<RowData> {
+    const PASTE_RECHECK_SECONDS: f64 = 0.25;
+    let scope = paste_scope(list, language, syntax);
+    let now = ctx.input(|input| input.time);
+    let key = egui::Id::unique(PASTE_MEMO_ID);
+    if let Some(memo) = ctx.data(|data| data.get_temp::<PasteMemo>(key))
+        && memo.scope == scope
+        && now < memo.read_at + PASTE_RECHECK_SECONDS
+    {
+        // A menu that is open and idle does not repaint on its own; ask to be woken when
+        // the window is next up, so a copy made in another application reaches the menu
+        // that is already on screen.
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+            read_at_remaining(memo.read_at, now, PASTE_RECHECK_SECONDS),
+        ));
+        return memo.parsed;
+    }
+    note_paste_parse();
+    let parsed = read_paste_payload(ctx, list, language, syntax);
+    ctx.data_mut(|data| {
+        data.insert_temp(key, PasteMemo { scope, read_at: now, parsed: parsed.clone() })
+    });
+    parsed
+}
+
+fn read_at_remaining(read_at: f64, now: f64, window: f64) -> f64 {
+    (read_at + window - now).max(0.016)
+}
+
+/// How many times the clipboard was really read and its payload parsed, under
+/// `cfg(test)` only -- the cumulative-counter shape the other theme-7 rows use, because
+/// what is being asserted is that a frame did this zero times.
+/// Counted per thread, like the frame harness's other work counters -- a process-wide
+/// count would let a parallel test move the number this one is asserting about.
+#[cfg(test)]
+thread_local! {
+    static PASTE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::app) fn paste_payload_parses() -> usize {
+    PASTE_PARSES.with(std::cell::Cell::get)
+}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn note_paste_parse() {
+    #[cfg(test)]
+    PASTE_PARSES.with(|parses| parses.set(parses.get() + 1));
+}
+
+const PASTE_MEMO_ID: &str = "string row clipboard memo";
+
+/// Drop the memo: Baboon has just changed what is on the clipboard, and the next menu to
+/// ask must see it rather than wait out the window.
+fn invalidate_paste_memo(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<PasteMemo>(egui::Id::unique(PASTE_MEMO_ID)));
+}
+
+/// One read of the clipboard and its payload. Everything here is expensive enough to be
+/// worth throttling: `read` is two OS calls, `fingerprint` hashes the whole payload, and
+/// `decode` hex-decodes and deserializes up to 16 MiB.
+fn read_paste_payload(ctx: &egui::Context, list: &StringList, language: usize, syntax: &TextSyntax) -> Option<RowData> {
     let (text, html) = read(ctx)?;
     let identity = fingerprint(&text, html.as_deref());
     if ctx.data(|memory| memory.get_temp::<[u8; 32]>(egui::Id::unique(CONSUMED_ID))) == Some(identity) { return None; }
@@ -261,13 +379,17 @@ pub(in crate::app) fn clipboard(ctx: &egui::Context, list: &StringList, language
     if text.len() > MAX_CLIPBOARD { return None; }
     if let Some((data, _)) = html.as_deref().and_then(decode).filter(|(_, visible)| *visible == text) {
         // External apps can preserve HTML while changing plain text. Do not use
-        // stale hidden rows when their visible counterpart no longer matches.
-        if active(ctx).is_some_and(|active| active.data != data) { cancel_mode(ctx); }
+        // stale hidden rows when their visible counterpart no longer matches. The check
+        // is `refresh_cut`'s -- it runs from the pane draw on the same 250 ms window and
+        // cancels when the clipboard no longer holds the mode's rows. It used to be here
+        // as well, which meant a menu opening could quietly end the app's copy mode from
+        // inside a draw (WP07d-01).
         if cut(ctx).is_some_and(|active| active.token == data.token) && (data.classic != (list.storage == Storage::Classic) || data.hud != (list.storage == Storage::HudMessages)) { return None; }
         if !data.classic && !data.hud && list.storage == Storage::Multilingual && data.languages.iter().all(|name| !list.languages.iter().any(|language| language_key(name) == language_key(&language.name))) { return None; }
         return Some(data);
     }
-    if active(ctx).is_some() { cancel_mode(ctx); }
+    // Same: a clipboard holding foreign text ends a stale cut, but that is the check
+    // `refresh_cut` makes, not something a frame should do while it is drawing a menu.
     external(&text, list, language, syntax).ok()
 }
 
@@ -494,12 +616,110 @@ mod tests {
         ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(CLIPBOARD_ID), (text, html.clone())));
         assert_eq!(clipboard(&ctx, &list, 0, &syntax).unwrap(), source);
         ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(CLIPBOARD_ID), ("Changed\ttext".to_owned(), html)));
+        // The payload is memoized for a window (see `clipboard`), and this changed it
+        // behind the memo's back -- dropping it is what `write` does when Baboon itself
+        // copies, so the next ask reads again.
+        ctx.data_mut(|data| data.remove::<PasteMemo>(egui::Id::unique(PASTE_MEMO_ID)));
         assert_eq!(clipboard(&ctx, &list, 0, &syntax).unwrap().rows[0].id.as_deref(), Some("Changed"));
         assert!(decode("<!--BABOON_STRING_ROWS_V1:invalid-->").is_none());
         let (text, html) = encode(&classic, &TextSyntax::unknown()).unwrap();
         assert_eq!(crate::app::export::string_transfer::delimited_rows(&text, '\t').unwrap()[0].len(), 1);
         assert_eq!(html.split_once("-->").unwrap().1.matches("<td>").count(), 1);
     }
+    /// Forty asks from an open menu cost one clipboard read; the window expires, and a
+    /// copy Baboon makes itself is visible immediately (WP07d-01).
+    #[test]
+    fn the_paste_payload_is_read_on_a_clock_not_once_a_frame() {
+        let list = list(false, &["A", "B"]);
+        let source = data(&list, &[0]);
+        let syntax = super::super::string_list::text_syntax(None, Some(GameId::Halo3));
+        let ctx = crate::app::loose_fixture::ctx();
+        let (text, html) = encode(&source, &syntax).unwrap();
+        ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(CLIPBOARD_ID), (text, html)));
+
+        let before = paste_payload_parses();
+        for frame in 0..40 {
+            assert_eq!(
+                clipboard(&ctx, &list, 0, &syntax),
+                Some(source.clone()),
+                "frame {frame} read the payload differently"
+            );
+        }
+        assert_eq!(
+            paste_payload_parses(),
+            before + 1,
+            "forty frames of an open menu re-read and re-parsed the clipboard {} times",
+            paste_payload_parses() - before
+        );
+
+        // Past the window the question is asked again -- one frame at t=5s, which is how
+        // the memo learns of a copy made in another application.
+        crate::app::run_ui_test(
+            &ctx,
+            crate::app::loose_fixture::screen(Vec::new(), 5.0),
+            |ui| {
+                assert_eq!(
+                    clipboard(ui.ctx(), &list, 0, &syntax),
+                    Some(source.clone()),
+                    "the frame at five seconds did not get the payload"
+                );
+            },
+        );
+        assert_eq!(
+            paste_payload_parses(),
+            before + 2,
+            "the window never expires, so a copy made elsewhere never reaches the menu"
+        );
+
+        // And a copy Baboon makes is not made to wait out the window.
+        write(&ctx, &data(&list, &[1]), &syntax).unwrap();
+        assert!(
+            clipboard(&ctx, &list, 0, &syntax).is_some_and(|rows| rows.rows[0].id.as_deref() == Some("B")),
+            "write() left the memo holding the previous payload"
+        );
+        assert_eq!(paste_payload_parses(), before + 3);
+    }
+
+    /// Reading the clipboard is a question, not an edit: asking it from a menu draw no
+    /// longer ends the app's copy mode (WP07d-01). `refresh_cut`, which the pane calls
+    /// once per window, owns that check -- and the application-level tests that depend on
+    /// a stale cut being dropped still pass.
+    #[test]
+    fn asking_for_the_paste_payload_does_not_cancel_the_copy_mode() {
+        let list = list(false, &["A", "B"]);
+        let syntax = super::super::string_list::text_syntax(None, Some(GameId::Halo3));
+        let ctx = crate::app::loose_fixture::ctx();
+        write(&ctx, &data(&list, &[0]), &syntax).unwrap();
+        set_active(
+            &ctx,
+            ActiveRows {
+                cutting: false,
+                source: RowDocument {
+                    kit: KitId(0),
+                    key: "tag".to_owned(),
+                    id: 1,
+                },
+                revision: 0,
+                indices: [1].into_iter().collect(),
+                token: "other-token".to_owned(),
+                data: data(&list, &[1]),
+            },
+        );
+
+        assert!(
+            clipboard(&ctx, &list, 0, &syntax).is_some(),
+            "the payload on the clipboard is still offered to the menu"
+        );
+        assert!(
+            active(&ctx).is_some(),
+            "asking the clipboard from inside a draw cancelled the app's copy mode"
+        );
+        // A second ask is the memo, so the mode cannot be cancelled on a later frame
+        // either.
+        assert!(clipboard(&ctx, &list, 0, &syntax).is_some());
+        assert!(active(&ctx).is_some());
+    }
+
 
     #[test]
     fn language_columns_match_by_name_and_missing_columns_are_reported() {

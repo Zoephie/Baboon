@@ -342,19 +342,23 @@ pub(in crate::app) fn validate_profile_layout(
 /// How many kit layouts were really walked, under `cfg(test)` only -- the same
 /// cumulative-counter shape as `core::bundled`'s probe count: what is being asserted
 /// is that a draw did this *zero* times, not that it did it slowly.
+/// Counted per thread, like the frame harness's work counters: what a draw-path test
+/// asserts is that *its own* frames walked nothing, and a process-wide tally would be
+/// moved by whatever else a parallel test is doing.
 #[cfg(test)]
-static LAYOUT_VALIDATIONS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static LAYOUT_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[cfg(test)]
 pub(in crate::app) fn layout_validations() -> usize {
-    LAYOUT_VALIDATIONS.load(std::sync::atomic::Ordering::Relaxed)
+    LAYOUT_VALIDATIONS.with(std::cell::Cell::get)
 }
 
 /// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
 fn note_layout_validation() {
     #[cfg(test)]
-    LAYOUT_VALIDATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    LAYOUT_VALIDATIONS.with(|walked| walked.set(walked.get() + 1));
 }
 
 /// The layout of a kit at `root` that may name its own tags and data folders,
