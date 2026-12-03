@@ -22,7 +22,9 @@ impl Dialog for LanguageWarning {
         let mut proceed = false;
         let mut cancel = false;
         egui::Window::new("Move String Rows Between Languages").id(egui::Id::unique("string row language warning"))
-            .open(&mut open).collapsible(false).resizable(false).default_width(440.0).show(cx.egui, |ui| {
+            .collapsible(false).resizable(false).default_width(440.0).title_bar(false).show(cx.egui, |ui| {
+                crate::app::search::draw_icon_window_header(ui, "Move String Rows Between Languages", ButtonIcon::Localization, &mut open);
+                ui.add_space(8.0);
                 if !self.unsupported.is_empty() {
                     ui.label("These source languages cannot be retained in the destination:");
                     ui.colored_label(ui.visuals().warn_fg_color, self.unsupported.join(", "));

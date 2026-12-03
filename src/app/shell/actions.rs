@@ -221,8 +221,7 @@ impl Baboon {
                     comparison_kit_root: None,
                     git_history: GitHistoryState::default(),
                     error: None,
-                    filters: TagDiffFilters::default(),
-                    swapped: false,
+                    view: DiffViewState::default(),
                     results: None,
                     git_pending: None,
                 });

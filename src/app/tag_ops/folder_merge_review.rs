@@ -574,8 +574,11 @@ impl Dialog for SaveBeforeFolderOperation {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
         let mut open = true;
         egui::Window::new("Save Before Moving or Copying")
-            .id(egui::Id::unique("save_before_folder_operation")).open(&mut open).resizable(false)
+            .id(egui::Id::unique("save_before_folder_operation")).resizable(false)
+            .title_bar(false).default_width(window_width(cx.egui, 420.0))
             .show(cx.egui, |ui| {
+                crate::app::search::draw_icon_window_header(ui, "Save Before Moving or Copying", ButtonIcon::Save, &mut open);
+                ui.add_space(8.0);
                 ui.label("Save all unsaved tags in this workspace before checking references and moving or copying folders.");
                 if let Some(error) = &self.error { ui.colored_label(error_text(), error); }
                 if ui.button("Save All and Continue").clicked() { cx.send(TagOpsCommand::SaveBeforeFolderOperation); }

@@ -162,6 +162,11 @@ impl EditDraft {
         }
     }
 
+    /// Show the value the draft started from again, as after an Escape.
+    pub(in crate::app) fn restore_baseline(&mut self) {
+        self.text = self.baseline.clone();
+    }
+
     pub(in crate::app) fn set_clean(&mut self, value: impl Into<String>) {
         let value = value.into();
         self.text = value.clone();
@@ -332,6 +337,26 @@ pub(in crate::app) struct BlockClipboard {
     pub(in crate::app) whole_block: bool,
     /// One entry (Copy Entry) or every entry (Copy Entire Block).
     pub(in crate::app) elements: Vec<blam_tags::TagBlockElement>,
+    /// Which copy this is, from `BlockClipboard::next_id`: a later copy has
+    /// a larger id, so a cut's marks know when it has been replaced.
+    pub(in crate::app) id: u64,
+}
+
+impl BlockClipboard {
+    /// What a block copy puts on the system clipboard when its entries have
+    /// no names to list: "3 'variants' entries". Some text has to be there,
+    /// as in the Strings editor, or Ctrl+V never reaches the Block Entry
+    /// Table.
+    pub(in crate::app) fn summary_text(&self) -> String {
+        let count = self.elements.len();
+        format!("{count} '{}' {}", self.label, if count == 1 { "entry" } else { "entries" })
+    }
+
+    /// A fresh id for a new copy, larger than every earlier one.
+    pub(in crate::app) fn next_id() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 /// A pending destructive block op awaiting user confirmation. Lives on the
@@ -403,6 +428,20 @@ pub(in crate::app) struct TagReferencePickerState {
     pub(in crate::app) field_path: String,
     pub(in crate::app) allowed_groups: Vec<u32>,
     pub(in crate::app) search: String,
+    /// The tags `search` matched, kept until it or the catalog changes.
+    pub(in crate::app) matches: TagReferencePickerMatches,
+}
+
+/// The picker's matching tags by group, and what they were found for: a
+/// Campaign Evolved catalog holds tens of thousands of tags, too many to
+/// check every frame.
+#[derive(Default)]
+pub(in crate::app) struct TagReferencePickerMatches {
+    /// The query, groups, expert mode and catalog (its entries' address and
+    /// count) these are for.
+    pub(in crate::app) key: Option<(String, Vec<u32>, bool, usize, usize)>,
+    /// Each group with matches: its label and its matching entries' indices.
+    pub(in crate::app) groups: Vec<(String, Vec<usize>)>,
 }
 
 /// A request to (re)import a geometry tag via `tool` (from the Import button on
@@ -481,6 +520,27 @@ pub(in crate::app) struct BlockTableState {
     pub(in crate::app) next_id: u64,
     pub(in crate::app) status: Option<String>,
     pub(in crate::app) changed: bool,
+    /// The selected rows, by row id, and the row a Shift-click ranges from.
+    pub(in crate::app) selected: std::collections::BTreeSet<u64>,
+    pub(in crate::app) anchor: Option<u64>,
+    /// Rows just copied or cut, marked with dashed borders as in the Strings
+    /// editor until the next change or Escape.
+    pub(in crate::app) marked: Option<BlockTableMark>,
+    /// The shortcuts act on the table: it, or its menu, was the last thing
+    /// clicked.
+    pub(in crate::app) keys_active: bool,
+    /// Where the selection's right-click menu was last drawn, so a click in
+    /// it counts as one in the table.
+    pub(in crate::app) menu_rect: Option<egui::Rect>,
+}
+
+pub(in crate::app) struct BlockTableMark {
+    /// Cut rows stay put until a paste in the table moves them.
+    pub(in crate::app) cut: bool,
+    pub(in crate::app) ids: std::collections::BTreeSet<u64>,
+    /// The copy the marks belong to (`BlockClipboard::id`). A later copy
+    /// replaces it, and the marks clear.
+    pub(in crate::app) clip: u64,
 }
 
 /// The open TSV-import window: the user pastes tab-separated rows and applies
@@ -550,6 +610,9 @@ pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) hud_message_usage: super::hud_messages::HudMessageUsage,
     pub(in crate::app) string_list_checkboxes: bool,
     pub(in crate::app) string_list_wrap_text: bool,
+    /// Shader pages draw the Classic grid, with Default and Override columns,
+    /// rather than the Simplified one. The tabs over a shader page set it.
+    pub(in crate::app) shader_grid_classic: bool,
     pub(in crate::app) string_list_help_requested: bool,
     /// The Sound Player's About was pressed.
     pub(in crate::app) sound_help_requested: bool,
@@ -626,7 +689,7 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// group, parsed from the JSON definition. Used to restore field tooltips
     /// and explanation rows that shipped tags strip from their layout.
     pub(in crate::app) docs: Option<&'a DefDocs>,
-    /// Set when the user picks "Paste TSV…" on a block; the caller hoists it
+    /// Set when the user picks "Update Entries from TSV…" on a block; the caller hoists it
     /// into `self.tsv_paste` to open the import window.
     pub(in crate::app) tsv_paste_request: &'a mut Option<TsvPasteRequest>,
     pub(in crate::app) block_table_request: &'a mut Option<BlockTableRequest>,
@@ -651,6 +714,9 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// The pane's row heights, for skipping rows out of view; `None` draws
     /// every row.
     pub(in crate::app) row_heights: Option<&'a mut RowHeights>,
+    /// Find's matches, marked along the pane's scroll bar while its box
+    /// holds text (not while it filters the fields).
+    pub(in crate::app) find_marks: Option<FindScrollMarks<'a>>,
     /// The tag being drawn, for string editors' menus: the tag itself, its
     /// path in the kit's tags folder (`\`-separated, no extension), a stamp
     /// that changes with every edit to it, and the kit it came from (to open
@@ -674,9 +740,58 @@ pub(in crate::app) struct RowHeights {
     /// width, the UI scale, expert mode and whether Find was filtering. Any
     /// change can move rows, so it starts the measuring over.
     measured_under: Option<RowHeightsBasis>,
-    heights: HashMap<String, (f32, f32)>,
+    rows: HashMap<String, RowSpot>,
     /// Whether rows may be skipped on this pass.
     cull: bool,
+    /// Counts passes, to tell rows visited this pass from older ones.
+    pass: u64,
+    /// Where the pane's content starts on screen this pass, once its scroll
+    /// area says (see [`Self::set_origin`]).
+    origin: Option<f32>,
+    /// The rows being drawn around the current one, outermost first: each
+    /// one's path, top on screen, and whether it was drawn the pass before.
+    enclosing: Vec<(String, f32, bool)>,
+    /// Changes whenever a row moves, grows, shrinks, appears or goes, so
+    /// what is worked out from the rows' places can be kept until it does.
+    revision: u64,
+    /// Find's scroll bar marks, and what they were worked out for.
+    marks: Option<(FindMarksKey, Vec<(f32, f32)>)>,
+}
+
+/// A row as last visited: drawn, or stood in for while out of view.
+struct RowSpot {
+    height: f32,
+    trailing_gap: f32,
+    /// The row it was drawn inside, if any, and its top below that row's
+    /// top (or below the content's top, outside any row). Rows keep their
+    /// place within a row skipped whole, so the places add up.
+    parent: Option<String>,
+    top: f32,
+    /// The pass it was last visited, and the last it was drawn (so the rows
+    /// inside it were visited too).
+    visited: u64,
+    drawn: u64,
+}
+
+/// Where a row shows below the content's top, and how tall it is.
+type RowPlace = Option<(f32, f32)>;
+
+#[derive(Clone, Copy, PartialEq)]
+struct FindMarksKey {
+    revision: u64,
+    /// The matches by what they are, not where they are kept: a new list
+    /// can land where an old one was.
+    occurrences: u64,
+    content_height: f32,
+    track_height: f32,
+}
+
+/// What a tag pane marks along its scroll bar for Find: the matches, and
+/// the one Find is on.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FindScrollMarks<'a> {
+    pub(in crate::app) occurrences: &'a [crate::app::search::FindOccurrence],
+    pub(in crate::app) active: Option<usize>,
 }
 
 /// See [`RowHeights::measured_under`].
@@ -699,28 +814,43 @@ thread_local! {
     pub(in crate::app) static ROW_CULLING_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The shortest a Find mark on the scroll bar is drawn, in points.
+const FIND_MARK_MIN_HEIGHT: f32 = 2.0;
+
 impl RowHeights {
     /// Start a pass: forget the heights if they were measured under anything
     /// else, and say whether rows may be skipped.
     pub(in crate::app) fn begin(&mut self, basis: RowHeightsBasis, cull: bool) {
         if self.measured_under != Some(basis) {
-            self.heights.clear();
+            self.rows.clear();
             self.measured_under = Some(basis);
+            self.revision += 1;
         }
         self.cull = cull;
+        self.pass += 1;
+        self.origin = None;
+        self.enclosing.clear();
         #[cfg(test)]
         if ROW_CULLING_OFF.with(std::cell::Cell::get) {
             self.cull = false;
         }
     }
 
+    /// Where the pane's scrolled content starts on screen this pass: row
+    /// places are kept below it, so they hold however far it is scrolled.
+    pub(in crate::app) fn set_origin(&mut self, top: f32) {
+        self.origin = Some(top);
+    }
+
     /// The height to stand in for the row at `path` when it is wholly outside
-    /// what `ui` shows, or `None` to draw it.
-    pub(in crate::app) fn skip(&self, ui: &Ui, path: &str) -> Option<(f32, f32)> {
+    /// what `ui` shows, or `None` to draw it. A row stood in for is visited
+    /// all the same, keeping its place.
+    pub(in crate::app) fn skip(&mut self, ui: &Ui, path: &str) -> Option<(f32, f32)> {
         if !self.cull {
             return None;
         }
-        let (height, trailing_gap) = *self.heights.get(path)?;
+        let spot = self.rows.get(path)?;
+        let (height, trailing_gap) = (spot.height, spot.trailing_gap);
         // A row that took no more than the spacing after it drew nothing
         // worth skipping, and can't be stood in for by an allocation.
         if height < ui.spacing().item_spacing.y {
@@ -728,18 +858,232 @@ impl RowHeights {
         }
         let top = ui.cursor().min.y;
         let view = ui.clip_rect();
-        (top + height < view.top() || top > view.bottom()).then_some((height, trailing_gap))
+        if top + height < view.top() || top > view.bottom() {
+            self.visit(path, top, height, trailing_gap, false);
+            return Some((height, trailing_gap));
+        }
+        None
     }
 
-    /// Record the height the row at `path` took when drawn.
+    /// The row at `path`, starting at `top` on screen, is about to be drawn:
+    /// the rows drawn inside it, until [`Self::record`], are its own.
+    pub(in crate::app) fn enter(&mut self, path: &str, top: f32) {
+        let drawn_before = self.rows.get(path).is_some_and(|spot| spot.drawn + 1 == self.pass);
+        self.enclosing.push((path.to_owned(), top, drawn_before));
+    }
+
+    /// Record the height the row at `path` took when drawn, closing what
+    /// [`Self::enter`] opened.
     pub(in crate::app) fn record(&mut self, path: &str, height: f32, trailing_gap: f32) {
-        match self.heights.get_mut(path) {
-            Some(known) => *known = (height, trailing_gap),
+        let top = match self.enclosing.pop() {
+            Some((entered, top, _)) if entered == path => Some(top),
+            Some(other) => {
+                self.enclosing.push(other);
+                None
+            }
+            None => None,
+        };
+        match top {
+            Some(top) => self.visit(path, top, height, trailing_gap, true),
+            // Drawn without `enter`: its height only.
+            None => match self.rows.get_mut(path) {
+                Some(spot) => {
+                    spot.height = height;
+                    spot.trailing_gap = trailing_gap;
+                }
+                None => {
+                    self.rows.insert(path.to_owned(), RowSpot {
+                        height,
+                        trailing_gap,
+                        parent: None,
+                        top: 0.0,
+                        visited: 0,
+                        drawn: 0,
+                    });
+                }
+            },
+        }
+    }
+
+    fn visit(&mut self, path: &str, top: f32, height: f32, trailing_gap: f32, drawn: bool) {
+        let (parent, parent_top, parent_drawn_before) = match self.enclosing.last() {
+            Some((parent, parent_top, drawn_before)) => (Some(parent.as_str()), *parent_top, *drawn_before),
+            None => (None, self.origin.unwrap_or(0.0), true),
+        };
+        let top = top - parent_top;
+        let pass = self.pass;
+        let moved = |spot: &RowSpot| {
+            (spot.top - top).abs() > 0.25
+                || (spot.height - height).abs() > 0.25
+                || spot.parent.as_deref() != parent
+                // Back after a pass away while the row around it was drawn:
+                // a block element switched to, say.
+                || (parent_drawn_before && spot.visited + 1 < pass)
+        };
+        match self.rows.get_mut(path) {
+            Some(spot) => {
+                if moved(spot) {
+                    self.revision += 1;
+                    if spot.parent.as_deref() != parent {
+                        spot.parent = parent.map(str::to_owned);
+                    }
+                }
+                spot.top = top;
+                spot.height = height;
+                spot.trailing_gap = trailing_gap;
+                spot.visited = pass;
+                if drawn {
+                    spot.drawn = pass;
+                }
+            }
             None => {
-                self.heights.insert(path.to_owned(), (height, trailing_gap));
+                self.revision += 1;
+                self.rows.insert(path.to_owned(), RowSpot {
+                    height,
+                    trailing_gap,
+                    parent: parent.map(str::to_owned),
+                    top,
+                    visited: pass,
+                    drawn: if drawn { pass } else { 0 },
+                });
             }
         }
     }
+
+    /// Where the field at `path` shows below the content's top, and how tall
+    /// its row is: the nearest row holding it that is shown, such as the
+    /// closed block it is in.
+    pub(in crate::app) fn locate(&self, path: &str) -> Option<(f32, f32)> {
+        self.locate_row(path).map(|(_, top, height)| (top, height))
+    }
+
+    /// [`Self::locate`], with how long the path of the row found is.
+    fn locate_row(&self, path: &str) -> Option<(usize, f32, f32)> {
+        let mut candidate = path;
+        loop {
+            if let Some(spot) = self.rows.get(candidate)
+                && let Some(top) = self.shown_top(spot)
+            {
+                return Some((candidate.len(), top, spot.height));
+            }
+            candidate = &candidate[..candidate.rfind(['/', '['])?];
+        }
+    }
+
+    /// `spot`'s top below the content's top, if it is shown: visited with
+    /// the row around it last drawn, and that row shown too.
+    fn shown_top<'s>(&'s self, mut spot: &'s RowSpot) -> Option<f32> {
+        let mut top = spot.top;
+        loop {
+            let Some(parent) = &spot.parent else {
+                return (spot.visited == self.pass && self.origin.is_some()).then_some(top);
+            };
+            let parent = self.rows.get(parent)?;
+            if spot.visited < parent.drawn {
+                return None;
+            }
+            top += parent.top;
+            spot = parent;
+        }
+    }
+
+    /// Find's marks along a scroll bar `track_height` tall over content
+    /// `content_height` tall: where each of `tag_key`'s matches shows,
+    /// as spans from the bar's top, each at least a couple of points tall,
+    /// overlapping ones merged. Kept until the rows or the matches change.
+    pub(in crate::app) fn find_marks(
+        &mut self,
+        occurrences: &[crate::app::search::FindOccurrence],
+        tag_key: &str,
+        content_height: f32,
+        track_height: f32,
+    ) -> &[(f32, f32)] {
+        let key = FindMarksKey {
+            revision: self.revision,
+            occurrences: {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                for occurrence in occurrences {
+                    occurrence.tag_key.hash(&mut hasher);
+                    occurrence.field_path.hash(&mut hasher);
+                    occurrence.range.hash(&mut hasher);
+                }
+                hasher.finish()
+            },
+            content_height,
+            track_height,
+        };
+        if self.marks.as_ref().is_none_or(|(known, _)| *known != key) {
+            let mut spans = Vec::new();
+            let mut last_path: Option<&str> = None;
+            // Matches come in the tag's order, so neighbours mostly share a
+            // container: where it shows, and whether its rows can show (it
+            // is open, or it is a block's element and the block is), so a
+            // match in a closed block needs no look of its own.
+            let mut last_container: Option<(&str, RowPlace, bool)> = None;
+            for hit in occurrences.iter().filter(|hit| hit.tag_key == tag_key) {
+                let path = hit.field_path.as_str();
+                // A field's matches are consecutive: one mark each.
+                if last_path == Some(path) {
+                    continue;
+                }
+                last_path = Some(path);
+                let container = &path[..path.rfind(['/', '[']).unwrap_or(0)];
+                let (container_found, rows_show) = match last_container {
+                    Some((known, found, rows_show)) if known == container => (found, rows_show),
+                    _ => {
+                        let element_of = container.strip_suffix(']').and_then(|block| Some(&block[..block.rfind('[')?]));
+                        let (found, rows_show) = match self.locate_row(container) {
+                            Some((len, top, height)) => (
+                                Some((top, height)),
+                                len == container.len() || element_of.is_some_and(|block| len == block.len()),
+                            ),
+                            None => (None, true),
+                        };
+                        last_container = Some((container, found, rows_show));
+                        (found, rows_show)
+                    }
+                };
+                let own = rows_show
+                    .then(|| self.rows.get(path).and_then(|spot| Some((self.shown_top(spot)?, spot.height))))
+                    .flatten();
+                let found = own.or(container_found);
+                if let Some((top, height)) = found {
+                    spans.push(find_mark_span(top, height, content_height, track_height));
+                }
+            }
+            self.marks = Some((key, merge_find_marks(spans)));
+        }
+        self.marks.as_ref().map_or(&[], |(_, marks)| marks)
+    }
+}
+
+/// Find's marks in order down the bar, overlapping ones merged.
+pub(in crate::app) fn merge_find_marks(mut spans: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f32, f32)> = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
+}
+
+/// A row `height` tall at `top` in content `content_height` tall, as a span
+/// of a scroll bar `track_height` tall: its share of the bar, at least
+/// [`FIND_MARK_MIN_HEIGHT`] and kept on the bar.
+pub(in crate::app) fn find_mark_span(top: f32, height: f32, content_height: f32, track_height: f32) -> (f32, f32) {
+    let scale = track_height / content_height.max(1.0);
+    let (mut start, mut end) = (top * scale, (top + height) * scale);
+    if end - start < FIND_MARK_MIN_HEIGHT {
+        let middle = (start + end) * 0.5;
+        start = middle - FIND_MARK_MIN_HEIGHT * 0.5;
+        end = middle + FIND_MARK_MIN_HEIGHT * 0.5;
+    }
+    let shift = (-start).max(0.0) - (end - track_height).max(0.0);
+    (start + shift, end + shift)
 }
 
 /// Owned storage for every request and op a [`FieldEditContext`] can raise,
@@ -802,6 +1146,7 @@ impl<'a> FieldEditContext<'a> {
             hud_message_usage: Default::default(),
             string_list_checkboxes: false,
             string_list_wrap_text: false,
+            shader_grid_classic: false,
             string_list_help_requested: false,
             sound_help_requested: false,
             string_row_document: None,
@@ -847,6 +1192,7 @@ impl<'a> FieldEditContext<'a> {
             expand_all: None,
             nested_default: NestedDefault::default(),
             row_heights: None,
+            find_marks: None,
             string_editor_tag: None,
         }
     }
@@ -1050,6 +1396,68 @@ pub(in crate::app) struct SliderRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows keep their places below the content's top through scrolling and
+    /// through blocks skipped whole; a field in a closed block is found at
+    /// the block's row, and one in a block reopened at its own again.
+    #[test]
+    fn row_places_follow_blocks_opening_closing_and_skipped() {
+        let basis = RowHeightsBasis {
+            layout: (1, 1),
+            width: 500.0,
+            pixels_per_point: 1.0,
+            expert_mode: false,
+            filtering: false,
+        };
+        let mut rows = RowHeights::default();
+        // `a` open, holding `a/b`; `c` after it. The content starts at 100.
+        let open_pass = |rows: &mut RowHeights, origin: f32| {
+            rows.begin(basis, true);
+            rows.set_origin(origin);
+            rows.enter("a", origin);
+            rows.enter("a/b", origin + 10.0);
+            rows.record("a/b", 5.0, 0.0);
+            rows.record("a", 50.0, 0.0);
+            rows.enter("c", origin + 50.0);
+            rows.record("c", 20.0, 0.0);
+        };
+        open_pass(&mut rows, 100.0);
+        assert_eq!(rows.locate("a/b"), Some((10.0, 5.0)));
+        assert_eq!(rows.locate("a/b[3]/value"), Some((10.0, 5.0)), "a field inside a row: the row");
+        assert_eq!(rows.locate("c"), Some((50.0, 20.0)));
+        assert_eq!(rows.locate("d"), None);
+
+        // Closed: `a/b` isn't drawn, so its match marks `a`.
+        rows.begin(basis, true);
+        rows.set_origin(100.0);
+        rows.enter("a", 100.0);
+        rows.record("a", 8.0, 0.0);
+        rows.enter("c", 108.0);
+        rows.record("c", 20.0, 0.0);
+        assert_eq!(rows.locate("a/b"), Some((0.0, 8.0)));
+        assert_eq!(rows.locate("c"), Some((8.0, 20.0)));
+
+        // Open again, then scrolled so `a` is skipped whole: `a/b` keeps
+        // its place within it.
+        open_pass(&mut rows, 100.0);
+        let revision = rows.revision;
+        rows.begin(basis, true);
+        rows.set_origin(-400.0);
+        rows.visit("a", -400.0, 50.0, 0.0, false);
+        rows.enter("c", -350.0);
+        rows.record("c", 20.0, 0.0);
+        assert_eq!(rows.locate("a/b"), Some((10.0, 5.0)));
+        assert_eq!(rows.revision, revision, "scrolling moves no row");
+    }
+
+    #[test]
+    fn find_marks_take_their_rows_share_of_the_bar() {
+        assert_eq!(find_mark_span(100.0, 50.0, 1000.0, 500.0), (50.0, 75.0));
+        // A short row still shows, centred, and stays on the bar.
+        assert_eq!(find_mark_span(499.5, 1.0, 100_000.0, 500.0), (1.5, 3.5));
+        assert_eq!(find_mark_span(0.0, 1.0, 100_000.0, 500.0), (0.0, 2.0));
+        assert_eq!(find_mark_span(99_999.0, 1.0, 100_000.0, 500.0), (498.0, 500.0));
+    }
 
     #[test]
     fn changed_draft_is_not_replaced_by_stale_model_value() {

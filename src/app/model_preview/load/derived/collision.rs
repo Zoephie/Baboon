@@ -29,7 +29,9 @@ pub(super) fn append_collision_jms(
             .map(|source| target.iter().position(|node| node.name == source.name))
             .collect::<Vec<_>>()
     });
-    let mut cells: Vec<(String, String, Vec<RenderModelPreviewVertex>)> = Vec::new();
+    // Each region and permutation's faces, by collision material: a batch
+    // each, so every material takes its own colour and Inspect names it.
+    let mut cells: Vec<(String, String, String, Vec<RenderModelPreviewVertex>)> = Vec::new();
 
     for triangle in &jms.triangles {
         let label = jms
@@ -53,6 +55,11 @@ pub(super) fn append_collision_jms(
             let label = label.unwrap_or_else(|| MaterialLabel::parse("default default"));
             (label.region, label.permutation)
         };
+        let surface = jms
+            .materials
+            .get(triangle.material.max(0) as usize)
+            .map(|material| material.name.clone())
+            .unwrap_or_default();
         let corners = triangle.v.map(|index| jms.vertices.get(index as usize));
         let [Some(a), Some(b), Some(c)] = corners else {
             continue;
@@ -63,13 +70,13 @@ pub(super) fn append_collision_jms(
             [p[0] / JMS_SCALE, p[1] / JMS_SCALE, p[2] / JMS_SCALE]
         });
         let normal = face_normal(positions[0], positions[1], positions[2]);
-        let cell = if let Some(index) = cells.iter().position(|(region, permutation, _)| {
-            region == &region_name && permutation == &permutation_name
+        let cell = if let Some(index) = cells.iter().position(|(region, permutation, material, _)| {
+            region == &region_name && permutation == &permutation_name && material == &surface
         }) {
-            &mut cells[index].2
+            &mut cells[index].3
         } else {
-            cells.push((region_name.clone(), permutation_name.clone(), Vec::new()));
-            &mut cells.last_mut().expect("just pushed collision cell").2
+            cells.push((region_name.clone(), permutation_name.clone(), surface, Vec::new()));
+            &mut cells.last_mut().expect("just pushed collision cell").3
         };
         for (source, position) in source_vertices.into_iter().zip(positions) {
             let mut indices = [0.0; 4];
@@ -112,7 +119,7 @@ pub(super) fn append_collision_jms(
         }
     }
 
-    for (region_name, permutation_name, vertices) in cells {
+    for (region_name, permutation_name, surface, vertices) in cells {
         if vertices.is_empty() {
             continue;
         }
@@ -129,9 +136,11 @@ pub(super) fn append_collision_jms(
             .extend((0..vertices.len() as u32).map(|offset| vertex_base.offset(offset)));
         preview.vertices.extend(vertices);
         let material_index = preview.materials.len().min(u16::MAX as usize) as u16;
-        preview
-            .materials
-            .push(RenderModelPreviewMaterial::default());
+        let color = collision_material_color(&surface);
+        preview.materials.push(RenderModelPreviewMaterial {
+            surface,
+            ..Default::default()
+        });
         let index_count = preview.indices.len() as u32 - index_start;
         preview.batches.push(RenderModelPreviewBatch {
             region_name: region_name.clone(),
@@ -139,13 +148,51 @@ pub(super) fn append_collision_jms(
             material_index,
             index_start,
             index_count,
-            flat_color: Some(COLLISION_COLOR),
+            flat_color: Some(color),
             layer: ModelPreviewLayer::Collision,
             outline: Default::default(),
             sort_position: None,
         });
         ensure_preview_region_permutation(preview, &region_name, &permutation_name);
     }
+}
+
+/// The colour a collision material's faces draw in: the same for a name
+/// wherever it is, its hue picked from the name, steering clear of the
+/// pinks Inspect outlines collision in. Unnamed faces keep collision's pink.
+pub(in crate::app::model_preview) fn collision_material_color(name: &str) -> [u8; 3] {
+    if name.is_empty() {
+        return COLLISION_COLOR;
+    }
+    // FNV-1a, stable from run to run, unlike the standard library's hasher.
+    let hash = name
+        .to_ascii_lowercase()
+        .bytes()
+        .fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193));
+    // 300 of the wheel's 360 degrees: all but 290-350, the pinks.
+    let mut hue = (hash % 300) as f32;
+    if hue >= 290.0 {
+        hue += 60.0;
+    }
+    // A second hash byte varies the shade, so neighbouring hues still part.
+    let value = if (hash >> 16) & 1 == 0 { 0.92 } else { 0.72 };
+    hsv_to_rgb(hue, 0.6, value)
+}
+
+fn hsv_to_rgb(hue: f32, saturation: f32, value: f32) -> [u8; 3] {
+    let chroma = value * saturation;
+    let sector = hue / 60.0;
+    let x = chroma * (1.0 - (sector % 2.0 - 1.0).abs());
+    let (r, g, b) = match sector as u32 {
+        0 => (chroma, x, 0.0),
+        1 => (x, chroma, 0.0),
+        2 => (0.0, chroma, x),
+        3 => (0.0, x, chroma),
+        4 => (x, 0.0, chroma),
+        _ => (chroma, 0.0, x),
+    };
+    let lift = value - chroma;
+    [r, g, b].map(|channel| ((channel + lift) * 255.0).round() as u8)
 }
 
 /// A collision tag (`coll`, or H1 `model_collision_geometry`) as solid flat

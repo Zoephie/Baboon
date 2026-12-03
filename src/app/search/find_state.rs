@@ -142,7 +142,8 @@ pub(in crate::app) struct FindOccurrence {
     pub(in crate::app) tag_key: String,
     pub(in crate::app) field_path: String,
     pub(in crate::app) kind: FindTargetKind,
-    pub(in crate::app) text: String,
+    /// The matched text, shared by every match in it.
+    pub(in crate::app) text: std::sync::Arc<str>,
     pub(in crate::app) range: std::ops::Range<usize>,
 }
 
@@ -184,6 +185,55 @@ pub(in crate::app) struct FindDialogState {
     pub(in crate::app) results_key: Option<String>,
     /// Render lookup built from `occurrences`, shared by every field widget.
     pub(in crate::app) matching_cells: std::sync::Arc<FindMatchingCells>,
+    /// A Current Tag or Open Tags search under way. `occurrences` keeps the
+    /// last results until it finishes.
+    pub(in crate::app) run: Option<FindRun>,
+    /// The last such search took more than one slice: the next waits for a
+    /// pause in typing before it starts.
+    pub(in crate::app) slow_search: bool,
+    /// Reveal the first match once the search under way finishes, as typing
+    /// a query does when its results come at once.
+    pub(in crate::app) jump_on_results: bool,
+    /// How long a frame spends on such a search, when not the usual: tests
+    /// set none at all, so a search stops at every chance on any machine.
+    pub(in crate::app) slice: Option<std::time::Duration>,
+    /// The latest Current Tag and Open Tags results, oldest first, so going
+    /// back over typed letters, or typing more, needs no new walk.
+    pub(in crate::app) recent: Vec<FindRecent>,
+    /// `occurrences` stops at [`super::FIND_TYPING_LIMIT`] matches: the
+    /// counter shows a `+`.
+    pub(in crate::app) capped: bool,
+    /// Search for every match even while typing: set by stepping through
+    /// capped results, until the query changes.
+    pub(in crate::app) full_results: bool,
+    /// The typing limit, when not [`super::FIND_TYPING_LIMIT`] (tests).
+    pub(in crate::app) typing_limit: Option<usize>,
+}
+
+/// One remembered set of Find results and the results key they are for.
+pub(in crate::app) struct FindRecent {
+    pub(in crate::app) key: String,
+    pub(in crate::app) occurrences: Vec<FindOccurrence>,
+    /// Every match, not just the first [`super::FIND_TYPING_LIMIT`].
+    pub(in crate::app) complete: bool,
+}
+
+/// A Current Tag or Open Tags search, walked a slice each frame so that a
+/// large tag never holds up a frame for the whole of it.
+pub(in crate::app) struct FindRun {
+    /// The results key it is for: a different one starts a new search.
+    pub(in crate::app) key: String,
+    /// The most matches it keeps, if not all.
+    pub(in crate::app) limit: Option<usize>,
+    /// When it may start, in egui time.
+    pub(in crate::app) start_at: f64,
+    /// The tags to search, in order, and which of them is under way.
+    pub(in crate::app) tags: Vec<String>,
+    pub(in crate::app) tag: usize,
+    pub(in crate::app) cursor: super::FindCursor,
+    /// Frames it has walked in.
+    pub(in crate::app) slices: usize,
+    pub(in crate::app) occurrences: Vec<FindOccurrence>,
 }
 
 pub(in crate::app) type FindMatchingCells =
@@ -229,6 +279,11 @@ pub(in crate::app) struct ReplaceRun {
 }
 
 impl FindDialogState {
+    /// Whether a search is still on its way to `occurrences`.
+    pub(in crate::app) fn busy(&self) -> bool {
+        self.searching || self.run.is_some()
+    }
+
     pub(in crate::app) fn explicit_find(&self) -> bool {
         self.replace_mode || self.within == FindWithin::AllTags
             || self.strings.as_ref().is_some_and(|options| options.selected_rows)
@@ -293,6 +348,11 @@ impl FindDialogState {
         self.progress = None;
         self.filter_results = false;
         self.filter_run = None;
+        self.run = None;
+        self.recent.clear();
+        self.capped = false;
+        self.full_results = false;
+        self.jump_on_results = false;
     }
 }
 

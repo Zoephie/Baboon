@@ -162,7 +162,7 @@ fn findable_highlight_data(
             && active.field_path == cell.field_path
             && active.kind == kind)
             .then_some(active)
-            .filter(|active| active.text == text)
+            .filter(|active| *active.text == *text)
             .map(|active| active.range.clone())
     });
     Some((ranges, active))

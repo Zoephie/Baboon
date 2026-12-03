@@ -23,7 +23,7 @@ use super::section::{
 };
 use super::setup::draw_setup_header_actions;
 use super::view_menu::{
-    draw_model_layer_toggles, draw_model_other_menu, draw_model_view_settings_menu,
+    draw_mode_menu, draw_model_layer_toggles, draw_model_other_menu, draw_model_view_settings_menu,
     object_bounding_sphere,
 };
 use super::viewport_size::draw_model_viewport_with_stats;
@@ -503,6 +503,7 @@ pub(in crate::app::model_preview) fn draw_preview_header(
             // past the row's top and bottom.
             let clip = ui.clip_rect();
             ui.set_clip_rect(egui::Rect::from_x_y_ranges(left.x_range(), clip.y_range()).intersect(clip));
+            draw_mode_menu(ui, state, has_armature(panel), fit == HeaderFit::Folded);
             match fit {
                 HeaderFit::Folded => {
                     let mut toggles = |ui: &mut Ui, state: &mut ModelPreviewState| draw_header_toggles(ui, panel, state);
@@ -528,8 +529,12 @@ fn draw_header_toggles(ui: &mut Ui, panel: &PreviewPanel<'_>, state: &mut ModelP
         state,
         panel.own_view,
         panel.source_game,
-        !panel.data.preview.nodes.is_empty(),
+        has_armature(panel),
     )
+}
+
+fn has_armature(panel: &PreviewPanel<'_>) -> bool {
+    !panel.data.preview.nodes.is_empty()
 }
 
 fn draw_refresh_button(ui: &mut Ui, state: &mut ModelPreviewState, requests: &mut SetupRequests, compact: bool) {
@@ -576,6 +581,7 @@ fn header_fit(ui: &mut Ui, panel: &PreviewPanel<'_>, state: &mut ModelPreviewSta
     let right_full = measure("header_measure_right_full", &mut right(false));
     let right_compact = measure("header_measure_right_compact", &mut right(true));
     let left_full = measure("header_measure_left", &mut |ui, state| {
+        draw_mode_menu(ui, state, has_armature(panel), false);
         if !draw_header_toggles(ui, panel, state) {
             section_title(ui, MODEL_PREVIEW_TITLE);
         }

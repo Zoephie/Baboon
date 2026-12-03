@@ -38,6 +38,7 @@ pub(in crate::app::model_preview) fn add_overlay_shaders(
                     decorator: None,
                 },
                 object: 0,
+                surface: String::new(),
             });
         }
     }
@@ -67,6 +68,7 @@ pub(in crate::app::model_preview) fn add_overlay_shaders(
                     decorator: None,
                 },
                 object: 0,
+                surface: String::new(),
             });
         }
     }

@@ -627,7 +627,7 @@ fn draw_strings_frame(
                     RichText::new(" · ").color(subtle_dark())
                         .append_to(&mut counts, ui.style(), egui::FontSelection::Default, egui::Align::Center);
                     let mode = if active.cutting { "Pending Cut" } else { "Copied" };
-                    RichText::new(format!("{} {mode}", active.data.rows.len())).color(active.border_color())
+                    RichText::new(format!("{} {mode}", active.data.rows.len())).color(clipboard_mark_text(active.border_color()))
                         .append_to(&mut counts, ui.style(), egui::FontSelection::Default, egui::Align::Center);
                 }
                 ui.label(counts);
@@ -720,6 +720,59 @@ fn draw_table(
     draw_table_contents(ui, cache, syntax, editable, edit, view, actions)
 }
 
+/// Rows' tops and heights for [`string_find_marks`]: every match's, then
+/// the active one's.
+type StringFindMarks = (Vec<(f32, f32)>, Option<(f32, f32)>);
+
+/// Where Find's matches in this string list show in the table: each
+/// matching row's top and height below the body's top (a string in a
+/// closed group at the group's row), and the active match's. Text matches
+/// count only in the language shown.
+fn string_find_marks(
+    marks: FindScrollMarks<'_>,
+    tag_key: &str,
+    language: usize,
+    layout: &display::Layout,
+    row_offsets: &[f32],
+    row_heights: &[f32],
+) -> StringFindMarks {
+    let mut entry_rows: Vec<Option<usize>> = Vec::new();
+    let mut group_rows = vec![None; layout.groups.len()];
+    for (display_index, row) in layout.rows.iter().enumerate() {
+        match *row {
+            DisplayRow::Entry { index, .. } => {
+                if entry_rows.len() <= index { entry_rows.resize(index + 1, None); }
+                entry_rows[index] = Some(display_index);
+            }
+            DisplayRow::Group(group) => group_rows[group] = Some(display_index),
+            _ => {}
+        }
+    }
+    let mut entry_groups: Vec<Option<usize>> = Vec::new();
+    for (group_index, group) in layout.groups.iter().enumerate() {
+        for &index in &group.indices {
+            if entry_groups.len() <= index { entry_groups.resize(index + 1, None); }
+            entry_groups[index] = Some(group_index);
+        }
+    }
+    let place = |hit: &FindOccurrence| -> Option<(f32, f32)> {
+        if hit.tag_key != tag_key { return None; }
+        let index = match hit.kind {
+            FindTargetKind::StringId(index) => index,
+            FindTargetKind::StringText { index, language: shown } if shown == language => index,
+            _ => return None,
+        };
+        let row = entry_rows.get(index).copied().flatten().or_else(|| {
+            let group = entry_groups.get(index).copied().flatten()?;
+            group_rows[group]
+        })?;
+        Some((row_offsets[row], row_heights[row]))
+    };
+    let rows = marks.occurrences.iter().filter_map(&place).collect();
+    let active = marks.active.and_then(|index| marks.occurrences.get(index)).and_then(&place);
+    (rows, active)
+}
+
 fn draw_table_contents(
     ui: &mut Ui, cache: &ListCache, syntax: &TextSyntax, editable: bool,
     edit: &mut FieldEditContext<'_>, view: &mut StringListView, actions: &mut ToolbarActions,
@@ -770,6 +823,13 @@ fn draw_table_contents(
     let index_width = index_label_width.max(index_value_width).ceil() + 16.0;
     let site = ui.make_persistent_id(table_id);
     let autoscroll_offset = crate::app::ui_kit::autoscroll::offset(ui, site);
+    // While Find's field holds text, its matches are marked along the
+    // table's scroll bar: rows' places from the body, painted after it.
+    let find_marks = edit.find_marks;
+    let find_tag = edit.tag_key;
+    let previous_scroll = ui.spacing().scroll;
+    if find_marks.is_some() { super::show_find_scroll_bar(ui); }
+    let mut string_marks: Option<StringFindMarks> = None;
     let mut table = TableBuilder::new(ui)
         .id_salt(table_id)
         .striped(true)
@@ -910,6 +970,9 @@ fn draw_table_contents(
             }).collect();
             let mut row_offsets = vec![0.0];
             for height in &row_heights { row_offsets.push(row_offsets.last().unwrap() + height + row_spacing); }
+            if let Some(marks) = find_marks {
+                string_marks = Some(string_find_marks(marks, find_tag, language, &layout, &row_offsets, &row_heights));
+            }
             let mut rename_drawn = false;
             let mut height_changes = Vec::new();
             let mut row_rects = BTreeMap::new();
@@ -1307,6 +1370,13 @@ fn draw_table_contents(
                 ctx.request_repaint();
             }
         });
+    ui.spacing_mut().scroll = previous_scroll;
+    if let Some((rows, active)) = string_marks {
+        let (content, track) = (scroll.content_size.y, scroll.inner_rect.height());
+        let spans = merge_find_marks(rows.into_iter().map(|(top, height)| find_mark_span(top, height, content, track)).collect());
+        let active = active.map(|(top, height)| find_mark_span(top, height, content, track));
+        super::paint_find_marks_on_bar(ui, &scroll, &spans, active);
+    }
     crate::app::ui_kit::autoscroll::register(ui, site, &scroll, egui::Vec2b::new(false, true));
     let header_rect = egui::Rect::from_min_max(top, egui::pos2(scroll.inner_rect.right(), header_bottom));
     painter.set(header_background, table_header_background(header_rect));
@@ -2504,7 +2574,7 @@ fn string_find_job(
     } else {
         string_find_ranges(shown, &snapshot.query, syntax, snapshot.match_case, snapshot.whole_word)
     };
-    let active = snapshot.active.as_ref().filter(|hit| hit.tag_key == key && hit.kind == kind && hit.text == shown).map(|hit| &hit.range);
+    let active = snapshot.active.as_ref().filter(|hit| hit.tag_key == key && hit.kind == kind && *hit.text == *shown).map(|hit| &hit.range);
     let mut job = egui::text::LayoutJob::default();
     for section in base.sections {
         let start = section.byte_range.start.0;
@@ -2893,6 +2963,8 @@ mod tests {
         scope: &'static str,
         /// The id of string 0's English text box.
         text_id: Option<egui::Id>,
+        /// Find's matches to mark on the scroll bar, and the active one.
+        find_marks: Option<(Vec<FindOccurrence>, Option<usize>)>,
     }
 
     struct Frame {
@@ -2938,6 +3010,7 @@ mod tests {
                 render_method_epoch: 1,
                 scope: "test",
                 text_id: None,
+                find_marks: None,
             }
         }
 
@@ -2955,6 +3028,7 @@ mod tests {
             let revision=(document_revision,self.content_revision,self.kit_generation,self.render_method_epoch);
             let scope=self.scope;
             let (tag, sinks, editable, checkboxes, wrap_text) = (&self.tag, &mut self.sinks, self.editable, &mut self.checkboxes, &mut self.wrap_text);
+            let find_marks = &self.find_marks;
             let modifiers = events.iter().rev().find_map(|event| match event {
                 egui::Event::PointerButton { modifiers, .. } | egui::Event::Key { modifiers, .. }
                 | egui::Event::ModifiersChanged(modifiers) => Some(*modifiers),
@@ -2974,6 +3048,7 @@ mod tests {
                 edit.expert_mode = expert;
                 edit.string_list_checkboxes = *checkboxes;
                 edit.string_list_wrap_text = *wrap_text;
+                edit.find_marks = find_marks.as_ref().map(|(occurrences, active)| FindScrollMarks { occurrences, active: *active });
                 edit.string_row_document = Some(row_clipboard::RowDocument { kit: KitId(1), key: edit.tag_key.to_owned(), id: document_revision });
                 edit.buffers.begin_pass(ui.ctx().cumulative_pass_nr());
                 draw_string_list_tag(ui, tag, revision, Some(game), expert, &mut edit);
@@ -3133,6 +3208,44 @@ mod tests {
         assert!(!frame.pink, "every text reads back");
     }
 
+    /// Find's matches are marked along the table's scroll bar where their
+    /// rows are, the active one in its own colour.
+    #[test]
+    fn find_marks_matching_strings_along_the_scroll_bar() {
+        let texts: Vec<String> = (0..200).map(|index| format!("line {index}")).collect();
+        let mut panel = Panel::new(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+        let hit = |index| FindOccurrence {
+            tag_key: "strings.multilingual_unicode_string_list".to_owned(),
+            field_path: String::new(),
+            kind: FindTargetKind::StringText { index, language: 0 },
+            text: "line".into(),
+            range: 0..4,
+        };
+        panel.frame(Vec::new());
+        let unmarked = panel.frame(Vec::new());
+        assert!(!unmarked.rects.iter().any(|(_, fill)| *fill == search_match_bg()));
+        // A match in another language doesn't mark the language shown.
+        let mut other = hit(100);
+        other.kind = FindTargetKind::StringText { index: 100, language: 1 };
+        panel.find_marks = Some((vec![hit(10), other, hit(150)], Some(2)));
+        let frame = panel.frame(Vec::new());
+        let marks: Vec<egui::Rect> = frame.rects.iter().filter(|(_, fill)| *fill == search_match_bg()).map(|(rect, _)| *rect).collect();
+        let active: Vec<egui::Rect> = frame.rects.iter().filter(|(_, fill)| *fill == search_active_match_bg()).map(|(rect, _)| *rect).collect();
+        assert_eq!(marks.len(), 2, "{marks:?}");
+        assert!(marks[0].top() < marks[1].top());
+        assert_eq!(active, vec![marks[1]], "the active match over its own mark");
+        let width = panel.ctx.global_style().spacing.scroll.bar_width;
+        assert!(marks.iter().all(|mark| mark.width() == width && mark.height() >= 2.0));
+        // String 150 of 200 sits about three quarters of the way down.
+        let track = frame.rects.iter().map(|(rect, _)| *rect)
+            .filter(|rect| rect.x_range() == marks[0].x_range() && rect.height() > 100.0)
+            .max_by(|a, b| a.height().total_cmp(&b.height())).expect("the bar's track");
+        let share = (marks[1].center().y - track.top()) / track.height();
+        assert!((0.7..0.8).contains(&share), "{share}");
+        panel.find_marks = None;
+        assert!(!panel.frame(Vec::new()).rects.iter().any(|(_, fill)| *fill == search_match_bg()));
+    }
+
     #[test]
     fn string_find_reveals_language_highlights_and_filters_without_changing_checks() {
         let mut panel = Panel::new(&["One", "Two"]);
@@ -3145,7 +3258,7 @@ mod tests {
         let mut view = panel.ctx.data(|data| data.get_temp::<StringListView>(view_id)).unwrap();
         view.selected = BTreeSet::from([0, 1]);
         panel.ctx.data_mut(|data| data.insert_temp(view_id, view));
-        let hit = FindOccurrence { tag_key: key.to_owned(), field_path: String::new(), text: "Trouver".to_owned(), range: 0..7,
+        let hit = FindOccurrence { tag_key: key.to_owned(), field_path: String::new(), text: "Trouver".into(), range: 0..7,
             kind: FindTargetKind::StringText { index: 1, language: 1 } };
         let snapshot = Arc::new(FindRenderSnapshot {
             query: "Trouver".to_owned(), match_case: false, whole_word: false, active: Some(hit.clone()),
@@ -3950,7 +4063,7 @@ mod tests {
         set_display(&panel,true,StringSort::Index,false,&[]);
         set_selection(&panel,&[1]);
         let key = "strings.multilingual_unicode_string_list";
-        let hit = FindOccurrence { tag_key: key.to_owned(), field_path: String::new(), text: "Message text".to_owned(),
+        let hit = FindOccurrence { tag_key: key.to_owned(), field_path: String::new(), text: "Message text".into(),
             range: 0..7, kind: FindTargetKind::StringText { index: 2, language: 0 } };
         let snapshot = Arc::new(FindRenderSnapshot {
             query: "Message".to_owned(), match_case: false, whole_word: false, active: Some(hit.clone()),

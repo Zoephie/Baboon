@@ -28,12 +28,14 @@ impl Dialog for ExportedMod {
         let mut reveal = false;
         egui::Window::new("Mod exported")
             .id(egui::Id::unique("exported_mod"))
-            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 560.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_icon_window_header(ui, "Mod exported", ButtonIcon::HaloMods, &mut open);
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new(format!(
                         "{count} tag(s) exported. The base game is unchanged."

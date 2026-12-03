@@ -907,7 +907,9 @@ pub(in crate::app) fn render_last_opened_windows_prompt(
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .default_width(520.0)
         .min_width(420.0)
+        .title_bar(false)
         .show(ctx, |ui| {
+            crate::app::search::draw_icon_window_header_without_close(ui, "Restore Last Opened Windows", ButtonIcon::Recent);
             Frame::NONE
                 .inner_margin(egui::Margin { left: 22, right: 8, top: 4, bottom: 8 })
                 .show(ui, |ui| {
@@ -917,7 +919,7 @@ pub(in crate::app) fn render_last_opened_windows_prompt(
                 });
             // The list's height budget is independent of the window's previous
             // size. Short sessions hug their contents; long sessions scroll.
-            let list_height = (ctx.content_rect().height() - 160.0).clamp(64.0, 560.0);
+            let list_height = (ctx.content_rect().height() - 180.0).clamp(64.0, 560.0);
             let list_rect = egui::Rect::from_min_size(
                 ui.cursor().min, Vec2::new(ui.available_width(), list_height),
             );

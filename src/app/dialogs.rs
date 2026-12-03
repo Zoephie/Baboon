@@ -34,6 +34,7 @@ pub(in crate::app) struct AppReads<'a> {
     pub(in crate::app) kit_tools: &'a KitsFeature,
     pub(in crate::app) search: &'a SearchFeature,
     pub(in crate::app) shell: &'a ShellFeature,
+    pub(in crate::app) editor: &'a crate::app::editor::EditorFeature,
 }
 
 /// The [`AppReads`] of an application, borrowed beside its dialogs.
@@ -43,6 +44,7 @@ macro_rules! app_reads {
             kit_tools: &$app.kit_tools,
             search: &$app.search,
             shell: &$app.shell,
+            editor: &$app.editor,
         }
     };
 }

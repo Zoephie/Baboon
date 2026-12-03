@@ -102,7 +102,7 @@ impl Dialog for FindWindow {
                                 input.modifiers.shift,
                             )
                         });
-                        if in_query && enter && !find.searching {
+                        if in_query && enter && !find.busy() {
                             if replace_mode || query.within == FindWithin::AllTags || query.strings.as_ref().is_some_and(|options| options.selected_rows) {
                                 run_selection = !query.text.is_empty() && (query.strings.as_ref().is_none_or(|options| !options.selected_rows)
                                     || find.string_context.as_ref().is_some_and(|context| !context.selected.is_empty()));
@@ -332,7 +332,7 @@ impl Dialog for FindWindow {
                         run_selection |= icon_text_button(ui, ButtonIcon::Find, "Find", enabled)
                             .on_hover_text(hint).on_disabled_hover_text(hint).clicked();
                     }
-                    if ui.add_enabled_ui(!manual || find.filter_run.as_ref().is_some_and(|run| run.kit == cx.model.active_kit_id()), |ui| selectable_icon_text_button(
+                    if ui.add_enabled_ui(!manual || find.filter_run.as_ref().is_some_and(|run| run.kit == cx.model.active_kit_id()), |ui| toggle_icon_text_button(
                         ui,
                         ButtonIcon::Filter,
                         "Filter Results",
@@ -357,11 +357,20 @@ impl Dialog for FindWindow {
                         if icon_text_button(ui, ButtonIcon::Replace, "Replace", ready && find.active_occurrence().is_some()).clicked() { replace_action = Some(false); }
                         if icon_text_button(ui, ButtonIcon::Replace, "Replace All", ready && !find.occurrences.is_empty()).clicked() { replace_action = Some(true); }
                     }
-                    let can_navigate = !changed && !find.occurrences.is_empty() && !find.searching;
-                    let counter = find
-                        .active
-                        .map(|index| format!("{}/{}", index + 1, find.occurrences.len()))
-                        .unwrap_or_else(|| format!("0/{}", find.occurrences.len()));
+                    let can_navigate = !changed && !find.occurrences.is_empty() && !find.busy();
+                    // A large tag's search takes a few frames; until it
+                    // finishes, the matches shown are the last query's.
+                    let counter = if find.run.is_some() {
+                        "Searching\u{2026}".to_owned()
+                    } else {
+                        // "10,000+" while the matches stop at the typing limit.
+                        let total = if find.capped {
+                            format!("{}+", thousands(find.occurrences.len()))
+                        } else {
+                            find.occurrences.len().to_string()
+                        };
+                        format!("{}/{total}", find.active.map_or(0, |index| index + 1))
+                    };
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if icon_button(
                             ui,
@@ -427,6 +436,7 @@ pub(in crate::app) fn draw_tabbed_window_header(
     let background = egui::Rect::from_min_max(
         rect.min - egui::vec2(f32::from(margin.left), f32::from(margin.top)),
         rect.max + egui::vec2(f32::from(margin.right), ui.spacing().item_spacing.y * 0.5));
+    header_moves_window(ui, background);
     let fill = ui.painter().add(egui::Shape::Noop);
     paint_frame_band(ui, fill, background, ui.visuals().window_corner_radius,
         ui.visuals().window_stroke, foundation_block_bar(), true);
@@ -478,7 +488,18 @@ pub(in crate::app) fn draw_icon_window_header(
     icon: ButtonIcon,
     open: &mut bool,
 ) {
-    draw_icon_window_header_impl(ui, title, icon, Some(open), None, None);
+    draw_icon_window_header_impl(ui, title, Some(icon), Some(open), None, None);
+}
+
+/// [`draw_icon_window_header`] for a window whose title needs no icon.
+pub(in crate::app) fn draw_window_header(ui: &mut Ui, title: &str, open: &mut bool) {
+    draw_icon_window_header_impl(ui, title, None, Some(open), None, None);
+}
+
+/// [`draw_window_header`] without Close, for windows that close from their
+/// own footer.
+pub(in crate::app) fn draw_window_header_without_close(ui: &mut Ui, title: &str) {
+    draw_icon_window_header_impl(ui, title, None, None, None, None);
 }
 
 /// [`draw_icon_window_header`] with a toggle beside Close: `icon`, filled
@@ -490,7 +511,7 @@ pub(in crate::app) fn draw_icon_window_header_with_toggle(
     open: &mut bool,
     toggle: (&str, ButtonIcon, &mut bool),
 ) {
-    draw_icon_window_header_impl(ui, title, icon, Some(open), None, Some(toggle));
+    draw_icon_window_header_impl(ui, title, Some(icon), Some(open), None, Some(toggle));
 }
 
 /// [`draw_icon_window_header`] with an About button beside Close, like the
@@ -502,7 +523,18 @@ pub(in crate::app) fn draw_icon_window_header_with_help(
     open: &mut bool,
     help: (&str, egui::Id),
 ) -> bool {
-    draw_icon_window_header_impl(ui, title, icon, Some(open), Some(help), None)
+    draw_icon_window_header_impl(ui, title, Some(icon), Some(open), Some(help), None)
+}
+
+/// A header with an About button but no Close, for windows that close from
+/// their own footer.
+pub(in crate::app) fn draw_icon_window_header_with_help_only(
+    ui: &mut Ui,
+    title: &str,
+    icon: ButtonIcon,
+    help: (&str, egui::Id),
+) -> bool {
+    draw_icon_window_header_impl(ui, title, Some(icon), None, Some(help), None)
 }
 
 pub(in crate::app) fn draw_icon_window_header_without_close(
@@ -510,13 +542,56 @@ pub(in crate::app) fn draw_icon_window_header_without_close(
     title: &str,
     icon: ButtonIcon,
 ) {
-    draw_icon_window_header_impl(ui, title, icon, None, None, None);
+    draw_icon_window_header_impl(ui, title, Some(icon), None, None, None);
+}
+
+fn window_headers_id() -> egui::Id {
+    egui::Id::unique("window_headers")
+}
+
+/// Note where a pop-out window's header is, so the window moves only by it.
+fn header_moves_window(ui: &Ui, header: egui::Rect) {
+    let layer = ui.layer_id().id;
+    ui.ctx().data_mut(|data| {
+        data.get_temp_mut_or_default::<std::collections::HashMap<egui::Id, egui::Rect>>(window_headers_id())
+            .insert(layer, header);
+    });
+}
+
+/// A pop-out window moves only by its header: a drag of the window that
+/// started anywhere else in it is let go before the window can move, so a
+/// drag that misses a control in its body leaves it where it is. Runs at the
+/// start of each pass, before any window is placed.
+pub(in crate::app) fn keep_windows_to_header_drags(ctx: &egui::Context) {
+    // The drag already let through: the window follows it until it ends.
+    let allowed_id = window_headers_id().with("allowed_drag");
+    let Some(dragged) = ctx.dragged_id() else {
+        ctx.data_mut(|data| data.remove::<egui::Id>(allowed_id));
+        return;
+    };
+    if ctx.data(|data| data.get_temp::<egui::Id>(allowed_id)) == Some(dragged) {
+        return;
+    }
+    let Some(origin) = ctx.input(|input| input.pointer.press_origin()) else {
+        return;
+    };
+    let off_header = ctx.data(|data| {
+        data.get_temp::<std::collections::HashMap<egui::Id, egui::Rect>>(window_headers_id())
+            .is_some_and(|headers| {
+                headers.iter().any(|(layer, header)| dragged == layer.with("move") && !header.contains(origin))
+            })
+    });
+    if off_header {
+        ctx.stop_dragging();
+    } else {
+        ctx.data_mut(|data| data.insert_temp(allowed_id, dragged));
+    }
 }
 
 fn draw_icon_window_header_impl(
     ui: &mut Ui,
     title: &str,
-    icon: ButtonIcon,
+    icon: Option<ButtonIcon>,
     open: Option<&mut bool>,
     help: Option<(&str, egui::Id)>,
     toggle: Option<(&str, ButtonIcon, &mut bool)>,
@@ -535,6 +610,7 @@ fn draw_icon_window_header_impl(
     background.max.x += f32::from(margin.right);
     background.min.y -= f32::from(margin.top);
     background.max.y += ui.spacing().item_spacing.y * 0.5;
+    header_moves_window(ui, background);
     let fill = ui.painter().add(egui::Shape::Noop);
     paint_frame_band(ui, fill, background, ui.visuals().window_corner_radius,
         ui.visuals().window_stroke, foundation_block_bar(), true);
@@ -542,20 +618,26 @@ fn draw_icon_window_header_impl(
     let galley = ui
         .painter()
         .layout_no_wrap(title.to_owned(), font, text_dark());
-    let group_width = TITLE_ICON_SIZE + TITLE_GAP + galley.size().x;
-    let icon_rect = egui::Rect::from_min_size(
-        egui::pos2(
-            rect.center().x - group_width * 0.5,
-            background.center().y - TITLE_ICON_SIZE * 0.5,
-        ),
-        Vec2::splat(TITLE_ICON_SIZE),
-    );
-    paint_button_icon_at(ui, icon, icon_rect, text_dark());
+    // Without Close, About takes its place: as far from the band's side as
+    // from its top.
+    let help_x = if open.is_some() {
+        rect.right() - 34.0
+    } else {
+        background.right() - background.height() * 0.5
+    };
+    // The icon and title are centred together; a title without an icon is
+    // centred alone.
+    let icon_width = if icon.is_some() { TITLE_ICON_SIZE + TITLE_GAP } else { 0.0 };
+    let left = rect.center().x - (icon_width + galley.size().x) * 0.5;
+    if let Some(icon) = icon {
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(left, background.center().y - TITLE_ICON_SIZE * 0.5),
+            Vec2::splat(TITLE_ICON_SIZE),
+        );
+        paint_button_icon_at(ui, icon, icon_rect, text_dark());
+    }
     ui.painter().galley(
-        egui::pos2(
-            icon_rect.right() + TITLE_GAP,
-            background.center().y - galley.size().y * 0.5,
-        ),
+        egui::pos2(left + icon_width, background.center().y - galley.size().y * 0.5),
         galley,
         text_dark(),
     );
@@ -602,7 +684,7 @@ fn draw_icon_window_header_impl(
     }
     let Some((tooltip, id)) = help else { return false };
     let help_rect = egui::Rect::from_center_size(
-        egui::pos2(rect.right() - 34.0, background.center().y),
+        egui::pos2(help_x, background.center().y),
         Vec2::splat(20.0),
     );
     let response = ui.interact(help_rect, id, Sense::click()).on_hover_text(tooltip);
@@ -612,9 +694,82 @@ fn draw_icon_window_header_impl(
     response.clicked()
 }
 
+/// A count with thousands separated by commas: `10,000`.
+fn thousands(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pop-out window moves when its header is dragged, and stays put when
+    /// a drag starts in its body.
+    #[test]
+    fn pop_out_windows_move_only_by_their_headers() {
+        let ctx = egui::Context::default();
+        Baboon::configure_context(&ctx);
+        let mut time = 0.0;
+        let mut frame = |events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let mut rect = egui::Rect::NOTHING;
+            crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                    time: Some(time),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut open = true;
+                    rect = egui::Window::new("Dragged")
+                        .title_bar(false)
+                        .default_pos(egui::pos2(100.0, 100.0))
+                        .default_size(Vec2::new(400.0, 300.0))
+                        .show(ui.ctx(), |ui| {
+                            draw_icon_window_header(ui, "Dragged", ButtonIcon::Find, &mut open);
+                            ui.allocate_space(Vec2::new(380.0, 240.0));
+                        })
+                        .unwrap()
+                        .response
+                        .rect;
+                },
+            );
+            rect
+        };
+        let drag = |frame: &mut dyn FnMut(Vec<egui::Event>) -> egui::Rect, from: egui::Pos2| {
+            let to = from + Vec2::new(150.0, 80.0);
+            let press = |pos, pressed| egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(from)]);
+            frame(vec![press(from, true)]);
+            for step in 1..=10 {
+                frame(vec![egui::Event::PointerMoved(from + (to - from) * (step as f32 / 10.0))]);
+            }
+            frame(vec![press(to, false)]);
+            frame(Vec::new());
+            frame(Vec::new())
+        };
+        frame(Vec::new());
+        let start = frame(Vec::new());
+
+        let body = drag(&mut frame, start.center() + Vec2::new(0.0, 60.0));
+        assert_eq!(body.min, start.min, "a drag in the body leaves the window put");
+
+        let header = drag(&mut frame, start.left_top() + Vec2::new(40.0, 12.0));
+        assert_eq!(header.min, start.min + Vec2::new(150.0, 80.0), "a drag on the header moves it");
+    }
 
     #[test]
     fn about_opens_find_replace_docs_without_closing_or_switching_modes() {
@@ -704,7 +859,7 @@ mod tests {
             tag_key: "file:missing".to_owned(),
             field_path: field_path.to_owned(),
             kind: FindTargetKind::Value,
-            text: "match".to_owned(),
+            text: "match".into(),
             range: 0..5,
         }
     }

@@ -89,6 +89,7 @@ follows like a puppet, over the bind pose or over an animation.
    header; the rest ride in a strip in the viewport's top-left corner while posing. The header
    now measures its two groups before drawing them and, too narrow for both, gives the right
    group's menus up to icons, then folds the model toggles into the Other menu.
+   (2 Dec 2026) The Pose toggle became the header's mode menu: Inspect (the default) or Pose.
 
 8. **Scale mode (done).** Scale beside Move and Rotate puts a circle on the selected joint, flat
    to the screen; dragging it outward grows the joint, inward shrinks it, by the pointer's distance

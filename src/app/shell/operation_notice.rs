@@ -12,14 +12,16 @@ impl Dialog for OperationNotice {
         let failed = notice.failed;
         let mut open = true;
         let mut dismiss = false;
-        egui::Window::new(title)
+        egui::Window::new(&title)
             .id(egui::Id::unique("operation_notice"))
-            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 620.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_window_header(ui, &title, &mut open);
+                ui.add_space(8.0);
                 if failed {
                     ui.label(
                         RichText::new("The container was left as it was; nothing was changed.")

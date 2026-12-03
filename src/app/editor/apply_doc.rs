@@ -206,7 +206,7 @@ mod tests {
         draft.text = "07".to_owned();
         draft.changed = true;
 
-        app.apply_doc_ops(0, KEY, "Paste TSV", set("07"), UndoStep::Own);
+        app.apply_doc_ops(0, KEY, "Update Entries from TSV", set("07"), UndoStep::Own);
 
         let shown = value(&app);
         assert_eq!(shown, "7");

@@ -146,6 +146,9 @@ pub(crate) struct RenderModelPreviewMaterial {
     /// Which object owns it, for its function outputs and change colors: 0
     /// for the opened one, then its attached objects in order.
     pub object: u8,
+    /// A collision model's material, by name (`cyborg_armor`), for a
+    /// collision batch's faces; empty otherwise.
+    pub surface: String,
 }
 
 #[derive(Debug, Clone, Default)]

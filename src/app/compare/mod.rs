@@ -14,6 +14,10 @@ pub(in crate::app) use git_review_window::{GitReviewAction, draw_git_review};
 pub(in crate::app) mod tag_compare;
 pub(in crate::app) mod diff;
 pub(in crate::app) use diff::*;
+pub(in crate::app) mod structured;
+pub(in crate::app) use structured::*;
+pub(in crate::app) mod diff_view;
+pub(in crate::app) use diff_view::{diff_menu, diff_summary, draw_diff};
 pub(in crate::app) mod state;
 pub(in crate::app) use state::*;
 

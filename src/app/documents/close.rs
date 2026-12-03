@@ -581,13 +581,16 @@ pub(in crate::app) fn render_save_changes_prompt(
     prompt: &mut SaveChangesPrompt,
 ) -> SaveChangesPromptAction {
     let mut action = SaveChangesPromptAction::None;
-    egui::Window::new("Baboon - Save Changes?")
+    egui::Window::new("Save Changes?")
         .collapsible(false)
         .resizable(true)
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .default_width(window_width(ctx, 520.0))
         .default_height(window_height(ctx, 260.0, true))
+        .title_bar(false)
         .show(ctx, |ui| {
+            crate::app::search::draw_icon_window_header_without_close(ui, "Save Changes?", ButtonIcon::Save);
+            ui.add_space(8.0);
             ui.label(
                 RichText::new("The following files have been modified. Select the files to save.")
                     .color(text_dark()),

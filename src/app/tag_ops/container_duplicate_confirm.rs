@@ -62,12 +62,14 @@ impl Dialog for ContainerDuplicateConfirm {
             });
         egui::Window::new("Duplicate in Campaign Evolved container?")
             .id(egui::Id::unique("container_duplicate_confirm"))
-            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 560.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_icon_window_header(ui, "Duplicate in Campaign Evolved container?", ButtonIcon::Duplicate, &mut open);
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new(format!(
                         "Duplicate {source_display} as {destination_display}"

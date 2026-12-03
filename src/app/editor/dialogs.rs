@@ -47,19 +47,20 @@ impl Dialog for TagReferencePickerWindow {
             .id(egui::Id::unique(
                 "campaign_evolved_tag_reference_picker_window",
             ))
-            .open(&mut open)
             .movable(true)
             .resizable(true)
             .collapsible(false)
             .default_size(window_size(ctx, Vec2::new(620.0, 420.0), true))
             .min_size(window_size(ctx, Vec2::new(420.0, 220.0), true))
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_icon_window_header(ui, "Select Tag Reference", ButtonIcon::Tag, &mut open);
+                ui.add_space(8.0);
                 picked = draw_tag_reference_catalog_picker_contents(
                     ui,
                     egui::Id::unique("campaign_evolved_tag_reference_picker_contents"),
                     catalog,
-                    &picker.allowed_groups,
-                    &mut picker.search,
+                    picker,
                 );
             });
 
@@ -334,6 +335,9 @@ pub(in crate::app) enum EditorCommand {
     ApplyBlockConfirm,
     /// Commit the block table's staged changes to its tag.
     SaveBlockTable,
+    /// Put entries the block table copied on the block clipboard.
+    /// The Block Entry Table copied (or cut) its selection.
+    SetBlockClipboard { clip: Box<BlockClipboard>, cut: bool },
     /// Apply a popup's edits to the tag at `tag_key` in the kit it was opened
     /// from, or the active kit when it recorded none.
     ApplyPopupOps {
@@ -449,6 +453,14 @@ impl Baboon {
             EditorCommand::ApplyTsvPaste => self.apply_tsv_paste(),
             EditorCommand::ApplyBlockConfirm => self.apply_block_confirm(),
             EditorCommand::SaveBlockTable => self.save_block_table(ctx),
+            EditorCommand::SetBlockClipboard { clip, cut } => {
+                self.model.status = if cut {
+                    format!("Cut {} '{}' element(s). Paste in the table moves them.", clip.elements.len(), clip.label)
+                } else {
+                    format!("Copied {} '{}' element(s)", clip.elements.len(), clip.label)
+                };
+                self.editor.block_clipboard = Some(*clip);
+            }
             EditorCommand::ApplyPopupOps {
                 opened_from,
                 opened_at,

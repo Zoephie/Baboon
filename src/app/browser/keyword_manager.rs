@@ -45,10 +45,12 @@ impl Dialog for KeywordManager {
         egui::Window::new("Manage Keywords")
             .constrain_to(window_work_area(ctx))
             .id(window_id)
-            .open(&mut open)
             .collapsible(false)
             .default_width(window_width(ctx, 600.0))
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_window_header(ui, "Manage Keywords", &mut open);
+                ui.add_space(8.0);
                 let font = egui::TextStyle::Button.resolve(ui.style());
                 let dragging = ui.data(|data| data.get_temp::<Dragging>(drag_id));
                 let mut row_rects: Vec<egui::Rect> = Vec::new();
@@ -362,12 +364,14 @@ impl Dialog for KeywordChangeConfirm {
         let elsewhere = self.everywhere > self.here;
         egui::Window::new(title)
             .id(egui::Id::unique("keyword_change_confirm"))
-            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 420.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_window_header(ui, title, &mut open);
+                ui.add_space(8.0);
                 ui.label(RichText::new(question).color(text_dark()));
                 ui.add_space(6.0);
                 egui::Grid::new("keyword_change_counts")

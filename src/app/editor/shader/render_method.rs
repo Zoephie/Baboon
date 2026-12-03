@@ -224,6 +224,7 @@ pub(in crate::app) fn shader_function_action(
             animated_block_path: animated_block_path.clone(),
             output_type_index: *output_type_index,
             initial_function_hex,
+            wrapper_fields: Vec::new(),
         }),
         ShaderFunctionCreateTarget::NewParameter {
             parameters_block_path,
@@ -237,6 +238,7 @@ pub(in crate::app) fn shader_function_action(
             animated_parameters: vec![ShaderParamInitialAnimated {
                 output_type_index: *output_type_index,
                 initial_function_hex,
+                wrapper_fields: Vec::new(),
             }],
         }),
     }

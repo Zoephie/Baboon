@@ -106,7 +106,7 @@
                 "Tools > Manage Keywords lists every keyword in your order: drag to reorder, click a pill to colour it, and search, rename, merge or delete it across every game.",
                 "With Keywords ticked, a search box suggests keywords as you type; picking one makes a pill that matches that keyword exactly, alongside any text you type.",
                 "Scenario map ID and sound tools expose common kit-wide lists without hand-searching raw tags.",
-                "Tag Diff compares the current tag against another open tab or a tag on disk and can export differences as TSV."
+                "Compare Tags compares the current tag against another open tab, a tag on disk, another editing kit or its Git history. See Comparing tags."
               ]
             }
           ]
@@ -163,22 +163,20 @@
           ]
         },
         {
+          "title": "Comparing tags",
+          "blocks": [
+            {
+              "kind": "markdown",
+              "file": "comparing-tags.md"
+            }
+          ]
+        },
+        {
           "title": "Block and array editing",
           "blocks": [
             {
-              "kind": "bullets",
-              "items": [
-                "Blocks support add, insert, duplicate, delete, and delete all where the tag format allows count changes.",
-                "Fixed-size arrays omit count-changing actions but still support copy and replace.",
-                "Right-click a block name in the editor header to copy and paste block data.",
-                "Copy element copies the selected block entry. Copy entire block copies every entry in that block.",
-                "Paste, Replace selected element, and Replace entire block appear when the clipboard is compatible with the current tag group and block path.",
-                "Copy block as TSV and Paste TSV let leaf fields round-trip through a spreadsheet.",
-                "Click or focus a block's element selector, then use the mouse wheel to move up and down through entries.",
-                "Arrow Up and Arrow Down also move through the selected block entries.",
-                "The < and > buttons beside the selector do the same one-entry step when you prefer clicking.",
-                "Nested blocks include jump-to-parent navigation with the path shown on hover."
-              ]
+              "kind": "markdown",
+              "file": "block-editing.md"
             }
           ]
         },
@@ -191,6 +189,9 @@
                 "Shader and material tags use a Guerilla-style parameter grid instead of only the raw field tree. Halo CE shaders keep the field tree, and material_shader tags show their parameters read-only.",
                 "A Halo 4, Halo 2 Anniversary or Halo 5 material lists the parameters its material shader declares, with the shader's own names and groups: override a default to give the material its own value, and clear it to go back. Halo 5 tags keep their parameters as they are; only values that are there can be changed.",
                 "Baboon resolves render-method definitions and options, then caches them across tags.",
+                "A shader page has two views, in the tabs over its grid: Simplified (the first, and where Baboon starts) and Classic. Baboon remembers the choice for every kit. The Material Editor in the Model Preview is always Simplified.",
+                "Simplified has one Value column and no column headings. A value the shader doesn't set shows its default dimmed, in the control you'd change it with: a number box holds the default as hint text, and a dropdown, colour, checkbox or bitmap shows it faded. Type, pick or browse to give the shader its own value; clicking in and out again changes nothing. Clear, or emptying a box and pressing Enter or clicking away, goes back to the default. Hover a value of the shader's own to see its default; a template's mark sits just left of the value it supplies or locks.",
+                "Classic has Default Value and Override Value columns side by side, and Override Default starts a value of the shader's own from its default.",
                 "Bitmap, scalar, integer, color, and category parameters show their defaults and edit inline.",
                 "Bitmap-reference rows can show thumbnails with a larger hover preview.",
                 "Changed rows get a differs-from-default indicator and can be reset from the context menu.",
@@ -210,6 +211,8 @@
                 "Tag mapping functions can be edited as identity, constant, linear, or linear key functions.",
                 "Curve points, color graphs, and input or range string_ids are exposed through focused controls.",
                 "Common inputs such as time, frame, random, and shield vitality are available for selection.",
+                "Right-click a shader row, or its function button, for Copy Function and Paste Function: the whole function, its colors or min and max, input, range and time period included. Paste Function onto a row with no function yet adds one; rows that take no function don't offer it. Between a color row and a single-value row, the row keeps its own colors or min and max, and the tooltip says so.",
+                "The graph's own right-click menu has Copy Shape and Paste Shape, for the curve alone.",
                 "The raw hex blob path preserves arbitrary function data losslessly when Baboon cannot present every detail structurally."
               ]
             }

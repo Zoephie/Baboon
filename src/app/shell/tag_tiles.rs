@@ -483,7 +483,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
                     egui::pos2(inner.left() + ICON / 2.0, inner.center().y),
                     Vec2::splat(ICON),
                 );
-                paint_button_icon_at(ui, ButtonIcon::Git, icon_rect, text_dark());
+                crate::app::compare::git_review_icon(ICON).paint_at(ui, icon_rect);
             }
             let text_color = self.tab_text_color(ui.visuals(), tiles, tile_id, state);
             let text_pos = egui::Align2::LEFT_CENTER

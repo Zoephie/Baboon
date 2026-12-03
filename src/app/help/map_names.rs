@@ -1543,7 +1543,7 @@ const STUBBS: &[MapEntry] = &[
     },
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(in crate::app) enum MapNamesGameTab {
     HaloCe,
     Halo2,
@@ -1555,7 +1555,7 @@ pub(in crate::app) enum MapNamesGameTab {
     Stubbs,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum MapKind {
     Campaign,
     Multiplayer,
@@ -1569,52 +1569,107 @@ struct MapEntry {
     kind: MapKind,
 }
 
+/// The Map Names page: the games down a side panel, and the chosen game's
+/// sections (Campaign, Multiplayer, Firefight…) as collapsible boxes, each
+/// a table of its maps.
 pub(in crate::app) fn draw_map_names_tab(ui: &mut Ui, active_tab: &mut MapNamesGameTab) {
-    ui.horizontal_wrapped(|ui| {
-        for (tab, label) in MAP_TABS {
-            ui.selectable_value(active_tab, *tab, *label);
-        }
-    });
-    ui.add_space(8.0);
-
-    ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for (kind, title) in map_sections(*active_tab) {
-                let entries = map_entries(*active_tab)
-                    .iter()
-                    .filter(|entry| entry.kind == *kind)
-                    .collect::<Vec<_>>();
-                if entries.is_empty() {
-                    continue;
-                }
-                ui.label(
-                    RichText::new(format!("{title};"))
-                        .color(subtle_dark())
-                        .font(FontId::proportional(14.0))
-                        .strong(),
-                );
-                ui.add_space(4.0);
-                egui::Grid::new(("map_names_grid", title))
-                    .num_columns(3)
-                    .spacing(Vec2::new(28.0, 4.0))
-                    .striped(false)
+    use super::window::{help_sidebar, help_sidebar_button};
+    let available = ui.available_size();
+    ui.horizontal_top(|ui| {
+        help_sidebar(ui, Vec2::new(170.0, available.y), |ui| {
+            ui.label(RichText::new("Games").color(subtle_dark()).strong());
+            ui.add_space(2.0);
+            ScrollArea::vertical()
+                .id_salt("map_names_game_sidebar")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    // Room for the first button's hover outline, which the list clips.
+                    ui.add_space(2.0);
+                    for (tab, label) in MAP_TABS {
+                        if help_sidebar_button(ui, *active_tab == *tab, label).clicked() {
+                            *active_tab = *tab;
+                        }
+                    }
+                });
+        });
+        ui.add_space(4.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), available.y),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ScrollArea::vertical()
+                    .id_salt(("map_names_sections", *active_tab))
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for entry in entries {
-                            map_cell(ui, entry.map_id, 76.0);
-                            map_cell(ui, entry.internal_name, 170.0);
-                            map_cell(ui, entry.name, 260.0);
-                            ui.end_row();
+                        for (kind, title) in map_sections(*active_tab) {
+                            let entries = map_entries(*active_tab)
+                                .iter()
+                                .filter(|entry| entry.kind == *kind)
+                                .collect::<Vec<_>>();
+                            if entries.is_empty() {
+                                continue;
+                            }
+                            crate::app::editor::fields::draw_foundation_box(
+                                ui,
+                                (*title).to_owned(),
+                                ("map_names_section", *active_tab, *kind),
+                                |ui, part| {
+                                    if part == crate::app::editor::fields::BoxPart::Body {
+                                        map_table(ui, &entries);
+                                    }
+                                },
+                            );
                         }
                     });
-                ui.add_space(16.0);
-            }
-        });
+            },
+        );
+    });
 }
 
-fn map_cell(ui: &mut Ui, text: &str, width: f32) {
-    ui.add_sized(
-        Vec2::new(width, 18.0),
-        egui::Label::new(RichText::new(text).color(foundation_blue())),
+/// One section's maps under column headings: the map ID right-aligned, as
+/// numbers are, then the scenario's file name and the game's own title.
+fn map_table(ui: &mut Ui, entries: &[&MapEntry]) {
+    const ID_WIDTH: f32 = 52.0;
+    const SCENARIO_WIDTH: f32 = 190.0;
+    const GAP: f32 = 24.0;
+    const ROW_HEIGHT: f32 = 22.0;
+    let width = ui.available_width();
+    let columns = |row: egui::Rect| {
+        let id = egui::Rect::from_min_size(row.min + Vec2::new(8.0, 0.0), Vec2::new(ID_WIDTH, row.height()));
+        let scenario = egui::Rect::from_min_size(
+            egui::pos2(id.right() + GAP, row.top()),
+            Vec2::new(SCENARIO_WIDTH, row.height()),
+        );
+        let title = egui::Rect::from_min_max(
+            egui::pos2(scenario.right() + GAP, row.top()),
+            egui::pos2((row.right() - 8.0).max(scenario.right() + GAP), row.bottom()),
+        );
+        [id, scenario, title]
+    };
+    let paint = |ui: &Ui, row: egui::Rect, texts: [&str; 3], font: &FontId, color: Color32| {
+        for (column, (rect, text)) in columns(row).into_iter().zip(texts).enumerate() {
+            let (anchor, align) = if column == 0 {
+                (rect.right_center(), egui::Align2::RIGHT_CENTER)
+            } else {
+                (rect.left_center(), egui::Align2::LEFT_CENTER)
+            };
+            ui.painter()
+                .with_clip_rect(rect.intersect(ui.clip_rect()))
+                .text(anchor, align, text, font.clone(), color);
+        }
+    };
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (header, _) = ui.allocate_exact_size(
+        Vec2::new(width, crate::app::ui_kit::TABLE_HEADER_HEIGHT),
+        egui::Sense::hover(),
     );
+    ui.painter().add(crate::app::ui_kit::table_header_background(header));
+    crate::app::ui_kit::paint_table_header_rule(ui, header);
+    let header_font = crate::app::ui_kit::table_header_font(ui);
+    paint(ui, header, ["Map ID", "Scenario", "In-Game Name"], &header_font, ui.visuals().strong_text_color());
+    let body_font = egui::TextStyle::Body.resolve(ui.style());
+    for entry in entries {
+        let (row, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), egui::Sense::hover());
+        paint(ui, row, [entry.map_id, entry.internal_name.trim(), entry.name], &body_font, foundation_blue());
+    }
 }

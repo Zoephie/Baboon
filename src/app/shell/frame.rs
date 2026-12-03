@@ -4867,8 +4867,7 @@ mod tests {
                         comparison_kit_root: None,
                         git_history: Default::default(),
                         error: None,
-                        filters: Default::default(),
-                        swapped: false,
+                        view: Default::default(),
                         results: None,
                         git_pending: None,
                     });
@@ -4936,6 +4935,7 @@ mod tests {
                             field_path: "model".to_owned(),
                             allowed_groups: vec![u32::from_be_bytes(*b"hlmt")],
                             search: String::new(),
+                            matches: Default::default(),
                         },
                         shader_switch: None,
                         kit,
@@ -5003,7 +5003,7 @@ mod tests {
                         confirm_discard: false,
                     });
                 },
-                &["Baboon - Save Changes?", "objects\\smoke.biped"],
+                &["Save Changes?", "objects\\smoke.biped"],
             ),
             case(
                 "last_opened_windows",
@@ -5834,7 +5834,7 @@ mod tests {
                         status: None,
                     });
                 },
-                &["Paste TSV → skies"],
+                &["Update Entries from TSV → skies"],
             ),
             case(
                 "block_table",
@@ -6474,6 +6474,41 @@ mod tests {
             h.frame(Vec::new());
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    /// The Material Editor always shows a shader Simplified, with no tabs to
+    /// change it, and leaves the shader pages' choice (Classic, here) alone.
+    #[test]
+    fn the_material_editor_is_always_simplified() {
+        let mut h = Harness::new();
+        h.app.model.prefs.shader_grid_classic = true;
+        let kit = crate::app::loose_fixture::LooseKit::new("material_editor_simplified", "halo3_mcc");
+        kit.write_mcc("objects\\smoke", "render_model", |_| {});
+        kit.write_mcc("shaders\\smoke", "shader", |_| {});
+        kit.install(&mut h.app);
+        let model = kit.open(&mut h.app, "objects\\smoke.render_model");
+        let shader = kit.key("shaders\\smoke.shader");
+        let id = h.app.model.kits[h.app.model.active].id;
+        h.app.views[id].caches.model_previews.insert(
+            model.clone(),
+            crate::app::model_preview::state::ModelPreviewState::loaded_with_shaders_for_test(
+                &model,
+                &[(b"rmsh", "shaders\\smoke")],
+            ),
+        );
+        idle(&mut h);
+        h.click("Materials", 0);
+        idle(&mut h);
+        h.click("None", 0);
+        idle(&mut h);
+        let smoke = h.painted_rects.iter().filter(|(text, _)| text.trim() == "smoke").map(|(_, rect)| *rect).next_back().unwrap();
+        h.click_at(smoke.center());
+        frames_until(&mut h, "the shader to open", |h| h.app.model.kits[0].parsed_tags.contains_key(&shader));
+        idle(&mut h);
+        assert!(!h.painted_contains("Default Value"), "no Default column: {:?}", h.painted);
+        assert!(!h.painted_contains("Override Value"), "no column header: {:?}", h.painted);
+        assert!(!h.painted.iter().any(|text| text.trim() == "Classic"), "no view tabs: {:?}", h.painted);
+        assert!(h.app.model.prefs.shader_grid_classic, "the shader pages keep Classic");
     }
 
     /// The Material Editor is the sidebar's Materials card, after
@@ -8014,8 +8049,7 @@ mod tests {
             comparison_kit_root: None,
             git_history: Default::default(),
             error: None,
-            filters: Default::default(),
-            swapped: false,
+            view: Default::default(),
             results: None,
             git_pending: None,
         });
@@ -10008,6 +10042,253 @@ mod tests {
         h.shoot(&dir.join("app_banshee_model_with_imposter.png"));
     }
 
+    /// A shader page in its Simplified and Classic views, as
+    /// `shader_simplified.png` and `shader_classic.png` in `BABOON_APP_SHOTS`.
+    /// `BLAM_TEST_H2EK` names the kit's tags (any game's, with
+    /// `BABOON_SHOT_GAME`), and `BABOON_SHOT_TAG` the shader.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    #[ignore = "writes screenshots for a person to look at; run with BABOON_APP_SHOTS"]
+    fn app_shots_of_a_shader_page() {
+        let (Some(dir), Ok(root), Ok(tag)) = (
+            std::env::var_os("BABOON_APP_SHOTS"),
+            std::env::var("BLAM_TEST_H2EK"),
+            std::env::var("BABOON_SHOT_TAG"),
+        ) else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let dir = std::path::PathBuf::from(dir);
+        let game = std::env::var("BABOON_SHOT_GAME")
+            .map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
+        let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
+        let mut h = Harness::recording();
+        h.app.model.prefs.follow_system_theme = false;
+        h.app.model.prefs.dark_mode = std::env::var_os("BABOON_SHOT_DARK").is_some();
+        h.frame(Vec::new());
+        let entries = install_kit_subtree(&mut h, &root, game, &subtree);
+        let wanted = tag.replace('/', "\\").to_ascii_lowercase();
+        let key = entries
+            .iter()
+            .find(|entry| entry.display_path.replace('/', "\\").to_ascii_lowercase().ends_with(&wanted))
+            .unwrap_or_else(|| panic!("{tag} is not in the kit"))
+            .key
+            .clone();
+        h.app.select_entry(key, h.ctx.clone());
+        frames_until(&mut h, "the shader page", |h| h.painted.iter().any(|text| text == "Classic"));
+        settle(&mut h, 30);
+        // BABOON_SHOT_SCROLL scrolls the page down by that many points first.
+        let scroll = std::env::var("BABOON_SHOT_SCROLL").ok().map(|points| points.parse::<f32>().unwrap());
+        let scroll_down = |h: &mut Harness| {
+            if let Some(points) = scroll {
+                h.frame(vec![pointer_at(egui::pos2(1000.0, 700.0))]);
+                h.frame(vec![egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Unknown,
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -points),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+                settle(h, 30);
+            }
+        };
+        scroll_down(&mut h);
+        h.shoot(&dir.join("shader_simplified.png"));
+        h.click("Classic", 0);
+        settle(&mut h, 30);
+        h.shoot(&dir.join("shader_classic.png"));
+    }
+
+    /// The Help window on each of its tabs, as PNGs in `BABOON_APP_SHOTS`.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    #[ignore = "writes pictures; run with BABOON_APP_SHOTS"]
+    fn app_shots_of_the_help_window() {
+        let Some(dir) = std::env::var_os("BABOON_APP_SHOTS") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        for (tab, name) in [
+            (HelpPanelTab::About, "about"),
+            (HelpPanelTab::Doc, "doc"),
+            (HelpPanelTab::Tutorials, "tutorials"),
+            (HelpPanelTab::ScriptDoc, "script_doc"),
+            (HelpPanelTab::TagCompat, "tag_compat"),
+            (HelpPanelTab::MapNames, "map_names"),
+        ] {
+            let mut h = Harness::recording();
+            h.frame(Vec::new());
+            h.app.dialogs.open(HelpWindow::new(&h.app.help, tab));
+            for _ in 0..6 {
+                h.frame(Vec::new());
+            }
+            h.shoot(&dir.join(format!("help_{name}.png")));
+        }
+    }
+
+    /// The Compare Tags window over a real weapon and an edited copy: changed
+    /// values, an added entry, a removed one and a move. With
+    /// `BABOON_APP_SHOTS` naming a folder for the pictures and
+    /// `BLAM_TEST_H3EK` the kit's tags.
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    #[ignore = "writes pictures; run with BABOON_APP_SHOTS and BLAM_TEST_H3EK"]
+    fn app_shots_of_the_compare_view() {
+        let (Some(dir), Ok(root)) = (
+            std::env::var_os("BABOON_APP_SHOTS"),
+            std::env::var("BLAM_TEST_H3EK"),
+        ) else {
+            return;
+        };
+        let root = std::path::PathBuf::from(root.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let dir = std::path::PathBuf::from(dir);
+        let mut h = Harness::recording();
+        h.frame(Vec::new());
+        let folder = "objects/weapons/rifle/assault_rifle";
+        let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, folder);
+        let mut path = root.clone();
+        for part in folder.split('/') {
+            path.push(part);
+        }
+        path.push("assault_rifle.weapon");
+        let bytes = std::fs::read(&path).expect("read the weapon");
+        let shipped = TagFile::read_from_bytes(&bytes).expect("parse the weapon");
+        let mut edited = TagFile::read_from_bytes(&bytes).expect("parse the weapon");
+        let mut dirty = Dirty::default();
+        for (field, value) in [
+            ("magazines[0]/rounds loaded maximum", "36"),
+            ("magazines[0]/rounds total initial", "200"),
+            ("magazines[0]/flags", "3"),
+            ("barrels[0]/shots per fire", "2"),
+            ("barrels[0]/error angle", "1.5"),
+        ] {
+            let applied = crate::core::document::apply::apply_pending_edits(
+                &mut edited,
+                vec![PendingFieldEdit {
+                    path: field.to_owned(),
+                    input: value.to_owned(),
+                }],
+                &mut dirty,
+            );
+            eprintln!("{field}: {:?}", applied.status);
+        }
+        fn blocks(st: blam_tags::TagStruct<'_>, path: &str, out: &mut Vec<(String, usize)>) {
+            for field in st.fields_all() {
+                let here = crate::core::document::value::append_field_path(path, field.name());
+                if let Some(block) = field.as_block() {
+                    out.push((here, block.len()));
+                } else if let Some(inner) = field.as_struct() {
+                    blocks(inner, &here, out);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        blocks(edited.root(), "", &mut found);
+        eprintln!("{found:?}");
+        let path_of = |name: &str| {
+            found
+                .iter()
+                .find(|(path, len)| path.rsplit('/').next() == Some(name) && *len > 1)
+                .map(|(path, _)| path.clone())
+        };
+        let mut ops = vec![BlockOp {
+            path: "barrels".to_owned(),
+            kind: BlockOpKind::Duplicate(0),
+        }];
+        if let Some(path) = path_of("attachments") {
+            ops.push(BlockOp {
+                path,
+                kind: BlockOpKind::Delete(0),
+            });
+        }
+        if let Some(path) = path_of("first person") {
+            ops.push(BlockOp {
+                path,
+                kind: BlockOpKind::Reorder { order: vec![1, 0] },
+            });
+        }
+        for op in ops {
+            let status = crate::core::document::apply::apply_block_ops(&mut edited, vec![op], &mut dirty);
+            eprintln!("{status:?}");
+        }
+        let results =
+            crate::app::compare::tag_compare::comparison_results_with_missing(
+                Some(&shipped),
+                Some(&edited),
+                &h.app.model.kits[h.app.model.active].names,
+            );
+        eprintln!("{}", results.tree.copy_text("Before", "After"));
+        let kit = h.app.model.kits[h.app.model.active].id;
+        let key = entries
+            .iter()
+            .find(|entry| entry.display_path.ends_with("assault_rifle.weapon"))
+            .map(|entry| entry.key.clone())
+            .unwrap_or_default();
+        h.app.dialogs.open(TagDiffState {
+            kit,
+            a_key: key,
+            source: TagCompareSource::File,
+            b_kit: None,
+            b_key: None,
+            b_path: None,
+            comparison_kit_root: None,
+            git_history: Default::default(),
+            error: None,
+            view: Default::default(),
+            results: Some(results.clone()),
+            git_pending: None,
+        });
+        for _ in 0..6 {
+            h.frame(Vec::new());
+        }
+        h.shoot(&dir.join("app_compare_collapsed.png"));
+        if let Some(state) = h.app.dialogs.get_mut::<TagDiffState>() {
+            state.view.expanded.extend(results.tree.collapsible_entries());
+        }
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        h.shoot(&dir.join("app_compare_expanded.png"));
+        crate::app::ui_kit::style::with_built_in(crate::app::ui_kit::themes::BuiltIn::Dark, || {
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            h.shoot(&dir.join("app_compare_expanded_dark.png"));
+        });
+        // Only the added barrel open: its own blocks, named after barrels.
+        if let Some(state) = h.app.dialogs.get_mut::<TagDiffState>() {
+            state.view.expanded.clear();
+            use crate::app::compare::DiffNode;
+            let barrel = results.tree.nodes.iter().find_map(|node| match node {
+                DiffNode::Group(group) if group.label == "barrels" => group.children.iter().find_map(|child| match child {
+                    DiffNode::Entry(entry) => Some(entry.id),
+                    _ => None,
+                }),
+                _ => None,
+            });
+            state.view.expanded.extend(barrel);
+        }
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        // Scrolled to the barrel, which opens below the window's edge.
+        let over_list = egui::pos2(330.0, 600.0);
+        h.frame(vec![egui::Event::PointerMoved(over_list)]);
+        for _ in 0..12 {
+            h.frame(vec![egui::Event::MouseWheel {
+                source: egui::MouseWheelSource::Unknown,
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -150.0),
+                modifiers: egui::Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+            }]);
+        }
+        for _ in 0..4 {
+            h.frame(Vec::new());
+        }
+        h.shoot(&dir.join("app_compare_nested_blocks.png"));
+    }
+
     /// A real model's preview notes every tag file its jobs read, its
     /// shaders and bitmaps among them: what a save or the folder watch checks
     /// to reload it. Reads the kit only. With `BLAM_TEST_H3EK` naming the
@@ -10366,6 +10647,16 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+        // BABOON_SHOT_POSE turns Pose mode on, for its strip of tools.
+        if std::env::var_os("BABOON_SHOT_POSE").is_some() {
+            let id = h.app.model.kits[h.app.model.active].id;
+            let state = h.app.views[id].caches.model_previews.get_mut(&key).unwrap();
+            state.pose.on = true;
+            for _ in 0..30 {
+                h.frame(Vec::new());
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         h.shoot(&dir.join(format!("model_{theme}.png")));
         // BABOON_SHOT_CLIP names an animation to play, by part of its name,
         // for a shot of the Animation Player's scrubber.
@@ -10531,11 +10822,13 @@ mod tests {
                 status: "M".to_owned(),
                 path: "tags/objects/weapons/rifle/rifle.biped".to_owned(),
                 group_tag: u32::from_be_bytes(*b"bipd"),
+                from: None,
             },
             GitReviewFile {
                 status: "?".to_owned(),
                 path: "tags/levels/smoke/smoke.scenario".to_owned(),
                 group_tag: u32::from_be_bytes(*b"scnr"),
+                from: None,
             },
         ];
         state.local_files = state.files.clone();
@@ -11200,6 +11493,227 @@ mod tests {
         }
     }
 
+
+    /// Typing in Find over a tag too large to search within a frame: the
+    /// keystroke's frame doesn't wait for the search, the counter says
+    /// Searching... meanwhile, and once the results are in, the first match
+    /// is revealed, as it is at once in a small tag.
+    #[test]
+    fn find_searches_a_large_tag_over_frames_and_reveals_the_first_match() {
+        let mut h = Harness::new();
+        let tag = fixture::new_tag("scenario");
+        pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
+        let key = fixture::open_document(&mut h.app, SCENARIO, tag);
+        settle(&mut h, 3);
+        // Stopping at every chance: too large for a frame, on any machine.
+        h.app.search.find.slice = Some(Duration::ZERO);
+        h.app.open_find();
+        settle(&mut h, 2);
+        h.frame(vec![egui::Event::Text("0".to_owned())]);
+        assert_eq!(h.app.search.find.query, "0");
+        assert!(h.app.search.find.run.is_some(), "still searching after the keystroke's frame");
+        h.frame(Vec::new());
+        assert!(h.painted.iter().any(|text| text == "Searching\u{2026}"), "{:?}", h.painted);
+        let mut frames = 0;
+        while h.app.search.find.busy() {
+            frames += 1;
+            assert!(frames < 5_000, "the search moves forward");
+            h.frame(Vec::new());
+        }
+        assert!(frames > 10, "searched over many frames ({frames})");
+        let first = h.app.search.find.occurrences.first().expect("matches").clone();
+        assert_eq!(h.app.search.find.active, Some(0));
+        let nav = h.app.references.field_nav.as_ref().expect("the first match is revealed");
+        assert_eq!((nav.tag_key.as_str(), nav.field_path.as_str()), (key.as_str(), first.field_path.as_str()));
+        assert!(h.app.search.find.slow_search, "the next search waits for a pause in typing");
+        // Typing more narrows those results, and going back recalls them:
+        // neither walks the tag again.
+        let zeros = h.app.search.find.occurrences.len();
+        h.frame(vec![egui::Event::Text(".".to_owned())]);
+        assert_eq!(h.app.search.find.query, "0.");
+        assert!(h.app.search.find.run.is_none(), "narrowed at once");
+        assert!(h.app.search.find.occurrences.iter().all(|hit| &hit.text[hit.range.clone()] == "0."));
+        h.frame(vec![egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(h.app.search.find.query, "0");
+        assert!(h.app.search.find.run.is_none(), "recalled at once");
+        assert_eq!(h.app.search.find.occurrences.len(), zeros);
+        // Anything else walks again, once typing pauses.
+        h.app.search.find.match_case = true;
+        h.frame(Vec::new());
+        let now = h.ctx.input(|input| input.time);
+        let run = h.app.search.find.run.as_ref().expect("the next search is waiting");
+        assert!(run.start_at > now && run.slices == 0, "it waits for typing to pause");
+    }
+
+    /// While typing, Find keeps only the first matches, and the counter
+    /// says there are more; stepping through them searches for the rest,
+    /// keeping the step's match active.
+    #[test]
+    fn find_keeps_the_first_matches_while_typing_and_the_rest_on_enter() {
+        let mut h = Harness::new();
+        let tag = fixture::new_tag("scenario");
+        pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
+        fixture::open_document(&mut h.app, SCENARIO, tag);
+        settle(&mut h, 3);
+        h.app.search.find.typing_limit = Some(3);
+        h.app.open_find();
+        settle(&mut h, 2);
+        h.frame(vec![egui::Event::Text("0".to_owned())]);
+        frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
+        assert_eq!(h.app.search.find.occurrences.len(), 3);
+        assert!(h.app.search.find.capped);
+        h.frame(Vec::new());
+        assert!(h.painted.iter().any(|text| text == "1/3+"), "{:?}", h.painted);
+        let first = h.app.search.find.occurrences.clone();
+        h.frame(vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(h.app.search.find.full_results, "Enter asks for every match");
+        h.frame(Vec::new());
+        frames_until(&mut h, "every match", |h| !h.app.search.find.busy());
+        let find = &h.app.search.find;
+        assert!(!find.capped && find.occurrences.len() > 3, "{} {}", find.capped, find.occurrences.len());
+        assert_eq!(find.occurrences[..3], first[..]);
+        assert_eq!(find.active, Some(1), "still on the match stepped to");
+    }
+
+    /// While Find's box holds text, the tag pane's scroll bar marks where
+    /// its matches are, the active one in its own colour; not while Find
+    /// filters the fields, nor once it closes.
+    #[test]
+    fn find_marks_its_matches_along_the_tag_scroll_bar() {
+        let mut h = Harness::recording();
+        let tag = fixture::new_tag("scenario");
+        pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
+        fixture::open_document(&mut h.app, SCENARIO, tag);
+        settle(&mut h, 3);
+        let marks = |h: &Harness, color: egui::Color32| -> Vec<egui::Rect> {
+            h.recording.as_ref().unwrap().shapes.iter().filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.fill == color && rect.rect.height() > 0.0 => Some(rect.rect),
+                _ => None,
+            }).collect()
+        };
+        assert!(marks(&h, search_match_bg()).is_empty(), "no marks before Find");
+        h.app.open_find();
+        settle(&mut h, 2);
+        h.frame(vec![egui::Event::Text("name".to_owned())]);
+        frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
+        assert!(!h.app.search.find.occurrences.is_empty(), "matches to mark");
+        settle(&mut h, 3);
+        let found = marks(&h, search_match_bg());
+        let bar = h.ctx.global_style().spacing.scroll.bar_width;
+        assert!(!found.is_empty(), "marks drawn");
+        for mark in &found {
+            assert_eq!(mark.width(), bar, "marks span the bar");
+            assert!(mark.height() >= 2.0, "marks are at least two points tall: {mark:?}");
+        }
+        let right = found[0].right();
+        assert!(found.iter().all(|mark| mark.right() == right), "all on one bar");
+        let active = marks(&h, search_active_match_bg());
+        assert_eq!(active.len(), 1, "the active match: {active:?}");
+        assert_eq!(active[0].right(), right);
+
+        h.app.search.find.filter_results = true;
+        settle(&mut h, 3);
+        assert!(marks(&h, search_match_bg()).iter().all(|mark| mark.right() != right), "none while filtering");
+        h.app.search.find.filter_results = false;
+        settle(&mut h, 3);
+        assert!(!marks(&h, search_match_bg()).is_empty());
+        h.app.search.find.close();
+        settle(&mut h, 3);
+        assert!(marks(&h, search_match_bg()).iter().all(|mark| mark.right() != right), "none once Find closes");
+    }
+
+    /// How Find feels on a large scenario: frame times with Find closed,
+    /// open and showing matches, and for each keystroke of a query, its own
+    /// frame, the slowest frame until its results are in, and how long they
+    /// took. `BLAM_TEST_H3EK` names an H3EK `tags` folder; the scenario is
+    /// 100_citadel's (3.5 million fields).
+    #[test]
+    #[ignore = "a timing probe; run with BLAM_TEST_H3EK and --nocapture"]
+    fn probe_find_on_a_large_scenario() {
+        let Ok(root) = std::env::var("BLAM_TEST_H3EK") else { return; };
+        let root = std::path::PathBuf::from(root);
+        let mut h = Harness::new();
+        h.frame(Vec::new());
+        let entries = install_kit_subtree(&mut h, &root, GameId::Halo3, "levels/solo/100_citadel");
+        let key = entries
+            .iter()
+            .find(|entry| entry.display_path.ends_with("100_citadel.scenario"))
+            .expect("100_citadel.scenario")
+            .key
+            .clone();
+        h.app.select_entry(key.clone(), h.ctx.clone());
+        frames_until(&mut h, "the scenario", |h| {
+            h.app.model.kits[h.app.model.active].parsed_tags.contains_key(&key)
+        });
+        settle(&mut h, 30);
+        let frames = |h: &mut Harness| -> Vec<Duration> {
+            (0..5).map(|_| h.frame(Vec::new()).total()).collect()
+        };
+        eprintln!("Find closed: {:?}", frames(&mut h));
+        h.app.open_find();
+        settle(&mut h, 2);
+        eprintln!("Find open, empty: {:?}", frames(&mut h));
+        // One input, then frames until Find has settled on its results.
+        let press = |h: &mut Harness, event: egui::Event| {
+            let started = std::time::Instant::now();
+            let own = h.frame(vec![event]).total();
+            let mut slowest = Duration::ZERO;
+            let deadline = started + Duration::from_secs(60);
+            // At least one frame: a command takes effect in the next.
+            loop {
+                assert!(std::time::Instant::now() < deadline, "Find never settled");
+                slowest = slowest.max(h.frame(Vec::new()).total());
+                if !h.app.search.find.busy() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            eprintln!(
+                "{:>8?}: own frame {own:>10.1?}, slowest after {slowest:>10.1?}, results in {:>10.1?}, {}{} matches",
+                h.app.search.find.query,
+                started.elapsed(),
+                h.app.search.find.occurrences.len(),
+                if h.app.search.find.capped { "+" } else { "" }
+            );
+        };
+        for letter in ["m", "a", "r", "i", "n", "e"] {
+            press(&mut h, egui::Event::Text(letter.to_owned()));
+        }
+        eprintln!("showing matches: {:?}", frames(&mut h));
+        let backspace = || egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for _ in 0..6 {
+            press(&mut h, backspace());
+        }
+        press(&mut h, egui::Event::Text("a".to_owned()));
+        eprintln!("showing \"a\": {:?}", frames(&mut h));
+        eprint!("Enter, every match: ");
+        press(&mut h, egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        eprintln!("showing every \"a\": {:?}", frames(&mut h));
+    }
 
     /// `BABOON_APP_SHOTS` shots of the theme with `BABOON_SHOT_TAG` open.
     #[cfg(any(target_os = "macos", windows))]

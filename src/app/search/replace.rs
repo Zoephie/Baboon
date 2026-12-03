@@ -165,7 +165,7 @@ impl Baboon {
             replacement: "replacement".to_owned(),
             hits: vec![FindOccurrence {
                 tag_key: "smoke".to_owned(), field_path: "locked".to_owned(),
-                kind: FindTargetKind::Value, text: "match".to_owned(), range: 0..5,
+                kind: FindTargetKind::Value, text: "match".into(), range: 0..5,
             }],
             documents: Vec::new(), locked_fields: 1, all,
         }});
@@ -508,7 +508,7 @@ impl Baboon {
                                 let current = candidate.root().field_path(&hit.field_path).and_then(|field| field.value())
                                     .map(|value| format_foundation_scalar_value(self.model.names(), &value))
                                     .ok_or("The field is no longer editable.")?;
-                                if current != hit.text { return Err("Search results changed. Run Find again.".to_owned()); }
+                                if *current != *hit.text { return Err("Search results changed. Run Find again.".to_owned()); }
                                 let input = replace_ranges(&current, group, &replacement)?;
                                 crate::core::document::apply::apply_field_edit(candidate, &hit.field_path, &input)?;
                             }
@@ -523,7 +523,7 @@ impl Baboon {
                                     FindTargetKind::StringText { language, .. } => strings::format_shown(entry.texts.get(language).and_then(Option::as_deref).unwrap_or_default(), &syntax),
                                     _ => unreachable!(),
                                 };
-                                if current != hit.text { return Err("Search results changed. Run Find again.".to_owned()); }
+                                if *current != *hit.text { return Err("Search results changed. Run Find again.".to_owned()); }
                                 let input = replace_ranges(&current, group, &replacement)?;
                                 edits.push(match hit.kind {
                                     FindTargetKind::StringId(_) => {
@@ -644,7 +644,7 @@ impl Baboon {
                 hit.range = (end + hit.range.start - previous.range.end)..(end + hit.range.end - previous.range.end);
             }
             if text.get(hit.range.clone()) != hit.text.get(old_range) { return None; }
-            hit.text = text.clone();
+            hit.text = text.as_str().into();
             Some(hit)
         }).collect();
         self.finish_find_refresh(ctx, None);

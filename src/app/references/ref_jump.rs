@@ -478,7 +478,7 @@ mod tests {
             tag_key: key.clone(),
             field_path: "model".to_owned(),
             kind: crate::app::search::FindTargetKind::Label,
-            text: "model".to_owned(),
+            text: "model".into(),
             range: 0..5,
         };
         app.search.pending_find_jump = Some((found_in, hit));

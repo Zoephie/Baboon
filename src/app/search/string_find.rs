@@ -63,7 +63,7 @@ pub(in crate::app) fn collect_string_find_occurrences(
                     tag_key: context.tag_key.clone(),
                     field_path: String::new(),
                     kind: FindTargetKind::StringId(index),
-                    text: id.clone(),
+                    text: id.as_str().into(),
                     range,
                 });
             }
@@ -89,7 +89,7 @@ pub(in crate::app) fn collect_string_find_occurrences(
                     tag_key: context.tag_key.clone(),
                     field_path: String::new(),
                     kind: FindTargetKind::StringText { index, language },
-                    text: shown.clone(),
+                    text: shown.as_str().into(),
                     range,
                 });
             }
@@ -230,9 +230,9 @@ impl Baboon {
                 }
                 _ => return false,
             };
-            if hit.text != text {
+            if *hit.text != *text {
                 // Keep the captured row navigable, without an obsolete range.
-                hit.text = text;
+                hit.text = text.into();
                 hit.range = 0..0;
             }
             true

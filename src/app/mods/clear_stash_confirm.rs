@@ -19,12 +19,14 @@ impl Dialog for ClearStashConfirm {
         let mut cancel = false;
         egui::Window::new("Clear unsaved modifications?")
             .id(egui::Id::unique("clear_stash_confirm"))
-            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 520.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_icon_window_header(ui, "Clear unsaved modifications?", ButtonIcon::Reset, &mut open);
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new(
                         "Every tag in this workspace goes back to the way the game ships it.",

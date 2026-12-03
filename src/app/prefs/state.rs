@@ -509,6 +509,10 @@ pub(in crate::app) struct GuiPrefs {
     pub(in crate::app) show_block_sizes: bool,
     pub(in crate::app) string_list_checkboxes: bool,
     pub(in crate::app) string_list_wrap_text: bool,
+    /// Shader pages show the Classic grid (Default and Override columns)
+    /// rather than the Simplified one (a single Value column). The Material
+    /// Editor is always Simplified.
+    pub(in crate::app) shader_grid_classic: bool,
     /// Show angle fields in degrees, as Guerilla does, rather than the
     /// radians they hold on disk. Default on: it is what every other Halo
     /// tool shows, and what the field names themselves claim.
@@ -621,6 +625,7 @@ impl Clone for GuiPrefs {
             show_block_sizes: self.show_block_sizes.clone(),
             string_list_checkboxes: self.string_list_checkboxes.clone(),
             string_list_wrap_text: self.string_list_wrap_text.clone(),
+            shader_grid_classic: self.shader_grid_classic.clone(),
             angles_in_degrees: self.angles_in_degrees.clone(),
             scroll_to_cycle_dropdowns: self.scroll_to_cycle_dropdowns.clone(),
             confirm_container_overwrite: self.confirm_container_overwrite.clone(),
@@ -716,6 +721,7 @@ impl Default for GuiPrefs {
             show_block_sizes: false,
             string_list_checkboxes: false,
             string_list_wrap_text: false,
+            shader_grid_classic: false,
             angles_in_degrees: true,
             scroll_to_cycle_dropdowns: true,
             confirm_container_overwrite: true,
