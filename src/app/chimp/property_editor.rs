@@ -607,6 +607,8 @@ fn draw_chimp_integer(
         other => other,
     };
     match ty {
+        // `u64` does not fit the `i64` the value is held in, so it is edited through
+        // its bit pattern and left unclamped.
         Some(PropertyType::UInt64) => {
             let mut unsigned = *value as u64;
             let changed = ui.add(egui::DragValue::new(&mut unsigned)).changed();
@@ -615,26 +617,44 @@ fn draw_chimp_integer(
             }
             changed
         }
-        Some(PropertyType::UInt32) => ui
-            .add(egui::DragValue::new(value).range(0..=u32::MAX as i64))
-            .changed(),
-        Some(PropertyType::UInt16) => ui
-            .add(egui::DragValue::new(value).range(0..=u16::MAX as i64))
-            .changed(),
-        Some(PropertyType::Int8) => ui
-            .add(egui::DragValue::new(value).range(i8::MIN as i64..=i8::MAX as i64))
-            .changed(),
-        Some(PropertyType::Int16) => ui
-            .add(egui::DragValue::new(value).range(i16::MIN as i64..=i16::MAX as i64))
-            .changed(),
-        Some(PropertyType::Int) => ui
-            .add(egui::DragValue::new(value).range(i32::MIN as i64..=i32::MAX as i64))
-            .changed(),
-        Some(PropertyType::Byte { .. }) => ui
-            .add(egui::DragValue::new(value).range(0..=u8::MAX as i64))
-            .changed(),
-        _ => ui.add(egui::DragValue::new(value)).changed(),
+        declared => {
+            let Some(bounds) = integer_bounds(declared) else {
+                return ui.add(egui::DragValue::new(value)).changed();
+            };
+            let mut dragged = *value;
+            let changed = ui.add(egui::DragValue::new(&mut dragged)).changed();
+            if !changed {
+                return false;
+            }
+            // Clamp what the user moved, and only that. The row used to pass
+            // `.range(...)` to egui, which clamps the value it is *shown* with and
+            // reports the clamp as an edit — so a stored -1 that the engine had read
+            // back as 255 (the unsigned Int8 read, E03d-01) was rewritten to 127 and
+            // marked the package dirty by drawing the row. A value outside its
+            // declared width that nobody touches now round-trips as the file holds it.
+            *value = dragged.clamp(bounds.0, bounds.1);
+            true
+        }
     }
+}
+
+/// The value range a declared integer type fits, `None` for anything that should
+/// be edited free-hand.
+///
+/// `Byte` is unsigned — UE's `FByteProperty` really is a byte — while `Int8` and
+/// `Int16` are signed at the same widths. That distinction is exactly what the
+/// engine's reader had wrong, and the row's clamp turned the wrong read into a
+/// wrong *write*.
+fn integer_bounds(ty: Option<&PropertyType>) -> Option<(i64, i64)> {
+    Some(match ty? {
+        PropertyType::Int8 => (i8::MIN as i64, i8::MAX as i64),
+        PropertyType::Int16 => (i16::MIN as i64, i16::MAX as i64),
+        PropertyType::Int => (i32::MIN as i64, i32::MAX as i64),
+        PropertyType::UInt16 => (0, u16::MAX as i64),
+        PropertyType::UInt32 => (0, u32::MAX as i64),
+        PropertyType::Byte { .. } => (0, u8::MAX as i64),
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1928,6 +1948,44 @@ fn draw_chimp_hand_written(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    /// The row's bounds, and the fact that an out-of-range value nobody touched is
+    /// left alone.
+    ///
+    /// `Int8` and `Int16` are signed at the same widths as their unsigned twins, so
+    /// a stored -1 arrives as -1 (the engine's reader had it as 255/65535). The old
+    /// row handed egui a `.range()` and so *clamped on draw*: it rewrote that value
+    /// to the boundary, reported the clamp as an edit, and marked the package dirty
+    /// with a number the file never held — the user-visible half of WP12b-01.
+    #[test]
+    fn an_untouched_integer_row_does_not_reach_for_the_declared_bounds() {
+        assert_eq!(
+            integer_bounds(Some(&PropertyType::Int8)),
+            Some((i8::MIN as i64, i8::MAX as i64))
+        );
+        assert_eq!(
+            integer_bounds(Some(&PropertyType::Int16)),
+            Some((i16::MIN as i64, i16::MAX as i64))
+        );
+        assert_eq!(
+            integer_bounds(Some(&PropertyType::Byte { enum_name: None })),
+            Some((0, u8::MAX as i64)),
+            "a byte really is unsigned"
+        );
+        assert_eq!(integer_bounds(Some(&PropertyType::UInt64)), None);
+        assert_eq!(integer_bounds(Some(&PropertyType::Float)), None);
+        assert_eq!(integer_bounds(None), None);
+
+        let signed = integer_bounds(Some(&PropertyType::Int8)).expect("Int8 has bounds");
+        assert_eq!(
+            (-1i64).clamp(signed.0, signed.1),
+            -1,
+            "a signed -1 is inside an Int8: it must not be moved to the boundary",
+        );
+        // A user edit past the width is still clamped to what the format can hold.
+        assert_eq!(300i64.clamp(signed.0, signed.1), i8::MAX as i64);
+    }
     use blam_tags::iostore::object::value::FName;
     use blam_tags::iostore::package::name_map::{EMappedNameType, FNameMap};
 
@@ -2243,6 +2301,32 @@ mod tests {
         }
         let (_, values) = synthetic_enum(&editor.usmap);
         assert!(editor.shows(&format!("{} ({})", values[1].1, values[1].0)));
+    }
+
+    /// Drawing a row is not editing it, whatever the value holds.
+    ///
+    /// `Bytes` is an `Int8` holding -1, which is what a shipped `0xFF` byte decodes
+    /// to now that the width is read signed (E03d-01). It used to decode as 255,
+    /// and the row passed egui a `.range(i8::MIN..=i8::MAX)` — a `DragValue` clamps
+    /// the value it is *shown* with, so drawing the row rewrote 255 to 127, counted
+    /// that clamp as an edit, and marked the package dirty with a number the file
+    /// never held. That is the user-visible half of WP12b-01: an unsigned read
+    /// upstream, and a draw that edited downstream.
+    #[test]
+    fn drawing_a_narrow_integer_row_shows_the_value_without_rewriting_it() {
+        let mut editor = Editor::new();
+
+        let changed = editor.act(|frames, draw| {
+            frames.frame(Vec::new(), draw);
+            frames.frame(Vec::new(), draw);
+        });
+
+        assert!(!changed, "drawing the row reported an edit");
+        assert!(
+            matches!(editor.value("Bytes"), PropValue::Int(-1)),
+            "the row moved a signed byte to its declared boundary: {:?}",
+            editor.value("Bytes"),
+        );
     }
 
     /// Scalars edit in place: bool, int (clamped to its declared width),

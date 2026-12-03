@@ -122,9 +122,9 @@ pub(super) const THING: &str = "/Game/Test/Thing";
 pub(super) const OTHER: &str = "/Game/Test/Other";
 
 /// The synthetic class's properties, in schema order.
-pub(super) const SYNTHETIC_PROPERTIES: [&str; 14] = [
+pub(super) const SYNTHETIC_PROPERTIES: [&str; 15] = [
     "Count", "Scale", "Enabled", "Label", "Tag", "Values", "Lookup", "Unique", "Maybe", "Mode",
-    "Target", "Inner", "Spare", "Later",
+    "Target", "Inner", "Spare", "Later", "Bytes",
 ];
 
 /// The USMAP key a package import of the synthetic class resolves to: what
@@ -185,6 +185,8 @@ pub(super) fn synthetic_usmap() -> Usmap {
         PropertyType::Struct(SYNTHETIC_INNER.to_owned()),
         PropertyType::Int,
         PropertyType::Optional(Box::new(PropertyType::Int)),
+        // A signed byte, for the row that must not clamp what it is only showing.
+        PropertyType::Int8,
     ];
     usmap.register_struct(
         &synthetic_class_key(),
@@ -217,7 +219,9 @@ fn synthetic_entry(
 }
 
 /// `Thing`'s property block: every property but `Spare` present with a
-/// distinct non-zero value, and `Later` an unset optional.
+/// distinct non-zero value, `Later` an unset optional, and `Bytes` an `Int8`
+/// holding -1 — the shape a shipped `0xFF` byte decodes to now that the width is
+/// read signed, and the value the row used to clamp away.
 fn synthetic_thing_block(usmap: &Usmap, tag: FName) -> PropertyBlock {
     use blam_tags::iostore::object::value::{BlockLayout, FStr};
     let (_, enum_values) = synthetic_enum(usmap);
@@ -257,6 +261,9 @@ fn synthetic_thing_block(usmap: &Usmap, tag: FName) -> PropertyBlock {
     // `Spare` (12) is left out for "Add omitted property"; `Later` is present
     // but unset.
     entries.push(synthetic_entry(&SYNTHETIC_PROPERTIES, 13, PropValue::Unset));
+    // -1 in an `Int8`: the value a shipped byte `0xFF` now decodes to. It used to
+    // arrive as 255, which is the number the row then clamped.
+    entries.push(synthetic_entry(&SYNTHETIC_PROPERTIES, 14, PropValue::Int(-1)));
     PropertyBlock {
         entries,
         layout: BlockLayout::Unversioned {
