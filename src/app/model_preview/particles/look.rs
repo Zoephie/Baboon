@@ -522,3 +522,53 @@ pub(super) fn used_states_of(properties: &[ParticleProperty]) -> u32 {
         .iter()
         .fold(0, |used, property| used | property.used_states())
 }
+
+#[cfg(test)]
+impl ParticleLook {
+    /// A `.particle` with nothing configured: enough for a test that steps a system and asks
+    /// what the frame's function values did to it, and nothing else -- it draws no quad, has
+    /// no bitmap and reads no property beyond a constant. There is no such thing as a default
+    /// look in a real tag, which is why this is `for_test` rather than `Default`.
+    pub(crate) fn for_test() -> Self {
+        let property = || ParticleProperty::fixed(1.0).expect("a constant property");
+        Self {
+            dies_at_rest: false,
+            still_moves: false,
+            billboard: Billboard::ScreenFacing,
+            flip_u: false,
+            flip_v: false,
+            random_rotation: false,
+            intensity_fades: false,
+            one_shot: false,
+            backwards: false,
+            attachments: Vec::new(),
+            any_attachments: false,
+            carried_systems: None,
+            death_scaled_by_speed: false,
+            model: None,
+            vertical: false,
+            dies_on_ground: false,
+            tint_from_lightmap: false,
+            double_sided: false,
+            edge_fade: None,
+            blur_aspect: None,
+            curvature: 1.0,
+            corner: [0.0; 4],
+            frames: Vec::new(),
+            sequences: Vec::new(),
+            aspect: property(),
+            color: property(),
+            intensity: property(),
+            alpha: property(),
+            frame: property(),
+            rate: property(),
+            palette: property(),
+            shader: Arc::new(SpriteShader::blank()),
+            material: None,
+            exposed: false,
+            later_look: false,
+            cheap: false,
+            used_states: 0,
+        }
+    }
+}

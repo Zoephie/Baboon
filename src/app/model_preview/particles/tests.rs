@@ -920,6 +920,101 @@ fn reachs_volumes_fill_their_boxes_and_a_plane_heads_along_x() {
     assert_ne!(heading, place, "volume velocities are random");
 }
 
+/// A system's function values are read once per system per frame. `advance` asked the frame
+/// again inside its step loop, and a field that has just reset replays its `PRE_ROLL` -- 6.0 s
+/// at 1/60 = 360 steps -- so the first frame of a preview asked the same question 360 times per
+/// system, each answer a scan of the objects attached to the frame (the audit's WP19b-01:
+/// WP13a-03 removed the copy of the map, this removes the repeated read).
+#[test]
+fn a_system_step_reads_the_frames_values_once_per_system() {
+    use super::super::frame_steps;
+    use super::rules::PRE_ROLL;
+    use std::cell::Cell;
+
+    // `test_emitter` holds every property at 0, which is no spawn rate at all; this one emits.
+    let emitter = || {
+        Arc::new(Emitter {
+            rate: ParticleProperty::fixed(60.0).unwrap(),
+            ..test_emitter(EmissionShape::Sprayer)
+        })
+    };
+    let systems: Vec<Arc<ParticleSystem>> = vec![
+        Arc::new(ParticleSystem::for_test(0, "speed", vec![emitter()])),
+        Arc::new(ParticleSystem::for_test(1, "", vec![emitter()])),
+    ];
+    let mut values = FunctionValues::new();
+    values.insert("speed".to_owned(), 2.0);
+
+    let asks = Cell::new(0usize);
+    let mut onsets = EffectOnsets::default();
+    let mut field = ParticleField::default();
+    field.advance(
+        &systems,
+        |_object| {
+            asks.set(asks.get() + 1);
+            Some(&values)
+        },
+        &mut onsets,
+        None,
+        [0.0; 3],
+        -1.0,
+        0.5,
+    );
+    let steps = frame_steps(0.5 - PRE_ROLL, 0.5).count();
+    assert!(
+        steps > 300,
+        "a reset is meant to replay its pre-roll; this one stepped {steps}, so the count below \
+         would prove nothing whatever"
+    );
+    assert_eq!(
+        asks.get(),
+        systems.len(),
+        "one frame of {} systems asked the frame for its values {} times across {steps} steps",
+        systems.len(),
+        asks.get()
+    );
+
+    // A read, not a skip: what the frame's values say decides whether the system that names a
+    // function spawns at all -- `system_state` reads 0.0 for a name the frame cannot answer and
+    // calls it off -- while the system that names nothing runs either way.
+    let made = |field: &ParticleField, system: usize| -> usize {
+        field.running[system].iter().map(|run| run.particles.len()).sum()
+    };
+    assert!(made(&field, 0) > 0, "the scaled system made nothing");
+    let mut blank = ParticleField::default();
+    let mut onsets = EffectOnsets::default();
+    blank.advance(&systems, |_| None, &mut onsets, None, [0.0; 3], -1.0, 0.5);
+    assert_eq!(
+        made(&blank, 0),
+        0,
+        "a system whose function the frame does not have spawned anyway, so nothing was reading it"
+    );
+    assert!(made(&blank, 1) > 0, "and the system that names no function stopped running");
+
+    // A steady frame, one step, reads the same once a system -- and the second frame of the
+    // same field does too.
+    let asks = Cell::new(0usize);
+    field.advance(
+        &systems,
+        |_object| {
+            asks.set(asks.get() + 1);
+            Some(&values)
+        },
+        &mut onsets,
+        None,
+        [0.0; 3],
+        -1.0 + 1.0 / 60.0,
+        0.5 + 1.0 / 60.0,
+    );
+    assert_eq!(
+        asks.get(),
+        systems.len(),
+        "a later frame asked {} times for {} systems",
+        asks.get(),
+        systems.len()
+    );
+}
+
 /// An emitter with nothing but `shape`, for what reads its fields alone.
 fn test_emitter(shape: EmissionShape) -> Emitter {
     let fixed = || ParticleProperty::fixed(0.0).unwrap();

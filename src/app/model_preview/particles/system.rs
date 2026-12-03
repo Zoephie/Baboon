@@ -314,3 +314,43 @@ impl ParticleSystem {
 }
 
 attached!(ParticleSystem);
+
+#[cfg(test)]
+impl ParticleSystem {
+    /// A system at `object`, scaled by `scale_by`, running `emitters`: the shape a test steps
+    /// without reading a tag. See [`ParticleLook::for_test`] for what it leaves unconfigured.
+    pub(in crate::app::model_preview) fn for_test(
+        object: u8,
+        scale_by: &str,
+        emitters: Vec<Arc<Emitter>>,
+    ) -> Self {
+        Self {
+            node: 0,
+            position: [0.0; 3],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            only_under: None,
+            object,
+            scale_by: scale_by.to_owned(),
+            secondary_by: String::new(),
+            sort_bias: 0.0,
+            world: false,
+            location_seed: 0.0,
+            near_range: 0.0,
+            near_cutoff: 0.0,
+            times: Arc::new(EffectTimes::of_events(
+                &[([0.0; 2], [100.0; 2])],
+                true,
+            )),
+            event: 0,
+            look: Arc::new(ParticleLook::for_test()),
+            emitters,
+            attached: Vec::new(),
+            child: false,
+            world_oriented: false,
+            carried: Vec::new(),
+            hidden: false,
+            die_with_effect: false,
+            lod: None,
+        }
+    }
+}

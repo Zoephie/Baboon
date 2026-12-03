@@ -827,14 +827,18 @@ impl ParticleField {
             return;
         };
         let mut now = resume_point(now, time, PRE_ROLL);
+        // The frame's values, read once per system for the frame. The step loop below asked
+        // again for every step -- a question with the same answer 360 times over on a reset,
+        // since `function_values_of_object` scans the objects attached to the frame to find a
+        // map at all (the audit's WP19b-01).
+        let scopes: Vec<Option<&FunctionValues>> =
+            systems.iter().map(|system| values(system.object)).collect();
         // By the frame's clock, which the steps trail: a function that has
         // just come on must not read as having come on in their future.
         let onset_of: Vec<f32> = systems
             .iter()
-            .map(|system| {
-                let scope = values(system.object);
-                onsets.of(system.object, &system.scale_by, scope, time)
-            })
+            .zip(&scopes)
+            .map(|(system, scope)| onsets.of(system.object, &system.scale_by, *scope, time))
             .collect();
         for dt in frame_steps(now, time) {
             now += dt;
@@ -905,7 +909,7 @@ impl ParticleField {
                     self.instances[index] = runs;
                     continue;
                 }
-                let scope = values(system.object);
+                let scope = scopes[index];
                 let onset = onset_of[index];
                 let state = system_state_stepped(system, scope, now, dt, onset);
                 let (origin, axes) = location(system, bones);
