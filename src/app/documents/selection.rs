@@ -105,13 +105,49 @@ impl Baboon {
         };
         match result {
             Ok(tag) => {
-                if self.model.kits[index].open_tabs.iter().any(|tab| tab == &key) {
-                    self.model.kits[index]
-                        .parsed_tags
-                        .insert(key.clone(), TagDocument::clean(tag));
+                let open = self.model.kits[index].open_tabs.iter().any(|tab| tab == &key);
+                // Where the reimported file lives, so the document can be stamped
+                // with it: an un-stamped document stops being compared against the
+                // file, and every later outside change goes unnoticed. A container
+                // tag has no loose file, and keeps `None` as it did.
+                let disk = self
+                    .model
+                    .entry_for_key_in(index, &key)
+                    .and_then(|entry| match &entry.location {
+                        TagEntryLocation::LooseFile(path) => DiskStamp::of_file(path).ok(),
+                        _ => None,
+                    });
+                let dirty = self.model.kits[index]
+                    .parsed_tags
+                    .get(&key)
+                    .is_some_and(|doc| doc.dirty.is_set());
+                if open && dirty {
+                    // The tool rewrote the file; this document holds edits nobody
+                    // else has. Replacing it here deleted them without a word, so
+                    // the new file is offered the way every other outside change
+                    // is — the banner asks Reload from Disk or Keep My Edits — and
+                    // the document is left exactly as it was.
+                    if let Some(now) = disk {
+                        self.model.kits[index]
+                            .disk
+                            .notices
+                            .insert(key.clone(), DiskNotice::Changed(now));
+                    }
+                    self.model.status =
+                        "Bitmap reimported; the open copy has unsaved changes, so it was left alone"
+                            .to_owned();
+                } else if open {
+                    let mut document = TagDocument::clean(tag);
+                    document.disk = disk;
+                    self.model.kits[index].parsed_tags.insert(key.clone(), document);
+                    // The file now matches the document, so a notice left over from
+                    // the watcher would be asking about a change already taken.
+                    self.model.kits[index].disk.forget(&key);
                     self.views[self.model.kits[index].id].caches.bitmap_previews.remove(&key);
+                    self.model.status = "Bitmap reimported and reloaded".to_owned();
+                } else {
+                    self.model.status = "Bitmap reimported".to_owned();
                 }
-                self.model.status = "Bitmap reimported and reloaded".to_owned();
             }
             Err(error) => self.model.status = format!("Bitmap reimport failed: {error}"),
         }
@@ -140,6 +176,163 @@ mod tests {
         let line = &app.kit_tools.terminal.lines.last().expect("a terminal line").text;
         assert_eq!(line, "Could not load objects/broken.model: truncated");
         assert_eq!(app.model.status, *line);
+    }
+
+    /// A loose kit with one real tag file, so a document can be stamped with
+    /// something the watcher can compare against. Returns the app, the entry key,
+    /// and the file.
+    fn kit_with_one_tag(label: &str) -> (Baboon, String, std::path::PathBuf) {
+        use crate::core::bundled::locate_definitions_root;
+        use crate::core::game::GameId;
+
+        let root = std::env::temp_dir().join(format!(
+            "baboon-reimport-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ));
+        std::fs::create_dir_all(root.join("objects")).unwrap();
+        let file = root.join("objects/crate.model");
+        let tag = TagFile::new(locate_definitions_root().join("halo3_mcc/model.json")).expect("a tag");
+        tag.write_atomic(&file).expect("a file to reimport onto");
+
+        let game = GameId::Halo3;
+        let names = TagNameIndex::default();
+        let entries = crate::core::source::scan_folder_subtree_entries(&root, std::path::Path::new(""), &names).unwrap();
+        crate::core::source::save_entry_index(game.as_str(), &root, &entries).unwrap();
+        let entry = entries[0].clone();
+
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(LoadedSourceData {
+            label: "test".to_owned(),
+            source: crate::core::source::TagSource::LooseFolder {
+                root: root.clone(),
+                game: Some(game),
+                definitions_root: PathBuf::new(),
+            },
+            names: names.clone(),
+            game: Some(game),
+            entries: entries.clone(),
+            tree: TagTree::default(),
+            group_tree: TagTree::default(),
+            all_entries: entries.clone(),
+            reverse_dependencies: Some(ReverseDependencyIndex::default()),
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: false,
+            chosen_kit_layout: None,
+        });
+        app.kit_and_view(0).open_tag_pane(&entry.key);
+        (app, entry.key, file)
+    }
+
+    /// The same tag with its `render model` reference set, so the file it writes
+    /// differs from the one `kit_with_one_tag` laid down.
+    fn reimported(file: &std::path::Path) -> TagFile {
+        let mut tag = TagFile::new(
+            crate::core::bundled::locate_definitions_root().join("halo3_mcc/model.json"),
+        )
+        .expect("a tag");
+        crate::core::document::apply::apply_field_edit(&mut tag, "render model", "mode:objects/crate")
+            .expect("an edit to reimport");
+        tag.write_atomic(file).expect("the reimport writes the file");
+        tag
+    }
+
+    /// A reimport that lands on an open, edited document must not take the edits.
+    /// The tool has rewritten the file underneath, which is a change to answer —
+    /// not a reason to replace a document the user is working in.
+    #[test]
+    fn a_reimport_leaves_an_unsaved_open_bitmap_alone() {
+        let (mut app, key, file) = kit_with_one_tag("dirty");
+        let kit = app.model.kits[0].id;
+        let mut document = TagDocument::clean(
+            TagFile::new(crate::core::bundled::locate_definitions_root().join("halo3_mcc/model.json"))
+                .expect("a tag"),
+        );
+        document.dirty.touch();
+        document.disk = DiskStamp::of_file(&file).ok();
+        let before = document.tag.write_to_bytes().expect("the edited bytes");
+        app.model.kits[0].parsed_tags.insert(key.clone(), document);
+
+        let fresh = reimported(&file);
+        app.handle_bitmap_reimport_finished(kit, key.clone(), Ok(fresh));
+
+        // Everything the assertions need is in memory now, so the folder and the
+        // test's row in the entry index go first: a failing assert must not leave
+        // either behind.
+        let root = file.parent().unwrap().parent().unwrap().to_path_buf();
+        let _ = crate::core::source::remove_test_index_source(
+            crate::core::game::GameId::Halo3.as_str(),
+            &root,
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        let held = &app.model.kits[0].parsed_tags[&key];
+        assert!(held.dirty.is_set(), "the reimport dropped the unsaved state");
+        assert_eq!(
+            held.tag.write_to_bytes().expect("still the user's bytes"),
+            before,
+            "the reimport replaced the open document",
+        );
+        assert_eq!(
+            app.model.status,
+            "Bitmap reimported; the open copy has unsaved changes, so it was left alone"
+        );
+        let offered = matches!(
+            app.model.kits[0].disk.notices.get(&key),
+            Some(DiskNotice::Changed(_)),
+        );
+        assert!(offered, "the new file was not offered as a change");
+    }
+
+    /// A clean document is replaced, and the replacement is stamped with the file
+    /// it came from: an un-stamped document is never compared against disk again,
+    /// so every later outside change goes unnoticed.
+    #[test]
+    fn a_reimport_replaces_a_clean_bitmap_and_stamps_it() {
+        let (mut app, key, file) = kit_with_one_tag("clean");
+        let kit = app.model.kits[0].id;
+        let mut document = TagDocument::clean(
+            TagFile::new(crate::core::bundled::locate_definitions_root().join("halo3_mcc/model.json"))
+                .expect("a tag"),
+        );
+        // Stale on purpose: the reimport rewrote the file, and the new document
+        // has to carry the new stamp rather than this one.
+        let stale = DiskStamp::of_file(&file).ok();
+        document.disk = stale;
+        let replaced_id = document.id;
+        app.model.kits[0].parsed_tags.insert(key.clone(), document);
+        app.model.kits[0]
+            .disk
+            .notices
+            .insert(key.clone(), DiskNotice::Changed(stale.unwrap()));
+
+        let fresh = reimported(&file);
+        app.handle_bitmap_reimport_finished(kit, key.clone(), Ok(fresh));
+
+        let root = file.parent().unwrap().parent().unwrap().to_path_buf();
+        let _ = crate::core::source::remove_test_index_source(
+            crate::core::game::GameId::Halo3.as_str(),
+            &root,
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        let held = &app.model.kits[0].parsed_tags[&key];
+        assert_eq!(app.model.status, "Bitmap reimported and reloaded");
+        assert!(!held.dirty.is_set(), "a replaced clean document came in dirty");
+        // The stamp of the file as the reimport left it: same bytes, and the
+        // document has to say so without a second read.
+        assert!(held.disk.is_some(), "the new document carries no disk stamp");
+        assert_ne!(held.disk, stale, "the old stamp was carried over");
+        assert_ne!(held.id, replaced_id, "the document was not replaced at all");
+        assert_ne!(held.disk, stale, "the old stamp was carried over");
+        assert!(
+            app.model.kits[0].disk.notices.get(&key).is_none(),
+            "the banner is still asking about a change that was already taken",
+        );
     }
 
     #[test]
