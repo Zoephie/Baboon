@@ -371,6 +371,17 @@ pub(in crate::app) struct ActiveCampaignProject {
     /// source mounts, which can be before the names and container templates the
     /// entry needs are loaded.
     pub(in crate::app) pending_new_overlays: Vec<CampaignProjectOverlay>,
+    /// Undo trails adopted from the recovery file that no live journal holds yet.
+    ///
+    /// History is captured from open documents, so after a restart the rows read
+    /// out of the file exist nowhere else until each tag is opened again -- and a
+    /// capture that cannot see them tells `write_history` they are gone, which
+    /// deletes them from the file that still holds them. Carrying them here keeps
+    /// the promise the snapshot's own doc makes: reopening the workspace reopens
+    /// the session, not just the files. An entry leaves when its trail lands in a
+    /// journal, which is what `apply_pending_history` reports through
+    /// `RestorePlan::pending_history_identity`.
+    pub(in crate::app) awaiting_restore_history: BTreeMap<String, TagHistory>,
     /// Whether this workspace may write its recovery file.
     ///
     /// `false` in exactly one case: a file was sitting at the autosave path,
@@ -399,6 +410,7 @@ impl ActiveCampaignProject {
             write_lock: Arc::new(Mutex::new(())),
             latest_write_revision: Arc::new(AtomicU64::new(0)),
             pending_new_overlays: Vec::new(),
+            awaiting_restore_history: BTreeMap::new(),
             recovery_writable: true,
         }
     }
@@ -461,6 +473,10 @@ impl ActiveCampaignProject {
                 .filter(|overlay| overlay.kind == CampaignProjectTagKind::New)
                 .cloned()
                 .collect(),
+            // Every trail in the file, until a journal takes it back. The tab
+            // list is opened elsewhere and asynchronously, so none of these is
+            // in a document yet.
+            awaiting_restore_history: snapshot.history.clone(),
             recovery_writable: true,
         }
     }
@@ -1337,6 +1353,13 @@ impl Baboon {
         let Some(history) = self.model.kits[kit].restore.pending_history.remove(key) else {
             return;
         };
+        // A live journal is what capture reads from now on, so the adopted copy is
+        // retired. Keeping it would carry rows this session goes on to discard.
+        if let Some(identity) = self.model.kits[kit].restore.pending_history_identity.remove(key)
+            && let Some(project) = self.model.kits[kit].project.active.as_mut()
+        {
+            project.awaiting_restore_history.remove(&identity);
+        }
         let Some(document) = self.model.kits[kit].parsed_tags.get_mut(key) else {
             return;
         };
@@ -1480,6 +1503,51 @@ impl Baboon {
                 "Restored {count} stashed modification(s) from this workspace's last session"
             );
         }
+        // The undo trails the same file carried. `adopted()` recorded their rows
+        // as on-disk, so anything capture cannot see would be deleted; staging is
+        // what gets them back into the documents that do open.
+        self.stage_awaiting_restore_history(kit);
+    }
+
+    /// Put adopted undo trails where `apply_pending_history` can reach them.
+    ///
+    /// A trail is keyed in the file by project identity and applied by document
+    /// key, and that key only exists once the source has listed the entry -- while
+    /// the recovery file is adopted the moment the source mounts. An identity that
+    /// cannot be resolved yet stays in `awaiting_restore_history`, which is also
+    /// what holds its rows through a capture; this is retried from the autosave
+    /// tick, so it lands as soon as the index does.
+    fn stage_awaiting_restore_history(&mut self, kit: usize) {
+        let awaiting: Vec<(String, TagHistory)> = self
+            .model
+            .kits[kit]
+            .project
+            .active
+            .as_ref()
+            .map(|project| {
+                project
+                    .awaiting_restore_history
+                    .iter()
+                    .map(|(identity, history)| (identity.clone(), history.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if awaiting.is_empty() {
+            return;
+        }
+        for (identity, history) in awaiting {
+            let Some(entry) = self.model.campaign_entry_for_identity(kit, &identity) else {
+                continue;
+            };
+            self.model.kits[kit]
+                .restore
+                .pending_history
+                .insert(entry.key.clone(), history);
+            self.model.kits[kit]
+                .restore
+                .pending_history_identity
+                .insert(entry.key, identity);
+        }
     }
 
     /// Put stashed new tags back into the browser.
@@ -1583,6 +1651,9 @@ impl Baboon {
             .as_str()
             .to_owned();
         self.ensure_campaign_project(kit, now);
+        // The source may have listed entries since the file was adopted, which is
+        // what makes an adopted trail applyable to a document.
+        self.stage_awaiting_restore_history(kit);
         let mut overlays = self.model.kits[kit]
             .project.active
             .as_ref()
@@ -1702,6 +1773,16 @@ impl Baboon {
                     revision: document.journal.revision(),
                 },
             );
+        }
+        // Trails the file has and no open document does: a tag the user has not
+        // clicked since the restart still has its history, and leaving it out of
+        // the snapshot is what made the next autosave delete it.
+        if let Some(project) = self.model.kits[kit].project.active.as_ref() {
+            for (identity, entry) in &project.awaiting_restore_history {
+                history
+                    .entry(identity.clone())
+                    .or_insert_with(|| entry.clone());
+            }
         }
         trim_history_for_disk(&mut history, HISTORY_STEP_LIMIT, HISTORY_BYTE_BUDGET);
         if let Some(project) = self.model.kits[kit].project.active.as_mut() {
@@ -2347,6 +2428,11 @@ impl Baboon {
                 if let Some(project) = self.model.kits[kit].project.active.as_mut() {
                     project.captured_revisions.insert(key.to_owned(), revision);
                 }
+                // This is the other way a stashed document appears -- Export Mod
+                // and the review window open it without a tab -- and the trail
+                // staged for the key has to land here as much as on the session
+                // restore path.
+                self.apply_pending_history(kit, key);
                 true
             }
             Err(error) => {
@@ -4042,6 +4128,93 @@ mod tests {
         autosave_at(&mut app, &ctx, 20.0);
         pump_until(&mut app, "a write that succeeds", |app| project(app).save_in_flight.is_none());
         assert_eq!(project(&app).failed_writes, 0);
+    }
+
+    /// The recovery file's undo trails come back with the session, and the writes
+    /// in between do not delete the ones that have not been applied yet.
+    ///
+    /// Two halves, both from the audit's WP10d-02. Adopting the file recorded its
+    /// history rows as *on disk* and then captured history only from open
+    /// journals, which after a restart hold nothing: the first write reconciled
+    /// against rows it could no longer see and deleted them, so a session's undo
+    /// history survived exactly as long as it took the autosave to come round --
+    /// and only a `File > Open Baboon Project` ever moved it into
+    /// `pending_history`, which is what `apply_pending_history` reads when a
+    /// restored document appears. The relaunch path is not that one.
+    #[test]
+    fn a_restarted_workspace_restores_undo_history_and_keeps_it_until_applied() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-restore-history");
+        let rock = kit.identity("objects/rock");
+        let stone = kit.identity("objects/stone");
+        let mut app = kit.app(&["objects/rock", "objects/stone"]);
+        edit_field(&mut app, &key("objects/rock"), FRICTION, "0.5");
+        edit_field(&mut app, &key("objects/rock"), FRICTION, "0.75");
+        edit_field(&mut app, &key("objects/stone"), FRICTION, "0.25");
+        app.checkpoint_campaign_project(0, 1.0).unwrap();
+        let written = load_campaign_project(&kit.recovery()).unwrap().history;
+        assert_eq!(
+            written.keys().collect::<Vec<_>>(),
+            vec![&rock, &stone],
+            "both tags' trails are in the file"
+        );
+        let rock_steps = written[&rock].undo.len();
+        assert!(rock_steps >= 2, "{rock_steps} undo steps for two edits");
+
+        // A new session with the same source: the documents are not open yet, and
+        // nothing has been clicked, so no journal holds anything.
+        let mut next = kit.app(&["objects/rock", "objects/stone"]);
+        next.model.kits[0].parsed_tags.clear();
+        autosave_at(&mut next, &ctx(), 2.0);
+        assert!(
+            project(&next).saved_digests.is_some(),
+            "the file was adopted, not started over"
+        );
+
+        // The carry. A write here is the one that used to reconcile against
+        // `pending_history` never being filled and drop both trails.
+        next.checkpoint_campaign_project(0, 3.0).unwrap();
+        let carried = load_campaign_project(&kit.recovery()).unwrap().history;
+        assert_eq!(
+            carried.keys().collect::<Vec<_>>(),
+            vec![&rock, &stone],
+            "the first write after a restart deleted history the session had not \
+             reopened yet: {:?}",
+            carried.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            carried[&rock].undo.len(),
+            rock_steps,
+            "and it truncated the trail it kept"
+        );
+
+        // The apply. Opening the stashed tag -- by `load_campaign_overlay_for_key`,
+        // which is how Export Mod and the review window bring a document up -- has
+        // to hand the trail to the journal with it.
+        assert!(next.load_campaign_overlay_for_key(0, &key("objects/rock")));
+        let (undo, redo) = next.model.kits[0].parsed_tags[&key("objects/rock")]
+            .journal
+            .stacks();
+        assert_eq!(
+            undo.len(),
+            rock_steps,
+            "the restored document came back with {} undo step(s) and {} redo",
+            undo.len(),
+            redo.len()
+        );
+        assert!(redo.is_empty());
+        assert_eq!(
+            project(&next).awaiting_restore_history.keys().collect::<Vec<_>>(),
+            vec![&stone],
+            "rock's trail is in a journal now, so the project should stop carrying it"
+        );
+        // And it undoes to what the last session started from.
+        next.undo_current_tag();
+        assert_eq!(
+            real_of(&next.model.kits[0].parsed_tags[&key("objects/rock")].tag, FRICTION),
+            Some(0.5),
+            "one undo back from 0.75"
+        );
     }
 
     /// A recovery file left by an earlier session is adopted, not overwritten:

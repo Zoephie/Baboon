@@ -1339,6 +1339,11 @@ pub(in crate::app) struct RestorePlan {
     /// asynchronously, so the history almost always arrives before the tag it
     /// applies to.
     pub(in crate::app) pending_history: HashMap<String, TagHistory>,
+    /// Which project identity each staged trail above belongs to (`key` ->
+    /// `identity`). Applying one has to tell the project its history is back in a
+    /// live journal, or the adopted copy keeps being carried -- including rows the
+    /// user discards later in the same session.
+    pub(in crate::app) pending_history_identity: HashMap<String, String>,
     /// Chimp packages staged by session restore until the Unreal container
     /// world has mounted. Kept separate from tag restoration so Tags remains
     /// the initial surface.

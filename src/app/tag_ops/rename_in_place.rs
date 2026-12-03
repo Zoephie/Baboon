@@ -243,6 +243,7 @@ pub(in crate::app) fn rekey_tag_in_kit(kit: &mut Kit, view: &mut KitView, old: &
     // to lose any of the three.
     move_key(&mut kit.parsed_tags, old, new);
     move_key(&mut kit.restore.pending_history, old, new);
+    move_key(&mut kit.restore.pending_history_identity, old, new);
     move_key(&mut view.caches.bitmap_previews, old, new);
     move_key(&mut view.caches.model_previews, old, new);
     move_key(&mut view.caches.ce_sound_bindings, old, new);
@@ -1095,6 +1096,7 @@ mod tests {
         let RestorePlan {
             // Carried by `rekey_tag_in_kit`.
             pending_history: _,
+            pending_history_identity: _,
             pending_restore_tags: _,
             // Keyed by package path; moved through `rekey_chimp_package`.
             pending_restore_chimp_packages: _,

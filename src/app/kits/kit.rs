@@ -166,6 +166,7 @@ impl Kit {
                 pending_restore_tags: Vec::new(),
                 pending_restore_folders: Vec::new(),
                 pending_history: HashMap::new(),
+                pending_history_identity: HashMap::new(),
                 pending_restore_chimp_packages: Vec::new(),
                 pending_restore_bitmap_library: false,
                 pending_restore_model_library: false,
