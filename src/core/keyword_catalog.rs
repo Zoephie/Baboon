@@ -116,9 +116,14 @@ struct CatalogFile {
     keywords: Vec<KeywordInfo>,
 }
 
-/// Every keyword, in the user's order; see the module docs. Cloned for a
-/// frame's tables, which draw outside the app model's borrow.
-#[derive(Clone, Default)]
+/// Every keyword, in the user's order; see the module docs.
+///
+/// The app model holds one behind an `Arc` and hands frames a clone of the `Arc`, which is
+/// what the browser's tables need to draw outside the model's borrow: a frame used to copy
+/// this whole catalog -- every keyword's name, colour and the removed-key list -- once per
+/// frame for that borrow instead (the audit's WP01b-03). `Model::keyword_catalog_mut` is the
+/// only way to edit one, so sharing is safe.
+#[derive(Default)]
 pub(crate) struct KeywordCatalog {
     /// The catalog's file; `None` keeps it in memory only.
     path: Option<PathBuf>,
@@ -133,6 +138,38 @@ pub(crate) struct KeywordCatalog {
     /// The last failed write's message, so a retry that fails the same way
     /// isn't reported again.
     last_failure: Option<String>,
+}
+
+// How many whole catalogs were copied, per thread, under `cfg(test)` only: the counter
+// that lets a multi-frame test say "a frame copies nothing" rather than argue it.
+#[cfg(test)]
+thread_local! {
+    static CATALOG_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn catalog_clones() -> usize {
+    CATALOG_CLONES.with(std::cell::Cell::get)
+}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn note_catalog_clone() {
+    #[cfg(test)]
+    CATALOG_CLONES.with(|clones| clones.set(clones.get() + 1));
+}
+
+impl Clone for KeywordCatalog {
+    fn clone(&self) -> Self {
+        note_catalog_clone();
+        Self {
+            path: self.path.clone(),
+            entries: self.entries.clone(),
+            dirty: self.dirty,
+            removed: self.removed.clone(),
+            notice: self.notice.clone(),
+            last_failure: self.last_failure.clone(),
+        }
+    }
 }
 
 impl KeywordCatalog {
@@ -164,6 +201,20 @@ impl KeywordCatalog {
     /// The latest file problem, once; the shell shows it in the status line.
     pub(crate) fn take_notice(&mut self) -> Option<String> {
         self.notice.take()
+    }
+
+    /// Whether [`Self::save_if_dirty`] has anything to do, and
+    /// [`Self::has_notice`] whether `take_notice` has. Both exist so a caller holding the
+    /// catalog behind an `Arc` can read first and only call `Arc::make_mut` when there is
+    /// a write: the browser's tables keep a clone of the same `Arc`, so `make_mut` would
+    /// otherwise copy the whole catalog every frame the shell's per-frame save runs, which
+    /// is the work the `Arc` was added to remove.
+    pub(crate) fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    pub(crate) fn has_notice(&self) -> bool {
+        self.notice.is_some()
     }
 
     pub(crate) fn entries(&self) -> &[KeywordInfo] {

@@ -240,9 +240,16 @@ impl Baboon {
                 keyword_notice = Some(notice);
             }
         }
-        self.model.keyword_catalog.save_if_dirty();
-        if let Some(notice) = self.model.keyword_catalog.take_notice() {
-            keyword_notice = Some(notice);
+        // Runs every frame, so read before reaching through the `Arc`: with the
+        // browser's tables holding a clone, `Arc::make_mut` would copy the whole catalog
+        // per frame whether or not anything had changed.
+        if self.model.keyword_catalog.is_dirty() {
+            self.model.keyword_catalog_mut().save_if_dirty();
+        }
+        if self.model.keyword_catalog.has_notice() {
+            // The catalog's problem is still the latest word on the status line, as it was
+            // before the guard above.
+            keyword_notice = self.model.keyword_catalog_mut().take_notice().or(keyword_notice);
         }
         if let Some(notice) = keyword_notice {
             self.model.status = notice;

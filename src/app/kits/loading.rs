@@ -181,7 +181,7 @@ impl Baboon {
         // join its end.
         let found = kit.keywords.all_keywords();
         self.model
-            .keyword_catalog
+            .keyword_catalog_mut()
             .ensure_all(found.iter().map(|(keyword, _)| keyword.as_str()));
     }
 

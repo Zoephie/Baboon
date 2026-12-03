@@ -32,5 +32,20 @@ pub(in crate::app) struct Model {
     /// Every keyword in the user's order, with its spelling and colour: one
     /// list for every game. Which tags carry which is each kit's
     /// [`Kit::keywords`].
-    pub(in crate::app) keyword_catalog: crate::core::keyword_catalog::KeywordCatalog,
+    /// Behind an `Arc` so a frame can take the catalog the browser's tables draw from
+    /// without copying it; edit through [`Model::keyword_catalog_mut`].
+    pub(in crate::app) keyword_catalog:
+        std::sync::Arc<crate::core::keyword_catalog::KeywordCatalog>,
+}
+
+impl Model {
+    /// The catalog, uniquely owned for an edit. Readers go through the `Arc` they were
+    /// given, so a frame never copies the catalog; `Arc::make_mut` copies it only when a
+    /// frame is still holding one, which is once per keyword the user changes -- a
+    /// keystroke, not a frame.
+    pub(in crate::app) fn keyword_catalog_mut(
+        &mut self,
+    ) -> &mut crate::core::keyword_catalog::KeywordCatalog {
+        std::sync::Arc::make_mut(&mut self.keyword_catalog)
+    }
 }

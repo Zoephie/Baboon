@@ -508,7 +508,10 @@ impl Baboon {
                 }
             }
         }
-        let catalog = &mut self.model.keyword_catalog;
+        // Through the `Arc`, and not `Model::keyword_catalog_mut`: this one holds the
+        // borrow while it also writes `self.model.status`, and a field borrow allows that
+        // where a method borrow of the whole model would not.
+        let catalog = std::sync::Arc::make_mut(&mut self.model.keyword_catalog);
         let old_name = catalog.display(old).to_owned();
         match new {
             Some(new) => {

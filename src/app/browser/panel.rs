@@ -242,8 +242,9 @@ pub(in crate::app) fn draw_folder_browser_pane(
     let mut load_requests = Vec::new();
     let scanning = cx.model.kits[kit_index].scanning_entries;
     let table_keywords = cx.model.kits[kit_index].keywords.snapshot();
-    let table_catalog = Arc::new(cx.model.keyword_catalog.clone());
-    let keyword_reads = (&cx.model.kits[kit_index].keywords, &cx.model.keyword_catalog);
+    let table_catalog = Arc::clone(&cx.model.keyword_catalog);
+    let keyword_reads: crate::app::shell::frame::KeywordReads =
+        (&cx.model.kits[kit_index].keywords, &cx.model.keyword_catalog);
     let source = cx.model.kits[kit_index].source.as_ref();
     let (bitmap_library, model_library) = (&mut view.bitmap_browser, &mut view.model_browser);
 

@@ -518,16 +518,16 @@ impl Baboon {
                 if let Some(index) = self.model.kit_index(kit) {
                     self.model.kits[index].keywords.add(&key, &keyword);
                     // Spelled as typed in the shared list, if it's new.
-                    self.model.keyword_catalog.ensure(&keyword);
+                    self.model.keyword_catalog_mut().ensure(&keyword);
                 }
             }
             BrowserCommand::SearchKeyword(keyword) => self.search_keyword(&keyword, ctx),
-            BrowserCommand::MoveKeyword { from, to } => self.model.keyword_catalog.move_to(from, to),
+            BrowserCommand::MoveKeyword { from, to } => self.model.keyword_catalog_mut().move_to(from, to),
             BrowserCommand::SetKeywordColour { keyword, colour } => {
-                self.model.keyword_catalog.set_colour(&keyword, colour);
+                self.model.keyword_catalog_mut().set_colour(&keyword, colour);
             }
             BrowserCommand::NewKeyword(name) => {
-                if !self.model.keyword_catalog.ensure(&name) {
+                if !self.model.keyword_catalog_mut().ensure(&name) {
                     self.model.status = format!(
                         "\u{201c}{}\u{201d} is already a keyword",
                         self.model.keyword_catalog.display(&name)

@@ -11403,6 +11403,81 @@ mod tests {
         assert!(h.painted_contains("Theme Editor - Harbor"));
     }
 
+    /// The browser handed its tables the keyword catalog by copying the whole thing into a
+    /// fresh `Arc` — every keyword's name and colour, plus the removed-key list — once per
+    /// frame, for a list that changes when the user edits it (the audit's WP01b-03, the
+    /// sharing half of it).
+    #[test]
+    fn a_frame_borrows_the_keyword_catalog_instead_of_copying_it() {
+        let (_kit, mut h, kit, alpha, beta) = keyword_kit("catalog-sharing");
+        add_keyword(&mut h, kit, &alpha, "Field Tested");
+        add_keyword(&mut h, kit, &beta, "Shared Catalog");
+        // A folder pane on the folder the two tags are in, in table view: that is the pane
+        // which takes the catalog for its rows' pills (the sidebar's tree does not).
+        let ctx = h.ctx.clone();
+        h.app.handle_browser_action(
+            BrowserAction::OpenFolderBrowser {
+                rel_path: std::path::PathBuf::from("objects"),
+                label: "objects".into(),
+                open_in_new_tab: true,
+            },
+            ctx,
+        );
+        for pane in h.app.views[kit].browser.folder_browsers.values_mut() {
+            pane.mode = BrowserMode::Flat;
+        }
+        // Let the first frames settle: an edit marks the catalog dirty, and the frame that
+        // writes the sidecar may copy it on its way, which is the edit's cost, not the
+        // frame's.
+        h.idle(4);
+        assert!(
+            h.painted_contains("Field Tested"),
+            "the folder pane is not drawing the keyword its row carries, so the count below \
+             proves nothing: {:?}",
+            h.painted
+        );
+
+        let before = crate::core::keyword_catalog::catalog_clones();
+        h.idle(12);
+        assert_eq!(
+            crate::core::keyword_catalog::catalog_clones(),
+            before,
+            "twelve idle frames of the browser copied the whole keyword catalog {} times to \
+             put it where a frame could read it",
+            crate::core::keyword_catalog::catalog_clones() - before
+        );
+
+        // The counter counts the copy an edit legitimately makes, and only makes it once
+        // per edit rather than once per call...
+        let held = std::sync::Arc::clone(&h.app.model.keyword_catalog);
+        let before_edit = crate::core::keyword_catalog::catalog_clones();
+        h.app.model.keyword_catalog_mut().ensure("Field Tested");
+        h.app.model.keyword_catalog_mut().ensure("Second Addition");
+        assert_eq!(
+            crate::core::keyword_catalog::catalog_clones(),
+            before_edit + 1,
+            "an edit did not copy the catalog once while a frame was holding it, which means \
+             the sharing above is not what saved the frames"
+        );
+        // ...and not at all when nothing else holds it, which is what an edit in a quiet
+        // app costs.
+        drop(held);
+        let after_drop = crate::core::keyword_catalog::catalog_clones();
+        h.app.model.keyword_catalog_mut().ensure("Third Addition");
+        assert_eq!(
+            crate::core::keyword_catalog::catalog_clones(),
+            after_drop,
+            "an edit still copies the catalog when nothing else holds it"
+        );
+        // The shared catalog is the same list, not a snapshot that went stale: the row's
+        // keyword is still there, in the order the user gave it.
+        assert_eq!(
+            h.app.model.keyword_catalog.display("field tested"),
+            "Field Tested",
+            "reads through the `Arc` see the edits"
+        );
+    }
+
     /// A tag in a scratch kit, with the keywords that tests below give it.
     fn keyword_kit(name: &str) -> (LooseKit, Harness, KitId, String, String) {
         let kit = LooseKit::new(name, "halo3_mcc");

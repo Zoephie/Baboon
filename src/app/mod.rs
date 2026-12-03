@@ -540,7 +540,7 @@ impl Baboon {
                     if !cfg!(test) {
                         catalog.load_at(Some(KeywordCatalog::default_path()));
                     }
-                    catalog
+                    std::sync::Arc::new(catalog)
                 },
             },
         }
