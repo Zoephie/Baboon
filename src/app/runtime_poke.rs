@@ -2857,22 +2857,28 @@ impl Baboon {
         key: String,
         result: Result<(LastPoke, PokeReport), String>,
     ) {
-        let current = self
+        // Which dialog this answer belongs to decides what *window* state it may
+        // touch. It does not decide whether the poke happened: the write lands in
+        // the game before the answer comes back, so a dialog the user closed, or a
+        // tag they moved away from, cannot undo it. Dropping the result there left
+        // the process patched with no undo record and nothing saying so.
+        let this_dialog = self
             .dialogs
             .get::<PokeDialog>()
             .is_some_and(|dialog| dialog.kit == kit && dialog.key == key);
-        if !current {
-            return;
-        }
         match result {
             Ok((last, report)) => {
                 self.poke.last_poke = Some(last);
                 self.model.status = report.status();
-                self.dialogs.close::<PokeDialog>();
+                if this_dialog {
+                    self.dialogs.close::<PokeDialog>();
+                }
             }
             Err(error) => {
                 self.model.status = format!("Poke failed: {error}");
-                if let Some(dialog) = self.dialogs.get_mut::<PokeDialog>() {
+                if this_dialog
+                    && let Some(dialog) = self.dialogs.get_mut::<PokeDialog>()
+                {
                     dialog.state = PokeDialogState::Error(error);
                 }
             }
@@ -2886,18 +2892,27 @@ impl Baboon {
         result: Result<Option<(LastPoke, PokeReport)>, String>,
     ) {
         self.poke.poke_direct_running = false;
-        let current = self
-            .model.kits
-            .iter()
-            .find(|candidate| candidate.id == kit)
-            .is_some_and(|candidate| candidate.parsed_tags.contains_key(&key));
-        if !current {
-            return;
-        }
+        // There used to be a check here that the kit still held `key`, with an
+        // early `return` under it: close the tab while the worker is writing and the
+        // answer was dropped. The poke had already reached the game, so that left it
+        // patched with no undo record and no word about either.
+        let shown_in_dialog = self
+            .dialogs
+            .get::<PokeDialog>()
+            .is_some_and(|dialog| dialog.kit == kit && dialog.key == key);
         match result {
             Ok(Some((last, report))) => {
+                let target = last.plan.tag_path.clone();
                 self.poke.last_poke = Some(last);
-                self.model.status = report.status();
+                // The dialog is where the target normally appears. With it gone the
+                // status line has to name the tag the poke landed on, or "poked" is
+                // not enough to know what to undo.
+                let status = report.status();
+                self.model.status = if shown_in_dialog {
+                    status
+                } else {
+                    format!("{status} — {target}")
+                };
             }
             Ok(None) => {
                 self.model.status = "Poke complete: no changed fields".to_owned();
@@ -3986,6 +4001,74 @@ mod tests {
         assert!(!app.poke.poke_undo_running, "no longer running");
         assert!(app.poke.last_poke.is_some(), "the record came back");
         assert!(app.model.status.contains("tried again"), "{}", app.model.status);
+    }
+
+    /// A poke whose dialog closed before the answer arrived.
+    ///
+    /// The write had already landed in the game. The result was thrown away with
+    /// the dialog, which left the process patched, `last_poke` empty so Undo had
+    /// nothing to take, and the status line still whatever the dialog set when it
+    /// opened. The answer now updates the undo record and the status whatever the
+    /// window looks like; only the dialog's own state is gated on it still being
+    /// the one this poke belongs to.
+    #[test]
+    fn a_poke_that_lands_after_its_dialog_closed_is_still_undoable() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let key = "file:objects/test".to_owned();
+        let plan = last_poke_for_test(patch_for_test(), vec![1]).plan;
+        app.dialogs.open(PokeDialog {
+            kit,
+            key: key.clone(),
+            state: PokeDialogState::Ready(plan.clone()),
+        });
+        app.confirm_poke(egui::Context::default());
+        assert!(app.dialogs.get::<PokeDialog>().is_some(), "the dialog is up while the write runs");
+
+        let record = last_poke_for_test(patch_for_test(), vec![1]);
+        let report = PokeReport {
+            written_fields: 1,
+            written_bytes: 4,
+            skipped_fields: 0,
+            message: "poked".to_owned(),
+        };
+        app.dialogs.close::<PokeDialog>();
+        app.handle_poke_write(kit, key, Ok((record, report)));
+
+        assert!(app.poke.last_poke.is_some(), "the poke was undone by closing a window");
+        assert!(app.model.status.contains("poked"), "{}", app.model.status);
+    }
+
+    /// The same for a direct poke whose tag tab has gone: the record and the
+    /// status are the user's only account of what happened to the process.
+    #[test]
+    fn a_direct_poke_that_lands_after_its_tab_closed_is_still_undoable() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let record = last_poke_for_test(patch_for_test(), vec![1]);
+        app.poke.poke_direct_running = true;
+
+        app.handle_poke_direct(
+            kit,
+            "file:gone/away".to_owned(),
+            Ok(Some((
+                record,
+                PokeReport {
+                    written_fields: 1,
+                    written_bytes: 4,
+                    skipped_fields: 0,
+                    message: "poked directly".to_owned(),
+                },
+            ))),
+        );
+
+        assert!(!app.poke.poke_direct_running, "the run flag settled");
+        assert!(app.poke.last_poke.is_some(), "the record was dropped with the tab");
+        assert!(
+            app.model.status.contains("poked directly"),
+            "{}",
+            app.model.status,
+        );
     }
 
     /// A confirmed poke that panicked left its dialog on "Writing" for good.
