@@ -1422,6 +1422,83 @@ mod tests {
     /// The sidebar's Tag Test row validates an overridden tool path on the click
     /// that would act on it, not on every frame the row is drawn (WP04b-07).
     /// The New Tag window's game list is read once, not once a frame (WP09a-03).
+    /// The welcome screen's recent list resolves a kit's tags folder from the
+    /// validation the app already ran, so painting the recents costs no directory walks
+    /// (WP11a-01). Before this it called the checked lookup for every profile on every
+    /// recent path on every frame: `is_dir`, `canonicalize` and a `read_dir`, and for a
+    /// root with no `tags` folder a `WalkDir` to depth three plus a
+    /// `find_first_named_directory` to depth four.
+    #[test]
+    fn the_welcome_screen_does_not_validate_kit_layouts_while_it_paints() {
+        use crate::app::prefs::state::CustomEditingKitProfile;
+
+        let mut h = Harness::new();
+        let root = crate::core::test_kits::unique_temp_dir("welcome-recent-validation");
+        let kit = root.join("H3EK");
+        let tags = kit.join("tags");
+        std::fs::create_dir_all(&tags).unwrap();
+        std::fs::write(tags.join("a.biped"), []).unwrap();
+        let profile = CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: false,
+            git_tracked: false,
+            id: "welcome-h3".to_owned(),
+            name: "Halo 3".to_owned(),
+            game: "halo3_mcc".to_owned(),
+            root: kit.clone(),
+            icon: None,
+            tags_folder: None,
+            data_folder: None,
+        };
+        h.app.model.prefs.custom_editing_kit_profiles.push(profile.clone());
+        h.app.model.prefs.recent_folders.push(tags.join("a.biped"));
+
+        h.idle(2);
+        assert!(
+            h.painted.iter().any(|text| text == "a.biped"),
+            "the recent path is not being painted, so the count below proves nothing: {:?}",
+            h.painted
+        );
+        let before = crate::app::kits::editing_kits::layout_validations();
+        h.idle(6);
+        assert_eq!(
+            crate::app::kits::editing_kits::layout_validations(),
+            before,
+            "six idle frames of the welcome screen walked {} kit layouts on disk to paint \
+             an icon it could read from the cache",
+            crate::app::kits::editing_kits::layout_validations() - before
+        );
+
+        // The counter does count the caller that legitimately walks a kit: the status
+        // refresh, which is exactly the work the draw now reads the result of.
+        h.app.refresh_editing_kit_validation();
+        let after_refresh = crate::app::kits::editing_kits::layout_validations();
+        assert!(
+            after_refresh > before,
+            "nothing validates any more, which would mean the cached lookup reads from \
+             thin air"
+        );
+        // And with a cached layout in hand, painting the same screen walks nothing.
+        h.idle(4);
+        assert_eq!(
+            crate::app::kits::editing_kits::layout_validations(),
+            after_refresh,
+            "the welcome screen kept walking kit layouts even with the cache filled"
+        );
+
+        // The checked lookup is still there for the callers that need a canonicalized
+        // answer once -- a command-line launch, and the legacy-preferences import that
+        // has to tell two kits sharing one root apart.
+        let checked = crate::app::kits::editing_kits::profile_tags_folder_checked(&profile);
+        assert_eq!(
+            checked.file_name().and_then(|name| name.to_str()),
+            Some("tags"),
+            "the checked lookup is how a launch names a kit; it still walks the root and \
+             answered {checked:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn the_new_tag_window_does_not_rescan_definitions_while_it_is_open() {
         let mut h = Harness::new();

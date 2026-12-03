@@ -373,6 +373,7 @@ pub(in crate::app) fn draw_welcome_screen(
                                                         ui,
                                                         path,
                                                         &cx.model.prefs.custom_editing_kit_profiles,
+                                                        validation,
                                                     );
                                                     let open_clicked = ui
                                                         .allocate_ui(
@@ -579,13 +580,14 @@ fn welcome_recent_icon(
     ui: &Ui,
     path: &std::path::Path,
     profiles: &[CustomEditingKitProfile],
+    validation: &crate::app::kits::editing_kits::EditingKitValidationCache,
 ) -> egui::Image<'static> {
     let Some(extension) = recent_tag_extension(path) else {
         return button_icon_image(ui, ButtonIcon::FolderClosed, text_dark(), 16.0);
     };
     // An extension is a group's name, and which group that is depends on
     // the game, so a recent tag is read as the game of the kit it lies in.
-    let game = recent_tag_game(path, profiles);
+    let game = recent_tag_game(path, profiles, validation);
     let group = game.and_then(|game| {
         crate::app::help::bundled_group_hierarchy(Some(game)).group_named(extension)
     });
@@ -594,13 +596,17 @@ fn welcome_recent_icon(
 
 /// The game of the kit whose tags folder holds `path`, the innermost when
 /// kits nest; `None` for a tag outside every kit.
-fn recent_tag_game(path: &std::path::Path, profiles: &[CustomEditingKitProfile]) -> Option<GameId> {
+fn recent_tag_game(
+    path: &std::path::Path,
+    profiles: &[CustomEditingKitProfile],
+    validation: &crate::app::kits::editing_kits::EditingKitValidationCache,
+) -> Option<GameId> {
     profiles
         .iter()
         .map(|profile| {
             (
                 profile,
-                crate::app::kits::editing_kits::profile_tags_folder(profile),
+                crate::app::kits::editing_kits::profile_tags_folder_cached(profile, validation),
             )
         })
         .filter(|(_, tags)| path.starts_with(tags))
@@ -768,9 +774,13 @@ mod tests {
             profile("halo3_mcc", "/kits/h3"),
             profile("haloreach_mcc", "/kits/h3/nested_reach"),
         ];
+        // Nothing has refreshed the validation cache in a unit test, so the cached
+        // lookup answers from what the profiles say -- which is where these fixtures
+        // are, since none of these roots exists.
+        let validation = crate::app::kits::editing_kits::EditingKitValidationCache::default();
         let icon_for = |path: &str| {
             let path = std::path::Path::new(path);
-            let game = recent_tag_game(path, &profiles);
+            let game = recent_tag_game(path, &profiles, &validation);
             let extension = recent_tag_extension(path).unwrap();
             let group = game.and_then(|game| {
                 crate::app::help::bundled_group_hierarchy(Some(game)).group_named(extension)

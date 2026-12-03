@@ -339,6 +339,24 @@ pub(in crate::app) fn validate_profile_layout(
     )
 }
 
+/// How many kit layouts were really walked, under `cfg(test)` only -- the same
+/// cumulative-counter shape as `core::bundled`'s probe count: what is being asserted
+/// is that a draw did this *zero* times, not that it did it slowly.
+#[cfg(test)]
+static LAYOUT_VALIDATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(in crate::app) fn layout_validations() -> usize {
+    LAYOUT_VALIDATIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn note_layout_validation() {
+    #[cfg(test)]
+    LAYOUT_VALIDATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The layout of a kit at `root` that may name its own tags and data folders,
 /// each relative to `root` or absolute.
 ///
@@ -352,6 +370,7 @@ pub(in crate::app) fn validate_kit_layout(
     tags_folder: Option<&Path>,
     data_folder: Option<&Path>,
 ) -> Result<EditingKitLayout, String> {
+    note_layout_validation();
     if !kit_folders_are_choosable(game) || (tags_folder.is_none() && data_folder.is_none()) {
         return validate_editing_kit_profile_layout(root, game);
     }
@@ -394,7 +413,16 @@ pub(in crate::app) fn validate_kit_layout(
 /// The tags folder that identifies a profile's kit: two profiles may share a
 /// root, but not a tags folder. A profile that doesn't validate is identified
 /// by where its tags folder would be.
-pub(in crate::app) fn profile_tags_folder(profile: &CustomEditingKitProfile) -> PathBuf {
+///
+/// **This touches the disk**: `is_dir`, `canonicalize` and a `read_dir`, and on a
+/// root with no `tags` folder a `WalkDir` to depth three plus
+/// `find_first_named_directory` to depth four. It is for the places that need the
+/// checked answer for one profile -- a command-line launch resolving which kit a path
+/// belongs to, the import of legacy preferences that have to be told apart by their
+/// real tags folder. A draw wants [`profile_tags_folder_cached`] (the same canonical
+/// answer, from the validation the app already ran) or
+/// [`profile_tags_folder_unchecked`] (what the profile says, at no cost).
+pub(in crate::app) fn profile_tags_folder_checked(profile: &CustomEditingKitProfile) -> PathBuf {
     validate_profile_layout(profile)
         .map(|layout| layout.tags)
         .unwrap_or_else(|_| {
@@ -409,7 +437,30 @@ pub(in crate::app) fn profile_tags_folder(profile: &CustomEditingKitProfile) -> 
 }
 
 /// Where a profile's tags folder is, worked out without touching the disk,
-/// for lists drawn every frame. [`profile_tags_folder`] is the checked one.
+/// for lists drawn every frame. [`profile_tags_folder_checked`] is the checked one.
+/// Where a profile's tags folder is, from the kit validation the app has already
+/// run -- the canonicalized layout, and no disk.
+///
+/// `refresh_editing_kit_validation` walks every profile's layout to produce the status
+/// the welcome screen shows beside it, so asking the checked function again while
+/// drawing repeats work that is sitting in the cache. Before that first refresh there
+/// is no cached layout, and the unchecked composition answers: it is what the profile
+/// holds when it doesn't choose a folder of its own, which is every kit that has never
+/// been renamed.
+///
+/// The welcome screen needs this because it paints a game icon per recent path per
+/// frame, and the checked call turned that into a directory walk of every installed
+/// profile, sixty times a second (the audit's WP11a-01).
+pub(in crate::app) fn profile_tags_folder_cached(
+    profile: &CustomEditingKitProfile,
+    validation: &EditingKitValidationCache,
+) -> PathBuf {
+    validation
+        .custom(&profile.id)
+        .map(|layout| layout.tags)
+        .unwrap_or_else(|_| profile_tags_folder_unchecked(profile))
+}
+
 pub(in crate::app) fn profile_tags_folder_unchecked(profile: &CustomEditingKitProfile) -> PathBuf {
     profile.root.join(
         profile
@@ -1118,7 +1169,7 @@ mod tests {
             Some("tags_moda"),
             Some("data_moda"),
         );
-        let identity = profile_tags_folder(&moda);
+        let identity = profile_tags_folder_checked(&moda);
         let _ = fs::remove_dir_all(outer);
         assert!(conflicts_with_stock);
         assert!(!conflicts_with_moda);

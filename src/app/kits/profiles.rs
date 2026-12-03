@@ -71,7 +71,7 @@ impl Baboon {
             .and_then(|tag| {
                 let tag = canonical_or_clean(tag);
                 profiles.iter().find(|profile| {
-                    profile.game == shortcut.game.as_str() && tag.starts_with(profile_tags_folder(profile))
+                    profile.game == shortcut.game.as_str() && tag.starts_with(profile_tags_folder_checked(profile))
                 })
             })
             .or_else(|| {

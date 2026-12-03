@@ -33,7 +33,7 @@ pub(in crate::app) fn add_standard_editing_kit_profiles(
             .unwrap_or_else(|| root.join("tags"));
         if profiles
             .iter()
-            .any(|profile| same_recent_path(&profile_tags_folder(profile), &tags))
+            .any(|profile| same_recent_path(&profile_tags_folder_checked(profile), &tags))
         {
             continue;
         }
