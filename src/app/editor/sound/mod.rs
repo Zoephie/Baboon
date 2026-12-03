@@ -420,7 +420,7 @@ pub(super) struct LanguageChoice {
 /// through the rate limit the shell already uses for this shape of probe
 /// (`recheck_cached`), and the two callers read the same list -- so the picker and
 /// the warning cannot disagree about what is installed either.
-fn installed_sound_languages(
+pub(in crate::app) fn installed_sound_languages(
     ctx: &egui::Context,
     game: Option<GameId>,
     tags_root: &std::path::Path,
@@ -433,6 +433,22 @@ fn installed_sound_languages(
             _ => blam_tags::audio::SoundBanks::available_languages(tags_root),
         }
     })
+}
+
+/// Whether this game's sound languages are installed as bank files at all.
+///
+/// Campaign Evolved and Halo 2 name their languages inside the tag, so a directory
+/// scan has nothing to report for them -- and the browser's extract menus must not be
+/// gated on a count that would always read zero.
+pub(in crate::app) fn sound_languages_are_bank_installed(game: Option<GameId>) -> bool {
+    matches!(
+        game,
+        Some(GameId::Halo3)
+            | Some(GameId::Halo3Odst)
+            | Some(GameId::HaloReach)
+            | Some(GameId::Halo4)
+            | Some(GameId::Halo2Amp)
+    )
 }
 
 pub(super) fn language_choices(

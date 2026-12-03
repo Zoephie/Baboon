@@ -230,32 +230,47 @@ pub(in crate::app) fn browser_sound_language(ui: &Ui) -> String {
         .unwrap_or_else(|| "English".to_owned())
 }
 
-fn browser_sound_available_languages_id() -> egui::Id {
-    egui::Id::unique("browser_sound_available_languages")
+fn browser_sound_language_source_id() -> egui::Id {
+    egui::Id::unique("browser_sound_language_source")
 }
 
-/// Publish how many localized bank sets are actually installed. `None` means
-/// the source does not use an external per-language bank family.
-pub(in crate::app) fn set_browser_sound_available_languages(
+/// Publish what the extract menus need to ask about localized banks: the game and
+/// its tags root. Not the answer.
+///
+/// This used to scan and publish the count, on every frame of every browser pane --
+/// a `read_dir` per pane per frame for Halo 3, and for Halo 4 and Halo 2 Anniversary a
+/// `read_dir` plus one per subfolder (the audit's WP04b-01). The answer is now asked
+/// where it is used, through the same once-a-second cache the sound players use and
+/// keyed by `(game, tags_root)`, so a pane's count comes from that kit's own
+/// directory -- the two kits cannot serve each other's scan -- and nothing walks the
+/// bank folder more than once a second. Which kit a pane is drawing is still the
+/// published pair, which is what this row asked for; making that per-pane is a
+/// different question with the same shape as the rest of the browser's published
+/// state.
+pub(in crate::app) fn set_browser_sound_language_source(
     ui: &Ui,
     game: Option<GameId>,
     tags_root: Option<&Path>,
 ) {
-    let count = tags_root.and_then(|root| match game {
-        Some(GameId::Halo3) | Some(GameId::Halo3Odst) | Some(GameId::HaloReach) => {
-            Some(blam_tags::audio::SoundBanks::available_languages(root).len())
-        }
-        Some(GameId::Halo4) | Some(GameId::Halo2Amp) => {
-            Some(blam_tags::audio::WwiseBanks::available_languages(root).len())
-        }
-        _ => None,
-    });
-    ui.data_mut(|data| data.insert_temp(browser_sound_available_languages_id(), count));
+    let source = game.zip(tags_root).map(|(game, root)| (game, root.to_path_buf()));
+    ui.data_mut(|data| data.insert_temp(browser_sound_language_source_id(), source));
 }
 
+/// How many localized bank sets this browser's kit has installed, or `None` when
+/// the game keeps its languages in the tag rather than in a bank directory.
 pub(in crate::app) fn browser_sound_available_languages(ui: &Ui) -> Option<usize> {
-    ui.data(|data| data.get_temp(browser_sound_available_languages_id()))
-        .flatten()
+    let (game, tags_root) = ui
+        .data(|data| data.get_temp::<Option<(GameId, PathBuf)>>(browser_sound_language_source_id()))
+        .flatten()?;
+    crate::app::editor::sound_languages_are_bank_installed(Some(game))
+        .then(|| {
+            crate::app::editor::installed_sound_languages(
+                ui.ctx(),
+                Some(game),
+                &tags_root,
+            )
+            .len()
+        })
 }
 
 fn browser_entries_scanning_id() -> egui::Id {
@@ -611,6 +626,51 @@ impl Baboon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The browser's language count is the players' cached scan rather than a
+    /// per-frame directory walk, and a game that keeps its languages in the tag
+    /// reports no count at all, so its menus are not gated on a zero (WP04b-01).
+    #[test]
+    fn the_browser_counts_languages_without_scanning_every_frame() {
+        let base = crate::core::test_kits::unique_temp_dir("browser-language-count");
+        let kit = base.join("H3EK");
+        let root = kit.join("tags");
+        let banks = kit.join("fmod").join("pc");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&banks).unwrap();
+        std::fs::write(banks.join("english.fsb"), []).unwrap();
+        std::fs::write(banks.join("french.fsb"), []).unwrap();
+
+        let ctx = crate::app::loose_fixture::ctx();
+        let pane = |time: f64, game: GameId, shown_root: &std::path::Path| -> Option<usize> {
+            let root = shown_root.to_path_buf();
+            let cell = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let out = cell.clone();
+            crate::app::run_ui_test(
+                &ctx,
+                crate::app::loose_fixture::screen(Vec::new(), time),
+                move |ui| {
+                    set_browser_sound_language_source(ui, Some(game), Some(&root));
+                    *out.lock().unwrap() = Some(browser_sound_available_languages(ui));
+                },
+            );
+            cell.lock().unwrap().clone().flatten()
+        };
+
+        assert_eq!(pane(0.0, GameId::Halo3, &root), Some(2));
+        std::fs::write(banks.join("japanese.fsb"), []).unwrap();
+        assert_eq!(
+            pane(0.2, GameId::Halo3, &root),
+            Some(2),
+            "the pane went back to the disk on its second frame"
+        );
+        assert_eq!(pane(2.0, GameId::Halo3, &root), Some(3));
+        // Campaign Evolved names its languages in the tag; a bank scan would read
+        // zero there, and the extract menus would disable themselves.
+        assert_eq!(pane(3.0, GameId::HaloCe, &root), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 
     fn node(rel_path: &str, label: &str) -> TagTreeNode {
         TagTreeNode {
