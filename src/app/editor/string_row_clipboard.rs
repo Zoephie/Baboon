@@ -340,10 +340,10 @@ fn read_at_remaining(read_at: f64, now: f64, window: f64) -> f64 {
 }
 
 /// How many times the clipboard was really read and its payload parsed, under
-/// `cfg(test)` only -- the cumulative-counter shape the other theme-7 rows use, because
-/// what is being asserted is that a frame did this zero times.
-/// Counted per thread, like the frame harness's other work counters -- a process-wide
-/// count would let a parallel test move the number this one is asserting about.
+// `cfg(test)` only -- the cumulative-counter shape the other theme-7 rows use, because
+// what is being asserted is that a frame did this zero times.
+// Counted per thread, like the frame harness's other work counters -- a process-wide
+// count would let a parallel test move the number this one is asserting about.
 #[cfg(test)]
 thread_local! {
     static PASTE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

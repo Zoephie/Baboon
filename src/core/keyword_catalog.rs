@@ -65,9 +65,44 @@ pub(crate) struct KeywordInfo {
 
 impl KeywordInfo {
     /// The lowercase form the sidecars store and searches match.
+    ///
+    /// This allocates. Nothing on a draw path should call it: comparing in place with
+    /// [`keywords_match`] is the same test, and a catalog lookup used to build one of
+    /// these per entry -- inside the sort comparator `ordered` uses for rank, per frame,
+    /// per browser row (the audit's WP01b-03).
     pub(crate) fn key(&self) -> String {
+        note_key_build();
         keyword_key(&self.name)
     }
+}
+
+/// Whether a stored keyword and a typed one name the same keyword.
+///
+/// Equal to `entry.key() == keyword_key(keyword)` by construction: `keyword_key` trims
+/// and applies `to_ascii_lowercase`, which touches only `A–Z` -- exactly what
+/// `eq_ignore_ascii_case` compares -- so the in-place test agrees with the allocating one
+/// on every input, including text outside ASCII, whose bytes both leave alone.
+fn keywords_match(stored: &str, typed: &str) -> bool {
+    stored.trim().eq_ignore_ascii_case(typed.trim())
+}
+
+// How many times a keyword's lowercase form was built, per thread, under `cfg(test)`
+// only: the counters this theme uses so that "no work per frame" can be asserted rather
+// than argued.
+#[cfg(test)]
+thread_local! {
+    static KEY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn keyword_key_builds() -> usize {
+    KEY_BUILDS.with(std::cell::Cell::get)
+}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn note_key_build() {
+    #[cfg(test)]
+    KEY_BUILDS.with(|builds| builds.set(builds.get() + 1));
 }
 
 /// The lowercase form of a keyword, as the sidecars store it.
@@ -136,8 +171,7 @@ impl KeywordCatalog {
     }
 
     pub(crate) fn position(&self, keyword: &str) -> Option<usize> {
-        let key = keyword_key(keyword);
-        self.entries.iter().position(|entry| entry.key() == key)
+        self.entries.iter().position(|entry| keywords_match(&entry.name, keyword))
     }
 
     pub(crate) fn get(&self, keyword: &str) -> Option<&KeywordInfo> {
@@ -239,7 +273,7 @@ impl KeywordCatalog {
     }
 
     fn forgotten(&self, entry: &KeywordInfo) -> bool {
-        self.removed.contains(&entry.key())
+        self.removed.iter().any(|key| keywords_match(key, &entry.name))
     }
 
     /// Where `keyword` sorts: its place in the catalog, or after all of them.
@@ -324,6 +358,59 @@ mod tests {
 
     /// Keywords keep their spelling, sort in the user's order, and a
     /// keyword the list lacks follows them.
+    /// A catalog lookup matches entries in place. `ordered` sorts by `rank`, which is a
+    /// lookup, so the old form built the lowercase form of every catalog entry once per
+    /// comparison -- the browser asks per visible row with keywords, per frame
+    /// (WP01b-03).
+    #[test]
+    fn a_keyword_lookup_builds_no_keys() {
+        let mut catalog = KeywordCatalog::default();
+        for name in ["brute", "Mule_Wrap", "grunt", "elite_engineer"] {
+            catalog.ensure(name);
+        }
+        let keywords: Vec<String> = ["grunt", "mule_wrap", "brute", "hunter"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+
+        let before = keyword_key_builds();
+        for _ in 0..20 {
+            assert_eq!(
+                catalog.ordered(&keywords),
+                ["brute", "mule_wrap", "grunt", "hunter"],
+                "in catalog order, then anything unknown A-Z; `ordered` sorts the names it                  was handed"
+            );
+            assert_eq!(catalog.display("  GRUNT "), "grunt", "the catalog's spelling");
+            assert_eq!(catalog.rank("HUNTER"), usize::MAX, "unknown sorts last");
+            assert!(catalog.colour("elite_engineer").is_none());
+        }
+        assert_eq!(
+            keyword_key_builds(),
+            before,
+            "twenty frames of ordering and reading built {} lowercase keys",
+            keyword_key_builds() - before
+        );
+
+        // The lowercase form is still what the sidecars store, and is still built where
+        // that is the point: a removal has to remember it.
+        assert!(!catalog.ensure("grunt"), "already there, in another spelling");
+        catalog.remove("brute");
+        assert_eq!(
+            keyword_key_builds(),
+            before + 1,
+            "the mutation path stopped recording the stored key"
+        );
+        assert!(
+            catalog.forgotten(&KeywordInfo { name: "brute".to_owned(), colour: None }),
+            "and a removed keyword is still forgotten"
+        );
+        // A lookup after the mutation is still allocation-free, and the order moved with
+        // the removal.
+        let fresh = keyword_key_builds();
+        assert_eq!(catalog.position(" GRUNT "), Some(1));
+        assert_eq!(keyword_key_builds(), fresh, "lookups started allocating keys again");
+    }
+
     #[test]
     fn keywords_show_as_spelled_and_sort_in_the_users_order() {
         let mut catalog = KeywordCatalog::default();
