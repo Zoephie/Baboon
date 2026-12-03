@@ -22,12 +22,12 @@ fn extension_is(path: &Path, extension: &str) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case(extension))
 }
 
-/// How many real validations have run, under `cfg(test)` only.
-///
-/// Whether a draw asked the file system something is otherwise invisible to a test,
-/// and this question -- `NSBundle bundleWithPath:` plus a stat on macOS, a stat
-/// elsewhere -- was being asked sixty times a second for every shortcut row on
-/// screen (the audit's WP04b-07). The same hook shape `core::bundled` uses for its
+// How many real validations have run, under `cfg(test)` only.
+//
+// Whether a draw asked the file system something is otherwise invisible to a test,
+// and this question -- `NSBundle bundleWithPath:` plus a stat on macOS, a stat
+// elsewhere -- was being asked sixty times a second for every shortcut row on
+// screen (the audit's WP04b-07). The same hook shape `core::bundled` uses for its
 // probe count: a counter, not a behaviour.
 // Counted per thread, like the frame harness's work counters: a process-wide tally
 // would let a parallel test move the number `the_sidebar_validates_an_overridden_tool_path_when_it_is_clicked`

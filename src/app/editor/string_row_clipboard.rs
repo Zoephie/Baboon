@@ -17,7 +17,7 @@ const CONSUMED_ID: &str = "consumed string row clipboard";
 const MARKER: &str = "<!--BABOON_STRING_ROWS_V1:";
 const MAX_CLIPBOARD: usize = 16 * 1024 * 1024;
 
-#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub(in crate::app) struct RowData {
     pub token: String,
     pub classic: bool,
@@ -26,6 +26,41 @@ pub(in crate::app) struct RowData {
     pub languages: Vec<String>,
     pub language: usize,
     pub rows: Vec<Row>,
+}
+
+impl Clone for RowData {
+    /// Hand-written rather than derived, so that the copy counter below can see it: the
+    /// only way to assert that a frame deep-copied nothing is to count the deep copies.
+    fn clone(&self) -> Self {
+        note_row_data_copy();
+        Self {
+            token: self.token.clone(),
+            classic: self.classic,
+            hud: self.hud,
+            languages: self.languages.clone(),
+            language: self.language,
+            rows: self.rows.clone(),
+        }
+    }
+}
+
+// How many paste payloads were deep-copied, per thread, under `cfg(test)` only -- a
+// payload is the rows of every language of every selected string, and a 16 MiB clipboard
+// holds a lot of them.
+#[cfg(test)]
+thread_local! {
+    static ROW_DATA_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::app) fn row_data_copies() -> usize {
+    ROW_DATA_COPIES.with(std::cell::Cell::get)
+}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn note_row_data_copy() {
+    #[cfg(test)]
+    ROW_DATA_COPIES.with(|copies| copies.set(copies.get() + 1));
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq)]
@@ -273,7 +308,10 @@ fn read(_ctx: &egui::Context) -> Option<(String, Option<String>)> {
 struct PasteMemo {
     scope: PasteScope,
     read_at: f64,
-    parsed: Option<RowData>,
+    /// Shared, not copied: a menu asks once per frame and the payload can hold every
+    /// language of every selected row, so handing back an owned `RowData` made the memo
+    /// clone the thing it exists to avoid recomputing (the follow-on `12d2d30e` recorded).
+    parsed: Option<std::sync::Arc<RowData>>,
 }
 
 /// What a parsed payload was parsed *for*, so a menu drawing over another list can never
@@ -310,7 +348,12 @@ fn paste_scope(list: &StringList, language: usize, syntax: &TextSyntax) -> Paste
 
 /// The parsed paste payload, re-read from the clipboard at most once per
 /// [`PASTE_RECHECK_SECONDS`] for the list currently drawing.
-pub(in crate::app) fn clipboard(ctx: &egui::Context, list: &StringList, language: usize, syntax: &TextSyntax) -> Option<RowData> {
+pub(in crate::app) fn clipboard(
+    ctx: &egui::Context,
+    list: &StringList,
+    language: usize,
+    syntax: &TextSyntax,
+) -> Option<std::sync::Arc<RowData>> {
     const PASTE_RECHECK_SECONDS: f64 = 0.25;
     let scope = paste_scope(list, language, syntax);
     let now = ctx.input(|input| input.time);
@@ -339,7 +382,7 @@ fn read_at_remaining(read_at: f64, now: f64, window: f64) -> f64 {
     (read_at + window - now).max(0.016)
 }
 
-/// How many times the clipboard was really read and its payload parsed, under
+// How many times the clipboard was really read and its payload parsed, under
 // `cfg(test)` only -- the cumulative-counter shape the other theme-7 rows use, because
 // what is being asserted is that a frame did this zero times.
 // Counted per thread, like the frame harness's other work counters -- a process-wide
@@ -371,7 +414,12 @@ fn invalidate_paste_memo(ctx: &egui::Context) {
 /// One read of the clipboard and its payload. Everything here is expensive enough to be
 /// worth throttling: `read` is two OS calls, `fingerprint` hashes the whole payload, and
 /// `decode` hex-decodes and deserializes up to 16 MiB.
-fn read_paste_payload(ctx: &egui::Context, list: &StringList, language: usize, syntax: &TextSyntax) -> Option<RowData> {
+fn read_paste_payload(
+    ctx: &egui::Context,
+    list: &StringList,
+    language: usize,
+    syntax: &TextSyntax,
+) -> Option<std::sync::Arc<RowData>> {
     let (text, html) = read(ctx)?;
     let identity = fingerprint(&text, html.as_deref());
     if ctx.data(|memory| memory.get_temp::<[u8; 32]>(egui::Id::unique(CONSUMED_ID))) == Some(identity) { return None; }
@@ -386,11 +434,11 @@ fn read_paste_payload(ctx: &egui::Context, list: &StringList, language: usize, s
         // inside a draw (WP07d-01).
         if cut(ctx).is_some_and(|active| active.token == data.token) && (data.classic != (list.storage == Storage::Classic) || data.hud != (list.storage == Storage::HudMessages)) { return None; }
         if !data.classic && !data.hud && list.storage == Storage::Multilingual && data.languages.iter().all(|name| !list.languages.iter().any(|language| language_key(name) == language_key(&language.name))) { return None; }
-        return Some(data);
+        return Some(std::sync::Arc::new(data));
     }
     // Same: a clipboard holding foreign text ends a stale cut, but that is the check
     // `refresh_cut` makes, not something a frame should do while it is drawing a menu.
-    external(&text, list, language, syntax).ok()
+    external(&text, list, language, syntax).map(std::sync::Arc::new).ok()
 }
 
 pub(in crate::app) fn external(text: &str, list: &StringList, language: usize, syntax: &TextSyntax) -> Result<RowData, String> {
@@ -614,7 +662,7 @@ mod tests {
         source.language = 0;
         let ctx = egui::Context::default();
         ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(CLIPBOARD_ID), (text, html.clone())));
-        assert_eq!(clipboard(&ctx, &list, 0, &syntax).unwrap(), source);
+        assert_eq!(*clipboard(&ctx, &list, 0, &syntax).unwrap(), source);
         ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(CLIPBOARD_ID), ("Changed\ttext".to_owned(), html)));
         // The payload is memoized for a window (see `clipboard`), and this changed it
         // behind the memo's back -- dropping it is what `write` does when Baboon itself
@@ -628,6 +676,56 @@ mod tests {
     }
     /// Forty asks from an open menu cost one clipboard read; the window expires, and a
     /// copy Baboon makes itself is visible immediately (WP07d-01).
+    /// Forty asks from an open menu share one payload. The memo used to hand back an
+    /// owned `RowData`, so it cloned every row of every language of the payload once per
+    /// frame -- the copy the window was supposed to have made unnecessary -- and the only
+    /// deep copy left is the paste the user actually commits.
+    #[test]
+    fn a_menu_reading_the_paste_payload_copies_no_rows() {
+        use std::sync::Arc;
+
+        let list = list(false, &["A", "B"]);
+        let source = data(&list, &[0, 1]);
+        let syntax = super::super::string_list::text_syntax(None, Some(GameId::Halo3));
+        let ctx = crate::app::loose_fixture::ctx();
+        let (text, html) = encode(&source, &syntax).unwrap();
+        ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(CLIPBOARD_ID), (text, html)));
+
+        let before = row_data_copies();
+        let mut first = None;
+        for frame in 0..40 {
+            let payload = clipboard(&ctx, &list, 0, &syntax).expect("the payload is offered");
+            assert_eq!(*payload, source, "frame {frame} changed the payload");
+            let _ = first.get_or_insert(payload);
+        }
+        assert_eq!(
+            row_data_copies(),
+            before,
+            "forty frames of an open menu deep-copied the paste payload {} times",
+            row_data_copies() - before
+        );
+        assert!(
+            Arc::ptr_eq(
+                &first.expect("a payload"),
+                &clipboard(&ctx, &list, 0, &syntax).expect("the same payload")
+            ),
+            "every frame gets the same rows, which is what makes copying none possible"
+        );
+
+        // A committed paste is different work: applying it needs owned rows, and it
+        // happens once per user action.
+        let before = row_data_copies();
+        let pasted = clipboard(&ctx, &list, 0, &syntax)
+            .map(Arc::unwrap_or_clone)
+            .expect("the payload is still there");
+        assert_eq!(pasted, source);
+        assert_eq!(
+            row_data_copies() - before,
+            1,
+            "taking the rows out of the memo should cost exactly one copy, when it costs one"
+        );
+    }
+
     #[test]
     fn the_paste_payload_is_read_on_a_clock_not_once_a_frame() {
         let list = list(false, &["A", "B"]);
@@ -640,8 +738,8 @@ mod tests {
         let before = paste_payload_parses();
         for frame in 0..40 {
             assert_eq!(
-                clipboard(&ctx, &list, 0, &syntax),
-                Some(source.clone()),
+                clipboard(&ctx, &list, 0, &syntax).as_deref(),
+                Some(&source),
                 "frame {frame} read the payload differently"
             );
         }
@@ -659,8 +757,8 @@ mod tests {
             crate::app::loose_fixture::screen(Vec::new(), 5.0),
             |ui| {
                 assert_eq!(
-                    clipboard(ui.ctx(), &list, 0, &syntax),
-                    Some(source.clone()),
+                    clipboard(ui.ctx(), &list, 0, &syntax).as_deref(),
+                    Some(&source),
                     "the frame at five seconds did not get the payload"
                 );
             },

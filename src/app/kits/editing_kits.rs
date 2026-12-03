@@ -339,8 +339,8 @@ pub(in crate::app) fn validate_profile_layout(
     )
 }
 
-/// How many kit layouts were really walked, under `cfg(test)` only -- the same
-/// cumulative-counter shape as `core::bundled`'s probe count: what is being asserted
+// How many kit layouts were really walked, under `cfg(test)` only -- the same
+// cumulative-counter shape as `core::bundled`'s probe count: what is being asserted
 // is that a draw did this *zero* times, not that it did it slowly.
 // Counted per thread, like the frame harness's work counters: what a draw-path test
 // asserts is that *its own* frames walked nothing, and a process-wide tally would be

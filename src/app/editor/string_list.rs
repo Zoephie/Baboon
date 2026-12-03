@@ -562,7 +562,8 @@ fn draw_strings_frame(
             ui.add_enabled_ui(structural && any && view.grouped != Some(true), |ui| {
                 icon_text_dropdown_button(ui, ButtonIcon::InsertRow, "Insert", |ui| {
                     let clipboard = row_clipboard::clipboard(ui.ctx(), list, view.language, &syntax);
-                    insert_menu(ui, view.selected.len(), editable, clipboard.as_ref(), &mut actions);
+                    // The payload is shared, so this is a pointer, not a copy of the rows.
+                    insert_menu(ui, view.selected.len(), editable, clipboard.as_deref(), &mut actions);
                 });
             }).response.on_hover_text(if view.grouped == Some(true) { GROUPED_ROWS_HELP } else { "Insert strings" });
             actions.duplicate =
@@ -680,7 +681,10 @@ fn draw_strings_frame(
                     egui::Event::Copy if view.grouped != Some(true) => actions.copy = !view.selected.is_empty(),
                     egui::Event::Cut if structural && view.grouped != Some(true) => actions.cut = !view.selected.is_empty(),
                     egui::Event::Paste(text) if editable && view.grouped != Some(true) => {
+                        // The only deep copy left on this path: a paste is one user
+                        // event, and applying it needs owned rows.
                         if let Some(data) = row_clipboard::clipboard(ui.ctx(), list, view.language, &syntax)
+                            .map(std::sync::Arc::unwrap_or_clone)
                             .or_else(|| row_clipboard::external(text, list, view.language, &syntax).ok()) {
                             actions.paste = Some((PasteMode::Overwrite, data));
                         }
@@ -1060,7 +1064,16 @@ fn draw_table_contents(
                         &layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut drop_indicator) { drop_move = Some(drop); }
                     context_menu(&response, |ui| {
                         let clipboard = row_clipboard::clipboard(ui.ctx(), list, language, syntax);
-                        row_actions_menu(ui, view.selected.len(), editable, structural, false, view.grouped == Some(true), clipboard.as_ref(), actions);
+                        row_actions_menu(
+                            ui,
+                            view.selected.len(),
+                            editable,
+                            structural,
+                            false,
+                            view.grouped == Some(true),
+                            clipboard.as_deref(),
+                            actions,
+                        );
                     });
                     return;
                 }
@@ -1194,7 +1207,16 @@ fn draw_table_contents(
                         ui.separator();
                     }
                     let clipboard = row_clipboard::clipboard(ui.ctx(), list, language, syntax);
-                    row_actions_menu(ui, view.selected.len(), editable, structural, text_context, view.grouped == Some(true), clipboard.as_ref(), actions);
+                    row_actions_menu(
+                            ui,
+                            view.selected.len(),
+                            editable,
+                            structural,
+                            text_context,
+                            view.grouped == Some(true),
+                            clipboard.as_deref(),
+                            actions,
+                        );
                 });
                 if reorder && let Some(drop) = string_drop_target(&ctx, &response,
                     &layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut drop_indicator) { drop_move = Some(drop); }

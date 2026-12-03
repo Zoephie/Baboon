@@ -284,7 +284,7 @@ mod tests {
     }
 
     fn paste(app: &mut Baboon, ctx: &egui::Context, key: &str, selected: &[usize], mode: PasteMode) {
-        let data = clipboard(ctx, &list(app, key), 0, &app.row_syntax(0)).unwrap();
+        let data = std::sync::Arc::unwrap_or_clone(clipboard(ctx, &list(app, key), 0, &app.row_syntax(0)).unwrap());
         let command = command(app, key, selected, RowAction::Paste { mode, data });
         app.apply_string_row_command(command, ctx);
     }
@@ -456,7 +456,7 @@ mod tests {
         other.install(&mut app);
         let b = other.open(&mut app, "ui\\target.multilingual_unicode_string_list");
         let target = strings::read_string_list(&app.model.kits[1].parsed_tags[&b].tag).unwrap();
-        let data = clipboard(&ctx, &target, 0, &app.row_syntax(1)).unwrap();
+        let data = std::sync::Arc::unwrap_or_clone(clipboard(&ctx, &target, 0, &app.row_syntax(1)).unwrap());
         let command = RowCommand { document: RowDocument { kit: target_kit, key: b.clone(), id: app.model.kits[1].parsed_tags[&b].id }, revision: None,
             request: RowRequest { selected: BTreeSet::new(), language: 0, scope: "row-h2".to_owned(), action: RowAction::Paste { mode: PasteMode::Above, data } }, confirmed: false, cut_token: None };
         app.apply_string_row_command(command, &ctx);
@@ -488,7 +488,7 @@ mod tests {
         other.install(&mut app);
         let b = other.open(&mut app, "ui\\target.unicode_string_list");
         let target = strings::read_string_list(&app.model.kits[1].parsed_tags[&b].tag).unwrap();
-        let data = clipboard(&ctx, &target, 0, &app.row_syntax(1)).unwrap();
+        let data = std::sync::Arc::unwrap_or_clone(clipboard(&ctx, &target, 0, &app.row_syntax(1)).unwrap());
         let command = RowCommand { document: RowDocument { kit: target_kit, key: b.clone(), id: app.model.kits[1].parsed_tags[&b].id }, revision: None,
             request: RowRequest { selected: BTreeSet::new(), language: 0, scope: "row-ce".to_owned(), action: RowAction::Paste { mode: PasteMode::Overwrite, data } }, confirmed: false, cut_token: None };
         app.apply_string_row_command(command, &ctx);
@@ -504,7 +504,7 @@ mod tests {
         copy(&mut app, &ctx, &a, &[0], true);
         let source = list(&app, &a);
         let target = list(&app, &b);
-        let mut data = clipboard(&ctx, &target, 0, &app.row_syntax(0)).unwrap();
+        let mut data = std::sync::Arc::unwrap_or_clone(clipboard(&ctx, &target, 0, &app.row_syntax(0)).unwrap());
         data.rows[0].texts[0] = Some("x".repeat(target.max_text_units() + 1));
         let request = command(&app, &b, &[0], RowAction::Paste { mode: PasteMode::Overwrite, data });
         app.apply_string_row_command(request, &ctx);
