@@ -407,7 +407,36 @@ pub(super) struct LanguageChoice {
 /// languages in the tag (`h2`), English being the default; Wwise `.pck`
 /// subdirs for H4/H2A and FMOD `.fsb` banks for the rest, behind a separate
 /// "default". Empty ⇒ single-language.
+/// Which languages have banks installed beside `tags_root`, re-scanned at most
+/// once a second rather than once a frame.
+///
+/// Both players ask this every frame -- `language_choices` to build the picker,
+/// `draw_sound_errors` to decide whether to warn -- and a scan is `read_dir` over
+/// `<game>/fmod/pc`, or for Halo 4 and Halo 2 Anniversary one `read_dir` plus one
+/// per subfolder. While a sound plays that is 60-plus directory walks a second, on
+/// a tree that on Windows is often a network or spinning drive; the answer changes
+/// when a kit is installed or a bank is copied in, which is a slower clock than a
+/// frame by three orders of magnitude. The same question is therefore asked once,
+/// through the rate limit the shell already uses for this shape of probe
+/// (`recheck_cached`), and the two callers read the same list -- so the picker and
+/// the warning cannot disagree about what is installed either.
+fn installed_sound_languages(
+    ctx: &egui::Context,
+    game: Option<GameId>,
+    tags_root: &std::path::Path,
+) -> Vec<String> {
+    crate::app::shell::frame::recheck_cached(ctx, ("sound_languages", game, tags_root), || {
+        match game {
+            Some(GameId::Halo4) | Some(GameId::Halo2Amp) => {
+                blam_tags::audio::WwiseBanks::available_languages(tags_root)
+            }
+            _ => blam_tags::audio::SoundBanks::available_languages(tags_root),
+        }
+    })
+}
+
 pub(super) fn language_choices(
+    ctx: &egui::Context,
     edit: &FieldEditContext<'_>,
     h2: Option<&H2Sound>,
 ) -> Vec<LanguageChoice> {
@@ -464,7 +493,7 @@ pub(super) fn language_choices(
         edit.game,
         Some(GameId::Halo3) | Some(GameId::Halo3Odst) | Some(GameId::HaloReach)
     ) {
-        let installed = blam_tags::audio::SoundBanks::available_languages(root);
+        let installed = installed_sound_languages(ctx, edit.game, root);
         let bank_dir = root.parent().unwrap_or(root).join("fmod").join("pc");
         return FMOD_LANGUAGES
             .iter()
@@ -487,12 +516,7 @@ pub(super) fn language_choices(
             })
             .collect();
     }
-    available_choices(match edit.game {
-        Some(GameId::Halo4) | Some(GameId::Halo2Amp) => {
-            blam_tags::audio::WwiseBanks::available_languages(root)
-        }
-        _ => blam_tags::audio::SoundBanks::available_languages(root),
-    })
+    available_choices(installed_sound_languages(ctx, edit.game, root))
 }
 
 /// A slider over `0..=max` read out as a percentage, with `icon` after its
@@ -794,7 +818,7 @@ pub(super) fn draw_sound_errors(ui: &mut Ui, edit: &FieldEditContext<'_>) {
     )
     .then(|| edit.tags_root)
     .flatten()
-    .filter(|root| blam_tags::audio::SoundBanks::available_languages(root).is_empty())
+    .filter(|root| installed_sound_languages(ui.ctx(), edit.game, root).is_empty())
     .map(|root| root.parent().unwrap_or(root).join("fmod").join("pc"));
     if let Some(error) = error_status {
         ui.colored_label(ui.visuals().error_fg_color, format!("⚠ {error}"));
@@ -1391,7 +1415,7 @@ fn draw_wwise_event_player(
     events: &[(&'static str, String)],
     edit: &mut FieldEditContext<'_>,
 ) {
-    let languages = language_choices(edit, None);
+    let languages = language_choices(ui.ctx(), edit, None);
     // Name the field each event comes from only when there is more than one
     // kind of them.
     let grouped = events.iter().any(|(label, _)| *label != events[0].0);
@@ -1554,7 +1578,7 @@ fn draw_ce_wwise_player(
     let selected = binding.language_to_show(edit.sound_language);
     let media = binding.media_for_language(&selected);
 
-    let language_picker = language_choices(edit, None);
+    let language_picker = language_choices(ui.ctx(), edit, None);
     let title = if language_picker.is_empty() { "Sound Player" } else { "" };
     sound_card(ui, title, "", |ui, header| {
         if media.is_empty() {
@@ -1923,7 +1947,7 @@ pub(in crate::app) fn draw_sound_player(
     let languages = if shared_fmod_audio {
         Vec::new()
     } else {
-        language_choices(edit, h2.as_ref())
+        language_choices(ui.ctx(), edit, h2.as_ref())
     };
     let multi_pr = rows_span_multiple_pitch_ranges(&rows);
     let source = RowSource {
@@ -2568,7 +2592,7 @@ pub(in crate::app) fn draw_dialogue_summary(
     let defs = edit.definitions_root;
     let language = edit.sound_language;
     let container_source = edit.ce_paks_root.is_some();
-    let languages = language_choices(edit, None);
+    let languages = language_choices(ui.ctx(), edit, None);
     // Every referenced sound is a clip in one player; a row's ▶ plays its
     // sound through it.
     let language_key = language.unwrap_or("");
@@ -2744,7 +2768,7 @@ pub(in crate::app) fn draw_sound_looping_player(
     let defs = edit.definitions_root;
     let language = edit.sound_language;
     let container_source = edit.ce_paks_root.is_some();
-    let languages = language_choices(edit, None);
+    let languages = language_choices(ui.ctx(), edit, None);
     // One clip per component sound, listed under its track (or "detail
     // sounds") as the part it plays.
     let language_key = language.unwrap_or("");
@@ -3044,6 +3068,61 @@ pub(in crate::app) fn draw_material_effects_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The installed-language list is a per-second question, not a per-frame one,
+    /// and both callers read the same cached answer (WP07c-02).
+    #[test]
+    fn the_installed_language_scan_is_reasked_on_a_clock_rather_than_a_frame() {
+        /// One headless frame at `time`, returning what `ask` answered inside it.
+        /// The cache lives in the context's memory, so the test drives several
+        /// frames through one context and lets `time` move between them.
+        fn frame_at(
+            ctx: &egui::Context,
+            time: f64,
+            ask: impl Fn(&egui::Ui) -> Vec<String> + Send + Sync + 'static,
+        ) -> Vec<String> {
+            let cell = std::sync::Arc::new(std::sync::Mutex::new(None));
+            let out = cell.clone();
+            crate::app::run_ui_test(
+                ctx,
+                crate::app::loose_fixture::screen(Vec::new(), time),
+                move |ui| *out.lock().unwrap() = Some(ask(ui)),
+            );
+            cell.lock().unwrap().take().expect("the frame ran")
+        }
+
+        let base = crate::core::test_kits::unique_temp_dir("sound-language-scan");
+        let kit = base.join("H3EK");
+        let root = kit.join("tags");
+        std::fs::create_dir_all(root.join("sound")).unwrap();
+        let bank_dir = kit.join("fmod").join("pc");
+        std::fs::create_dir_all(&bank_dir).unwrap();
+
+        let ctx = crate::app::loose_fixture::ctx();
+        let scan = |time: f64| {
+            let root = root.clone();
+            frame_at(&ctx, time, move |ui| {
+                installed_sound_languages(ui.ctx(), Some(GameId::Halo3), &root)
+            })
+        };
+
+        assert!(scan(0.0).is_empty(), "no banks, nothing installed");
+        std::fs::write(bank_dir.join("english.fsb"), []).unwrap();
+
+        // A frame inside the recheck window does not go back to the disk, so the
+        // bank that appeared is not seen yet. Re-reading the directory on every
+        // frame is exactly what this change is about: two players, several panes,
+        // sixty times a second, on a tree that is often a network drive.
+        let second = scan(0.25);
+        assert!(
+            second.is_empty(),
+            "the second frame rescanned the bank directory: {second:?}"
+        );
+        // Past the window the question is asked again, and answers.
+        assert_eq!(scan(2.0), vec!["english".to_owned()]);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     use blam_tags::TagFieldData;
     use crate::app::audio::{InlineCodec, SoundAction, SoundOwner, SoundRequest, SoundRequests};
     use std::collections::VecDeque;
@@ -3146,7 +3225,10 @@ mod tests {
         let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
         edit.game = Some(GameId::Halo3);
         edit.tags_root = Some(&tags);
-        let choices = language_choices(&edit, None);
+        // The picker answers from egui's per-context memory, so it needs a context;
+        // outside a frame the cached scan is simply asked once.
+        let ctx = crate::app::loose_fixture::ctx();
+        let choices = language_choices(&ctx, &edit, None);
 
         assert_eq!(choices.len(), FMOD_LANGUAGES.len());
         assert_eq!(choices.iter().filter(|choice| choice.available).count(), 2);
