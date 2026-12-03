@@ -194,24 +194,23 @@ pub(in crate::app) fn draw_welcome_screen(
                                                         EditingKitMenuEntry::Custom(
                                                             profile,
                                                         ) => {
-                                                            let validation = validation.custom(&profile.id);
-                                                            let enabled = validation.is_ok();
-                                                            let tooltip = validation
-                                                        .as_ref()
-                                                        .map(|layout| {
-                                                            profile_location(
-                                                                profile,
-                                                                Some(layout),
-                                                            )
-                                                            .display()
-                                                            .to_string()
-                                                        })
-                                                        .unwrap_or_else(|error| {
-                                                            format!(
-                                                                "{} is unavailable: {error}",
-                                                                profile.name
-                                                            )
-                                                        });
+                                                            let (layout, error) =
+                                                                validation.custom_status(&profile.id);
+                                                            let enabled = layout.is_some();
+                                                            let tooltip = layout.map_or_else(
+                                                                || {
+                                                                    format!(
+                                                                        "{} is unavailable: {}",
+                                                                        profile.name,
+                                                                        error.unwrap_or_default()
+                                                                    )
+                                                                },
+                                                                |layout| {
+                                                                    profile_location(profile, Some(layout))
+                                                                        .display()
+                                                                        .to_string()
+                                                                },
+                                                            );
                                                             let texture = shell
                                                                 .artwork
                                                                 .workspace_banner(

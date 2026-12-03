@@ -2051,8 +2051,13 @@ fn draw_settings_editing_kits_contents(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDr
             "Add editing kits for quick loading, or auto-detect supported Steam installations.",
         );
     }
-    for profile in s.prefs.custom_editing_kit_profiles.clone() {
-        let validation = s.app.kit_tools.editing_kit_validation.custom(&profile.id);
+    // Indexed, not cloned: the list was copied whole for the loop on every frame the
+    // window is open. Indices because the loop's tail mutates `s`, which the list lives in
+    // -- the copy existed to sidestep exactly that, and it costs a `Vec` of every profile
+    // per frame (WP02c-01).
+    for index in 0..s.prefs.custom_editing_kit_profiles.len() {
+        let profile = &s.prefs.custom_editing_kit_profiles[index];
+        let (layout, error) = s.app.kit_tools.editing_kit_validation.custom_status(&profile.id);
         let warning = s
             .app
             .kit_tools
@@ -2070,27 +2075,32 @@ fn draw_settings_editing_kits_contents(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDr
                 editing_kit_card_with_read_only(
                     ui,
                     &profile.name,
-                    profile_location(&profile, validation.as_ref().ok()),
+                    profile_location(profile, layout),
                     texture.as_ref(),
-                    validation.as_ref().err().map(String::as_str),
+                    error,
                     warning.as_deref(),
                     Some(&profile.id),
                     profile.read_only && !profile.is_campaign_evolved(),
                 )
             })
             .inner;
-        if load {
-            s.effects
-                .push(SettingsCommand::LoadEditingKit(profile.clone()));
+        // Build whatever the click asks for while the borrow is live, then act: the
+        // alternative is what this loop used to do -- copy the whole profile list every
+        // frame so the tail could mutate `s` at all.
+        let loaded = load.then(|| s.prefs.custom_editing_kit_profiles[index].clone());
+        let drafted = edit.then(|| CustomEditingKitDraft::from_profile(&s.prefs.custom_editing_kit_profiles[index]));
+        let removal = remove.then(|| CustomEditingKitRemoval {
+            id: s.prefs.custom_editing_kit_profiles[index].id.clone(),
+            name: s.prefs.custom_editing_kit_profiles[index].name.clone(),
+        });
+        if let Some(profile) = loaded {
+            s.effects.push(SettingsCommand::LoadEditingKit(profile));
         }
-        if edit {
-            s.opened_dialog(CustomEditingKitDraft::from_profile(&profile));
+        if let Some(draft) = drafted {
+            s.opened_dialog(draft);
         }
-        if remove {
-            s.opened_dialog(CustomEditingKitRemoval {
-                id: profile.id.clone(),
-                name: profile.name.clone(),
-            });
+        if let Some(removal) = removal {
+            s.opened_dialog(removal);
         }
     }
     let reorder = ui.ctx().data_mut(|data| {

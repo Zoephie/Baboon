@@ -54,18 +54,21 @@ impl Baboon {
             .into_iter()
             .map(|entry| match entry {
                 EditingKitMenuEntry::Custom(profile) => {
-                    let validation = self.kit_tools.editing_kit_validation.custom(&profile.id);
-                    let enabled = validation.is_ok();
-                    let tooltip = validation
-                        .as_ref()
-                        .map(|layout| {
+                    // Borrowed, like the other two kit lists: a menu redraws on every
+                    // pointer move over it (WP02c-01).
+                    let (layout, error) =
+                        self.kit_tools.editing_kit_validation.custom_status(&profile.id);
+                    let enabled = layout.is_some();
+                    let tooltip = layout.map_or_else(
+                        || format!("{} is unavailable: {}", profile.name, error.unwrap_or_default()),
+                        |layout| {
                             format!(
                                 "Load {} from {}",
                                 profile.name,
                                 profile_location(&profile, Some(layout)).display()
                             )
-                        })
-                        .unwrap_or_else(|error| format!("{} is unavailable: {error}", profile.name));
+                        },
+                    );
                     let texture = self.shell.artwork.workspace_banner(
                         ctx,
                         &self.model.prefs.custom_editing_kit_profiles,

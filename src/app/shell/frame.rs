@@ -1428,6 +1428,47 @@ mod tests {
     /// recent path on every frame: `is_dir`, `canonicalize` and a `read_dir`, and for a
     /// root with no `tags` folder a `WalkDir` to depth three plus a
     /// `find_first_named_directory` to depth four.
+    /// The settings kit list borrows: neither the profile list nor the cached kit layouts
+    /// are copied on a frame the user is not acting on (WP02c-01's allocation part -- the
+    /// per-frame whole-`GuiPrefs` draft that row also names is left as its own change).
+    #[test]
+    fn the_settings_kit_list_copies_nothing_while_it_is_open() {
+        use crate::app::prefs::state::CustomEditingKitProfile;
+
+        let mut h = Harness::new();
+        for index in 0..3 {
+            h.app.model.prefs.custom_editing_kit_profiles.push(CustomEditingKitProfile {
+                recovery: Default::default(),
+                read_only: false,
+                git_tracked: false,
+                id: format!("kit-{index}"),
+                name: format!("Kit {index}"),
+                game: "halo3_mcc".to_owned(),
+                root: std::path::PathBuf::from(format!("/kits/{index}")),
+                icon: None,
+                tags_folder: None,
+                data_folder: None,
+            });
+        }
+        h.app.open_settings(Some(SettingsTab::EditingKits));
+        h.idle(2);
+        assert!(
+            h.painted.iter().any(|text| text == "Kit 0"),
+            "the kit rows are not being drawn, so the count below proves nothing: {:?}",
+            h.painted
+        );
+
+        let before = crate::app::kits::editing_kits::kit_layout_clones();
+        h.idle(6);
+        assert_eq!(
+            crate::app::kits::editing_kits::kit_layout_clones(),
+            before,
+            "six idle frames of the settings window cloned {} kit layouts out of the cache \
+             to draw three rows",
+            crate::app::kits::editing_kits::kit_layout_clones() - before
+        );
+    }
+
     #[test]
     fn the_welcome_screen_does_not_validate_kit_layouts_while_it_paints() {
         use crate::app::prefs::state::CustomEditingKitProfile;

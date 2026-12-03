@@ -100,7 +100,28 @@ impl EditingKitValidationCache {
             .unwrap_or(EditingKitPathStatus::Unconfigured)
     }
 
+    /// The cached status of one profile, borrowed: what a kit list shows is whether the
+    /// kit validated, its paths, and the error text -- none of which needs a copy of the
+    /// layout. `custom` clones three `PathBuf`s per call, and the callers below are draws
+    /// that ask once per profile per frame (WP02c-01's allocation part, and the same
+    /// mistake in the welcome screen's kit cards and the shell's kit menu).
+    ///
+    /// `None` layout with `Some` error means the same thing `custom` returns as its
+    /// `Err("Editing-kit status has not been refreshed")`.
+    pub(in crate::app) fn custom_status(
+        &self,
+        profile_id: &str,
+    ) -> (Option<&EditingKitLayout>, Option<&str>) {
+        const NOT_REFRESHED: &str = "Editing-kit status has not been refreshed";
+        match self.custom_layouts.get(profile_id) {
+            None => (None, Some(NOT_REFRESHED)),
+            Some(Ok(layout)) => (Some(layout), None),
+            Some(Err(error)) => (None, Some(error.as_str())),
+        }
+    }
+
     pub(in crate::app) fn custom(&self, profile_id: &str) -> Result<EditingKitLayout, String> {
+        note_layout_clone();
         self.custom_layouts
             .get(profile_id)
             .cloned()
@@ -355,6 +376,27 @@ pub(in crate::app) fn layout_validations() -> usize {
     LAYOUT_VALIDATIONS.with(std::cell::Cell::get)
 }
 
+// How many kit layouts were cloned out of the cache, per thread, under `cfg(test)` only:
+// the callers this change moved to `custom_status` are draws, so what is asserted is that
+// a frame clones none.
+#[cfg(test)]
+thread_local! {
+    static LAYOUT_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::app) fn kit_layout_clones() -> usize {
+    LAYOUT_CLONES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+fn note_layout_clone() {
+    LAYOUT_CLONES.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(not(test))]
+fn note_layout_clone() {}
+
 /// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
 fn note_layout_validation() {
     #[cfg(test)]
@@ -460,9 +502,10 @@ pub(in crate::app) fn profile_tags_folder_cached(
     validation: &EditingKitValidationCache,
 ) -> PathBuf {
     validation
-        .custom(&profile.id)
-        .map(|layout| layout.tags)
-        .unwrap_or_else(|_| profile_tags_folder_unchecked(profile))
+        .custom_status(&profile.id)
+        .0
+        .map(|layout| layout.tags.clone())
+        .unwrap_or_else(|| profile_tags_folder_unchecked(profile))
 }
 
 pub(in crate::app) fn profile_tags_folder_unchecked(profile: &CustomEditingKitProfile) -> PathBuf {
