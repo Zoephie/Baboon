@@ -23,7 +23,7 @@ pub(in crate::app) fn commit_ui_scale_now(response: &egui::Response, pending: f3
 /// What the wizard draws on: a draft of the preferences, the state it owns
 /// and what its buttons asked for, held until the draft has been sent.
 struct FirstRunDraw<'a> {
-    prefs: GuiPrefs,
+    prefs: crate::app::shell::settings::PrefsDraft,
     wizard: &'a mut FirstRunWizardState,
     app: &'a AppReads<'a>,
     effects: Vec<FirstRunCommand>,
@@ -118,7 +118,7 @@ impl Dialog for FirstRunWizardState {
         let page = self.page;
         let ctx = cx.egui;
         let mut s = FirstRunDraw {
-            prefs: cx.model.prefs.clone(),
+            prefs: crate::app::shell::settings::PrefsDraft::of(&cx.model.prefs),
             wizard: self,
             app,
             effects: Vec::new(),
@@ -136,8 +136,8 @@ impl Dialog for FirstRunWizardState {
                 FirstRunPage::EditingKits => draw_first_run_editing_kits(ui, &mut s),
             });
         let FirstRunDraw { prefs, effects, .. } = s;
-        if prefs != cx.model.prefs {
-            cx.edit_prefs(move |live| *live = prefs);
+        if prefs != crate::app::shell::settings::PrefsDraft::of(&cx.model.prefs) {
+            cx.edit_prefs(move |live| prefs.apply(live));
         }
         for effect in effects {
             cx.send(effect);

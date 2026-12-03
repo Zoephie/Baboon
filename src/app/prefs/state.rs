@@ -485,8 +485,8 @@ impl UpdateChannel {
 /// The pruned tree is rendered with folders collapsed, so the user drills down
 /// the same way as the unfiltered tree; collapsed headers don't build their
 /// children, which keeps per-frame cost bounded to what's actually expanded.
-
-#[derive(Clone, PartialEq)]
+#[cfg_attr(not(test), derive(Clone))]
+#[derive(PartialEq)]
 pub(in crate::app) struct GuiPrefs {
     pub(in crate::app) kit_shortcut_layouts: HashMap<String, crate::app::shell::shortcuts::ShortcutLayout>,
     pub(in crate::app) shortcut_order: Vec<String>,
@@ -578,6 +578,89 @@ pub(in crate::app) struct GuiPrefs {
     /// not support (a newer Baboon's, or none at all), kept as they were read
     /// so saving preferences writes them back. They are never offered as kits.
     pub(in crate::app) unusable_kit_entries: UnusableKitEntries,
+}
+
+// Copying the whole preferences -- every shortcut layout, recent folder, favourite, colour
+// swatch, editing-kit profile and JSON blob beside them -- is what Settings' draft used to do
+// on every frame the window was open, and what the shell throttles elsewhere to once a second.
+// Under `cfg(test)` that copy is counted, so a multi-frame test can assert the frame copies
+// none of it (the audit's WP02c-01). Production builds keep the derive; the impl below is the
+// derive's own field-by-field clone, and the compiler is what keeps it complete.
+#[cfg(test)]
+thread_local! {
+    static PREFS_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::app) fn prefs_clones() -> usize {
+    PREFS_CLONES.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+impl Clone for GuiPrefs {
+    fn clone(&self) -> Self {
+        PREFS_CLONES.with(|clones| clones.set(clones.get() + 1));
+        Self {
+            kit_shortcut_layouts: self.kit_shortcut_layouts.clone(),
+            shortcut_order: self.shortcut_order.clone(),
+            shortcut_overrides: self.shortcut_overrides.clone(),
+            hidden_shortcuts: self.hidden_shortcuts.clone(),
+            blender_shortcut_migrated: self.blender_shortcut_migrated.clone(),
+            app_shortcuts: self.app_shortcuts.clone(),
+            browser_mode: self.browser_mode.clone(),
+            browser_sort: self.browser_sort.clone(),
+            browser_search_scope: self.browser_search_scope.clone(),
+            nested_default: self.nested_default.clone(),
+            show_browser_prefixes: self.show_browser_prefixes.clone(),
+            folders_before_tags: self.folders_before_tags.clone(),
+            double_click_to_open_tags: self.double_click_to_open_tags.clone(),
+            reveal_active_tab_in_browser: self.reveal_active_tab_in_browser.clone(),
+            session_restore: self.session_restore.clone(),
+            update_channel: self.update_channel.clone(),
+            check_updates_on_startup: self.check_updates_on_startup.clone(),
+            show_block_sizes: self.show_block_sizes.clone(),
+            string_list_checkboxes: self.string_list_checkboxes.clone(),
+            string_list_wrap_text: self.string_list_wrap_text.clone(),
+            angles_in_degrees: self.angles_in_degrees.clone(),
+            scroll_to_cycle_dropdowns: self.scroll_to_cycle_dropdowns.clone(),
+            confirm_container_overwrite: self.confirm_container_overwrite.clone(),
+            confirm_runtime_poke: self.confirm_runtime_poke.clone(),
+            enable_chimp: self.enable_chimp.clone(),
+            chimp_output_dir: self.chimp_output_dir.clone(),
+            chimp_usmap_path: self.chimp_usmap_path.clone(),
+            expert_mode: self.expert_mode.clone(),
+            dark_mode: self.dark_mode.clone(),
+            follow_system_theme: self.follow_system_theme.clone(),
+            light_theme: self.light_theme.clone(),
+            dark_theme: self.dark_theme.clone(),
+            ui_scale: self.ui_scale.clone(),
+            scroll_speed: self.scroll_speed.clone(),
+            zoom_speed: self.zoom_speed.clone(),
+            model_setup_width: self.model_setup_width.clone(),
+            model_preview_perspective: self.model_preview_perspective.clone(),
+            model_preview_background: self.model_preview_background.clone(),
+            model_preview_snapshot_scale: self.model_preview_snapshot_scale.clone(),
+            model_preview_shading: self.model_preview_shading.clone(),
+            model_preview_unsaved_edits: self.model_preview_unsaved_edits.clone(),
+            bitmap_preview_view: self.bitmap_preview_view.clone(),
+            blender_path: self.blender_path.clone(),
+            editing_kit_paths: self.editing_kit_paths.clone(),
+            ek_folder_aliases: self.ek_folder_aliases.clone(),
+            custom_editing_kit_profiles: self.custom_editing_kit_profiles.clone(),
+            tool_commands_window_pos: self.tool_commands_window_pos.clone(),
+            tool_commands_window_size: self.tool_commands_window_size.clone(),
+            tool_commands_left_width: self.tool_commands_left_width.clone(),
+            tool_commands_collapsed_categories: self.tool_commands_collapsed_categories.clone(),
+            recent_folders: self.recent_folders.clone(),
+            editing_kit_favorites: self.editing_kit_favorites.clone(),
+            editing_kit_recents: self.editing_kit_recents.clone(),
+            browser_section_states: self.browser_section_states.clone(),
+            recents_handled_session: self.recents_handled_session.clone(),
+            custom_color_swatches: self.custom_color_swatches.clone(),
+            palette_last_dir: self.palette_last_dir.clone(),
+            unusable_kit_entries: self.unusable_kit_entries.clone(),
+        }
+    }
 }
 
 /// See [`GuiPrefs::unusable_kit_entries`].

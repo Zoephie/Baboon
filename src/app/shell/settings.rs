@@ -1436,11 +1436,105 @@ impl Baboon {
     }
 }
 
+/// Only what the Settings window can change.
+///
+/// `GuiPrefs` holds the shortcut layouts, the recent folders and favourites, the colour
+/// swatches, the editing-kit profiles and the theme JSON beside these, and the window's draft
+/// used to be the whole struct: a copy of all of it to draw from, and a comparison against all
+/// of it to decide whether to send it back, every frame the window was open -- which is the
+/// work `prefs` itself throttles to once a second (the audit's WP02c-01). Writing the whole
+/// struct back had a second cost: the closure ran off the queue after the frame, so a
+/// preference something else changed in the meantime went back to what it was when Settings
+/// started drawing. Both go with holding only what is edited -- seventeen fields, four of them
+/// small enough to name here -- and `apply` writing those and nothing else.
+#[derive(Debug, Clone, PartialEq)]
+pub(in crate::app) struct PrefsDraft {
+    pub(in crate::app) session_restore: SessionRestore,
+    pub(in crate::app) check_updates_on_startup: bool,
+    pub(in crate::app) nested_default: NestedDefault,
+    pub(in crate::app) folders_before_tags: bool,
+    pub(in crate::app) double_click_to_open_tags: bool,
+    pub(in crate::app) reveal_active_tab_in_browser: bool,
+    pub(in crate::app) angles_in_degrees: bool,
+    pub(in crate::app) scroll_to_cycle_dropdowns: bool,
+    pub(in crate::app) confirm_container_overwrite: bool,
+    pub(in crate::app) confirm_runtime_poke: bool,
+    pub(in crate::app) expert_mode: bool,
+    pub(in crate::app) enable_chimp: bool,
+    pub(in crate::app) chimp_output_dir: Option<PathBuf>,
+    pub(in crate::app) chimp_usmap_path: Option<PathBuf>,
+    pub(in crate::app) ui_scale: f32,
+    pub(in crate::app) scroll_speed: f32,
+    pub(in crate::app) zoom_speed: f32,
+    pub(in crate::app) update_channel: UpdateChannel,
+    pub(in crate::app) follow_system_theme: bool,
+    pub(in crate::app) dark_mode: bool,
+    pub(in crate::app) light_theme: String,
+    pub(in crate::app) dark_theme: String,
+}
+
+impl PrefsDraft {
+    /// The editable part of `live`.
+    pub(in crate::app) fn of(live: &GuiPrefs) -> Self {
+        Self {
+            session_restore: live.session_restore,
+            check_updates_on_startup: live.check_updates_on_startup,
+            nested_default: live.nested_default,
+            folders_before_tags: live.folders_before_tags,
+            double_click_to_open_tags: live.double_click_to_open_tags,
+            reveal_active_tab_in_browser: live.reveal_active_tab_in_browser,
+            angles_in_degrees: live.angles_in_degrees,
+            scroll_to_cycle_dropdowns: live.scroll_to_cycle_dropdowns,
+            confirm_container_overwrite: live.confirm_container_overwrite,
+            confirm_runtime_poke: live.confirm_runtime_poke,
+            expert_mode: live.expert_mode,
+            enable_chimp: live.enable_chimp,
+            chimp_output_dir: live.chimp_output_dir.clone(),
+            chimp_usmap_path: live.chimp_usmap_path.clone(),
+            ui_scale: live.ui_scale,
+            scroll_speed: live.scroll_speed,
+            zoom_speed: live.zoom_speed,
+            update_channel: live.update_channel,
+            follow_system_theme: live.follow_system_theme,
+            dark_mode: live.dark_mode,
+            light_theme: live.light_theme.clone(),
+            dark_theme: live.dark_theme.clone(),
+        }
+    }
+
+    /// Everything the window may have changed, onto the live preferences. Nothing else is
+    /// touched: what another part of the app set while this frame was being drawn stays set.
+    pub(in crate::app) fn apply(self, live: &mut GuiPrefs) {
+        live.session_restore = self.session_restore;
+        live.check_updates_on_startup = self.check_updates_on_startup;
+        live.nested_default = self.nested_default;
+        live.folders_before_tags = self.folders_before_tags;
+        live.double_click_to_open_tags = self.double_click_to_open_tags;
+        live.reveal_active_tab_in_browser = self.reveal_active_tab_in_browser;
+        live.angles_in_degrees = self.angles_in_degrees;
+        live.scroll_to_cycle_dropdowns = self.scroll_to_cycle_dropdowns;
+        live.confirm_container_overwrite = self.confirm_container_overwrite;
+        live.confirm_runtime_poke = self.confirm_runtime_poke;
+        live.expert_mode = self.expert_mode;
+        live.enable_chimp = self.enable_chimp;
+        live.chimp_output_dir = self.chimp_output_dir;
+        live.chimp_usmap_path = self.chimp_usmap_path;
+        live.ui_scale = self.ui_scale;
+        live.scroll_speed = self.scroll_speed;
+        live.zoom_speed = self.zoom_speed;
+        live.update_channel = self.update_channel;
+        live.follow_system_theme = self.follow_system_theme;
+        live.dark_mode = self.dark_mode;
+        live.light_theme = self.light_theme;
+        live.dark_theme = self.dark_theme;
+    }
+}
+
 /// What Settings draws on: a draft of the preferences, the state it owns
 /// (the shell's, the kits feature's and Chimp's usmap path being typed), and
 /// what it asked for, held until the draft has been sent.
 struct SettingsDraw<'a> {
-    prefs: GuiPrefs,
+    prefs: PrefsDraft,
     window: &'a mut SettingsWindow,
     app: &'a AppReads<'a>,
     /// Dialogs Settings opens over itself: the editing-kit editor and its
@@ -1624,7 +1718,7 @@ impl Dialog for SettingsWindow {
     fn show(&mut self, cx: &Ctx, app: &AppReads) -> bool {
         let ctx = cx.egui;
         let mut s = SettingsDraw {
-            prefs: cx.model.prefs.clone(),
+            prefs: PrefsDraft::of(&cx.model.prefs),
             window: self,
             app,
             opened: Vec::new(),
@@ -1657,8 +1751,8 @@ impl Dialog for SettingsWindow {
         } = s;
         // The draft goes first, so what the window asked for sees the
         // preferences as the user just set them.
-        if prefs != cx.model.prefs {
-            cx.edit_prefs(move |live| *live = prefs);
+        if prefs != PrefsDraft::of(&cx.model.prefs) {
+            cx.edit_prefs(move |live| prefs.apply(live));
         }
         for effect in effects {
             cx.send(effect);
@@ -1853,7 +1947,7 @@ fn draw_settings_general_tab(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDraw) {
 
 fn settings_row_contents_channel(
     ui: &mut Ui,
-    prefs: &mut GuiPrefs,
+    prefs: &mut PrefsDraft,
     effects: &mut Vec<SettingsCommand>,
 ) {
     ui.horizontal(|ui| {
@@ -1894,7 +1988,7 @@ fn settings_row_contents_channel(
 /// check runs at startup. Returns whether the channel changed, which makes
 /// the last check's verdict stale: it says nothing about the new channel.
 /// Shared by Settings and the first-run wizard so the two cannot drift.
-pub(in crate::app) fn draw_update_channel_picker(ui: &mut Ui, prefs: &mut GuiPrefs) -> bool {
+pub(in crate::app) fn draw_update_channel_picker(ui: &mut Ui, prefs: &mut PrefsDraft) -> bool {
     ui.label(RichText::new("Check for updates on").color(text_dark()));
     let mut changed = false;
     for option in UpdateChannel::ALL {
@@ -2044,7 +2138,7 @@ fn draw_settings_editing_kits_tab(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDraw) {
 }
 
 fn draw_settings_editing_kits_contents(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDraw) {
-    if s.prefs.custom_editing_kit_profiles.is_empty() {
+    if cx.model.prefs.custom_editing_kit_profiles.is_empty() {
         settings_description(
             ui,
             "No editing kits configured",
@@ -2055,8 +2149,8 @@ fn draw_settings_editing_kits_contents(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDr
     // window is open. Indices because the loop's tail mutates `s`, which the list lives in
     // -- the copy existed to sidestep exactly that, and it costs a `Vec` of every profile
     // per frame (WP02c-01).
-    for index in 0..s.prefs.custom_editing_kit_profiles.len() {
-        let profile = &s.prefs.custom_editing_kit_profiles[index];
+    for index in 0..cx.model.prefs.custom_editing_kit_profiles.len() {
+        let profile = &cx.model.prefs.custom_editing_kit_profiles[index];
         let (layout, error) = s.app.kit_tools.editing_kit_validation.custom_status(&profile.id);
         let warning = s
             .app
@@ -2087,11 +2181,12 @@ fn draw_settings_editing_kits_contents(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDr
         // Build whatever the click asks for while the borrow is live, then act: the
         // alternative is what this loop used to do -- copy the whole profile list every
         // frame so the tail could mutate `s` at all.
-        let loaded = load.then(|| s.prefs.custom_editing_kit_profiles[index].clone());
-        let drafted = edit.then(|| CustomEditingKitDraft::from_profile(&s.prefs.custom_editing_kit_profiles[index]));
+        let loaded = load.then(|| cx.model.prefs.custom_editing_kit_profiles[index].clone());
+        let drafted =
+            edit.then(|| CustomEditingKitDraft::from_profile(&cx.model.prefs.custom_editing_kit_profiles[index]));
         let removal = remove.then(|| CustomEditingKitRemoval {
-            id: s.prefs.custom_editing_kit_profiles[index].id.clone(),
-            name: s.prefs.custom_editing_kit_profiles[index].name.clone(),
+            id: cx.model.prefs.custom_editing_kit_profiles[index].id.clone(),
+            name: cx.model.prefs.custom_editing_kit_profiles[index].name.clone(),
         });
         if let Some(profile) = loaded {
             s.effects.push(SettingsCommand::LoadEditingKit(profile));
@@ -2230,7 +2325,7 @@ impl ThemeChoice {
         }
     }
 
-    fn of(prefs: &GuiPrefs) -> ThemeChoice {
+    fn of(prefs: &PrefsDraft) -> ThemeChoice {
         use crate::app::ui_kit::themes::BuiltIn;
         if prefs.follow_system_theme {
             ThemeChoice::System
@@ -2243,7 +2338,7 @@ impl ThemeChoice {
         }
     }
 
-    fn apply(self, prefs: &mut GuiPrefs) {
+    fn apply(self, prefs: &mut PrefsDraft) {
         use crate::app::ui_kit::themes::BuiltIn;
         prefs.follow_system_theme = self == ThemeChoice::System;
         match self {
@@ -2265,7 +2360,7 @@ impl ThemeChoice {
 }
 
 /// First run's Theme menu.
-pub(in crate::app) fn draw_theme_picker(ui: &mut Ui, prefs: &mut GuiPrefs) {
+pub(in crate::app) fn draw_theme_picker(ui: &mut Ui, prefs: &mut PrefsDraft) {
     let mut theme = ThemeChoice::of(prefs);
     crate::app::ui_kit::ValueComboBox::from_id_salt("settings_theme")
         .width(170.0)
@@ -2284,18 +2379,43 @@ pub(in crate::app) fn draw_theme_picker(ui: &mut Ui, prefs: &mut GuiPrefs) {
 /// menu does: it stops following the system and sets the slot of its own
 /// appearance.
 pub(in crate::app) fn choose_theme(
-    prefs: &mut GuiPrefs,
+    prefs: &mut dyn PrefsAppearance,
     entry: &crate::app::ui_kit::themes::library::ThemeEntry,
 ) {
     let dark = entry
         .appearance
         .is_some_and(crate::app::ui_kit::themes::Appearance::is_dark);
-    prefs.follow_system_theme = false;
-    prefs.dark_mode = dark;
-    if dark {
-        prefs.dark_theme = entry.id.clone();
-    } else {
-        prefs.light_theme = entry.id.clone();
+    prefs.choose_theme(dark, entry.id.clone());
+}
+
+/// The appearance fields, which picking a theme writes. Both the live preferences and a
+/// dialog's draft carry them: the Theme Editor edits the former from `edit_prefs`, Settings
+/// and the first-run wizard edit the latter and send it back.
+pub(in crate::app) trait PrefsAppearance {
+    fn choose_theme(&mut self, dark: bool, theme_id: String);
+}
+
+impl PrefsAppearance for GuiPrefs {
+    fn choose_theme(&mut self, dark: bool, theme_id: String) {
+        self.follow_system_theme = false;
+        self.dark_mode = dark;
+        if dark {
+            self.dark_theme = theme_id;
+        } else {
+            self.light_theme = theme_id;
+        }
+    }
+}
+
+impl PrefsAppearance for PrefsDraft {
+    fn choose_theme(&mut self, dark: bool, theme_id: String) {
+        self.follow_system_theme = false;
+        self.dark_mode = dark;
+        if dark {
+            self.dark_theme = theme_id;
+        } else {
+            self.light_theme = theme_id;
+        }
     }
 }
 
@@ -2711,6 +2831,70 @@ fn ui_scale_from_percent(percent: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// A draft holds the twenty-two fields the window edits, and its write-back says nothing
+    /// about the rest: the shortcut layouts, the recents and favourites, the swatches, the
+    /// editing-kit profiles, and `show_browser_prefixes`, which the View menu owns. Those keep
+    /// whatever they had, which is what `*live = prefs` could not promise: the closure ran off
+    /// the queue after the frame, so anything that had changed by then went back to what it was
+    /// when Settings started drawing (the audit's WP02c-01, and the reason `Ctx::edit_prefs`
+    /// takes a closure at all).
+    #[test]
+    fn a_draft_write_back_touches_only_what_settings_edits() {
+        let mut live = GuiPrefs::default();
+        live.recent_folders.push(std::path::PathBuf::from("/kit/tags"));
+        live.session_restore = SessionRestore::Always;
+        live.zoom_speed = 1.75;
+
+        let mut other = GuiPrefs::default();
+        other.recent_folders.push(std::path::PathBuf::from("/somewhere/else"));
+        other.show_browser_prefixes = true;
+        other.dark_mode = true;
+        other.zoom_speed = 4.0;
+        other.tool_commands_window_pos = Some(egui::Pos2::new(3.0, 4.0));
+
+        let mut draft = PrefsDraft::of(&live);
+        let ticked = !live.double_click_to_open_tags;
+        draft.double_click_to_open_tags = ticked;
+        draft.apply(&mut other);
+
+        assert_eq!(other.double_click_to_open_tags, ticked, "the edit lands");
+        assert_eq!(other.session_restore, SessionRestore::Always, "and so does the rest of the draft");
+        assert_eq!(other.zoom_speed, 1.75);
+        assert_eq!(
+            other.recent_folders,
+            vec![std::path::PathBuf::from("/somewhere/else")],
+            "a preference outside the draft keeps what it had, not what the snapshot had"
+        );
+        assert!(other.show_browser_prefixes, "the View menu's own setting is untouched");
+        assert_eq!(
+            other.tool_commands_window_pos,
+            Some(egui::Pos2::new(3.0, 4.0)),
+            "a window position, which Settings never edits, stays where the shell put it"
+        );
+        assert!(
+            !other.dark_mode,
+            "and the appearance does come over, because Settings' Theme row is what edits it"
+        );
+
+        // Two prefs that differ only outside the draft are the same draft, so a change made
+        // elsewhere no longer reads as something this window has to send back.
+        let mut a = GuiPrefs::default();
+        let mut b = GuiPrefs::default();
+        b.recent_folders.push(std::path::PathBuf::from("/elsewhere"));
+        b.browser_mode = crate::app::browser::BrowserMode::Groups;
+        assert_eq!(
+            PrefsDraft::of(&a),
+            PrefsDraft::of(&b),
+            "the window would now write back over a change it never made"
+        );
+        a.double_click_to_open_tags = !a.double_click_to_open_tags;
+        assert_ne!(
+            PrefsDraft::of(&a),
+            PrefsDraft::of(&b),
+            "but a real edit still shows up"
+        );
+    }
+
     #[test]
     fn kit_settings_mark_the_invalid_input_only_after_validation() {
         let mut app = Baboon::for_test();
