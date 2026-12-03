@@ -30,7 +30,10 @@ use super::level::WorldMatrix;
 /// `BABOONLV`, then a version that is checked rather than assumed.
 const MAGIC: &[u8; 8] = b"BABOONLV";
 const VERSION: u32 = 1;
-/// Where the segment count sits, so it can be patched once the split is known.
+/// Where the three counts sit, so they can be patched once the file's shape is
+/// known: mesh, then placement, then segment.
+const MESH_COUNT_AT: u64 = 12;
+const PLACEMENT_COUNT_AT: u64 = 16;
 const SEGMENT_COUNT_AT: u64 = 20;
 /// A placement: mesh index, segment index, then a 4x4 of doubles.
 const PLACEMENT_SIZE: usize = 4 + 4 + 16 * 8;
@@ -70,12 +73,13 @@ pub(in crate::app) struct BlendWriter {
 }
 
 impl BlendWriter {
-    /// Begin a sidecar. `meshes`, `placements` and `segments` are declared up
-    /// front so the reader can allocate once and check as it goes rather than
-    /// discovering the shape of the file while parsing it.
-    /// The segment count is only known once every mesh has been decoded, since
-    /// the split is budgeted on geometry — so it is written as zero here and
-    /// patched by [`BlendWriter::finish`].
+    /// Begin a sidecar. The three counts are declared up front so the header has a
+    /// shape at all, and every one of them is rewritten by [`BlendWriter::finish`]
+    /// with what the file turns out to hold: the segment count is unknown until the
+    /// meshes are decoded, since the split is budgeted on geometry, and the mesh and
+    /// placement counts are upper bounds until they are -- a mesh that will not
+    /// decode is never written, and each placement whose mesh was that one is
+    /// skipped with it.
     pub(in crate::app) fn create(
         path: &Path,
         meshes: usize,
@@ -151,6 +155,7 @@ impl BlendWriter {
         placements: &[BlendPlacement],
         segments: usize,
     ) -> std::io::Result<u64> {
+        let written_meshes = self.meshes;
         let mut buffer: Vec<u8> = Vec::with_capacity(placements.len() * PLACEMENT_SIZE);
         for placement in placements {
             buffer.extend_from_slice(&placement.mesh.to_le_bytes());
@@ -168,8 +173,25 @@ impl BlendWriter {
             .out
             .into_inner()
             .map_err(|error| std::io::Error::other(error.to_string()))?;
-        file.seek(SeekFrom::Start(SEGMENT_COUNT_AT))?;
-        file.write_all(&(segments as u32).to_le_bytes())?;
+        // Every count is the file's own, not the caller's declaration. A mesh that
+        // fails to decode is never written, and each placement whose mesh was that
+        // one is skipped with it, so what was declared is only an upper bound --
+        // and `create` wrote the declaration so the reader could allocate once and
+        // trust it. Patching just the segment count left the other two overstated,
+        // which is worse than a wrong number: `build_blend.py` loops
+        // `range(mesh_count)` straight through the mesh array and then reads
+        // `placement_count` records from where the meshes end, so an export that
+        // reported success made the script read placement bytes as a mesh, or die
+        // with "buffer is smaller than requested size" part-way through a level the
+        // user had just waited for (the audit's WP12a-01).
+        for (at, count) in [
+            (MESH_COUNT_AT, written_meshes),
+            (PLACEMENT_COUNT_AT, placements.len()),
+            (SEGMENT_COUNT_AT, segments),
+        ] {
+            file.seek(SeekFrom::Start(at))?;
+            file.write_all(&(count as u32).to_le_bytes())?;
+        }
         file.sync_all()?;
         file.seek(SeekFrom::End(0))
     }
@@ -301,6 +323,54 @@ mod tests {
         assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 1);
         assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1);
         assert_eq!(u32::from_le_bytes(bytes[20..24].try_into().unwrap()), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The header says what the file holds, when that is less than what was
+    /// declared (WP12a-01). An unreadable mesh is never written and its placements
+    /// go with it, so the declared counts are an upper bound; `build_blend.py` reads
+    /// `mesh_count` meshes and then `placement_count` placements, so a header that
+    /// overstates either makes it parse the wrong bytes -- placement bytes as a mesh
+    /// name and its arrays, or nothing at all once the buffer runs out.
+    #[test]
+    fn the_header_counts_what_was_written_rather_than_what_was_declared() {
+        let path = temp("baboon-blend-declared-vs-written.baboonlevel");
+        let mesh = one_triangle();
+        let mut writer = BlendWriter::create(&path, 2, 2).unwrap();
+        writer
+            .write_mesh(BlendMesh {
+                name: "SM_Written",
+                mesh: &mesh,
+            })
+            .unwrap();
+        // The second mesh was unreadable, so the one placement that survives is the
+        // only one the caller passes down.
+        writer
+            .finish(
+                &[BlendPlacement {
+                    mesh: 0,
+                    segment: 0,
+                    world: super::super::level::IDENTITY,
+                }],
+                1,
+            )
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let count_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+        assert_eq!(
+            (count_at(12), count_at(16), count_at(20)),
+            (1, 1, 1),
+            "the header still announces the declared 2 meshes and 2 placements, and \
+             the reader walks off the end of the file looking for them"
+        );
+        // The mesh array really is the one mesh: header, name, counts, four arrays.
+        let body = 24 + 4 + "SM_Written".len() + 8;
+        let one_mesh = 3 * 3 * 4 * 2 + 3 * 2 * 4 + 3 * 4;
+        assert_eq!(
+            bytes.len(),
+            body + one_mesh + PLACEMENT_SIZE,
+            "what the header counts and what the file holds have to agree"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
