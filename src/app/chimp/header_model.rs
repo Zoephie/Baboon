@@ -155,6 +155,42 @@ fn validate_chimp_header_parts(
             ));
         }
     }
+    // An export's outer, class, super and template are import references too, and
+    // of the kind whose payload indexes the two *imported* arrays rather than the
+    // slot list. `write_import_slots` retargets them when it rebuilds, so a header
+    // that still names a pair outside them was damaged somewhere else -- and the
+    // way that shows up is a Blueprint class resolving to nothing on reopen, with
+    // the save having reported no problem at all.
+    for (index, export) in header.export_map.iter().enumerate() {
+        for (what, index_or_null) in [
+            ("outer", export.outer_index),
+            ("class", export.class_index),
+            ("super", export.super_index),
+            ("template", export.template_index),
+        ] {
+            let Some(reference) = index_or_null.package_import() else {
+                continue;
+            };
+            if let Some(package_index) =
+                (reference.imported_package_index as usize >= header.imported_package_names.len())
+                    .then_some(reference.imported_package_index)
+            {
+                return Err(format!(
+                    "{package}: export {index}'s {what} names imported package {package_index}                      of {}",
+                    header.imported_package_names.len()
+                ));
+            }
+            if let Some(hash_index) = (reference.imported_public_export_hash_index as usize
+                >= header.imported_public_export_hashes.len())
+                .then_some(reference.imported_public_export_hash_index)
+            {
+                return Err(format!(
+                    "{package}: export {index}'s {what} names imported export hash {hash_index}                      of {}",
+                    header.imported_public_export_hashes.len()
+                ));
+            }
+        }
+    }
     for (index, cell) in header.cell_export_map.iter().enumerate() {
         if names.try_get(cell.cpp_class_info).is_none() {
             return Err(format!(
@@ -292,10 +328,20 @@ pub(super) fn apply_chimp_name_rename(
 /// Replace, or append, one import slot and rebuild the four arrays it feeds.
 ///
 /// `write_import_slots` rederives `import_map`, `imported_packages`,
-/// `imported_package_names` and `imported_public_export_hashes` from the slot
-/// list, preserving slot order — which is what keeps every `FPackageIndex` in
-/// every export payload pointing where it did. Appending is safe for the same
-/// reason: it cannot renumber an existing slot.
+/// `imported_package_names` and `imported_public_export_hashes` from the slot list,
+/// preserving slot order — which is what keeps every `FPackageIndex` in every export
+/// *payload* pointing where it did, payloads addressing imports by slot.
+///
+/// The export map's own references are a different matter, and the reason this
+/// function cannot treat a rebuild as a slot edit: an `FPackageObjectIndex` of import
+/// kind carries `(imported_package_index, imported_public_export_hash_index)`, which
+/// index the arrays being rebuilt. Appending a package therefore *is* able to renumber
+/// what an export's class points at — a package sorting before the existing ones moves
+/// every later index under it — and retargeting a slot away can orphan a class
+/// outright. The engine retargets the export map as it rebuilds and refuses an edit
+/// that would leave an export naming a pair the new list does not import, which is the
+/// only reason the cached `ChimpExport::class` string stays true to the header here:
+/// nothing in a document built without a mounted container can re-derive it.
 pub(super) fn apply_chimp_import_slot(
     document: &mut ChimpDocument,
     index: usize,
@@ -972,6 +1018,103 @@ mod tests {
     /// Retargeting a slot must leave every other slot where it was: an object
     /// property names an import by position, so a reordered list would silently
     /// repoint properties nobody edited.
+    /// What an export's class index resolves to through the header's own imported
+    /// arrays -- the pair `World::class_key` consumes, and so the thing that must not
+    /// move when a slot is appended for all.
+    fn named_class(document: &ChimpDocument) -> Option<(String, u64)> {
+        let reference = document.header.export_map[0].class_index.package_import()?;
+        let package = document
+            .header
+            .imported_package_names
+            .get(reference.imported_package_index as usize)?
+            .clone();
+        let hash = *document
+            .header
+            .imported_public_export_hashes
+            .get(reference.imported_public_export_hash_index as usize)?;
+        Some((package, hash))
+    }
+
+    /// The audit's WP12a-S2-01. These export-map fields are import references, not
+    /// slot numbers, so a rebuild that re-sorts the packages has to move them with it
+    /// -- and the damage used to be invisible until the package was reopened and the
+    /// Blueprint class named something else, or nothing.
+    #[test]
+    fn an_import_edit_cannot_move_what_an_export_names_as_its_class() {
+        let mut document = rename_fixture();
+        let target = |package: &str| {
+            ImportSlot::Package(ImportTarget {
+                package: format!("/Game/Tags/{package}"),
+                object_hash: public_export_hash(package),
+            })
+        };
+        write_import_slots(
+            &mut document.header,
+            &[target("Zulu").clone(), target("Alpha").clone()],
+        )
+        .unwrap();
+        // The export is a Blueprint-class export: its class is a package import.
+        document.header.export_map[0].class_index = document
+            .header
+            .import_map
+            .iter()
+            .find(|index| {
+                index
+                    .package_import()
+                    .is_some_and(|reference| reference.imported_package_index > 0)
+            })
+            .copied()
+            .unwrap_or_else(|| panic!("Alpha and Zulu cannot both sort first"));
+        let class = named_class(&document).expect("the export names an imported package");
+
+        // A slot for a package that may sort before either of them.
+        apply_chimp_import_slot(&mut document, 2, target("Bravo")).unwrap();
+        assert_eq!(
+            named_class(&document),
+            Some(class.clone()),
+            "appending a slot re-sorted the imported arrays under the export's class"
+        );
+
+        // And retargeting the very slot it names is refused rather than shipped --
+        // the saved package would name a pair its own import list no longer holds.
+        let position = read_import_slots(&document.header)
+            .unwrap()
+            .iter()
+            .position(|slot| {
+                slot == &target(&class.0.rsplit('/').next().unwrap().to_owned())
+            })
+            .expect("the class pair is still one of the slots");
+        let error = apply_chimp_import_slot(&mut document, position, ImportSlot::Null).unwrap_err();
+        assert!(
+            error.contains("class"),
+            "dropping the import an export names as its class was accepted: {error}"
+        );
+        assert_eq!(
+            named_class(&document),
+            Some(class),
+            "and the refused edit left the header as it was"
+        );
+    }
+
+    /// The header check catches a class reference that points outside the arrays --
+    /// which is what a package damaged before the retarget existed looks like, and the
+    /// state a save must not walk past.
+    #[test]
+    fn a_class_reference_past_the_end_of_the_imported_arrays_is_refused() {
+        let mut document = normalized_fixture();
+        let reference = blam_tags::iostore::package::ue_types::FPackageImportReference {
+            imported_package_index: 7,
+            imported_public_export_hash_index: 0,
+        };
+        document.header.export_map[0].class_index =
+            FPackageObjectIndex::create_package_import(reference);
+        let error = validate_chimp_header(&document).unwrap_err();
+        assert!(
+            error.contains("names imported package 7"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn retargeting_one_import_slot_leaves_the_others_in_place() {
         let mut document = rename_fixture();
