@@ -726,20 +726,31 @@ pub(super) fn chimp_header_usage(document: &mut ChimpDocument) -> ChimpHeaderUsa
     }
 }
 
+/// Check every reflected entry before it is written, recursing into struct blocks.
+///
+/// `resolver` is the package that *defines* the class, when the class is a
+/// Blueprint `UUserDefinedStruct`: it appears in no `.usmap` under any name, and its
+/// layout has to come back out of the package. Passing `None` used to be the only
+/// option, and it made every property inside such a struct untypeable — so an
+/// untouched package holding one was unsaveable, because this check ran before the
+/// write (the audit's E03c-S1-01). The save path has had the resolver all along: it
+/// hands the very same one to `write_export_in` a few lines later.
 pub(super) fn validate_chimp_property_block(
     class: &str,
     block: &PropertyBlock,
     usmap: &Usmap,
+    resolver: Option<&dyn blam_tags::iostore::object::archive::PackageResolver>,
 ) -> Result<(), String> {
     for entry in &block.entries {
         let Some(slot) = entry.slot else {
             continue;
         };
-        let ty = property_type_for_slot(class, slot, usmap).map_err(|error| error.to_string())?;
+        let ty = property_type_for_slot_with(class, slot, usmap, resolver)
+            .map_err(|error| error.to_string())?;
         validate_value_for_type(&ty, &entry.value)
             .map_err(|error| format!("{}: {error}", entry.name))?;
         if let (PropertyType::Struct(nested), PropValue::Struct(value)) = (&ty, &entry.value) {
-            validate_chimp_property_block(nested, value, usmap)?;
+            validate_chimp_property_block(nested, value, usmap, resolver)?;
         }
     }
     Ok(())
@@ -792,6 +803,68 @@ pub(super) fn chimp_import_edit_for(
 
 #[cfg(test)]
 mod tests {
+
+    /// The package that defines a Blueprint `UUserDefinedStruct`: in no `.usmap`
+    /// under any name, layout recovered from the package — the same arrangement the
+    /// reader and writer already use.
+    struct UdsPackage;
+
+    impl blam_tags::iostore::object::archive::PackageResolver for UdsPackage {
+        fn struct_name(&self, _package_index: i32) -> Option<String> {
+            Some("ChimpTestVector2D".to_owned())
+        }
+
+        fn struct_layout(&self, name: &str) -> Option<Vec<blam_tags::iostore::object::usmap::UsmapProperty>> {
+            (name == "ChimpTestVector2D").then(|| {
+                use blam_tags::iostore::object::usmap::{PropertyType, UsmapProperty};
+                vec![
+                    UsmapProperty {
+                        schema_index: 0,
+                        array_dim: 1,
+                        name: "X".into(),
+                        ty: PropertyType::Float,
+                    },
+                    UsmapProperty {
+                        schema_index: 1,
+                        array_dim: 1,
+                        name: "Y".into(),
+                        ty: PropertyType::Float,
+                    },
+                ]
+            })
+        }
+    }
+
+    /// An untouched package holding a user-defined struct saves.
+    ///
+    /// `validate_chimp_property_block` runs over every reflected export before a
+    /// byte is written, and it resolved slot types from the `.usmap` alone — while
+    /// the very next line of the same save path handed a package resolver to
+    /// `write_export_in`. So a UDS-typed property read fine, would have written
+    /// back fine, and could not be *validated*: every Chimp save of such a package
+    /// stopped with "no .usmap schema for struct X" (the audit's E03c-S1-01).
+    #[test]
+    fn an_untouched_user_defined_struct_validates_on_the_save_path() {
+        use blam_tags::iostore::object::usmap::Usmap;
+        use blam_tags::iostore::object::value::{BlockLayout, PropertyEntry, PropertyBlock, SchemaSlot};
+
+        let usmap = Usmap::meteorite().expect("the bundled mappings");
+        let block = PropertyBlock {
+            entries: vec![PropertyEntry {
+                name: "X".into(),
+                value: blam_tags::iostore::object::value::PropValue::Float(1.5),
+                slot: Some(SchemaSlot { index: 0, array_index: 0, zero_masked: false }),
+            }],
+            layout: BlockLayout::Unversioned { schema_len: 2, leading_empty: 0 },
+        };
+
+        validate_chimp_property_block("ChimpTestVector2D", &block, &usmap, Some(&UdsPackage))
+            .expect("the save path's own check rejects a UDS it can read and write");
+
+        let error = validate_chimp_property_block("ChimpTestVector2D", &block, &usmap, None)
+            .expect_err("without the resolver there is no layout to check against");
+        assert!(error.contains("no .usmap schema"), "{error}");
+    }
     use super::*;
     use blam_tags::iostore::package::name_map::EMappedNameType;
 

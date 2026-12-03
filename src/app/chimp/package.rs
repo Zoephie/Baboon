@@ -822,7 +822,8 @@ pub(super) fn rebuild_chimp_document(
             continue;
         };
         if let ExportBlock::Reflected(block) = &decoded.block {
-            validate_chimp_property_block(class, block, world.usmap()).map_err(|error| {
+            validate_chimp_property_block(class, block, world.usmap(), Some(&resolver))
+                .map_err(|error| {
                 format!(
                     "Could not validate {} export {}: {error}",
                     document.package, export.object

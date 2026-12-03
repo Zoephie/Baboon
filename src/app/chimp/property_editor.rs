@@ -2013,7 +2013,9 @@ mod tests {
                     };
                     assert_eq!(
                         declared_slot_type(&schema, slot),
-                        property_type_for_slot(&class.name, slot, &usmap)
+                        blam_tags::iostore::object::edit::property_type_for_slot(
+                            &class.name, slot, &usmap,
+                        )
                             .ok()
                             .as_ref(),
                         "{}[{index}]",
