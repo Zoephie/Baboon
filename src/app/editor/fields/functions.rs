@@ -401,6 +401,193 @@ fn draw_editable_inline_field_function(
     }
 }
 
+/// A property whose function is fed by the four variables stored beside it
+/// (Input Variable, Range Variable, Output Modifier, Output Modifier Input):
+/// particles, beams, contrails, light volumes and tracers. Drawn as one group
+/// instead of four dropdown rows over a function preview.
+pub(super) struct VariableFunctionProperty {
+    view: FunctionView,
+    variables: FunctionVariables,
+    /// Write paths of the input, range, modifier and modifier input fields.
+    paths: [String; 4],
+    color: bool,
+    /// The struct's other fields (a spherical vector's interpolants, runtime
+    /// values), drawn below the function as usual.
+    rest: Vec<usize>,
+}
+
+pub(super) fn variable_function_property(
+    tag_struct: TagStruct<'_>,
+    struct_path: &str,
+) -> Option<VariableFunctionProperty> {
+    const NAMES: [&str; 4] = ["input variable", "range variable", "output modifier", "output modifier input"];
+    let mut found: [Option<(FunctionVariable, String)>; 4] = Default::default();
+    let mut mapping = None;
+    let mut rest = Vec::new();
+    for field in tag_struct.fields_all() {
+        let label = field_display_meta(field.name()).label;
+        let slot = NAMES.iter().position(|name| label.trim().eq_ignore_ascii_case(name));
+        if let Some(slot) = slot
+            && found[slot].is_none()
+            && let Some(blam_tags::TagOptions::Enum { names, current }) = field.options()
+        {
+            found[slot] = Some((
+                FunctionVariable {
+                    options: names.iter().map(|name| (*name).to_owned()).collect(),
+                    current: current.unwrap_or(0),
+                },
+                append_field_path_for(struct_path, &field),
+            ));
+            continue;
+        }
+        if mapping.is_none()
+            && let Some(nested) = field.as_struct()
+            && let Some(function) =
+                inline_mapping_function_from_struct(nested, &append_field_path_for(struct_path, &field))
+        {
+            mapping = Some(function);
+            continue;
+        }
+        // The `fned` marker beside the mapping struct is the editor itself.
+        if field.field_type() == TagFieldType::Custom {
+            continue;
+        }
+        rest.push(field.ordinal());
+    }
+    let (view, data_path) = mapping?;
+    // Halo 2 particles keep Guerilla's raw function types; this layout is
+    // for the Basic / Curve editor.
+    if view.function.encoding() != FunctionEncoding::Blob {
+        return None;
+    }
+    let [Some(input), Some(range), Some(modifier), Some(modifier_input)] = found else {
+        return None;
+    };
+    let color = tag_struct.definition().name().to_ascii_lowercase().contains("color")
+        || view.function.color_graph_type() != blam_tags::ColorGraphType::Scalar;
+    Some(VariableFunctionProperty {
+        view: view.with_edit(foundation_function_edit_paths(&data_path, FunctionEncoding::Blob)),
+        paths: [input.1, range.1, modifier.1, modifier_input.1],
+        variables: FunctionVariables {
+            input: input.0,
+            range: range.0,
+            modifier: modifier.0,
+            modifier_input: modifier_input.0,
+        },
+        color,
+        rest,
+    })
+}
+
+/// The property's group body: the function and its variables, framed like
+/// an inline function, then any other fields of the struct.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_variable_function_property(
+    ui: &mut Ui,
+    property: VariableFunctionProperty,
+    tag_struct: TagStruct<'_>,
+    names: &TagNameIndex,
+    depth: usize,
+    expert_mode: bool,
+    struct_path: &str,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let key = function_row_key(ui, &property.view.function, struct_path, depth, edit.editable);
+    let rest = property.rest.clone();
+    draw_function_row_unless_offscreen(ui, ("variable_function_row", struct_path.to_owned()), key, |ui| {
+        ui.horizontal_top(|ui| {
+            Frame::NONE
+                .fill(foundation_group_bg())
+                .stroke(Stroke::new(1.0_f32, foundation_group_edge()))
+                .inner_margin(egui::Margin::same(5))
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(623.0);
+                        ui.push_id(("variable_function", struct_path), |ui| {
+                            draw_editable_variable_function(ui, property, edit);
+                        });
+                    });
+                });
+        });
+    });
+    if !rest.is_empty() {
+        super::containers::draw_selected_fields(
+            ui, &tag_struct, names, depth, expert_mode, struct_path, edit, &rest,
+        );
+    }
+}
+
+fn draw_editable_variable_function(
+    ui: &mut Ui,
+    property: VariableFunctionProperty,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let VariableFunctionProperty { mut view, mut variables, paths, color, .. } = property;
+    let id = edit.widget_id(("variable_function_selection", data_path_id(&view)));
+    let (mut graph, mut point) = ui
+        .data(|data| data.get_temp::<(usize, usize)>(id))
+        .unwrap_or_default();
+    let previous = FunctionSnapshot::from_view(&view);
+    let previous_variables = variables.clone();
+    let gesture_id = id.with("function_gesture");
+    let mut gesture = ui.data_mut(|data| {
+        let gesture = data.get_temp::<InlineFunctionGesture>(gesture_id);
+        data.remove::<InlineFunctionGesture>(gesture_id);
+        gesture
+    })
+        .filter(|gesture| gesture.matches_document(&view))
+        .unwrap_or_else(|| InlineFunctionGesture::new(&view));
+    view = gesture.view.clone();
+    let mut color_popup = None;
+    let (_, variables_changed) = draw_variable_function_editor(
+        ui,
+        &mut view,
+        &mut variables,
+        color,
+        edit.editable,
+        &mut graph,
+        &mut point,
+        &mut color_popup,
+    );
+    let dragging = ui.input(|input| input.pointer.primary_down());
+    if let Some(row) = ui.data(|data| data.get_temp::<egui::Id>(egui::Id::unique("drawing_function_row"))) {
+        ui.data_mut(|data| data.insert_temp(row.with("gesture_active"), dragging));
+    }
+    if dragging {
+        gesture.view = view.clone();
+        ui.data_mut(|data| data.insert_temp(gesture_id, gesture));
+        ui.ctx().request_repaint();
+    }
+    if !dragging && FunctionSnapshot::from_view(&view) != previous
+        && let Some(paths) = view.edit.as_ref()
+    {
+        edit.pending.extend(push_function_edit(paths, &previous, &view).edits);
+    }
+    if variables_changed {
+        let pairs = [
+            (&variables.input, &previous_variables.input),
+            (&variables.range, &previous_variables.range),
+            (&variables.modifier, &previous_variables.modifier),
+            (&variables.modifier_input, &previous_variables.modifier_input),
+        ];
+        for ((now, before), path) in pairs.into_iter().zip(paths) {
+            if now.current != before.current {
+                edit.pending.push(PendingFieldEdit { path, input: now.current.to_string() });
+            }
+        }
+    }
+    ui.data_mut(|data| data.insert_temp(id, (graph, point)));
+    if let Some(color) = color_popup
+        && let Some(paths) = view.edit.as_ref()
+    {
+        *edit.color_request = Some(color.with_inline_function_target(
+            edit.tag_key,
+            paths.data.clone(),
+            view.function.clone(),
+        ));
+    }
+}
+
 /// Write targets for a function at `data_path`. Where its bytes go follows
 /// from the encoding: a Halo 2 function lives in a byte-block, an H3+ blob in a
 /// data field.
@@ -1148,6 +1335,31 @@ mod tests {
             FunctionEncoding::Blob,
             "a Reach function is an H3+ blob, not a Halo 2 byte-block"
         );
+    }
+
+    /// Particle, beam and light volume properties (four variables beside a
+    /// function) get the property layout; Halo 2's raw-typed ones and plain
+    /// functions do not.
+    #[test]
+    fn variable_fed_properties_are_found_by_their_fields() {
+        let property = |schema: &str, path: &str| {
+            let tag = TagFile::new(test_definition_path(schema)).expect("schema loads");
+            let root = tag.root();
+            let found = root
+                .field_path(path)
+                .and_then(|field| field.as_struct())
+                .and_then(|nested| variable_function_property(nested, path))
+                .map(|property| (property.color, property.paths.clone()));
+            found
+        };
+        let (color, paths) = property("halo3_mcc/particle.json", "color").expect("a particle's colour");
+        assert!(color);
+        assert_eq!(paths, ["color/Input Variable#0", "color/Range Variable#1",
+            "color/Output Modifier#2", "color/Output Modifier Input#3"].map(str::to_owned));
+        let (color, _) = property("halo3_mcc/particle.json", "aspect ratio").expect("a scalar one");
+        assert!(!color);
+        assert!(property("haloreach_mcc/particle.json", "aspect ratio").is_some());
+        assert!(property("halo2_mcc/particle.json", "aspect ratio").is_none());
     }
 
     /// The seeded function has to be the engine's, not merely non-empty: Identity,

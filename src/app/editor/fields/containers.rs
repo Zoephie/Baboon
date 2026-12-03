@@ -482,6 +482,31 @@ pub(in crate::app) fn draw_field(
             );
             return;
         }
+        if let Some(property) = variable_function_property(nested, &field_path) {
+            let nested_default_open = edit.default_open(true);
+            let open_override = edit.resolve_open(&field_path, nested_default_open);
+            draw_foundation_group(
+                ui,
+                visible_container_title(field.name(), path_prefix),
+                ("field_struct", strip_node_indices(&field_path)),
+                depth + 1,
+                nested_default_open,
+                open_override,
+                |ui| {
+                    draw_variable_function_property(
+                        ui,
+                        property,
+                        nested,
+                        names,
+                        depth + 1,
+                        expert_mode,
+                        &field_path,
+                        edit,
+                    )
+                },
+            );
+            return;
+        }
         // Guerilla lays out these HUD wrappers inline. Their unnamed and
         // placeholder struct names are not user-facing section headings;
         // the definition's explanation fields supply the useful sections.
