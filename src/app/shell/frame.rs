@@ -1421,6 +1421,34 @@ mod tests {
 
     /// The sidebar's Tag Test row validates an overridden tool path on the click
     /// that would act on it, not on every frame the row is drawn (WP04b-07).
+    /// The New Tag window's game list is read once, not once a frame (WP09a-03).
+    #[test]
+    fn the_new_tag_window_does_not_rescan_definitions_while_it_is_open() {
+        let mut h = Harness::new();
+        h.app.open_new_tag_dialog();
+        h.idle(2);
+        assert!(
+            h.app
+                .dialogs
+                .get::<crate::app::tag_ops::NewTagDialog>()
+                .is_some(),
+            "the window is not open, so the check below proves nothing"
+        );
+        let before = crate::app::documents::saving::definition_game_scans();
+        h.idle(6);
+        assert_eq!(
+            crate::app::documents::saving::definition_game_scans(),
+            before,
+            "six frames of an open, idle New Tag window read the definitions folder {} \
+             more times",
+            crate::app::documents::saving::definition_game_scans() - before
+        );
+        assert!(
+            !crate::app::documents::saving::available_definition_games().is_empty(),
+            "and the list it stopped rebuilding is still the list"
+        );
+    }
+
     #[test]
     fn the_sidebar_validates_an_overridden_tool_path_when_it_is_clicked() {
         use crate::app::shell::shortcuts::AppShortcut;

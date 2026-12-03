@@ -308,7 +308,45 @@ fn clean_file_name(display_path: &str) -> String {
     }
 }
 
+/// The games this install has definitions for, worked out once.
+///
+/// The scan is a `read_dir` of the definitions folder plus an `is_file` on each
+/// game's `_meta.json`, and the New Tag window asked for it on every frame it was
+/// open -- about a dozen stats a second while the user typed a tag name (the audit's
+/// WP09a-03). The folder is `build.rs`'s copy of a submodule, so it cannot change
+/// under a running process for any reason Baboon can act on: adding a game's
+/// definitions also changes every layout and schema the app would have to reload,
+/// which is a restart, and this is the same reasoning behind caching
+/// [`crate::core::bundled::locate_definitions_root`] -- indeed that call is what this
+/// one used to repeat per frame on its way to the disk.
 pub(in crate::app) fn available_definition_games() -> Vec<String> {
+    static GAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    GAMES
+        .get_or_init(|| {
+            note_definition_scan();
+            available_definition_games_uncached()
+        })
+        .clone()
+}
+
+/// How many times the games were really read off disk. `cfg(test)` only, like
+/// `core::bundled`'s probe count and `app_shortcut`'s: a cumulative count, because
+/// what is being asserted is that cached work ran once rather than once a frame.
+#[cfg(test)]
+static DEFINITION_SCANS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(in crate::app) fn definition_game_scans() -> usize {
+    DEFINITION_SCANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn note_definition_scan() {
+    #[cfg(test)]
+    DEFINITION_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn available_definition_games_uncached() -> Vec<String> {
     let root = locate_definitions_root();
     let mut games = fs::read_dir(root)
         .ok()
