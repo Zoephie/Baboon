@@ -92,8 +92,46 @@ pub fn build_group_tree_beneath(entries: &[TagEntry], folder: &Path) -> TagTree 
 /// Paths are source-relative and compared case-insensitively to match Windows
 /// editing-kit behavior.
 pub fn entry_is_beneath_folder(entry: &TagEntry, folder: &Path) -> bool {
-    let prefix = split_display_path(&path_to_display(folder));
-    display_path_is_beneath(&split_display_path(&entry.display_path), &prefix)
+    display_path_is_beneath(
+        &split_display_path(&entry.display_path),
+        &folder_prefix(folder),
+    )
+}
+
+/// A folder's display path, split into the segments `display_path_is_beneath` compares
+/// against.
+///
+/// Split it once per scan. `entry_is_beneath_folder` has to answer it per entry, which is
+/// a `String` plus a `Vec<String>` per entry for the *same* folder -- and the folder
+/// context menu asks per entry, per frame it is open, over the whole loaded catalogue
+/// (the audit's WP04c-01). [`entry_beneath_prefix`] is the loop form.
+pub fn folder_prefix(folder: &Path) -> Vec<String> {
+    note_folder_split();
+    split_display_path(&path_to_display(folder))
+}
+
+/// Whether `entry` lies beneath a folder already split by [`folder_prefix`].
+pub fn entry_beneath_prefix(entry: &TagEntry, prefix: &[String]) -> bool {
+    display_path_is_beneath(&split_display_path(&entry.display_path), prefix)
+}
+
+// How many times a folder path was split for a containment test, per thread, under
+// `cfg(test)` only: what the row asserts is that a scan splits its folder once, whatever
+// the number of entries, so the count has to be visible.
+#[cfg(test)]
+thread_local! {
+    static FOLDER_SPLITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn folder_splits() -> usize {
+    FOLDER_SPLITS.with(std::cell::Cell::get)
+}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn note_folder_split() {
+    #[cfg(test)]
+    FOLDER_SPLITS.with(|count| count.set(count.get() + 1));
 }
 
 fn display_path_is_beneath(parts: &[String], prefix: &[String]) -> bool {

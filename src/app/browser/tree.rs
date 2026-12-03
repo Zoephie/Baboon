@@ -1918,9 +1918,13 @@ fn collect_loaded_extractable_keys(
     let mut sound_keys = Vec::new();
     let mut material_shader_keys = Vec::new();
     let mut hlsl_include_keys = Vec::new();
+    // The folder is one path however many entries it holds, and this scan runs on every
+    // frame the menu is open: splitting it per entry was a `String` and a `Vec` each, per
+    // entry, per frame (WP04c-01).
+    let prefix = crate::core::source::folder_prefix(folder);
     for entry in entries
         .iter()
-        .filter(|entry| crate::core::source::entry_is_beneath_folder(entry, folder))
+        .filter(|entry| crate::core::source::entry_beneath_prefix(entry, &prefix))
     {
         if include_container_tags && matches!(entry.location, TagEntryLocation::Container { .. }) {
             container_keys.push(entry.key.clone());
@@ -3885,7 +3889,18 @@ pub(in crate::app) fn is_bitmap_group(group_tag: u32) -> bool {
 pub(in crate::app) fn is_bitmap_tag(entry: &TagEntry) -> bool {
     is_bitmap_group(entry.group_tag)
         || entry.group_name.as_deref() == Some("bitmap")
-        || entry.display_path.to_ascii_lowercase().ends_with(".bitmap")
+        || display_path_ends_with(entry, "bitmap")
+}
+
+/// Whether an entry's file name carries `extension`, without lowercasing the whole display
+/// path to find out. Three such checks run per entry in the extract scan, which runs every
+/// frame a folder menu is open -- so the temporary copies went with them (WP04c-01).
+///
+/// Equivalent to `path.to_ascii_lowercase().ends_with(".x")`: both require the dot, both
+/// fold only `A–Z`, and the extension is what follows the last one.
+fn display_path_ends_with(entry: &TagEntry, extension: &str) -> bool {
+    tag_path::split_extension(&entry.display_path)
+        .is_some_and(|(_, tail)| tail.eq_ignore_ascii_case(extension))
 }
 
 /// A group as its FOURCC and the name its game gives it. Games reuse FOURCCs
@@ -3954,10 +3969,7 @@ pub(in crate::app) fn is_material_shader_group(group_tag: u32) -> bool {
 pub(in crate::app) fn is_material_shader_browser_tag(entry: &TagEntry) -> bool {
     is_material_shader_group(entry.group_tag)
         || entry.group_name.as_deref() == Some("material_shader")
-        || entry
-            .display_path
-            .to_ascii_lowercase()
-            .ends_with(".material_shader")
+        || display_path_ends_with(entry, "material_shader")
 }
 
 pub(in crate::app) fn is_hlsl_include_group(group_tag: u32) -> bool {
@@ -3967,10 +3979,7 @@ pub(in crate::app) fn is_hlsl_include_group(group_tag: u32) -> bool {
 pub(in crate::app) fn is_hlsl_include_tag(entry: &TagEntry) -> bool {
     is_hlsl_include_group(entry.group_tag)
         || entry.group_name.as_deref() == Some("hlsl_include")
-        || entry
-            .display_path
-            .to_ascii_lowercase()
-            .ends_with(".hlsl_include")
+        || display_path_ends_with(entry, "hlsl_include")
 }
 
 pub(in crate::app) fn supports_animation_extraction(entry: &TagEntry) -> bool {
@@ -4763,6 +4772,64 @@ mod tests {
             group_name: None,
             location,
         }
+    }
+
+    /// The extract scan splits its folder path once, whatever it holds (WP04c-01). The
+    /// folder context menu shows only counts, and it is redrawn on every frame it is open,
+    /// so per-entry work in this scan is per-entry work per frame -- and the per-entry work
+    /// used to include splitting the *same folder* again, plus a lowercased copy of each
+    /// display path three times over.
+    #[test]
+    fn the_extract_scan_splits_its_folder_once() {
+        let file = |path: &str, group_tag: u32| TagEntry {
+            key: path.to_owned(),
+            display_path: path.to_owned(),
+            group_tag,
+            group_name: None,
+            location: TagEntryLocation::LooseFile(std::path::PathBuf::from(format!(
+                "/ek/tags/{path}"
+            ))),
+        };
+        let bitmap = u32::from_be_bytes(*b"bitm");
+        let mut entries: Vec<TagEntry> = (0..10)
+            .map(|index| file(&format!("weapons\\b{index}.bitmap"), bitmap))
+            .chain((0..20).map(|index| file(&format!("weapons\\w{index}.weapon"), 0)))
+            .collect();
+        // Outside the folder, and a container copy of one that is not.
+        entries.push(file("characters\\other.bitmap", bitmap));
+        entries.push(TagEntry {
+            location: TagEntryLocation::Container {
+                container: 0,
+                rel_path: r"tags\weapons\b0-bitm.ubulk".to_owned(),
+            },
+            ..file(r"weapons\b0.bitmap", bitmap)
+        });
+
+        let folder = std::path::Path::new("weapons");
+        let before = crate::core::source::folder_splits();
+        let (container, bitmaps, sounds, materials, hlsl) =
+            collect_loaded_extractable_keys(&entries, folder, false);
+        let splits = crate::core::source::folder_splits() - before;
+        assert!(
+            splits <= 1,
+            "the scan split the folder path {splits} times for {} entries",
+            entries.len()
+        );
+        assert_eq!(
+            bitmaps.len(),
+            11,
+            "every bitmap in the folder -- the ten loose ones and the container copy -- \
+             and none of the one outside it"
+        );
+        assert!(
+            container.is_empty() && sounds.is_empty() && materials.is_empty() && hlsl.is_empty(),
+            "nothing else was asked for"
+        );
+
+        // With container tags wanted, the same scan finds the container copy once --
+        // proving the hoisted prefix still tests every entry.
+        let (container, ..) = collect_loaded_extractable_keys(&entries, folder, true);
+        assert_eq!(container.len(), 1, "the container copy of a folder bitmap");
     }
 
     #[test]
