@@ -4,9 +4,43 @@
 
 use std::path::{Path, PathBuf};
 
-/// Locate the runtime definitions root. The primary runtime contract is:
-/// `definitions/` sits next to `Baboon.exe`.
+/// Locate the runtime definitions root, once per process.
+///
+/// The primary runtime contract is: `definitions/` sits next to `Baboon.exe`.
+///
+/// The answer is a fact about where the executable is, so it cannot change while the
+/// process runs -- and reaching it costs `current_exe` plus up to three `is_dir`
+/// stats. It used to be paid per call, across 275 of them: the string editors ask for
+/// every field row they draw (the audit's WP05b-01), and the docs browser, the group
+/// hierarchies and the icon loader had each built a `OnceLock` of their own over this
+/// function to stop the bleeding.
+///
+/// A definitions folder appearing or disappearing mid-session is not something Baboon
+/// can honour anyway: `build.rs` copies it in at build time, and
+/// [`definitions_missing_message`] tells the user to fix the install -- which is a
+/// restart, not a repaint.
 pub(crate) fn locate_definitions_root() -> PathBuf {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        note_probe();
+        locate_definitions_root_uncached()
+    })
+    .clone()
+}
+
+#[cfg(test)]
+pub(crate) static BUNDLED_ROOT_PROBES: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// One filesystem probe of the "where did the install put it" kind. Counted only
+/// under `cfg(test)`, as the seed of what the report's `FrameBudget` hook wants: a way
+/// to say "this frame touched the disk N times" without arguing about it.
+fn note_probe() {
+    #[cfg(test)]
+    BUNDLED_ROOT_PROBES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn locate_definitions_root_uncached() -> PathBuf {
     let mut expected = None;
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
@@ -68,9 +102,19 @@ pub(crate) fn open_script_docs(path: &Path) -> Result<rusqlite::Connection, Stri
     Ok(connection)
 }
 
-/// Locate the runtime help docs root. Release builds copy `docs/` next to
+/// Locate the runtime help docs root, once per process, for the same reason and at
+/// the same price as [`locate_definitions_root`]: release builds copy `docs/` next to
 /// `Baboon.exe`, matching the editable-on-disk contract used by `definitions/`.
 pub(crate) fn locate_help_docs_root() -> PathBuf {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        note_probe();
+        locate_help_docs_root_uncached()
+    })
+    .clone()
+}
+
+fn locate_help_docs_root_uncached() -> PathBuf {
     let mut expected = None;
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
@@ -93,6 +137,26 @@ mod tests {
     use super::*;
     use crate::core::format::TagNameIndex;
     use crate::core::game::GameId;
+
+    /// The two bundled roots are facts about the install, so each is worked out
+    /// once: every candidate costs `current_exe` plus up to three `is_dir` stats, and
+    /// the string editors asked per field row (WP05b-01).
+    #[test]
+    fn a_bundled_root_is_located_once_rather_than_per_call() {
+        let definitions = locate_definitions_root();
+        let docs = locate_help_docs_root();
+        for _ in 0..200 {
+            assert_eq!(locate_definitions_root(), definitions);
+            assert_eq!(locate_help_docs_root(), docs);
+        }
+        assert_eq!(
+            BUNDLED_ROOT_PROBES.load(std::sync::atomic::Ordering::Relaxed),
+            2,
+            "402 calls re-probed the install: one probe per root is all the process \
+             can ever need, because the answer is where the executable sits"
+        );
+    }
+
     use blam_tags::TagFile;
 
     #[test]
