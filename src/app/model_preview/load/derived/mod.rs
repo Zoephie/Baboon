@@ -31,8 +31,8 @@ pub(in crate::app) const PHYSICS_REGION: &str = "physics";
 
 /// Fixed overlay colors, chosen apart from the render palette so a collision
 /// or physics layer reads at a glance no matter what it overlaps.
-const COLLISION_COLOR: [u8; 3] = [0xED, 0x5E, 0xBE];
-const PHYSICS_COLOR: [u8; 3] = [0xFF, 0x56, 0x56];
+pub(in crate::app::model_preview) const COLLISION_COLOR: [u8; 3] = [0xED, 0x5E, 0xBE];
+pub(in crate::app::model_preview) const PHYSICS_COLOR: [u8; 3] = [0xFF, 0x56, 0x56];
 const PORTAL_COLOR: [u8; 3] = [120, 196, 176];
 const WEATHER_COLOR: [u8; 3] = [150, 168, 200];
 

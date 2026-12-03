@@ -3,8 +3,8 @@
 
 use super::super::super::GameId;
 use super::super::super::ui_kit::button_icons::{
-    ButtonIcon, fixed_width_icon_text_menu_button, icon_dropdown_button, icon_text_dropdown_button,
-    paint_button_icon_at, paint_checkbox_row_hover, selectable_text_button,
+    ButtonIcon, fixed_width_icon_text_menu_button, icon_dropdown_button, icon_menu_button, icon_text_dropdown_button,
+    paint_button_icon_at, paint_checkbox_row_hover, selectable_icon_text_button, selectable_text_button,
 };
 use super::super::super::ui_kit::checkbox::ThemedCheckbox;
 use super::super::super::ui_kit::style::{
@@ -261,7 +261,7 @@ pub(in crate::app::model_preview) fn draw_model_other_menu(
     state: &mut ModelPreviewState,
     folded: Option<&mut dyn FnMut(&mut Ui, &mut ModelPreviewState) -> bool>,
 ) {
-    icon_dropdown_button(ui, ButtonIcon::Other, "Other: markers, errors and level of detail", |ui| {
+    icon_menu_button(ui, ButtonIcon::Other, "Other: markers, errors and level of detail", |ui| {
         // Fix both bounds: a menu's sizing pass can otherwise let the
         // full-width marker filter grow wider than the rest.
         ui.set_width(MENU_WIDTH);
@@ -462,23 +462,77 @@ pub(in crate::app::model_preview) fn draw_model_layer_toggles(
         toggle(ui, ModelLayer::Armature, true, None);
     }
     apply_layer_actions(state, &drawn);
-    if has_armature {
-        draw_pose_toggle(ui, state);
-    }
     if state.overlays_pending && (state.show_collision || state.show_physics) {
         ui.spinner();
     }
     true
 }
 
-/// Pose mode, which drags joints rather than orbiting when a drag starts on
-/// one. Its tools ride in the viewport's corner while it is on
-/// ([`draw_pose_tools`]).
-fn draw_pose_toggle(ui: &mut Ui, state: &mut ModelPreviewState) {
-    ui.selectable_label(state.pose.on, "Pose").on_hover_text(
-        "Drag a joint to pose the skeleton, over the bind pose or the animation playing; the joints above it bend to follow (how many is Follow, in the viewport's corner; [ and ] or scroll while dragging).\nClick a joint for its gizmo: drag an arrow to move it along that axis alone, a square to move it within that plane.\nShift-click to select more joints, which the gizmo then moves, turns or scales together; Shift-double-click to select a joint and everything below it.\nAlt-drag a joint to twist it about its bone. Drag the root to move the whole skeleton.\nDouble-click a joint to pin it where it stands.\nDragging anywhere else still orbits.",
-    ).clicked().then(|| state.pose.on = !state.pose.on);
+/// The Mode button's width, which fits its longest choice, Inspect, so
+/// switching never shifts the toggles beside it.
+pub(in crate::app::model_preview) const MODE_BUTTON_WIDTH: f32 = 104.0;
+
+/// The header's first control: what the pointer does over the model.
+/// Inspect, the default, names the face under it; Pose drags joints rather
+/// than orbiting when a drag starts on one, its tools riding in the
+/// viewport's corner ([`draw_pose_tools`]). Pose needs an armature.
+/// `compact` draws the icon alone.
+pub(in crate::app::model_preview) fn draw_mode_menu(
+    ui: &mut Ui,
+    state: &mut ModelPreviewState,
+    has_armature: bool,
+    compact: bool,
+) {
+    let posing = state.pose.on && has_armature;
+    let (icon, label) = if posing { (ButtonIcon::ToolPose, "Pose") } else { (ButtonIcon::ToolInspect, "Inspect") };
+    let tooltip = format!("Mode: {label}");
+    let mut add = |ui: &mut Ui| {
+        ui.set_width(MENU_WIDTH);
+        let choice = |ui: &mut Ui, icon: ButtonIcon, label: &str, selected: bool| {
+            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                selectable_icon_text_button(ui, icon, label, selected)
+            })
+            .inner
+        };
+        if choice(ui, ButtonIcon::ToolInspect, "Inspect", !posing)
+            .on_hover_text("Hover over the model to see the face under the pointer: its permutation, region and shader.")
+            .clicked()
+        {
+            state.pose.on = false;
+            ui.close();
+        }
+        let pose = ui
+            .add_enabled_ui(has_armature, |ui| choice(ui, ButtonIcon::ToolPose, "Pose", posing))
+            .inner;
+        if pose
+            .on_hover_text(POSE_TIP)
+            .on_disabled_hover_text("Pose
+
+This model has no armature to pose.")
+            .clicked()
+        {
+            state.pose.on = true;
+            // Posing starts on the joints, shown; the Armature toggle can
+            // hide them again while the selected joint's gizmo stays.
+            state.show_armature = true;
+            ui.close();
+        }
+    };
+    if compact {
+        icon_dropdown_button(ui, icon, &tooltip, &mut add);
+    } else {
+        fixed_width_icon_text_menu_button(ui, icon, label, MODE_BUTTON_WIDTH, &mut add)
+            .response
+            .on_hover_text(tooltip);
+    }
 }
+
+const POSE_TIP: &str = "Drag a joint to pose the skeleton, over the bind pose or the animation playing; the joints above it bend to follow (how many is Follow, in the viewport's corner; [ and ] or scroll while dragging).
+Click a joint for its gizmo: drag an arrow to move it along that axis alone, a square to move it within that plane.
+Shift-click to select more joints, which the gizmo then moves, turns or scales together; Shift-double-click to select a joint and everything below it.
+Alt-drag a joint to twist it about its bone. Drag the root to move the whole skeleton.
+Double-click a joint to pin it where it stands.
+Dragging anywhere else still orbits.";
 
 /// Pose mode's tools, in the viewport's corner while posing: Limits for a
 /// model whose physics model limits its joints, the gizmo's Move, Rotate
@@ -495,14 +549,16 @@ pub(in crate::app::model_preview) fn draw_pose_tools(
             .on_hover_text("Keep the joints the physics model limits (shoulders, hips, elbows, knees, head) within their ragdoll limits")
             .clicked()
             .then(|| state.pose.limits = !state.pose.limits);
+        ui.separator();
     }
     use super::super::pose::GizmoMode;
-    for (mode, label, tip) in [
-        (GizmoMode::Move, "Move", "The selected joint's gizmo moves it: an arrow along one axis, a square within one plane"),
-        (GizmoMode::Rotate, "Rotate", "The selected joint's gizmo turns it: drag round a ring to turn it about that axis"),
-        (GizmoMode::Scale, "Scale", "The selected joint's gizmo scales it and what hangs below it, alike along every axis as the game's nodes scale: drag the circle outward to grow it, inward to shrink it"),
+    use crate::app::ui_kit::button_icons::{ButtonIcon, selectable_icon_text_button};
+    for (mode, icon, label, tip) in [
+        (GizmoMode::Move, ButtonIcon::ToolMove, "Move", "The selected joint's gizmo moves it: an arrow along one axis, a square within one plane"),
+        (GizmoMode::Rotate, ButtonIcon::ToolRotate, "Rotate", "The selected joint's gizmo turns it: drag round a ring to turn it about that axis"),
+        (GizmoMode::Scale, ButtonIcon::ToolScale, "Scale", "The selected joint's gizmo scales it and what hangs below it, alike along every axis as the game's nodes scale: drag the circle outward to grow it, inward to shrink it"),
     ] {
-        if ui.selectable_label(state.pose.gizmo == mode, label).on_hover_text(tip).clicked() {
+        if selectable_icon_text_button(ui, icon, label, state.pose.gizmo == mode).on_hover_text(tip).clicked() {
             state.pose.gizmo = mode;
         }
     }
@@ -529,9 +585,12 @@ pub(in crate::app::model_preview) fn draw_pose_tools(
                 state.pose.local = local;
             }
         }
+    }
+    // A line before Reset pose only when it shows, so none ends the strip.
+    let posed = state.pose.is_posed() || !state.pose.pins.is_empty();
+    if posed {
         ui.separator();
     }
-    let posed = state.pose.is_posed() || !state.pose.pins.is_empty();
     if posed && ui.button("Reset pose").on_hover_text("Undo every joint posed, scaled or pinned by hand").clicked() {
         state.pose.reset();
     }

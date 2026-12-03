@@ -3285,6 +3285,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     let deletable = browser_deletable_keys(ui);
     let delete_enabled = supports_delete_menu(entry, deletable.as_deref());
     let extract_enabled = supports_tag_extract_menu(entry);
+    let copy_enabled = matches!(entry.location, TagEntryLocation::LooseFile(_));
     const PRIMARY_BUTTON_GAP: f32 = 4.0;
     let primary_button_width = (ui.available_width() - PRIMARY_BUTTON_GAP * 3.0) / 4.0;
     ui.horizontal(|ui| {
@@ -3298,10 +3299,16 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
             action = Some(BrowserAction::MoveTag(entry.key.clone()));
             close_menu(ui);
         }
-        if context_menu_primary_button(ui, "Duplicate", duplicate_enabled, primary_button_width)
+        // The same Copy To as a selection's: one key, the folder picked next.
+        if context_menu_primary_button(ui, "Copy To", copy_enabled, primary_button_width)
+            .on_disabled_hover_text("Only loose tags can be copied to another folder")
             .clicked()
         {
-            action = Some(BrowserAction::DuplicateTag(entry.key.clone()));
+            action = Some(BrowserAction::Bulk {
+                pane: multi(ui).map(|state| state.pane).unwrap_or_default(),
+                keys: vec![entry.key.clone()],
+                action: BulkAction::Copy,
+            });
             close_menu(ui);
         }
         if context_menu_primary_button(ui, "Delete", delete_enabled, primary_button_width)
@@ -3353,6 +3360,18 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
             close_menu(ui);
         }
     }
+    // Duplicate in a section of its own, below Favorites.
+    if duplicate_enabled {
+        if favorite_keys.is_some() {
+            context_menu_separator(ui);
+        }
+        if context_menu_button(ui, "Duplicate").clicked() {
+            action = Some(BrowserAction::DuplicateTag(entry.key.clone()));
+            close_menu(ui);
+        }
+    }
+    // Whether a section sits above, to be divided from what follows.
+    let section_above = favorite_keys.is_some() || duplicate_enabled;
 
     // The same two launches the tag pane's header offers, so a scenario can
     // be opened in the kit's tools without opening the tag first. Keep them
@@ -3360,7 +3379,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     // never accept a scenario; missing executables remain visible but disabled.
     let launch = browser_scenario_launch(ui);
     if launch.supported && is_scenario_group(entry.group_tag) {
-        if favorite_keys.is_some() {
+        if section_above {
             context_menu_separator(ui);
         }
         if launch.offers_sapien {
@@ -3395,7 +3414,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     // menu leaves them to its buttons.
     let script_tag = &entry.group_tag.to_be_bytes() == b"hsc*" && !in_tag_header;
     if launch.supported && script_tag {
-        if favorite_keys.is_some() {
+        if section_above {
             context_menu_separator(ui);
         }
         let blocked = crate::app::kits::script_tools::vscode_unavailable(
@@ -6378,6 +6397,15 @@ mod script_tag_menu_tests {
 
     /// The labels the tag menu paints for `entry`.
     fn menu_labels(entry: &TagEntry, in_tag_header: bool) -> Vec<String> {
+        menu_labels_drawn(entry, None, in_tag_header)
+    }
+
+    /// [`menu_labels`] on a browser row, with Favorites offered.
+    fn menu_labels_with(entry: &TagEntry, favorites: Option<&HashSet<String>>) -> Vec<String> {
+        menu_labels_drawn(entry, favorites, false)
+    }
+
+    fn menu_labels_drawn(entry: &TagEntry, favorites: Option<&HashSet<String>>, in_tag_header: bool) -> Vec<String> {
         let ctx = egui::Context::default();
         crate::app::Baboon::configure_context(&ctx);
         let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
@@ -6389,7 +6417,7 @@ mod script_tag_menu_tests {
                         ..Default::default()
                     },
                 );
-                let _ = draw_tag_context_menu_contents(ui, entry, None, false, in_tag_header);
+                let _ = draw_tag_context_menu_contents(ui, entry, favorites, false, in_tag_header);
             });
         });
         output
@@ -6415,6 +6443,22 @@ mod script_tag_menu_tests {
         // Other tags never have them.
         let other = menu_labels(&unnamed_entry_of(b"bipd"), false);
         assert!(!other.iter().any(|label| label == "Open in VS Code"), "{other:?}");
+    }
+
+    /// One tag's top row matches a folder's and a selection's (Rename, Move,
+    /// Copy To, Delete); Duplicate is a list item below Favorites.
+    #[test]
+    fn a_tags_top_row_has_copy_to_and_duplicate_sits_below() {
+        let labels = menu_labels(&unnamed_entry_of(b"bipd"), false);
+        let at = |name: &str| labels.iter().position(|label| label == name)
+            .unwrap_or_else(|| panic!("{name} missing from {labels:?}"));
+        assert!(at("Rename") < at("Move") && at("Move") < at("Copy To") && at("Copy To") < at("Delete"), "{labels:?}");
+        assert!(at("Delete") < at("Duplicate"), "{labels:?}");
+        let favorites = std::collections::HashSet::new();
+        let labels = menu_labels_with(&unnamed_entry_of(b"bipd"), Some(&favorites));
+        let at = |name: &str| labels.iter().position(|label| label == name)
+            .unwrap_or_else(|| panic!("{name} missing from {labels:?}"));
+        assert!(at("Delete") < at("Add to Favorites") && at("Add to Favorites") < at("Duplicate"), "{labels:?}");
     }
 
     #[test]

@@ -35,11 +35,10 @@ pub(in crate::app) fn draw_tag_reference_catalog_picker_contents(
     ui: &mut Ui,
     picker_id: egui::Id,
     catalog: TagReferenceCatalog<'_>,
-    allowed_groups: &[u32],
-    filter: &mut String,
+    picker: &mut TagReferencePickerState,
 ) -> Option<String> {
     let search = ui.add(
-        crate::app::ui_kit::singleline_text_edit(filter)
+        crate::app::ui_kit::singleline_text_edit(&mut picker.search)
             .hint_text(placeholder_text("Search tag names or groups"))
             .desired_width(f32::INFINITY),
     );
@@ -55,13 +54,119 @@ pub(in crate::app) fn draw_tag_reference_catalog_picker_contents(
     }
     ui.separator();
 
-    let query = filter.trim();
+    let query = picker.search.trim();
+    let groups = tag_reference_picker_matches(catalog, &picker.allowed_groups, query, &mut picker.matches);
+    if groups.is_empty() {
+        ui.label(
+            RichText::new("No compatible tags match this search")
+                .color(subtle_dark())
+                .small(),
+        );
+        return None;
+    }
+
+    // One list of rows, a heading per group and, under an open one, a row
+    // per match, so only the rows in view are drawn. A search opens every
+    // group while it lasts; otherwise each opens and closes on a click.
+    let searching = !query.is_empty();
+    let ctx = ui.ctx().clone();
+    let mut states = groups
+        .iter()
+        .map(|(label, _)| {
+            let id = picker_id.with(("group", label));
+            egui::collapsing_header::CollapsingState::load_with_default_open(&ctx, id, false)
+        })
+        .collect::<Vec<_>>();
+    // Where each group's heading row is, and how many rows it takes.
+    let mut starts = Vec::with_capacity(groups.len());
+    let mut rows = 0usize;
+    for ((_, matching), state) in groups.iter().zip(&states) {
+        starts.push(rows);
+        rows += 1 + if searching || state.is_open() { matching.len() } else { 0 };
+    }
+    let row_height = (ui.text_style_height(&egui::TextStyle::Body) + 2.0 * ui.spacing().button_padding.y)
+        .max(ui.spacing().interact_size.y);
+    let indent = ui.spacing().indent;
     let mut picked = None;
-    let mut visible_entries = 0usize;
+    // `show_rows` sizes its content from the spacing in force here, so zero
+    // it first or a list that fits still scrolls.
+    ui.spacing_mut().item_spacing.y = 0.0;
     ScrollArea::vertical()
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for group_node in &catalog.group_tree.children {
+        .show_rows(ui, row_height, rows, |ui, visible| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for row in visible {
+                let group = starts.partition_point(|&start| start <= row) - 1;
+                let (label, matching) = &groups[group];
+                let (rect, response) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), row_height),
+                    if searching { Sense::hover() } else { Sense::click() },
+                );
+                let Some(entry_offset) = (row - starts[group]).checked_sub(1) else {
+                    // The group's heading, with the open/closed arrow.
+                    let state = &mut states[group];
+                    if response.clicked() {
+                        state.toggle(ui);
+                        state.store(&ctx);
+                    }
+                    let openness = if searching { 1.0 } else { state.openness(&ctx) };
+                    let mut icon_rect = rect;
+                    icon_rect.set_width(indent);
+                    let (mut icon, _) = ui.spacing().icon_rectangles(icon_rect);
+                    icon.set_center(icon_rect.center());
+                    egui::collapsing_header::paint_default_icon(ui, openness, &response.clone().with_new_rect(icon));
+                    ui.painter().text(
+                        egui::pos2(rect.left() + indent, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        format!("{label} ({})", matching.len()),
+                        egui::TextStyle::Body.resolve(ui.style()),
+                        ui.style().interact(&response).text_color(),
+                    );
+                    continue;
+                };
+                let Some(entry) = matching.get(entry_offset).and_then(|&index| catalog.entries.get(index)) else {
+                    continue;
+                };
+                let mut cell = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                cell.add_space(indent);
+                if cell
+                    .selectable_label(false, &entry.display_path)
+                    .on_hover_text(&entry.display_path)
+                    .clicked()
+                {
+                    picked = Some(entry_reference_input(entry));
+                }
+            }
+        });
+    picked
+}
+
+/// The picker's matching tags by group, from `matches` while the query,
+/// groups and catalog are the ones it was found for, otherwise found afresh
+/// and kept there.
+fn tag_reference_picker_matches<'m>(
+    catalog: TagReferenceCatalog<'_>,
+    allowed_groups: &[u32],
+    query: &str,
+    matches: &'m mut TagReferencePickerMatches,
+) -> &'m [(String, Vec<usize>)] {
+    let key = (
+        query.to_owned(),
+        allowed_groups.to_vec(),
+        catalog.expert_mode,
+        catalog.entries.as_ptr() as usize,
+        catalog.entries.len(),
+    );
+    if matches.key.as_ref() != Some(&key) {
+        matches.groups = catalog
+            .group_tree
+            .children
+            .iter()
+            .filter_map(|group_node| {
                 let matching = group_node
                     .entries
                     .iter()
@@ -76,37 +181,12 @@ pub(in crate::app) fn draw_tag_reference_catalog_picker_contents(
                         })
                     })
                     .collect::<Vec<_>>();
-                if matching.is_empty() {
-                    continue;
-                }
-                visible_entries += matching.len();
-                egui::CollapsingHeader::new(format!("{} ({})", group_node.label, matching.len()))
-                    .id_salt(picker_id.with(("group", &group_node.label)))
-                    .open((!query.is_empty()).then_some(true))
-                    .show(ui, |ui| {
-                        for index in matching {
-                            let Some(entry) = catalog.entries.get(index) else {
-                                continue;
-                            };
-                            if ui
-                                .selectable_label(false, &entry.display_path)
-                                .on_hover_text(&entry.display_path)
-                                .clicked()
-                            {
-                                picked = Some(entry_reference_input(entry));
-                            }
-                        }
-                    });
-            }
-            if visible_entries == 0 {
-                ui.label(
-                    RichText::new("No compatible tags match this search")
-                        .color(subtle_dark())
-                        .small(),
-                );
-            }
-        });
-    picked
+                (!matching.is_empty()).then(|| (group_node.label.clone(), matching))
+            })
+            .collect();
+        matches.key = Some(key);
+    }
+    &matches.groups
 }
 
 /// [`reference_target_missing`], answered from egui memory for a couple of
@@ -408,6 +488,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                             field_path: path.to_owned(),
                             allowed_groups: hierarchy.expand(&meta.tag_reference_allowed),
                             search: String::new(),
+                            matches: Default::default(),
                         });
                     }
                 } else {
@@ -1132,6 +1213,96 @@ mod tests {
         fn status(&self) -> &str {
             self.edit.status.as_deref().map_or("", String::as_str)
         }
+    }
+
+    /// The Campaign Evolved picker draws only the rows in view, finds its
+    /// matches once per search, and picks the row clicked.
+    #[test]
+    fn tag_reference_picker_draws_only_the_rows_in_view() {
+        let entry = |path: String, group: &[u8; 4]| TagEntry {
+            key: format!("ce:{path}"),
+            group_name: path.rsplit_once('.').map(|(_, ext)| ext.to_owned()),
+            location: TagEntryLocation::LooseFile(path.clone().into()),
+            display_path: path,
+            group_tag: u32::from_be_bytes(*group),
+        };
+        let mut entries: Vec<TagEntry> =
+            (0..5000).map(|index| entry(format!("objects\\m\\model_{index:04}.model"), b"hlmt")).collect();
+        entries.push(entry("objects\\w\\rifle.weapon".to_owned(), b"weap"));
+        let group_tree = crate::core::source::build_group_tree(&entries);
+        let catalog = TagReferenceCatalog { entries: &entries, group_tree: &group_tree, expert_mode: false };
+        let mut picker = TagReferencePickerState {
+            tag_key: "t".to_owned(),
+            field_path: "model".to_owned(),
+            allowed_groups: vec![u32::from_be_bytes(*b"hlmt")],
+            search: String::new(),
+            matches: Default::default(),
+        };
+        let ctx = egui::Context::default();
+        ctx.set_global_style(foundation_style());
+        let mut time = 0.0;
+        let mut frame = |picker: &mut TagReferencePickerState, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let mut picked = None;
+            let output = crate::app::run_ui_test(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 400.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            }, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    picked = draw_tag_reference_catalog_picker_contents(
+                        ui,
+                        egui::Id::unique("picker"),
+                        catalog,
+                        picker,
+                    );
+                });
+            });
+            (output, picked)
+        };
+        let texts = |output: &egui::FullOutput| -> Vec<String> {
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(shown) => Some(shown.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Closed groups: one heading, and only for the group the field takes.
+        let (output, _) = frame(&mut picker, Vec::new());
+        let shown = texts(&output);
+        assert!(shown.iter().any(|text| text.ends_with("(5000)")), "{shown:?}");
+        assert!(!shown.iter().any(|text| text.contains("rifle") || text.contains("model_")), "{shown:?}");
+        let key = picker.matches.key.clone();
+
+        // A search opens its groups, drawing just the rows that fit.
+        picker.search = "model_1".to_owned();
+        let (output, _) = frame(&mut picker, Vec::new());
+        let rows: Vec<String> = texts(&output).into_iter().filter(|text| text.contains("model_1")).collect();
+        assert!(texts(&output).iter().any(|text| text.ends_with("(1000)")));
+        assert!(!rows.is_empty() && rows.len() < 40, "{} rows drawn", rows.len());
+        assert_ne!(picker.matches.key, key, "a new search finds afresh");
+
+        // The same search is answered from the kept matches.
+        let before = picker.matches.groups[0].1.as_ptr();
+        let (output, _) = frame(&mut picker, Vec::new());
+        assert_eq!(picker.matches.groups[0].1.as_ptr(), before);
+
+        let at = drawn_at(&output, "objects\\m\\model_1000.model").expect("first match drawn");
+        frame(&mut picker, vec![egui::Event::PointerMoved(at)]);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&mut picker, vec![press(true)]);
+        let (_, picked) = frame(&mut picker, vec![press(false)]);
+        assert_eq!(picked.as_deref(), Some(entry_reference_input(&entries[1000]).as_str()));
     }
 
     /// Where `text` is drawn, if it is.

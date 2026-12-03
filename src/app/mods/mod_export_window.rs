@@ -664,7 +664,6 @@ impl Dialog for ModExportDialog {
             "Export Mod"
         })
             .id(egui::Id::unique("mod_export"))
-            .open(&mut open)
             .collapsible(false)
             .resizable(true)
             .default_width(window_width(ctx, 1100.0))
@@ -676,7 +675,10 @@ impl Dialog for ModExportDialog {
             // at the tag underneath -- could be resized but never moved.
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_icon_window_header(ui, if review_only { "Unexported changes" } else { "Export Mod" }, ButtonIcon::HaloMods, &mut open);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!(

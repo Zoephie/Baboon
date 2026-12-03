@@ -403,7 +403,7 @@ impl Baboon {
             pending: edits,
             ..DeferredOps::default()
         };
-        let Some(applied) = self.apply_doc_ops(active, &tag_key, "Paste TSV", ops, UndoStep::Own)
+        let Some(applied) = self.apply_doc_ops(active, &tag_key, "Update Entries from TSV", ops, UndoStep::Own)
         else {
             return;
         };
@@ -535,7 +535,10 @@ impl Dialog for BlockConfirm {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .title_bar(false).default_width(window_width(ctx, 420.0))
             .show(ctx, |ui| {
+                crate::app::search::draw_window_header_without_close(ui, "Confirm");
+                ui.add_space(8.0);
                 ui.label(RichText::new(message).color(text_dark()));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -577,10 +580,10 @@ pub(in crate::app) fn tsv_paste_summary(
         .collect();
     let pasted = outcomes.len() - failed.len();
     let mut summary = if failed.is_empty() {
-        format!("Pasted {pasted} cell(s) across {applied_rows} row(s)")
+        format!("Updated {pasted} cell(s) across {applied_rows} row(s)")
     } else {
         format!(
-            "Pasted {pasted} of {} cell(s) across {applied_rows} row(s)",
+            "Updated {pasted} of {} cell(s) across {applied_rows} row(s)",
             outcomes.len()
         )
     };
@@ -651,12 +654,12 @@ mod tests {
         let summary = tsv_paste_summary(&outcomes, 2, 0, 2);
         assert_eq!(
             summary,
-            "Pasted 1 of 2 cell(s) across 2 row(s) — 1 failed; first: regions[1]/lod = \"high\": expected i16 value"
+            "Updated 1 of 2 cell(s) across 2 row(s) — 1 failed; first: regions[1]/lod = \"high\": expected i16 value"
         );
         let clean = tsv_paste_summary(&outcomes[..1], 1, 3, 1);
         assert_eq!(
             clean,
-            "Pasted 1 cell(s) across 1 row(s) — 3 extra row(s) ignored (block has 1 elements; add more first)"
+            "Updated 1 cell(s) across 1 row(s) — 3 extra row(s) ignored (block has 1 elements; add more first)"
         );
     }
 }

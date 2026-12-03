@@ -44,9 +44,11 @@ impl Dialog for QueryResultsWindow {
         egui::Window::new(&results.title)
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("tag_query_results"))
-            .open(&mut open)
             .default_width(window_width(ctx, 440.0))
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_icon_window_header(ui, &results.title, ButtonIcon::Search, &mut open);
+                ui.add_space(8.0);
                 if let Some(note) = &results.note {
                     ui.label(RichText::new(note).color(subtle_dark()));
                 }
@@ -288,9 +290,11 @@ impl Dialog for FieldValueSearchWindow {
         egui::Window::new("Search Field Values")
             .constrain_to(window_work_area(ctx))
             .id(egui::Id::unique("field_value_search"))
-            .open(&mut open)
             .default_width(window_width(ctx, 400.0))
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_icon_window_header(ui, "Search Field Values", ButtonIcon::Search, &mut open);
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new(
                         "Find tags whose field values contain text — strings, string IDs, tag \

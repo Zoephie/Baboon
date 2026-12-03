@@ -709,19 +709,12 @@ impl Dialog for AddShortcutDialog {
                                 app_icon(ctx, Path::new(self.path.trim().trim_matches('"')))
                             {
                                 ui.image((icon.id(), Vec2::splat(32.0)));
+                            } else if internal {
+                                ui.add(crate::app::compare::git_review_icon(32.0));
                             } else {
                                 let (rect, _) =
                                     ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
-                                paint_button_icon_at(
-                                    ui,
-                                    if internal {
-                                        ButtonIcon::Git
-                                    } else {
-                                        ButtonIcon::Pin
-                                    },
-                                    rect,
-                                    text_dark(),
-                                );
+                                paint_button_icon_at(ui, ButtonIcon::Pin, rect, text_dark());
                             }
                             ui.add_space(4.0);
                             ui.add(

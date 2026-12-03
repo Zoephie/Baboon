@@ -516,6 +516,7 @@ pub(in crate::app) fn shader_bitmap_row(
                         animated_block_path: animated_block_path.clone(),
                         output_type_index: *kind as i32,
                         initial_function_hex: hex.to_string(),
+                        wrapper_fields: Vec::new(),
                     }),
                 });
             }
@@ -539,6 +540,7 @@ pub(in crate::app) fn shader_bitmap_row(
                         animated_parameters: vec![ShaderParamInitialAnimated {
                             output_type_index: *kind as i32,
                             initial_function_hex: hex.to_string(),
+                            wrapper_fields: Vec::new(),
                         }],
                     }),
                 });

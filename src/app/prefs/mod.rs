@@ -182,6 +182,7 @@ fn prefs_from_value(value: &Value) -> GuiPrefs {
             .unwrap_or(false),
         string_list_checkboxes: value.get("string_list_checkboxes").and_then(Value::as_bool).unwrap_or(false),
         string_list_wrap_text: value.get("string_list_wrap_text").and_then(Value::as_bool).unwrap_or(false),
+        shader_grid_classic: value.get("shader_grid_classic").and_then(Value::as_bool).unwrap_or(false),
         angles_in_degrees: value
             .get("angles_in_degrees")
             .and_then(Value::as_bool)
@@ -953,6 +954,7 @@ fn prefs_to_value(
     value["dark_theme"] = json!(prefs.dark_theme);
     value["string_list_checkboxes"] = Value::Bool(prefs.string_list_checkboxes);
     value["string_list_wrap_text"] = Value::Bool(prefs.string_list_wrap_text);
+    value["shader_grid_classic"] = Value::Bool(prefs.shader_grid_classic);
     value["reveal_active_tab_in_browser"] = Value::Bool(prefs.reveal_active_tab_in_browser);
     value["browser_search_scope"] = json!({
         "tags": prefs.browser_search_scope.tags,
@@ -1445,6 +1447,17 @@ mod tests {
             let prefs = GuiPrefs { string_list_wrap_text: wrap, ..GuiPrefs::default() };
             let saved = prefs_to_value(&prefs, &HashSet::new(), false);
             assert_eq!(prefs_from_value(&saved).string_list_wrap_text, wrap);
+        }
+    }
+
+    #[test]
+    fn shader_pages_start_simplified_and_remember_the_choice() {
+        assert!(!GuiPrefs::default().shader_grid_classic);
+        assert!(!prefs_from_value(&json!({})).shader_grid_classic);
+        for classic in [false, true] {
+            let prefs = GuiPrefs { shader_grid_classic: classic, ..GuiPrefs::default() };
+            let saved = prefs_to_value(&prefs, &HashSet::new(), false);
+            assert_eq!(prefs_from_value(&saved).shader_grid_classic, classic);
         }
     }
 

@@ -14,7 +14,8 @@ use blam_tags::{H2Function, TagFieldData, TagFieldType, TagFile};
 
 use crate::core::document::ops::{
     BlockOp, BlockOpKind, FunctionDataOp, H2ShaderParamOp, ModelVariantOp,
-    ModelVariantRegionChoice, PendingFieldEdit, ShaderOp, ShaderParamOp, StringListOp,
+    ModelVariantRegionChoice, PendingFieldEdit, ShaderOp, ShaderParamInitialField, ShaderParamOp,
+    StringListOp,
 };
 use crate::core::document::value::{
     append_field_path_for, escape_field_path_segment, parse_gui_field_value,
@@ -504,6 +505,7 @@ pub(crate) fn apply_one_h2_shader_param_op(
             parameter_type_index,
             animation_type_index,
             initial_function_data,
+            wrapper_fields,
         } => {
             let parameter = ensure_h2_shader_parameter(
                 tag,
@@ -524,7 +526,15 @@ pub(crate) fn apply_one_h2_shader_param_op(
                     "{}[{}]/animation properties[{}]/function/data",
                     parameters_block_path, parameter.index, property.index
                 );
-                replace_halo2_function_byte_block(tag, &data_path, initial_function_data)
+                replace_halo2_function_byte_block(tag, &data_path, initial_function_data)?;
+                write_function_wrapper_fields(
+                    tag,
+                    &format!(
+                        "{}[{}]/animation properties[{}]",
+                        parameters_block_path, parameter.index, property.index
+                    ),
+                    wrapper_fields,
+                )
             })();
             if result.is_err() {
                 // Remove whatever this op made, outermost first: deleting a
@@ -1387,6 +1397,7 @@ pub(crate) fn apply_one_shader_param_op(
                     animated_block_path: format!("{block_path}[{new_idx}]/animated parameters"),
                     output_type_index: animated.output_type_index,
                     initial_function_hex: animated.initial_function_hex.clone(),
+                    wrapper_fields: animated.wrapper_fields.clone(),
                 },
             )?;
         }
@@ -1433,11 +1444,39 @@ pub(crate) fn apply_one_shader_op(
         // The initial `mapping_function` blob goes into `function/data`.
         let data_path = format!("{block_path}[{new_idx}]/function/data");
         apply_field_edit(tag, &data_path, &op.initial_function_hex)?;
+        write_function_wrapper_fields(tag, &format!("{block_path}[{new_idx}]"), &op.wrapper_fields)?;
         Ok(format!(
             "Added animated parameter (type {}) at {block_path}[{new_idx}]",
             op.output_type_index
         ))
     })
+}
+
+/// Set a new function's own fields beside its data (`input name`, `range
+/// name`, `time period`) on the element at `element_path`. Halo 2 calls the
+/// time field `time period in seconds` in some layouts; a field the layout
+/// lacks altogether is skipped, as the function editor never offers it.
+fn write_function_wrapper_fields(
+    tag: &mut TagFile,
+    element_path: &str,
+    fields: &[ShaderParamInitialField],
+) -> Result<(), String> {
+    for initial in fields {
+        let field = initial.field.as_str();
+        let names: &[&str] = if field == "time period" {
+            &["time period", "time period in seconds"]
+        } else {
+            std::slice::from_ref(&field)
+        };
+        let path = names
+            .iter()
+            .map(|name| format!("{element_path}/{}", escape_field_path_segment(name)))
+            .find(|path| tag.root().field_path(path).is_some());
+        if let Some(path) = path {
+            apply_field_edit(tag, &path, &initial.input)?;
+        }
+    }
+    Ok(())
 }
 
 /// The signed index held by any block-index value variant.

@@ -41,6 +41,8 @@ pub(in crate::app) enum ButtonIcon {
     Camera,
     ChangeAdded,
     ChangeModified,
+    /// A tag Git saw move (a rename).
+    ChangeMoved,
     ChangeRemoved,
     ChangeSame,
     ChannelAlpha,
@@ -117,6 +119,8 @@ pub(in crate::app) enum ButtonIcon {
     Move,
     /// Port Tags: Move's box with a yellow arrow.
     Port,
+    /// Poke Current Tag: writing a tag into the running game.
+    Poke,
     /// Fix Tag Dependencies: a red bar slotted back between two others.
     FixDependencies,
     /// A tick in a green box: nothing to worry about.
@@ -141,6 +145,15 @@ pub(in crate::app) enum ButtonIcon {
     Sort,
     Stop,
     Tag,
+    /// A shader template's mark beside a value it supplies or locks.
+    Template,
+    /// The model preview's modes.
+    ToolInspect,
+    ToolPose,
+    /// Pose mode's gizmo tools.
+    ToolMove,
+    ToolRotate,
+    ToolScale,
     NewTag,
     TableView,
     Bitmap,
@@ -163,6 +176,7 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
         ButtonIcon::ChangeModified => {
             include_root_str!("assets/Button Icons/change-modified.svg")
         }
+        ButtonIcon::ChangeMoved => include_root_str!("assets/Button Icons/change-move.svg"),
         ButtonIcon::ChangeRemoved => include_root_str!("assets/Button Icons/change-removed.svg"),
         ButtonIcon::ChangeSame => include_root_str!("assets/Button Icons/change-same.svg"),
         ButtonIcon::ChannelAlpha => include_root_str!("assets/Button Icons/channel-alpha.svg"),
@@ -260,6 +274,13 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
         ButtonIcon::Sort => include_root_str!("assets/Button Icons/Sort.svg"),
         ButtonIcon::Stop => include_root_str!("assets/Button Icons/Stop.svg"),
         ButtonIcon::Tag => include_root_str!("assets/Button Icons/Tag.svg"),
+        ButtonIcon::Poke => include_root_str!("assets/Button Icons/Poke.svg"),
+        ButtonIcon::Template => include_root_str!("assets/Button Icons/Template.svg"),
+        ButtonIcon::ToolInspect => include_root_str!("assets/Button Icons/tool-inspect.svg"),
+        ButtonIcon::ToolPose => include_root_str!("assets/Button Icons/tool-pose.svg"),
+        ButtonIcon::ToolMove => include_root_str!("assets/Button Icons/tool-move.svg"),
+        ButtonIcon::ToolRotate => include_root_str!("assets/Button Icons/tool-rotate.svg"),
+        ButtonIcon::ToolScale => include_root_str!("assets/Button Icons/tool-scale.svg"),
         ButtonIcon::NewTag => include_root_str!("assets/Button Icons/New Tag.svg"),
         ButtonIcon::TableView => include_root_str!("assets/Button Icons/Table View.svg"),
         ButtonIcon::View => include_root_str!("assets/Button Icons/View.svg"),
@@ -624,6 +645,7 @@ fn recolored_icon_svg(icon: ButtonIcon, color: Color32) -> String {
         icon,
         ButtonIcon::ChangeAdded
             | ButtonIcon::ChangeModified
+            | ButtonIcon::ChangeMoved
             | ButtonIcon::ChangeRemoved
             | ButtonIcon::ChangeSame
     ) {
@@ -671,6 +693,22 @@ pub(in crate::app) fn selectable_icon_text_button(
     selected: bool,
 ) -> egui::Response {
     selectable_option_button(ui, Some(icon), label, selected)
+}
+
+/// A button that stays on once clicked, such as Find's Filter Results:
+/// framed and filled like any button while off, in the selection colour
+/// while on. [`selectable_icon_text_button`] is for options in a menu,
+/// which show no frame until chosen.
+pub(in crate::app) fn toggle_icon_text_button(
+    ui: &mut Ui,
+    icon: ButtonIcon,
+    label: impl Into<egui::WidgetText>,
+    on: bool,
+) -> egui::Response {
+    let image = button_icon_image(ui, icon, text_dark(), BUTTON_ICON_SIZE);
+    ui.add(egui::Button::image_and_text(image, label)
+        .selected(on)
+        .min_size(Vec2::new(0.0, BUTTON_HEIGHT)))
 }
 
 pub(in crate::app) fn selectable_icon_button(
@@ -1415,6 +1453,13 @@ mod tests {
             ButtonIcon::Sort,
             ButtonIcon::Stop,
             ButtonIcon::Tag,
+            ButtonIcon::Poke,
+            ButtonIcon::Template,
+            ButtonIcon::ToolInspect,
+            ButtonIcon::ToolPose,
+            ButtonIcon::ToolMove,
+            ButtonIcon::ToolRotate,
+            ButtonIcon::ToolScale,
             ButtonIcon::TableView,
             ButtonIcon::Pin,
             ButtonIcon::View,

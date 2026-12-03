@@ -22,12 +22,14 @@ impl Dialog for OverwriteConfirm {
             .and_then(|index| cx.model.container_label_for_tag(index, &key));
         egui::Window::new("Overwrite game files?")
             .id(egui::Id::unique("overwrite_confirm"))
-            .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(window_width(ctx, 520.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_icon_window_header(ui, "Overwrite game files?", ButtonIcon::Warning, &mut open);
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new(match target.as_ref() {
                         Some((label, true)) => format!(

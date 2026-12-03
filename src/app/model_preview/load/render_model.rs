@@ -238,6 +238,7 @@ pub(in crate::app::model_preview) fn render_model_to_preview(
                 ce: Default::default(),
                 h2: Default::default(),
                 object: 0,
+                surface: String::new(),
             })
             .collect(),
         nodes: preview_skeleton_nodes(&model.nodes),

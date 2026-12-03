@@ -99,6 +99,12 @@ pub(super) fn draw_tag(
     if is_model {
         draw_model_tag_panel_tabs(ui, model_preview, entry.group_tag);
     }
+    // A shader page's view: Simplified (one Value column) or Classic
+    // (Default and Override columns). Not in the Material Editor, which is
+    // always Simplified.
+    if own_pane && is_shaderish && uses_shader_grid(entry, &bundled_group_hierarchy(edit.game)) {
+        draw_shader_view_tabs(ui, &mut edit.shader_grid_classic);
+    }
     ui.add_space(6.0);
 
     if is_model && model_preview.active_tab == ModelTagPanelTab::ModelPreview {
@@ -145,6 +151,26 @@ fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState,
         preview_panel_title(group_tag),
         ButtonIcon::RenderModel,
     );
+}
+
+/// The Simplified | Classic tabs over a shader page, where a model page has
+/// Tag Fields | Model Preview.
+fn draw_shader_view_tabs(ui: &mut Ui, classic: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if view_text_tab_button(ui, "Simplified", !*classic)
+            .on_hover_text("One Value column: values left at their default show it dimmed, ready to change.")
+            .clicked()
+        {
+            *classic = false;
+        }
+        if view_text_tab_button(ui, "Classic", *classic)
+            .on_hover_text("Default Value and Override Value columns side by side.")
+            .clicked()
+        {
+            *classic = true;
+        }
+    });
 }
 
 pub(in crate::app) fn draw_preview_panel_toggle<T: Copy + PartialEq>(
@@ -299,6 +325,7 @@ fn draw_tag_fields_scroll(
         // cells are editable inline; when the grid can't be built it falls
         // back to the standard editable field tree (inside draw_material_tag).
         let is_shader = uses_shader_grid(entry, &bundled_group_hierarchy(edit.game));
+        set_shader_grid_simplified(ui.ctx(), !edit.shader_grid_classic);
         let scope = (edit.view_scope, "fields");
         let mut contents = |ui: &mut Ui| {
             scroll_during_drag(ui);
@@ -348,11 +375,19 @@ fn draw_tag_fields_scroll(
         }
         return;
     }
-    ScrollArea::vertical()
+    let marks = edit.find_marks;
+    let previous_scroll = ui.spacing().scroll;
+    if marks.is_some() {
+        show_find_scroll_bar(ui);
+    }
+    let output = ScrollArea::vertical()
         .id_salt(("tag_scroll", edit.view_scope))
         .max_height(scroll_height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            if let Some(heights) = edit.row_heights.as_deref_mut() {
+                heights.set_origin(ui.max_rect().top());
+            }
             scroll_during_drag(ui);
             draw_group_summaries(ui, tag, entry, edit);
             if is_object_family {
@@ -361,6 +396,74 @@ fn draw_tag_fields_scroll(
                 draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
             }
         });
+    ui.spacing_mut().scroll = previous_scroll;
+    if let (Some(marks), Some(heights)) = (marks, edit.row_heights.as_deref_mut()) {
+        paint_find_scroll_marks(ui, &output, marks, edit.tag_key, heights);
+    }
+}
+
+/// While Find's field holds text, a scroll bar it marks stays at full
+/// width over its track. Set on `ui` before the scroll area is shown.
+pub(in crate::app) fn show_find_scroll_bar(ui: &mut Ui) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    scroll.floating_width = scroll.bar_width;
+    scroll.dormant_background_opacity = 1.0;
+    scroll.active_background_opacity = 1.0;
+    scroll.dormant_handle_opacity = scroll.active_handle_opacity;
+}
+
+/// Find's matches along the tag pane's scroll bar: a mark per matching row,
+/// its share of the bar tall, and the match Find is on over them.
+fn paint_find_scroll_marks<R>(
+    ui: &Ui,
+    output: &egui::scroll_area::ScrollAreaOutput<R>,
+    marks: FindScrollMarks<'_>,
+    tag_key: &str,
+    heights: &mut RowHeights,
+) {
+    let content_height = output.content_size.y;
+    let track = output.inner_rect.height();
+    let active = marks
+        .active
+        .and_then(|index| marks.occurrences.get(index))
+        .filter(|active| active.tag_key == tag_key)
+        .and_then(|active| heights.locate(&active.field_path))
+        .map(|(top, height)| find_mark_span(top, height, content_height, track));
+    let spans = heights.find_marks(marks.occurrences, tag_key, content_height, track);
+    paint_find_marks_on_bar(ui, output, spans, active);
+}
+
+/// Paint Find's marks, as spans from the top of the bar of the scroll area
+/// `output` describes, and the active match's over them; nothing when the
+/// content fits and there is no bar.
+pub(in crate::app) fn paint_find_marks_on_bar<R>(
+    ui: &Ui,
+    output: &egui::scroll_area::ScrollAreaOutput<R>,
+    spans: &[(f32, f32)],
+    active: Option<(f32, f32)>,
+) {
+    let inner = output.inner_rect;
+    if output.content_size.y <= inner.height() + 0.5 {
+        return;
+    }
+    let scroll = ui.spacing().scroll;
+    let right = inner.right() - scroll.bar_outer_margin;
+    let across = egui::Rangef::new(right - scroll.bar_width, right);
+    let track = inner.y_range();
+    let painter = ui.painter();
+    let mark = |(start, end): (f32, f32), color| {
+        painter.rect_filled(
+            egui::Rect::from_x_y_ranges(across, egui::Rangef::new(track.min + start, track.min + end)),
+            0.0,
+            color,
+        );
+    };
+    for &span in spans {
+        mark(span, search_match_bg());
+    }
+    if let Some(span) = active {
+        mark(span, search_active_match_bg());
+    }
 }
 
 /// What a sound, dialogue, looping sound or material effects tag shows above

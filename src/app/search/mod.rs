@@ -16,7 +16,7 @@ pub(in crate::app) mod find;
 pub(in crate::app) use find::*;
 pub(in crate::app) mod find_window;
 pub(in crate::app) use find_window::{
-    FindWindow, draw_icon_window_header, draw_icon_window_header_with_help, draw_icon_window_header_with_toggle, draw_icon_window_header_without_close,
+    FindWindow, draw_icon_window_header, draw_window_header, draw_window_header_without_close, draw_icon_window_header_with_help, draw_icon_window_header_with_help_only, draw_icon_window_header_with_toggle, draw_icon_window_header_without_close,
 };
 pub(in crate::app) mod find_state;
 pub(in crate::app) use find_state::*;
@@ -126,6 +126,8 @@ impl Baboon {
                 self.search.find.unreadable = 0;
                 self.search.pending_find_jump = None;
                 self.search.find.occurrences.clear();
+                self.search.find.capped = false;
+                self.search.find.full_results = false;
                 self.search.find.matching_cells = Default::default();
                 self.search.find.replace_status = None;
                 self.search.find.set_query(query);
@@ -137,6 +139,9 @@ impl Baboon {
                 if let Some(hit) = self.search.find.active_occurrence().cloned() {
                     self.activate_find_occurrence(&ctx, hit);
                 }
+                // A large tag's results come over the next frames: reveal
+                // the first when they do.
+                self.search.find.jump_on_results = self.search.find.run.is_some();
             }
             SearchCommand::FindFilter(filter) => self.search.find.filter_results = filter,
             SearchCommand::FindMode(replace) => self.set_find_mode(replace, ctx),
@@ -160,6 +165,7 @@ impl Baboon {
                     self.search.find.results_key = None;
                     self.refresh_find(ctx);
                     if let Some(hit) = self.search.find.active_occurrence().cloned() { self.activate_find_occurrence(ctx, hit); }
+                    self.search.find.jump_on_results = self.search.find.run.is_some();
                 }
             }
             SearchCommand::FindClose => self.search.find.close(),

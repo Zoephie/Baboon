@@ -189,6 +189,7 @@ pub(in crate::app::model_preview) fn load_ce_object(
             },
             h2: Default::default(),
             object: 0,
+            surface: String::new(),
         });
     }
     // `render_model_parts`: an object's own index wins over each shader's.
