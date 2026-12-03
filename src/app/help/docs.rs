@@ -94,5 +94,9 @@ mod tests {
         let section = docs.tab("doc").unwrap().sections.iter().find(|section| section.title == FIND_REPLACE_HELP_SECTION).unwrap();
         assert!(matches!(&section.blocks[0], HelpDocBlock::Markdown { text, .. }
             if text.contains("## Replacing matches") && text.contains("## Glyphs, Unicode, and invalid text")));
+        let section = docs.tab("doc").unwrap().sections.iter().find(|section| section.title == BLOCK_EDITING_HELP_SECTION).unwrap();
+        assert!(matches!(&section.blocks[0], HelpDocBlock::Markdown { text, .. } if text.contains("## Block Entry Table")));
+        let section = docs.tab("doc").unwrap().sections.iter().find(|section| section.title == COMPARING_TAGS_HELP_SECTION).unwrap();
+        assert!(matches!(&section.blocks[0], HelpDocBlock::Markdown { text, .. } if text.contains("## Added and removed entries")));
     }
 }

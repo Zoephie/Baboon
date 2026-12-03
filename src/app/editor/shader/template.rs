@@ -452,20 +452,19 @@ pub(super) fn category_lock_toggle(method: &RenderMethod, index: usize, edit_pre
     })
 }
 
-/// The green or red "T" Foundation puts beside a row a template supplies or
-/// locks, at the right of the row's default cell.
+/// The green or red template mark (Foundation's "T") beside a row a template
+/// supplies or locks, at the right of the row's default cell.
 pub(super) fn draw_template_mark(ui: &Ui, default_rect: egui::Rect, mark: Option<&RowTemplate>, id: impl std::hash::Hash + std::fmt::Debug) {
     let Some(mark) = mark.filter(|mark| mark.lock_toggle.is_none() && (mark.supplies || mark.locked)) else {
         return;
     };
-    let side = 14.0;
+    let side = 16.0;
     let badge = egui::Rect::from_center_size(
-        egui::pos2(default_rect.right() - side / 2.0 - 3.0, default_rect.center().y),
+        egui::pos2(default_rect.right() - side / 2.0 - 2.0, default_rect.center().y),
         Vec2::splat(side),
     );
     let color = if mark.locked { shader_template_locked() } else { shader_template_supplied() };
-    ui.painter().rect_stroke(badge, 2.0, Stroke::new(1.5_f32, color), egui::StrokeKind::Inside);
-    ui.painter().text(badge.center(), Align2::CENTER_CENTER, "T", FontId::proportional(11.0), color);
+    paint_button_icon_at(ui, ButtonIcon::Template, badge, color);
     ui.interact(badge, ui.make_persistent_id(("shader_template_mark", id)), Sense::hover())
         .on_hover_text(match (mark.locked, mark.supplies) {
             (true, _) => "Locked by the template: this shader can't override it. Its own value, if any, still builds; Clear hands the row back to the template.",

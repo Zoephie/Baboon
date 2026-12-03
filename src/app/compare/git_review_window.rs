@@ -130,7 +130,8 @@ fn change_icon(status: &str) -> ButtonIcon {
     match status.chars().next() {
         Some('A' | '?') => ButtonIcon::ChangeAdded,
         Some('D') => ButtonIcon::ChangeRemoved,
-        Some('M' | 'R' | 'C' | 'T' | 'U') => ButtonIcon::ChangeModified,
+        Some('R') => ButtonIcon::ChangeMoved,
+        Some('M' | 'C' | 'T' | 'U') => ButtonIcon::ChangeModified,
         _ => ButtonIcon::ChangeSame,
     }
 }
@@ -139,6 +140,7 @@ fn change_icon(status: &str) -> ButtonIcon {
 struct ChangeCounts {
     added: usize,
     modified: usize,
+    moved: usize,
     removed: usize,
 }
 
@@ -148,7 +150,8 @@ fn change_counts<'a>(files: impl IntoIterator<Item = &'a GitReviewFile>) -> Chan
         match file.status.chars().next() {
             Some('A' | '?') => counts.added += 1,
             Some('D') => counts.removed += 1,
-            Some('M' | 'R' | 'C' | 'T' | 'U') => counts.modified += 1,
+            Some('R') => counts.moved += 1,
+            Some('M' | 'C' | 'T' | 'U') => counts.modified += 1,
             _ => {}
         }
     }
@@ -182,17 +185,26 @@ fn pane_title(ui: &mut Ui, title: &str) {
     );
 }
 
-fn compare_pane_title(ui: &mut Ui, path: Option<&str>) {
+fn compare_pane_title(ui: &mut Ui, path: Option<&str>, width: f32) {
+    let (row, _) = ui.allocate_exact_size(Vec2::new(width, BUTTON_HEIGHT), Sense::hover());
+    let icon = egui::Rect::from_center_size(
+        egui::pos2(row.left() + BUTTON_ICON_SIZE * 0.5, row.center().y),
+        Vec2::splat(BUTTON_ICON_SIZE),
+    );
+    paint_button_icon_at(ui, ButtonIcon::Compare, icon, text_dark());
+    let rect = egui::Rect::from_min_max(egui::pos2(icon.right() + 6.0, row.top()), row.max);
+    let font = bold_font(12.0);
     let Some(path) = path else {
-        pane_title(ui, "Compare - Select a changed tag");
+        ui.painter().with_clip_rect(rect).text(
+            rect.left_center(),
+            Align2::LEFT_CENTER,
+            truncate_end_to_width(ui, "Compare - Select a changed tag", &font, text_dark(), rect.width()),
+            font,
+            text_dark(),
+        );
         return;
     };
     let path = native_git_display_path(path);
-    let (rect, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), BUTTON_HEIGHT),
-        Sense::hover(),
-    );
-    let font = bold_font(12.0);
     let prefix = "Compare - ";
     let prefix_width = ui
         .painter()
@@ -242,6 +254,9 @@ fn change_list_header(
     }
     if counts.modified > 0 {
         statuses.push((ButtonIcon::ChangeModified, counts.modified, "modified"));
+    }
+    if counts.moved > 0 {
+        statuses.push((ButtonIcon::ChangeMoved, counts.moved, "moved"));
     }
     if counts.removed > 0 {
         statuses.push((ButtonIcon::ChangeRemoved, counts.removed, "removed"));
@@ -592,8 +607,10 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
     let local_count = state.local_files.len();
     let mut commit_filter = state.commit_filter.clone();
     let mut filter_text = state.filter.clone();
-    let mut filters = state.filters;
-    let mut swapped = state.swapped;
+    let mut view = std::mem::take(&mut state.view);
+    // Another tag or commit starts closed; the same one, refreshed, keeps
+    // its open entries.
+    view.compare((&selection, &selected_path));
     let mut action = None;
 
     Frame::NONE
@@ -620,12 +637,7 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                             760.0
                         };
                     ui.horizontal(|ui| {
-                        ui.add(button_icon_image(
-                            ui,
-                            ButtonIcon::Git,
-                            text_dark(),
-                            PANE_HEADER_ICON_SIZE,
-                        ));
+                        ui.add(super::git_review_icon(PANE_HEADER_ICON_SIZE));
                         ui.vertical(|ui| {
                             ui.heading(
                                 RichText::new(GIT_REVIEW_TITLE).color(text_dark()).strong(),
@@ -694,7 +706,9 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                 .vscroll(false)
                 .column(egui_extras::Column::initial(width * 0.25).at_least(180.0))
                 .column(egui_extras::Column::initial(width * 0.32).at_least(220.0))
-                .column(egui_extras::Column::remainder().at_least(280.0))
+                // Clipped, so the comparison follows the pane's width down as
+                // well as up, rather than holding the widest it has drawn.
+                .column(egui_extras::Column::remainder().at_least(280.0).clip(true))
                 .body(|mut body| {
                     body.row(height, |mut row| {
                         row.col(|ui| {
@@ -801,6 +815,11 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                 });
                         });
                         row.col(|ui| {
+                            let (before, after) = match &selection {
+                                GitReviewSelection::Local => ("HEAD", "Working copy"),
+                                GitReviewSelection::Commit(_) => ("Before", "After"),
+                            };
+                            let shown = results.as_ref().filter(|_| !loading.diff);
                             Frame::NONE
                                 .inner_margin(egui::Margin {
                                     left: 10,
@@ -809,24 +828,47 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                     bottom: 8,
                                 })
                                 .show(ui, |ui| {
-                                    compare_pane_title(ui, selected_path.as_deref());
+                                    ui.horizontal(|ui| {
+                                        let summary = shown.map(super::diff_summary);
+                                        let reserved = shown.map_or(0.0, |_| {
+                                            ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x
+                                        }) + summary.as_ref().map_or(0.0, |summary| {
+                                            text_width(ui, summary, &FontId::proportional(12.0), subtle_dark())
+                                                + ui.spacing().item_spacing.x
+                                        });
+                                        compare_pane_title(
+                                            ui,
+                                            selected_path.as_deref(),
+                                            (ui.available_width() - reserved).max(0.0),
+                                        );
+                                        if let (Some(results), Some(summary)) = (shown, summary) {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    super::diff_menu(ui, results, &mut view, before, after);
+                                                    ui.label(
+                                                        RichText::new(summary)
+                                                            .size(12.0)
+                                                            .color(subtle_dark()),
+                                                    );
+                                                },
+                                            );
+                                        }
+                                    });
                                 });
                             ui.separator();
                             if loading.diff {
                                 pane_spinner(ui);
                             } else if let Some(results) = results.as_ref() {
-                                let (before, after) = match &selection {
-                                    GitReviewSelection::Local => ("HEAD", "Working copy"),
-                                    GitReviewSelection::Commit(_) => ("Before", "After"),
-                                };
-                                super::tag_compare::draw_tag_diff_list(
+                                super::draw_diff(
                                     ui,
                                     results,
-                                    &mut filters,
-                                    &mut swapped,
+                                    &mut view,
                                     before,
                                     after,
-                                    "git_review_tag_diff_table",
+                                    game,
+                                    ("git_review_tag_diff", kit),
+                                    None,
                                 );
                             } else {
                                 ui.label(
@@ -843,8 +885,7 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
 
     state.commit_filter = commit_filter;
     state.filter = filter_text;
-    state.filters = filters;
-    state.swapped = swapped;
+    state.view = view;
     if let Some(action) = action {
         cx.send(CompareCommand::GitReview { kit, action });
     }
@@ -964,11 +1005,14 @@ mod tests {
                 status: status.to_string(),
                 path: format!("{status}.tag"),
                 group_tag: 0,
+                from: None,
             })
             .collect::<Vec<_>>();
         let counts = change_counts(&files);
         assert_eq!(counts.added, 2);
-        assert_eq!(counts.modified, 2);
+        assert_eq!(counts.modified, 1);
+        assert_eq!(counts.moved, 1, "a rename counts as a move, with its own icon");
         assert_eq!(counts.removed, 1);
+        assert!(matches!(change_icon("R100"), ButtonIcon::ChangeMoved));
     }
 }

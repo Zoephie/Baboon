@@ -322,6 +322,73 @@ fn align_by_content(
     Some(pairs)
 }
 
+/// Two blocks' elements paired up: who became whom, what moved, and what
+/// names each element by.
+pub(in crate::app) struct BlockPairs {
+    /// In the walk order the diff reads in; `None` on a side is an element
+    /// that side doesn't have.
+    pub(in crate::app) pairs: Vec<(Option<usize>, Option<usize>)>,
+    /// The matched pairs that really moved, not just shifted by an insertion.
+    pub(in crate::app) moved: Vec<(usize, usize)>,
+    pub(in crate::app) ids_a: Vec<Option<String>>,
+    pub(in crate::app) ids_b: Vec<Option<String>>,
+}
+
+/// Pair `ba`'s elements with `bb`'s.
+///
+/// Names first, since they survive an element's contents changing.
+/// Otherwise match on content, which is the only thing anonymous elements
+/// have. Position is the last resort.
+pub(in crate::app) fn pair_block_elements(
+    ba: &TagBlock<'_>,
+    bb: &TagBlock<'_>,
+    names: &TagNameIndex,
+) -> BlockPairs {
+    let ids_a: Vec<Option<String>> = (0..ba.len())
+        .map(|i| element_identity(ba.element(i), names))
+        .collect();
+    let ids_b: Vec<Option<String>> = (0..bb.len())
+        .map(|i| element_identity(bb.element(i), names))
+        .collect();
+    let pairs = align_by_identity(&ids_a, &ids_b)
+        .or_else(|| {
+            let fps_a: Vec<u64> = (0..ba.len())
+                .map(|i| element_fingerprint(ba.element(i)))
+                .collect();
+            let fps_b: Vec<u64> = (0..bb.len())
+                .map(|i| element_fingerprint(bb.element(i)))
+                .collect();
+            // The same elements by their fixed fields alone, which survive an
+            // edit to anything nested inside them.
+            let shallow_a: Vec<u64> = (0..ba.len())
+                .map(|i| shallow_fingerprint(ba.element(i)))
+                .collect();
+            let shallow_b: Vec<u64> = (0..bb.len())
+                .map(|i| shallow_fingerprint(bb.element(i)))
+                .collect();
+            align_by_content(&fps_a, &fps_b, &shallow_a, &shallow_b)
+        })
+        .unwrap_or_else(|| {
+            (0..ba.len().max(bb.len()))
+                .map(|i| ((i < ba.len()).then_some(i), (i < bb.len()).then_some(i)))
+                .collect()
+        });
+    let matched: Vec<(usize, usize)> = pairs
+        .iter()
+        .filter_map(|(x, y)| Some(((*x)?, (*y)?)))
+        .collect();
+    let moved = moved_pairs(&matched)
+        .into_iter()
+        .map(|index| matched[index])
+        .collect();
+    BlockPairs {
+        pairs,
+        moved,
+        ids_a,
+        ids_b,
+    }
+}
+
 fn diff_structs(
     a: &TagStruct<'_>,
     b: &TagStruct<'_>,
@@ -338,49 +405,18 @@ fn diff_structs(
         let field_path = append_field_path(path, fa.name());
         let base_field_path = append_field_path(base_path, fa.name());
         if let (Some(ba), Some(bb)) = (fa.as_block(), fb.as_block()) {
-            let ids_a: Vec<Option<String>> = (0..ba.len())
-                .map(|i| element_identity(ba.element(i), names))
-                .collect();
-            let ids_b: Vec<Option<String>> = (0..bb.len())
-                .map(|i| element_identity(bb.element(i), names))
-                .collect();
-            // Names first, since they survive an element's contents changing.
-            // Otherwise match on content, which is the only thing anonymous
-            // elements have. Position is the last resort.
-            let pairs = align_by_identity(&ids_a, &ids_b)
-                .or_else(|| {
-                    let fps_a: Vec<u64> = (0..ba.len())
-                        .map(|i| element_fingerprint(ba.element(i)))
-                        .collect();
-                    let fps_b: Vec<u64> = (0..bb.len())
-                        .map(|i| element_fingerprint(bb.element(i)))
-                        .collect();
-                    // The same elements by their fixed fields alone, which
-                    // survive an edit to anything nested inside them.
-                    let shallow_a: Vec<u64> = (0..ba.len())
-                        .map(|i| shallow_fingerprint(ba.element(i)))
-                        .collect();
-                    let shallow_b: Vec<u64> = (0..bb.len())
-                        .map(|i| shallow_fingerprint(bb.element(i)))
-                        .collect();
-                    align_by_content(&fps_a, &fps_b, &shallow_a, &shallow_b)
-                })
-                .unwrap_or_else(|| {
-                    (0..ba.len().max(bb.len()))
-                        .map(|i| ((i < ba.len()).then_some(i), (i < bb.len()).then_some(i)))
-                        .collect()
-                });
+            let BlockPairs {
+                pairs,
+                moved,
+                ids_a,
+                ids_b,
+            } = pair_block_elements(&ba, &bb, names);
             // Reported before the per-element diffs so a reorder reads as a
             // property of the block rather than of one element in it.
-            let matched: Vec<(usize, usize)> = pairs
-                .iter()
-                .filter_map(|(x, y)| Some(((*x)?, (*y)?)))
-                .collect();
-            for index in moved_pairs(&matched) {
+            for (ai, bi) in moved {
                 if out.len() > limit {
                     return;
                 }
-                let (ai, bi) = matched[index];
                 let label = ids_b[bi]
                     .clone()
                     .or_else(|| ids_a[ai].clone())

@@ -75,7 +75,13 @@ fn function_color_grid_mesh(plot: egui::Rect, grid: FunctionGrid) -> egui::Mesh 
     mesh
 }
 
-fn pasted_function_shape(
+/// Where a copied function's shape is kept: the graph's Copy Shape, and a
+/// shader row's Copy Function, put it here for Paste Shape.
+pub(in crate::app) fn function_shape_clipboard_id() -> egui::Id {
+    egui::Id::unique("function_graph_shape_clipboard")
+}
+
+pub(in crate::app) fn pasted_function_shape(
     source: &TagFunction,
     destination: &TagFunctionEditor,
 ) -> Option<TagFunctionEditor> {
@@ -569,8 +575,10 @@ pub(super) fn draw_foundation_graph_with_preview(
     }
     let menu_position = response.interact_pointer_pos().unwrap_or(plot.center());
     context_menu(&response, |ui| {
-        let clipboard_id = egui::Id::unique("function_graph_shape_clipboard");
-        if ui.button("Copy").clicked() {
+        let clipboard_id = function_shape_clipboard_id();
+        // "Shape": the whole function, input and range included, is copied
+        // from the shader row's own menu (Copy Function).
+        if ui.button("Copy Shape").clicked() {
             ui.data_mut(|data| data.insert_temp(clipboard_id, editor.function().clone()));
             close_menu(ui);
         }
@@ -578,11 +586,11 @@ pub(super) fn draw_foundation_graph_with_preview(
         let pasted = clipboard
             .as_ref()
             .and_then(|source| pasted_function_shape(source, editor));
-        let paste = ui.add_enabled(editable && pasted.is_some(), egui::Button::new("Paste"));
+        let paste = ui.add_enabled(editable && pasted.is_some(), egui::Button::new("Paste Shape"));
         if paste.on_hover_text(if !editable {
                     "This function is read-only"
                 } else if clipboard.is_none() {
-                    "Copy a function graph first"
+                    "Copy a function first"
                 } else {
                     "Paste the function shape, preserving this output type and its colors or scalar bounds. Halo 2 and H3+ shapes use different formats."
                 }).clicked() {
@@ -1854,16 +1862,16 @@ mod tests {
         let plot = output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Rect(rect) if rect.fill == function_plot_bg() => Some(rect.rect), _ => None,
         }).unwrap();
-        for action in ["Copy", "Paste"] {
+        for action in ["Copy Shape", "Paste Shape"] {
             click(plot.center(), egui::PointerButton::Secondary);
             let output = frame(Vec::new());
             let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
                 egui::Shape::Text(text) if text.galley.text() == action => Some(text.pos + text.galley.size() * 0.5), _ => None,
             }).expect("graph menu contains clipboard actions");
             click(pos, egui::PointerButton::Primary);
-            if action == "Copy" {
+            if action == "Copy Shape" {
                 assert!(!changed.get());
-                let copied = ctx.data(|data| data.get_temp::<TagFunction>(egui::Id::unique("function_graph_shape_clipboard"))).unwrap();
+                let copied = ctx.data(|data| data.get_temp::<TagFunction>(function_shape_clipboard_id())).unwrap();
                 assert_eq!(copied.to_bytes(), source_function.to_bytes());
                 let mut target = scalar_editor(FunctionEncoding::H2);
                 target.set_color_graph_type(ColorGraphType::TwoColor).unwrap();

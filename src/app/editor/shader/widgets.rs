@@ -31,7 +31,10 @@ pub(in crate::app) fn draw_shader_scroll_area(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_min_width(SHADER_GRID_MIN_WIDTH);
-            let header = ui.allocate_exact_size(Vec2::new(shader_grid_width(ui), TABLE_HEADER_HEIGHT), Sense::hover()).0;
+            // The Simplified grid has no column header.
+            let simplified = shader_grid_simplified(ui);
+            let header_height = if simplified { 0.0 } else { TABLE_HEADER_HEIGHT };
+            let header = ui.allocate_exact_size(Vec2::new(shader_grid_width(ui), header_height), Sense::hover()).0;
             let body = ScrollArea::vertical()
                 .id_salt(("shader_vertical", &scope))
                 .max_height(ui.available_height().max(0.0))
@@ -43,7 +46,9 @@ pub(in crate::app) fn draw_shader_scroll_area(
                 .id_salt(("shader_columns_header", &scope))
                 .max_rect(egui::Rect::from_min_size(header.min,
                     Vec2::new(body.inner_rect.width().max(SHADER_GRID_MIN_WIDTH), header.height()))));
-            draw_shader_columns_header(&mut header_ui);
+            if !simplified {
+                draw_shader_columns_header(&mut header_ui);
+            }
         });
 }
 
@@ -54,9 +59,14 @@ pub(in crate::app) fn draw_shader_unscrolled(
     scope: impl std::hash::Hash + std::fmt::Debug,
     contents: impl FnOnce(&mut Ui),
 ) {
-    let header = ui.allocate_exact_size(Vec2::new(shader_grid_width(ui), TABLE_HEADER_HEIGHT), Sense::hover()).0;
+    let simplified = shader_grid_simplified(ui);
+    let header_height = if simplified { 0.0 } else { TABLE_HEADER_HEIGHT };
+    let header = ui.allocate_exact_size(Vec2::new(shader_grid_width(ui), header_height), Sense::hover()).0;
     let width = ui.available_width();
     ui.scope(contents);
+    if simplified {
+        return;
+    }
     let mut header_ui = ui.new_child(egui::UiBuilder::new()
         .id_salt(("shader_columns_header", &scope))
         .max_rect(egui::Rect::from_min_size(header.min, Vec2::new(width, header.height()))));
@@ -73,6 +83,7 @@ pub(in crate::app) fn draw_shader_editor_model(
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.set_width(shader_grid_width(ui));
+    set_shader_grid_template_strip(ui.ctx(), model.has_template_marks());
     for row in &model.top_rows {
         draw_shader_grid_row(ui, row, 0, color_popup, function_popup, edit);
     }
@@ -359,19 +370,25 @@ pub(in crate::app) fn draw_shader_category_row(
         value_kind: "default",
         color: None,
     };
-    let mut no_color_popup = None;
-    draw_shader_grid_cell(
-        ui,
-        default_rect,
-        Some(&default_cell),
-        &format!("category_default:{}", category.name),
-        &mut no_color_popup,
-    );
-    draw_template_mark(ui, default_rect, category.template.as_ref(), ("category", category.index));
+    let simplified = shader_grid_simplified(ui);
+    let unset = category.can_unset && category.selected == -1;
+    if !simplified {
+        let mut no_color_popup = None;
+        draw_shader_grid_cell(
+            ui,
+            default_rect,
+            Some(&default_cell),
+            &format!("category_default:{}", category.name),
+            &mut no_color_popup,
+        );
+    }
+    // Classic marks the Default cell; Simplified the strip left of the
+    // option, while the category takes the template's or it locks it.
+    let mark = category.template.as_ref().filter(|mark| !simplified || mark.locked || unset);
+    draw_template_mark(ui, default_rect, mark, ("category", category.index));
     draw_lock_toggle(ui, label_rect, category.template.as_ref(), edit, &category.name);
 
     let locked = category.template.as_ref().is_some_and(|template| template.locked);
-    let unset = category.can_unset && category.selected == -1;
     // Clear hands the category back to the template (or the first option).
     let clearable = category.can_unset && !unset && edit.editable && category.edit_path.is_some();
     let combo_width = if clearable { value_width - 28.0 } else { value_width };
@@ -381,7 +398,18 @@ pub(in crate::app) fn draw_shader_category_row(
     );
     let selected_index = category.selected_option();
     let editable = edit.editable && category.edit_path.is_some() && !locked;
-    if unset {
+    if simplified && !unset {
+        let hover = if category.template.as_ref().is_some_and(|mark| mark.supplies) {
+            format!("Default (from template): {default_text}")
+        } else {
+            format!("Default: {default_text}")
+        };
+        ui.interact(combo_rect, ui.make_persistent_id(("shader_category_default_hover", category.index)), Sense::hover())
+            .on_hover_text(hover);
+    }
+    // Classic asks for Override Default first; Simplified shows the option
+    // it builds with, dimmed, ready to change.
+    if unset && !simplified {
         shader_cell_scope(ui, combo_rect, |ui| {
             if editable {
                 let response = ui
@@ -406,6 +434,9 @@ pub(in crate::app) fn draw_shader_category_row(
             .cloned()
             .unwrap_or_else(|| "NONE".to_owned());
         shader_cell_scope(ui, combo_rect, |ui| {
+            if unset {
+                ui.multiply_opacity(SHADER_DEFAULT_OPACITY);
+            }
             ui.add_enabled_ui(editable, |ui| {
                 let (_, wheel_delta) = combo_box_with_scroll(
                     ui,
@@ -785,7 +816,9 @@ pub(in crate::app) fn draw_shader_flags_row(
         label_rect.right_top() + Vec2::new(2.0, 4.0),
         Vec2::new(default_width, shader_row_inner_height(height)),
     );
-    draw_shader_grid_cell(ui, default_rect, None, "default:flags", &mut None);
+    if !shader_grid_simplified(ui) {
+        draw_shader_grid_cell(ui, default_rect, None, "default:flags", &mut None);
+    }
     let value_rect = egui::Rect::from_min_max(
         default_rect.right_top() + Vec2::new(6.0, 0.0),
         egui::pos2(

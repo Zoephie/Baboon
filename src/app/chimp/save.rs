@@ -707,12 +707,14 @@ impl Dialog for ChimpDiscardPrompt {
 
         egui::Window::new("Discard Chimp changes?")
             .id(egui::Id::unique("chimp_discard_changes"))
-            .open(&mut open)
             .collapsible(false)
             .resizable(true)
             .default_width(window_width(ctx, 520.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_icon_window_header(ui, "Discard Chimp changes?", ButtonIcon::Warning, &mut open);
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new(if pending_action.is_some() {
                         "The following modified Chimp packages must be saved or discarded before closing."
@@ -821,7 +823,10 @@ impl Dialog for ChimpSaveDialog {
             .resizable(true)
             .default_width(window_width(ctx, 620.0))
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .title_bar(false)
             .show(ctx, |ui| {
+                crate::app::search::draw_icon_window_header_without_close(ui, "Save Chimp changes", ButtonIcon::Save);
+                ui.add_space(8.0);
                 ui.label(format!(
                     "{} modified Unreal package(s) will be saved together.",
                     dirty_packages.len()

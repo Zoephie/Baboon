@@ -48,6 +48,7 @@ fn model_materials(source: &TagSource, rel: &str) -> Option<Vec<RenderModelPrevi
                 ce: Default::default(),
                 h2: Default::default(),
                 object: 0,
+                surface: String::new(),
             })
             .collect(),
     )
@@ -209,6 +210,7 @@ fn a_material_with_no_shader_reports_why() {
             ce: Default::default(),
             h2: Default::default(),
             object: 0,
+            surface: String::new(),
         }],
         true,
     );
@@ -272,6 +274,7 @@ fn a_gen3_material_translates_its_passes_only_for_game_shaders() {
         ce: Default::default(),
         h2: Default::default(),
         object: 0,
+        surface: String::new(),
     };
     let resolve = |game_shaders| {
         resolve_model_textures(&source, None, std::slice::from_ref(&material), game_shaders).remove(0)
@@ -303,6 +306,7 @@ fn detail_tiling_comes_from_the_shaders_animator() {
             ce: Default::default(),
             h2: Default::default(),
             object: 0,
+            surface: String::new(),
         }],
         true,
     );
@@ -346,6 +350,7 @@ fn resolve_classic_in(source: &TagSource, kit_root: Option<PathBuf>, path: &str,
             ce: Default::default(),
             h2: Default::default(),
             object: 0,
+            surface: String::new(),
         }],
         true,
     )
@@ -522,6 +527,7 @@ fn a_halo_ce_permutation_picks_the_image_and_wraps() {
             },
             h2: Default::default(),
             object: 0,
+            surface: String::new(),
         };
         resolve_model_textures(&source, None, &[material], true).remove(0)
     };
@@ -719,6 +725,7 @@ fn every_h2_shader_takes_the_global_active_camo() {
         ce: Default::default(),
         h2: Default::default(),
         object: 0,
+        surface: String::new(),
     };
     let camo = |path: &str| {
         let textures = resolve_model_textures(&source, None, &[material(path)], true);

@@ -32,8 +32,6 @@ const PANEL_MARGIN: f32 = 12.0;
 const PATH_ROW_SPACING: f32 = 4.0;
 /// The space between two options in a dropdown, on top of egui's own.
 const OPTION_GAP: f32 = 2.0;
-/// The header's Help and Close buttons, which a header drag leaves alone.
-const HEADER_BUTTONS_WIDTH: f32 = 64.0;
 /// The space above and below a box's footer, inside its band.
 const FOOTER_PADDING: f32 = 8.0;
 /// Between the window's contents and its footer band.
@@ -68,27 +66,17 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
     let running = dialog.running || dialog.copy.applying;
     let busy = running || dialog.copy.fixing || dialog.copy.deciding;
     let game = GameId::from_id(&dialog.target_game);
-    // The window moves only by its header, so a drag that misses a control
-    // in the body doesn't carry it off. Where a header drag took it last
-    // frame, if anywhere.
+    // The window moves only by its header, as every pop-out window does.
     let window_id = egui::Id::unique("port_tags");
-    let moved_id = window_id.with("moved_to");
-    let moved = ctx.data_mut(|data| data.remove_temp::<egui::Pos2>(moved_id));
-    let mut header_drag = Vec2::ZERO;
-    let mut window = egui::Window::new("Port Tags")
+    let window = egui::Window::new("Port Tags")
         .constrain_to(window_work_area(ctx))
         .id(window_id)
         .title_bar(false)
-        .movable(false)
         .frame(egui::Frame::window(&ctx.global_style()))
         .default_width(window_width(ctx, 860.0))
         .default_height(window_work_area(ctx).height().min(640.0))
         .resizable([true, true]);
-    if let Some(pos) = moved {
-        window = window.current_pos(pos);
-    }
-    let shown = window.show(ctx, |ui| {
-        let header_top = ui.cursor().top();
+    window.show(ctx, |ui| {
         help = crate::app::search::draw_icon_window_header_with_help(
             ui,
             "Port Tags",
@@ -96,15 +84,6 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
             &mut open,
             ("About Porting Tags", egui::Id::unique("port_tags_about")),
         );
-        // The header, short of its Help and Close buttons, moves the window.
-        let header = egui::Rect::from_min_max(
-            egui::pos2(ui.max_rect().left(), header_top),
-            egui::pos2(ui.max_rect().right() - HEADER_BUTTONS_WIDTH, ui.cursor().top()),
-        );
-        let drag = ui.interact(header, window_id.with("header_drag"), Sense::drag());
-        if drag.dragged() {
-            header_drag = drag.drag_delta();
-        }
         // The footer's height last time.
         let footer_id = egui::Id::unique("port_tags_footer_room");
         let footer_room = ui.data(|data| data.get_temp::<f32>(footer_id)).unwrap_or(52.0);
@@ -167,13 +146,6 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
         let room = ui.min_rect().bottom() - top;
         ui.data_mut(|data| data.insert_temp(footer_id, room));
     });
-    if header_drag != Vec2::ZERO
-        && let Some(shown) = shown.as_ref()
-    {
-        let to = shown.response.rect.min + header_drag;
-        ctx.data_mut(|data| data.insert_temp(moved_id, to));
-        ctx.request_repaint();
-    }
     if dialog.copy.deciding {
         decide_for_each(ctx, dialog, game, &mut action);
     }

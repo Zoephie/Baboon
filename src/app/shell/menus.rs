@@ -356,7 +356,7 @@ fn draw_file_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
     }
     if !menu.home && cx.model.current_source_is_container() {
         if shortcut_menu_button(
-            ui, "Poke Current Tag...", None, egui::Modifiers::COMMAND, egui::Key::P,
+            ui, "Poke Current Tag...", Some(ButtonIcon::Poke), egui::Modifiers::COMMAND, egui::Key::P,
             cx.model.can_poke_current_tag(),
         )
             .on_hover_text(

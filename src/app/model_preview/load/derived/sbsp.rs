@@ -216,6 +216,7 @@ fn sbsp_preview_materials(root: &TagStruct<'_>) -> Vec<RenderModelPreviewMateria
                     ce: Default::default(),
                     h2: Default::default(),
                     object: 0,
+                    surface: String::new(),
                 })
                 .unwrap_or_default()
         })

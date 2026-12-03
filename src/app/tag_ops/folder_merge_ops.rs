@@ -132,14 +132,15 @@ pub(in crate::app) fn run_many(
     previous_index: Option<ReverseDependencyIndex>,
     context: MergeContext,
     tx: &Sender<WorkerMessage>,
-    // A bulk move from the browser: reviewed in the Move Selected Items?
-    // window, with the references it fixes.
+    // Items picked in the browser: a move is reviewed in the Move Selected
+    // Items? window, with the references it fixes; a copy asks only about
+    // clashes.
     items_review: bool,
 ) -> Result<FolderRefactorFinished, String> {
-    let mode = if items_review && moving {
-        BatchMode::ItemsReview
-    } else {
-        BatchMode::Summary
+    let mode = match (items_review, moving) {
+        (true, true) => BatchMode::ItemsReview,
+        (true, false) => BatchMode::ItemsCopy,
+        (false, _) => BatchMode::Summary,
     };
     run_batch(
         root,
@@ -163,6 +164,9 @@ enum BatchMode {
     Summary,
     /// The Move Selected Items? window.
     ItemsReview,
+    /// A copy of items picked in the browser: the folder was the user's
+    /// choice already, so only a clash is asked about.
+    ItemsCopy,
     /// No review: a rename was already reviewed, and is collision-strict.
     /// `same_folder` for a rename proper (Bulk Rename); a single tag or
     /// folder Move or Rename may go anywhere in the kit.
@@ -466,7 +470,9 @@ fn run_batch(
                 ),
                 rebuilt.take(),
             )?;
-        } else if !renaming {
+        } else if !renaming
+            && !(mode == BatchMode::ItemsCopy && inventory.conflicts(&cancelled)? == 0)
+        {
             review::ask(
                 tx,
                 &context.control,

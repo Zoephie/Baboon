@@ -18,6 +18,7 @@ pub(in crate::app) use bounds::BoundingSphere;
 pub(in crate::app::model_preview) use bounds::*;
 mod errors;
 pub(in crate::app::model_preview) use errors::*;
+mod inspect;
 mod markers;
 mod pose_gizmo;
 pub(in crate::app::model_preview) use markers::*;
@@ -119,6 +120,29 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     // drawn before this pass's frame so nothing has moved on.
     let snapshot = ask_snapshot(ui.ctx(), state);
     let shown = frame.clone();
+    // Inspect mode: the face under the pointer, while nothing is held.
+    let inspecting = !(state.pose.on && !data.preview.nodes.is_empty())
+        && response.hovered()
+        && !camera_settling
+        && !ui.input(|i| i.pointer.any_down());
+    let inspected = inspecting
+        .then(|| ui.input(|i| i.pointer.hover_pos()))
+        .flatten()
+        .and_then(|pointer| {
+            // Whatever is shown, render, collision or physics: the nearest.
+            let batches = [frame.visible_batches.as_slice(), &frame.overlay_batches].concat();
+            inspect::face_under_cached(
+                ui,
+                response.id.with("inspect"),
+                data.mesh_id,
+                &frame.preview,
+                &batches,
+                &camera,
+                skinning_rows,
+                pointer,
+                !frame.show_backfaces,
+            )
+        });
     painter.add(egui::PaintCallback {
         rect,
         callback: Arc::new(eframe::egui_glow::CallbackFn::new(move |info, painter| {
@@ -181,7 +205,10 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
             .then(|| ui.input(|i| i.pointer.hover_pos()))
             .flatten();
         let mut hovered: Option<(usize, egui::Pos2, f32)> = None;
-        for (index, node) in data.preview.nodes.iter().enumerate() {
+        // Posing with the Armature toggle off, the joints are hidden but the
+        // selected joint's gizmo stays, and a press can still take a joint.
+        let joints_shown = state.show_armature;
+        for (index, node) in data.preview.nodes.iter().enumerate().filter(|_| joints_shown) {
             let Some(&Some(joint)) = projected.get(index) else {
                 continue;
             };
@@ -311,6 +338,11 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
         }
     }
     keep_snapshot_source(ui, state, shown, rect, painter.layer_id(), helpers_from);
+    // After the helpers kept for a snapshot: a snapshot leaves it out.
+    if let Some(face) = &inspected {
+        inspect::draw_face_outline(&painter, &data.preview, face);
+        inspect::draw_face_details(ui, data, face, rect);
+    }
 }
 
 /// A gizmo handle a press takes.

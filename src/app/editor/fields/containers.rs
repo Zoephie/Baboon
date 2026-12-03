@@ -237,7 +237,7 @@ fn draw_fields_with_docs_inner(
         // A row wholly out of view stands in as the space it took last time.
         if let Some((height, trailing_gap)) = edit
             .row_heights
-            .as_deref()
+            .as_deref_mut()
             .and_then(|heights| heights.skip(ui, &field_path))
         {
             // Allocated like a row, so the spacing after it lies outside what
@@ -249,6 +249,9 @@ fn draw_fields_with_docs_inner(
             continue;
         }
         let top = ui.cursor().min.y;
+        if let Some(heights) = edit.row_heights.as_deref_mut() {
+            heights.enter(&field_path, top);
+        }
         // Resolve a block-index field's target block (sibling or ancestor) for
         // the element dropdown; `None` falls back to the numeric editor.
         let root = edit.root;
@@ -1431,6 +1434,7 @@ pub(in crate::app) fn draw_foundation_block(
                 element_size: Some(block.element_size()),
                 whole_block: actions.copy_block,
                 elements,
+                id: BlockClipboard::next_id(),
             });
         }
     }
@@ -1993,6 +1997,7 @@ pub(in crate::app) fn draw_foundation_array(
                 element_size: None,
                 whole_block: actions.copy_block,
                 elements,
+                id: BlockClipboard::next_id(),
             });
         }
     }
@@ -2682,8 +2687,9 @@ fn draw_block_header_menu(
         close_menu(ui);
     }
     if allow_structural {
-        if ui.add_enabled(editable && count > 0, egui::Button::new("Paste TSV…"))
-            .on_hover_text("Paste tab-separated rows back onto this block's entries").clicked()
+        if ui.add_enabled(editable && count > 0, egui::Button::new("Update Entries from TSV…"))
+            .on_hover_text("Change this block's entries from tab-separated rows, such as a copy edited in a spreadsheet. \
+                Only the columns pasted change; nested blocks and other fields stay as they are.").clicked()
         {
             actions.paste_tsv = true;
             close_menu(ui);
@@ -3818,7 +3824,7 @@ mod tests {
             ("Paste", true, true, 3, PasteGate::Empty, false),
             ("Paste to Replace Entry", false, true, 3, PasteGate::Ready { count: 1, whole_block: false }, true),
             ("Paste to Replace Entry", false, false, 3, PasteGate::Ready { count: 1, whole_block: false }, false),
-            ("Paste TSV…", true, false, 3, PasteGate::Empty, false),
+            ("Update Entries from TSV…", true, false, 3, PasteGate::Empty, false),
         ] {
             let ctx = egui::Context::default();
             Baboon::configure_context(&ctx);

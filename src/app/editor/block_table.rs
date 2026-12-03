@@ -101,80 +101,117 @@ impl BlockTableState {
         kind: BlockOpKind,
         names: &TagNameIndex,
     ) -> Result<(), String> {
+        self.stage_all(vec![kind], names)
+    }
+
+    /// Stage `kinds` in order as one change: all of them, or none when one
+    /// fails. Rows they add get fresh ids, from `next_id` up.
+    pub(in crate::app) fn stage_all(
+        &mut self,
+        kinds: Vec<BlockOpKind>,
+        names: &TagNameIndex,
+    ) -> Result<(), String> {
         let mut candidate = self.candidate()?;
-        let field = candidate
-            .root()
-            .field_path(&self.request.path)
-            .ok_or("Block no longer resolves")?;
-        let block = field.as_block().ok_or("Field is not a block")?;
-        let cap = block.definition().max_count() as usize;
-        if cap != 0
-            && block.len() >= cap
-            && matches!(
-                kind,
-                BlockOpKind::Add | BlockOpKind::Insert(_) | BlockOpKind::Duplicate(_)
-            )
-        {
-            return Err(format!("Block is at its schema maximum of {cap} entries"));
-        }
         let targets = crate::core::index_targets::load(self.definitions_root.as_deref(), self.game, candidate.is_halo5())?;
-        apply_one_block_op_with_targets(
-            &mut candidate,
-            &BlockOp {
-                path: self.request.path.clone(),
-                kind: kind.clone(),
-            },
-            &targets,
-        )?;
         let mut rows = self.rows.clone();
         for row in &mut rows {
             row.stored_name = row.name.clone();
         }
-        match kind {
-            BlockOpKind::Reorder { order } => {
-                rows = order.into_iter().map(|index| rows[index].clone()).collect();
+        let mut next_id = self.next_id;
+        for kind in kinds {
+            let (len, cap) = {
+                let field = candidate
+                    .root()
+                    .field_path(&self.request.path)
+                    .ok_or("Block no longer resolves")?;
+                let block = field.as_block().ok_or("Field is not a block")?;
+                (block.len(), block.definition().max_count() as usize)
+            };
+            let adds = match &kind {
+                BlockOpKind::Add | BlockOpKind::Insert(_) | BlockOpKind::Duplicate(_) => 1,
+                BlockOpKind::Paste { elements, .. } => elements.len(),
+                _ => 0,
+            };
+            if cap != 0 && adds > 0 && len + adds > cap {
+                return Err(if adds == 1 {
+                    format!("Block is at its schema maximum of {cap} entries")
+                } else {
+                    format!("Adding {adds} entries would exceed this block's maximum of {cap}")
+                });
             }
-            BlockOpKind::Insert(index) => {
-                rows.insert(
-                    index,
-                    table_row(
+            apply_one_block_op_with_targets(
+                &mut candidate,
+                &BlockOp {
+                    path: self.request.path.clone(),
+                    kind: kind.clone(),
+                },
+                &targets,
+            )?;
+            match kind {
+                BlockOpKind::Reorder { order } => {
+                    rows = order.into_iter().map(|index| rows[index].clone()).collect();
+                }
+                BlockOpKind::Insert(index) => {
+                    rows.insert(
+                        index,
+                        table_row(
+                            &candidate,
+                            &self.request.path,
+                            index,
+                            next_id,
+                            None,
+                            names,
+                            self.game,
+                            self.definitions_root.as_deref(),
+                        )?,
+                    );
+                    next_id += 1;
+                }
+                BlockOpKind::Add => {
+                    rows.push(table_row(
                         &candidate,
                         &self.request.path,
-                        index,
-                        self.next_id,
+                        rows.len(),
+                        next_id,
                         None,
                         names,
                         self.game,
                         self.definitions_root.as_deref(),
-                    )?,
-                );
-                self.next_id += 1;
+                    )?);
+                    next_id += 1;
+                }
+                BlockOpKind::Duplicate(index) => {
+                    let mut row = rows[index].clone();
+                    row.id = next_id;
+                    row.original_index = None;
+                    rows.insert(index + 1, row);
+                    next_id += 1;
+                }
+                BlockOpKind::Delete(index) => {
+                    rows.remove(index);
+                }
+                BlockOpKind::Paste { at, elements } => {
+                    for index in at..at + elements.len() {
+                        rows.insert(
+                            index,
+                            table_row(
+                                &candidate,
+                                &self.request.path,
+                                index,
+                                next_id,
+                                None,
+                                names,
+                                self.game,
+                                self.definitions_root.as_deref(),
+                            )?,
+                        );
+                        next_id += 1;
+                    }
+                }
+                _ => return Err("Unsupported block table action".to_owned()),
             }
-            BlockOpKind::Add => {
-                rows.push(table_row(
-                    &candidate,
-                    &self.request.path,
-                    rows.len(),
-                    self.next_id,
-                    None,
-                    names,
-                    self.game,
-                    self.definitions_root.as_deref(),
-                )?);
-                self.next_id += 1;
-            }
-            BlockOpKind::Duplicate(index) => {
-                let mut row = rows[index].clone();
-                row.id = self.next_id;
-                row.original_index = None;
-                rows.insert(index + 1, row);
-                self.next_id += 1;
-            }
-            BlockOpKind::Delete(index) => {
-                rows.remove(index);
-            }
-            _ => return Err("Unsupported block table action".to_owned()),
         }
+        self.next_id = next_id;
         self.changed = candidate
             .write_to_bytes()
             .map_err(|error| error.to_string())?
@@ -182,7 +219,243 @@ impl BlockTableState {
         self.tag = candidate;
         self.rows = rows;
         self.status = None;
+        self.marked = None;
+        let rows = &self.rows;
+        self.selected.retain(|id| rows.iter().any(|row| row.id == *id));
+        if self.anchor.is_some_and(|id| !self.selected.contains(&id)) {
+            self.anchor = None;
+        }
         Ok(())
+    }
+
+    /// The selected rows' indices, in order.
+    pub(in crate::app) fn selected_indices(&self) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| self.selected.contains(&row.id))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Change the selection for a click on the row at `index`: Ctrl toggles
+    /// it, Shift selects the range from the last row clicked.
+    pub(in crate::app) fn click_row(&mut self, index: usize, modifiers: egui::Modifiers) {
+        let Some(id) = self.rows.get(index).map(|row| row.id) else {
+            return;
+        };
+        let toggle = modifiers.ctrl || modifiers.command;
+        if modifiers.shift
+            && let Some(from) = self.anchor.and_then(|anchor| self.rows.iter().position(|row| row.id == anchor))
+        {
+            if !toggle {
+                self.selected.clear();
+            }
+            let (from, to) = (from.min(index), from.max(index));
+            self.selected.extend(self.rows[from..=to].iter().map(|row| row.id));
+            return;
+        }
+        if toggle {
+            if !self.selected.remove(&id) {
+                self.selected.insert(id);
+            }
+        } else {
+            self.selected = [id].into();
+        }
+        self.anchor = Some(id);
+    }
+
+    /// Select the rows `stage_all` just added: those with ids from `first`.
+    fn select_added(&mut self, first: u64) {
+        self.selected = self.rows.iter().map(|row| row.id).filter(|id| *id >= first).collect();
+        self.anchor = self.selected.first().copied();
+    }
+
+    /// The selected entries as they stand in the table, renames included.
+    fn selected_elements(&self) -> Result<(Vec<blam_tags::TagBlockElement>, usize), String> {
+        let candidate = self.candidate()?;
+        let field = candidate
+            .root()
+            .field_path(&self.request.path)
+            .ok_or("Block no longer resolves")?;
+        let block = field.as_block().ok_or("Field is not a block")?;
+        let elements = self
+            .selected_indices()
+            .into_iter()
+            .map(|index| block.element_snapshot(index).ok_or("Entry no longer resolves"))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((elements, block.element_size()))
+    }
+
+    /// The selected entries, for the block clipboard. Pasting them in the
+    /// tag, or in another tag with this block, inserts them all.
+    pub(in crate::app) fn copy_selection(&self) -> Result<BlockClipboard, String> {
+        let (elements, element_size) = self.selected_elements()?;
+        if elements.is_empty() {
+            return Err("Select the entries to copy first".to_owned());
+        }
+        Ok(BlockClipboard {
+            group_tag: self.tag.group().tag,
+            block_path: self.request.path.clone(),
+            label: self.request.label.clone(),
+            element_size: Some(element_size),
+            whole_block: false,
+            elements,
+            id: BlockClipboard::next_id(),
+        })
+    }
+
+    /// How many entries `clip` would paste here, or why it can't.
+    pub(in crate::app) fn paste_count(&self, clip: Option<&BlockClipboard>) -> Result<usize, &'static str> {
+        use crate::app::editor::fields::strip_element_indices;
+        let clip = clip.ok_or("Copy entries from this block first")?;
+        if clip.group_tag != self.tag.group().tag
+            || strip_element_indices(&clip.block_path) != strip_element_indices(&self.request.path)
+        {
+            return Err("The copied entries come from a different block");
+        }
+        let element_size = self
+            .tag
+            .root()
+            .field_path(&self.request.path)
+            .and_then(|field| field.as_block())
+            .map(|block| block.element_size());
+        if clip.element_size != element_size {
+            return Err("The copied entries use a different struct version and cannot be pasted here");
+        }
+        Ok(clip.elements.len())
+    }
+
+    /// Insert `clip`'s entries after the selection (at the end when nothing
+    /// is selected), and select them.
+    pub(in crate::app) fn paste(&mut self, clip: &BlockClipboard, names: &TagNameIndex) -> Result<(), String> {
+        self.paste_count(Some(clip))?;
+        if let Some(mark) = self.marked.take_if(|mark| mark.cut && mark.clip == clip.id) {
+            return self.move_cut(&mark.ids, names);
+        }
+        let at = self.selected_indices().last().map_or(self.rows.len(), |last| last + 1);
+        let first = self.next_id;
+        self.stage_all(vec![BlockOpKind::Paste { at, elements: clip.elements.clone() }], names)?;
+        self.select_added(first);
+        Ok(())
+    }
+
+    /// Copy the selection, and mark it as copied, or as cut: cut entries
+    /// stay until a paste in the table moves them.
+    pub(in crate::app) fn mark_selection(&mut self, cut: bool) -> Result<BlockClipboard, String> {
+        let clip = self.copy_selection()?;
+        self.marked = Some(crate::app::editor::state::BlockTableMark { cut, ids: self.selected.clone(), clip: clip.id });
+        Ok(clip)
+    }
+
+    /// The selected entries' names, one a line, for the system clipboard;
+    /// "3 variants entries" when none has a name.
+    pub(in crate::app) fn clipboard_text(&self, clip: &BlockClipboard) -> String {
+        let names: Vec<&str> = self
+            .rows
+            .iter()
+            .filter(|row| self.selected.contains(&row.id))
+            .map(|row| row.name.as_str())
+            .collect();
+        if names.iter().all(|name| name.trim().is_empty()) {
+            clip.summary_text()
+        } else {
+            names.join("\n")
+        }
+    }
+
+    /// The block clipboard now holds `clip`: marks from an earlier copy or
+    /// cut clear, and those rows stay where they are.
+    pub(in crate::app) fn clipboard_changed(&mut self, clip: Option<&BlockClipboard>) {
+        if let (Some(mark), Some(clip)) = (&self.marked, clip)
+            && clip.id > mark.clip
+        {
+            self.marked = None;
+        }
+    }
+
+    /// Move the cut rows, in order, to after the selection's last row that
+    /// was not cut, and select them. With only cut rows selected (a paste
+    /// straight after the cut) they stay where they are; with nothing
+    /// selected they go to the end.
+    fn move_cut(&mut self, cut: &std::collections::BTreeSet<u64>, names: &TagNameIndex) -> Result<(), String> {
+        if !self.selected.is_empty() && self.selected.is_subset(cut) {
+            self.selected = cut.clone();
+            self.anchor = self.selected.first().copied();
+            return Ok(());
+        }
+        let before = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| self.selected.contains(&row.id) && !cut.contains(&row.id))
+            .map(|(index, _)| index + 1)
+            .next_back()
+            .unwrap_or(self.rows.len());
+        let (moving, staying): (Vec<usize>, Vec<usize>) =
+            (0..self.rows.len()).partition(|&index| cut.contains(&self.rows[index].id));
+        let at = staying.iter().filter(|&&index| index < before).count();
+        let order: Vec<usize> = staying[..at].iter().chain(&moving).chain(&staying[at..]).copied().collect();
+        if order.iter().copied().ne(0..self.rows.len()) {
+            self.stage_all(vec![BlockOpKind::Reorder { order }], names)?;
+        }
+        self.selected = cut.clone();
+        self.anchor = self.selected.first().copied();
+        Ok(())
+    }
+
+    /// Copies of the selected entries, together after the last of them, and
+    /// select the copies.
+    pub(in crate::app) fn duplicate_selection(&mut self, names: &TagNameIndex) -> Result<(), String> {
+        let (elements, _) = self.selected_elements()?;
+        let Some(&last) = self.selected_indices().last() else {
+            return Ok(());
+        };
+        let first = self.next_id;
+        self.stage_all(vec![BlockOpKind::Paste { at: last + 1, elements }], names)?;
+        self.select_added(first);
+        Ok(())
+    }
+
+    /// Insert as many blank entries as are selected, above (or below) each
+    /// run of selected rows, as the Strings editor does, and select them.
+    pub(in crate::app) fn insert_selection(&mut self, below: bool, names: &TagNameIndex) -> Result<(), String> {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for index in self.selected_indices() {
+            match runs.last_mut() {
+                Some((start, count)) if *start + *count == index => *count += 1,
+                _ => runs.push((index, 1)),
+            }
+        }
+        let inserts = runs
+            .into_iter()
+            .rev()
+            .flat_map(|(start, count)| {
+                let at = if below { start + count } else { start };
+                std::iter::repeat_n(BlockOpKind::Insert(at), count)
+            })
+            .collect::<Vec<_>>();
+        if inserts.is_empty() {
+            return Ok(());
+        }
+        let first = self.next_id;
+        self.stage_all(inserts, names)?;
+        self.select_added(first);
+        Ok(())
+    }
+
+    /// Delete the selected entries, as one change.
+    pub(in crate::app) fn delete_selection(&mut self, names: &TagNameIndex) -> Result<(), String> {
+        let deletes = self
+            .selected_indices()
+            .into_iter()
+            .rev()
+            .map(BlockOpKind::Delete)
+            .collect::<Vec<_>>();
+        if deletes.is_empty() {
+            return Ok(());
+        }
+        self.stage_all(deletes, names)
     }
 }
 
@@ -211,6 +484,7 @@ pub(in crate::app) fn block_table_for(
         doc.tag.group().tag,
     )
     .map_err(|error| error.to_string())?;
+    let request_selected = request.selected;
     let count = tag
         .root()
         .field_path(&request.path)
@@ -233,6 +507,12 @@ pub(in crate::app) fn block_table_for(
         next_id: count as u64,
         status: None,
         changed: false,
+        // Starts on the entry the editor had selected.
+        selected: (request_selected < count).then_some(request_selected as u64).into_iter().collect(),
+        anchor: (request_selected < count).then_some(request_selected as u64),
+        marked: None,
+        keys_active: false,
+        menu_rect: None,
     })
 }
 
@@ -431,6 +711,11 @@ mod tests {
             baseline_bytes,
             rows,
             next_id: 3,
+            selected: Default::default(),
+            anchor: None,
+            marked: None,
+            keys_active: false,
+            menu_rect: None,
             status: None,
             changed: false,
         }
@@ -729,6 +1014,171 @@ mod tests {
                 .unwrap()
                 .len(),
             3
+        );
+    }
+
+    fn names_of(table: &BlockTableState) -> Vec<String> {
+        table.rows.iter().map(|row| row.name.clone()).collect()
+    }
+
+    fn select(table: &mut BlockTableState, indices: &[usize]) {
+        table.selected = indices.iter().map(|&index| table.rows[index].id).collect();
+        table.anchor = indices.first().map(|&index| table.rows[index].id);
+    }
+
+    #[test]
+    fn clicks_select_rows_like_the_strings_editor() {
+        let mut table = staged(&fixture());
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let shift = egui::Modifiers { shift: true, ..Default::default() };
+        table.click_row(0, egui::Modifiers::NONE);
+        assert_eq!(table.selected_indices(), vec![0]);
+        table.click_row(2, ctrl);
+        assert_eq!(table.selected_indices(), vec![0, 2]);
+        table.click_row(2, ctrl);
+        assert_eq!(table.selected_indices(), vec![0], "Ctrl-click toggles");
+        table.click_row(2, ctrl);
+        table.click_row(1, shift);
+        assert_eq!(table.selected_indices(), vec![1, 2], "Shift ranges from the last row clicked");
+        table.click_row(0, egui::Modifiers::NONE);
+        table.click_row(1, ctrl | shift);
+        table.click_row(2, egui::Modifiers::NONE);
+        assert_eq!(table.selected_indices(), vec![2]);
+    }
+
+    #[test]
+    fn copied_entries_paste_after_the_selection_in_another_table() {
+        let names = TagNameIndex::default();
+        let mut from = staged(&fixture());
+        from.rows[2].name = "renamed".to_owned();
+        select(&mut from, &[0, 2]);
+        let clip = from.copy_selection().unwrap();
+        assert_eq!(clip.elements.len(), 2);
+        assert!(!clip.whole_block);
+
+        let mut to = staged(&fixture());
+        select(&mut to, &[0]);
+        assert_eq!(to.paste_count(Some(&clip)), Ok(2));
+        to.paste(&clip, &names).unwrap();
+        assert_eq!(names_of(&to), ["variant_0", "variant_0", "renamed", "variant_1", "variant_2"]);
+        assert_eq!(to.selected_indices(), vec![1, 2], "the pasted entries are selected");
+        let pasted = to.tag.root().descend("variants[2]/regions[0]").unwrap();
+        assert_eq!(
+            pasted.field_path("permutations").unwrap().as_block().unwrap().len(),
+            3,
+            "nested blocks come along"
+        );
+        assert!(to.has_changes());
+
+        // Nothing selected: they go at the end.
+        to.selected.clear();
+        to.paste(&clip, &names).unwrap();
+        assert_eq!(to.rows.len(), 7);
+        assert_eq!(to.selected_indices(), vec![5, 6]);
+
+        let other = BlockClipboard { block_path: "variants[0]/regions".to_owned(), ..clip };
+        assert!(to.paste_count(Some(&other)).is_err(), "only the same block pastes");
+        assert!(to.paste_count(None).is_err());
+    }
+
+    #[test]
+    fn insert_adds_blank_entries_beside_each_run_of_the_selection() {
+        let names = TagNameIndex::default();
+        let mut table = staged(&fixture());
+        select(&mut table, &[0, 2]);
+        table.insert_selection(true, &names).unwrap();
+        assert_eq!(names_of(&table)[0], "variant_0");
+        assert_eq!(names_of(&table)[2], "variant_1");
+        assert_eq!(names_of(&table)[3], "variant_2");
+        assert_eq!(table.rows.len(), 5);
+        assert_eq!(table.selected_indices(), vec![1, 4], "a blank below each, selected");
+        assert_eq!(table.rows[1].original_index, None);
+        assert_eq!(table.rows[4].original_index, None);
+        select(&mut table, &[2, 3]);
+        table.insert_selection(false, &names).unwrap();
+        assert_eq!(table.rows.len(), 7);
+        assert_eq!(table.selected_indices(), vec![2, 3], "two above the run of two");
+        assert_eq!(names_of(&table)[4], "variant_1");
+    }
+
+    #[test]
+    fn cut_entries_stay_marked_until_a_paste_moves_them() {
+        let names = TagNameIndex::default();
+        let mut table = staged(&fixture());
+        select(&mut table, &[0]);
+        let clip = table.mark_selection(true).unwrap();
+        assert_eq!(names_of(&table), ["variant_0", "variant_1", "variant_2"], "cutting removes nothing yet");
+        assert!(table.marked.as_ref().is_some_and(|mark| mark.cut));
+        select(&mut table, &[2]);
+        table.paste(&clip, &names).unwrap();
+        assert_eq!(names_of(&table), ["variant_1", "variant_2", "variant_0"], "the paste moves them");
+        assert_eq!(table.selected_indices(), vec![2]);
+        assert!(table.marked.is_none());
+        // variant_1's region points at variant_2, which is now index 1.
+        assert_eq!(
+            table.tag.root().descend("variants[0]/regions[0]").unwrap().read_int_any("parent variant"),
+            Some(1)
+        );
+
+        // The system clipboard gets text too, so Ctrl+V reaches the table:
+        // the entries' names, or a count when they have none.
+        assert_eq!(table.clipboard_text(&clip), "variant_0");
+        assert_eq!(clip.summary_text(), format!("1 '{}' entry", clip.label));
+        let two = BlockClipboard { elements: vec![clip.elements[0].clone(); 2], ..clip.clone() };
+        assert_eq!(two.summary_text(), format!("2 '{}' entries", clip.label));
+
+        // Pasting straight after the cut leaves the rows where they are.
+        select(&mut table, &[1]);
+        let clip = table.mark_selection(true).unwrap();
+        table.paste(&clip, &names).unwrap();
+        assert_eq!(names_of(&table), ["variant_1", "variant_2", "variant_0"], "cut and paste in place");
+        assert_eq!(table.selected_indices(), vec![1]);
+        assert!(table.marked.is_none());
+
+        // A later copy replaces the cut: its marks clear, the rows stay, and
+        // Paste inserts the new copy.
+        select(&mut table, &[0]);
+        let cut = table.mark_selection(true).unwrap();
+        select(&mut table, &[2]);
+        let later = BlockClipboard { id: BlockClipboard::next_id(), ..table.copy_selection().unwrap() };
+        table.clipboard_changed(Some(&cut));
+        assert!(table.marked.is_some(), "the cut's own copy keeps its marks");
+        table.clipboard_changed(Some(&later));
+        assert!(table.marked.is_none(), "a later copy clears them");
+        table.paste(&later, &names).unwrap();
+        assert_eq!(names_of(&table), ["variant_1", "variant_2", "variant_0", "variant_0"], "nothing moved");
+
+        // A copy stays marked until the next change, then pastes copies.
+        select(&mut table, &[0]);
+        let copy = table.mark_selection(false).unwrap();
+        assert!(table.marked.as_ref().is_some_and(|mark| !mark.cut));
+        table.paste(&copy, &names).unwrap();
+        assert_eq!(table.rows.len(), 5);
+        assert!(table.marked.is_none(), "a change ends the marks");
+    }
+
+    #[test]
+    fn the_selection_duplicates_together_and_deletes_in_one_change() {
+        let names = TagNameIndex::default();
+        let mut table = staged(&fixture());
+        select(&mut table, &[0, 1]);
+        table.duplicate_selection(&names).unwrap();
+        assert_eq!(names_of(&table), ["variant_0", "variant_1", "variant_0", "variant_1", "variant_2"]);
+        assert_eq!(table.selected_indices(), vec![2, 3], "the copies are selected");
+        table.delete_selection(&names).unwrap();
+        assert_eq!(names_of(&table), ["variant_0", "variant_1", "variant_2"]);
+        assert!(table.selected.is_empty());
+        assert_eq!(
+            table.rows.iter().map(|row| row.original_index).collect::<Vec<_>>(),
+            vec![Some(0), Some(1), Some(2)]
+        );
+        select(&mut table, &[0, 2]);
+        table.delete_selection(&names).unwrap();
+        assert_eq!(names_of(&table), ["variant_1"]);
+        // The surviving variant's region pointed at variant 2, now gone.
+        assert_eq!(
+            table.tag.root().descend("variants[0]/regions[0]").unwrap().read_int_any("parent variant"),
+            Some(-1)
         );
     }
 }

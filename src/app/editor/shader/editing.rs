@@ -91,6 +91,29 @@ pub(in crate::app) enum ShaderFunctionReset {
     Create(ShaderContextAction),
 }
 
+/// Restores a row's default, from its Clear button or its right-click menu.
+fn apply_shader_clear(
+    ui: &Ui,
+    edit: &mut FieldEditContext<'_>,
+    restored_default_id: egui::Id,
+    function_reset: Option<&ShaderFunctionReset>,
+    reset: Option<&BlockOp>,
+) {
+    // Only an in-place function reset needs a UI marker. Deleted backing
+    // already renders inherited, and a marker would survive Undo and conceal
+    // a restored default-valued override.
+    ui.data_mut(|data| data.insert_temp(restored_default_id, function_reset.is_some()));
+    if let Some(reset) = function_reset {
+        match reset {
+            ShaderFunctionReset::Field(value) => edit.pending.push(value.clone()),
+            ShaderFunctionReset::Halo2(op) => edit.h2_shader_param_ops.push(op.clone()),
+            ShaderFunctionReset::Create(action) => push_shader_context_action(edit, action),
+        }
+    } else if let Some(reset) = reset {
+        edit.block_ops.push(reset.clone());
+    }
+}
+
 /// Reset function backing in place with the encoding required by its engine.
 pub(in crate::app) fn shader_function_default_edit(
     row: &ShaderGridRow,
@@ -380,6 +403,38 @@ fn shader_label_width_id() -> egui::Id {
     egui::Id::unique("shader_grid_label_width")
 }
 
+fn shader_grid_simplified_id() -> egui::Id {
+    egui::Id::unique("shader_grid_simplified")
+}
+
+/// Set which grid the shader drawn next shows: Simplified (one Value
+/// column) or Classic (Default and Override columns). A page sets it before
+/// drawing its shader, so a tab and the Material Editor drawn in the same
+/// frame each draw their own.
+pub(in crate::app) fn set_shader_grid_simplified(ctx: &egui::Context, simplified: bool) {
+    ctx.data_mut(|data| data.insert_temp(shader_grid_simplified_id(), simplified));
+}
+
+/// Whether the shader being drawn shows the Simplified grid. Classic until a
+/// page says otherwise.
+pub(in crate::app) fn shader_grid_simplified(ui: &Ui) -> bool {
+    ui.data(|data| data.get_temp::<bool>(shader_grid_simplified_id())).unwrap_or(false)
+}
+
+fn shader_grid_template_strip_id() -> egui::Id {
+    egui::Id::unique("shader_grid_template_strip")
+}
+
+/// Set whether the shader drawn next has rows a template marks, so its
+/// Simplified grid keeps a strip for the template's mark left of every value.
+pub(super) fn set_shader_grid_template_strip(ctx: &egui::Context, strip: bool) {
+    ctx.data_mut(|data| data.insert_temp(shader_grid_template_strip_id(), strip));
+}
+
+fn shader_grid_template_strip(ui: &Ui) -> bool {
+    ui.data(|data| data.get_temp::<bool>(shader_grid_template_strip_id())).unwrap_or(false)
+}
+
 /// Preferred shader-column widths, compressed together in narrow panes.
 pub(in crate::app) const SHADER_GRID_MIN_WIDTH: f32 = 420.0;
 const SHADER_FUNCTION_INPUT_MIN_WIDTH: f32 = 40.0;
@@ -405,7 +460,18 @@ fn shader_column_widths(ui: &Ui) -> (f32, f32) {
 }
 
 pub(super) fn shader_label_width(ui: &Ui) -> f32 { shader_column_widths(ui).0 }
-pub(super) fn shader_default_width(ui: &Ui) -> f32 { shader_column_widths(ui).1 }
+/// The Default column's width. The Simplified grid shows defaults in the
+/// Value column, so its Default column is only the strip that holds a
+/// template's mark, on a shader with any, and is otherwise empty.
+pub(super) fn shader_default_width(ui: &Ui) -> f32 {
+    if !shader_grid_simplified(ui) {
+        shader_column_widths(ui).1
+    } else if shader_grid_template_strip(ui) {
+        SHADER_VALUE_MARK_WIDTH
+    } else {
+        0.0
+    }
+}
 
 pub(super) fn shader_grid_width(ui: &Ui) -> f32 {
     ui.available_width().max(SHADER_GRID_MIN_WIDTH)
@@ -424,10 +490,7 @@ pub(super) fn draw_shader_columns_header(ui: &mut Ui) {
         table_header_font(ui),
         ui.visuals().strong_text_color(),
     );
-    for (x, text) in [
-        (label + 12.0, "Default Value"),
-        (label + default + 16.0, "Override Value"),
-    ] {
+    for (x, text) in [(label + 12.0, "Default Value"), (label + default + 16.0, "Override Value")] {
         ui.painter().text(
             rect.left_center() + Vec2::new(x, 0.0),
             Align2::LEFT_CENTER,
@@ -436,7 +499,7 @@ pub(super) fn draw_shader_columns_header(ui: &mut Ui) {
             ui.visuals().strong_text_color(),
         );
     }
-    for (name, x, current, min, max) in [
+    let dividers = [
         ("shader_grid_label_width", label + 5.0, label, 120.0, 600.0),
         (
             "shader_grid_default_width",
@@ -445,7 +508,8 @@ pub(super) fn draw_shader_columns_header(ui: &mut Ui) {
             60.0,
             600.0,
         ),
-    ] {
+    ];
+    for (name, x, current, min, max) in dividers {
         let x = rect.left() + x;
         let response = table_header_resize_divider(ui, rect, x,
             ui.make_persistent_id(("shader_column_resize", name)));
@@ -734,30 +798,26 @@ fn draw_shader_grid_row_body(
     let indent = (depth as f32 * 10.0).min((base_label_width - 110.0).max(0.0));
     let label_width = base_label_width - indent;
     let default_width = shader_default_width(ui);
+    let simplified = shader_grid_simplified(ui);
     let restored_default_id = edit.widget_id(("shader_restored_default", &row.label));
     // Keep optional function rows available after restoring their value. The
     // tag retains their default backing; this tracks whether to show the
     // default affordance or actively edit an explicit default-valued override.
     let restored_default = ui.data(|data| data.get_temp::<bool>(restored_default_id).unwrap_or(false))
         && !row_differs_from_default(row);
-    let show_override = editable && (restored_default || (!row.is_overridden
-        && row.edit.as_ref().is_some_and(|row_edit| {
-            matches!(
-                row_edit.kind,
-                ShaderRowEditKind::BitmapRef {
-                    create: Some(_),
-                    ..
-                } | ShaderRowEditKind::Bool { create: Some(_) }
-                    | ShaderRowEditKind::CreateScalarParam { .. }
-                    | ShaderRowEditKind::CreateFunctionColor { .. }
-                    | ShaderRowEditKind::CreateFunctionScalar { .. }
-                    | ShaderRowEditKind::H2CreateFunctionScalar { .. }
-                    | ShaderRowEditKind::H2CreateFunctionColor { .. }
-                    | ShaderRowEditKind::H2CreateTemplateValue { .. }
-                    | ShaderRowEditKind::H2CreateTemplateColor { .. }
-                    | ShaderRowEditKind::CreateFromAction(_)
-            )
-        })));
+    // The row shows its default: the shader has nothing of its own there
+    // yet (its edit would create it), or its own was reset to the default
+    // and is kept only as backing. A field the shader always has (Halo 2's
+    // standard parameters, a flag) is its own value, default or not.
+    let at_default = restored_default
+        || (!row.is_overridden
+            && match row.edit.as_ref() {
+                Some(row_edit) => creates_its_value(&row_edit.kind),
+                None => row.default_cell.is_some(),
+            });
+    // Classic asks for Override Default first; Simplified edits straight away.
+    let show_override = !simplified && editable && (restored_default || (!row.is_overridden
+        && row.edit.as_ref().is_some_and(|row_edit| creates_its_value(&row_edit.kind))));
     let range_control = shader_range_control(row);
     let create_function = row.create_anim_op.clone().or_else(|| {
         let row_edit = row.edit.as_ref()?;
@@ -789,6 +849,11 @@ fn draw_shader_grid_row_body(
                     | ShaderRowEditKind::H2CreateFunctionColor { .. }
             )
         });
+    let paste_create = shader_function_create_action(row, range_control.as_ref(), create_function.as_ref());
+    let function_clipboard =
+        RowFunctionClipboard::for_row(row, paste_create.as_ref(), editable, restructurable);
+    // Set when the row draws no function button: its own menu then resets it.
+    let mut plain_row = false;
     let has_range_input = !show_override && function_capable;
     let ranged = !show_override
         && range_control.as_ref().is_some_and(|control| {
@@ -807,12 +872,38 @@ fn draw_shader_grid_row_body(
                 .or_else(|| row.template.as_ref().and_then(|template| template.revert.clone()))
         })
         .flatten();
-    let has_clear = !show_override && (function_reset.is_some() || reset.is_some());
+    // Nothing to clear on a Simplified row at its default (an unused
+    // parameter's Clear removes it, so that one stays).
+    let has_clear = !show_override
+        && !(simplified && at_default && unused_delete.is_none())
+        && (function_reset.is_some() || reset.is_some());
     let menu_items = row.context_menu.as_ref()
         .filter(|_| editable)
         .map(|menu| menu.items.as_slice())
         .filter(|items| !items.is_empty());
-    let graph_preview = row.function.as_ref().or(row.constant_function_view.as_ref())
+    let clear_label = if unused_delete.is_some() {
+        "Remove unused parameter"
+    } else {
+        "Reset to default"
+    };
+    // A function's right-click menu: the Clear button's reset, then Copy and
+    // Paste Function.
+    let has_function_menu = has_clear || function_clipboard.has_items();
+    let function_menu = |ui: &mut Ui, edit: &mut FieldEditContext<'_>| {
+        if has_clear {
+            if icon_text_button(ui, ButtonIcon::Clear, clear_label, true).clicked() {
+                apply_shader_clear(
+                    ui, edit, restored_default_id, function_reset.as_ref(), reset.as_ref(),
+                );
+                close_menu(ui);
+            }
+            if function_clipboard.has_items() {
+                ui.separator();
+            }
+        }
+        function_clipboard.menu(ui, edit);
+    };
+    let graph_preview =row.function.as_ref().or(row.constant_function_view.as_ref())
         .filter(|view| view.function.function_type() != FunctionType::Constant);
     let color_preview = !show_override && row.is_overridden && row.edit.as_ref().is_some_and(|edit| {
         matches!(edit.kind,
@@ -832,7 +923,9 @@ fn draw_shader_grid_row_body(
         // exists, or when this row has no Clear action yet.
         SHADER_ROW_RIGHT_PADDING + BUTTON_HEIGHT * 2.0 + 4.0
     } else {
-        shader_right_controls_width(row, false, has_clear)
+        // A Simplified row keeps Clear's place while at its default, so its
+        // other buttons don't move when it gets a value of its own.
+        shader_right_controls_width(row, false, has_clear || (simplified && editable))
     };
     let value_width =
         (available - label_width - indent - default_width - 16.0 - right_controls_width).max(40.0);
@@ -976,7 +1069,9 @@ fn draw_shader_grid_row_body(
         label_rect.right_top() + Vec2::new(2.0, 4.0),
         Vec2::new(default_width, shader_row_inner_height(height)),
     );
-    if let Some(ShaderRowEdit {
+    if simplified {
+        // No Default column: the value shows it.
+    } else if let Some(ShaderRowEdit {
         kind: ShaderRowEditKind::Flags(options),
         ..
     }) = row.edit.as_ref()
@@ -1010,7 +1105,11 @@ fn draw_shader_grid_row_body(
             edit.game,
         );
     }
-    draw_template_mark(ui, default_rect, row.template.as_ref(), &row.label);
+    // Classic marks the Default cell. Simplified marks the strip left of the
+    // value: green while the row shows the template's value, red while the
+    // template locks it.
+    let mark = row.template.as_ref().filter(|mark| !simplified || mark.locked || at_default);
+    draw_template_mark(ui, default_rect, mark, &row.label);
     draw_lock_toggle(ui, label_rect, row.template.as_ref(), edit, &row.label);
 
     let value_left = default_rect.right() + 6.0;
@@ -1070,6 +1169,13 @@ fn draw_shader_grid_row_body(
                 }
             }
         });
+    } else if simplified && let Some(row_edit) = row.edit.as_ref() {
+        let cleared = draw_simplified_value(
+            ui, value_rect, row, row_edit, at_default, editable, edit, color_popup, color_preview,
+        );
+        if cleared {
+            apply_shader_clear(ui, edit, restored_default_id, function_reset.as_ref(), reset.as_ref());
+        }
     } else if let (true, Some(row_edit)) = (editable, row.edit.as_ref()) {
         if color_preview && !has_preview {
             draw_shader_editable_value_with_color_preview(ui, value_rect, &row.label, row_edit, edit, color_popup, true);
@@ -1077,8 +1183,14 @@ fn draw_shader_grid_row_body(
             draw_shader_editable_value(ui, value_rect, &row.label, row_edit, edit, color_popup);
         }
     } else {
+        // Read-only: in the Simplified grid, a value at its default is dimmed.
+        let mut cell_ui = ui.new_child(egui::UiBuilder::new()
+            .id_salt(("shader_value_cell", &row.label)).max_rect(ui.max_rect()));
+        if simplified && at_default && row.default_cell.is_some() {
+            cell_ui.multiply_opacity(SHADER_DEFAULT_OPACITY);
+        }
         draw_shader_grid_cell_with_icon(
-            ui,
+            &mut cell_ui,
             value_rect,
             Some(&row.value_cell),
             &format!("value:{}", row.label),
@@ -1086,6 +1198,14 @@ fn draw_shader_grid_row_body(
             shader_reference_group(row),
             edit.game,
         );
+    }
+    // A value of the row's own shows its default on hover, as Classic's
+    // Default column would.
+    if simplified && !at_default
+        && let Some(text) = shader_default_hover(row)
+    {
+        ui.interact(value_rect, edit.widget_id(("shader_default_hover", &row.label)), Sense::hover())
+            .on_hover_text(text);
     }
     let next_function_x = controls_left.max(full_value_rect.right() + 4.0);
     if let Some(range_input_rect) = range_input_rect {
@@ -1119,7 +1239,11 @@ fn draw_shader_grid_row_body(
         let preview_response = function_graph_preview_button(
             ui, preview_rect, &function.function,
             edit.widget_id(("shader_function_preview", &row.label)),
-        ).on_hover_text("Open function editor");
+        );
+        if has_function_menu {
+            context_menu(&preview_response, |ui| function_menu(ui, edit));
+        }
+        let preview_response = preview_response.on_hover_text("Open function editor");
         if preview_response.clicked() {
             *function_popup = Some(FunctionPopup::new(
                 tag_key.to_owned(), row.label.clone(), function.clone(),
@@ -1164,8 +1288,11 @@ fn draw_shader_grid_row_body(
             ButtonIcon::Function,
             "",
             true,
-        )
-        .on_hover_text("Click to open function viewer");
+        );
+        if has_function_menu {
+            context_menu(&click_response, |ui| function_menu(ui, edit));
+        }
+        let click_response = click_response.on_hover_text("Click to open function viewer");
         if click_response.clicked() {
             *function_popup = Some(FunctionPopup::new(
                 tag_key.to_owned(),
@@ -1180,17 +1307,18 @@ fn draw_shader_grid_row_body(
             egui::pos2(next_function_x, value_rect.top()),
             ICON_BUTTON_SIZE,
         );
-        if shader_action_button(
+        let open_response = shader_action_button(
             ui,
             f_rect,
             format!("shader_cfn_open:{}", row.label),
             ButtonIcon::Function,
             "",
             true,
-        )
-        .on_hover_text("Open function graph editor")
-        .clicked()
-        {
+        );
+        if has_function_menu {
+            context_menu(&open_response, |ui| function_menu(ui, edit));
+        }
+        if open_response.on_hover_text("Open function graph editor").clicked() {
             *function_popup = Some(FunctionPopup::new(
                 tag_key.to_owned(),
                 row.label.clone(),
@@ -1211,42 +1339,62 @@ fn draw_shader_grid_row_body(
             ButtonIcon::Function,
             "",
             true,
-        )
-        .on_hover_text("Add function initialized to the default value");
+        );
+        if has_function_menu {
+            context_menu(&add_response, |ui| function_menu(ui, edit));
+        }
+        let add_response = add_response.on_hover_text("Add function initialized to the default value");
         if add_response.clicked() {
             push_shader_context_action(edit, action);
         }
     } else {
-        // context_menu takes &self so call it first; on_hover_text takes self.
-        let reset = (editable && row.is_overridden)
+        plain_row = true;
+    }
+    // A row's right-click menu, like a bitmap row's: Reset to default, then
+    // Copy and Paste Function, then any optional arguments. A function row
+    // shares its function button's menu.
+    let row_reset = plain_row
+        .then(|| (editable && row.is_overridden)
             .then(|| unused_delete.cloned().or_else(|| reset_op_for_row(row)))
-            .flatten();
-        if reset.is_some() || menu_items.is_some() {
-            context_menu(&response, |ui| {
-                if let Some(reset) = reset.clone() {
-                    if ui
-                        .button(if unused_delete.is_some() {
-                            "Remove unused parameter"
-                        } else {
-                            "Reset to default"
-                        })
-                        .clicked()
-                    {
-                        edit.block_ops.push(reset);
-                        close_menu(ui);
-                    }
+            .flatten())
+        .flatten();
+    let row_menu_items = menu_items.filter(|_| plain_row);
+    let row_has_menu = if plain_row {
+        row_reset.is_some() || row_menu_items.is_some() || function_clipboard.has_items()
+    } else {
+        has_function_menu
+    };
+    if row_has_menu {
+        // context_menu takes &self so call it first; on_hover_text takes self.
+        context_menu(&response, |ui| {
+            if !plain_row {
+                function_menu(ui, edit);
+                return;
+            }
+            if let Some(reset) = row_reset.clone()
+                && icon_text_button(ui, ButtonIcon::Clear, clear_label, true).clicked()
+            {
+                edit.block_ops.push(reset);
+                close_menu(ui);
+            }
+            let mut above = row_reset.is_some();
+            if function_clipboard.has_items() {
+                if above {
+                    ui.separator();
                 }
-                if let Some(items) = menu_items {
-                    if reset.is_some() {
-                        ui.separator();
-                    }
-                    shader_optional_arguments_menu(ui, &row.label, items, edit);
+                function_clipboard.menu(ui, edit);
+                above = true;
+            }
+            if let Some(items) = row_menu_items {
+                if above {
+                    ui.separator();
                 }
-            });
-        }
-        if let Some(parameter_type) = row.parameter_type.as_deref() {
-            response.on_hover_text(parameter_type);
-        }
+                shader_optional_arguments_menu(ui, &row.label, items, edit);
+            }
+        });
+    }
+    if plain_row && let Some(parameter_type) = row.parameter_type.as_deref() {
+        response.on_hover_text(parameter_type);
     }
     if let Some(items) = menu_items {
         const MENU_WIDTH: f32 = 200.0;
@@ -1296,21 +1444,7 @@ fn draw_shader_grid_row_body(
         })
         .clicked()
         {
-            // Only an in-place function reset needs a UI marker. Deleted
-            // backing already renders inherited, and a marker would survive
-            // Undo and conceal a restored default-valued override.
-            ui.data_mut(|data| data.insert_temp(restored_default_id, function_reset.is_some()));
-            if let Some(reset) = function_reset {
-                match reset {
-                    ShaderFunctionReset::Field(value) => edit.pending.push(value),
-                    ShaderFunctionReset::Halo2(op) => edit.h2_shader_param_ops.push(op),
-                    ShaderFunctionReset::Create(action) => {
-                        push_shader_context_action(edit, &action)
-                    }
-                }
-            } else if let Some(reset) = reset {
-                edit.block_ops.push(reset);
-            }
+            apply_shader_clear(ui, edit, restored_default_id, function_reset.as_ref(), reset.as_ref());
         }
     }
     if let Some(items) = menu_items {
@@ -1547,6 +1681,33 @@ enum ShaderRangeOwner {
 struct ShaderRangeControl {
     owner: ShaderRangeOwner,
     function: TagFunction,
+}
+
+/// How a row with no function yet gains one, starting from its default
+/// value: the way its range checkbox creates one, or its "f()+" button.
+/// Paste Function creates it so, from the copied function instead. `None`
+/// for a row that has a function, or takes none.
+fn shader_function_create_action(
+    row: &ShaderGridRow,
+    range_control: Option<&ShaderRangeControl>,
+    create_function: Option<&ShaderContextAction>,
+) -> Option<ShaderContextAction> {
+    if row.function.is_some() || row.constant_function_view.is_some() {
+        return None;
+    }
+    match range_control.map(|control| (&control.owner, &control.function)) {
+        Some((ShaderRangeOwner::Create(target), function)) => {
+            Some(shader_function_action(target, encode_hex(&function.to_bytes())))
+        }
+        Some((ShaderRangeOwner::Halo2(H2RangeControl::Create { op, data }), _)) => {
+            let mut op = op.clone();
+            if let H2ShaderParamOp::EnsureAnimationProperty { initial_function_data, .. } = &mut op {
+                *initial_function_data = data.clone();
+            }
+            Some(ShaderContextAction::H2ParameterOp(op))
+        }
+        _ => create_function.cloned(),
+    }
 }
 
 fn shader_range_control(row: &ShaderGridRow) -> Option<ShaderRangeControl> {
@@ -1825,9 +1986,11 @@ fn draw_h2_value_prefixed_text_edit(
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.label(RichText::new("value:").color(material_text()).monospace());
+        let hint = shader_value_hint_text(ui);
         ui.add(
             crate::app::ui_kit::singleline_text_edit(buffer)
                 .id(id)
+                .hint_text(hint)
                 .desired_width((width - 42.0).max(40.0))
                 .text_color(material_text())
                 .font(egui::TextStyle::Body)
@@ -1917,6 +2080,191 @@ pub(in crate::app) fn downscale_rgba(
         }
     }
     (out, nw, nh)
+}
+
+/// How opaque a Simplified grid draws a control showing a default.
+pub(super) const SHADER_DEFAULT_OPACITY: f32 = 0.5;
+
+/// Room beside a Simplified value for the template's T.
+pub(super) const SHADER_VALUE_MARK_WIDTH: f32 = 20.0;
+
+/// Whether `kind` edits a value the shader doesn't have yet, creating it:
+/// the rows Classic shows Override Default on, and Simplified dims.
+fn creates_its_value(kind: &ShaderRowEditKind) -> bool {
+    matches!(
+        kind,
+        ShaderRowEditKind::BitmapRef { create: Some(_), .. }
+            | ShaderRowEditKind::Bool { create: Some(_) }
+            | ShaderRowEditKind::CreateScalarParam { .. }
+            | ShaderRowEditKind::CreateFunctionColor { .. }
+            | ShaderRowEditKind::CreateFunctionScalar { .. }
+            | ShaderRowEditKind::H2CreateFunctionScalar { .. }
+            | ShaderRowEditKind::H2CreateFunctionColor { .. }
+            | ShaderRowEditKind::H2CreateTemplateValue { .. }
+            | ShaderRowEditKind::H2CreateTemplateColor { .. }
+            | ShaderRowEditKind::CreateFromAction(_)
+    )
+}
+
+/// What hovering a value of a row's own says: its default, and whether the
+/// template sets it.
+fn shader_default_hover(row: &ShaderGridRow) -> Option<String> {
+    let default = row.default_cell.as_ref()?;
+    let text = default.text.strip_prefix("value: ").unwrap_or(&default.text);
+    if text.is_empty() || default.text == "Unused" {
+        return None;
+    }
+    Some(if row.template.as_ref().is_some_and(|mark| mark.supplies) {
+        format!("Default (from template): {text}")
+    } else {
+        format!("Default: {text}")
+    })
+}
+
+/// Whether a row's control is a text box, which shows a default as hint
+/// text, rather than a control drawn dimmed.
+fn shader_edit_is_text(kind: &ShaderRowEditKind) -> bool {
+    matches!(
+        kind,
+        ShaderRowEditKind::Scalar
+            | ShaderRowEditKind::Int
+            | ShaderRowEditKind::StringId
+            | ShaderRowEditKind::FunctionScalar { .. }
+            | ShaderRowEditKind::CreateFunctionScalar { .. }
+            | ShaderRowEditKind::H2FunctionScalar { .. }
+            | ShaderRowEditKind::H2CreateFunctionScalar { .. }
+            | ShaderRowEditKind::CreateScalarParam { .. }
+            | ShaderRowEditKind::H2CreateTemplateValue { .. }
+            | ShaderRowEditKind::BitmapRef { .. }
+            | ShaderRowEditKind::ShaderTemplateRef
+            | ShaderRowEditKind::StructuralRef { .. }
+    )
+}
+
+/// A Simplified grid's value cell: the row's own control, ready to change.
+/// At its default a text box is empty with the default as hint text, and any
+/// other control shows the default dimmed; changing it gives the row a value
+/// of its own. Returns whether an emptied box asked for the row's reset.
+#[allow(clippy::too_many_arguments)]
+fn draw_simplified_value(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    row: &ShaderGridRow,
+    row_edit: &ShaderRowEdit,
+    at_default: bool,
+    editable: bool,
+    edit: &mut FieldEditContext<'_>,
+    color_popup: &mut Option<MaterialColorPopup>,
+    color_preview: bool,
+) -> bool {
+    let text = shader_edit_is_text(&row_edit.kind);
+    let mut cell_ui = ui.new_child(egui::UiBuilder::new()
+        .id_salt(("shader_value_cell", &row.label)).max_rect(ui.max_rect()));
+    if at_default && !(text && editable) {
+        cell_ui.multiply_opacity(SHADER_DEFAULT_OPACITY);
+    }
+    if !editable {
+        draw_shader_grid_cell_with_icon(
+            &mut cell_ui,
+            rect,
+            Some(&row.value_cell),
+            &format!("value:{}", row.label),
+            color_popup,
+            shader_reference_group(row),
+            edit.game,
+        );
+        return false;
+    }
+    // A value only the template sets, and nothing to edit it with: a click
+    // gives the shader its own, starting from the template's.
+    if at_default && matches!(row_edit.kind, ShaderRowEditKind::CreateFromAction(_)) {
+        draw_shader_grid_cell(
+            &mut cell_ui,
+            rect,
+            Some(&shader_value_cell(row_edit.current.clone())),
+            &format!("value:{}", row.label),
+            color_popup,
+        );
+        if ui
+            .interact(rect, edit.widget_id(("shader_simplified_create", &row.label)), Sense::click())
+            .on_hover_text("Click to give this shader its own value, starting from the template's")
+            .clicked()
+        {
+            push_shader_override_create(edit, row_edit);
+        }
+        return false;
+    }
+    let hinted = at_default && text;
+    let mut shown = if hinted {
+        ShaderRowEdit { current: String::new(), ..row_edit.clone() }
+    } else {
+        row_edit.clone()
+    };
+    // A row with nothing to edit yet has no field path (it creates one), and
+    // its box is keyed by the path: Classic only drew it after Override
+    // Default. Here each needs one of its own, which its commit doesn't read.
+    if shown.path.is_empty() {
+        shown.path = format!("new:{}", row.label);
+    }
+    ui.data_mut(|data| {
+        data.insert_temp(
+            shader_value_hint_id(),
+            ShaderValueHint { text: hinted.then(|| row_edit.current.clone()), cleared: false },
+        )
+    });
+    draw_shader_editable_value_with_color_preview(
+        &mut cell_ui, rect, &row.label, &shown, edit, color_popup, color_preview,
+    );
+    let hint = ui.data_mut(|data| data.remove_temp::<ShaderValueHint>(shader_value_hint_id()));
+    hint.is_some_and(|hint| hint.cleared)
+}
+
+/// A Simplified grid's value cell, while it draws: what its boxes show when
+/// empty, and whether emptying one asked for the row's reset.
+#[derive(Clone, Default)]
+struct ShaderValueHint {
+    /// The default, shown as hint text in a box at its default; `None` when
+    /// the row holds a value of its own.
+    text: Option<String>,
+    /// A box holding the row's own value was emptied and left: the row goes
+    /// back to its default.
+    cleared: bool,
+}
+
+fn shader_value_hint_id() -> egui::Id {
+    egui::Id::unique("shader_value_hint")
+}
+
+fn shader_value_hint(ui: &Ui) -> Option<ShaderValueHint> {
+    ui.data(|data| data.get_temp::<ShaderValueHint>(shader_value_hint_id()))
+}
+
+/// The hint text of a value box: the row's default in a Simplified grid's
+/// box at its default, otherwise none.
+fn shader_value_hint_text(ui: &Ui) -> RichText {
+    let text = shader_value_hint(ui).and_then(|hint| hint.text).unwrap_or_default();
+    placeholder_text(text)
+}
+
+/// [`EditDraft::should_commit`] for a shader value box. In a Simplified
+/// grid an emptied box commits nothing: it shows its default again, and if
+/// the row held a value of its own, the row is reset to its default.
+fn shader_should_commit(ui: &Ui, draft: &mut EditDraft, response: &egui::Response) -> bool {
+    let hint = shader_value_hint(ui);
+    let emptied = hint.is_some() && draft.text.trim().is_empty();
+    if !draft.should_commit(ui, response) {
+        return false;
+    }
+    if !emptied {
+        return true;
+    }
+    draft.restore_baseline();
+    if let Some(hint) = hint
+        && hint.text.is_none()
+    {
+        ui.data_mut(|data| data.insert_temp(shader_value_hint_id(), ShaderValueHint { cleared: true, ..hint }));
+    }
+    false
 }
 
 pub(in crate::app) fn draw_shader_editable_value(
@@ -2017,6 +2365,7 @@ fn draw_shader_editable_value_with_color_preview(
                 let resp = ui.add(
                     crate::app::ui_kit::singleline_text_edit(&mut draft.text)
                         .id(id)
+                        .hint_text(shader_value_hint_text(ui))
                         .desired_width(text_rect.width())
                         .text_color(material_text())
                         .font(egui::TextStyle::Body)
@@ -2025,7 +2374,7 @@ fn draw_shader_editable_value_with_color_preview(
                 );
                 select_all_on_double_click(ui, &resp, &draft.text);
                 draft.note_response(&resp);
-                if draft.should_commit(ui, &resp) {
+                if shader_should_commit(ui, draft, &resp) {
                     commit = Some(function_scalar_ops(&row_edit.path, &draft.text));
                 }
                 draft.keep_commit(|| {
@@ -2292,6 +2641,7 @@ fn draw_shader_editable_value_with_color_preview(
                 let resp = ui.add(
                     crate::app::ui_kit::singleline_text_edit(&mut draft.text)
                         .id(id)
+                        .hint_text(shader_value_hint_text(ui))
                         .desired_width(rect.width())
                         .text_color(material_text())
                         .font(egui::TextStyle::Body)
@@ -2300,7 +2650,7 @@ fn draw_shader_editable_value_with_color_preview(
                 );
                 select_all_on_double_click(ui, &resp, &draft.text);
                 draft.note_response(&resp);
-                if draft.should_commit(ui, &resp) {
+                if shader_should_commit(ui, draft, &resp) {
                     commit = Some(create_function_scalar_ops(target, &draft.text));
                 }
                 draft.keep_commit(|| {
@@ -2410,7 +2760,7 @@ fn draw_shader_editable_value_with_color_preview(
                 let resp = draw_h2_value_prefixed_text_edit(ui, id, &mut draft.text, rect.width());
                 select_all_on_double_click(ui, &resp, &draft.text);
                 draft.note_response(&resp);
-                if draft.should_commit(ui, &resp) {
+                if shader_should_commit(ui, draft, &resp) {
                     commit = Some(h2_function_scalar_ops(
                         block_path,
                         legacy_data.as_deref(),
@@ -2440,7 +2790,7 @@ fn draw_shader_editable_value_with_color_preview(
                 let resp = draw_h2_value_prefixed_text_edit(ui, id, &mut draft.text, rect.width());
                 select_all_on_double_click(ui, &resp, &draft.text);
                 draft.note_response(&resp);
-                if draft.should_commit(ui, &resp) {
+                if shader_should_commit(ui, draft, &resp) {
                     commit = Some(h2_create_function_scalar_ops(create_op, &draft.text));
                 }
                 draft.keep_commit(|| {
@@ -2473,6 +2823,7 @@ fn draw_shader_editable_value_with_color_preview(
                 let resp = ui.add(
                     crate::app::ui_kit::singleline_text_edit(&mut draft.text)
                         .id(id)
+                        .hint_text(shader_value_hint_text(ui))
                         .desired_width(rect.width())
                         .text_color(material_text())
                         .font(egui::TextStyle::Body)
@@ -2481,7 +2832,7 @@ fn draw_shader_editable_value_with_color_preview(
                 );
                 select_all_on_double_click(ui, &resp, &draft.text);
                 draft.note_response(&resp);
-                if draft.should_commit(ui, &resp) {
+                if shader_should_commit(ui, draft, &resp) {
                     commit = Some(create_scalar_param_ops(
                         parameters_block_path,
                         parameter_name,
@@ -2522,7 +2873,7 @@ fn draw_shader_editable_value_with_color_preview(
                 let resp = draw_h2_value_prefixed_text_edit(ui, id, &mut draft.text, rect.width());
                 select_all_on_double_click(ui, &resp, &draft.text);
                 draft.note_response(&resp);
-                if draft.should_commit(ui, &resp) {
+                if shader_should_commit(ui, draft, &resp) {
                     commit = Some(h2_create_template_value_ops(
                         parameters_block_path,
                         parameter_name,
@@ -2606,6 +2957,7 @@ fn draw_shader_editable_value_with_color_preview(
                 let resp = ui.add(
                     crate::app::ui_kit::singleline_text_edit(&mut draft.text)
                         .id(id)
+                        .hint_text(shader_value_hint_text(ui))
                         .desired_width(rect.width())
                         .text_color(material_text())
                         .font(egui::TextStyle::Body)
@@ -2614,7 +2966,7 @@ fn draw_shader_editable_value_with_color_preview(
                 );
                 select_all_on_double_click(ui, &resp, &draft.text);
                 draft.note_response(&resp);
-                if draft.should_commit(ui, &resp) {
+                if shader_should_commit(ui, draft, &resp) {
                     commit = Some(field_edit_ops(&row_edit.path, &draft.text));
                 }
                 draft
@@ -2692,7 +3044,12 @@ fn draw_shader_reference_cell(
     );
     // The grid shows the path with its extension; strip it so it resolves
     // like a normal tag reference.
-    let cleaned = sanitize_ref_path(&current);
+    // In the Simplified grid a reference at its default has an empty box,
+    // the default's name as its hint; its thumbnail and Open show the default.
+    let default_ref = (current.is_empty())
+        .then(|| shader_value_hint(ui).and_then(|hint| hint.text))
+        .flatten();
+    let cleaned = sanitize_ref_path(default_ref.as_deref().unwrap_or(&current));
     let open_ref = cleaned
         .strip_suffix(&format!(".{extension}"))
         .unwrap_or(&cleaned)
@@ -2784,7 +3141,10 @@ fn draw_shader_reference_cell(
                 .desired_width(text_rect.width())
                 .background_color(if missing { invalid_value_fill() } else { foundation_input() })
                 .layouter(&mut layouter)
-                .hint_text(placeholder_text("(no reference)"))
+                .hint_text(match default_ref.as_deref() {
+                    Some(default) => placeholder_text(shader_reference_name(default)),
+                    None => placeholder_text("(no reference)"),
+                })
                 .text_color(text_color)
                 .font(egui::TextStyle::Body)
                 .min_size(Vec2::new(0.0, BUTTON_HEIGHT))
@@ -2842,7 +3202,7 @@ fn draw_shader_reference_cell(
             None => {}
         }
         draft.note_response(&resp);
-        if draft.should_commit(ui, &resp) {
+        if shader_should_commit(ui, &mut draft, &resp) {
             commit = Some(draft.text.trim().to_owned());
         }
     });
@@ -3237,6 +3597,7 @@ pub(in crate::app) fn shader_color_create_popup(
                 animated_block_path: animated_block_path.clone(),
                 output_type_index: *output_type_index,
                 initial_function_hex: constant_color_function_hex(r, g, b, a),
+                wrapper_fields: Vec::new(),
             },
         ),
         ShaderFunctionCreateTarget::NewParameter {
@@ -3253,6 +3614,7 @@ pub(in crate::app) fn shader_color_create_popup(
                 animated_parameters: vec![ShaderParamInitialAnimated {
                     output_type_index: *output_type_index,
                     initial_function_hex: constant_color_function_hex(r, g, b, a),
+                    wrapper_fields: Vec::new(),
                 }],
             },
         ),
@@ -3423,6 +3785,215 @@ mod tests {
         )));
     }
 
+    /// Draws `row` in a Simplified grid frame by frame, as a user would see
+    /// it, collecting what it asks of the tag.
+    struct SimplifiedRow {
+        ctx: egui::Context,
+        sinks: EditSinks,
+        time: f64,
+        /// The row's text box, from the last frame.
+        text_box: egui::Rect,
+        /// Field edits, values given to new parameters, and resets, asked
+        /// for so far.
+        pending: Vec<(String, String)>,
+        created: Vec<String>,
+        resets: usize,
+        /// The texts painted in the last frame.
+        texts: Vec<String>,
+    }
+
+    impl SimplifiedRow {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            Baboon::configure_context(&ctx);
+            set_shader_grid_simplified(&ctx, true);
+            Self {
+                ctx,
+                sinks: EditSinks::default(),
+                time: 0.0,
+                text_box: egui::Rect::NOTHING,
+                pending: Vec::new(),
+                created: Vec::new(),
+                resets: 0,
+                texts: Vec::new(),
+            }
+        }
+
+        fn frame(&mut self, row: &ShaderGridRow, events: Vec<egui::Event>) {
+            self.time += 1.0 / 60.0;
+            let text_box = std::cell::Cell::new(egui::Rect::NOTHING);
+            let (mut pending, mut created, mut resets) = (Vec::new(), Vec::new(), 0);
+            let sinks = &mut self.sinks;
+            let output = crate::app::run_ui_test(
+                &self.ctx,
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 300.0))),
+                    time: Some(self.time),
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let mut edit = FieldEditContext::read_only(sinks, "test", "test");
+                        edit.game = Some(GameId::Halo3);
+                        edit.editable = true;
+                        draw_shader_grid_row(ui, row, 0, &mut None, &mut None, &mut edit);
+                        let path = &row.edit.as_ref().unwrap().path;
+                        for id in [
+                            edit.widget_id(("shader_text", &format!("test|{path}"))),
+                            edit.widget_id(("shader_create_scalar", &row.label)),
+                        ] {
+                            if let Some(response) = ui.ctx().read_response(id) {
+                                text_box.set(response.rect);
+                            }
+                        }
+                        pending.extend(edit.pending.drain(..).map(|edit| (edit.path, edit.input)));
+                        created.extend(edit.shader_param_ops.drain(..).flat_map(|op| {
+                            op.initial_fields.into_iter().filter(|field| field.field == "real").map(|field| field.input)
+                        }));
+                        resets += edit.block_ops.drain(..).count();
+                    });
+                },
+            );
+            self.text_box = text_box.get();
+            self.pending.extend(pending);
+            self.created.extend(created);
+            self.resets += resets;
+            self.texts = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+        }
+
+        fn click(&mut self, row: &ShaderGridRow, at: egui::Pos2) {
+            self.frame(row, vec![egui::Event::PointerMoved(at)]);
+            for pressed in [true, false] {
+                self.frame(row, vec![egui::Event::PointerButton {
+                    pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        }
+
+        fn key(&mut self, row: &ShaderGridRow, key: egui::Key) {
+            self.frame(row, vec![egui::Event::Key {
+                key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+    }
+
+    /// A number parameter: the shader's own (a field), or the default it
+    /// builds with until a value creates the parameter.
+    fn simplified_scalar_row(current: &str, overridden: bool) -> ShaderGridRow {
+        let mut row = empty_shader_grid_row();
+        row.label = "roughness".to_owned();
+        row.default_cell = Some(shader_default_value_cell("0.5".to_owned()));
+        row.value_cell = shader_value_cell(current.to_owned());
+        row.is_overridden = overridden;
+        row.edit = Some(ShaderRowEdit {
+            path: if overridden { "parameters[0]/real".to_owned() } else { String::new() },
+            current: current.to_owned(),
+            kind: if overridden {
+                ShaderRowEditKind::Scalar
+            } else {
+                ShaderRowEditKind::CreateScalarParam {
+                    parameters_block_path: "parameters".to_owned(),
+                    parameter_name: "roughness".to_owned(),
+                    parameter_type_index: 1,
+                    field: "real",
+                }
+            },
+        });
+        row
+    }
+
+    /// A Simplified value at its default is an empty box with the default as
+    /// its hint: clicking in and out changes nothing, and typing gives the
+    /// row a value of its own.
+    #[test]
+    fn a_simplified_default_changes_only_once_typed_over() {
+        let row = simplified_scalar_row("0.5", false);
+        let mut view = SimplifiedRow::new();
+        view.frame(&row, Vec::new());
+        assert!(view.texts.iter().any(|text| text == "0.5"), "the default shows as the hint: {:?}", view.texts);
+        assert!(!view.texts.iter().any(|text| text == "Override Default"), "{:?}", view.texts);
+        assert!(view.text_box.is_positive(), "the value is a text box straight away");
+
+        // In and out again: no value of its own, no undo step.
+        let inside = view.text_box.center();
+        view.click(&row, inside);
+        view.click(&row, egui::pos2(880.0, 280.0));
+        view.frame(&row, Vec::new());
+        assert!(view.pending.is_empty() && view.created.is_empty(), "{:?} {:?}", view.pending, view.created);
+
+        view.click(&row, inside);
+        view.frame(&row, vec![egui::Event::Text("2".to_owned())]);
+        view.key(&row, egui::Key::Enter);
+        assert_eq!(view.created, ["2"], "typing replaces the hint; it isn't added to the default");
+    }
+
+    /// Emptying a Simplified box that holds the row's own value and leaving
+    /// it resets the row to its default rather than writing an empty value.
+    #[test]
+    fn emptying_a_simplified_value_resets_it_to_the_default() {
+        let row = simplified_scalar_row("2", true);
+        let mut view = SimplifiedRow::new();
+        view.frame(&row, Vec::new());
+        view.click(&row, view.text_box.right_center() - Vec2::new(4.0, 0.0));
+        view.key(&row, egui::Key::Backspace);
+        view.key(&row, egui::Key::Enter);
+        assert!(view.pending.is_empty(), "an empty value isn't written: {:?}", view.pending);
+        assert_eq!(view.resets, 1, "the row goes back to its default");
+
+        // A box at its default, emptied after typing, just shows the hint again.
+        let row = simplified_scalar_row("0.5", false);
+        let mut view = SimplifiedRow::new();
+        view.frame(&row, Vec::new());
+        view.click(&row, view.text_box.center());
+        view.frame(&row, vec![egui::Event::Text("7".to_owned())]);
+        view.key(&row, egui::Key::Backspace);
+        view.key(&row, egui::Key::Enter);
+        assert!(view.created.is_empty() && view.resets == 0, "{:?} {}", view.created, view.resets);
+    }
+
+    /// A field the shader always has (Halo 2's standard parameters) is its
+    /// own value even when it isn't marked overridden: it shows in full, and
+    /// typing at its end adds to it rather than replacing a hint.
+    #[test]
+    fn a_field_the_shader_always_has_shows_as_its_own_value() {
+        let mut row = simplified_scalar_row("1", true);
+        row.is_overridden = false;
+        let mut view = SimplifiedRow::new();
+        view.frame(&row, Vec::new());
+        view.click(&row, view.text_box.right_center() - Vec2::new(4.0, 0.0));
+        view.frame(&row, vec![egui::Event::Text("2".to_owned())]);
+        view.key(&row, egui::Key::Enter);
+        assert_eq!(view.pending, [("parameters[0]/real".to_owned(), "12".to_owned())]);
+    }
+
+    /// A value of a row's own shows its default on hover, and the Classic
+    /// grid keeps its Default column and Override Default.
+    #[test]
+    fn simplified_and_classic_grids_differ_only_in_how_defaults_show() {
+        let mut row = simplified_scalar_row("2", true);
+        assert_eq!(shader_default_hover(&row).as_deref(), Some("Default: 0.5"));
+        row.template = Some(RowTemplate { supplies: true, ..RowTemplate::default() });
+        assert_eq!(shader_default_hover(&row).as_deref(), Some("Default (from template): 0.5"));
+
+        let row = simplified_scalar_row("0.5", false);
+        let mut view = SimplifiedRow::new();
+        set_shader_grid_simplified(&view.ctx, false);
+        view.frame(&row, Vec::new());
+        assert!(view.texts.iter().any(|text| text == "Override Default"), "{:?}", view.texts);
+        set_shader_grid_simplified(&view.ctx, true);
+        view.frame(&row, Vec::new());
+        assert!(!view.texts.iter().any(|text| text == "Override Default"), "{:?}", view.texts);
+    }
+
     fn pending_h2_scalar_row() -> ShaderGridRow {
         let mut row = empty_shader_grid_row();
         row.label = "scale".to_owned();
@@ -3436,6 +4007,7 @@ mod tests {
                     parameter_type_index: 0,
                     animation_type_index: 0,
                     initial_function_data: h2_constant_scalar_function_data(1.0, None),
+                    wrapper_fields: Vec::new(),
                 },
             },
         });
