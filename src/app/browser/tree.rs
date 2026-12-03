@@ -1764,56 +1764,30 @@ fn folder_extract_menu_button(
     } else {
         entries
     };
-    // Group nodes carry a type label, not a real directory path. Match their
-    // catalogue entries by group rather than treating the label as a folder.
-    let group_entries: Vec<_> = if groups_mode && browser_loose_source(ui) {
-        entries
-            .iter()
-            .filter(|entry| crate::core::source::group_tree_label(entry) == node.label)
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let (container_keys, bitmap_keys, sound_keys, material_shader_keys, hlsl_include_keys) =
-        if browser_loose_source(ui) {
-            // A loose source has one canonical loaded-entry list shared by the
-            // sidebar, favorites, and every folder pane. Filter that list by
-            // path instead of trusting whichever lazy tree happens to be
-            // drawing this menu, otherwise the same folder reports different
-            // counts in different views.
-            if groups_mode {
-                collect_loaded_extractable_keys(
-                    &group_entries,
-                    Path::new(""),
-                    include_container_tags,
-                )
-            } else {
-                collect_loaded_extractable_keys(entries, &node.rel_path, include_container_tags)
-            }
-        } else {
-            (
-                include_container_tags
-                    .then(|| collect_container_tag_keys(node, entries))
-                    .unwrap_or_default(),
-                collect_bitmap_keys(node, entries),
-                collect_sound_keys(node, entries),
-                collect_material_shader_keys(node, entries),
-                collect_hlsl_include_keys(node, entries),
-            )
+    let label = folder_display_path(node);
+    if browser_loose_source(ui) {
+        // A loose source has one canonical loaded-entry list shared by the sidebar,
+        // favorites, and every folder pane. Filter that list by path instead of trusting
+        // whichever lazy tree happens to be drawing this menu, otherwise the same folder
+        // reports different counts in different views. A group node carries a type label
+        // rather than a directory path, so its entries are matched by group.
+        let scan = ExtractScan {
+            entries,
+            folder: &node.rel_path,
+            group: groups_mode.then_some(node.label.as_str()),
+            include_container_tags,
         };
-    folder_extract_menu_from_keys(
-        ui,
-        entries,
-        folder_display_path(node),
-        container_keys,
-        bitmap_keys,
-        sound_keys,
-        material_shader_keys,
-        hlsl_include_keys,
-        include_container_tags,
-        false,
-    )
+        folder_extract_menu(ui, label, include_container_tags, false, || {
+            Extractables::Scan(scan)
+        })
+    } else {
+        folder_extract_menu(ui, label, include_container_tags, false, || {
+            Extractables::Collected {
+                entries,
+                keys: collect_node_extractable_keys(node, entries, include_container_tags),
+            }
+        })
+    }
 }
 
 /// Root-tree counterpart used by a folder tab header. A [`TagTree`] has the
@@ -1834,121 +1808,345 @@ pub(in crate::app) fn folder_tree_extract_menu_button(
     } else {
         entries
     };
-    let (container_keys, bitmap_keys, sound_keys, material_shader_keys, hlsl_include_keys) =
-        if browser_loose_source(ui) {
-            collect_loaded_extractable_keys(entries, &rel_path, include_container_tags)
-        } else {
-            let mut container_keys = Vec::new();
-            let mut bitmap_keys = Vec::new();
-            let mut sound_keys = Vec::new();
-            let mut material_shader_keys = Vec::new();
-            let mut hlsl_include_keys = Vec::new();
-
-            for &entry_index in &tree.entries {
-                let Some(entry) = entries.get(entry_index) else {
-                    continue;
-                };
-                if include_container_tags
-                    && matches!(entry.location, TagEntryLocation::Container { .. })
-                {
-                    container_keys.push(entry.key.clone());
-                }
-                if is_bitmap_tag(entry) {
-                    bitmap_keys.push(entry.key.clone());
-                }
-                if crate::app::editor::is_sound_group(entry.group_tag) {
-                    sound_keys.push(entry.key.clone());
-                }
-                if is_material_shader_browser_tag(entry) {
-                    material_shader_keys.push(entry.key.clone());
-                }
-                if is_hlsl_include_tag(entry) {
-                    hlsl_include_keys.push(entry.key.clone());
-                }
-            }
-            for child in &tree.children {
-                if include_container_tags {
-                    collect_container_tag_keys_into(child, entries, &mut container_keys);
-                }
-                collect_bitmap_keys_into(child, entries, &mut bitmap_keys);
-                collect_sound_keys_into(child, entries, &mut sound_keys);
-                collect_material_shader_keys_into(child, entries, &mut material_shader_keys);
-                collect_hlsl_include_keys_into(child, entries, &mut hlsl_include_keys);
-            }
-            (
-                container_keys,
-                bitmap_keys,
-                sound_keys,
-                material_shader_keys,
-                hlsl_include_keys,
-            )
+    if browser_loose_source(ui) {
+        let scan = ExtractScan {
+            entries,
+            folder: rel_path.as_path(),
+            group: None,
+            include_container_tags,
         };
-
-    folder_extract_menu_from_keys(
-        ui,
-        entries,
-        label,
-        container_keys,
-        bitmap_keys,
-        sound_keys,
-        material_shader_keys,
-        hlsl_include_keys,
-        include_container_tags,
-        open_left,
-    )
+        folder_extract_menu(ui, label, include_container_tags, open_left, || {
+            Extractables::Scan(scan)
+        })
+    } else {
+        folder_extract_menu(ui, label, include_container_tags, open_left, || {
+            Extractables::Collected {
+                entries,
+                keys: collect_tree_extractable_keys(tree, entries, include_container_tags),
+            }
+        })
+    }
 }
 
-type ExtractableKeys = (
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-);
+/// Which of the Extract submenu's items a click picked -- the only moment its keys are
+/// wanted, because the submenu lists counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExtractKind {
+    ContainerTags,
+    Bitmaps,
+    Sounds,
+    MaterialShaders,
+    HlslIncludes,
+}
 
-/// Collect loaded extractables from the source-wide loose entry list. The path
-/// test includes files directly inside `folder` as well as every descendant.
+/// Which Extract items one entry belongs to: a bit per kind, so the counting pass and the
+/// click pass ask the same question and cannot drift apart.
+const EXTRACT_CONTAINER: u8 = 1 << 0;
+const EXTRACT_BITMAP: u8 = 1 << 1;
+const EXTRACT_SOUND: u8 = 1 << 2;
+const EXTRACT_SHADER: u8 = 1 << 3;
+const EXTRACT_HLSL: u8 = 1 << 4;
+
+fn extractable_mask(entry: &TagEntry, include_container_tags: bool) -> u8 {
+    let mut mask = 0;
+    if include_container_tags && matches!(entry.location, TagEntryLocation::Container { .. }) {
+        mask |= EXTRACT_CONTAINER;
+    }
+    if is_bitmap_tag(entry) {
+        mask |= EXTRACT_BITMAP;
+    }
+    if crate::app::editor::is_sound_group(entry.group_tag) {
+        mask |= EXTRACT_SOUND;
+    }
+    if is_material_shader_browser_tag(entry) {
+        mask |= EXTRACT_SHADER;
+    }
+    if is_hlsl_include_tag(entry) {
+        mask |= EXTRACT_HLSL;
+    }
+    mask
+}
+
+impl ExtractKind {
+    /// In the order the submenu lists its items.
+    const ALL: [ExtractKind; 5] = [
+        Self::ContainerTags,
+        Self::Bitmaps,
+        Self::Sounds,
+        Self::MaterialShaders,
+        Self::HlslIncludes,
+    ];
+
+    fn bit(self) -> u8 {
+        match self {
+            Self::ContainerTags => EXTRACT_CONTAINER,
+            Self::Bitmaps => EXTRACT_BITMAP,
+            Self::Sounds => EXTRACT_SOUND,
+            Self::MaterialShaders => EXTRACT_SHADER,
+            Self::HlslIncludes => EXTRACT_HLSL,
+        }
+    }
+}
+
+/// Every Extract item's keys for a loose source in one call, as they used to arrive from a
+/// single collector. Production code never wants all five: the submenu shows counts and a
+/// click ships one kind, so `ExtractScan::keys` answers that alone and `ExtractScan::counts`
+/// builds none. Tests of *membership* keep the one-call shape.
+#[cfg(test)]
 fn collect_loaded_extractable_keys(
     entries: &[TagEntry],
     folder: &Path,
     include_container_tags: bool,
-) -> ExtractableKeys {
-    let mut container_keys = Vec::new();
-    let mut bitmap_keys = Vec::new();
-    let mut sound_keys = Vec::new();
-    let mut material_shader_keys = Vec::new();
-    let mut hlsl_include_keys = Vec::new();
-    // The folder is one path however many entries it holds, and this scan runs on every
-    // frame the menu is open: splitting it per entry was a `String` and a `Vec` each, per
-    // entry, per frame (WP04c-01).
-    let prefix = crate::core::source::folder_prefix(folder);
-    for entry in entries
-        .iter()
-        .filter(|entry| crate::core::source::entry_beneath_prefix(entry, &prefix))
-    {
-        if include_container_tags && matches!(entry.location, TagEntryLocation::Container { .. }) {
-            container_keys.push(entry.key.clone());
-        }
-        if is_bitmap_tag(entry) {
-            bitmap_keys.push(entry.key.clone());
-        }
-        if crate::app::editor::is_sound_group(entry.group_tag) {
-            sound_keys.push(entry.key.clone());
-        }
-        if is_material_shader_browser_tag(entry) {
-            material_shader_keys.push(entry.key.clone());
-        }
-        if is_hlsl_include_tag(entry) {
-            hlsl_include_keys.push(entry.key.clone());
+) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+    let keys = ExtractScan {
+        entries,
+        folder,
+        group: None,
+        include_container_tags,
+    }
+    .all_keys();
+    (
+        keys.container,
+        keys.bitmap,
+        keys.sound,
+        keys.material_shader,
+        keys.hlsl_include,
+    )
+}
+
+/// What the Extract submenu lists: how many tags of each kind the folder can ship, plus the
+/// two facts about its sounds that the sound items' labels read.
+struct ExtractCounts {
+    container: usize,
+    bitmap: usize,
+    sound: usize,
+    material_shader: usize,
+    hlsl_include: usize,
+    /// A sound below the folder whose dialogue tree may have per-language files.
+    localized_sounds: bool,
+    /// A sound below the folder that does not: shared SFX.
+    shared_sounds: bool,
+}
+
+impl ExtractCounts {
+    fn none() -> Self {
+        Self {
+            container: 0,
+            bitmap: 0,
+            sound: 0,
+            material_shader: 0,
+            hlsl_include: 0,
+            localized_sounds: false,
+            shared_sounds: false,
         }
     }
-    (
-        container_keys,
-        bitmap_keys,
-        sound_keys,
-        material_shader_keys,
-        hlsl_include_keys,
-    )
+
+    fn is_empty(&self) -> bool {
+        self.container == 0
+            && self.bitmap == 0
+            && self.sound == 0
+            && self.material_shader == 0
+            && self.hlsl_include == 0
+    }
+
+    fn add(&mut self, kind: ExtractKind) {
+        match kind {
+            ExtractKind::ContainerTags => self.container += 1,
+            ExtractKind::Bitmaps => self.bitmap += 1,
+            ExtractKind::Sounds => self.sound += 1,
+            ExtractKind::MaterialShaders => self.material_shader += 1,
+            ExtractKind::HlslIncludes => self.hlsl_include += 1,
+        }
+    }
+}
+
+/// The five key lists, for the paths that collect them up front.
+#[derive(Clone, Default)]
+struct ExtractableKeys {
+    container: Vec<String>,
+    bitmap: Vec<String>,
+    sound: Vec<String>,
+    material_shader: Vec<String>,
+    hlsl_include: Vec<String>,
+}
+
+impl ExtractableKeys {
+    fn push(&mut self, kind: ExtractKind, key: String) {
+        match kind {
+            ExtractKind::ContainerTags => self.container.push(key),
+            ExtractKind::Bitmaps => self.bitmap.push(key),
+            ExtractKind::Sounds => self.sound.push(key),
+            ExtractKind::MaterialShaders => self.material_shader.push(key),
+            ExtractKind::HlslIncludes => self.hlsl_include.push(key),
+        }
+    }
+
+    fn counts(&self) -> ExtractCounts {
+        ExtractCounts {
+            container: self.container.len(),
+            bitmap: self.bitmap.len(),
+            sound: self.sound.len(),
+            material_shader: self.material_shader.len(),
+            hlsl_include: self.hlsl_include.len(),
+            ..ExtractCounts::none()
+        }
+    }
+
+    fn take(&mut self, kind: ExtractKind) -> Vec<String> {
+        match kind {
+            ExtractKind::ContainerTags => std::mem::take(&mut self.container),
+            ExtractKind::Bitmaps => std::mem::take(&mut self.bitmap),
+            ExtractKind::Sounds => std::mem::take(&mut self.sound),
+            ExtractKind::MaterialShaders => std::mem::take(&mut self.material_shader),
+            ExtractKind::HlslIncludes => std::mem::take(&mut self.hlsl_include),
+        }
+    }
+}
+
+/// A loose source's Extract submenu: the whole loaded catalogue, filtered by folder -- or by
+/// group, in Groups mode. The path is split once per pass, and a keyword's key is built for
+/// nothing at all: an entry's membership is tested in place.
+struct ExtractScan<'a> {
+    entries: &'a [TagEntry],
+    folder: &'a Path,
+    /// Groups mode: the node's type label, matched per entry instead of as a path.
+    group: Option<&'a str>,
+    include_container_tags: bool,
+}
+
+impl<'a> ExtractScan<'a> {
+    fn beneath(&self, entry: &TagEntry, prefix: &[String]) -> bool {
+        match self.group {
+            // The label is what the node was filed under, so comparing it without building
+            // it is the difference between one pass over the catalogue and one `String` per
+            // entry per frame (the audit's WP04c-01).
+            Some(label) => crate::core::source::entry_in_group_label(entry, label),
+            None => crate::core::source::entry_beneath_prefix(entry, prefix),
+        }
+    }
+
+    /// One pass over the entries this scan holds, each with the kinds it belongs to: shared
+    /// by the counting and the collecting forms so they cannot drift apart.
+    fn for_each(&self, mut visit: impl FnMut(&TagEntry, u8)) {
+        // The folder is one path however many entries it holds, and the submenu asks this
+        // per frame it is open: splitting it per entry was a `String` and a `Vec` each.
+        let prefix = crate::core::source::folder_prefix(self.folder);
+        for entry in self.entries.iter().filter(|entry| self.beneath(entry, &prefix)) {
+            visit(entry, extractable_mask(entry, self.include_container_tags));
+        }
+    }
+
+    /// One pass, no keys: the submenu draws its labels from the counts.
+    fn counts(&self) -> ExtractCounts {
+        let mut counts = ExtractCounts::none();
+        self.for_each(|entry, mask| {
+            for kind in ExtractKind::ALL {
+                if mask & kind.bit() == 0 {
+                    continue;
+                }
+                counts.add(kind);
+                if kind == ExtractKind::Sounds {
+                    if sound_may_have_languages(&entry.display_path) {
+                        counts.localized_sounds = true;
+                    } else {
+                        counts.shared_sounds = true;
+                    }
+                }
+            }
+        });
+        counts
+    }
+
+    /// The keys of one kind, for the item that was clicked.
+    fn keys(&self, kind: ExtractKind) -> Vec<String> {
+        let mut keys = Vec::new();
+        self.for_each(|entry, mask| {
+            if mask & kind.bit() != 0 {
+                keys.push(extract_key(entry));
+            }
+        });
+        keys
+    }
+
+    /// Every kind's keys in one pass, for the tests that check which entry landed in which
+    /// list: production asks for the clicked kind alone.
+    #[cfg(test)]
+    fn all_keys(&self) -> ExtractableKeys {
+        let mut keys = ExtractableKeys::default();
+        self.for_each(|entry, mask| {
+            for kind in ExtractKind::ALL {
+                if mask & kind.bit() != 0 {
+                    keys.push(kind, extract_key(entry));
+                }
+            }
+        });
+        keys
+    }
+}
+
+/// Where an Extract submenu gets what it shows.
+enum Extractables<'a> {
+    /// A loose source: filter the shared catalogue. Counting is per frame the submenu is
+    /// open, so it builds no keys; the keys for whichever one item is clicked are collected
+    /// then. Before this, opening a folder's context menu on a loose source cloned every
+    /// matching key out of the whole catalogue -- and in Groups mode cloned every whole
+    /// entry into a list first -- on every frame it stayed open.
+    Scan(ExtractScan<'a>),
+    /// Keys collected up front, from a container tree's node or from a selection.
+    Collected {
+        entries: &'a [TagEntry],
+        keys: ExtractableKeys,
+    },
+}
+
+impl<'a> Extractables<'a> {
+    fn counts(&self) -> ExtractCounts {
+        match self {
+            Self::Scan(scan) => scan.counts(),
+            Self::Collected { entries, keys } => {
+                let mut counts = keys.counts();
+                let collected: HashSet<&str> = keys.sound.iter().map(String::as_str).collect();
+                for entry in entries.iter().filter(|e| collected.contains(e.key.as_str())) {
+                    if sound_may_have_languages(&entry.display_path) {
+                        counts.localized_sounds = true;
+                    } else {
+                        counts.shared_sounds = true;
+                    }
+                }
+                counts
+            }
+        }
+    }
+
+    fn keys(&mut self, kind: ExtractKind) -> Vec<String> {
+        match self {
+            Self::Scan(scan) => scan.keys(kind),
+            Self::Collected { keys, .. } => keys.take(kind),
+        }
+    }
+}
+
+/// The Extract submenu itself. `source` is built, and so the folder is scanned, only while
+/// the submenu draws: egui runs a submenu's contents when it is open and nothing otherwise,
+/// so right-clicking a folder no longer walks the catalogue at all -- previously that scan
+/// ran on every frame the *folder's* menu was open, whether or not Extract was ever reached.
+fn folder_extract_menu<'a>(
+    ui: &mut Ui,
+    label: String,
+    include_container_tags: bool,
+    open_left: bool,
+    source: impl FnOnce() -> Extractables<'a>,
+) -> Option<BrowserAction> {
+    let contents = |ui: &mut Ui| {
+        let mut source = source();
+        let counts = source.counts();
+        folder_extract_contents(ui, &mut source, &counts, &label, include_container_tags)
+    };
+    if open_left {
+        left_opening_context_menu_submenu_button(ui, "Extract", ButtonIcon::Export, contents)
+    } else {
+        context_menu_submenu_button(ui, "Extract", ButtonIcon::Export, contents)
+    }
 }
 
 pub(super) fn folder_extract_menu_from_keys(
@@ -1963,35 +2161,93 @@ pub(super) fn folder_extract_menu_from_keys(
     include_container_tags: bool,
     open_left: bool,
 ) -> Option<BrowserAction> {
-    let contents = |ui: &mut Ui| {
-        folder_extract_contents(
-            ui,
-            entries,
-            label,
-            container_keys,
-            bitmap_keys,
-            sound_keys,
-            material_shader_keys,
-            hlsl_include_keys,
-            include_container_tags,
-        )
+    let keys = ExtractableKeys {
+        container: container_keys,
+        bitmap: bitmap_keys,
+        sound: sound_keys,
+        material_shader: material_shader_keys,
+        hlsl_include: hlsl_include_keys,
     };
-    if open_left {
-        left_opening_context_menu_submenu_button(ui, "Extract", ButtonIcon::Export, contents)
-    } else {
-        context_menu_submenu_button(ui, "Extract", ButtonIcon::Export, contents)
+    folder_extract_menu(ui, label, include_container_tags, open_left, move || {
+        Extractables::Collected { entries, keys }
+    })
+}
+
+/// The keys of every Extract item for one lazy tree node and its descendants.
+fn collect_node_extractable_keys(
+    node: &TagTreeNode,
+    entries: &[TagEntry],
+    include_container_tags: bool,
+) -> ExtractableKeys {
+    ExtractableKeys {
+        container: include_container_tags
+            .then(|| collect_container_tag_keys(node, entries))
+            .unwrap_or_default(),
+        bitmap: collect_bitmap_keys(node, entries),
+        sound: collect_sound_keys(node, entries),
+        material_shader: collect_material_shader_keys(node, entries),
+        hlsl_include: collect_hlsl_include_keys(node, entries),
     }
 }
 
+/// [`collect_node_extractable_keys`]' counterpart for a root tree, which holds entry indices
+/// rather than a folder path.
+fn collect_tree_extractable_keys(
+    tree: &TagTree,
+    entries: &[TagEntry],
+    include_container_tags: bool,
+) -> ExtractableKeys {
+    let mut keys = ExtractableKeys::default();
+    for &entry_index in &tree.entries {
+        let Some(entry) = entries.get(entry_index) else {
+            continue;
+        };
+        let mask = extractable_mask(entry, include_container_tags);
+        for kind in ExtractKind::ALL {
+            if mask & kind.bit() != 0 {
+                keys.push(kind, extract_key(entry));
+            }
+        }
+    }
+    for child in &tree.children {
+        if include_container_tags {
+            collect_container_tag_keys_into(child, entries, &mut keys.container);
+        }
+        collect_bitmap_keys_into(child, entries, &mut keys.bitmap);
+        collect_sound_keys_into(child, entries, &mut keys.sound);
+        collect_material_shader_keys_into(child, entries, &mut keys.material_shader);
+        collect_hlsl_include_keys_into(child, entries, &mut keys.hlsl_include);
+    }
+    keys
+}
+
+// How many keys the Extract paths cloned, per thread, under `cfg(test)` only: the submenu
+// shows counts, so the answer while a menu is merely open has to be zero (the audit's
+// WP04c-01).
+#[cfg(test)]
+thread_local! {
+    static EXTRACT_KEY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::app) fn extract_key_clones() -> usize {
+    EXTRACT_KEY_CLONES.with(std::cell::Cell::get)
+}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn extract_key(entry: &TagEntry) -> String {
+    #[cfg(test)]
+    EXTRACT_KEY_CLONES.with(|clones| clones.set(clones.get() + 1));
+    entry.key.clone()
+}
+
+/// What the Extract submenu offers, in the order it offers it, with the counts the scan
+/// produced. A click asks [`Extractables::keys`] for the kind it shipped.
 fn folder_extract_contents(
     ui: &mut Ui,
-    entries: &[TagEntry],
-    label: String,
-    container_keys: Vec<String>,
-    bitmap_keys: Vec<String>,
-    sound_keys: Vec<String>,
-    material_shader_keys: Vec<String>,
-    hlsl_include_keys: Vec<String>,
+    source: &mut Extractables<'_>,
+    counts: &ExtractCounts,
+    label: &str,
     include_container_tags: bool,
 ) -> Option<BrowserAction> {
     style_tag_context_menu(ui);
@@ -2017,17 +2273,12 @@ fn folder_extract_contents(
         }
         return action;
     }
-    if container_keys.is_empty()
-        && bitmap_keys.is_empty()
-        && sound_keys.is_empty()
-        && material_shader_keys.is_empty()
-        && hlsl_include_keys.is_empty()
-    {
+    if counts.is_empty() {
         ui.label(RichText::new("No Extractable Tags").color(subtle_dark()));
         return None;
     }
-    if include_container_tags && !container_keys.is_empty() {
-        let count = container_keys.len();
+    if include_container_tags && counts.container > 0 {
+        let count = counts.container;
         let response = ui
             .add_enabled_ui(count > 0, |ui| {
                 context_menu_button(ui, &format!("Extract Tags to Folder... ({count})"))
@@ -2039,14 +2290,14 @@ fn folder_extract_contents(
             );
         if response.clicked() {
             action = Some(BrowserAction::ExtractContainerFolderTags {
-                label: label.clone(),
-                keys: container_keys,
+                label: label.to_owned(),
+                keys: source.keys(ExtractKind::ContainerTags),
             });
             close_menu(ui);
         }
     }
 
-    let bitmap_count = bitmap_keys.len();
+    let bitmap_count = counts.bitmap;
     if bitmap_count > 0 {
         let bitmap_response = ui
             .add_enabled_ui(bitmap_count > 0, |ui| {
@@ -2054,7 +2305,9 @@ fn folder_extract_contents(
             })
             .inner;
         if bitmap_response.clicked() {
-            action = Some(BrowserAction::ExtractBitmapFolder(bitmap_keys.clone()));
+            action = Some(BrowserAction::ExtractBitmapFolder(
+                source.keys(ExtractKind::Bitmaps),
+            ));
             close_menu(ui);
         }
         if browser_game_keeps_bitmap_sources(ui) {
@@ -2065,23 +2318,21 @@ fn folder_extract_contents(
                 .inner
                 .on_hover_text(BITMAP_SOURCE_HOVER);
             if source_response.clicked() {
-                action = Some(BrowserAction::ExtractBitmapSourceFolder(bitmap_keys));
+                action = Some(BrowserAction::ExtractBitmapSourceFolder(
+                    source.keys(ExtractKind::Bitmaps),
+                ));
                 close_menu(ui);
             }
         }
     }
-    let sound_count = sound_keys.len();
+    let sound_count = counts.sound;
     if sound_count > 0 {
         let language = browser_sound_language(ui);
-        let sound_set: HashSet<&str> = sound_keys.iter().map(String::as_str).collect();
-        let sound_paths = || {
-            entries
-                .iter()
-                .filter(|entry| sound_set.contains(entry.key.as_str()))
-                .map(|entry| entry.display_path.as_str())
-        };
-        let has_localized_sounds = sound_paths().any(sound_may_have_languages);
-        let has_shared_sounds = sound_paths().any(|path| !sound_may_have_languages(path));
+        // The scan that counted the sounds answered these two on the way past, which is what
+        // used to be done by building a set of the sound keys and looking each one's entry
+        // up again from the catalogue.
+        let has_localized_sounds = counts.localized_sounds;
+        let has_shared_sounds = counts.shared_sounds;
         let selected_label = if has_localized_sounds {
             format!("Extract Sounds ({language}) ({sound_count})")
         } else {
@@ -2107,7 +2358,7 @@ fn folder_extract_contents(
             ));
         if sound_response.clicked() {
             action = Some(BrowserAction::ExtractSound {
-                keys: sound_keys.clone(),
+                keys: source.keys(ExtractKind::Sounds),
                 all_languages: false,
             });
             close_menu(ui);
@@ -2135,14 +2386,14 @@ fn folder_extract_contents(
         );
             if all_sound_response.clicked() {
                 action = Some(BrowserAction::ExtractSound {
-                    keys: sound_keys,
+                    keys: source.keys(ExtractKind::Sounds),
                     all_languages: true,
                 });
                 close_menu(ui);
             }
         }
     }
-    let shader_count = material_shader_keys.len();
+    let shader_count = counts.material_shader;
     if shader_count > 0 {
         let shader_response = ui
             .add_enabled_ui(shader_count > 0, |ui| {
@@ -2154,12 +2405,12 @@ fn folder_extract_contents(
             .inner;
         if shader_response.clicked() {
             action = Some(BrowserAction::ExtractMaterialShaderSourceFolder(
-                material_shader_keys,
+                source.keys(ExtractKind::MaterialShaders),
             ));
             close_menu(ui);
         }
     }
-    let hlsl_count = hlsl_include_keys.len();
+    let hlsl_count = counts.hlsl_include;
     if hlsl_count > 0 {
         let hlsl_response = ui
             .add_enabled_ui(hlsl_count > 0, |ui| {
@@ -2167,7 +2418,9 @@ fn folder_extract_contents(
             })
             .inner;
         if hlsl_response.clicked() {
-            action = Some(BrowserAction::ExtractHlslIncludeFolder(hlsl_include_keys));
+            action = Some(BrowserAction::ExtractHlslIncludeFolder(
+                source.keys(ExtractKind::HlslIncludes),
+            ));
             close_menu(ui);
         }
     }
@@ -4121,24 +4374,28 @@ mod tests {
         complete: bool,
         scanning: bool,
         entries: &[TagEntry],
-        keys: ExtractableKeys,
+        keys: (Vec<String>, Vec<String>, Vec<String>, Vec<String>, Vec<String>),
     ) -> Vec<String> {
+        let keys = ExtractableKeys {
+            container: keys.0,
+            bitmap: keys.1,
+            sound: keys.2,
+            material_shader: keys.3,
+            hlsl_include: keys.4,
+        };
         let ctx = egui::Context::default();
-        let (raw, bitmaps, sounds, shaders, includes) = keys;
         let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 set_browser_loose_source(ui, true);
                 set_browser_entries_scanning(ui, scanning);
                 set_operation_entries(ui, KitId(1), 1, entries, false, complete);
+                let mut source = Extractables::Collected { entries, keys: keys.clone() };
+                let counts = source.counts();
                 folder_extract_contents(
                     ui,
-                    entries,
-                    "Selected Items".into(),
-                    raw.clone(),
-                    bitmaps.clone(),
-                    sounds.clone(),
-                    shaders.clone(),
-                    includes.clone(),
+                    &mut source,
+                    &counts,
+                    "Selected Items",
                     false,
                 );
             });
@@ -4151,6 +4408,225 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// One entry of the fixture below, loose on disk.
+    fn fixture_entry(path: &str, group_tag: u32) -> TagEntry {
+        TagEntry {
+            key: format!("file:{path}"),
+            display_path: path.to_owned(),
+            group_tag,
+            group_name: None,
+            location: TagEntryLocation::LooseFile(PathBuf::from(format!("/ek/tags/{path}"))),
+        }
+    }
+
+    /// The Extract menu's fixture: a folder with direct children and a nested one, a
+    /// container copy, a bitmap outside the folder, sounds of both kinds, a material shader
+    /// and an HLSL include.
+    fn extract_fixture() -> Vec<TagEntry> {
+        let bitm = u32::from_be_bytes(*b"bitm");
+        let snd = u32::from_be_bytes(*b"snd!");
+        let mut entries = vec![
+            fixture_entry(r"ui\a.bitmap", bitm),
+            fixture_entry(r"ui\nested\b.bitmap", bitm),
+            fixture_entry(r"ui\sound\dialog\s.sound", snd),
+            fixture_entry(r"ui\sfx.sound", snd),
+            fixture_entry(r"ui\m.material_shader", u32::from_be_bytes(*b"msdf")),
+            fixture_entry(r"ui\i.hlsl", u32::from_be_bytes(*b"hlsl")),
+            fixture_entry(r"other\c.bitmap", bitm),
+        ];
+        entries[0].group_name = Some("bitmap".to_owned());
+        entries.push(TagEntry {
+            location: TagEntryLocation::Container {
+                container: 0,
+                rel_path: r"tags\ui\a-bitm.ubulk".to_owned(),
+            },
+            ..fixture_entry(r"ui\a.bitmap", bitm)
+        });
+        entries
+    }
+
+    /// The Extract submenu lists counts, so drawing it should not build a single key: the
+    /// keys are for whichever one item is clicked. A loose source's menu used to collect all
+    /// five lists -- a `String` clone per match -- on every frame the *folder's* menu was
+    /// open, whether or not Extract was ever reached, and in Groups mode it cloned every
+    /// whole entry of the group before filtering (the audit's WP04c-01).
+    #[test]
+    fn an_open_extract_menu_builds_no_keys_until_an_item_is_clicked() {
+        let entries = extract_fixture();
+        let scan = ExtractScan {
+            entries: &entries,
+            folder: Path::new("ui"),
+            group: None,
+            include_container_tags: true,
+        };
+        let clones = || extract_key_clones();
+        let splits = || crate::core::source::folder_splits();
+
+        // What the one-call collector found, which is what the submenu has to ship.
+        let reference = scan.all_keys();
+        let before = clones();
+        let counts = scan.counts();
+        assert_eq!(
+            clones(),
+            before,
+            "counting the folder built {} keys for a submenu that shows numbers",
+            clones() - before
+        );
+        assert_eq!(counts.container, reference.container.len());
+        assert_eq!(counts.bitmap, reference.bitmap.len());
+        assert_eq!(counts.sound, reference.sound.len());
+        assert_eq!(counts.material_shader, reference.material_shader.len());
+        assert_eq!(counts.hlsl_include, reference.hlsl_include.len());
+        assert!(
+            counts.localized_sounds && counts.shared_sounds,
+            "the fixture holds a dialogue sound and a shared one: {:?} {:?}",
+            counts.localized_sounds,
+            counts.shared_sounds
+        );
+
+        // Twenty frames of the submenu: one folder split each, and no keys.
+        let (before_splits, before_clones) = (splits(), clones());
+        for _ in 0..20 {
+            scan.counts();
+        }
+        assert_eq!(
+            splits() - before_splits,
+            20,
+            "twenty passes split the folder path {} times",
+            splits() - before_splits
+        );
+        assert_eq!(clones(), before_clones, "a counting pass built keys");
+
+        // A click builds exactly the one kind it ships.
+        for kind in ExtractKind::ALL {
+            let before = clones();
+            let keys = scan.keys(kind);
+            let reference = match kind {
+                ExtractKind::ContainerTags => &reference.container,
+                ExtractKind::Bitmaps => &reference.bitmap,
+                ExtractKind::Sounds => &reference.sound,
+                ExtractKind::MaterialShaders => &reference.material_shader,
+                ExtractKind::HlslIncludes => &reference.hlsl_include,
+            };
+            assert_eq!(&keys, reference, "{kind:?} ships what the collector found");
+            assert_eq!(
+                clones() - before,
+                keys.len(),
+                "collecting {kind:?} built {} keys to hand out {}",
+                clones() - before,
+                keys.len()
+            );
+        }
+    }
+
+    /// Groups mode compares a node's type label per catalogue entry: the same entries as
+    /// comparing built labels, without building one, and without copying the entries.
+    #[test]
+    fn a_groups_mode_extract_menu_compares_labels_without_building_them() {
+        let mut entries = extract_fixture();
+        entries.push(fixture_entry(r"ui\rifle.weapon", u32::from_be_bytes(*b"wpn ")));
+        let label = crate::core::source::group_tree_label(&entries[0]);
+        let scan = ExtractScan {
+            entries: &entries,
+            folder: Path::new(""),
+            group: Some(&label),
+            include_container_tags: false,
+        };
+        let expected: Vec<String> = entries
+            .iter()
+            .filter(|entry| crate::core::source::group_tree_label(entry) == label)
+            .filter(|entry| is_bitmap_tag(entry))
+            .map(|entry| entry.key.clone())
+            .collect();
+        assert!(
+            !expected.is_empty(),
+            "the fixture holds an entry in the group the node names"
+        );
+
+        let labels = crate::core::source::group_label_builds();
+        let clones = extract_key_clones();
+        let counts = scan.counts();
+        assert_eq!(
+            crate::core::source::group_label_builds(),
+            labels,
+            "counting a group's entries built {} labels to compare against the one it is \
+             looking for",
+            crate::core::source::group_label_builds() - labels
+        );
+        assert_eq!(extract_key_clones(), clones, "counting built keys");
+        let keys = scan.keys(ExtractKind::Bitmaps);
+        assert_eq!(keys, expected, "the group's bitmaps, matched in place");
+        assert_eq!(counts.bitmap, expected.len(), "and counted the same way");
+        // The weapon in the same folder is not in this group, and says so.
+        assert_eq!(counts.sound, 0, "the group is the node's own");
+    }
+
+    /// Drawing a folder's Extract *button*, with its submenu closed -- which is every frame
+    /// the folder's own menu is open -- must not touch the catalogue at all.
+    #[test]
+    fn a_closed_extract_submenu_walks_no_entries() {
+        let entries = extract_fixture();
+        let node = TagTreeNode {
+            label: "ui".to_owned(),
+            rel_path: PathBuf::from("ui"),
+            ..TagTreeNode::default()
+        };
+        let ctx = egui::Context::default();
+        let (before_clone, before_split) = (extract_key_clones(), crate::core::source::folder_splits());
+        let before_label = crate::core::source::group_label_builds();
+        let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                set_browser_loose_source(ui, true);
+                set_browser_entries_scanning(ui, false);
+                set_operation_entries(ui, KitId(1), 1, &entries, false, true);
+                folder_extract_menu_button(ui, &node, &entries, true, false);
+            });
+        });
+        let texts: Vec<String> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            texts.iter().any(|text| text.trim() == "Extract"),
+            "the Extract button was not painted, so the counts below prove nothing: {texts:?}"
+        );
+        assert_eq!(
+            extract_key_clones() - before_clone,
+            0,
+            "one frame with the folder menu open built {} catalogue keys",
+            extract_key_clones() - before_clone
+        );
+        assert_eq!(
+            crate::core::source::folder_splits() - before_split,
+            0,
+            "and split the folder path {} times: the catalogue was scanned although Extract \
+             was never opened",
+            crate::core::source::folder_splits() - before_split
+        );
+        assert_eq!(crate::core::source::group_label_builds() - before_label, 0);
+
+        // The counters do move once the submenu draws and an item is clicked.
+        let scan = ExtractScan {
+            entries: &entries,
+            folder: Path::new("ui"),
+            group: None,
+            include_container_tags: true,
+        };
+        let before = extract_key_clones();
+        let keys = scan.keys(ExtractKind::Bitmaps);
+        assert!(
+            !keys.is_empty() && extract_key_clones() - before == keys.len(),
+            "the key counter does not count the click it is meant to count"
+        );
+        let before = crate::core::source::folder_splits();
+        scan.counts();
+        assert_eq!(crate::core::source::folder_splits() - before, 1);
     }
 
     #[test]

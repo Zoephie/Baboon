@@ -224,8 +224,31 @@ fn build_group_tree_from_indices(
     }
 }
 
+// How many whole group labels were built, per thread, under `cfg(test)` only: the
+// Groups-mode Extract menu compares a label per catalogue entry, per frame its menu is
+// open, and comparing without building is what that counter is for (the audit's WP04c-01).
+#[cfg(test)]
+thread_local! {
+    static GROUP_LABEL_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn group_label_builds() -> usize {
+    GROUP_LABEL_BUILDS.with(std::cell::Cell::get)
+}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn note_group_label_build() {
+    #[cfg(test)]
+    GROUP_LABEL_BUILDS.with(|builds| builds.set(builds.get() + 1));
+}
+
 /// The Groups-view node an entry is filed under, e.g. `bitmap bitm`.
+///
+/// This builds two or three `String`s. A caller that only wants to know whether an entry is
+/// filed under a given label should use [`entry_in_group_label`] instead.
 pub fn group_tree_label(entry: &TagEntry) -> String {
+    note_group_label_build();
     let fourcc = format_group_tag(entry.group_tag);
     let group = friendly_group_name(entry.group_tag, entry.group_name.as_deref(), &fourcc);
     if group == fourcc {
@@ -233,6 +256,44 @@ pub fn group_tree_label(entry: &TagEntry) -> String {
     } else {
         format!("{group} {fourcc}")
     }
+}
+
+/// Whether [`group_tree_label`] would say `label` for this entry, without building the
+/// label: the same cascade the tree used to file the entry follows -- the tag's own name
+/// unless it only restates the fourcc, then the engine's table, then the fourcc itself --
+/// and compares the pieces against `label` instead of formatting them into a `String` per
+/// entry. That per-entry `String` was the Groups-mode Extract menu's cost: the whole
+/// catalogue, every frame the menu stayed open (the audit's WP04c-01).
+///
+/// Equal to `group_tree_label(entry) == label`, including for a group name that differs
+/// from its fourcc only in letter case (which the engine's own name for the group replaces,
+/// because `friendly_group_name` skips it) and for a fourcc that is not valid UTF-8 (which
+/// `format_group_tag` turns into replacement characters, and which is answered by asking it).
+pub fn entry_in_group_label(entry: &TagEntry, label: &str) -> bool {
+    let bytes = entry.group_tag.to_be_bytes();
+    let trimmed = bytes.len()
+        - bytes
+            .iter()
+            .rev()
+            .take_while(|byte| **byte == b'\0' || **byte == b' ')
+            .count();
+    let Ok(fourcc) = std::str::from_utf8(&bytes[..trimmed]) else {
+        return group_tree_label(entry) == label;
+    };
+    let name = match entry.group_name.as_deref() {
+        Some(indexed) if !indexed.eq_ignore_ascii_case(fourcc) => indexed,
+        _ => fallback_group_name(entry.group_tag).unwrap_or(fourcc),
+    };
+    if name == fourcc {
+        return label == fourcc;
+    }
+    // The two-word form, compared by length and byte ranges so nothing is formatted:
+    // `label` must be `name`, a space, then `fourcc`, with nothing left over.
+    let label = label.as_bytes();
+    label.len() == name.len() + 1 + fourcc.len()
+        && label.starts_with(name.as_bytes())
+        && label[name.len()] == b' '
+        && &label[name.len() + 1..] == fourcc.as_bytes()
 }
 
 fn friendly_group_name(group_tag: u32, indexed_name: Option<&str>, fourcc: &str) -> String {
@@ -901,6 +962,68 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     /// Which file errors a scan passes over. Anything else still fails it.
+    /// `entry_in_group_label` is `group_tree_label(entry) == label`, without the label.
+    /// Every way the two-word form can be got wrong, in both directions: a group whose
+    /// indexed name only restates its fourcc in other case (the engine's own name replaces
+    /// it), a group with no name anywhere, a name equal to the fourcc, a short tag padded
+    /// with spaces, and a label that belongs to some other entry.
+    #[test]
+    fn a_group_label_is_matched_without_building_it() {
+        let case = |tag: &[u8; 4], name: Option<&str>| TagEntry {
+            key: "file:x".to_owned(),
+            display_path: r"ui\x.bitmap".to_owned(),
+            group_tag: u32::from_be_bytes(*tag),
+            group_name: name.map(str::to_owned),
+            location: TagEntryLocation::LooseFile(std::path::PathBuf::from("/ek/tags/x")),
+        };
+        let cases: [(&[u8; 4], Option<&str>); 8] = [
+            (b"bitm", Some("bitmap")),
+            (b"bitm", Some("Bit Map")),
+            (b"bitm", Some("BITM")),
+            (b"bitm", Some("bitm")),
+            (b"bitm", None),
+            (b"zzzz", None),
+            (b"zzzz", Some("zzzz")),
+            (b"mo  ", Some("model")),
+        ];
+        for (tag, name) in cases {
+            let entry = case(tag, name);
+            let built = group_tree_label(&entry);
+            assert!(
+                entry_in_group_label(&entry, &built),
+                "`{built:?}` is the label this entry is filed under, and the in-place test \
+                 said no"
+            );
+            let fourcc = format_group_tag(u32::from_be_bytes(*tag));
+            for wrong in [
+                "bitmap bitm".to_owned(),
+                fourcc.clone(),
+                format!("{fourcc} {fourcc}"),
+                built.chars().rev().collect(),
+                format!("{built} "),
+                String::new(),
+                "ünïcode group".to_owned(),
+            ] {
+                if wrong == built {
+                    continue;
+                }
+                assert!(
+                    !entry_in_group_label(&entry, &wrong),
+                    "`{wrong:?}` is not this entry's label, and the in-place test said yes"
+                );
+            }
+        }
+        // A name with multi-byte characters, compared as bytes.
+        let entry = case(b"grp1", Some("ünïcode group"));
+        assert!(entry_in_group_label(&entry, &group_tree_label(&entry)));
+        assert!(!entry_in_group_label(&entry, "unicode group"));
+        // A fourcc that is not valid UTF-8 is a broken index; `format_group_tag` puts
+        // replacement characters in it, and this asks that rather than guessing.
+        let broken = case(&[0xFF, 0xFE, b'x', b' '], Some("broken"));
+        assert!(entry_in_group_label(&broken, &group_tree_label(&broken)));
+        assert!(!entry_in_group_label(&broken, "broken \u{FFFD}"));
+    }
+
     #[test]
     fn a_scan_skips_missing_unreadable_and_held_files_only() {
         use std::io::{Error, ErrorKind};
