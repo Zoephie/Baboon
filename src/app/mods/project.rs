@@ -371,6 +371,13 @@ pub(in crate::app) struct ActiveCampaignProject {
     /// source mounts, which can be before the names and container templates the
     /// entry needs are loaded.
     pub(in crate::app) pending_new_overlays: Vec<CampaignProjectOverlay>,
+    /// Whether this workspace may write its recovery file.
+    ///
+    /// `false` in exactly one case: a file was sitting at the autosave path,
+    /// could not be read, and could not be moved aside either. Writing then would
+    /// replace bytes nobody has in memory, so autosave stays off for this kit
+    /// until the file is fixed or the user deletes it.
+    pub(in crate::app) recovery_writable: bool,
 }
 
 impl ActiveCampaignProject {
@@ -392,6 +399,7 @@ impl ActiveCampaignProject {
             write_lock: Arc::new(Mutex::new(())),
             latest_write_revision: Arc::new(AtomicU64::new(0)),
             pending_new_overlays: Vec::new(),
+            recovery_writable: true,
         }
     }
 
@@ -453,6 +461,7 @@ impl ActiveCampaignProject {
                 .filter(|overlay| overlay.kind == CampaignProjectTagKind::New)
                 .cloned()
                 .collect(),
+            recovery_writable: true,
         }
     }
 
@@ -486,6 +495,68 @@ pub(in crate::app) struct PendingCampaignProject {
 /// two files rather than overwriting each other, and so a kit finds its own
 /// recovery again on the next launch. `None` keeps the original unqualified
 /// name for a kit with no source path to key on.
+/// What became of a recovery file that could not be adopted.
+#[derive(Debug)]
+enum SetAside {
+    /// Nothing was at the path, so there is nothing to preserve.
+    Nothing,
+    /// The bytes are safe at this path, which is no longer the autosave target.
+    Moved(PathBuf),
+    /// The file could not be read *and* could not be moved, so the autosave path
+    /// is now off limits: overwriting it is exactly the loss this exists to stop.
+    Blocked,
+}
+
+/// Move a recovery file that this workspace could not adopt out of the autosave
+/// target's way.
+///
+/// That file is the only copy of a stashed new tag and of every change the user
+/// has not exported. When it could not be read — a newer version, a locked
+/// database, one row from a schema this build does not know — the workspace used
+/// to start empty, and the first autosave, about 0.75 s later, replaced every
+/// stashed edit with nothing. Renaming it aside keeps the bytes, lets the session
+/// go on saving normally, and tells the user where to find them; a rename that
+/// fails means the directory will not accept our writes either, so `Blocked`
+/// turns autosave off rather than gamble.
+fn set_recovery_file_aside(path: &Path, now: f64) -> SetAside {
+    if !path.is_file() {
+        return SetAside::Nothing;
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("campaign-recovery.baboon-project");
+    let (stem, extension) = match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => (stem.to_owned(), format!(".{ext}")),
+        _ => (name.to_owned(), String::new()),
+    };
+    let stamp = now.max(0.0) as i64;
+    // A file set aside twice in the same second must not overwrite the first one.
+    for attempt in 0..1000 {
+        let suffix = if attempt == 0 {
+            String::new()
+        } else {
+            format!("-{attempt}")
+        };
+        let candidate =
+            path.with_file_name(format!("{stem}-unreadable-{stamp}{suffix}{extension}"));
+        // A name already taken means another file was set aside in the same
+        // second, and its bytes are nobody's to throw away. On Windows `rename`
+        // refuses one; on unix it *replaces* the destination, so the name has to
+        // be stepped around before asking. Anything else is the directory saying
+        // no, and a different name will not go better.
+        if candidate.try_exists().unwrap_or(true) {
+            continue;
+        }
+        match std::fs::rename(path, &candidate) {
+            Ok(()) => return SetAside::Moved(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return SetAside::Blocked,
+        }
+    }
+    SetAside::Blocked
+}
+
 pub(in crate::app) fn campaign_recovery_path(source_root: Option<&Path>) -> PathBuf {
     let Some(root) = source_root else {
         return crate::core::storage::data_path("campaign_evolved_recovery.baboon");
@@ -1340,6 +1411,7 @@ impl Baboon {
         // a second of the source mounting, overwrote everything stashed in
         // earlier sessions. Only a session restore or File > Open Baboon
         // Project ever read one back.
+        let mut recovery_writable = true;
         let restored = match load_campaign_project_upgrading(&path) {
             // A snapshot recorded for a different source would mean a hash
             // collision; ignore it rather than serve one install's edits to
@@ -1351,7 +1423,33 @@ impl Baboon {
             {
                 Some((snapshot, upgraded))
             }
-            _ => None,
+            // Everything else is a file we could not adopt, and it holds this
+            // source's stashed edits. Starting fresh used to be the same as
+            // deleting them: the first autosave replaced the file wholesale.
+            outcome => {
+                let reason = match outcome {
+                    Ok(_) => "it records a different source".to_owned(),
+                    Err(error) => error,
+                };
+                match set_recovery_file_aside(&path, now) {
+                    SetAside::Nothing => None,
+                    SetAside::Moved(kept) => {
+                        self.model.status = format!(
+                            "Could not read this workspace's stashed edits ({reason}). They are kept at {}, and nothing will overwrite that file.",
+                            kept.display()
+                        );
+                        None
+                    }
+                    SetAside::Blocked => {
+                        recovery_writable = false;
+                        self.model.status = format!(
+                            "Could not read the stashed edits at {}, and could not move that file aside: autosave is off for this workspace until it is repaired or deleted.",
+                            path.display()
+                        );
+                        None
+                    }
+                }
+            }
         };
         self.model.kits[kit].project.active = Some(match &restored {
             // The file still holds an older version's rows: the first save
@@ -1364,6 +1462,9 @@ impl Baboon {
             Some((snapshot, false)) => ActiveCampaignProject::adopted(path, snapshot, now),
             None => ActiveCampaignProject::fresh(path, now),
         });
+        if let Some(project) = self.model.kits[kit].project.active.as_mut() {
+            project.recovery_writable = recovery_writable;
+        }
         let restored = restored.map(|(snapshot, _)| snapshot);
         // Folders the user made last session. Nothing else brings them back:
         // they are not in any pak, so the mount cannot re-derive them.
@@ -1805,6 +1906,18 @@ impl Baboon {
                 project.next_autosave_at = now + CAMPAIGN_PROJECT_AUTOSAVE_SECS;
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(750));
+            return;
+        }
+        // A recovery file that is unreadable and unmovable holds bytes nobody has
+        // in memory; every write would be a deletion, so none is attempted. The
+        // wait is not re-armed short: this only clears when the kit's project is
+        // adopted again, which happens on the next source load.
+        if due
+            && self.model.kits[kit]
+                .project.active
+                .as_ref()
+                .is_some_and(|project| !project.recovery_writable)
+        {
             return;
         }
         if due {
@@ -4316,4 +4429,168 @@ mod tests {
             _ => panic!("a copy without its source must not be restored"),
         }
     }
+    /// A unique path shaped like a recovery file, so concurrent tests cannot
+    /// collide on it.
+    fn recovery_path(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            // Named the way `campaign_recovery_path` names it, so the assertions
+            // about what survives are about a real recovery file.
+            "{CAMPAIGN_RECOVERY_STEM}-{label}-{}-{}.baboon",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos(),
+        ))
+    }
+
+    /// What the app used to do with a recovery file it could not read: treat it as
+    /// absent, so the first autosave replaced the only copy of the user's stashed
+    /// edits. Now the bytes are moved out of the autosave target's way first, and
+    /// the path is left free for the new session.
+    #[test]
+    fn a_recovery_file_that_cannot_be_read_is_kept_rather_than_replaced() {
+        let path = recovery_path("unreadable");
+        let stashed = b"every stashed edit in this workspace";
+        fs::write(&path, stashed).unwrap();
+
+        // The loader really does fail on it, which is the branch that used to
+        // collapse into "no recovery file".
+        assert!(
+            load_campaign_project_upgrading(&path).is_err(),
+            "a file of junk loaded cleanly"
+        );
+
+        let kept = match set_recovery_file_aside(&path, 1_700_000_000.0) {
+            SetAside::Moved(kept) => kept,
+            other => panic!("a readable-path file was {other:?}"),
+        };
+
+        assert!(!path.exists(), "the autosave target still holds the old bytes");
+        assert_eq!(fs::read(&kept).unwrap(), stashed, "the bytes were not kept");
+        let _ = fs::remove_file(&kept);
+    }
+
+    /// Two failures in the same second must not stack onto one file: the second
+    /// set-aside would delete the first one's preserved edits.
+    #[test]
+    fn a_second_unreadable_recovery_file_does_not_clobber_the_first() {
+        let path = recovery_path("twice");
+        fs::write(&path, b"second").unwrap();
+        let first = match set_recovery_file_aside(&path, 1_700_000_000.0) {
+            SetAside::Moved(kept) => kept,
+            other => panic!("{other:?}"),
+        };
+        fs::write(&path, b"first").unwrap();
+        let second = match set_recovery_file_aside(&path, 1_700_000_000.0) {
+            SetAside::Moved(kept) => kept,
+            other => panic!("{other:?}"),
+        };
+
+        assert_ne!(first, second, "both were set aside to the same name");
+        assert_eq!(fs::read(&first).unwrap(), b"second");
+        assert_eq!(fs::read(&second).unwrap(), b"first");
+        let _ = fs::remove_file(&first);
+        let _ = fs::remove_file(&second);
+    }
+
+    /// Nothing at the path is the ordinary case — a first session — and it is not
+    /// a loss: autosave must stay on.
+    #[test]
+    fn an_absent_recovery_file_is_nothing_to_preserve() {
+        assert!(matches!(
+            set_recovery_file_aside(&recovery_path("absent"), 1.0),
+            SetAside::Nothing
+        ));
+    }
+
+    /// The finding's own scenario, end to end: a recovery file written by a newer
+    /// Baboon loads as an error, and the workspace that cannot read it must still
+    /// not lose it. The bytes go to a sibling with the same prefix, which
+    /// `is_campaign_recovery_file` already recognises as Baboon's own, so it is
+    /// never offered as a project file in the meantime.
+    #[test]
+    fn a_recovery_file_from_a_newer_version_is_preserved_not_replaced() {
+        let path = recovery_path("newer");
+        let snapshot = snapshot_of(vec![overlay("a", b"the only copy")]);
+        save_campaign_project(&path, &snapshot, None, ProjectScope::Session).unwrap();
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection
+                .execute("UPDATE project SET version = 99 WHERE id = 1", [])
+                .unwrap();
+        }
+
+        let error = load_campaign_project_upgrading(&path)
+            .err()
+            .expect("a version this build does not know loads anyway");
+        assert!(error.contains("version"), "{error}");
+
+        let kept = match set_recovery_file_aside(&path, 2.0) {
+            SetAside::Moved(kept) => kept,
+            other => panic!("{other:?}"),
+        };
+        assert!(is_campaign_recovery_file(&kept), "{kept:?} lost its identity");
+        let reopened = Connection::open(&kept).unwrap();
+        let rows: i64 = reopened
+            .query_row("SELECT COUNT(*) FROM overlays", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "the preserved file is missing its stashed overlay");
+
+        let _ = fs::remove_file(&kept);
+    }
+
+    /// The one case where moving the file aside is impossible — the directory
+    /// will not take a rename — and the answer is to stop writing, not to gamble:
+    /// `Blocked` is what turns this workspace's autosave off.
+    // The mode bits are a unix idea; on Windows the same experiment needs a
+    // read-only file attribute, which is not what this path is about.
+    #[cfg(unix)]
+    #[test]
+    fn a_recovery_file_that_cannot_be_moved_shuts_autosave_rather_than_writing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "baboon-recovery-locked-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("campaign_evolved_recovery-locked.baboon");
+        fs::write(&path, b"stashed edits").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+
+        let outcome = set_recovery_file_aside(&path, 1.0);
+        let unwritable = std::fs::rename(&path, dir.join("moved-aside.baboon")).is_err();
+        // Restore the mode before asserting, so a failure never leaves a
+        // read-only directory in the temp folder for the next run to trip on.
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        if !unwritable {
+            // Running as root, or a file system that ignores the mode: there is
+            // nothing here to check. The rename the protection relies on is
+            // impossible to make fail.
+            eprintln!("directory was writable despite mode 0500; skipping");
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+
+        assert!(matches!(outcome, SetAside::Blocked), "{outcome:?}");
+        assert_eq!(fs::read(&path).unwrap(), b"stashed edits", "the file was touched");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A file that can be read *and* adopted is left exactly where it is: the
+    /// protection must not become a habit of moving live files.
+    #[test]
+    fn an_adoptable_recovery_file_is_left_alone() {
+        let path = recovery_path("readable");
+        let snapshot = snapshot_of(vec![overlay("a", b"kept")]);
+        save_campaign_project(&path, &snapshot, None, ProjectScope::Session).unwrap();
+
+        let (loaded, _) = load_campaign_project_upgrading(&path).expect("a file this wrote loads");
+
+        assert_eq!(loaded.overlays.len(), 1);
+        assert!(path.is_file(), "an adopted file was moved");
+        let _ = fs::remove_file(&path);
+    }
+
 }
+
