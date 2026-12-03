@@ -803,10 +803,10 @@ impl ParticleField {
     /// Run everything up to `time`, a frame at a time as `effects_frame_advance`
     /// runs the particle systems. A new field starts a pre-roll short, so a
     /// held pose has particles in flight from its first frame.
-    pub(crate) fn advance(
+    pub(crate) fn advance<'v>(
         &mut self,
         systems: &[Arc<ParticleSystem>],
-        values: impl Fn(u8) -> Option<FunctionValues>,
+        values: impl Fn(u8) -> Option<&'v FunctionValues>,
         onsets: &mut EffectOnsets,
         bones: Option<&[[f32; 4]]>,
         eye: [f32; 3],
@@ -833,7 +833,7 @@ impl ParticleField {
             .iter()
             .map(|system| {
                 let scope = values(system.object);
-                onsets.of(system.object, &system.scale_by, scope.as_ref(), time)
+                onsets.of(system.object, &system.scale_by, scope, time)
             })
             .collect();
         for dt in frame_steps(now, time) {
@@ -907,7 +907,7 @@ impl ParticleField {
                 }
                 let scope = values(system.object);
                 let onset = onset_of[index];
-                let state = system_state_stepped(system, scope.as_ref(), now, dt, onset);
+                let state = system_state_stepped(system, scope, now, dt, onset);
                 let (origin, axes) = location(system, bones);
                 let state = with_lod(system, state, origin, eye);
                 let (running, tracks) = (&mut self.running[index], &mut self.tracks[index]);

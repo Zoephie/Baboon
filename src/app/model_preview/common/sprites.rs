@@ -187,7 +187,7 @@ pub(in crate::app::model_preview) fn advance_sprite_simulations(
     let simulations = &mut uploaded.simulations;
     if !frame.preview.particles.is_empty() {
         let systems = &frame.preview.particles;
-        let values = |object: u8| frame.function_values_of_object(object).cloned();
+        let values = |object: u8| frame.function_values_of_object(object);
         // The grid, or under the object if that hangs below it.
         let lowest = frame
             .preview
@@ -206,7 +206,7 @@ pub(in crate::app::model_preview) fn advance_sprite_simulations(
         );
     }
     if !frame.preview.gen3.cheap_emitters.is_empty() {
-        let values = |object: u8| frame.function_values_of_object(object).cloned();
+        let values = |object: u8| frame.function_values_of_object(object);
         let (emitters, shown) = (
             &frame.preview.gen3.cheap_emitters,
             frame
@@ -224,7 +224,7 @@ pub(in crate::app::model_preview) fn advance_sprite_simulations(
         );
     }
     if !frame.preview.gen3.strips.is_empty() {
-        let values = |object: u8| frame.function_values_of_object(object).cloned();
+        let values = |object: u8| frame.function_values_of_object(object);
         let (systems, particles) = (&frame.preview.particles, &simulations.particles);
         let tracks =
             |strip: &std::sync::Arc<gen3::effects::strips::Gen3StripAt>| -> Vec<(u64, [f32; 3])> {

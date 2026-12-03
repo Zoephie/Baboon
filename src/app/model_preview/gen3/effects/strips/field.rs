@@ -18,10 +18,10 @@ pub(crate) struct Gen3StripField {
 
 impl Gen3StripField {
     /// Run contrails up to `time`, with their locations where `bones` has them.
-    pub(crate) fn advance(
+    pub(crate) fn advance<'v>(
         &mut self,
         strips: &[Arc<Gen3StripAt>],
-        values: impl Fn(u8) -> Option<FunctionValues>,
+        values: impl Fn(u8) -> Option<&'v FunctionValues>,
         onsets: &mut EffectOnsets,
         tracks: impl Fn(&Arc<Gen3StripAt>) -> Vec<(u64, [f32; 3])>,
         bones: Option<&[[f32; 4]]>,
@@ -88,8 +88,8 @@ impl Gen3StripField {
                 dot(moved, moved).sqrt() / dt
             });
             let values = values(strip.object);
-            let onset = onsets.of(strip.object, &strip.scale_by, values.as_ref(), time);
-            let state = strip.state(values.as_ref(), time, onset);
+            let onset = onsets.of(strip.object, &strip.scale_by, values, time);
+            let state = strip.state(values, time, onset);
             if let Some(state) = state {
                 let state = StripState {
                     speed: running.speed,

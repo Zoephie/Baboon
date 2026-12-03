@@ -114,7 +114,7 @@ impl Dx9Game for H2Game {
         } = *cx;
         let camera = &frame.camera;
         let h2 = self.slots.of(slot, uploads);
-        let values = |object: u8| frame.function_values_of_object(object).cloned();
+        let values = |object: u8| frame.function_values_of_object(object);
         h2.contrails
             .advance(&frame.preview.h2.contrails, values, bones, frame.time);
         unsafe {

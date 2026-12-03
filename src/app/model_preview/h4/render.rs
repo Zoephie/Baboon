@@ -262,7 +262,7 @@ impl Gen3Game for H4Game {
             .iter()
             .any(|tracer| tracer.trails())
         {
-            let values = |object: u8| frame.function_values_of_object(object).cloned();
+            let values = |object: u8| frame.function_values_of_object(object);
             let tracers = &frame.preview.h4.tracers;
             h4.trails.advance(
                 tracers,

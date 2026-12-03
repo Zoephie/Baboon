@@ -62,11 +62,11 @@ impl CheapField {
     /// those under hidden regions), then `s_cheap_particle_system::update`'s
     /// `update_particles` and `spawn_particles`. A new field starts a
     /// pre-roll short, so a held pose has particles in flight.
-    pub(crate) fn advance(
+    pub(crate) fn advance<'v>(
         &mut self,
         emitters: &[CheapEmitterAt],
         shown: &[bool],
-        values: impl Fn(u8) -> Option<FunctionValues>,
+        values: impl Fn(u8) -> Option<&'v FunctionValues>,
         onsets: &mut EffectOnsets,
         bones: Option<&[[f32; 4]]>,
         eye: [f32; 3],
@@ -81,13 +81,14 @@ impl CheapField {
         };
         let library = Arc::clone(first.library());
         let mut now = resume_point(now, time, PRE_ROLL);
-        let scopes: Vec<Option<FunctionValues>> =
+        // Borrowed, per emitter: the frame owns these maps and outlives the step.
+        let scopes: Vec<Option<&FunctionValues>> =
             emitters.iter().map(|at| values(at.object)).collect();
         // By the frame's clock, which the steps trail.
         let onset_of: Vec<f32> = emitters
             .iter()
             .zip(&scopes)
-            .map(|(at, scope)| onsets.of(at.object, &at.scale_by, scope.as_ref(), time))
+            .map(|(at, scope)| onsets.of(at.object, &at.scale_by, *scope, time))
             .collect();
         for dt in frame_steps(now, time) {
             now += dt;
@@ -97,7 +98,7 @@ impl CheapField {
                     continue;
                 }
                 let Some(mut submission) =
-                    at.submission(scopes[index].as_ref(), bones, eye, now, onset_of[index])
+                    at.submission(scopes[index], bones, eye, now, onset_of[index])
                 else {
                     continue;
                 };
@@ -114,7 +115,7 @@ impl CheapField {
                 self.spawn(
                     &emitters[index],
                     &submission,
-                    scopes[index].as_ref(),
+                    scopes[index],
                     now,
                     dt,
                     index,

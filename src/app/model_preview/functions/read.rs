@@ -11,6 +11,30 @@ pub(crate) type FunctionInputs = HashMap<(u64, String), f32>;
 /// Every name an object answers to this frame.
 pub(crate) type FunctionValues = HashMap<String, f32>;
 
+// How many function-value maps were copied out of a frame, per thread, under `cfg(test)`
+// only. The preview's steps read them by reference now (the audit's WP13a-03), so the answer
+// for a frame has to be zero, and this is what a test asserts does not move.
+#[cfg(test)]
+thread_local! {
+    static FUNCTION_VALUE_COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn function_value_copies() -> usize {
+    FUNCTION_VALUE_COPIES.with(std::cell::Cell::get)
+}
+
+/// `Option::cloned`, counted -- the shape a step used to take on every frame: once per
+/// particle system, per emitter list, per strip field, keys allocated each time. Nothing on
+/// a draw path should call it; a caller that truly has to hold a map past the frame it read
+/// it in can, and the tests that assert the frames are quiet name this as the thing that
+/// would make them not quiet.
+#[cfg(test)]
+pub(crate) fn copied_function_values(values: Option<&FunctionValues>) -> Option<FunctionValues> {
+    FUNCTION_VALUE_COPIES.with(|copies| copies.set(copies.get() + 1));
+    values.cloned()
+}
+
 /// What an object's type exports to its functions, where its game says
 /// (only Halo 2's are known).
 pub(in crate::app::model_preview) trait TypeExporter:

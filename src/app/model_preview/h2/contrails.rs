@@ -376,10 +376,10 @@ pub(crate) struct H2ContrailField {
 }
 
 impl H2ContrailField {
-    pub(crate) fn advance(
+    pub(crate) fn advance<'v>(
         &mut self,
         contrails: &[H2ContrailAt],
-        values: impl Fn(u8) -> Option<FunctionValues>,
+        values: impl Fn(u8) -> Option<&'v FunctionValues>,
         bones: Option<&[[f32; 4]]>,
         time: f32,
     ) {
@@ -400,7 +400,7 @@ impl H2ContrailField {
                 let scale = if contrail.scale_by.is_empty() {
                     1.0
                 } else {
-                    attachment_value(&contrail.scale_by, values(contrail.object).as_ref())
+                    attachment_value(&contrail.scale_by, values(contrail.object))
                 };
                 if scale > 0.0 {
                     running.owed += contrail.rate * step;

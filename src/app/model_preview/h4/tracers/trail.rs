@@ -261,10 +261,10 @@ impl H4TracerField {
     /// Run the trailing tracers up to `time`, their locations where `bones`
     /// has them: `PulseAll`, then each one's update.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn advance(
+    pub(crate) fn advance<'v>(
         &mut self,
         tracers: &[H4TracerAt],
-        values: impl Fn(u8) -> Option<FunctionValues>,
+        values: impl Fn(u8) -> Option<&'v FunctionValues>,
         onsets: &mut EffectOnsets,
         bones: Option<&[[f32; 4]]>,
         eye: [f32; 3],
@@ -299,10 +299,10 @@ impl H4TracerField {
                 length(std::array::from_fn(|axis| last[axis] - at[axis])) / dt
             });
             let values = values(tracer.object);
-            let onset = onsets.of(tracer.object, &tracer.scale_by, values.as_ref(), time);
+            let onset = onsets.of(tracer.object, &tracer.scale_by, values, time);
             let TracerFrame {
                 mut state, live, ..
-            } = tracer.frame(values.as_ref(), at, eye, time, onset);
+            } = tracer.frame(values, at, eye, time, onset);
             state.speed = running.speed;
             state.length = running.length;
             if live {

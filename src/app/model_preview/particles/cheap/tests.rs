@@ -616,6 +616,109 @@ fn only_an_event_with_a_duration_submits_and_scales_as_asked() {
     );
 }
 
+/// The preview's steps read a tag's function values through the frame that owns them. They
+/// used to copy the map -- once per emitter list, once per particle system, once per strip
+/// field, every frame, keys and all (the audit's WP13a-03). This is the cheap emitter's share
+/// of that, and the two claims about it: a step allocates no map, and borrowing the frame's
+/// instead of copying it computes exactly what the copy used to.
+#[test]
+fn a_cheap_step_reads_the_function_values_without_copying_them() {
+    use crate::app::model_preview::functions::{
+        copied_function_values, function_value_copies, FunctionValues,
+    };
+
+    let mut one = emitter(
+        definition(library(vec![kind(0.0, 0.0, 0.0)], [0.0; 4])),
+        times(0.0, 100.0),
+    );
+    one.scale_by = "speed".to_owned();
+    // `A scales values`: without this the emitter reads the map and multiplies by 1.0, and a
+    // test that compares two maps would be comparing nothing.
+    one.scaled = true;
+    let all = vec![one];
+    let mut values = FunctionValues::new();
+    values.insert("speed".to_owned(), 2.0);
+
+    /// What the field holds, as far as a scale can reach it.
+    fn places(field: &CheapField) -> Vec<([f32; 3], [f32; 3], [i8; 4])> {
+        field
+            .particles
+            .iter()
+            .map(|p| (p.position, p.velocity, p.parameters))
+            .collect()
+    }
+
+    // Twenty frames, reading through the reference the step now asks for.
+    let mut field = CheapField::fresh(1);
+    field.time = Some(0.0);
+    let mut onsets = EffectOnsets::default();
+    let before = function_value_copies();
+    for frame in 1..=20 {
+        field.advance(
+            &all,
+            &[],
+            |object| (object == 0).then_some(&values),
+            &mut onsets,
+            None,
+            [0.0; 3],
+            frame as f32 / 60.0,
+        );
+    }
+    let copies = function_value_copies() - before;
+    assert_eq!(
+        copies,
+        0,
+        "twenty frames of one emitter list copied {} function-value maps",
+        copies
+    );
+    assert!(
+        live(&field) > 0 && !places(&field).is_empty(),
+        "the fixture does not spawn, so the count above measures a step that ran nothing"
+    );
+
+    // The counter does count: twenty copies is what a frame of this list used to build, and
+    // the only way to ask for one now is not through `advance` -- handing it a closure that
+    // returns an owned map is a type error, which is why the shape cannot come back.
+    let before = function_value_copies();
+    for _ in 0..20 {
+        copied_function_values((true).then_some(&values));
+    }
+    assert_eq!(
+        function_value_copies() - before,
+        20,
+        "the copy counter does not count the copy the steps used to make"
+    );
+    assert_eq!(
+        copied_function_values(Some(&values)),
+        Some(values.clone()),
+        "and a copy is the same map, so what the steps compute did not move with the borrowing"
+    );
+
+    // And the value really is read: a map that says otherwise, said.
+    let mut other = FunctionValues::new();
+    other.insert("speed".to_owned(), 7.0);
+    let mut scaled = CheapField::fresh(1);
+    scaled.time = Some(0.0);
+    let mut onsets = EffectOnsets::default();
+    for frame in 1..=20 {
+        scaled.advance(
+            &all,
+            &[],
+            |object| (object == 0).then_some(&other),
+            &mut onsets,
+            None,
+            [0.0; 3],
+            frame as f32 / 60.0,
+        );
+    }
+    assert_ne!(
+        places(&scaled),
+        places(&field),
+        "the scale read from the borrowed map makes no difference at all, which means the map \
+         is being ignored somewhere"
+    );
+}
+
 /// At most 200 emitters a frame spawn; the rest wait.
 #[test]
 fn no_more_than_200_emitters_spawn_a_frame() {
