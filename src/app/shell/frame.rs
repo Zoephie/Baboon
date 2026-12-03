@@ -1419,6 +1419,55 @@ mod tests {
     // Unit tests for top-level UI helpers.
     // It owns test-only characterization and does not participate in runtime application behavior.
 
+    /// The sidebar's Tag Test row validates an overridden tool path on the click
+    /// that would act on it, not on every frame the row is drawn (WP04b-07).
+    #[test]
+    fn the_sidebar_validates_an_overridden_tool_path_when_it_is_clicked() {
+        use crate::app::shell::shortcuts::AppShortcut;
+
+        let kit = crate::app::loose_fixture::LooseKit::new("sidebar-tool-shortcut", "halo3_mcc");
+        let mut h = Harness::new();
+        kit.install(&mut h.app);
+        h.app.model.prefs.double_click_to_open_tags = false;
+        h.app.model.prefs.shortcut_overrides.insert(
+            "builtin:tag_test".to_owned(),
+            AppShortcut {
+                id: "builtin:tag_test".to_owned(),
+                kit: None,
+                name: "Tag Test".to_owned(),
+                path: kit.path("no_such_tool.exe"),
+            },
+        );
+
+        // The section starts collapsed, as it does for a fresh install.
+        h.idle(2);
+        h.click("Shortcuts", 0);
+        assert!(
+            h.painted.iter().any(|text| text == "Tag Test"),
+            "the row is not being drawn at all, so the check below proves nothing: {:?}",
+            h.painted
+        );
+        let before = crate::core::app_shortcut::validation_probes();
+        h.idle(5);
+        assert_eq!(
+            crate::core::app_shortcut::validation_probes(),
+            before,
+            "five idle frames asked the file system {} times whether a tool path is an \
+             application, for a row that was only being drawn",
+            crate::core::app_shortcut::validation_probes() - before
+        );
+
+        // The gate is still a gate: the click checks the path, and one that leads
+        // nowhere is the only thing standing between this row and a launch.
+        h.click("Tag Test", 0);
+        assert_eq!(
+            crate::core::app_shortcut::validation_probes(),
+            before + 1,
+            "either the click did not check the path, or every frame of the click \
+             sequence checked it again"
+        );
+    }
+
     #[test]
     fn editing_kit_read_only_titles_use_a_muted_suffix_without_changing_the_name() {
         let style = foundation_style();

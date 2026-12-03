@@ -1173,7 +1173,7 @@ fn draw_kit_browser_inner(
                                     }
                                     "builtin:tag_test" | "builtin:sapien" => {
                                         let tag_test = key == "builtin:tag_test";
-                                        let (exe, uri, bytes, ready) = if tag_test {
+                                        let (exe, uri, bytes, kit_ready) = if tag_test {
                                             (cx.model.tag_test_executable_for(kit_index),
                                              "bytes://baboon_app_icons/tag-test.png", include_root_bytes!("assets/App Icons/Tag Test.png").as_slice(), tag_test_ready)
                                         } else {
@@ -1183,17 +1183,36 @@ fn draw_kit_browser_inner(
                                         let default_path = tool_root.as_ref().map(|root| root.join(exe)).unwrap_or_default();
                                         let app = crate::app::shell::shortcuts::builtin_shortcut(&cx.model.prefs, &shortcut_kit, &key, tool_root.as_deref(), cx.model.tag_test_executable_for(kit_index));
                                         let overridden = app.path != default_path;
-                                        let ready = if overridden {
-                                            crate::core::app_shortcut::validate_app_path(&app.path).is_ok()
-                                        } else { ready };
                                         let response = sidebar_kit_app_button(ui, &app.name, Some(&app.path), uri, bytes, true)
                                             .on_hover_text(app.path.display().to_string());
-                                        if browser_shortcut_open_requested(&response, double_click_to_open) && ready {
-                                            if overridden {
-                                                cx.send(AppAction::FocusKit(kit_id));
-                                                cx.send(AppAction::LaunchShortcutApp(app));
+                                        if browser_shortcut_open_requested(&response, double_click_to_open) {
+                                            // Asked on the click that would act on the answer,
+                                            // not on every frame the row is drawn: on macOS this
+                                            // is an `NSBundle bundleWithPath:` plus a stat, and
+                                            // the sidebar pays that sixty times a second whether
+                                            // or not anything is happening. Nothing about the
+                                            // frame needed the answer -- the button is not
+                                            // greyed on it (`sidebar_kit_app_button` is passed
+                                            // `enabled: true` here) -- and the kit's own
+                                            // readiness, which is cached per second, still
+                                            // gates the default path (the audit's WP04b-07).
+                                            let ready = if overridden {
+                                                crate::core::app_shortcut::validate_app_path(&app.path).is_ok()
+                                            } else {
+                                                kit_ready
+                                            };
+                                            if ready {
+                                                if overridden {
+                                                    cx.send(AppAction::FocusKit(kit_id));
+                                                    cx.send(AppAction::LaunchShortcutApp(app));
+                                                } else {
+                                                    shortcut = Some(if tag_test {
+                                                        KitShortcut::TagTest
+                                                    } else {
+                                                        KitShortcut::Sapien
+                                                    });
+                                                }
                                             }
-                                            else { shortcut = Some(if tag_test { KitShortcut::TagTest } else { KitShortcut::Sapien }); }
                                         }
                                         response
                                     }

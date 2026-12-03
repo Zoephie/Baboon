@@ -22,7 +22,29 @@ fn extension_is(path: &Path, extension: &str) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case(extension))
 }
 
+/// How many real validations have run, under `cfg(test)` only.
+///
+/// Whether a draw asked the file system something is otherwise invisible to a test,
+/// and this question -- `NSBundle bundleWithPath:` plus a stat on macOS, a stat
+/// elsewhere -- was being asked sixty times a second for every shortcut row on
+/// screen (the audit's WP04b-07). The same hook shape `core::bundled` uses for its
+/// probe count: a counter, not a behaviour.
+#[cfg(test)]
+static VALIDATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(crate) fn validation_probes() -> usize {
+    VALIDATIONS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Counted only under `cfg(test)`; a release build pays nothing for the measurement.
+fn note_validation() {
+    #[cfg(test)]
+    VALIDATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn validate_app_path(path: &Path) -> Result<(), String> {
+    note_validation();
     #[cfg(target_os = "macos")]
     if extension_is(path, "app") && path.is_dir() {
         let executable =
