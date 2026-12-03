@@ -394,14 +394,25 @@ impl H2ContrailField {
         }
         // `game_frame` runs `contrails_update` each frame, by the frame's time.
         let now = resume_point(self.time.unwrap_or(time), time, PRE_ROLL);
-        for step in frame_steps(now, time) {
-            for (contrail, running) in contrails.iter().zip(&mut self.running) {
-                // Only asked for a name: each answer is a fresh map.
-                let scale = if contrail.scale_by.is_empty() {
+        // What each contrail spawns at, read once for the frame: it is the frame's function
+        // value and the contrail's own name, so every step in the loop below would answer the
+        // same question -- and a field that has just reset replays its pre-roll, which is
+        // `PRE_ROLL / (1/60)` = 240 steps (the audit's WP15-01). `values` scans the objects
+        // attached to the frame, so the repetition was a scan per contrail per step.
+        let scales: Vec<f32> = contrails
+            .iter()
+            .map(|contrail| {
+                if contrail.scale_by.is_empty() {
                     1.0
                 } else {
                     attachment_value(&contrail.scale_by, values(contrail.object))
-                };
+                }
+            })
+            .collect();
+        for step in frame_steps(now, time) {
+            for ((contrail, &scale), running) in
+                contrails.iter().zip(&scales).zip(&mut self.running)
+            {
                 if scale > 0.0 {
                     running.owed += contrail.rate * step;
                 }
@@ -523,6 +534,125 @@ attached!(keeps function: H2ContrailAt);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A contrail's scale is the frame's function value, read per contrail -- not per
+    /// contrail per step. A field that has just reset replays `PRE_ROLL` of its own history,
+    /// which is 240 steps, and each one used to ask the frame again (the audit's WP15-01, on
+    /// top of WP13a-03's copy of the whole map).
+    #[test]
+    fn a_contrail_step_reads_the_frames_values_once_per_contrail() {
+        use std::cell::Cell;
+
+        let mut values = FunctionValues::new();
+        values.insert("speed".to_owned(), 2.0);
+        values.insert("thin".to_owned(), 0.25);
+        let contrails = vec![
+            contrail(0, "speed"),
+            contrail(1, "thin"),
+            contrail(0, ""),
+            contrail(2, "speed"),
+        ];
+        let asks = Cell::new(0usize);
+        let mut field = H2ContrailField::default();
+        field.advance(
+            &contrails,
+            |object| {
+                asks.set(asks.get() + 1);
+                values_for(&values, object)
+            },
+            None,
+            0.5,
+        );
+        let steps = frame_steps(0.5 - PRE_ROLL, 0.5).count();
+        assert!(
+            steps > 100,
+            "a reset is supposed to replay its pre-roll; this one stepped {steps}"
+        );
+        // The third names no function, so it never asks: reading them is what `scale_by` is for.
+        let named = contrails.iter().filter(|c| !c.scale_by.is_empty()).count();
+        assert_eq!(
+            asks.get(),
+            named,
+            "one frame asked the frame for its values {} times for {} contrails ({} of them \
+             with a scale name), across {steps} steps -- the step loop still reads them per step",
+            asks.get(),
+            contrails.len(),
+            named
+        );
+
+        // It is a read, not a skip: the value reached the points it spawns, and a different
+        // value would have spawned differently.
+        let scales: Vec<f32> = field
+            .running
+            .iter()
+            .filter_map(|running| running.points.last())
+            .map(|point| point.scale)
+            .collect();
+        assert!(
+            !scales.is_empty(),
+            "nothing spawned, so asking nothing would have passed too"
+        );
+        let mut quiet = H2ContrailField::default();
+        quiet.advance(&contrails, |_| None, None, 0.5);
+        let without: Vec<f32> = quiet
+            .running
+            .iter()
+            .filter_map(|running| running.points.last())
+            .map(|point| point.scale)
+            .collect();
+        assert_ne!(
+            scales, without,
+            "the frame's values make no difference to what a contrail spawns at"
+        );
+        // The step asks once per contrail whether there are points to fill or not.
+        let asks = Cell::new(0usize);
+        let mut again = H2ContrailField::default();
+        again.advance(
+            &contrails,
+            |object| {
+                asks.set(asks.get() + 1);
+                values_for(&values, object)
+            },
+            None,
+            1.5,
+        );
+        assert_eq!(
+            asks.get(),
+            named,
+            "a second frame asked {} times for {} contrails that name a function",
+            asks.get(),
+            named
+        );
+
+        fn values_for(values: &FunctionValues, object: u8) -> Option<&FunctionValues> {
+            // Object 0 and 1 carry functions; 2 has none attached, as a real frame answers.
+            (object <= 1).then_some(values)
+        }
+    }
+
+    /// A contrail at `object`, scaled by `scale_by` if it has one.
+    fn contrail(object: u8, scale_by: &str) -> H2ContrailAt {
+        let states = Arc::new(vec![state(1.0, 0.2), state(0.0, 0.0)]);
+        H2ContrailAt {
+            object,
+            only_under: None,
+            node: 0,
+            position: [0.0; 3],
+            forward: [1.0, 0.0, 0.0],
+            scale_by: scale_by.to_owned(),
+            rate: 30.0,
+            speed: [1.0, 1.0],
+            cone: 0.0,
+            render_type: String::new(),
+            repeats: 1.0,
+            repeats_v: 1.0,
+            fade_first: false,
+            fade_last: false,
+            blend: blend_named(""),
+            states,
+            bitmap: None,
+        }
+    }
 
     const SMOKE: LoadedPointPhysics = LoadedPointPhysics {
         mass: 0.001 * MASS_OF_DENSITY,
