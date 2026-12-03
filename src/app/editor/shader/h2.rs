@@ -1011,13 +1011,34 @@ fn h2_template_base_parameter_row(
     } else {
         let fallback = h2_template_default_text(template_param, default_field, names)
             .unwrap_or_else(|| String::new());
-        let current = if parameter_type == 2 && fallback.is_empty() {
-            "0,0,0,1".to_owned()
+        // A colour row's `current` is not display text. Three things read it as
+        // `r,g,b,a` floats -- the swatch this row draws, the popup it opens, and
+        // the override `push_shader_override_create` builds from it -- and each of
+        // them falls back to black when the parse fails. `h2_template_default_text`
+        // is `format_value` of a `real_rgb_color`, which spells itself
+        // "r=0.25, g=0.5, b=0.75", so every part failed to parse and "Override
+        // Default" -- whose tooltip says it starts from the default -- wrote black
+        // whatever the template said (the audit's WP06a-01). The animation rows
+        // already build this from the parsed colour; now this one does too.
+        let template_color = if parameter_type == 2 {
+            h2_template_default_color(template_param).unwrap_or([0.0, 0.0, 0.0, 1.0])
+        } else {
+            [0.0, 0.0, 0.0, 1.0]
+        };
+        let current = if parameter_type == 2 {
+            h2_color_edit_current(template_color)
         } else {
             fallback.clone()
         };
         let color = (parameter_type == 2).then(|| {
-            MaterialColorPopup::new(&label, 0.0, 0.0, 0.0, 1.0).with_alpha_available(false)
+            MaterialColorPopup::new(
+                &label,
+                template_color[0],
+                template_color[1],
+                template_color[2],
+                template_color[3],
+            )
+            .with_alpha_available(false)
         });
         let kind = if parameter_type == 2 {
             ShaderRowEditKind::H2CreateTemplateColor {
@@ -2201,6 +2222,21 @@ pub(in crate::app) fn h2_template_row_value_text_for_test(
         .map(|row| row.value_cell.text)
 }
 
+/// What a row's override would parse out of its `current` text -- the one thing
+/// `push_shader_override_create` reads for a template colour or value.
+#[cfg(test)]
+pub(in crate::app) fn h2_template_row_edit_current_for_test(
+    shader: &TagFile,
+    template: &TagFile,
+    label: &str,
+) -> Option<String> {
+    let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+    rows.into_iter()
+        .find(|row| row.label == label)?
+        .edit
+        .map(|edit| edit.current)
+}
+
 #[cfg(test)]
 pub(in crate::app) fn h2_template_row_value_color_for_test(
     shader: &TagFile,
@@ -3286,6 +3322,62 @@ mod tests {
             Some("h2_function_scalar"),
             "the cleared function remains editable"
         );
+    }
+
+    /// The swatch a row would show for a popup seeded with `rgb`: the same
+    /// conversion, so the assertion is about the colour the row was seeded with.
+    fn popup_rgb(red: f32, green: f32, blue: f32) -> (u8, u8, u8, u8) {
+        let color = MaterialColorPopup::new("tint", red, green, blue, 1.0).color32();
+        (color.r(), color.g(), color.b(), color.a())
+    }
+
+    /// A template colour parameter with no instance: the row starts from the
+    /// template's default, in the notation everything downstream parses, and the
+    /// swatch and popup show that colour rather than black (WP06a-01).
+    #[test]
+    fn an_uninstanced_h2_template_colour_overrides_with_its_own_default() {
+        let shader = h2_classic_shader_tag();
+        let mut template =
+            TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
+        for (path, kind) in [
+            ("categories".to_owned(), BlockOpKind::Add),
+            ("categories[0]/parameters".to_owned(), BlockOpKind::Add),
+        ] {
+            apply_one_block_op(&mut template, &BlockOp { path, kind }).unwrap();
+        }
+        apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "tint_test").unwrap();
+        apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "2").unwrap();
+        // No animation flag: the shader has no instance and no function for this
+        // parameter, so the row is the template default and nothing else.
+        apply_field_edit(&mut template, "categories[0]/parameters[0]/flags", "0").unwrap();
+        apply_field_edit(
+            &mut template,
+            "categories[0]/parameters[0]/default const color",
+            "0.25, 0.5, 0.75",
+        )
+        .unwrap();
+
+        assert_eq!(
+            h2_template_row_edit_kind_for_test(&shader, &template, "tint_test"),
+            Some("h2_create_template_color"),
+            "the row under test is the uninstanced template colour"
+        );
+        let current = h2_template_row_edit_current_for_test(&shader, &template, "tint_test")
+            .expect("the row is editable");
+        assert_eq!(
+            parse_shader_rgba(&current),
+            Some([0.25, 0.5, 0.75, 1.0]),
+            "`current` is what the swatch, the popup and the override all parse, \
+             and a failure there is silently black: {current:?}"
+        );
+        assert_eq!(
+            h2_template_row_value_color_for_test(&shader, &template, "tint_test"),
+            Some(popup_rgb(0.25, 0.5, 0.75)),
+            "the read-only cell showed a different colour from the default it names"
+        );
+        // The create op's input, as `push_shader_override_create` builds it.
+        let rgba = parse_shader_rgba(&current).unwrap();
+        assert_eq!(format!("{}, {}, {}", rgba[0], rgba[1], rgba[2]), "0.25, 0.5, 0.75");
     }
 
     #[test]
