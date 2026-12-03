@@ -106,7 +106,10 @@ impl Baboon {
                             })
                         };
                         // Halo 2's render model names its shader `shader`.
-                        allowed = field_allowed(field).or_else(|| field_allowed("shader")).unwrap_or_default();
+                        allowed = field_allowed(field)
+                            .or_else(|| field_allowed("shader"))
+                            .map(|groups| groups.to_vec())
+                            .unwrap_or_default();
                     }
                 }
                 if let Some(state) = self.views[kit].caches.model_previews.get_mut(&preview) {
@@ -680,8 +683,10 @@ fn draw_shader_reference_row(
                     edit.bitmap_hover_entries = source.map(LoadedSourceData::full_entry_set);
                     edit.editable = !cx.model.editing_kit_is_read_only(kit_index) && !kit.loading_tags.contains(key);
                     let mut meta = field_display_meta("");
-                    meta.label = String::new();
-                    meta.tag_reference_allowed = render_model.map(|held| held.allowed.clone()).unwrap_or_default();
+                    meta.label = std::sync::Arc::from("");
+                    meta.tag_reference_allowed = render_model
+                        .map(|held| std::sync::Arc::from(held.allowed.clone()))
+                        .unwrap_or_else(|| std::sync::Arc::from(Vec::new()));
                     let value = reference.as_ref().map_or_else(
                         || "NONE".to_owned(),
                         |(group, path)| {

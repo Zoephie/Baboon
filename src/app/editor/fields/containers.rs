@@ -202,31 +202,10 @@ fn draw_fields_with_docs_inner(
                         );
                     }
                 }
-                if let DefEntry::Field {
-                    help,
-                    unit,
-                    range,
-                    tag_reference_allowed,
-                    read_only,
-                    hidden,
-                    slider,
-                    ..
-                } = &entries[match_idx]
-                {
-                    // The engine strips everything after `:` and the trailing
-                    // `*`/`!` markers from the field name, so unit/range/help and
-                    // the read-only and hidden flags are recovered from the
-                    // definition here.
-                    let mut meta = field_display_meta(name);
-                    meta.help = help.clone();
-                    meta.unit = unit.clone();
-                    meta.range = range.clone();
-                    meta.tag_reference_allowed = tag_reference_allowed.clone();
-                    meta.read_only |= *read_only;
-                    meta.advanced |= *hidden;
-                    meta.slider = *slider;
-                    meta_override = Some(meta);
-                }
+                // The engine strips everything after `:` and the trailing `*`/`!`
+                // markers from the field name, so unit/range/help and the read-only and
+                // hidden flags are recovered from the definition here.
+                meta_override = field_meta_for_entry(name, &entries[match_idx]);
                 cursor = match_idx + 1;
             }
         }
@@ -264,7 +243,7 @@ fn draw_fields_with_docs_inner(
         draw_field(
             ui,
             field,
-            field_path.clone(),
+            &field_path,
             parent_raw,
             names,
             depth,
@@ -307,10 +286,39 @@ fn is_structural_value(field_type: TagFieldType) -> bool {
     )
 }
 
+/// The display meta for a field that a documentation entry covers: the label from the
+/// field's own name (which is what the engine stripped, and the one string a row has to
+/// produce), and everything else shared with the definition -- an `Arc` clone, not a copy
+/// of the text (the audit's WP05a-01).
+fn field_meta_for_entry(name: &str, entry: &DefEntry) -> Option<FieldDisplayMeta> {
+    let DefEntry::Field {
+        help,
+        unit,
+        range,
+        tag_reference_allowed,
+        read_only,
+        hidden,
+        slider,
+        ..
+    } = entry
+    else {
+        return None;
+    };
+    let mut meta = field_display_meta(name);
+    meta.help = help.clone();
+    meta.unit = unit.clone();
+    meta.range = range.clone();
+    meta.tag_reference_allowed = tag_reference_allowed.clone();
+    meta.read_only |= *read_only;
+    meta.advanced |= *hidden;
+    meta.slider = *slider;
+    Some(meta)
+}
+
 pub(in crate::app) fn draw_field(
     ui: &mut Ui,
     field: TagField<'_>,
-    field_path: String,
+    field_path: &str,
     parent_raw: &[u8],
     names: &TagNameIndex,
     depth: usize,
@@ -342,10 +350,10 @@ pub(in crate::app) fn draw_field(
     }
     #[cfg(test)]
     FIELD_ROWS_BUILT.with(|built| built.set(built.get() + 1));
-    mark_find_render_cell(ui, edit.tag_key, &field_path);
+    mark_find_render_cell(ui, edit.tag_key, field_path);
     // Active (filter) field-search: hide everything that isn't a match, an
     // ancestor container of one, or inside a name-matched container.
-    if !edit.field_visible(&field_path) {
+    if !edit.field_visible(field_path) {
         return;
     }
     // `meta_override` carries help/units recovered from the JSON definition
@@ -364,7 +372,7 @@ pub(in crate::app) fn draw_field(
         && ui
             .data(|d| d.get_temp::<String>(field_jump_target_id()))
             .as_deref()
-            == Some(field_path.as_str());
+            == Some(field_path);
     if scroll_here {
         let target = egui::Rect::from_min_size(
             ui.cursor().min,
@@ -373,7 +381,7 @@ pub(in crate::app) fn draw_field(
         ui.scroll_to_rect(target, Some(egui::Align::Center));
         ui.data_mut(|d| {
             d.remove::<String>(field_jump_target_id());
-            if d.get_temp::<String>(jump_target_id()).as_deref() == Some(field_path.as_str()) {
+            if d.get_temp::<String>(jump_target_id()).as_deref() == Some(field_path) {
                 d.remove::<String>(jump_target_id());
             }
         });
@@ -396,8 +404,8 @@ pub(in crate::app) fn draw_field(
                 field.name(),
                 field.explanation(),
                 depth,
-                &field_path,
-                edit.resolve_open(&field_path, true),
+                field_path,
+                edit.resolve_open(field_path, true),
             );
             return;
         }
@@ -408,7 +416,7 @@ pub(in crate::app) fn draw_field(
     // is actually in flight.
     let glow = edit
         .field_nav
-        .is_some_and(|_| edit.field_nav_glow(&field_path, ui.input(|i| i.time)));
+        .is_some_and(|_| edit.field_nav_glow(field_path, ui.input(|i| i.time)));
     let glow_fill = jump_glow();
     // A function field's row is measured, culled and parsed together: see
     // `draw_foundation_function_row_for_field` for why the parse cannot happen out here.
@@ -417,11 +425,11 @@ pub(in crate::app) fn draw_field(
             egui::Frame::NONE
                 .fill(glow_fill)
                 .show(ui, |ui| {
-                    draw_foundation_function_row_for_field(ui, &meta, &field, depth, &field_path, edit)
+                    draw_foundation_function_row_for_field(ui, &meta, &field, depth, field_path, edit)
                 })
                 .inner
         } else {
-            draw_foundation_function_row_for_field(ui, &meta, &field, depth, &field_path, edit)
+            draw_foundation_function_row_for_field(ui, &meta, &field, depth, field_path, edit)
         };
         if is_function_row {
             return;
@@ -446,7 +454,7 @@ pub(in crate::app) fn draw_field(
                     &value,
                     names,
                     depth,
-                    &field_path,
+                    field_path,
                     edit,
                     block_index.as_ref(),
                     tag_reference_value_width,
@@ -466,7 +474,7 @@ pub(in crate::app) fn draw_field(
                 &value,
                 names,
                 depth,
-                &field_path,
+                field_path,
                 edit,
                 block_index.as_ref(),
                 tag_reference_value_width,
@@ -477,7 +485,7 @@ pub(in crate::app) fn draw_field(
 
     if let Some(nested) = field.as_struct() {
         if let Some((function_view, data_path)) =
-            inline_mapping_function_from_struct(nested, &field_path)
+            inline_mapping_function_from_struct(nested, field_path)
         {
             draw_foundation_inline_function_row(
                 ui,
@@ -498,7 +506,7 @@ pub(in crate::app) fn draw_field(
                     "hud_widget_effect_function_struct_2" | "scalar_function_struct_2"
                         | "screen_effect_bonus_struct_2"))
         {
-            draw_struct_fields_inline(ui, nested, names, depth, expert_mode, &field_path, edit);
+            draw_struct_fields_inline(ui, nested, names, depth, expert_mode, field_path, edit);
             return;
         }
         // A struct is a single fixed sub-structure (not a paginated collection
@@ -507,11 +515,11 @@ pub(in crate::app) fn draw_field(
         // persists (collapse state is keyed index-free; see `strip_node_indices`).
 
         let nested_default_open = edit.default_open(true);
-        let open_override = edit.resolve_open(&field_path, nested_default_open);
+        let open_override = edit.resolve_open(field_path, nested_default_open);
         draw_foundation_group(
             ui,
             visible_container_title(field.name(), path_prefix),
-            ("field_struct", strip_node_indices(&field_path)),
+            ("field_struct", strip_node_indices(field_path)),
             depth + 1,
             nested_default_open,
             open_override,
@@ -522,7 +530,7 @@ pub(in crate::app) fn draw_field(
                     names,
                     depth + 1,
                     expert_mode,
-                    &field_path,
+                    field_path,
                     edit,
                 )
             },
@@ -535,7 +543,7 @@ pub(in crate::app) fn draw_field(
             names,
             depth,
             expert_mode,
-            &field_path,
+            field_path,
             edit,
         );
     } else if let Some(array) = field.as_array() {
@@ -546,7 +554,7 @@ pub(in crate::app) fn draw_field(
             names,
             depth,
             expert_mode,
-            &field_path,
+            field_path,
             edit,
         );
     } else if let Some(resource) = field.as_resource() {
@@ -557,7 +565,7 @@ pub(in crate::app) fn draw_field(
             names,
             depth,
             expert_mode,
-            &field_path,
+            field_path,
             edit,
         );
     } else {
@@ -3472,6 +3480,60 @@ pub(in crate::app) fn draw_foundation_block_index_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A row's display meta shares the definition's text. Help, unit, range and the
+    /// allowed tag groups used to be copied out of the docs overlay for every visible row,
+    /// every frame, and thrown away again on the next one -- about four allocations a row
+    /// for text that never changes (the audit's WP05a-01).
+    #[test]
+    fn a_field_row_shares_its_definition_strings() {
+        use std::sync::Arc;
+
+        let help: Arc<str> = Arc::from("how far the flag flies");
+        let unit: Arc<str> = Arc::from("world units");
+        let range: Arc<str> = Arc::from("[0,+inf]");
+        let allowed: Arc<[u32]> = Arc::from(vec![u32::from_be_bytes(*b"shdr")]);
+        let entry = DefEntry::Field {
+            clean_name: "cell width".to_owned(),
+            help: Some(help.clone()),
+            unit: Some(unit.clone()),
+            range: Some(range.clone()),
+            tag_reference_allowed: allowed.clone(),
+            read_only: true,
+            hidden: true,
+            slider: None,
+        };
+        let meta = field_meta_for_entry("cell width", &entry).expect("a field entry");
+        assert_eq!(
+            meta.help.as_ref().map(Arc::as_ptr),
+            Some(Arc::as_ptr(&help)),
+            "the row copied the definition's help text"
+        );
+        assert_eq!(
+            meta.unit.as_ref().map(Arc::as_ptr),
+            Some(Arc::as_ptr(&unit)),
+            "the row copied the definition's unit"
+        );
+        assert_eq!(
+            meta.range.as_ref().map(Arc::as_ptr),
+            Some(Arc::as_ptr(&range)),
+            "the row copied the definition's range hint"
+        );
+        assert_eq!(
+            Some(Arc::as_ptr(&meta.tag_reference_allowed)),
+            Some(Arc::as_ptr(&allowed)),
+            "the row copied the definition's allowed groups"
+        );
+        // The label is the field's own name -- the one string a row has to build, built
+        // from the field rather than the schema, as the merge always did -- and the
+        // definition's markers still apply.
+        assert_eq!(&*meta.label, "cell width");
+        assert!(meta.read_only && meta.advanced, "definition markers still apply");
+        assert!(
+            field_meta_for_entry("cell width", &DefEntry::Explanation { title: "t".into(), body: "b".into() }).is_none(),
+            "an explanation entry is not a field"
+        );
+    }
 
     #[test]
     fn containers_leave_eight_points_before_fields_and_adjacent_containers() {

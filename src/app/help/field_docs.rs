@@ -17,10 +17,12 @@ pub(in crate::app) enum DefEntry {
     /// schema name's `#…` / `:…` suffixes.
     Field {
         clean_name: String,
-        help: Option<String>,
-        unit: Option<String>,
-        range: Option<String>,
-        tag_reference_allowed: Vec<u32>,
+        /// Shared with the rows drawn from this entry -- an `Arc` so a frame hands out a
+        /// refcount instead of a copy (see [`crate::app::editor::FieldDisplayMeta`]).
+        help: Option<std::sync::Arc<str>>,
+        unit: Option<std::sync::Arc<str>>,
+        range: Option<std::sync::Arc<str>>,
+        tag_reference_allowed: std::sync::Arc<[u32]>,
         /// `*` in the schema name. The tag's own name has lost it.
         read_only: bool,
         /// `!` in the schema name: shown only in expert mode. The tag's own
@@ -180,10 +182,10 @@ fn merge_structs_into(docs: &mut DefDocs, value: &serde_json::Value) {
                 }
             } else if !name.is_empty() {
                 let meta = field_display_meta(name); // help/unit/range from full name
-                let tag_reference_allowed = if ty == "tag_reference" {
-                    parse_tag_reference_allowed_groups(field)
+                let tag_reference_allowed: std::sync::Arc<[u32]> = if ty == "tag_reference" {
+                    parse_tag_reference_allowed_groups(field).into()
                 } else {
-                    Vec::new()
+                    std::sync::Arc::from(Vec::new())
                 };
                 entries.push(DefEntry::Field {
                     clean_name: clean_for_match(name),
@@ -536,7 +538,7 @@ mod tests {
                 tag_reference_allowed,
                 ..
             } if clean_name == "render model"
-                && tag_reference_allowed.as_slice() == [render_model]
+                && &tag_reference_allowed[..] == [render_model]
         )));
         assert!(entries.iter().any(|entry| matches!(
             entry,
@@ -545,7 +547,7 @@ mod tests {
                 tag_reference_allowed,
                 ..
             } if clean_name == "object"
-                && tag_reference_allowed.as_slice() == [biped, vehicle]
+                && &tag_reference_allowed[..] == [biped, vehicle]
         )));
     }
 

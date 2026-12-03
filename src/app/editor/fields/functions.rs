@@ -533,9 +533,9 @@ pub(in crate::app) fn draw_foundation_enum_row(
                         if option.advanced && !edit.expert_mode {
                             continue;
                         }
-                        let response = ui.selectable_value(&mut selected, index as i64, option.label);
+                        let response = ui.selectable_value(&mut selected, index as i64, &*option.label);
                         if let Some(help) = option.help {
-                            response.on_hover_text(help);
+                            response.on_hover_text(&*help);
                         }
                     }
                 },
@@ -1085,7 +1085,7 @@ mod tests {
                     with_test_edit_context(|edit| {
                         edit.game = Some(GameId::Halo2);
                         edit.group_tag = u32::from_be_bytes(*b"nhdt");
-                        draw_field(ui, field, path.clone(), wrapper.raw(), &TagNameIndex::default(),
+                        draw_field(ui, field, &path, wrapper.raw(), &TagNameIndex::default(),
                             0, false, &wrapper_path, edit, None, None, 300.0);
                         pending.extend(edit.pending.iter().cloned());
                     });
@@ -1542,11 +1542,11 @@ mod tests {
 
     fn meta(label: String) -> FieldDisplayMeta {
         FieldDisplayMeta {
-            label,
+            label: label.into(),
             unit: None,
             range: None,
             help: None,
-            tag_reference_allowed: Vec::new(),
+            tag_reference_allowed: std::sync::Arc::from(Vec::new()),
             read_only: false,
             advanced: false,
             slider: None,

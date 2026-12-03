@@ -1821,7 +1821,7 @@ mod tests {
                         let field = tag.root().field_path(RADIUS.path).unwrap();
                         let value = field.value().unwrap();
                         let mut meta = field_display_meta(field.name());
-                        meta.unit = Some("world units".to_owned());
+                        meta.unit = Some(std::sync::Arc::from("world units"));
                         meta.slider = Some(RADIUS.range);
                         draw_foundation_value_row(
                             ui, field, &meta, field.type_name(), &value,

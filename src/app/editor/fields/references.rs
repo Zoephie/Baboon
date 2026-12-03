@@ -650,9 +650,10 @@ pub(super) fn tag_reference_value_icon_group(
     if let Some((group, _)) = target {
         return Some(*group);
     }
+    let allowed: &[u32] = &meta.tag_reference_allowed;
     match (
         input.trim().is_empty() || input.eq_ignore_ascii_case("none"),
-        meta.tag_reference_allowed.as_slice(),
+        allowed,
     ) {
         (true, [group]) => Some(*group),
         _ => None,
@@ -949,7 +950,7 @@ mod tests {
         edit.editable = true;
         edit.game = Some(GameId::Halo3);
         let mut meta = field_display_meta("bitmap");
-        meta.tag_reference_allowed = vec![u32::from_be_bytes(*b"bitm")];
+        meta.tag_reference_allowed = std::sync::Arc::from(vec![u32::from_be_bytes(*b"bitm")]);
         let draft = edit.buffers.draft_mut("tag|bitmap", "NONE");
         draft.text = "objects\\wrong.model".to_owned();
         draft.changed = true;
@@ -979,7 +980,7 @@ mod tests {
             edit.editable = true;
             edit.game = Some(GameId::Halo3);
             let mut meta = field_display_meta("reference");
-            meta.tag_reference_allowed = vec![u32::from_be_bytes(*group)];
+            meta.tag_reference_allowed = std::sync::Arc::from(vec![u32::from_be_bytes(*group)]);
             let key = "tag|reference".to_owned();
             let id = edit.widget_id(("tag_ref", &key));
             for length in 1..=extension.len() {
@@ -1005,7 +1006,7 @@ mod tests {
         edit.editable = true;
         edit.game = Some(GameId::Halo3);
         let mut meta = field_display_meta("bitmap");
-        meta.tag_reference_allowed = vec![u32::from_be_bytes(*b"bitm")];
+        meta.tag_reference_allowed = std::sync::Arc::from(vec![u32::from_be_bytes(*b"bitm")]);
         let key = "tag|bitmap".to_owned();
         let id = edit.widget_id(("tag_ref", &key));
         let frame = |edit: &mut FieldEditContext<'_>, events| {
@@ -1170,7 +1171,7 @@ mod tests {
         edit.tags_root = Some(&root);
         edit.names = Some(&names);
         let mut meta = field_display_meta("sky");
-        meta.tag_reference_allowed = allowed.to_vec();
+        meta.tag_reference_allowed = allowed.to_vec().into();
         let key = "tag|sky".to_owned();
         let id = edit.widget_id(("tag_ref", &key));
         let mut row = CompletionRow { ctx, edit, meta, key, id, time: 0.0 };
@@ -1434,7 +1435,7 @@ mod tests {
             .find(|field| matches!(field.options(), Some(blam_tags::TagOptions::Flags(options)) if options.len() >= 2))
             .expect("a flags field with several options");
         let mut meta = field_display_meta(field.name());
-        meta.label = "flagsrow".to_owned();
+        meta.label = std::sync::Arc::from("flagsrow");
         meta.read_only = true;
         let ctx = egui::Context::default();
         let mut value_left = 0.0;
@@ -1781,11 +1782,11 @@ mod tests {
     fn empty_schema_constrained_reference_keeps_its_required_group() {
         let structure_design = parse_group_tag("sddt").unwrap();
         let meta = FieldDisplayMeta {
-            label: "structure design".to_owned(),
+            label: std::sync::Arc::from("structure design"),
             unit: None,
             range: None,
             help: None,
-            tag_reference_allowed: vec![structure_design],
+            tag_reference_allowed: std::sync::Arc::from(vec![structure_design]),
             read_only: false,
             advanced: false,
             slider: None,
@@ -1806,11 +1807,11 @@ mod tests {
         let hierarchy = group_hierarchy(Some(&locate_definitions_root()), Some(GameId::HaloReach));
         let object = parse_group_tag("obje").unwrap();
         let meta = |allowed| FieldDisplayMeta {
-            label: "object".to_owned(),
+            label: std::sync::Arc::from("object"),
             unit: None,
             range: None,
             help: None,
-            tag_reference_allowed: allowed,
+            tag_reference_allowed: std::sync::Arc::from(allowed),
             read_only: false,
             advanced: false,
             slider: None,
@@ -1832,7 +1833,7 @@ mod tests {
         let hierarchy = group_hierarchy(Some(&definitions_root), Some(GameId::HaloCe));
         let docs =
             crate::app::help::field_docs::build_def_docs(&definitions_root, GameId::HaloCe, "gbxmodel");
-        let allowed: Vec<u32> = docs
+        let allowed: std::sync::Arc<[u32]> = docs
             .all_entries()
             .find_map(|entry| match entry {
                 DefEntry::Field {
@@ -1843,9 +1844,9 @@ mod tests {
                 _ => None,
             })
             .expect("no shader field in gbxmodel");
-        assert_eq!(allowed, [parse_group_tag("shdr").unwrap()]);
+        assert_eq!(&allowed[..], [parse_group_tag("shdr").unwrap()]);
         let meta = FieldDisplayMeta {
-            label: "shader".to_owned(),
+            label: std::sync::Arc::from("shader"),
             unit: None,
             range: None,
             help: None,
@@ -1875,7 +1876,7 @@ mod tests {
             GameId::HaloReach,
             "multiplayer_object_type_list",
         );
-        let allowed: Vec<u32> = docs
+        let allowed: std::sync::Arc<[u32]> = docs
             .all_entries()
             .find_map(|entry| match entry {
                 DefEntry::Field {
@@ -1886,9 +1887,9 @@ mod tests {
                 _ => None,
             })
             .expect("no object field in the multiplayer object type list");
-        assert_eq!(allowed, [parse_group_tag("obje").unwrap()]);
+        assert_eq!(&allowed[..], [parse_group_tag("obje").unwrap()]);
         let meta = FieldDisplayMeta {
-            label: "object".to_owned(),
+            label: std::sync::Arc::from("object"),
             unit: None,
             range: None,
             help: None,
@@ -2076,11 +2077,11 @@ mod tests {
         let bitmap = parse_group_tag("bitm").unwrap();
         let target = (collision_model, r"objects\foo\foo".to_owned());
         let meta = |allowed| FieldDisplayMeta {
-            label: "reference".to_owned(),
+            label: std::sync::Arc::from("reference"),
             unit: None,
             range: None,
             help: None,
-            tag_reference_allowed: allowed,
+            tag_reference_allowed: std::sync::Arc::from(allowed),
             read_only: false,
             advanced: false,
             slider: None,

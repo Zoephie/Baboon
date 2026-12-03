@@ -1016,16 +1016,20 @@ pub(in crate::app) struct FieldFilter {
 
 #[derive(Clone)]
 pub(in crate::app) struct FieldDisplayMeta {
-    pub(in crate::app) label: String,
-    pub(in crate::app) unit: Option<String>,
+    pub(in crate::app) label: std::sync::Arc<str>,
+    /// Shared with the [`crate::app::help::DefEntry`] the row was filled from, not copied
+    /// from it: every one of these four is a definition string that used to be cloned per
+    /// visible row per frame -- four allocations that were thrown away again on the next
+    /// frame, on a tag with a hundred fields, sixty times a second (the audit's WP05a-01).
+    pub(in crate::app) unit: Option<std::sync::Arc<str>>,
     /// A `[min,max]` range/bounds hint (shown after the unit/type), e.g.
     /// `[0,+inf]`. Parsed out of the unit slot or the bare name.
-    pub(in crate::app) range: Option<String>,
-    pub(in crate::app) help: Option<String>,
+    pub(in crate::app) range: Option<std::sync::Arc<str>>,
+    pub(in crate::app) help: Option<std::sync::Arc<str>>,
     /// Tag groups declared by the JSON definition for tag_reference fields.
     /// The runtime blam-tags layout keeps only reference flags, so Baboon
     /// carries this through the docs overlay for display-only affordances.
-    pub(in crate::app) tag_reference_allowed: Vec<u32>,
+    pub(in crate::app) tag_reference_allowed: std::sync::Arc<[u32]>,
     pub(in crate::app) read_only: bool,
     pub(in crate::app) advanced: bool,
     /// The range a slider edits the value over: a `sled` field's from its
