@@ -417,7 +417,14 @@ pub(in crate::app) fn ensure_priority_suffix(path: PathBuf) -> PathBuf {
     let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
         return path;
     };
-    if stem.len() >= 2 && stem[stem.len() - 2..].eq_ignore_ascii_case("_p") {
+    // The last two *characters*, not the last two bytes: a name like `武器` has
+    // three bytes per character, and slicing two from the end can land in the
+    // middle of one, which panics in the middle of an Export Mod.
+    let mut tail = stem.chars().rev();
+    if matches!(
+        (tail.next(), tail.next()),
+        (Some('p' | 'P'), Some('_'))
+    ) {
         return path;
     }
     let extension = path
@@ -1317,4 +1324,36 @@ mod tests {
             PathBuf::from("/mods/thing_2_P.utoc")
         );
     }
+    /// The suffix test is about the last two *characters*. Slicing two bytes off
+    /// a name whose last character is multibyte lands inside a character and
+    /// panics — in the middle of an Export Mod, on a name like `武器.utoc`.
+    #[test]
+    fn a_multibyte_name_gets_the_priority_suffix_without_a_panic() {
+        assert_eq!(
+            ensure_priority_suffix(PathBuf::from("武器.utoc")),
+            PathBuf::from("武器_P.utoc"),
+        );
+        assert_eq!(
+            ensure_priority_suffix(PathBuf::from("武器_P.utoc")),
+            PathBuf::from("武器_P.utoc"),
+            "a name that already ends in the suffix is left alone",
+        );
+        // The ordinary cases, unchanged.
+        assert_eq!(
+            ensure_priority_suffix(PathBuf::from("mymod.utoc")),
+            PathBuf::from("mymod_P.utoc"),
+        );
+        assert_eq!(
+            ensure_priority_suffix(PathBuf::from("mymod_p")),
+            PathBuf::from("mymod_p"),
+            "the suffix is matched case-insensitively, as the game's loader does",
+        );
+        assert_eq!(
+            ensure_priority_suffix(PathBuf::from("a_.utoc")),
+            PathBuf::from("a__P.utoc"),
+            "one trailing underscore is not the suffix",
+        );
+    }
+
 }
+

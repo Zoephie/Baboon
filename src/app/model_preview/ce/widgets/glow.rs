@@ -550,16 +550,11 @@ impl RunningGlow {
             if particle.t < 0.0 && total > 0.0 {
                 match glow.boundary {
                     Some(Boundary::Bounce) => {
-                        while particle.t < 0.0 {
-                            particle.t += total;
-                        }
+                        particle.t = bounce(particle.t, total);
                         particle.reverse = false;
-                        particle.t = total - particle.t;
                     }
                     Some(Boundary::Wrap) => {
-                        while particle.t < 0.0 {
-                            particle.t += total;
-                        }
+                        particle.t = wrap(particle.t, total);
                     }
                     None => {}
                 }
@@ -569,16 +564,11 @@ impl RunningGlow {
             if particle.t > total && total > 0.0 {
                 match glow.boundary {
                     Some(Boundary::Bounce) => {
-                        while particle.t > total {
-                            particle.t -= total;
-                        }
+                        particle.t = bounce(particle.t, total);
                         particle.reverse = true;
-                        particle.t = total - particle.t;
                     }
                     Some(Boundary::Wrap) => {
-                        while particle.t > total {
-                            particle.t -= total;
-                        }
+                        particle.t = wrap(particle.t, total);
                     }
                     None => {}
                 }
@@ -834,5 +824,73 @@ impl CeGlowField {
             }
         }
         quads
+    }
+}
+
+/// `t` folded back into `0.0 .. total`, the way the loops this replaces did by
+/// adding or subtracting `total` one step at a time.
+///
+/// `rem_euclid` is that in one step, and it is the only safe spelling here. The
+/// velocity of a trailing particle is a typed number the user can make absurd, and
+/// past about 2^24 an `f32` cannot represent `t + total` distinctly from `t`: the
+/// loop's condition never became false and the UI thread hung mid-frame.
+fn wrap(t: f32, total: f32) -> f32 {
+    t.rem_euclid(total)
+}
+
+/// The same fold, measured from the far end, which is how a bounce turns back.
+fn bounce(t: f32, total: f32) -> f32 {
+    total - wrap(t, total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bounce, wrap};
+
+    /// The fold has to agree with what the loops produced, and stay on the path.
+    #[test]
+    fn a_wrapped_parameter_lands_on_the_path() {
+        for (t, total, expected) in [
+            (0.3, 1.0, 0.3),
+            (-0.5, 1.0, 0.5),
+            (-1.6, 1.0, 0.4),
+            (2.5, 1.0, 0.5),
+            (-1.6, 0.5, 0.4),
+        ] {
+            let got = wrap(t, total);
+            assert!((got - expected).abs() < 1e-5, "wrap({t}, {total}) = {got}");
+            assert!(got >= 0.0 && got < total, "wrap({t}, {total}) = {got} left the range");
+        }
+    }
+
+    /// A bounce folds and then measures from the far end, as the loop plus
+    /// `t = total - t` did.
+    #[test]
+    fn a_bounced_parameter_turns_at_the_end() {
+        for (t, total, expected) in [
+            (-1.6, 1.0, 0.6),
+            (-0.5, 1.0, 0.5),
+            (1.6, 1.0, 0.4),
+            (2.5, 1.0, 0.5),
+        ] {
+            let got = bounce(t, total);
+            assert!((got - expected).abs() < 1e-5, "bounce({t}, {total}) = {got}");
+            assert!(got >= 0.0 && got <= total, "bounce({t}, {total}) = {got} left the range");
+        }
+    }
+
+    /// The case that hung: a velocity big enough that adding the path length to
+    /// the parameter no longer changes it. Both answers must come back, in range,
+    /// and in no time at all — before, the loop ran for as long as the process did.
+    #[test]
+    fn an_absurd_velocity_still_settles_on_the_path() {
+        for t in [-1e30, 1e30, -3.4e38, 3.4e38] {
+            let total = 1.0f32;
+            let w = wrap(t, total);
+            let b = bounce(t, total);
+            assert!(w.is_finite() && b.is_finite(), "{t} did not settle");
+            assert!((0.0..total).contains(&w), "wrap({t}) = {w}");
+            assert!((0.0..=total).contains(&b), "bounce({t}) = {b}");
+        }
     }
 }

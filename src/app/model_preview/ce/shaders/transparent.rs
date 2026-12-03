@@ -18,6 +18,7 @@ use super::{
     translate_fx,
 };
 use blam_tags::{TagBlock, TagFieldData, TagStruct};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// `sub_859960` in MCC's tag_test: a stage's color function as the kit's
@@ -537,6 +538,56 @@ pub(in crate::app::model_preview) fn ce_transparent_passes(
     group: &[u8; 4],
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
 ) -> Result<Vec<Dx9DrawPass>, String> {
+    ce_transparent_passes_walking(reader, root, group, bitmap, &mut LayerWalk::default())
+}
+
+/// Which extra layers are already on the way here, and how deep that way is.
+///
+/// A layer is a tag reference, so a shader can name itself, or two can name each
+/// other, and the recursion used to follow that until the stack gave out. A stack
+/// overflow aborts the process: the `catch_unwind` the preview wraps a resolve in
+/// does not see it, so this is the only place the cycle can be stopped.
+///
+/// Entries are released on the way back out, which is what makes this a cycle
+/// guard rather than a visit-once rule: a layer shared by two branches of the same
+/// shader (a diamond) is still drawn under each of them.
+#[derive(Default)]
+struct LayerWalk {
+    seen: HashSet<(String, &'static str)>,
+    depth: usize,
+}
+
+impl LayerWalk {
+    /// How deep a layer chain goes before it stops being a chain. Nothing shipped
+    /// stacks more than a handful; the cap is here so that a long *acyclic* chain
+    /// cannot run the stack out either.
+    const LIMIT: usize = 32;
+
+    /// Whether the layer `path` may be walked into from here.
+    fn enter(&mut self, path: &str, extension: &'static str) -> bool {
+        if self.depth + 1 > Self::LIMIT {
+            return false;
+        }
+        if !self.seen.insert((path.to_owned(), extension)) {
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
+    fn leave(&mut self, path: &str, extension: &'static str) {
+        self.seen.remove(&(path.to_owned(), extension));
+        self.depth -= 1;
+    }
+}
+
+fn ce_transparent_passes_walking(
+    reader: &TagReader,
+    root: TagStruct<'_>,
+    group: &[u8; 4],
+    bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
+    walk: &mut LayerWalk,
+) -> Result<Vec<Dx9DrawPass>, String> {
     let Some(directory) = shader_directory(reader) else {
         return Ok(Vec::new());
     };
@@ -585,13 +636,22 @@ pub(in crate::app::model_preview) fn ce_transparent_passes(
             continue;
         };
         for (extension, layer_group) in LAYER_GROUPS {
+            if !walk.enter(&path, extension) {
+                eprintln!(
+                    "model preview: {path}: extra layers deeper than {} or back to themselves",
+                    LayerWalk::LIMIT,
+                );
+                continue;
+            }
             if let Ok(tag) = reader.load(&path, extension, layer_group) {
-                match ce_transparent_passes(reader, tag.root(), layer_group, bitmap) {
+                match ce_transparent_passes_walking(reader, tag.root(), layer_group, bitmap, walk) {
                     Ok(layer) => passes.extend(layer),
                     Err(error) => eprintln!("model preview: {path}: {error}"),
                 }
+                walk.leave(&path, extension);
                 break;
             }
+            walk.leave(&path, extension);
         }
     }
     let flags = ShaderFlags::of(root);
@@ -602,4 +662,54 @@ pub(in crate::app::model_preview) fn ce_transparent_passes(
     };
     passes.push(pass.map_err(|error| source_error(&directory, &error))?);
     Ok(passes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LayerWalk;
+
+    /// A shader's `extra layers` are tag references, so the set they form is not
+    /// guaranteed to be a tree: a layer can name the shader above it, or two can
+    /// name each other. The recursion into them used to follow that until the
+    /// stack gave out, which aborts the process rather than failing the resolve.
+    #[test]
+    fn an_extra_layer_chain_that_cycles_is_walked_once_and_released() {
+        let mut walk = LayerWalk::default();
+        assert!(walk.enter(r"shaders\glass", "rmgl"), "the first layer refused");
+        assert!(
+            !walk.enter(r"shaders\glass", "rmgl"),
+            "a shader naming itself was walked into twice",
+        );
+        assert!(walk.enter(r"shaders\water", "rmw "), "a second layer refused");
+        assert!(
+            !walk.enter(r"shaders\glass", "rmgl"),
+            "a two-shader cycle was followed",
+        );
+        walk.leave(r"shaders\water", "rmw ");
+        walk.leave(r"shaders\glass", "rmgl");
+
+        // Releasing on the way back out is what makes this a cycle guard rather
+        // than a visit-once rule: a layer shared by two branches is drawn under
+        // each of them, exactly as it was before.
+        assert!(walk.enter(r"shaders\shared", "rmsh"));
+        walk.leave(r"shaders\shared", "rmsh");
+        assert!(walk.enter(r"shaders\shared", "rmsh"), "a shared layer was lost");
+        walk.leave(r"shaders\shared", "rmsh");
+    }
+
+    /// A chain with no cycle in it still stops at the cap, because the cap is what
+    /// keeps the stack from running out on a long one.
+    #[test]
+    fn a_layer_chain_deeper_than_any_real_one_is_stopped() {
+        let mut walk = LayerWalk::default();
+        let mut entered = 0;
+        for index in 0..LayerWalk::LIMIT * 2 {
+            let name = format!("shaders\\layer{index}");
+            if !walk.enter(&name, "rmsh") {
+                break;
+            }
+            entered += 1;
+        }
+        assert_eq!(entered, LayerWalk::LIMIT, "the depth cap did not bite");
+    }
 }
