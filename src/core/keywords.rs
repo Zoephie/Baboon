@@ -6,7 +6,29 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::core::keyword_catalog::{keyword_key, keywords_match};
 use crate::core::tag_key::key_identity;
+
+/// Whether the keyword form of `stored` contains `typed`, where `typed` is already what
+/// [`crate::core::keyword_catalog::keyword_key`] would make of it and `stored` may be
+/// spelled any way the user typed it. Equal to `keyword_key(stored).contains(typed)`:
+/// `to_ascii_lowercase` touches only `A-Z`, which is exactly what this folds byte for byte,
+/// and a needle taken from well-formed text cannot line up with a run of bytes that starts
+/// inside another character, so the scan cannot find what `contains` would miss.
+fn folded_contains(stored: &str, typed: &str) -> bool {
+    let stored = stored.trim().as_bytes();
+    if typed.is_empty() {
+        return true;
+    }
+    let typed = typed.as_bytes();
+    stored.len() >= typed.len()
+        && (0..=stored.len() - typed.len()).any(|at| {
+            stored[at..at + typed.len()]
+                .iter()
+                .zip(typed)
+                .all(|(found, want)| found.eq_ignore_ascii_case(want))
+        })
+}
 
 /// `by_tag` keyed by [`key_identity`], each list the union of every spelling.
 fn by_identity(by_tag: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, Vec<String>> {
@@ -293,23 +315,59 @@ impl KeywordStore {
         except: &[String],
         limit: usize,
     ) -> Vec<(String, usize)> {
-        self.suggestions_with(typed, except, limit, &[])
+        self.suggestions_with(typed, except, limit, std::iter::empty::<&str>())
     }
 
-    /// [`Self::suggestions`], also offering `elsewhere`, keywords used in
-    /// other games (lowercase), at a count of 0 when this kit has none.
-    pub(crate) fn suggestions_with(
+    /// Whether `typed` names some keyword -- one of this store's, or one of `elsewhere`,
+    /// spelled as the shared list has it -- that `except` does not already hold. The same
+    /// test [`Self::suggestions`] applies, without counting, cloning, merging or sorting
+    /// anything, because a search box only asks whether the word being typed could become
+    /// a pill. Asking `suggestions` instead walked every tagged identity, cloned every
+    /// keyword into a `BTreeMap`, merged in the whole shared catalog and sorted the
+    /// result, then threw it away on `is_empty`, per frame, per word boundary in the box
+    /// (the audit's WP02b-02).
+    pub(crate) fn any_match<'a>(
+        &self,
+        typed: &str,
+        except: &[String],
+        elsewhere: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
+        let typed = keyword_key(typed);
+        // Both halves compare exactly as `suggestions_with` does: this store's keywords are
+        // stored lowercase, so an exact comparison against the pill list is what the list
+        // does; the shared catalog keeps the user's spelling, so there the same test is the
+        // case-insensitive one.
+        if self.by_identity.values().flatten().any(|keyword| {
+            keyword.contains(&typed) && !except.iter().any(|pill| pill == keyword)
+        }) {
+            return true;
+        }
+        elsewhere.into_iter().any(|keyword| {
+            folded_contains(keyword, &typed)
+                && !except.iter().any(|pill| keywords_match(pill, keyword))
+        })
+    }
+
+    /// [`Self::suggestions`], also offering `elsewhere`: keywords used in other
+    /// games, spelled as the shared list has them, at a count of 0 when this kit
+    /// has none. Borrowed, and converted to the sidecars' lowercase only for the ones
+    /// that match, since the caller hands over the whole catalog per frame.
+    pub(crate) fn suggestions_with<'a>(
         &self,
         typed: &str,
         except: &[String],
         limit: usize,
-        elsewhere: &[String],
+        elsewhere: impl IntoIterator<Item = &'a str>,
     ) -> Vec<(String, usize)> {
-        let typed = typed.trim().to_ascii_lowercase();
+        let typed = keyword_key(typed);
         let mut all = self.all_keywords();
         for keyword in elsewhere {
-            if !all.iter().any(|(existing, _)| existing == keyword) {
-                all.push((keyword.clone(), 0));
+            if !folded_contains(keyword, &typed) {
+                continue;
+            }
+            let key = keyword_key(keyword);
+            if !all.iter().any(|(existing, _)| *existing == key) {
+                all.push((key, 0));
             }
         }
         let mut matches: Vec<(bool, String, usize)> = all
@@ -606,6 +664,83 @@ mod tests {
 
     /// A search reads a snapshot: the same one until the store changes, and a
     /// change leaves a snapshot already taken as it was.
+    /// The search box asks whether a word *could* be a keyword before it paints a
+    /// suggestion list, and used to ask by building the whole list -- every tagged
+    /// identity, every keyword cloned into a `BTreeMap`, the shared catalog merged in, all
+    /// of it sorted -- then throwing the answer away (the audit's WP02b-02). `any_match` is
+    /// the cheap question; this says the two agree, including over spellings the cheap one
+    /// has to compare without converting: mixed case, non-ASCII, a needle that lines up
+    /// only inside a multi-byte character, and keywords the tag already has.
+    #[test]
+    fn the_cheap_probe_answers_what_the_suggestion_list_would() {
+        let mut store = KeywordStore::default();
+        for (key, keyword) in [
+            ("file:a", "brute"),
+            ("file:b", "brute"),
+            ("file:c", "brutes"),
+            ("file:a", "big brute"),
+            ("file:d", "wip"),
+        ] {
+            store.add(key, keyword);
+        }
+        let pills: Vec<String> = vec!["brutes".to_owned()];
+        // Spelled as the shared list keeps them: as the user typed them, not as the
+        // sidecars store them.
+        let elsewhere = [
+            "Brute AI",
+            "Mk Ready",
+            "Élite Engineer",
+            "ünïcode",
+            "  spaced  ",
+            "UNRELATED",
+        ];
+        for typed in [
+            "", "b", "bru", "BRU", " brute ", "te a", "ai", "e e", "spac", "ed", "unrel",
+            "élite", "Élite", "UNRELATED", "ünï", "ün", "zzz", "wip", "ig br",
+        ] {
+            for except in [&[][..], &pills[..]] {
+                let listed = !store
+                    .suggestions_with(typed, except, usize::MAX, elsewhere)
+                    .is_empty();
+                assert_eq!(
+                    store.any_match(typed, except, elsewhere),
+                    listed,
+                    "`any_match({typed:?}, {except:?})` disagrees with the list it replaced"
+                );
+            }
+        }
+        // The list itself is unchanged by borrowing its input: a keyword from the shared
+        // catalog joins in the sidecars' lowercase, only once, ranked where it always was.
+        let names: Vec<String> = store
+            .suggestions_with("bru", &[], usize::MAX, elsewhere)
+            .into_iter()
+            .map(|(name, count)| format!("{name}:{count}"))
+            .collect();
+        assert_eq!(
+            names,
+            ["brute:2", "brutes:1", "brute ai:0", "big brute:1"],
+            "prefix matches first, then by use and name, with `brute ai` from the shared \
+             list at a count of 0"
+        );
+        assert!(
+            store.suggestions_with("bru", &pills, usize::MAX, ["Brute AI", "brutes"])
+                .iter()
+                .any(|(name, _)| name == "brute ai"),
+            "a shared keyword is still offered when this kit's own are all pills"
+        );
+        // And `folded_contains` is `keyword_key(..).contains(..)`, byte for byte.
+        for hay in ["Brute AI", "Élite Engineer", "ünïcode", "  spaced  ", "aa", "a", ""] {
+            for needle in ["", "b", "br", "AI", "ai", "te e", "ün", "Ï", "é", "elite", "ced"] {
+                let typed = keyword_key(needle);
+                assert_eq!(
+                    folded_contains(hay, &typed),
+                    keyword_key(hay).contains(&typed),
+                    "folding {hay:?} against {needle:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn snapshots_are_shared_and_edits_do_not_change_an_in_flight_search() {
         let mut store = KeywordStore::default();

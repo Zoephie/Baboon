@@ -210,7 +210,14 @@ pub(in crate::app) fn browser_search_field_with_keywords(
         response.mark_changed();
     }
     // The word being typed suggests keywords; picking one makes it a pill.
-    if let Some((store, catalog)) = keywords.filter(|_| suggest) {
+    //
+    // Only while the box has the keyboard. The words it looks at are read to be turned
+    // into a pill the user is on their way to typing, and with the box not focused no
+    // pick can happen: `draw_keyword_suggestions` gives up on focus, but it is handed the
+    // word this loop found. Every keyword-scoped pane paints this box, so the old
+    // unconditional version walked the kit's keywords and the whole shared catalog on
+    // every frame they were on screen (the audit's WP02b-02, with the cheap probe below).
+    if let Some((store, catalog)) = keywords.filter(|_| suggest && edit_response.has_focus()) {
         // The longest run of typed words, at the end, that some keyword
         // matches: "to be d" can be one keyword, and "elite wi" text then
         // a keyword.
@@ -224,7 +231,7 @@ pub(in crate::app) fn browser_search_field_with_keywords(
         for candidate in starts {
             let fragment = value[candidate..].trim();
             if !fragment.is_empty()
-                && !keyword_suggestions(store, catalog, fragment, pills).is_empty()
+                && store.any_match(fragment, pills, catalog.keyword_names())
             {
                 start = candidate;
                 break;
@@ -1165,8 +1172,8 @@ pub(in crate::app) fn keyword_suggestions(
     typed: &str,
     existing: &[String],
 ) -> Vec<(String, usize)> {
-    let elsewhere: Vec<String> = catalog.entries().iter().map(|entry| entry.key()).collect();
-    let mut found = keywords.suggestions_with(typed, existing, usize::MAX, &elsewhere);
+    let mut found =
+        keywords.suggestions_with(typed, existing, usize::MAX, catalog.keyword_names());
     let typed = typed.trim().to_ascii_lowercase();
     found.sort_by_key(|(keyword, _)| (!keyword.starts_with(&typed), catalog.rank(keyword)));
     found.truncate(8);
@@ -11524,6 +11531,72 @@ mod tests {
     /// Manage Keywords lists keywords as typed, in the user's order; Search
     /// opens the kit's root in a folder window holding the keyword's pill and
     /// finds only the tag carrying it; a merge and a delete ask first.
+    /// A keyword-scoped search box decides what to suggest by walking the kit's keywords
+    /// and the whole shared catalog -- per frame, per word boundary, for every box on
+    /// screen, gated on nothing (the audit's WP02b-02). Unfocused the decision cannot be
+    /// acted on at all, so the walk is gated on the keyboard; focused, what is left must
+    /// not grow with how many keywords the user has.
+    #[test]
+    fn a_search_box_walks_keywords_only_while_it_can_suggest() {
+        let (_kit, mut h, kit, alpha, _beta) = keyword_kit("suggest-per-frame");
+        add_keyword(&mut h, kit, &alpha, "Field Tested");
+        for name in 0..24 {
+            h.app.model.keyword_catalog_mut().ensure(&format!("Unrelated {name}"));
+        }
+        let measure = |h: &mut Harness, frames: usize| -> usize {
+            let before = crate::core::keyword_catalog::keyword_key_builds();
+            h.idle(frames);
+            crate::core::keyword_catalog::keyword_key_builds() - before
+        };
+
+        let browser = &mut h.app.views[kit].browser;
+        browser.search_scope.keywords = true;
+        browser.filter = "field".to_owned();
+        h.idle(4);
+        assert!(
+            h.painted_contains("field"),
+            "the search box is not painted holding the word, so the counts below prove \
+             nothing: {:?}",
+            h.painted
+        );
+        let unfocused = measure(&mut h, 10);
+        assert_eq!(
+            unfocused,
+            0,
+            "ten idle frames with the box unfocused built {unfocused} lowercase keywords \
+             deciding whether to suggest a keyword that could not be picked"
+        );
+
+        // With the keyboard the box does the work, and the amount of it does not follow
+        // the size of the catalog.
+        // The box holds the word, so its hint is not painted: click the word itself.
+        h.click("field", 0);
+        h.idle(3);
+        assert!(
+            h.painted_contains("Field Tested"),
+            "no suggestion is offered while the box is focused, so the count below measures \
+             nothing: {:?}",
+            h.painted
+        );
+        let with_25 = measure(&mut h, 10);
+        assert!(
+            with_25 > 0,
+            "the focused box builds nothing either, which means the gate shut the feature"
+        );
+        for name in 24..224 {
+            h.app.model
+                .keyword_catalog_mut()
+                .ensure(&format!("Also Unrelated {name}"));
+        }
+        h.idle(3);
+        let with_225 = measure(&mut h, 10);
+        assert_eq!(
+            with_225, with_25,
+            "the same ten frames with nine times the keywords built {with_225} keys against \
+             {with_25}: the walk still scales with the catalog"
+        );
+    }
+
     #[test]
     fn manage_keywords_searches_merges_and_asks_before_deleting() {
         let (_kit, mut h, kit, alpha, beta) = keyword_kit("manage-keywords");

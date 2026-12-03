@@ -66,12 +66,12 @@ pub(crate) struct KeywordInfo {
 impl KeywordInfo {
     /// The lowercase form the sidecars store and searches match.
     ///
-    /// This allocates. Nothing on a draw path should call it: comparing in place with
-    /// [`keywords_match`] is the same test, and a catalog lookup used to build one of
-    /// these per entry -- inside the sort comparator `ordered` uses for rank, per frame,
-    /// per browser row (the audit's WP01b-03).
+    /// This allocates -- [`keyword_key`] does, which is where the theme's counter sits.
+    /// Nothing on a draw path should call it: comparing in place with [`keywords_match`] is
+    /// the same test, and a catalog lookup used to build one of these per entry -- inside
+    /// the sort comparator `ordered` uses for rank, per frame, per browser row (the audit's
+    /// WP01b-03).
     pub(crate) fn key(&self) -> String {
-        note_key_build();
         keyword_key(&self.name)
     }
 }
@@ -82,7 +82,7 @@ impl KeywordInfo {
 /// and applies `to_ascii_lowercase`, which touches only `A–Z` -- exactly what
 /// `eq_ignore_ascii_case` compares -- so the in-place test agrees with the allocating one
 /// on every input, including text outside ASCII, whose bytes both leave alone.
-fn keywords_match(stored: &str, typed: &str) -> bool {
+pub(crate) fn keywords_match(stored: &str, typed: &str) -> bool {
     stored.trim().eq_ignore_ascii_case(typed.trim())
 }
 
@@ -106,7 +106,12 @@ fn note_key_build() {
 }
 
 /// The lowercase form of a keyword, as the sidecars store it.
+///
+/// This is the one allocation the keyword path makes, so it is the one that is counted
+/// under `cfg(test)`: comparing in place with [`keywords_match`], or borrowing a name out
+/// of the catalog with [`KeywordCatalog::keyword_names`], builds none of these.
 pub(crate) fn keyword_key(keyword: &str) -> String {
+    note_key_build();
     keyword.trim().to_ascii_lowercase()
 }
 
@@ -219,6 +224,13 @@ impl KeywordCatalog {
 
     pub(crate) fn entries(&self) -> &[KeywordInfo] {
         &self.entries
+    }
+
+    /// Every keyword as the user spelled it, borrowed: enough to ask whether one of them
+    /// matches what is being typed, which is what a frame does, without building a
+    /// lowercase key per entry to do it.
+    pub(crate) fn keyword_names(&self) -> impl Iterator<Item = &str> {
+        self.entries.iter().map(|entry| entry.name.as_str())
     }
 
     pub(crate) fn position(&self, keyword: &str) -> Option<usize> {
