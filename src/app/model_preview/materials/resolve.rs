@@ -59,10 +59,17 @@ pub(in crate::app::model_preview) fn resolve_caches(source: &TagSource) -> Resol
     }
 }
 
-/// [`resolve_one_material`], guarded: blam-tags' enum resolver panics on
-/// names a custom kit's recompiled shader tags can carry, and a panic here
-/// kills the worker before it sends its message, leaving the viewport on
-/// "Loading shaders…" forever.
+/// [`resolve_one_material`], guarded.
+///
+/// It used to exist for one reason, stated here until recently: blam-tags' enum
+/// resolver panicked on a schema name it had no variant for, and a custom kit's
+/// recompiled shader tags carry those. That is closed in the engine (E01c-02 —
+/// `try_read_enum` reports instead), and the shader editor's own guards went with
+/// it. This one stays, for a different reason: a resolve walks a whole material —
+/// bitmaps, attached features, template chains — and one bad tag should cost its
+/// own textures, not the batch. The worker would catch the panic anyway; catching
+/// it here is what keeps the other materials on screen and names the one that
+/// failed.
 fn guarded_resolve(reader: &TagReader, material: &RenderModelPreviewMaterial, caches: &mut ResolveCaches) -> MaterialTextures {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolve_one_material(reader, material, caches)))
         .unwrap_or_else(|_| {

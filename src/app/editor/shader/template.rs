@@ -76,12 +76,11 @@ impl OpenTags for OpenDocuments<'_> {
     }
 }
 
-/// `tag`'s render method, guarded as the shader's own is: a recompiled tag
-/// can carry enum names blam-tags' resolver panics on.
+/// `tag`'s render method, as the shader's own is read: `RenderMethod::from_tag`
+/// reports what it cannot resolve, so there is nothing left to catch. See the note
+/// in `build_shader_editor_model` for what used to be guarded and why.
 fn read_render_method(tag: &TagFile) -> Option<RenderMethod> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| RenderMethod::from_tag(tag).ok()))
-        .ok()
-        .flatten()
+    RenderMethod::from_tag(tag).ok()
 }
 
 fn cached_shader_template(

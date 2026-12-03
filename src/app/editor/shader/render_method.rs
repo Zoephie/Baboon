@@ -33,18 +33,13 @@ pub(in crate::app) fn cached_render_method_definition(
     let parsed =
         load_referenced_tag_from_source(source, reference, "render_method_definition", b"rmdf")
             .ok()
-            .and_then(|tag| {
-                // Custom kits recompile these tags, and blam-tags' enum
-                // resolver panics on a schema name it has no variant for. A
-                // definition that cannot be read must degrade to "none" — the
-                // raw-field fallback — not take the process down mid-frame.
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    RenderMethodDefinition::from_tag(&tag).ok()
-                }))
-                .ok()
-                .flatten()
-                .map(Arc::new)
-            });
+            // A definition that cannot be read degrades to `None`, which is the
+            // raw-field fallback. It no longer needs a panic to get there: an
+            // `rmop`/`rmdf` from a custom kit naming an option this build has no
+            // variant for used to be caught here, because blam-tags' enum resolver
+            // panicked on the name (engine E01c-02); the resolver returns `None`
+            // and the reader defaults now.
+            .and_then(|tag| RenderMethodDefinition::from_tag(&tag).ok().map(Arc::new));
     cache.insert(key, parsed.clone());
     parsed
 }
@@ -64,17 +59,10 @@ pub(in crate::app) fn cached_render_method_option(
     let parsed =
         load_referenced_tag_from_source(source, reference, "render_method_option", b"rmop")
             .ok()
-            .and_then(|tag| {
-                // The likeliest panic in the whole shader chain: a custom
-                // rmop's `source extern` / `parameter type` naming something
-                // blam-tags has no variant for. Degrade to "section omitted".
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    RenderMethodOption::from_tag(&tag).ok()
-                }))
-                .ok()
-                .flatten()
-                .map(Arc::new)
-            });
+            // As for the definition above: an rmop naming an option this build has
+            // no variant for reads with that field defaulted, so "section omitted"
+            // comes from `ok()`, not from a caught panic.
+            .and_then(|tag| RenderMethodOption::from_tag(&tag).ok().map(Arc::new));
     cache.insert(key, parsed.clone());
     parsed
 }

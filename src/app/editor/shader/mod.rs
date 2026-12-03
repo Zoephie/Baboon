@@ -373,13 +373,13 @@ pub(in crate::app) fn build_shader_editor_model(
     open_tags: Option<&dyn OpenTags>,
 ) -> Option<ShaderEditorModel> {
     let source = source?;
-    // Guarded: a recompiled shader can carry animated-parameter type names
-    // blam-tags' enum resolver panics on, and this runs mid-frame.
-    let render_method = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        RenderMethod::from_tag(tag).ok()
-    }))
-    .ok()
-    .flatten()?;
+    // No `catch_unwind` here, and that is worth keeping straight: this used to be
+    // guarded because a recompiled shader's animated-parameter type names made
+    // blam-tags' enum resolver panic mid-frame. The resolver reports an unresolved
+    // value now (`TagStruct::try_read_enum`, engine E01c-02), so a tag that names an
+    // option this build does not map reads with that field defaulted instead of
+    // taking the pane down. `ok()` is only for a genuine parse error.
+    let render_method = RenderMethod::from_tag(tag).ok()?;
     if render_method.definition_path.is_empty() {
         return None;
     }
