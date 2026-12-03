@@ -117,7 +117,16 @@ fn extract_import_info_from_tag(
             .unwrap_or(&[]);
         total_compressed += zipped.len() as u64;
 
-        let relative_path = sanitize_import_info_path(&source_path);
+        let relative_path = match contained_path(&source_path) {
+            Ok(relative) => relative,
+            // The tag asked to write outside the folder the user chose. Report
+            // it and keep going: silently rewriting a `..` would land this
+            // entry on top of another one's bytes.
+            Err(why) => {
+                failures.push(format!("{source_path}: refused — {why}"));
+                continue;
+            }
+        };
         let target = output.join(&relative_path);
         if let Some(parent) = target.parent() {
             if let Err(error) = fs::create_dir_all(parent) {
@@ -178,32 +187,6 @@ fn read_import_info_string(tag_struct: &TagStruct<'_>, name: &str) -> Option<Str
         })
 }
 
-pub(in crate::app) fn sanitize_import_info_path(input: &str) -> PathBuf {
-    let mut text = input.replace('\\', "/");
-    if text.len() >= 2 {
-        let bytes = text.as_bytes();
-        if bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
-            text = text[2..].to_owned();
-        }
-    }
-    while text.starts_with('/') {
-        text = text[1..].to_owned();
-    }
-    let mut out = PathBuf::new();
-    for component in Path::new(&text).components() {
-        match component {
-            std::path::Component::Normal(part) => out.push(part),
-            std::path::Component::CurDir => {}
-            _ => {}
-        }
-    }
-    if out.as_os_str().is_empty() {
-        PathBuf::from("file")
-    } else {
-        out
-    }
-}
-
 fn decompress_import_info_file(zipped: &[u8], target: &Path) -> anyhow::Result<u64> {
     let mut decoder = ZlibDecoder::new(zipped);
     let file = fs::File::create(target)?;
@@ -220,4 +203,95 @@ fn decompress_import_info_file(zipped: &[u8], target: &Path) -> anyhow::Result<u
     }
     writer.flush()?;
     Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+
+    /// An H2 `render_model` whose import-info stream records one source file per
+    /// entry, each holding `text` zlib-compressed the way the importer did.
+    fn tag_recording(entries: &[(&str, &str)]) -> TagFile {
+        let mut tag = TagFile::new(test_definition_path("halo2_mcc/render_model.json")).unwrap();
+        {
+            let mut root = tag.root_mut();
+            let mut stream = root.field_path_mut("import info").unwrap();
+            let mut stream = stream.as_block_mut().unwrap();
+            let row = stream.add_element();
+            let mut info = stream.element_mut(row).unwrap();
+            let mut files_field = info.field_mut("files").unwrap();
+            let mut files = files_field.as_block_mut().unwrap();
+            for (path, text) in entries {
+                let row = files.add_element();
+                let mut row = files.element_mut(row).unwrap();
+                row.field_mut("path")
+                    .unwrap()
+                    .set(TagFieldData::LongString((*path).to_owned()))
+                    .unwrap();
+                let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+                encoder.write_all(text.as_bytes()).unwrap();
+                row.field_mut("zipped data")
+                    .unwrap()
+                    .set(TagFieldData::Data(encoder.finish().unwrap()))
+                    .unwrap();
+            }
+        }
+        tag
+    }
+
+    fn output_folder(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("baboon-import-info-{label}-{}", uuid::Uuid::new_v4()))
+    }
+
+    /// Where a tag says to write is untrusted data. A recorded path that climbs
+    /// out of the chosen folder is refused and reported — not rewritten into
+    /// something that silently lands on another entry's bytes.
+    #[test]
+    fn extraction_refuses_a_recorded_path_that_climbs_out_of_the_output_folder() {
+        let output = output_folder("escape");
+        let tag = tag_recording(&[
+            (r"c:\mcc\source\..\..\stolen.JMS", "not yours"),
+            (r"data\ ..\padded.JMS", "not yours either"),
+        ]);
+
+        let message = extract_import_info_from_tag(&tag, "test.model", &output)
+            .expect_err("a refused entry is not a successful extraction")
+            .to_string();
+
+        assert!(message.contains("refused"), "{message}");
+        // The climb out, had it been taken, lands two levels above `output`.
+        let outside = output.parent().unwrap();
+        assert!(!outside.join("stolen.JMS").exists(), "wrote outside {output:?}");
+        assert!(!outside.join("padded.JMS").exists(), "wrote outside {output:?}");
+        // And the clamp that used to take its place is equally wrong: it merges
+        // this entry with a `mcc\source\stolen.JMS` row from the same tag.
+        assert!(!output.join("mcc").exists(), "clamped instead of refusing: {message}");
+        let _ = fs::remove_dir_all(&output);
+    }
+
+    /// The rule must not break the case it exists for: the authoring tool's
+    /// absolute path becomes the same tree under the output folder.
+    #[test]
+    fn extraction_writes_a_recorded_authoring_path_inside_the_output_folder() {
+        let output = output_folder("normal");
+        let tag = tag_recording(&[(
+            r"c:\mcc\release\h3\source\objects\brute\brute.JMS",
+            "jms bytes",
+        )]);
+
+        let message = extract_import_info_from_tag(&tag, "test.model", &output).unwrap();
+
+        let written = output
+            .join("mcc")
+            .join("release")
+            .join("h3")
+            .join("source")
+            .join("objects")
+            .join("brute")
+            .join("brute.JMS");
+        assert_eq!(fs::read(&written).unwrap(), b"jms bytes", "{message}");
+        let _ = fs::remove_dir_all(&output);
+    }
 }

@@ -14,7 +14,9 @@ use std::sync::{
 };
 
 use blam_tags::bitmap::decode::decode_to_rgba8;
-use blam_tags::paths::{derive_tags_root, group_tag_to_extension, resolve_tag_path, tag_ref_path};
+use blam_tags::paths::{
+    contained_path, derive_tags_root, group_tag_to_extension, resolve_tag_path, tag_ref_path,
+};
 use blam_tags::render_method::{
     GlobalRenderMethodFlags, Halo2ShaderAnimationType, RenderMethod, RenderMethodAnimatedParameter,
     RenderMethodAnimatedParameterType, RenderMethodDefinition, RenderMethodOption,
