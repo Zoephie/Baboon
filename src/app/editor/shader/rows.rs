@@ -764,12 +764,23 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
                 "bitmap address mode y",
             ));
         }
-        if let Some(mode) = instance.bitmap_extern_mode {
+        // The authored short, for two reasons. `RenderMethodBitmapExternMode` has
+        // no discriminants, so `TextureCamera as i16` is 0 where the tag says 1: a
+        // shader asking for the texture camera read back as the first label. And
+        // the enum is `None` past `screen`, which hid the row entirely -- taking
+        // with it the only place that value could be seen or corrected.
+        let extern_mode =
+            shader_sampler_raw_index(tag, edit_prefix, param_index, "bitmap extern RTT mode")
+                // The strong enum as a fallback for a tag this walk cannot read
+                // field by field, corrected to the value the tag holds.
+                .or_else(|| instance.bitmap_extern_mode.map(|mode| mode as i16 + 1))
+                .filter(|mode| *mode != 0);
+        if let Some(mode) = extern_mode {
             rows.push(shader_sampler_enum_row(
                 format!("{name}_extern_mode"),
                 0,
-                mode as i16,
-                bitmap_extern_option_labels(),
+                mode,
+                bitmap_extern_mode_option_labels(),
                 edit_prefix,
                 param_index,
                 "bitmap extern RTT mode",
@@ -1514,62 +1525,41 @@ pub(in crate::app) fn bitmap_address_option_labels() -> Vec<String> {
         .collect()
 }
 
-pub(in crate::app) fn bitmap_extern_option_labels() -> Vec<String> {
-    [
-        "none",
-        "texaccum target",
-        "normal target",
-        "z target",
-        "shadow 1 target",
-        "shadow 2 target",
-        "shadow 3 target",
-        "shadow 4 target",
-        "texture camera target",
-        "reflection target",
-        "refraction target",
-        "lightprobe texture",
-        "dominant light intensity texture",
-        "unused 1",
-        "unused 2",
-        "change color primary",
-        "change color secondary",
-        "change color tertiary",
-        "change color quaternary",
-        "change color quinary",
-        "emblem color background",
-        "emblem color primary",
-        "emblem color secondary",
-        "dynamic environment map 1",
-        "dynamic environment map 2",
-        "cook torrance cc0236",
-        "cook torrance dd0236",
-        "cook torrance c78d78",
-        "light dir 0",
-        "light color 0",
-        "light dir 1",
-        "light color 1",
-        "light dir 2",
-        "light color 2",
-        "light dir 3",
-        "light color 3",
-        "unused 3",
-        "unused 4",
-        "unused 5",
-        "dynamic light gel 0",
-        "flat envmap matrix x",
-        "flat envmap matrix y",
-        "flat envmap matrix z",
-        "debug tint",
-        "screen constants",
-        "active camo distortion texture",
-        "scene ldr texture",
-        "scene hdr texture",
-        "water memexport addr",
-        "tree animation timer",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
+/// [`RenderMethodBitmapExternMode`] as the grid spells it.
+///
+/// A total match, so a mode added to the engine has to be named here before this
+/// crate builds again.
+fn bitmap_extern_mode_label(mode: blam_tags::render_method::RenderMethodBitmapExternMode) -> &'static str {
+    match mode {
+        blam_tags::render_method::RenderMethodBitmapExternMode::TextureCamera => "texture camera",
+        blam_tags::render_method::RenderMethodBitmapExternMode::TextureCameraZ => "texture camera z",
+        blam_tags::render_method::RenderMethodBitmapExternMode::Mirror => "mirror",
+        blam_tags::render_method::RenderMethodBitmapExternMode::Refraction => "refraction",
+        blam_tags::render_method::RenderMethodBitmapExternMode::Scope => "scope",
+        blam_tags::render_method::RenderMethodBitmapExternMode::Screen => "screen",
+    }
+}
+
+/// The `bitmap extern RTT mode` dropdown, indexed by the value written to the tag:
+/// entry 0 is `nothing`, which is what the engine reports for 0 and for anything
+/// out of range. Built from the engine's own `from_index`, so the labels cannot
+/// drift from the numbering.
+///
+/// This is not the `RenderMethodExtern` list -- the *source* externs, of which the
+/// engine notes these modes are a separate enumeration whose indices they are not.
+/// The row used to offer those fifty names for a field that takes seven values, so
+/// a shader asking for the texture camera (wire 1) read back as `none`, and picking
+/// any name wrote a number with a different meaning (the audit's WP06b-01). The
+/// source-extern list itself is gone with this: nothing else ever read it, and if a
+/// row needs it, `RenderMethodExtern` carries a name for every variant.
+pub(in crate::app) fn bitmap_extern_mode_option_labels() -> Vec<String> {
+    std::iter::once("nothing".to_owned())
+        .chain(
+            (1..=i128::from(i16::MAX))
+                .filter_map(blam_tags::render_method::RenderMethodBitmapExternMode::from_index)
+                .map(|mode| bitmap_extern_mode_label(mode).to_owned()),
+        )
+        .collect()
 }
 
 fn shader_sampler_raw_index(tag: &TagFile, edit_prefix: &str, param_index: Option<usize>, field: &str) -> Option<i16> {
@@ -1945,6 +1935,90 @@ mod tests {
     /// failed with "field path no longer resolves" — which is what made
     /// `no_dynamic_lights`, `use_material_texture` and `order3_area_specular`
     /// impossible to enable.
+    /// A bitmap's `bitmap extern RTT mode` is `e_render_method_extern_mode`: the row
+    /// has to show the short the tag holds, name it from the RTT list, and write back
+    /// the number it displayed (WP06b-01).
+    #[test]
+    fn a_bitmap_extern_mode_row_shows_and_writes_the_authored_short() {
+        let defs = crate::core::test_kits::definitions();
+        let mut rmop = TagFile::new(defs.join("halo3_mcc/render_method_option.json")).unwrap();
+        add_block_element(&mut rmop, "parameters").unwrap();
+        set(&mut rmop, "parameters[0]/parameter name", "camera_map");
+        set(&mut rmop, "parameters[0]/parameter type", "bitmap");
+        let option = RenderMethodOption::from_tag(&rmop).unwrap();
+
+        let mut shader = TagFile::new(defs.join("halo3_mcc/shader.json")).unwrap();
+        let prefix = render_method_edit_prefix(&shader);
+        let parameters = append_field_path(&prefix, "parameters");
+        add_block_element(&mut shader, &parameters).unwrap();
+        for (field, value) in [
+            ("parameter name", "camera_map"),
+            ("parameter type", "bitmap"),
+            ("bitmap extern RTT mode", "1"),
+        ] {
+            set(&mut shader, &format!("{parameters}[0]/{field}"), value);
+        }
+
+        let row_of = |shader: &TagFile| {
+            let method = RenderMethod::from_tag(shader).unwrap();
+            shader_rows_from_option(shader, &method, &option, &prefix, RowTemplateContext::None)
+                .into_iter()
+                .find(|row| row.label == "camera_map_extern_mode")
+                .expect("a bitmap parameter with an extern mode has the row")
+        };
+        let row = row_of(&shader);
+        assert_eq!(
+            row.value_cell.text, "texture camera",
+            "wire 1 is the texture camera; the row showed {:?}",
+            row.value_cell.text
+        );
+        let edit = row.edit.as_ref().unwrap();
+        assert_eq!(
+            edit.current, "1",
+            "the dropdown writes what it displayed, so the current value has to be the \
+             tag's short, not `TextureCamera as i16`"
+        );
+        let options = match &edit.kind {
+            ShaderRowEditKind::Enum(options) => options,
+            _ => panic!("the extern mode row is an enum dropdown"),
+        };
+        assert_eq!(
+            options,
+            &[
+                "nothing",
+                "texture camera",
+                "texture camera z",
+                "mirror",
+                "refraction",
+                "scope",
+                "screen"
+            ],
+            "these are `e_render_method_extern_mode`; the row once offered the fifty \
+             source externs instead, seven names of which were ever reachable"
+        );
+
+        // A mode the engine does not name stays visible as its number, exactly as an
+        // unknown filter or address mode does, and is written back unchanged.
+        set(&mut shader, &format!("{parameters}[0]/bitmap extern RTT mode"), "9");
+        let row = row_of(&shader);
+        assert_eq!(
+            row.value_cell.text, "9",
+            "an out-of-range mode used to hide the row, leaving the value nowhere to \
+             be seen or corrected"
+        );
+        assert_eq!(row.edit.as_ref().unwrap().current, "9");
+
+        // And 0 really is nothing: no row, because the parameter binds its bitmap.
+        set(&mut shader, &format!("{parameters}[0]/bitmap extern RTT mode"), "0");
+        let method = RenderMethod::from_tag(&shader).unwrap();
+        let rows =
+            shader_rows_from_option(&shader, &method, &option, &prefix, RowTemplateContext::None);
+        assert!(
+            !rows.iter().any(|row| row.label == "camera_map_extern_mode"),
+            "no mode means no row"
+        );
+    }
+
     #[test]
     fn a_slash_in_a_field_name_becomes_a_backslash_not_an_escape() {
         assert_eq!(escape_field_path_segment("int/bool"), "int\\bool");
