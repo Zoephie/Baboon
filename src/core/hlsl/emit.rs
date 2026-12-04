@@ -871,11 +871,11 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    fn flushed(&mut self, line: String, text: &mut String) {
+    fn flushed(&mut self, line: &str, text: &mut String) {
         for hoisted in std::mem::take(&mut self.before) {
             text.push_str(&hoisted);
         }
-        text.push_str(&line);
+        text.push_str(line);
         for hoisted in std::mem::take(&mut self.after) {
             text.push_str(&hoisted);
         }
@@ -923,14 +923,14 @@ impl Emitter<'_> {
                         Some(value) => format!("{} = {};\n", declaration(&ty, &glsl), value.text),
                         None => format!("{};\n", declaration(&ty, &glsl)),
                     };
-                    self.flushed(line, text);
+                    self.flushed(&line, text);
                     self.declare(&variable.name, Code::new(glsl, ty));
                 }
             }
             Statement::Expression(expression) => {
                 let value = self.expression(expression)?;
                 if !value.text.is_empty() {
-                    self.flushed(format!("{};\n", value.text), text);
+                    self.flushed(&format!("{};\n", value.text), text);
                 }
             }
             Statement::Block(statements) => self.scoped_statement(&Statement::Block(statements.clone()), text)?,
@@ -977,7 +977,7 @@ impl Emitter<'_> {
                     if !step.is_empty() {
                         let _ = writeln!(text, "if (!{first}) {{");
                         (self.before, self.after) = step_hoists;
-                        self.flushed(format!("{step};\n"), text);
+                        self.flushed(&format!("{step};\n"), text);
                         text.push_str("}\n");
                     }
                     if let Some(condition) = condition {
@@ -1062,13 +1062,13 @@ impl Emitter<'_> {
                         } else {
                             let name = self.temporary();
                             let hold = format!("{} = {};\n", declaration(&returns, &name), value.text);
-                            self.flushed(hold, text);
+                            self.flushed(&hold, text);
                             format!("return {name};\n")
                         }
                     }
                     None => "return;\n".to_owned(),
                 };
-                self.flushed(line, text);
+                self.flushed(&line, text);
             }
             Statement::Discard => text.push_str("discard;\n"),
             Statement::Break => text.push_str("break;\n"),
@@ -1089,7 +1089,7 @@ impl Emitter<'_> {
             return value.text;
         }
         let name = self.temporary();
-        self.flushed(format!("{} = {};\n", declaration(&value.ty, &name), value.text), text);
+        self.flushed(&format!("{} = {};\n", declaration(&value.ty, &name), value.text), text);
         name
     }
 
@@ -1120,7 +1120,7 @@ impl Emitter<'_> {
     }
 
     /// Shapes HLSL's rules give two operands, and the numeric type they share.
-    fn common(&mut self, left: Code, right: Code) -> Result<(Code, Code, Type), String> {
+    fn common(&mut self, left: &Code, right: &Code) -> Result<(Code, Code, Type), String> {
         let scalar = wider(
             scalar_of(&left.ty).ok_or_else(|| format!("{:?} is not numeric", left.ty))?,
             scalar_of(&right.ty).ok_or_else(|| format!("{:?} is not numeric", right.ty))?,
@@ -1140,8 +1140,8 @@ impl Emitter<'_> {
                 this.convert(code.clone(), shape)
             }
         };
-        let left = keep(&left, self, &shape)?;
-        let right = keep(&right, self, &shape)?;
+        let left = keep(left, self, &shape)?;
+        let right = keep(right, self, &shape)?;
         Ok((left, right, shape))
     }
 
@@ -1162,7 +1162,7 @@ impl Emitter<'_> {
                 Type::Scalar(Scalar::Bool),
             ));
         }
-        let (mut left, mut right, shape) = self.common(left, right)?;
+        let (mut left, mut right, shape) = self.common(&left, &right)?;
         if matches!(mark, "==" | "!=" | "<" | ">" | "<=" | ">=") {
             if let Type::Vector(_, size) = shape {
                 left = self.convert(left, &shape)?;
@@ -1253,7 +1253,7 @@ impl Emitter<'_> {
                 let condition = self.truth_of(condition)?;
                 let (first, second) = (self.expression(first)?, self.expression(second)?);
                 let (first, second, shape) = if is_numeric(&first.ty) && is_numeric(&second.ty) {
-                    let (first, second, shape) = self.common(first, second)?;
+                    let (first, second, shape) = self.common(&first, &second)?;
                     (self.convert(first, &shape)?, self.convert(second, &shape)?, shape)
                 } else {
                     let shape = first.ty.clone();
@@ -1294,7 +1294,7 @@ impl Emitter<'_> {
                 let object = self.expression(object)?;
                 let index = self.expression(index)?;
                 let index = self.convert(index, &Type::Scalar(Scalar::Int))?;
-                self.index(object, index)
+                self.index(&object, &index)
             }
             Expression::List(_) => Err("a list outside an initializer".to_owned()),
         }
@@ -1386,7 +1386,7 @@ impl Emitter<'_> {
         Ok(Code::new(format!("{}.{name}", object.text), ty))
     }
 
-    fn index(&mut self, object: Code, index: Code) -> Result<Code, String> {
+    fn index(&mut self, object: &Code, index: &Code) -> Result<Code, String> {
         if let Some((base, offset)) = &object.flat {
             let at = format!("{offset} + {}", index.text);
             let Type::Array(element, _) = &object.ty else {

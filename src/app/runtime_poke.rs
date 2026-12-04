@@ -2642,7 +2642,7 @@ mod platform {
             strings_address,
             count,
             storage_used,
-        } = registry.clone();
+        } = registry;
 
         let header = memory.read(table_address, STRING_ID_TABLE_HEADER_SIZE)?;
         let bucket_count = u32::from_le_bytes(header[0..4].try_into().unwrap()) as usize;
@@ -2718,15 +2718,15 @@ mod platform {
     }
 
     pub(super) fn prepare(
-        source: TagSource,
-        entries: Vec<TagEntry>,
-        entry: TagEntry,
-        edited_bytes: Vec<u8>,
-        prior: Option<LastPoke>,
+        source: &TagSource,
+        entries: &[TagEntry],
+        entry: &TagEntry,
+        edited_bytes: &[u8],
+        prior: Option<&LastPoke>,
     ) -> Result<PokePlan, String> {
-        let baseline = read_entry(&source, &entry)
+        let baseline = read_entry(source, entry)
             .map_err(|error| format!("could not read shipped tag: {error:#}"))?;
-        let edited = TagFile::read_from_bytes(&edited_bytes)
+        let edited = TagFile::read_from_bytes(edited_bytes)
             .map_err(|error| format!("could not snapshot edited tag: {error}"))?;
         if baseline.header.group_tag != edited.header.group_tag
             || edited.header.group_tag != entry.group_tag
@@ -2746,7 +2746,7 @@ mod platform {
                 &edited,
                 &entry.display_path,
                 entry.group_tag,
-                prior.as_ref(),
+                prior,
             ) {
                 Ok(plan) => return Ok(plan),
                 Err(error) if should_refresh_runtime_index(&error) => {
@@ -2759,8 +2759,8 @@ mod platform {
         validate_discovery(
             &memory,
             &index,
-            &source,
-            &entries,
+            source,
+            entries,
             &entry.display_path,
             entry.group_tag,
             &baseline,
@@ -2775,7 +2775,7 @@ mod platform {
             &edited,
             &entry.display_path,
             entry.group_tag,
-            prior.as_ref(),
+            prior,
         )
     }
 
@@ -2816,7 +2816,7 @@ mod platform {
         Ok((LastPoke { plan, originals }, report))
     }
 
-    pub(super) fn undo(last: LastPoke) -> Result<PokeReport, String> {
+    pub(super) fn undo(last: &LastPoke) -> Result<PokeReport, String> {
         let (memory, _) = attach(true)?;
         validate_identity(&memory, &last.plan)?;
         undo_transaction(&memory, &last.plan.patches, &last.originals)
@@ -2927,11 +2927,11 @@ mod platform {
     pub(super) fn clear_runtime_cache() {}
 
     pub(super) fn prepare(
-        _source: TagSource,
-        _entries: Vec<TagEntry>,
-        _entry: TagEntry,
-        _edited_bytes: Vec<u8>,
-        _prior: Option<LastPoke>,
+        _source: &TagSource,
+        _entries: &[TagEntry],
+        _entry: &TagEntry,
+        _edited_bytes: &[u8],
+        _prior: Option<&LastPoke>,
     ) -> Result<PokePlan, String> {
         Err("Runtime poking is only available on Windows".to_owned())
     }
@@ -2940,7 +2940,7 @@ mod platform {
         Err("Runtime poking is only available on Windows".to_owned())
     }
 
-    pub(super) fn undo(_last: LastPoke) -> Result<PokeReport, String> {
+    pub(super) fn undo(_last: &LastPoke) -> Result<PokeReport, String> {
         Err("Runtime poking is only available on Windows".to_owned())
     }
 }
@@ -2999,7 +2999,7 @@ impl Baboon {
     /// The single entry point for File → Poke Current Tag and Ctrl+P. Whether
     /// the preflight plan is shown for confirmation first is the user's
     /// `confirm_runtime_poke` preference, not a property of how it was invoked.
-    pub(super) fn begin_poke_current_tag(&mut self, ctx: egui::Context) {
+    pub(super) fn begin_poke_current_tag(&mut self, ctx: &egui::Context) {
         if !self.model.prefs.confirm_runtime_poke {
             self.begin_poke_current_tag_direct(ctx);
             return;
@@ -3045,12 +3045,12 @@ impl Baboon {
         let panic_key = key.clone();
         spawn_worker(
             &tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::PokePreflightFinished {
                 kit,
                 key,
                 preflight,
-                result: platform::prepare(source, entries, entry, edited_bytes, prior),
+                result: platform::prepare(&source, &entries, &entry, &edited_bytes, prior.as_ref()),
             },
             move |error| WorkerMessage::PokePreflightFinished {
                 kit,
@@ -3061,7 +3061,7 @@ impl Baboon {
         );
     }
 
-    pub(super) fn begin_poke_current_tag_direct(&mut self, ctx: egui::Context) {
+    pub(super) fn begin_poke_current_tag_direct(&mut self, ctx: &egui::Context) {
         if self.poke.poke_direct_running
             || self.poke.poke_undo_running
             || self.dialogs.get::<PokeDialog>().is_some()
@@ -3090,9 +3090,9 @@ impl Baboon {
         let panic_key = key.clone();
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || {
-                let result = platform::prepare(source, entries, entry, edited_bytes, prior)
+                let result = platform::prepare(&source, &entries, &entry, &edited_bytes, prior.as_ref())
                     .and_then(|plan| {
                         if plan.patches.is_empty() {
                             Ok(None)
@@ -3110,7 +3110,7 @@ impl Baboon {
         );
     }
 
-    fn confirm_poke(&mut self, ctx: egui::Context) {
+    fn confirm_poke(&mut self, ctx: &egui::Context) {
         let Some(dialog) = self.dialogs.get_mut::<PokeDialog>() else {
             return;
         };
@@ -3125,7 +3125,7 @@ impl Baboon {
         let panic_key = key.clone();
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::PokeWriteFinished {
                 kit,
                 key,
@@ -3139,7 +3139,7 @@ impl Baboon {
         );
     }
 
-    pub(super) fn begin_undo_last_poke(&mut self, ctx: egui::Context) {
+    pub(super) fn begin_undo_last_poke(&mut self, ctx: &egui::Context) {
         if self.poke.poke_undo_running
             || self.poke.poke_direct_running
             || self.dialogs.get::<PokeDialog>().is_some()
@@ -3162,9 +3162,9 @@ impl Baboon {
         let record = last.clone();
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::PokeUndoFinished {
-                result: platform::undo(last),
+                result: platform::undo(&last),
                 unapplied: None,
             },
             move |error| WorkerMessage::PokeUndoFinished {
@@ -3177,7 +3177,7 @@ impl Baboon {
     pub(super) fn handle_poke_preflight(
         &mut self,
         kit: KitId,
-        key: String,
+        key: &str,
         preflight: u64,
         result: Result<PokePlan, String>,
     ) {
@@ -3223,7 +3223,7 @@ impl Baboon {
     pub(super) fn handle_poke_write(
         &mut self,
         kit: KitId,
-        key: String,
+        key: &str,
         result: Result<(LastPoke, PokeReport), String>,
     ) {
         // Which dialog this answer belongs to decides what *window* state it may
@@ -3257,7 +3257,7 @@ impl Baboon {
     pub(super) fn handle_poke_direct(
         &mut self,
         kit: KitId,
-        key: String,
+        key: &str,
         result: Result<Option<(LastPoke, PokeReport)>, String>,
     ) {
         self.poke.poke_direct_running = false;
@@ -3441,14 +3441,14 @@ pub(in crate::app) enum PokeCommand {
 }
 
 impl Baboon {
-    pub(in crate::app) fn apply_poke_command(&mut self, command: PokeCommand, ctx: &egui::Context) {
+    pub(in crate::app) fn apply_poke_command(&mut self, command: &PokeCommand, ctx: &egui::Context) {
         match command {
             PokeCommand::Confirm { stop_asking } => {
-                if stop_asking && self.model.prefs.confirm_runtime_poke {
+                if *stop_asking && self.model.prefs.confirm_runtime_poke {
                     self.model.prefs.confirm_runtime_poke = false;
                     self.persist_prefs_if_changed();
                 }
-                self.confirm_poke(ctx.clone());
+                self.confirm_poke(&ctx.clone());
             }
         }
     }
@@ -4472,10 +4472,10 @@ mod tests {
     #[cfg(windows)]
     fn manual_find_entry(
         loaded: &crate::core::source::LoadedSourceData,
-        group: &[u8; 4],
+        group: [u8; 4],
         path: &str,
     ) -> TagEntry {
-        let group = u32::from_be_bytes(*group);
+        let group = u32::from_be_bytes(group);
         let wanted = normalize_tag_path(path);
         loaded
             .entries
@@ -4529,7 +4529,7 @@ mod tests {
         }
 
         let loaded = manual_mount_ce();
-        let entry = manual_find_entry(&loaded, b"weap", "objects\\weapons\\rifle\\assault_rifle\\assault_rifle");
+        let entry = manual_find_entry(&loaded, *b"weap", "objects\\weapons\\rifle\\assault_rifle\\assault_rifle");
         let mut edited = read_entry(&loaded.source, &entry).expect("read shipped assault rifle");
         let projectile_path = find_reference_path(edited.root(), "", "projectile")
             .expect("find projectile tag-reference field");
@@ -4540,13 +4540,7 @@ mod tests {
         )
         .expect("edit projectile reference");
         let edited_bytes = edited.write_to_bytes().expect("snapshot edited tag");
-        let first_plan = platform::prepare(
-            loaded.source.clone(),
-            loaded.entries.to_vec(),
-            entry.clone(),
-            edited_bytes,
-            None,
-        )
+        let first_plan = platform::prepare(&loaded.source, &loaded.entries, &entry, &edited_bytes, None)
         .expect("build live poke plan");
         assert_eq!(
             first_plan.patches.len(),
@@ -4570,15 +4564,15 @@ mod tests {
         .expect("edit projectile reference a second time");
         let second_bytes = edited.write_to_bytes().expect("snapshot second edit");
         let second_plan = match platform::prepare(
-            loaded.source.clone(),
-            loaded.entries.to_vec(),
-            entry,
-            second_bytes,
-            Some(first_last.clone()),
+            &loaded.source,
+            &loaded.entries,
+            &entry,
+            &second_bytes,
+            Some(&first_last),
         ) {
             Ok(plan) => plan,
             Err(error) => {
-                platform::undo(first_last).expect("restore first poke after second preflight failure");
+                platform::undo(&first_last).expect("restore first poke after second preflight failure");
                 panic!("build chained live poke plan: {error}");
             }
         };
@@ -4590,11 +4584,11 @@ mod tests {
         let (second_last, second_report) = match platform::execute(second_plan) {
             Ok(result) => result,
             Err(error) => {
-                platform::undo(first_last).expect("restore first poke after second write failure");
+                platform::undo(&first_last).expect("restore first poke after second write failure");
                 panic!("write and verify second projectile reference: {error}");
             }
         };
-        let undo_report = platform::undo(second_last)
+        let undo_report = platform::undo(&second_last)
             .expect("restore and verify the projectile reference from before the chain");
         assert!(first_report.written_fields <= 1);
         assert_eq!(second_report.written_fields, 1);
@@ -4608,7 +4602,7 @@ mod tests {
         use std::time::Instant;
 
         let loaded = manual_mount_ce();
-        let entry = manual_find_entry(&loaded, b"vehi", "objects\\vehicles\\human\\warthog\\warthog");
+        let entry = manual_find_entry(&loaded, *b"vehi", "objects\\vehicles\\human\\warthog\\warthog");
         let baseline = read_entry(&loaded.source, &entry).expect("read warthog vehicle tag");
         let original_bytes = baseline
             .write_to_bytes()
@@ -4620,10 +4614,10 @@ mod tests {
         platform::clear_runtime_cache();
         let started = Instant::now();
         let plan = platform::prepare(
-            loaded.source.clone(),
-            loaded.entries.to_vec(),
-            entry.clone(),
-            edited.write_to_bytes().expect("snapshot warthog tag"),
+            &loaded.source,
+            &loaded.entries,
+            &entry,
+            &edited.write_to_bytes().expect("snapshot warthog tag"),
             None,
         )
         .expect("prepare warthog string-id poke");
@@ -4636,11 +4630,11 @@ mod tests {
         let (first_last, first_report) =
             platform::execute(plan).expect("poke warthog driver seat label");
         let revert = platform::prepare(
-            loaded.source.clone(),
-            loaded.entries.to_vec(),
-            entry,
-            original_bytes,
-            Some(first_last),
+            &loaded.source,
+            &loaded.entries,
+            &entry,
+            &original_bytes,
+            Some(&first_last),
         )
         .expect("prepare chained string-id revert");
         assert_eq!(revert.patches.len(), 1);
@@ -4648,7 +4642,7 @@ mod tests {
         assert_eq!(revert.patches[0].edited, 0x0000_17d2u32.to_le_bytes());
         let (last, revert_report) =
             platform::execute(revert).expect("restore warthog driver seat label");
-        let undo = platform::undo(last).expect("verify chained string-id undo");
+        let undo = platform::undo(&last).expect("verify chained string-id undo");
         assert_eq!(first_report.written_fields, 1);
         assert_eq!(revert_report.written_fields, 1);
         assert_eq!(undo.written_fields, 0);
@@ -4672,7 +4666,7 @@ mod tests {
         let mut app = Baboon::for_test();
         app.poke.last_poke = Some(last_poke_for_test(patch_for_test(), vec![1]));
         let ctx = egui::Context::default();
-        crate::app::shell::with_panicking_workers(|| app.begin_undo_last_poke(ctx.clone()));
+        crate::app::shell::with_panicking_workers(|| app.begin_undo_last_poke(&ctx.clone()));
         assert!(app.poke.poke_undo_running);
         assert!(app.poke.last_poke.is_none(), "taken to run the undo");
 
@@ -4703,7 +4697,7 @@ mod tests {
         assert!(app.poke.record_for("objects/c", group).is_none());
 
         let ctx = egui::Context::default();
-        crate::app::shell::with_panicking_workers(|| app.begin_undo_last_poke(ctx.clone()));
+        crate::app::shell::with_panicking_workers(|| app.begin_undo_last_poke(&ctx.clone()));
         assert_eq!(
             app.poke.last_poke.as_ref().map(|record| record.plan.tag_path.as_str()),
             Some(normalize_tag_path("objects/a").as_str()),
@@ -4727,21 +4721,21 @@ mod tests {
             dont_ask: false,
             preflight: 7,
         });
-        app.handle_poke_preflight(kit, key.clone(), 6, Ok(plan.clone()));
+        app.handle_poke_preflight(kit, &key.clone(), 6, Ok(plan.clone()));
         assert!(matches!(
             app.dialogs.get::<PokeDialog>().map(|dialog| &dialog.state),
             Some(PokeDialogState::Scanning)
         ));
 
         app.dialogs.get_mut::<PokeDialog>().unwrap().state = PokeDialogState::Writing;
-        app.handle_poke_preflight(kit, key, 7, Ok(plan));
+        app.handle_poke_preflight(kit, &key, 7, Ok(plan));
         assert!(matches!(
             app.dialogs.get::<PokeDialog>().map(|dialog| &dialog.state),
             Some(PokeDialogState::Writing)
         ));
 
         // A second Ctrl+P while the write runs keeps the writing dialog.
-        app.begin_poke_current_tag(egui::Context::default());
+        app.begin_poke_current_tag(&egui::Context::default());
         assert!(matches!(
             app.dialogs.get::<PokeDialog>().map(|dialog| &dialog.state),
             Some(PokeDialogState::Writing)
@@ -4770,7 +4764,7 @@ mod tests {
             dont_ask: false,
             preflight: 0,
         });
-        app.confirm_poke(egui::Context::default());
+        app.confirm_poke(&egui::Context::default());
         assert!(app.dialogs.get::<PokeDialog>().is_some(), "the dialog is up while the write runs");
 
         let record = last_poke_for_test(patch_for_test(), vec![1]);
@@ -4781,7 +4775,7 @@ mod tests {
             message: "poked".to_owned(),
         };
         app.dialogs.close::<PokeDialog>();
-        app.handle_poke_write(kit, key, Ok((record, report)));
+        app.handle_poke_write(kit, &key, Ok((record, report)));
 
         assert!(app.poke.last_poke.is_some(), "the poke was undone by closing a window");
         assert!(app.model.status.contains("poked"), "{}", app.model.status);
@@ -4798,7 +4792,7 @@ mod tests {
 
         app.handle_poke_direct(
             kit,
-            "file:gone/away".to_owned(),
+            "file:gone/away",
             Ok(Some((
                 record,
                 PokeReport {
@@ -4832,7 +4826,7 @@ mod tests {
             preflight: 0,
         });
         let ctx = egui::Context::default();
-        crate::app::shell::with_panicking_workers(|| app.confirm_poke(ctx.clone()));
+        crate::app::shell::with_panicking_workers(|| app.confirm_poke(&ctx.clone()));
         assert!(matches!(
             app.dialogs.get::<PokeDialog>().map(|dialog| &dialog.state),
             Some(PokeDialogState::Writing)

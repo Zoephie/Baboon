@@ -371,7 +371,7 @@ fn a_rollback_restores_both_copies() {
     )
     .unwrap();
     assert_ne!(fs::read_to_string(kit.data_script()).unwrap(), SCRIPT);
-    let _ = transaction.rollback("a later step failed".into());
+    let _ = transaction.rollback("a later step failed");
     assert_eq!(fs::read_to_string(kit.data_script()).unwrap(), SCRIPT);
     assert_eq!(kit.saved_copy(), saved);
 }
@@ -396,7 +396,7 @@ fn a_read_only_script_stops_the_fix_before_anything_is_written() {
     )
     .unwrap_err();
     assert!(error.contains("read-only"), "{error}");
-    let _ = transaction.rollback(error);
+    let _ = transaction.rollback(&error);
     assert_eq!(fs::read_to_string(kit.data_script()).unwrap(), SCRIPT);
     // Only so the temporary kit can be removed.
     #[allow(clippy::permissions_set_readonly_false)]

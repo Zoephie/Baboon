@@ -117,8 +117,8 @@ impl Baboon {
                 }
             }
             KitsCommand::QueueToolImport(request) => self.kit_tools.pending_tool_import = Some(request),
-            KitsCommand::RunToolCommand(command) => self.submit_terminal_command(command, ctx.clone()),
-            KitsCommand::RunTerminalInput => self.begin_terminal_command(ctx.clone()),
+            KitsCommand::RunToolCommand(command) => self.submit_terminal_command(&command, &ctx.clone()),
+            KitsCommand::RunTerminalInput => self.begin_terminal_command(&ctx.clone()),
             KitsCommand::StopTerminal => self.stop_terminal_command(),
             KitsCommand::CloseTerminal => {
                 let active = self.model.kits[self.model.active].id;

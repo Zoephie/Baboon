@@ -407,10 +407,10 @@ pub(crate) fn apply_function_data_ops(
 
 fn catch_edit_unwind<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-        .map_err(panic_message)?
+        .map_err(|panic| panic_message(&*panic))?
 }
 
-fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
     if let Some(message) = panic.downcast_ref::<String>() {
         format!("internal edit panic: {message}")
     } else if let Some(message) = panic.downcast_ref::<&'static str>() {
@@ -513,7 +513,7 @@ pub(crate) fn apply_h2_shader_param_ops(
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             apply_one_h2_shader_param_op(tag, &op, game)
         }))
-        .map_err(panic_message)
+        .map_err(|panic| panic_message(&*panic))
         .and_then(|result| result);
         match result {
             Ok(msg) => {
@@ -2392,7 +2392,7 @@ mod tests {
             .and_then(|count| count.parse::<usize>().ok())
             .unwrap_or(usize::MAX);
         let names = TagNameIndex::load_from_definitions(&locate_definitions_root());
-        let loaded = crate::core::source::load_monolithic_blob_index(blob_index, &names)
+        let loaded = crate::core::source::load_monolithic_blob_index(&blob_index, &names)
             .expect("open the monolithic build");
 
         let total = loaded.entries.len().min(limit);

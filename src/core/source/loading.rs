@@ -49,12 +49,12 @@ pub fn load_single_file(path: PathBuf, names: &TagNameIndex) -> Result<LoadedSou
 /// A saved full index may populate `all_entries`, but `entries` remains lazy and
 /// is filled only as browser folders are expanded.
 pub fn load_folder(
-    selected_root: PathBuf,
+    selected_root: &Path,
     fallback_names: &TagNameIndex,
     definitions_root: &Path,
     aliases: &[EkFolderAlias],
 ) -> Result<LoadedSourceData> {
-    let info = resolve_folder_root(&selected_root, aliases)?;
+    let info = resolve_folder_root(selected_root, aliases)?;
     load_resolved_folder(
         info.scan_root,
         info.label,
@@ -136,10 +136,10 @@ fn load_resolved_folder(
 /// The returned cache is shared through [`TagSource::MonolithicCache`] so later
 /// reads do not reopen or duplicate the cache.
 pub fn load_monolithic_blob_index(
-    blob_index: PathBuf,
+    blob_index: &Path,
     names: &TagNameIndex,
 ) -> Result<LoadedSourceData> {
-    let root = normalize_blob_index_path(&blob_index)?;
+    let root = normalize_blob_index_path(blob_index)?;
     let cache = Arc::new(
         MonolithicCache::open(&root)
             .with_context(|| format!("failed to open monolithic cache {}", root.display()))?,
@@ -940,7 +940,7 @@ pub fn read_entry_stamped(source: &TagSource, entry: &TagEntry) -> Result<(TagFi
         let metadata = std::fs::metadata(path)?;
         let bytes = std::fs::read(path)?;
         let stamp = DiskStamp::of(&metadata, &bytes);
-        anyhow::Ok((parse_loose_tag(bytes, entry, *game, definitions_root)?, Some(stamp)))
+        anyhow::Ok((parse_loose_tag(&bytes, entry, *game, definitions_root)?, Some(stamp)))
     })()
     .with_context(|| format!("failed to load {}", path.display()))
 }
@@ -1089,19 +1089,19 @@ fn read_loose_tag(
         Some(edits) => edits,
         None => std::fs::read(path)?,
     };
-    parse_loose_tag(bytes, entry, game, definitions_root)
+    parse_loose_tag(&bytes, entry, game, definitions_root)
 }
 
 fn parse_loose_tag(
-    bytes: Vec<u8>,
+    bytes: &[u8],
     entry: &TagEntry,
     game: Option<GameId>,
     definitions_root: &Path,
 ) -> Result<TagFile> {
-    if blam_tags::halo5::looks_like_halo5(&bytes) {
-        return read_halo5_with_layout(&bytes, entry.group_tag);
+    if blam_tags::halo5::looks_like_halo5(bytes) {
+        return read_halo5_with_layout(bytes, entry.group_tag);
     }
-    if ClassicHeader::parse(&bytes).is_some() {
+    if ClassicHeader::parse(bytes).is_some() {
         let game = game.context(
             "classic Halo CE / Halo 2 tags require a detected game profile to locate definitions",
         )?;
@@ -1129,10 +1129,10 @@ fn parse_loose_tag(
         }
         let layout = TagLayout::from_json(&def_path)
             .with_context(|| format!("failed to load classic layout {}", def_path.display()))?;
-        return read_classic_tag_file(&bytes, layout)
+        return read_classic_tag_file(bytes, layout)
             .map_err(|error| anyhow::anyhow!("failed to decode classic tag: {error}"));
     }
-    TagFile::read_from_bytes(&bytes).map_err(Into::into)
+    TagFile::read_from_bytes(bytes).map_err(Into::into)
 }
 
 /// Like classic tags, extracted Halo 5 tags use external JSON definitions. No
@@ -1254,7 +1254,7 @@ mod tests {
     }
 
     static PAKS: std::sync::LazyLock<&'static str> =
-        std::sync::LazyLock::new(|| crate::core::test_kits::leak(crate::core::test_kits::ce_paks()));
+        std::sync::LazyLock::new(|| crate::core::test_kits::leak(&crate::core::test_kits::ce_paks()));
 
     #[test]
     fn container_ref_key_normalizes() {
@@ -1573,7 +1573,7 @@ mod tests {
     #[test]
     fn the_real_install_root_resolves_to_its_paks_directory() {
         static ROOT: std::sync::LazyLock<&'static str> =
-            std::sync::LazyLock::new(|| crate::core::test_kits::leak(crate::core::test_kits::ce_install()));
+            std::sync::LazyLock::new(|| crate::core::test_kits::leak(&crate::core::test_kits::ce_install()));
         if !Path::new(*ROOT).is_dir() {
             return;
         }

@@ -235,7 +235,7 @@ pub(in crate::app) enum CustomEditingKitIconDraft {
     Selected(PathBuf),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum CustomEditingKitInput {
     Name,
     Root,

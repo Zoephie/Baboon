@@ -344,7 +344,7 @@ impl Parser<'_> {
             return self.function(ty, name);
         }
         self.at = after_type;
-        let mut declared = self.declarators(ty)?;
+        let mut declared = self.declarators(&ty)?;
         for variable in &mut declared {
             variable.is_static = is_static;
         }
@@ -483,10 +483,10 @@ impl Parser<'_> {
     fn declaration(&mut self) -> Result<Vec<Variable>, String> {
         self.modifiers();
         let ty = self.type_name()?;
-        self.declarators(ty)
+        self.declarators(&ty)
     }
 
-    fn declarators(&mut self, ty: Type) -> Result<Vec<Variable>, String> {
+    fn declarators(&mut self, ty: &Type) -> Result<Vec<Variable>, String> {
         let mut variables = Vec::new();
         loop {
             variables.push(self.declarator(ty.clone())?);

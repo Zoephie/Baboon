@@ -424,7 +424,7 @@ impl Baboon {
     ///
     /// Returns `true` when the source was already open and no load is needed.
     pub(in crate::app) fn open_kit_for(&mut self, path: &Path) -> bool {
-        let path = clean_recent_path(path.to_path_buf());
+        let path = clean_recent_path(path);
         if let Some(index) = self
             .model.kits
             .iter()

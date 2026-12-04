@@ -853,7 +853,7 @@ fn draw_kit_folder_input(ui: &mut Ui, draft: &mut CustomEditingKitDraft, folder:
     ui.add_space(8.0);
     editing_kit_field_label(ui, folder.label());
     let field = match folder { KitFolder::Tags => CustomEditingKitInput::Tags, KitFolder::Data => CustomEditingKitInput::Data };
-    let state = editing_kit_input_state(draft, field.clone());
+    let state = editing_kit_input_state(draft, field);
     let mut changed = false;
     ui.horizontal(|ui| {
         let width = (ui.available_width()
@@ -1593,7 +1593,7 @@ impl Baboon {
                     .map(|(index, _)| index)
                     .collect();
                 for index in indices {
-                    self.begin_chimp_mount(index, ctx.clone());
+                    self.begin_chimp_mount(index, &ctx.clone());
                 }
             }
             SettingsCommand::DropChimpEverywhere => {
@@ -1602,7 +1602,7 @@ impl Baboon {
                     self.reset_chimp(index);
                 }
             }
-            SettingsCommand::CheckForUpdates => self.begin_check_for_updates(ctx.clone(), false),
+            SettingsCommand::CheckForUpdates => self.begin_check_for_updates(&ctx.clone(), false),
             SettingsCommand::ForgetUpdateCheck => self.forget_update_check(),
             SettingsCommand::AutoDetectEditingKits => self.auto_detect_editing_kit_paths(),
             SettingsCommand::RefreshEditingKitStatus => {
@@ -1628,10 +1628,10 @@ impl Baboon {
                 self.remove_custom_editing_kit_profile(&removal)
             }
             SettingsCommand::CommitChimpUsmapInput(input) => {
-                self.commit_chimp_usmap_path_input(&input, ctx.clone())
+                self.commit_chimp_usmap_path_input(&input, &ctx.clone())
             }
-            SettingsCommand::ChooseChimpUsmap => self.choose_chimp_usmap_path(ctx.clone()),
-            SettingsCommand::UseBundledUsmap => self.apply_chimp_usmap_path(None, ctx.clone()),
+            SettingsCommand::ChooseChimpUsmap => self.choose_chimp_usmap_path(&ctx.clone()),
+            SettingsCommand::UseBundledUsmap => self.apply_chimp_usmap_path(None, &ctx.clone()),
         }
     }
 

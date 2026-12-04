@@ -751,7 +751,7 @@ impl Transaction {
         }
         Ok(())
     }
-    pub fn rollback(&mut self, error: String) -> String {
+    pub fn rollback(&mut self, error: &str) -> String {
         let failed = self.restore();
         if failed.is_empty() {
             self.remove_directory();
@@ -941,7 +941,7 @@ impl Drop for Undoable {
 impl Drop for Transaction {
     fn drop(&mut self) {
         if !self.finished {
-            let _ = self.rollback("Folder operation interrupted".into());
+            let _ = self.rollback("Folder operation interrupted");
         }
     }
 }
@@ -989,7 +989,7 @@ mod tests {
             }
         });
         assert!(result.is_err());
-        journal.rollback("failed".into());
+        journal.rollback("failed");
         assert_eq!(fs::read(tree.0.join("source/a")).unwrap(), b"a");
         assert_eq!(fs::read(tree.0.join("target/b")).unwrap(), b"b");
     }
@@ -1018,7 +1018,7 @@ mod tests {
             tree.0.join(JOURNAL_FOLDER).is_dir(),
             "the journal sits beside the tags folder"
         );
-        let message = journal.rollback("the refresh failed".into());
+        let message = journal.rollback("the refresh failed");
         assert!(message.contains("rolled back"), "{message}");
         assert_eq!(fs::read(tree.0.join("source/a")).unwrap(), b"a");
         assert_eq!(fs::read(tree.0.join("source/sub/b")).unwrap(), b"b");
@@ -1065,7 +1065,7 @@ mod tests {
             "`a` went before `b` failed"
         );
         drop(lock);
-        journal.rollback("locked".into());
+        journal.rollback("locked");
         for name in ["a", "b", "c"] {
             assert_eq!(
                 fs::read(tree.0.join(format!("source/{name}"))).unwrap(),
@@ -1194,7 +1194,7 @@ mod tests {
                 .apply(&plan, |_| Err("recovery disk unavailable".into()))
                 .is_err()
         );
-        transaction.rollback("failed".into());
+        transaction.rollback("failed");
         assert_eq!(
             fs::metadata(tree.0.join("target/a"))
                 .unwrap()
@@ -1228,7 +1228,7 @@ mod tests {
         transaction.apply(&plan, |_| Ok(())).unwrap();
         transaction.remove_sources(&plan).unwrap();
         tree.write("referrer", b"new reference");
-        let result = transaction.rollback("reference rewrite failed".into());
+        let result = transaction.rollback("reference rewrite failed");
         assert!(result.contains("changes rolled back"));
         assert_eq!(fs::read(tree.0.join("source/a")).unwrap(), b"incoming");
         assert_eq!(fs::read(tree.0.join("target/a")).unwrap(), b"existing");

@@ -89,12 +89,12 @@ pub(in crate::app) fn shortcut_kit_key(model: &Model, kit: usize) -> String {
             .as_ref()
             .map(|source| source.source.root_path().to_owned())
     }) {
-        return shortcut_path_key(root);
+        return shortcut_path_key(&root);
     }
     format!("workspace:{}", model.kits[kit].id.0)
 }
 
-fn shortcut_path_key(root: PathBuf) -> String {
+fn shortcut_path_key(root: &Path) -> String {
     let path = clean_recent_path(root).to_string_lossy().replace('\\', "/");
     #[cfg(windows)]
     let path = path.to_lowercase();
@@ -116,9 +116,9 @@ fn existing_shortcut_kits(prefs: &GuiPrefs, kit: &str, open_kits: &[String]) -> 
             prefs
                 .editing_kit_favorites
                 .iter()
-                .map(|favorites| shortcut_path_key(favorites.tags_root.clone())),
+                .map(|favorites| shortcut_path_key(&favorites.tags_root)),
         )
-        .chain(prefs.recent_folders.iter().cloned().map(shortcut_path_key))
+        .chain(prefs.recent_folders.iter().map(|folder| shortcut_path_key(folder)))
         .collect();
     kits.sort();
     kits.dedup();
@@ -628,8 +628,8 @@ impl AddShortcutDialog {
         }
     }
 
-    fn select_path(&mut self, path: PathBuf) {
-        self.name = app_name(&path);
+    fn select_path(&mut self, path: &Path) {
+        self.name = app_name(path);
         self.path = path.display().to_string();
         self.error = None;
     }
@@ -760,7 +760,7 @@ impl Dialog for AddShortcutDialog {
                                 #[cfg(windows)]
                                 let dialog = dialog.add_filter("Application", &["exe"]);
                                 if let Some(path) = dialog.pick_file() {
-                                    self.select_path(path);
+                                    self.select_path(&path);
                                 }
                             }
                             ui.add_sized(
@@ -2095,7 +2095,7 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         }
         let mut draft = AddShortcutDialog::default();
-        draft.select_path(path.clone());
+        draft.select_path(&path);
         assert_eq!(draft.name, app_name(&path));
         draft.name = "  My Custom App  ".to_owned();
         let shortcut = draft.shortcut().unwrap();

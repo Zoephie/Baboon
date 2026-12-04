@@ -179,7 +179,7 @@ impl Baboon {
     pub(in crate::app) fn handle_entry_index_saved(
         &mut self,
         stamp: KitStamp,
-        path: PathBuf,
+        path: &Path,
         result: Result<(), String>,
     ) -> bool {
         // Reports through the global status line only.
@@ -737,7 +737,7 @@ impl Baboon {
         self.reload_previews_reading(self.model.active, &Changed::Files(&[output]), &ctx);
         self.model.status = match self.register_saved_copy_if_in_loaded_folder(output) {
             Ok(Some(saved)) => {
-                self.switch_to_saved_copy(key, saved, dependencies);
+                self.switch_to_saved_copy(key, &saved, dependencies);
                 format!("Saved as {}", output.display())
             }
             Ok(None) => format!(
@@ -756,7 +756,7 @@ impl Baboon {
     /// It moves onto the copy's key whole — undo history, tab and pane — and
     /// is clean, since it holds exactly what was written. The original file is
     /// untouched on disk; any edits it had not saved went into the copy.
-    fn switch_to_saved_copy(&mut self, old: &str, saved: TagEntry, dependencies: Vec<DependencyRef>) {
+    fn switch_to_saved_copy(&mut self, old: &str, saved: &TagEntry, dependencies: Vec<DependencyRef>) {
         let active = self.model.active;
         let new = saved.key.clone();
         if new != old {
@@ -778,7 +778,7 @@ impl Baboon {
             };
         }
         kit.selected_key = Some(new);
-        self.record_saved_tag_in_indexes(&saved, dependencies);
+        self.record_saved_tag_in_indexes(saved, dependencies);
     }
 
     /// The display path of a tag other than `except` that is open with unsaved
@@ -895,7 +895,7 @@ mod tests {
         let source = fixture.open(&mut app, "source.model");
         let saved = app.model.entry_for_key(&destination).unwrap().clone();
         let before = app.model.prefs.editing_kit_recents[0].tags.clone();
-        app.switch_to_saved_copy(&source, saved, Vec::new());
+        app.switch_to_saved_copy(&source, &saved, Vec::new());
         assert_eq!(app.model.prefs.editing_kit_recents[0].tags, before);
         assert!(app.model.kits[0].open_tabs.contains(&destination));
         assert!(!app.model.kits[0].open_tabs.contains(&source));

@@ -218,7 +218,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
                     kit_index,
                     &mut parts.views[kit_id],
                     parts.browser,
-                    banner,
+                    banner.as_ref(),
                     parts.shell.blender_icon.as_ref(),
                     parts.audio.language.as_deref(),
                 );

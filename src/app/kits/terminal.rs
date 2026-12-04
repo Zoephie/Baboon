@@ -464,17 +464,17 @@ impl Baboon {
         self.kit_tools.terminal.scroll_to_bottom = true;
     }
 
-    pub(in crate::app) fn begin_terminal_command(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn begin_terminal_command(&mut self, ctx: &egui::Context) {
         let command = self.kit_tools.terminal.input.trim().to_owned();
         if command.is_empty() {
             return;
         }
-        self.submit_terminal_command(command, ctx);
+        self.submit_terminal_command(&command, ctx);
     }
 
-    pub(in crate::app) fn submit_terminal_command(&mut self, command: String, ctx: egui::Context) {
-        if self.kit_tools.terminal.history.last() != Some(&command) {
-            self.kit_tools.terminal.history.push(command.clone());
+    pub(in crate::app) fn submit_terminal_command(&mut self, command: &str, ctx: &egui::Context) {
+        if self.kit_tools.terminal.history.last().map(String::as_str) != Some(command) {
+            self.kit_tools.terminal.history.push(command.to_owned());
         }
         self.kit_tools.terminal.history_cursor = None;
         self.kit_tools.terminal.input.clear();
@@ -486,7 +486,7 @@ impl Baboon {
     /// panel. Shared by the terminal input and the geometry Import button.
     /// Starts the configured command without blocking frame rendering.
     /// Output and completion return through ordered worker messages for the active run id.
-    pub(in crate::app) fn spawn_terminal_command(&mut self, command: String, ctx: egui::Context) {
+    pub(in crate::app) fn spawn_terminal_command(&mut self, command: &str, ctx: &egui::Context) {
         if self.refuse_read_only_edit(self.model.active) {
             return;
         }
@@ -499,7 +499,7 @@ impl Baboon {
             return;
         };
         // Rewritten before it is echoed, so the terminal shows what really ran.
-        let command = with_tool_folder_options(&command, &self.model.active_kit_tool_folder_options());
+        let command = with_tool_folder_options(command, &self.model.active_kit_tool_folder_options());
         self.views[self.model.kits[self.model.active].id].terminal.open = true;
         self.kit_tools.terminal
             .lines
@@ -533,7 +533,7 @@ impl Baboon {
         // The run settles with `TerminalDone` however it ends, a panic
         // included, so the terminal never stays "running".
         let (worker_tx, worker_ctx) = (tx.clone(), ctx.clone());
-        spawn_worker(&tx, &ctx, move || {
+        spawn_worker(&tx, ctx, move || {
             let (tx, ctx) = (worker_tx, worker_ctx);
             let mut log_error_reported = false;
             let mut cmd = terminal_shell_command(&command, &work_dir);

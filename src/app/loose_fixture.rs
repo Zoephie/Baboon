@@ -239,7 +239,7 @@ impl LooseKit {
     /// Open the tag at `rel_with_extension` and wait for its document.
     pub(in crate::app) fn open(&self, app: &mut Baboon, rel_with_extension: &str) -> String {
         let key = self.key(rel_with_extension);
-        app.select_entry(key.clone(), ctx());
+        app.select_entry(key.clone(), &ctx());
         pump_until(app, &format!("{rel_with_extension} to load"), |app| {
             app.model.kits[app.model.active].parsed_tags.contains_key(&key)
         });
@@ -254,7 +254,7 @@ impl LooseKit {
         let key = self.key(rel_with_extension);
         let active = app.model.active;
         app.model.kits[active].hold_document(&key, holder);
-        app.load_tag_in(active, key.clone(), ctx(), false);
+        app.load_tag_in(active, key.clone(), &ctx(), false);
         pump_until(app, &format!("{rel_with_extension} to load as a held document"), |app| {
             app.model.kits[app.model.active].parsed_tags.contains_key(&key)
         });

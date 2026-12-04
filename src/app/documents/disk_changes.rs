@@ -304,7 +304,7 @@ impl Baboon {
                         continue;
                     }
                     kit.disk.reloads.insert(key.clone(), DiskReload::Unedited);
-                    self.load_tag_in(index, key, ctx.clone(), true);
+                    self.load_tag_in(index, key, &ctx.clone(), true);
                 }
                 // Unsaved edits are never replaced without asking. A banner
                 // already up takes the newer file, so Keep accepts that one.
@@ -364,7 +364,7 @@ impl Baboon {
             }
             (DiskChoice::ReloadFromDisk, DiskNotice::Changed(_)) => {
                 kit.disk.reloads.insert(key.clone(), DiskReload::DiscardEdits);
-                self.load_tag_in(index, key, ctx.clone(), true);
+                self.load_tag_in(index, key, &ctx.clone(), true);
             }
             // Not offered for a missing file; it keeps its banner.
             (_, notice) => {
@@ -583,7 +583,7 @@ mod tests {
         while !listed(&app) {
             assert!(std::time::Instant::now() < deadline, "timed out; status: {}", app.model.status);
             app.check_open_tags_on_watch(&ctx);
-            app.maybe_refresh_entry_index(ctx.clone());
+            app.maybe_refresh_entry_index(&ctx.clone());
             if let Ok(message) = app.rx.recv_timeout(Duration::from_millis(50)) {
                 app.apply_worker_message(message, &ctx);
                 app.process_worker_messages(&ctx);
@@ -1019,7 +1019,7 @@ mod tests {
     /// file go. The fixture kit has no cached index to compare against.
     fn refresh_index(app: &mut Baboon) {
         app.model.kits[0].index_jobs.refresh_browser = true;
-        app.begin_refresh_entry_index(ctx());
+        app.begin_refresh_entry_index(&ctx());
         pump_until(app, "the index refresh", |app| !app.model.kits[0].index_jobs.refreshing);
     }
 

@@ -5,7 +5,7 @@
 //! a test's own "skip unless present" check skips it, and its skip message
 //! names the variable to set.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn root(var: &str) -> PathBuf {
     std::env::var_os(var)
@@ -70,12 +70,12 @@ fn kit_var(game: &str) -> String {
 pub(crate) fn tag_path(game: &str, rel: &str) -> &'static str {
     let root = root(&kit_var(game));
     let path = if rel.is_empty() { root } else { root.join(rel) };
-    leak(path)
+    leak(&path)
 }
 
 /// This repository's own definitions, which tests read tags against.
 pub(crate) fn definitions() -> &'static std::path::Path {
-    std::path::Path::new(leak(crate::core::bundled::locate_definitions_root()))
+    std::path::Path::new(leak(&crate::core::bundled::locate_definitions_root()))
 }
 
 /// A file under the bundled definitions, e.g. `"halo2_mcc/model.json"`.
@@ -83,7 +83,7 @@ pub(crate) fn test_definition_path(rel: &str) -> PathBuf {
     crate::core::bundled::locate_definitions_root().join(rel)
 }
 
-pub(crate) fn leak(path: PathBuf) -> &'static str {
+pub(crate) fn leak(path: &Path) -> &'static str {
     Box::leak(path.display().to_string().into_boxed_str())
 }
 

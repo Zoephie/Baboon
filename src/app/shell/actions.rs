@@ -217,16 +217,16 @@ impl Baboon {
                     self.open_port_tags_dialog(None);
                 }
             }
-            AppAction::LoadTag => self.begin_load_single(ctx.clone()),
+            AppAction::LoadTag => self.begin_load_single(&ctx.clone()),
             AppAction::LoadFolder => self.begin_load_folder(ctx.clone()),
-            AppAction::LoadMonolithic => self.begin_load_monolithic(ctx.clone()),
-            AppAction::LoadContainer => self.begin_load_iostore_container(ctx.clone()),
+            AppAction::LoadMonolithic => self.begin_load_monolithic(&ctx.clone()),
+            AppAction::LoadContainer => self.begin_load_iostore_container(&ctx.clone()),
             AppAction::OpenProject => self.begin_open_campaign_project(ctx.clone()),
             AppAction::OpenTagsFolder => self.open_loaded_tags_folder(),
             AppAction::OpenDataFolder => self.open_loaded_data_folder(),
             AppAction::OpenDeletedTagsFolder => self.open_deleted_tags_folder(),
             AppAction::Recent(action) => self.apply_recent_action(action, ctx),
-            AppAction::UndoLastPoke => self.begin_undo_last_poke(ctx.clone()),
+            AppAction::UndoLastPoke => self.begin_undo_last_poke(&ctx.clone()),
             AppAction::ReviewChanges => self.review_changes(),
             AppAction::Undo => self.undo_current_tag(),
             AppAction::Redo => self.redo_current_tag(),
@@ -280,7 +280,7 @@ impl Baboon {
             AppAction::ListMapIds => self.show_map_ids(ctx),
             AppAction::ListSoundsByClass => self.show_sounds_by_class(ctx),
             AppAction::ListUncompressedSounds => self.show_uncompressed_sounds(ctx),
-            AppAction::BuildReferenceIndex => self.begin_build_reverse_dependencies(ctx.clone(), true),
+            AppAction::BuildReferenceIndex => self.begin_build_reverse_dependencies(&ctx.clone(), true),
             AppAction::RegenerateTagIndex => {
                 // Clear cached entries so the scan runs fresh.
                 if let Some(source) = self.source_mut() {
@@ -289,15 +289,15 @@ impl Baboon {
                     source.reverse_dependencies = None;
                 }
                 self.model.kits[active].field_index.invalidate();
-                self.begin_scan_all_entries_with_label(ctx.clone(), "Rebuilding index...");
+                self.begin_scan_all_entries_with_label(&ctx.clone(), "Rebuilding index...");
             }
-            AppAction::RefreshTagBrowser => self.refresh_tag_browser(ctx.clone()),
+            AppAction::RefreshTagBrowser => self.refresh_tag_browser(&ctx.clone()),
             AppAction::ToggleTerminal => {
                 let terminal = &mut self.views[self.model.kits[active].id].terminal;
                 terminal.open = !terminal.open;
                 self.remember_terminal_open_for_game();
             }
-            AppAction::CheckForUpdates => self.begin_check_for_updates(ctx.clone(), false),
+            AppAction::CheckForUpdates => self.begin_check_for_updates(&ctx.clone(), false),
             AppAction::LoadEditingKit(profile) => {
                 self.load_custom_editing_kit_profile(profile, ctx.clone());
             }
@@ -314,7 +314,7 @@ impl Baboon {
             AppAction::LaunchSapien => self.launch_sapien(),
             AppAction::OpenBitmapLibrary => self.open_bitmap_library(),
             AppAction::OpenModelLibrary => self.open_model_library(),
-            AppAction::RestoreSession(kits) => self.begin_last_session_restore(kits, ctx.clone()),
+            AppAction::RestoreSession(kits) => self.begin_last_session_restore(kits, &ctx.clone()),
             AppAction::OpenBlamPane => {
                 // Re-detect on every open: the data folder may have changed
                 // since the pane was last shown.

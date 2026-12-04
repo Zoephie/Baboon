@@ -85,7 +85,7 @@ mod bitmap_reimport_tests {
         let ctx = egui::Context::default();
         let key = fixture.key("ui/example.bitmap");
         let data = app.model.kit_layout_for(app.model.active).unwrap().data;
-        app.begin_reimport_bitmap(key.clone(), ctx.clone());
+        app.begin_reimport_bitmap(key.clone(), &ctx.clone());
         let prompt = app.dialogs.get::<BitmapReimportConfirm>().expect("Halo 2 needs approval");
         assert_eq!(prompt.key, key);
         assert_eq!(prompt.data_folder, data.join("ui"));
@@ -100,7 +100,7 @@ mod bitmap_reimport_tests {
         assert!(!data.join("ui/example.tif").exists());
 
         // Approval of another folder cannot authorize the current folder.
-        app.reimport_bitmap_with_confirmation(key, ctx.clone(), Some(data.join("other")));
+        app.reimport_bitmap_with_confirmation(key, &ctx.clone(), Some(&data.join("other")));
         assert_eq!(app.dialogs.get::<BitmapReimportConfirm>().unwrap().data_folder, data.join("ui"));
         assert!(!app.kit_tools.terminal.running);
 
@@ -298,7 +298,7 @@ impl Baboon {
             return;
         }
         let command = format!("tool {} \"{}\"", req.verb, req.source_dir);
-        self.spawn_terminal_command(command, ctx.clone());
+        self.spawn_terminal_command(&command, &ctx.clone());
     }
 
     /// Queue the same editing-kit geometry import that a compatible tag
@@ -327,7 +327,7 @@ impl Baboon {
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
-    pub(in crate::app) fn begin_reimport_bitmap(&mut self, key: String, ctx: egui::Context) {
+    pub(in crate::app) fn begin_reimport_bitmap(&mut self, key: String, ctx: &egui::Context) {
         self.reimport_bitmap_with_confirmation(key, ctx, None);
     }
 
@@ -335,10 +335,10 @@ impl Baboon {
         let Some(approval) = self.dialogs.close::<BitmapReimportConfirm>() else { return; };
         let Some(index) = self.model.kit_index(approval.kit) else { return; };
         self.focus_kit(index);
-        self.reimport_bitmap_with_confirmation(approval.key, ctx.clone(), Some(approval.data_folder));
+        self.reimport_bitmap_with_confirmation(approval.key, &ctx.clone(), Some(&approval.data_folder));
     }
 
-    fn reimport_bitmap_with_confirmation(&mut self, key: String, ctx: egui::Context, approved_folder: Option<PathBuf>) {
+    fn reimport_bitmap_with_confirmation(&mut self, key: String, ctx: &egui::Context, approved_folder: Option<&Path>) {
         if self.refuse_read_only_edit(self.model.active) {
             return;
         }
@@ -384,7 +384,7 @@ impl Baboon {
         if game == GameId::Halo2 {
             let folder = tag_path::parent(&data_path).unwrap_or("");
             let data_folder = layout.data.join(tag_path::to_relative(folder));
-            if approved_folder.as_ref() != Some(&data_folder) {
+            if approved_folder != Some(data_folder.as_path()) {
                 self.dialogs.open(BitmapReimportConfirm {
                     kit: self.model.active_kit_id(), key, data_folder,
                 });
@@ -421,7 +421,7 @@ impl Baboon {
         let worker_ctx = ctx.clone();
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || {
                 // A source image missing from the data folder is written from
                 // the tag's own color plate first (Halo CE, Halo 2).

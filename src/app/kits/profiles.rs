@@ -38,11 +38,11 @@ impl Baboon {
         } else {
             self.begin_load_editing_kit_layout(
                 layout,
-                shortcut.game.as_str().to_owned(),
+                shortcut.game.as_str(),
                 shortcut.game.display_name().to_owned(),
                 None,
                 false,
-                ctx,
+                &ctx,
             );
         }
     }
@@ -120,15 +120,15 @@ impl Baboon {
         self.model.kits[self.model.active].restore.pending_launch_tags = Some(launch.tag_paths);
         self.begin_load_editing_kit_layout(
             layout,
-            shortcut.game.as_str().to_owned(),
+            shortcut.game.as_str(),
             shortcut.game.display_name().to_owned(),
             None,
             false,
-            ctx,
+            &ctx,
         );
     }
 
-    pub(in crate::app) fn finish_pending_command_line_launch(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn finish_pending_command_line_launch(&mut self, ctx: &egui::Context) {
         let Some(requested) = self.model.kits[self.model.active].restore.pending_launch_tags.take() else {
             return;
         };
@@ -163,7 +163,7 @@ impl Baboon {
             }
         }
         for entry in &entries {
-            self.select_entry(entry.key.clone(), ctx.clone());
+            self.select_entry(entry.key.clone(), &ctx.clone());
         }
         self.model.status = match (entries.len(), errors.len()) {
             (opened, 0) => format!("Opened {opened} command-line tag(s)"),
@@ -197,14 +197,14 @@ impl Baboon {
         let chosen_folders = profile.has_chosen_folders();
         self.begin_load_editing_kit_layout(
             layout,
-            profile.game.clone(),
+            &profile.game.clone(),
             profile.name.clone(),
             Some(EditingKitProfileIdentity {
                 id: profile.id,
                 name: profile.name,
             }),
             chosen_folders,
-            ctx,
+            &ctx,
         );
         true
     }
@@ -217,15 +217,15 @@ impl Baboon {
     pub(in crate::app) fn begin_load_editing_kit_layout(
         &mut self,
         layout: EditingKitLayout,
-        game: String,
+        game: &str,
         label: String,
         profile: Option<EditingKitProfileIdentity>,
         chosen_folders: bool,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         // Profiles keep the game id they were saved with; one this build does
         // not know has no definitions to load against.
-        let Some(game) = GameId::from_id(&game) else {
+        let Some(game) = GameId::from_id(game) else {
             self.model.status = format!("{label} is for a game this version of Baboon does not know ({game})");
             return;
         };
@@ -297,7 +297,7 @@ impl Baboon {
         // leaving the kit reserved for this load ("starting up") for good.
         spawn_worker(
             &tx,
-            &ctx,
+            ctx,
             move || {
                 let result = load_editing_kit_layout(tags_root, label, game, &names, &definitions_root)
                     .map(|mut source| {

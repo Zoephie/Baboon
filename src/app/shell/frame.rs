@@ -2679,7 +2679,7 @@ mod tests {
             let app = Baboon::assemble(
                 &ctx,
                 crate::app::shell::window_state::WindowStateTracker::for_test(),
-                prefs,
+                &prefs,
                 HashSet::new(),
                 None,
                 names,
@@ -3295,7 +3295,7 @@ mod tests {
         h.app.model.kits[active].index_jobs.next_refresh_at = f64::INFINITY;
         h.idle(3);
         let ctx = h.ctx.clone();
-        h.app.select_entry(key.clone(), ctx);
+        h.app.select_entry(key.clone(), &ctx);
         let started = Instant::now();
         while !h.app.model.kits[h.app.model.active]
             .parsed_tags
@@ -4411,7 +4411,7 @@ mod tests {
                 halo2_bitmap_kit,
                 |h| {
                     let key = h.app.model.source().unwrap().entries[0].key.clone();
-                    h.app.begin_reimport_bitmap(key, h.ctx.clone());
+                    h.app.begin_reimport_bitmap(key, &h.ctx.clone());
                 },
                 &["Reimport Bitmap Folder?", "Reimport Folder", "Cancel"],
             ),
@@ -5384,7 +5384,7 @@ mod tests {
                 &["dialog:DeleteFolderConfirm"],
                 &[],
                 loose_kit,
-                |h| h.app.open_delete_folder("objects/weapons/rifle".into(), h.ctx.clone()),
+                |h| h.app.open_delete_folder("objects/weapons/rifle".into(), &h.ctx.clone()),
                 &["Delete Folder?", "Delete Folder", "Cancel"],
             ),
             case(
@@ -6231,7 +6231,7 @@ mod tests {
         Ok(())
     }
 
-    fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
+    fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
         panic
             .downcast_ref::<String>()
             .cloned()
@@ -6255,7 +6255,7 @@ mod tests {
             }
             ran += 1;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_case(case)))
-                .unwrap_or_else(|panic| Err(format!("panicked: {}", panic_message(panic))));
+                .unwrap_or_else(|panic| Err(format!("panicked: {}", panic_message(&*panic))));
             if let Err(problem) = result {
                 failures.push(format!("{}: {problem}", case.name));
             }
@@ -10062,7 +10062,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{rel} is not in the kit: {:?}", entries.first().map(|entry| &entry.display_path)))
             .key
             .clone();
-        h.app.select_entry(key.clone(), h.ctx.clone());
+        h.app.select_entry(key.clone(), &h.ctx.clone());
         let started = Instant::now();
         loop {
             h.frame(Vec::new());
@@ -10165,7 +10165,7 @@ mod tests {
             .unwrap_or_else(|| panic!("{tag} is not in the kit"))
             .key
             .clone();
-        h.app.select_entry(key, h.ctx.clone());
+        h.app.select_entry(key, &h.ctx.clone());
         frames_until(&mut h, "the shader page", |h| h.painted.iter().any(|text| text == "Classic"));
         settle(&mut h, 30);
         // BABOON_SHOT_SCROLL scrolls the page down by that many points first.
@@ -10456,7 +10456,7 @@ mod tests {
         let active = h.app.model.active;
         // Beside the preview, as when tuning a shader while watching it.
         h.app.kit_and_view(active).open_tag_pane_beside(&shader);
-        h.app.load_tag_in(active, shader.clone(), h.ctx.clone(), false);
+        h.app.load_tag_in(active, shader.clone(), &h.ctx.clone(), false);
         wait(&mut h, "the shader to open", &|h| h.app.model.kits[active].parsed_tags.contains_key(&shader));
 
         h.app.model.kits[active].parsed_tags.get_mut(&shader).unwrap().dirty.touch();
@@ -10504,7 +10504,7 @@ mod tests {
         h.frame(Vec::new());
         let entries = install_kit_subtree(&mut h, &root, GameId::Halo2, "ui/refresh");
         let key = entries[0].key.clone();
-        h.app.select_entry(key.clone(), h.ctx.clone());
+        h.app.select_entry(key.clone(), &h.ctx.clone());
         let id = h.app.model.kits[h.app.model.active].id;
         let decoded = |h: &Harness| {
             h.app.views[id].caches.bitmap_previews.get(&key).and_then(|preview| {
@@ -10845,7 +10845,7 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(10));
                 }
             };
-            h.app.select_entry(key.clone(), h.ctx.clone());
+            h.app.select_entry(key.clone(), &h.ctx.clone());
             settle(&mut h);
             let theme = if dark { "dark" } else { "light" };
             let theme = format!("{theme}_{width}");
@@ -10879,7 +10879,7 @@ mod tests {
             let kit = h.app.model.kits[h.app.model.active].id;
             h.app.audio.load_paused_for_shot(crate::app::audio::SoundOwner { kit, key }, 0.4);
             settle(&mut h);
-            h.app.select_entry(other, h.ctx.clone());
+            h.app.select_entry(other, &h.ctx.clone());
             settle(&mut h);
             h.shoot(&dir.join(format!("mini_{theme}.png")));
         }
@@ -11471,7 +11471,7 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(10));
                 }
             };
-            h.app.select_entry(entry.key.clone(), h.ctx.clone());
+            h.app.select_entry(entry.key.clone(), &h.ctx.clone());
             settle(&mut h);
             let TagEntryLocation::LooseFile(path) = &entry.location else {
                 panic!("a loose tag");
@@ -11852,7 +11852,7 @@ mod tests {
             .expect("100_citadel.scenario")
             .key
             .clone();
-        h.app.select_entry(key.clone(), h.ctx.clone());
+        h.app.select_entry(key.clone(), &h.ctx.clone());
         frames_until(&mut h, "the scenario", |h| {
             h.app.model.kits[h.app.model.active].parsed_tags.contains_key(&key)
         });
@@ -11974,7 +11974,7 @@ mod tests {
                 .expect("the tag")
                 .key
                 .clone();
-            h.app.select_entry(key, h.ctx.clone());
+            h.app.select_entry(key, &h.ctx.clone());
             for _ in 0..120 {
                 h.frame(Vec::new());
                 std::thread::sleep(Duration::from_millis(10));

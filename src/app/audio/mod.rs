@@ -850,7 +850,7 @@ impl<K: Hash + Eq + Clone> PcmCache<K> {
         Some(pcm)
     }
 
-    fn insert(&mut self, key: K, waveform: Arc<Waveform>) {
+    fn insert(&mut self, key: K, waveform: &Arc<Waveform>) {
         if let Some(old) = self.map.insert(key.clone(), waveform.clone()) {
             self.bytes -= old.bytes();
             self.order.retain(|entry| entry != &key);
@@ -1246,10 +1246,10 @@ impl AudioState {
                 bank,
                 sub,
             }) if generation == self.banks_generation => {
-                self.cache.insert((bank, sub), waveform.clone());
+                self.cache.insert((bank, sub), &waveform.clone());
             }
             Some(PcmKey::Event { generation, name }) if generation == self.wwise_generation => {
-                self.event_cache.insert(name, waveform.clone());
+                self.event_cache.insert(name, &waveform.clone());
             }
             _ => {}
         }
@@ -1530,7 +1530,7 @@ impl AudioState {
         // Pick up a finished background Wwise load (and play any deferred event).
         let before = self.status.clone();
         self.poll_wwise_load(ctx);
-        self.claim_status(before);
+        self.claim_status(before.as_deref());
         if self.is_playing() {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -1559,7 +1559,7 @@ impl AudioState {
         } else {
             self.handle(action, tags_root, ctx);
         }
-        self.claim_status(before);
+        self.claim_status(before.as_deref());
     }
 
     /// The waveform the requesting tab has previewed for the requested clip.
@@ -1631,8 +1631,8 @@ impl AudioState {
 
     /// A status line the work just done changed belongs to the tab it was
     /// done for, whose player alone shows it.
-    fn claim_status(&mut self, before: Option<String>) {
-        if self.status != before {
+    fn claim_status(&mut self, before: Option<&str>) {
+        if self.status.as_deref() != before {
             self.status_owner = self.request_owner.clone();
         }
     }

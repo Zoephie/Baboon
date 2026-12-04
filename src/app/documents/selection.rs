@@ -21,7 +21,7 @@ impl Baboon {
     pub(in crate::app) fn handle_tag_loaded(
         &mut self,
         kit: KitId,
-        key: String,
+        key: &str,
         result: Result<(TagFile, Option<DiskStamp>), String>,
     ) -> bool {
         // Routed by kit id rather than generation: a parsed document stays
@@ -30,9 +30,9 @@ impl Baboon {
         let Some(index) = self.model.resolve_kit(kit) else {
             return true;
         };
-        self.model.kits[index].loading_tags.remove(&key);
-        let disk_reload = self.model.kits[index].disk.reloads.remove(&key);
-        if !self.model.kits[index].document_is_wanted(&key) {
+        self.model.kits[index].loading_tags.remove(key);
+        let disk_reload = self.model.kits[index].disk.reloads.remove(key);
+        if !self.model.kits[index].document_is_wanted(key) {
             return true;
         }
         match result {
@@ -42,7 +42,7 @@ impl Baboon {
                 // Reload from Disk is the user choosing the file over their
                 // edits, so it is the one read that lands on them.
                 if disk_reload != Some(DiskReload::DiscardEdits)
-                    && self.model.kits[index].parsed_tags.get(&key).is_some_and(|doc| doc.dirty.is_set())
+                    && self.model.kits[index].parsed_tags.get(key).is_some_and(|doc| doc.dirty.is_set())
                 {
                     return false;
                 }
@@ -50,12 +50,12 @@ impl Baboon {
                 // it holds what the action that asked for it said. One read
                 // because the file changed on disk is the exception: nothing
                 // the user did asked for it, so it says what happened.
-                let reloaded = self.model.kits[index].parsed_tags.contains_key(&key);
+                let reloaded = self.model.kits[index].parsed_tags.contains_key(key);
                 if let (Some(why), true) = (disk_reload, reloaded) {
                     let name = self
-                        .model.entry_for_key_in(index, &key)
+                        .model.entry_for_key_in(index, key)
                         .map(tag_file_name)
-                        .unwrap_or_else(|| key.clone());
+                        .unwrap_or_else(|| key.to_owned());
                     self.model.status = match why {
                         DiskReload::Unedited => format!("Reloaded {name}: changed on disk"),
                         DiskReload::DiscardEdits => format!("Reloaded {name} from disk; unsaved edits discarded"),
@@ -68,33 +68,33 @@ impl Baboon {
                 // told why part of it is missing instead of finding it empty.
                 if !tag.read_warnings().is_empty() {
                     let name = self
-                        .model.entry_for_key_in(index, &key)
+                        .model.entry_for_key_in(index, key)
                         .map(|entry| entry.display_path.clone())
-                        .unwrap_or_else(|| key.clone());
+                        .unwrap_or_else(|| key.to_owned());
                     self.model.status = tag_read_warning_status(&name, tag.read_warnings());
                 }
                 // A fresh document: its undo history starts here, so undo
                 // cannot bring back the version the file no longer holds.
                 let mut doc = TagDocument::clean(tag);
                 doc.disk = stamp;
-                self.model.kits[index].parsed_tags.insert(key.clone(), doc);
+                self.model.kits[index].parsed_tags.insert(key.to_owned(), doc);
                 // The document is the file again: any banner about it goes.
-                self.model.kits[index].disk.notices.remove(&key);
+                self.model.kits[index].disk.notices.remove(key);
                 // Read again from disk (Refresh Bitmap, or after a rename):
                 // previews drawn from the old bytes go, or a reimported
                 // bitmap kept showing its old image.
                 if reloaded {
-                    self.invalidate_tag_caches_in(index, &key);
+                    self.invalidate_tag_caches_in(index, key);
                 }
                 // A restored session stages this tag's undo history before the
                 // read that produces the document, so it is waiting here.
-                self.apply_pending_history(index, &key);
+                self.apply_pending_history(index, key);
             }
             Err(error) => {
                 let name = self
-                    .model.entry_for_key_in(index, &key)
+                    .model.entry_for_key_in(index, key)
                     .map(|entry| entry.display_path.clone())
-                    .unwrap_or_else(|| key.clone());
+                    .unwrap_or_else(|| key.to_owned());
                 let message = format!("Could not load {name}: {error}");
                 self.kit_tools.terminal
                     .lines
@@ -122,7 +122,7 @@ impl Baboon {
     pub(in crate::app) fn handle_bitmap_reimport_finished(
         &mut self,
         kit: KitId,
-        key: String,
+        key: &str,
         result: Result<TagFile, String>,
     ) -> bool {
         // The terminal reset is global and must run even when the owning kit
@@ -138,7 +138,7 @@ impl Baboon {
         };
         match result {
             Ok(tag) => {
-                self.model.status = match self.adopt_rewritten_tag(index, &key, tag) {
+                self.model.status = match self.adopt_rewritten_tag(index, key, tag) {
                     RewrittenTag::LeftAlone => {
                         "Bitmap reimported; the open copy has unsaved changes, so it was left alone"
                     }
@@ -164,7 +164,7 @@ impl Baboon {
 
 
 
-    pub(in crate::app) fn select_entry(&mut self, key: String, ctx: egui::Context) {
+    pub(in crate::app) fn select_entry(&mut self, key: String, ctx: &egui::Context) {
         self.kit_and_view(self.model.active).open_tag_pane(&key);
         self.model.kits[self.model.active].selected_key = Some(key.clone());
         // A tag the project has an overlay for opens from the project, not from
@@ -176,13 +176,13 @@ impl Baboon {
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
-    pub(in crate::app) fn ensure_tag_loading(&mut self, key: String, ctx: egui::Context) {
+    pub(in crate::app) fn ensure_tag_loading(&mut self, key: String, ctx: &egui::Context) {
         self.load_tag_in(self.model.active, key, ctx, false);
     }
 
     /// Reload without dropping the displayed document: pane height and scroll
     /// stay stable while the fresh bytes are read in the background.
-    pub(in crate::app) fn load_tag_in(&mut self, kit_index: usize, key: String, ctx: egui::Context, reload: bool) {
+    pub(in crate::app) fn load_tag_in(&mut self, kit_index: usize, key: String, ctx: &egui::Context, reload: bool) {
         if (!reload && self.model.kits[kit_index].parsed_tags.contains_key(&key))
             || self.model.kits[kit_index].loading_tags.contains(&key)
         {
@@ -222,7 +222,7 @@ impl Baboon {
         let panic_key = key.clone();
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || {
                 let result = read_entry_stamped(&source_kind, &entry).map_err(|error| format!("{error:#}"));
                 WorkerMessage::TagLoaded { kit, epoch, key, result: result.map(Box::new) }
@@ -373,7 +373,7 @@ mod tests {
 
         app.handle_tag_loaded(
             kit,
-            "objects/broken.model".to_owned(),
+            "objects/broken.model",
             Err("truncated".to_owned()),
         );
 
@@ -400,7 +400,7 @@ mod tests {
             .documents
             .insert(material.clone(), Ok(shader.clone()));
 
-        app.handle_tag_loaded(kit, shader, Err("truncated".to_owned()));
+        app.handle_tag_loaded(kit, &shader, Err("truncated".to_owned()));
 
         let documents = &app.views[kit].caches.model_previews["objects/a.render_model"].material_live.documents;
         assert!(matches!(&documents[&material], Err(message) if message.contains("truncated")));
@@ -486,7 +486,7 @@ mod tests {
         app.model.kits[0].parsed_tags.insert(key.clone(), document);
 
         let fresh = reimported(&file);
-        app.handle_bitmap_reimport_finished(kit, key.clone(), Ok(fresh));
+        app.handle_bitmap_reimport_finished(kit, &key, Ok(fresh));
 
         // Everything the assertions need is in memory now, so the folder and the
         // test's row in the entry index go first: a failing assert must not leave
@@ -536,7 +536,7 @@ mod tests {
 
         let fresh = reimported(&file);
         app.views[app.model.kits[0].id].blam.run_session = app.model.kits[0].source_session;
-        app.handle_blam_import_finished(stamp, Vec::new(), vec![(entry, fresh)]);
+        app.handle_blam_import_finished(stamp, &Vec::new(), vec![(entry, fresh)]);
 
         let root = file.parent().unwrap().parent().unwrap().to_path_buf();
         crate::core::source::remove_test_index_source(crate::core::game::GameId::Halo3.as_str(), &root);
@@ -597,7 +597,7 @@ mod tests {
             .insert(key.clone(), DiskNotice::Changed(stale.unwrap()));
 
         let fresh = reimported(&file);
-        app.handle_bitmap_reimport_finished(kit, key.clone(), Ok(fresh));
+        app.handle_bitmap_reimport_finished(kit, &key, Ok(fresh));
 
         let root = file.parent().unwrap().parent().unwrap().to_path_buf();
         crate::core::source::remove_test_index_source(

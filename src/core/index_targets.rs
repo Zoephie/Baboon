@@ -23,10 +23,10 @@ pub(crate) fn load(
         None if halo5 => root.join(crate::core::format::HALO5_DEFINITIONS),
         None => root.to_path_buf(),
     };
-    load_directory(path, game.is_none() && !halo5)
+    load_directory(&path, game.is_none() && !halo5)
 }
 
-fn load_directory(path: PathBuf, all_games: bool) -> Result<Arc<IndexTargets>, String> {
+fn load_directory(path: &Path, all_games: bool) -> Result<Arc<IndexTargets>, String> {
     type Cached = Result<Arc<IndexTargets>, String>;
     static TABLES: OnceLock<Mutex<HashMap<(PathBuf, bool), Cached>>> = OnceLock::new();
     let mut tables = TABLES
@@ -34,12 +34,12 @@ fn load_directory(path: PathBuf, all_games: bool) -> Result<Arc<IndexTargets>, S
         .lock()
         .map_err(|_| "Index-target metadata cache is unavailable.".to_owned())?;
     tables
-        .entry((path.clone(), all_games))
+        .entry((path.to_path_buf(), all_games))
         .or_insert_with(|| {
             let targets = if all_games {
-                IndexTargets::load_all(&path)
+                IndexTargets::load_all(path)
             } else {
-                IndexTargets::load(&path)
+                IndexTargets::load(path)
             };
             targets
                 .map(Arc::new)

@@ -203,7 +203,7 @@ impl Baboon {
             Some(DeferredFileAction::ExtractAllContainerTags) => {
                 self.begin_extract_all_container_tags(ctx.clone())
             }
-            Some(DeferredFileAction::PokeCurrentTag) => self.begin_poke_current_tag(ctx.clone()),
+            Some(DeferredFileAction::PokeCurrentTag) => self.begin_poke_current_tag(&ctx.clone()),
             Some(DeferredFileAction::Close(action)) => self.request_close_action(action, ctx),
             Some(DeferredFileAction::CloseCurrentTab)
                 if self.model.prefs.enable_chimp
@@ -286,7 +286,7 @@ impl Baboon {
     fn prepare_root_frame(&mut self, ctx: &egui::Context) {
         ctx.set_zoom_factor(self.model.prefs.ui_scale);
         self.handle_pixels_per_point_change(ctx);
-        self.maybe_refresh_entry_index(ctx.clone());
+        self.maybe_refresh_entry_index(&ctx.clone());
         self.apply_theme(ctx);
         ctx.set_theme(egui_theme());
         // Pushed the same way and for the same reason as the theme: the two
@@ -343,7 +343,7 @@ impl Baboon {
                 .collect::<Vec<_>>()
         });
         if !dropped_paths.is_empty() {
-            self.open_dropped_files(dropped_paths, ctx.clone());
+            self.open_dropped_files(dropped_paths, &ctx.clone());
         }
         // The other direction: a browser drag that ends on Sapien's window.
         self.track_kit_tool_drop(ctx);
@@ -1143,7 +1143,7 @@ pub(in crate::app) mod tests {
         let mut app = Baboon::assemble(
             &egui::Context::default(),
             crate::app::shell::window_state::WindowStateTracker::for_test(),
-            GuiPrefs::default(),
+            &GuiPrefs::default(),
             HashSet::new(),
             None,
             TagNameIndex::default(),

@@ -21,10 +21,10 @@ fn the_pcm_cache_drops_the_least_recently_played_first() {
     };
     let each = pcm(50).bytes(); // 100 bytes of samples and a summary
     cache.budget = each * 2 + each / 2;
-    cache.insert(1, pcm(50));
-    cache.insert(2, pcm(50));
+    cache.insert(1, &pcm(50));
+    cache.insert(2, &pcm(50));
     assert!(cache.get(&1).is_some(), "replaying 1 makes 2 the oldest");
-    cache.insert(3, pcm(50));
+    cache.insert(3, &pcm(50));
     assert!(cache.get(&2).is_none(), "over budget: 2 went");
     assert!(cache.get(&1).is_some() && cache.get(&3).is_some());
     assert_eq!(cache.bytes, each * 2);

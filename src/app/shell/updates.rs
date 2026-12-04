@@ -324,14 +324,14 @@ impl Baboon {
     /// A `silent` check announces neither its start nor an uneventful result —
     /// that is the automatic startup check, which must not spend the status
     /// line on "up to date" or on a failure the user never asked about.
-    pub(in crate::app) fn begin_check_for_updates(&mut self, ctx: egui::Context, silent: bool) {
+    pub(in crate::app) fn begin_check_for_updates(&mut self, ctx: &egui::Context, silent: bool) {
         if !silent {
             self.model.status = "Checking for updates...".to_owned();
         }
         let channel = self.model.prefs.update_channel;
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::UpdateCheckFinished { silent, result: fetch_latest_release(channel) },
             move |error| WorkerMessage::UpdateCheckFinished {
                 silent,

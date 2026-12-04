@@ -301,7 +301,7 @@ impl Baboon {
         let mut app = Self::assemble(
             &cc.egui_ctx,
             window_state,
-            prefs,
+            &prefs,
             terminal_open_games,
             first_run_wizard,
             names,
@@ -320,7 +320,7 @@ impl Baboon {
             eprintln!("{}", app.model.status);
         }
         if let Some(kits) = auto_restore_session {
-            app.begin_last_session_restore(kits, cc.egui_ctx.clone());
+            app.begin_last_session_restore(kits, &cc.egui_ctx.clone());
         }
         if let Some(skipped) = skipped_session { skipped.apply(&mut app.model.prefs); }
         match startup_arguments {
@@ -333,7 +333,7 @@ impl Baboon {
             }
         }
         if app.model.should_check_updates_on_startup() {
-            app.begin_check_for_updates(cc.egui_ctx.clone(), true);
+            app.begin_check_for_updates(&cc.egui_ctx.clone(), true);
         }
         app
     }
@@ -395,7 +395,7 @@ impl Baboon {
     fn assemble(
         ctx: &egui::Context,
         window_state: crate::app::shell::window_state::WindowStateTracker,
-        prefs: GuiPrefs,
+        prefs: &GuiPrefs,
         terminal_open_games: HashSet<String>,
         first_run_wizard: Option<FirstRunWizardState>,
         names: TagNameIndex,
@@ -484,7 +484,7 @@ impl Baboon {
             },
             kit_tools: KitsFeature {
                 editing_kit_validation,
-                editing_kit_path_inputs: editing_kit_path_inputs(&prefs),
+                editing_kit_path_inputs: editing_kit_path_inputs(prefs),
                 editing_kit_path_attention: None,
                 kit_tool_drag: KitToolDragState::default(),
                 terminal: TerminalState {
@@ -575,7 +575,7 @@ impl Baboon {
         Self::assemble(
             &egui::Context::default(),
             crate::app::shell::window_state::WindowStateTracker::for_test(),
-            GuiPrefs::default(),
+            &GuiPrefs::default(),
             HashSet::new(),
             None,
             TagNameIndex::default(),

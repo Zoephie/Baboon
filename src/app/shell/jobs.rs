@@ -30,7 +30,7 @@ impl Baboon {
                     stamp,
                     query,
                     result,
-                } => self.handle_field_value_search_finished(stamp, query, result),
+                } => self.handle_field_value_search_finished(stamp, &query, result),
                 WorkerMessage::ScenarioPalettesRead { game, palettes } => {
                     let table = palettes.map_or(PaletteTable::Unreadable, PaletteTable::Ready);
                     self.kit_tools.kit_tool_drag.palettes.insert(game, table);
@@ -113,7 +113,7 @@ impl Baboon {
                     recent_path,
                 } => self.handle_source_loaded(kit, result.map(|data| *data), recent_path, ctx),
                 WorkerMessage::ChimpMounted { stamp, mount, result } => {
-                    self.handle_chimp_mounted(stamp, mount, result, ctx.clone())
+                    self.handle_chimp_mounted(stamp, mount, result, &ctx.clone())
                 }
                 WorkerMessage::ChimpTypesIndexed { stamp, mount, index } => {
                     self.handle_chimp_types_indexed(stamp, mount, index)
@@ -123,14 +123,14 @@ impl Baboon {
                     mount,
                     package,
                     scan,
-                } => self.handle_chimp_referrers_scanned(stamp, mount, package, scan),
+                } => self.handle_chimp_referrers_scanned(stamp, mount, &package, scan),
                 WorkerMessage::ChimpModBuilt {
                     kit,
                     output,
                     temporary,
                     written,
                     result,
-                } => self.handle_chimp_mod_built(kit, output, temporary, written, result, ctx),
+                } => self.handle_chimp_mod_built(kit, &output, &temporary, &written, result, ctx),
                 WorkerMessage::ChimpSourcesOverwritten {
                     kit,
                     leases,
@@ -139,7 +139,7 @@ impl Baboon {
                     written,
                     result,
                 } => self.handle_chimp_sources_overwritten(
-                    kit, leases, containers, touched, written, result, ctx,
+                    kit, leases, containers, touched, &written, result, ctx,
                 ),
                 WorkerMessage::TagCompareGit { request, update } => {
                     self.handle_tag_compare_git(request, update)
@@ -152,10 +152,10 @@ impl Baboon {
                     mount,
                     package,
                     result,
-                } => self.handle_chimp_package_loaded(stamp, mount, package, result.map(|loaded| *loaded)),
+                } => self.handle_chimp_package_loaded(stamp, mount, &package, result.map(|loaded| *loaded)),
                 WorkerMessage::TagLoaded { kit, epoch, key, result } => {
                     if self.model.resolve_kit(kit).is_some_and(|index| self.model.kits[index].tag_load_epoch == epoch) {
-                        self.handle_tag_loaded(kit, key, result.map(|loaded| *loaded))
+                        self.handle_tag_loaded(kit, &key, result.map(|loaded| *loaded))
                     } else { true }
                 }
                 WorkerMessage::OpenTagsChecked { kit, checks } => {
@@ -167,9 +167,9 @@ impl Baboon {
                     key,
                     target,
                     result,
-                } => self.handle_ref_jump_occurrences(kit, index, key, target, result),
+                } => self.handle_ref_jump_occurrences(kit, index, &key, &target, result),
                 WorkerMessage::BitmapReimportFinished { kit, key, result } => {
-                    self.handle_bitmap_reimport_finished(kit, key, result.map(|tag| *tag))
+                    self.handle_bitmap_reimport_finished(kit, &key, result.map(|tag| *tag))
                 }
                 WorkerMessage::BlamImportProgress {
                     stamp,
@@ -180,7 +180,7 @@ impl Baboon {
                     stamp,
                     outcomes,
                     created,
-                } => self.handle_blam_import_finished(stamp, outcomes, created),
+                } => self.handle_blam_import_finished(stamp, &outcomes, created),
                 WorkerMessage::ContainerDuplicateFinished {
                     stamp,
                     lease,
@@ -201,7 +201,7 @@ impl Baboon {
                     job,
                     lease,
                     written,
-                } => self.handle_in_place_overwrite_finished(*job, lease, written),
+                } => self.handle_in_place_overwrite_finished(&job, lease, written),
                 WorkerMessage::ContainerDeleteFinished {
                     stamp,
                     lease,
@@ -225,15 +225,15 @@ impl Baboon {
                     self.handle_chimp_level_export_finished(job, result)
                 }
                 WorkerMessage::PokePreflightFinished { kit, key, preflight, result } => {
-                    self.handle_poke_preflight(kit, key, preflight, result);
+                    self.handle_poke_preflight(kit, &key, preflight, result);
                     false
                 }
                 WorkerMessage::PokeWriteFinished { kit, key, result } => {
-                    self.handle_poke_write(kit, key, result);
+                    self.handle_poke_write(kit, &key, result);
                     false
                 }
                 WorkerMessage::PokeDirectFinished { kit, key, result } => {
-                    self.handle_poke_direct(kit, key, result);
+                    self.handle_poke_direct(kit, &key, result);
                     false
                 }
                 WorkerMessage::PokeUndoFinished { result, unapplied } => {
@@ -245,13 +245,13 @@ impl Baboon {
                     path,
                     fingerprint,
                     result,
-                } => self.handle_campaign_project_saved(revision, path, fingerprint, result),
+                } => self.handle_campaign_project_saved(revision, &path, fingerprint, result),
                 WorkerMessage::FolderMergeReview(review) => {
                     if let Some(state) = &mut self.tag_ops.folder_merge { state.review = Some(review); }
                     false
                 }
                 WorkerMessage::FolderRefactorProgress(progress) => {
-                    self.handle_folder_refactor_progress(progress)
+                    self.handle_folder_refactor_progress(&progress)
                 }
                 WorkerMessage::FolderRefactorFinished { stamp, result } => {
                     self.handle_folder_refactor_finished(stamp, result, ctx)
@@ -276,13 +276,13 @@ impl Baboon {
                     self.handle_import_source_resolved(input, result)
                 }
                 WorkerMessage::CopyImportChecked { key, result } => {
-                    self.handle_copy_import_checked(key, result)
+                    self.handle_copy_import_checked(&key, result)
                 }
                 WorkerMessage::ConversionStaged { key, result } => {
                     self.handle_conversion_staged(key, result)
                 }
                 WorkerMessage::ConversionIncluded { key, result } => {
-                    self.handle_conversion_included(key, result)
+                    self.handle_conversion_included(&key, result)
                 }
                 WorkerMessage::PortedDependenciesFixed(done) => {
                     self.handle_ported_dependencies_fixed(done, ctx)
@@ -299,7 +299,7 @@ impl Baboon {
                     key,
                     geometry_id,
                     listed,
-                } => self.handle_unit_weapons_listed(stamp, key, geometry_id, listed),
+                } => self.handle_unit_weapons_listed(stamp, &key, geometry_id, listed),
                 WorkerMessage::ModelTexturesResolved {
                     stamp,
                     key,
@@ -308,13 +308,13 @@ impl Baboon {
                     textures,
                 } => self.handle_model_textures_resolved(
                     stamp,
-                    key,
+                    &key,
                     textures_id,
                     game_shaders,
                     textures,
                 ),
                 WorkerMessage::MaterialsResolved { stamp, key, textures_id, document, drawn, textures } => {
-                    self.handle_materials_resolved(stamp, key, textures_id, document, drawn, textures)
+                    self.handle_materials_resolved(stamp, &key, textures_id, document, drawn, textures)
                 }
                 WorkerMessage::BitmapThumbnailDecoded { stamp, key, result } => {
                     self.handle_thumbnail_ready::<Bitmaps>(stamp, key, result, ctx)
@@ -327,7 +327,7 @@ impl Baboon {
                     key,
                     request_id,
                     result,
-                } => self.handle_model_preview_loaded(stamp, key, request_id, result.map(|data| *data)),
+                } => self.handle_model_preview_loaded(stamp, &key, request_id, result.map(|data| *data)),
                 WorkerMessage::ModelOverlaysBuilt {
                     stamp,
                     key,
@@ -338,15 +338,15 @@ impl Baboon {
                     merged,
                 } => self.handle_model_overlays_built(
                     stamp,
-                    key,
+                    &key,
                     geometry_id,
-                    collision.map(|preview| *preview),
-                    physics.map(|preview| *preview),
+                    collision.map(|preview| *preview).as_ref(),
+                    physics.map(|preview| *preview).as_ref(),
                     notes,
                     merged.map(|merged| *merged),
                 ),
                 WorkerMessage::ModelAnimationsListed { stamp, key, geometry_id, result } => {
-                    self.handle_model_animations_listed(stamp, key, geometry_id, result)
+                    self.handle_model_animations_listed(stamp, &key, geometry_id, result)
                 }
                 WorkerMessage::ModelAnimationDecoded {
                     stamp,
@@ -354,7 +354,7 @@ impl Baboon {
                     geometry_id,
                     animation_index,
                     result,
-                } => self.handle_model_animation_decoded(stamp, key, geometry_id, animation_index, result),
+                } => self.handle_model_animation_decoded(stamp, &key, geometry_id, animation_index, result),
                 WorkerMessage::AllEntriesScanned { stamp, result } => {
                     self.handle_all_entries_scanned(stamp, result, ctx)
                 }
@@ -363,7 +363,7 @@ impl Baboon {
                     rel_path,
                     label,
                     result,
-                } => self.handle_folder_extractables_loaded(stamp, rel_path, label, result),
+                } => self.handle_folder_extractables_loaded(stamp, &rel_path, &label, result),
                 WorkerMessage::EntryIndexScanProgress {
                     stamp,
                     processed,
@@ -377,7 +377,7 @@ impl Baboon {
                     stamp,
                     path,
                     result,
-                } => self.handle_entry_index_saved(stamp, path, result),
+                } => self.handle_entry_index_saved(stamp, &path, result),
             };
         }
     }
@@ -402,20 +402,21 @@ mod tests {
         let folder = crate::core::test_kits::unique_temp_dir("panicking-load");
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("rifle.weapon");
-        type Begin = fn(&mut Baboon, PathBuf, egui::Context);
+        type Begin = fn(&mut Baboon, PathBuf, &egui::Context);
         let loaders: [(&str, Begin, PathBuf); 5] = [
             ("single tag", Baboon::begin_load_single_path, file),
-            ("folder", Baboon::begin_load_folder_path, folder.clone()),
+            // The folder load keeps its context by value: it moves it into the worker.
+            ("folder", |app, path, ctx| app.begin_load_folder_path(path, ctx.clone()), folder.clone()),
             ("monolithic cache", Baboon::begin_load_monolithic_path, folder.join("blob_index.dat")),
             ("container", Baboon::begin_load_iostore_container_path, folder.join("a.utoc")),
             ("container set", |app, path, ctx| {
-                app.begin_load_iostore_container_set_path(path.clone(), path, ctx)
+                app.begin_load_iostore_container_set_path(path.clone(), &path, ctx)
             }, folder.join("Paks")),
         ];
         for (loader, begin, path) in loaders {
             let mut app = Baboon::for_test();
             let ctx = egui::Context::default();
-            with_panicking_workers(|| begin(&mut app, path.clone(), ctx.clone()));
+            with_panicking_workers(|| begin(&mut app, path.clone(), &ctx.clone()));
             assert!(app.model.kits[0].requested_path.is_some(), "{loader}: reserved");
 
             assert!(apply_next_worker_message(&mut app), "{loader}: the load answered");
@@ -457,7 +458,7 @@ mod tests {
         app.model.prefs.enable_chimp = true;
         app.install_loaded_source(campaign_evolved_source(Path::new("/no/such/Paks")));
         let ctx = egui::Context::default();
-        with_panicking_workers(|| app.begin_chimp_mount(0, ctx.clone()));
+        with_panicking_workers(|| app.begin_chimp_mount(0, &ctx.clone()));
         assert!(matches!(app.model.kits[0].chimp.mount, ChimpMount::Loading));
 
         assert!(apply_next_worker_message(&mut app), "the mount answered");
@@ -497,7 +498,7 @@ mod tests {
         let mut app = Baboon::for_test();
         loose_kit(&mut app, &root);
         let ctx = egui::Context::default();
-        with_panicking_workers(|| app.begin_build_field_index(ctx.clone()));
+        with_panicking_workers(|| app.begin_build_field_index(&ctx.clone()));
         assert!(app.model.kits[0].field_index.is_building());
 
         assert!(apply_next_worker_message(&mut app), "the build answered");

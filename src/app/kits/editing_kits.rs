@@ -337,7 +337,7 @@ fn is_named_dir(path: &Path, expected: &str) -> bool {
 }
 
 pub(in crate::app) fn canonical_or_clean(path: &Path) -> PathBuf {
-    clean_recent_path(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
+    clean_recent_path(&fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
 /// A profile's layout: its chosen tags and data folders when it has them (see

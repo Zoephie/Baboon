@@ -54,7 +54,7 @@ impl Baboon {
         // Still open: reload it as the source has it, rather than leaving an
         // empty pane behind.
         if self.model.kits[kit].open_tabs.iter().any(|open| open == key) {
-            self.select_entry(key.to_owned(), ctx.clone());
+            self.select_entry(key.to_owned(), &ctx.clone());
         }
         self.model.status = format!("Discarded unsaved changes to {label}");
     }
@@ -950,7 +950,7 @@ mod tests {
 
         // The disagreeing case: the same load, held by nothing, is dropped.
         app.kit_and_view(0).drop_document(&held);
-        app.load_tag_in(0, held.clone(), ctx(), false);
+        app.load_tag_in(0, held.clone(), &ctx(), false);
         drain_messages(&mut app, std::time::Duration::from_millis(300));
         assert!(!app.model.kits[0].parsed_tags.contains_key(&held), "an unheld tab-less load is dropped");
     }
@@ -1841,7 +1841,7 @@ mod tests {
         // A new app, as the next launch builds one, restoring what was written.
         let prompt = LastOpenedWindowsPrompt::from_session(session, &[]).expect("a prompt");
         let mut next = Baboon::for_test();
-        next.begin_last_session_restore(prompt.checked_kits(), ctx());
+        next.begin_last_session_restore(prompt.checked_kits(), &ctx());
         pump_until(&mut next, "the restore", |app| {
             app.model.kits[app.model.active].open_tabs.len() >= 3
                 && app.model.kits[app.model.active].parsed_tags.len() >= 2

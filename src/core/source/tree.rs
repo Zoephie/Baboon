@@ -1955,7 +1955,7 @@ mod tests {
             write_fake_halo5_tag(&root.join("objects").join(file), 27);
         }
 
-        let loaded = load_folder(root.clone(), &shared, &locate_definitions_root(), &[]).unwrap();
+        let loaded = load_folder(&root, &shared, &locate_definitions_root(), &[]).unwrap();
 
         for (file, group, name) in files {
             let path = root.join("objects").join(file);
@@ -1979,7 +1979,7 @@ mod tests {
         write_fake_tag(&root.join("grunt.biped"), *b"bipd");
         let shared = TagNameIndex::load_from_definitions(&locate_definitions_root());
 
-        let loaded = load_folder(root.clone(), &shared, &locate_definitions_root(), &[]).unwrap();
+        let loaded = load_folder(&root, &shared, &locate_definitions_root(), &[]).unwrap();
 
         assert_eq!(
             loaded.names.name_for(u32::from_be_bytes(*b"weat")),
@@ -2037,7 +2037,7 @@ mod tests {
         );
 
         let loaded = load_folder(
-            ek_root,
+            &ek_root,
             &TagNameIndex::default(),
             &root.join("definitions"),
             &[],

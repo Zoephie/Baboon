@@ -513,7 +513,7 @@ impl Baboon {
     /// Reopen each saved kit. Every kit gets its own load, and its panes are
     /// staged on the kit itself rather than in one shared slot, so the loads
     /// can finish in any order without stealing each other's restore state.
-    pub(in crate::app) fn begin_last_session_restore(&mut self, kits: Vec<RestoreKit>, ctx: egui::Context) {
+    pub(in crate::app) fn begin_last_session_restore(&mut self, kits: Vec<RestoreKit>, ctx: &egui::Context) {
         for RestoreKit {
             source_kind,
             source_path,
@@ -532,7 +532,7 @@ impl Baboon {
         {
             match source_kind {
                 LastSessionSourceKind::SingleFile => {
-                    self.begin_load_single_path(source_path, ctx.clone())
+                    self.begin_load_single_path(source_path, &ctx.clone())
                 }
                 LastSessionSourceKind::LooseFolder => {
                     let started = if let Some(profile) = profile_id
@@ -560,7 +560,7 @@ impl Baboon {
                     } else {
                         source_path
                     };
-                    self.begin_load_monolithic_path(blob_index, ctx.clone());
+                    self.begin_load_monolithic_path(blob_index, &ctx.clone());
                 }
                 // Upstream added container sources to the session format, so a
                 // Campaign Evolved install now comes back with the rest.
@@ -695,7 +695,7 @@ impl Baboon {
     }
 
     /// Reopen the panes staged for the kit that just finished loading.
-    pub(in crate::app) fn finish_pending_session_restore(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn finish_pending_session_restore(&mut self, ctx: &egui::Context) {
         // Ahead of the early return below: a workspace whose only open tab was
         // the Bitmap Library has no tags staged, and would otherwise come back
         // without it.
@@ -727,7 +727,7 @@ impl Baboon {
         let mut missing = 0usize;
         for tag in restore {
             if let Some(current_key) = self.restored_tag_entry_key(&tag) {
-                self.select_entry(current_key, ctx.clone());
+                self.select_entry(current_key, &ctx.clone());
                 opened += 1;
             } else {
                 missing += 1;
@@ -1483,7 +1483,7 @@ mod tests {
                 model_library_open: false,
                 was_active: true,
             }],
-            ctx(),
+            &ctx(),
         );
 
         assert!(app.shell.restoring_kits.is_empty(), "nothing is loading");

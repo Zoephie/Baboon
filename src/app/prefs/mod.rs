@@ -498,7 +498,7 @@ fn load_path_list(value: &Value, key: &str) -> Vec<PathBuf> {
             let Some(path) = item.as_str().map(str::trim).filter(|path| !path.is_empty()) else {
                 continue;
             };
-            let path = clean_recent_path(PathBuf::from(path));
+            let path = clean_recent_path(&PathBuf::from(path));
             if !paths
                 .iter()
                 .any(|existing| same_recent_path(existing, &path))
@@ -550,7 +550,7 @@ fn load_kit_path_lists(value: &Value, field: &str) -> Vec<EditingKitFavorites> {
         else {
             continue;
         };
-        let root = clean_recent_path(PathBuf::from(root));
+        let root = clean_recent_path(&PathBuf::from(root));
         let mut relative_paths: Vec<PathBuf> = Vec::new();
         for tag in kit
             .get("tags")
@@ -688,7 +688,7 @@ fn parse_pref_rgba(text: &str) -> Option<[u8; 4]> {
     ])
 }
 
-pub(super) fn clean_recent_path(path: PathBuf) -> PathBuf {
+pub(super) fn clean_recent_path(path: &Path) -> PathBuf {
     let text = path.display().to_string();
     #[cfg(windows)]
     let text = if text
@@ -708,9 +708,9 @@ pub(super) fn same_recent_path(a: &Path, b: &Path) -> bool {
     // twice was added twice, and a kit root never found its saved entry.
     #[cfg(windows)]
     {
-        clean_recent_path(a.to_path_buf())
+        clean_recent_path(a)
             .to_string_lossy()
-            .eq_ignore_ascii_case(&clean_recent_path(b.to_path_buf()).to_string_lossy())
+            .eq_ignore_ascii_case(&clean_recent_path(b).to_string_lossy())
     }
     #[cfg(not(windows))]
     {
@@ -784,7 +784,7 @@ fn load_custom_editing_kit_profiles(value: &Value) -> Vec<CustomEditingKitProfil
             .map(str::trim)
             .filter(|root| !root.is_empty())
             .map(PathBuf::from)
-            .map(clean_recent_path)
+            .map(|path| clean_recent_path(&path))
         else {
             continue;
         };
@@ -804,7 +804,7 @@ fn load_custom_editing_kit_profiles(value: &Value) -> Vec<CustomEditingKitProfil
                 .map(str::trim)
                 .filter(|folder| !folder.is_empty() && game.tools_take_folder_arguments())
                 .map(PathBuf::from)
-                .map(clean_recent_path)
+                .map(|path| clean_recent_path(&path))
         };
         let tags_folder = folder("tags_folder");
         let data_folder = folder("data_folder");
@@ -1286,15 +1286,15 @@ mod tests {
     #[test]
     fn clean_recent_path_hides_windows_verbatim_prefixes() {
         assert_eq!(
-            clean_recent_path(PathBuf::from(r"\\?\D:\Games\H2EK")),
+            clean_recent_path(Path::new(r"\\?\D:\Games\H2EK")),
             PathBuf::from(r"D:\Games\H2EK")
         );
         assert_eq!(
-            clean_recent_path(PathBuf::from(r"\\?\UNC\server\share\H3EK")),
+            clean_recent_path(Path::new(r"\\?\UNC\server\share\H3EK")),
             PathBuf::from(r"\\server\share\H3EK")
         );
         assert_eq!(
-            clean_recent_path(PathBuf::from(r"D:\Games\H4EK")),
+            clean_recent_path(Path::new(r"D:\Games\H4EK")),
             PathBuf::from(r"D:\Games\H4EK")
         );
     }
@@ -2129,7 +2129,7 @@ mod tests {
     // written back is what was read plus what the user changed — with no
     // mirrored field for a new preference to be forgotten in.
 
-    fn app_with(prefs: GuiPrefs) -> Baboon {
+    fn app_with(prefs: &GuiPrefs) -> Baboon {
         Baboon::assemble(
             &egui::Context::default(),
             crate::app::shell::window_state::WindowStateTracker::for_test(),
@@ -2184,7 +2184,7 @@ mod tests {
             palette_last_dir: Some(PathBuf::from("/palettes")),
             ..GuiPrefs::default()
         };
-        let app = app_with(prefs.clone());
+        let app = app_with(&prefs);
         assert!(
             app.current_prefs() == prefs,
             "a loaded preference did not survive"
@@ -2195,7 +2195,7 @@ mod tests {
     /// what is written back.
     #[test]
     fn out_of_range_prefs_are_corrected_when_loaded() {
-        let app = app_with(GuiPrefs {
+        let app = app_with(&GuiPrefs {
             tool_commands_window_size: None,
             tool_commands_left_width: 0.0,
             ..GuiPrefs::default()
@@ -2218,7 +2218,7 @@ mod tests {
     /// A change made through the live prefs is what gets written.
     #[test]
     fn a_changed_pref_is_what_gets_written() {
-        let mut app = app_with(GuiPrefs::default());
+        let mut app = app_with(&GuiPrefs::default());
         app.model.prefs.expert_mode = true;
         app.model.prefs.browser_search_scope = BrowserSearchScope {
             tags: false,
@@ -2245,7 +2245,7 @@ mod tests {
             folders: false,
             keywords: true,
         };
-        let mut app = app_with(GuiPrefs {
+        let mut app = app_with(&GuiPrefs {
             browser_search_scope: scope,
             ..GuiPrefs::default()
         });

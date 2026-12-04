@@ -322,7 +322,7 @@ impl Baboon {
                 .map(|(folder, _)| folder)
         })();
         match result {
-            Ok(folder) => self.open_folder_in_explorer(clean_recent_path(folder), "Deleted Tags"),
+            Ok(folder) => self.open_folder_in_explorer(&clean_recent_path(&folder), "Deleted Tags"),
             Err(error) => self.model.status = error,
         }
     }
