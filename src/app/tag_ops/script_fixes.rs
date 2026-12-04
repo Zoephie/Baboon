@@ -9,6 +9,7 @@ use crate::core::script_paths::{
     fix_scripts,
 };
 use std::sync::mpsc::Receiver;
+use std::fmt::Write as _;
 
 fn loose_source(root: &Path, game: Option<GameId>) -> TagSource {
     TagSource::LooseFolder {
@@ -88,16 +89,12 @@ pub(in crate::app) fn report(
     lines: &mut Vec<String>,
 ) {
     if summary.fixed > 0 {
-        status.push_str(&format!(
-            ", and {} path(s) in {} script(s)",
-            summary.fixed, summary.scripts
-        ));
+        let _ = write!(status, ", and {} path(s) in {} script(s)",
+            summary.fixed, summary.scripts);
     }
     if summary.cant_fix > 0 {
-        status.push_str(&format!(
-            "; {} script path(s) could not be fixed (see terminal)",
-            summary.cant_fix
-        ));
+        let _ = write!(status, "; {} script path(s) could not be fixed (see terminal)",
+            summary.cant_fix);
     }
     lines.extend(summary.line());
 }

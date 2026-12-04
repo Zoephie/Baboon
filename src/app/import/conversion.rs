@@ -9,6 +9,7 @@ use super::*;
 use std::collections::{BTreeSet, VecDeque};
 
 use crate::app::references::collect_tag_dependency_refs;
+use std::fmt::Write as _;
 // Re-exported, not merely imported: the `app` module pulls this one in with
 // `use conversion::*`, and the handlers, dialogs and document state all reach the
 // conversion types through that one path. A private `use` would resolve here and
@@ -755,7 +756,7 @@ pub(in crate::app) fn run_folder_conversion_job(
             if !route.is_empty() {
                 // Named per file, not once per run: a folder can hold a mix, and
                 // "some of these took a detour" is not an answer.
-                detail.push_str(&format!(" | routed via {}", route.join(" -> ")));
+                let _ = write!(detail, " | routed via {}", route.join(" -> "));
             }
             if !conversion_details.is_empty() {
                 detail.push_str(" | ");
@@ -2039,8 +2040,8 @@ mod tests {
         root.join("blob_index.dat").is_file().then_some(root)
     }
 
-    fn cache_entry(name: &str, group: &[u8; 4]) -> TagEntry {
-        let group_tag = u32::from_be_bytes(*group);
+    fn cache_entry(name: &str, group: [u8; 4]) -> TagEntry {
+        let group_tag = u32::from_be_bytes(group);
         TagEntry {
             key: format!("cache:{}:{name}", format_group_tag(group_tag)),
             display_path: name.to_owned(),
@@ -2061,10 +2062,10 @@ mod tests {
     /// first.
     #[test]
     fn a_cache_folder_takes_its_own_tags_and_not_its_neighbours() {
-        let rifle = cache_entry(r"objects\weapons\rifle\assault_rifle", b"weap");
-        let deeper = cache_entry(r"objects\weapons\rifle\scope\scope", b"weap");
-        let neighbour = cache_entry(r"objects\weapons\rifleman\rifleman", b"weap");
-        let elsewhere = cache_entry(r"objects\vehicles\warthog\warthog", b"vehi");
+        let rifle = cache_entry(r"objects\weapons\rifle\assault_rifle", *b"weap");
+        let deeper = cache_entry(r"objects\weapons\rifle\scope\scope", *b"weap");
+        let neighbour = cache_entry(r"objects\weapons\rifleman\rifleman", *b"weap");
+        let elsewhere = cache_entry(r"objects\vehicles\warthog\warthog", *b"vehi");
 
         for entry in [&rifle, &deeper] {
             assert!(
@@ -2095,7 +2096,7 @@ mod tests {
     /// those differences would follow some references and quietly drop others.
     #[test]
     fn a_reference_folds_to_the_key_of_the_tag_it_names() {
-        let entry = cache_entry(r"objects\weapons\rifle\assault_rifle", b"weap");
+        let entry = cache_entry(r"objects\weapons\rifle\assault_rifle", *b"weap");
         let TagEntryLocation::Monolithic { name, group_tag } = &entry.location else {
             unreachable!()
         };

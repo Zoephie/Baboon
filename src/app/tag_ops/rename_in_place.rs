@@ -360,7 +360,7 @@ pub(in crate::app) fn rekey_tag_in_kit(kit: &mut Kit, view: &mut KitView, old: &
     }
     for tab in &mut kit.open_tabs {
         if tab == old {
-            *tab = new.to_owned();
+            new.clone_into(tab);
         }
     }
     // The pane payload *is* the key, so the tiles are edited in place. Closing
@@ -377,12 +377,12 @@ pub(in crate::app) fn rekey_tag_in_kit(kit: &mut Kit, view: &mut KitView, old: &
         .collect();
     for id in panes {
         if let Some(egui_tiles::Tile::Pane(key)) = view.tag_tree.tiles.get_mut(id) {
-            *key = new.to_owned();
+            new.clone_into(key);
         }
     }
     for staged in &mut kit.restore.pending_restore_tags {
         if staged.key == old {
-            staged.key = new.to_owned();
+            new.clone_into(&mut staged.key);
         }
     }
 
@@ -737,7 +737,7 @@ impl Baboon {
             old_package,
             new_package: destination.package,
             old_ubulk: rel_path,
-            old_display: entry.display_path.clone(),
+            old_display: entry.display_path,
             new_display: destination.display,
             minimum_appended_index: grounds.minimum_appended_index,
             target_label,

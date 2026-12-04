@@ -2,6 +2,7 @@
 //! It owns reading packages into exports, previews, type indexes and JSON text; drawing and saving belong elsewhere.
 
 use super::*;
+use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ChimpMeshKind {
@@ -697,13 +698,11 @@ pub(super) fn chimp_texture_mip_data(
         type_name.push_str(" • virtual");
     }
     if surfaces.is_udim() {
-        type_name.push_str(&format!(
-            " • {}x{} UDIM",
-            surfaces.width_in_blocks, surfaces.height_in_blocks
-        ));
+        let _ = write!(type_name, " • {}x{} UDIM",
+            surfaces.width_in_blocks, surfaces.height_in_blocks);
     }
     if layer_count > 1 {
-        type_name.push_str(&format!(" • layer {layer_index}"));
+        let _ = write!(type_name, " • layer {layer_index}");
     }
     if !surface.missing_tiles.is_empty() {
         // Say so rather than let a magnified region read as a decode fault.

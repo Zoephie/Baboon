@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::app::documents::saving::lexical_normalize_path;
+use std::fmt::Write as _;
 
 impl Baboon {
     /// Starts a filesystem refactoring transaction from a captured source snapshot.
@@ -232,7 +233,7 @@ impl Baboon {
             TagNameOperation::Duplicate => duplicate_parts.prefill.clone(),
             TagNameOperation::Rename | TagNameOperation::SaveAsOverlay => {
                 if whole_path_editable {
-                    stem.clone()
+                    stem
                 } else {
                     leaf
                 }
@@ -248,7 +249,7 @@ impl Baboon {
         self.dialogs.open(RenameTagState {
             scripts: None,
             kit: self.model.active_kit_id(),
-            key: entry.key.clone(),
+            key: entry.key,
             old_display: display,
             extension: if operation == TagNameOperation::Duplicate {
                 duplicate_parts.extension
@@ -1112,10 +1113,8 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
         tags_changed
     );
     if !failed.is_empty() {
-        status.push_str(&format!(
-            "; {} tag(s) could NOT be updated and may still reference the old path (see terminal)",
-            failed.len()
-        ));
+        let _ = write!(status, "; {} tag(s) could NOT be updated and may still reference the old path (see terminal)",
+            failed.len());
     }
     let mut lines = vec![format!(
         "Copied folder: {} -> {}",
@@ -1307,10 +1306,8 @@ pub(in crate::app) fn copy_items_to_free_targets(
         rewrite_result.tags_changed
     );
     if !rewrite_result.failed.is_empty() {
-        status.push_str(&format!(
-            "; {} tag(s) could NOT be updated and may still reference the old path (see terminal)",
-            rewrite_result.failed.len()
-        ));
+        let _ = write!(status, "; {} tag(s) could NOT be updated and may still reference the old path (see terminal)",
+            rewrite_result.failed.len());
     }
     let mut lines: Vec<_> = roots
         .iter()
@@ -3054,7 +3051,7 @@ mod tests {
 
         // A name already taken is refused, and nothing is written.
         let barrel = fs::read(kit.path(BARREL)).unwrap();
-        app.handle_browser_action(BrowserAction::DuplicateTag(key.clone()), ctx());
+        app.handle_browser_action(BrowserAction::DuplicateTag(key), ctx());
         app.dialogs
             .get_mut::<RenameTagState>()
             .unwrap()

@@ -18,6 +18,7 @@ use crate::core::tag_key::{file_entry_key, key_identity};
 use std::collections::BTreeSet;
 use crate::app::shell::{FolderRefactorProgress, FolderRefactorUiState};
 use crate::app::tag_ops::folder_merge_review::MergeControl;
+use std::fmt::Write as _;
 
 /// The lock's title while a port runs. The lock is the folder operations'
 /// one, so nothing can edit, save or reload the kit meanwhile; this title
@@ -987,7 +988,9 @@ impl Baboon {
         let include = dialog.copy.include_missing;
         match dialog.staged().map_or(0, |staged| staged.cant_port_rows(include).len()) {
             0 => {}
-            left_out => summary.push_str(&format!(" \u{b7} {left_out} couldn't be ported")),
+            left_out => {
+                let _ = write!(summary, " \u{b7} {left_out} couldn't be ported");
+            }
         }
         dialog.copy.landed = done
             .landed
@@ -1344,16 +1347,12 @@ fn fix_ported_dependencies_job(
             )
         };
         if unresolved > 0 {
-            summary.push_str(&format!(
-                " \u{b7} {} with no tag of that name here",
-                plural(unresolved, "reference", "references")
-            ));
+            let _ = write!(summary, " \u{b7} {} with no tag of that name here",
+                plural(unresolved, "reference", "references"));
         }
         if ambiguous > 0 {
-            summary.push_str(&format!(
-                " \u{b7} {} with several to choose from",
-                plural(ambiguous, "reference", "references")
-            ));
+            let _ = write!(summary, " \u{b7} {} with several to choose from",
+                plural(ambiguous, "reference", "references"));
         }
         (summary, lines)
     });
@@ -1606,7 +1605,7 @@ fn check_copy_import_job(
             let taken: HashSet<String> =
                 scanned.iter().map(|item| key_identity(&item.target_rel)).collect();
             let extra = place_included(extra, beside.as_ref(), &taken, names, kit_root)?;
-            let mut with = scanned.clone();
+            let mut with = scanned;
             with.extend(extra.iter().cloned());
             with.sort_by_cached_key(|item| crate::core::source::natural_key(&item.target_rel));
             let found = referenced(&with, &references);

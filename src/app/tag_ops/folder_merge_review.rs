@@ -5,6 +5,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
 };
+use std::fmt::Write as _;
 
 #[derive(Default)]
 pub(in crate::app) struct MergeControl {
@@ -205,7 +206,7 @@ fn delete_contents(tags: usize, files: usize, folders: usize) -> String {
     }
     let mut text = parts.join(" and ");
     if folders > 0 {
-        text.push_str(&format!(", in {}", plural(folders, "folder", "folders")));
+        let _ = write!(text, ", in {}", plural(folders, "folder", "folders"));
     }
     text
 }

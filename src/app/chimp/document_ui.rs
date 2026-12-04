@@ -658,7 +658,7 @@ fn chimp_json_layout_job(text: &str, font_id: egui::FontId) -> egui::text::Layou
                 }
                 if after < bytes.len() && bytes[after] == b':' {
                     if offset >= start + 2 {
-                        active_key = text[start + 1..offset - 1].to_owned();
+                        text[start + 1..offset - 1].clone_into(&mut active_key);
                     }
                     (offset, palette.key)
                 } else {
@@ -849,6 +849,7 @@ fn draw_chimp_json_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
 
     /// Draw `package`'s pane and apply what it sent, as a frame does.
     fn draw_pane<'a>(app: &'a mut Baboon, package: &'a str) -> impl FnMut(&mut egui::Ui) + 'a {
@@ -1096,7 +1097,7 @@ mod tests {
         let mut text = String::from("{\n");
         let mut lines = ChimpJsonLines::default();
         for i in 0..100_000 {
-            text.push_str(&format!("  \"Key{i}\": \"/Game/Some/Path/Asset_{i}\",\n"));
+            let _ = writeln!(text, "  \"Key{i}\": \"/Game/Some/Path/Asset_{i}\",");
         }
         text.push('}');
         eprintln!("text {} bytes", text.len());

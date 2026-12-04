@@ -4,6 +4,7 @@
 use super::*;
 use crate::app::tag_ops::new_tag::new_container_template_bytes;
 use crate::app::tag_ops::duplicate::resolve_source_uasset;
+use std::fmt::Write as _;
 
 impl Baboon {
     /// Bundle every modified Campaign Evolved project tag into one portable `_P`
@@ -275,13 +276,15 @@ impl Baboon {
                             self.model.kits[exporting].generation =
                                 self.model.kits[exporting].generation.wrapping_add(1);
                             self.model.kits[exporting].field_index.invalidate();
-                            self.model.status
-                                .push_str(&format!(" — mounted, {count} tag(s) now served by it"));
+                            let _ = write!(self.model.status, " — mounted, {count} tag(s) now served by it");
                         }
-                        Some(Err(error)) => self.model.status.push_str(&format!(
-                            " — but {}; reload the source to see it",
-                            ContainerWriteFailure::at(LeasePhase::Remount, &output, error)
-                        )),
+                        Some(Err(error)) => {
+                            let _ = write!(
+                                self.model.status,
+                                " — but {}; reload the source to see it",
+                                ContainerWriteFailure::at(LeasePhase::Remount, &output, error)
+                            );
+                        }
                         _ => {}
                     }
                 }
@@ -944,7 +947,7 @@ mod tests {
         // Mounted against the real Paks, as the app does: an override container ships
         // no directory index, so only the containers it overrides can name its chunks.
         let mut loaded =
-            crate::core::source::load_iostore_container(target.clone(), Some(paks.clone()), &names, &defs)
+            crate::core::source::load_iostore_container(target.clone(), Some(paks), &names, &defs)
                 .expect("mount the copied mod");
 
         assert_eq!(

@@ -510,7 +510,7 @@ impl Baboon {
         let key = entry.key.clone();
         let folder_seeds = self.model.kits[self.model.active].folder_seeds();
         if let Some(source) = self.source_mut() {
-            source.upsert_entry(entry.clone(), &folder_seeds);
+            source.upsert_entry(entry, &folder_seeds);
         }
         self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
         // Index what the new tag points at. Nothing else can: the reverse-
@@ -532,7 +532,7 @@ impl Baboon {
         let key = entry.key.clone();
         let folder_seeds = self.model.kits[self.model.active].folder_seeds();
         if let Some(source) = self.source_mut() {
-            register_created_tag_in_source(source, entry.clone(), &folder_seeds);
+            register_created_tag_in_source(source, entry, &folder_seeds);
         }
         self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
         // Keyed by entry, so a stale index would answer searches without the
@@ -552,7 +552,7 @@ impl Baboon {
             .parsed_tags
             .insert(key.clone(), TagDocument::clean(tag));
         self.kit_and_view(self.model.active).open_tag_pane(&key);
-        self.model.kits[self.model.active].selected_key = Some(key.clone());
+        self.model.kits[self.model.active].selected_key = Some(key);
     }
 
     pub(in crate::app) fn register_saved_copy_if_in_loaded_folder(
@@ -1022,7 +1022,7 @@ impl NewTagDialog {
         match new_tag_output_path_from_dialog(&root, &picked, &group.extension) {
             Ok((output, rel_path)) => {
                 self.output_path = Some(output);
-                self.rel_path = tag_path::without_extension(&rel_path).to_owned();
+                tag_path::without_extension(&rel_path).clone_into(&mut self.rel_path);
                 self.error = None;
             }
             Err(error) => {

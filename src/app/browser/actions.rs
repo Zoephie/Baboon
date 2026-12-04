@@ -1415,7 +1415,7 @@ mod tests {
             for _ in 0..4 { frame(&mut app, Vec::new()); }
             frame(&mut app, vec![key_event(egui::Key::PageDown)]);
             for _ in 0..4 { frame(&mut app, Vec::new()); }
-            assert_ne!(frame(&mut app, Vec::new()).3, Some(barrel.clone()));
+            assert_ne!(frame(&mut app, Vec::new()).3, Some(barrel));
             frame(&mut app, vec![key_event(egui::Key::Home)]);
             for _ in 0..4 { frame(&mut app, Vec::new()); }
             frame(&mut app, vec![key_event(egui::Key::ArrowDown)]);

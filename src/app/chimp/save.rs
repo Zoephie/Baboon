@@ -2,6 +2,7 @@
 //! It owns getting edited packages onto disk; editing and extracting belong elsewhere.
 
 use super::*;
+use std::fmt::Write as _;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum ChimpSaveMode {
@@ -365,7 +366,7 @@ impl Baboon {
             if reread_payloads {
                 // What is on disk now, whether or not the document has moved
                 // on: it is the baseline a discard returns to.
-                document.original = write.bytes.clone();
+                document.original.clone_from(&write.bytes);
             }
             if document.edits != write.edits {
                 continue;
@@ -486,10 +487,8 @@ impl Baboon {
             output.display()
         );
         if !report.reopen_failures.is_empty() {
-            self.model.status.push_str(&format!(
-                "; {} tag mount(s) could not be reopened",
-                report.reopen_failures.len()
-            ));
+            let _ = write!(self.model.status, "; {} tag mount(s) could not be reopened",
+                report.reopen_failures.len());
         }
     }
 
@@ -776,10 +775,8 @@ fn overwrite_chimp_sources(
         }
     }
     if !rollback_failures.is_empty() {
-        error.push_str(&format!(
-            "; rollback also failed for {}",
-            rollback_failures.join(", ")
-        ));
+        let _ = write!(error, "; rollback also failed for {}",
+            rollback_failures.join(", "));
     }
     (true, Err(error))
 }

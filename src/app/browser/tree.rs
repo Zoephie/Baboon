@@ -2732,7 +2732,7 @@ fn show_group_tree_header<R>(
         show_full_width_browser_row(ui, id.with("header"), Sense::click(), false, |ui| {
             let toggle = state.show_toggle_button(ui, folder_chevron_icon);
             let toggle_clicked = toggle.clicked();
-            let mut content = toggle.clone();
+            let mut content = toggle;
             let display_name = if show_prefixes && !name.is_empty() {
                 format!("[folder] {name}")
             } else if show_prefixes {
@@ -4307,11 +4307,11 @@ const PHYSICS_MODEL_GROUP: GameGroup = (b"phmo", "physics_model");
 
 /// An entry of `group` with no name, for tests of checks that go by FOURCC.
 #[cfg(test)]
-pub(in crate::app) fn unnamed_entry_of(group: &[u8; 4]) -> TagEntry {
+pub(in crate::app) fn unnamed_entry_of(group: [u8; 4]) -> TagEntry {
     TagEntry {
         key: String::new(),
         display_path: String::new(),
-        group_tag: u32::from_be_bytes(*group),
+        group_tag: u32::from_be_bytes(group),
         group_name: None,
         location: crate::core::source::TagEntryLocation::LooseFile(std::path::PathBuf::new()),
     }
@@ -6353,7 +6353,7 @@ mod tests {
         root.children.push(node("sound/sub", vec![2]));
 
         assert!(supports_tag_extract_menu(
-            &crate::app::browser::unnamed_entry_of(b"snd!")
+            &crate::app::browser::unnamed_entry_of(*b"snd!")
         ));
         assert_eq!(
             collect_sound_keys(&root, &entries),
@@ -7132,14 +7132,14 @@ mod script_tag_menu_tests {
     /// behind the tag header's "…", where they're already buttons.
     #[test]
     fn a_script_tags_tools_are_on_its_row_menu_but_not_its_header_menu() {
-        let script = unnamed_entry_of(b"hsc*");
+        let script = unnamed_entry_of(*b"hsc*");
         let row = menu_labels(&script, false);
         assert!(row.iter().any(|label| label == "Open in VS Code"), "{row:?}");
         assert!(row.iter().any(|label| label == "Recompile"), "{row:?}");
         let header = menu_labels(&script, true);
         assert!(!header.iter().any(|label| label == "Open in VS Code" || label == "Recompile"), "{header:?}");
         // Other tags never have them.
-        let other = menu_labels(&unnamed_entry_of(b"bipd"), false);
+        let other = menu_labels(&unnamed_entry_of(*b"bipd"), false);
         assert!(!other.iter().any(|label| label == "Open in VS Code"), "{other:?}");
     }
 
@@ -7147,13 +7147,13 @@ mod script_tag_menu_tests {
     /// Copy To, Delete); Duplicate is a list item below Favorites.
     #[test]
     fn a_tags_top_row_has_copy_to_and_duplicate_sits_below() {
-        let labels = menu_labels(&unnamed_entry_of(b"bipd"), false);
+        let labels = menu_labels(&unnamed_entry_of(*b"bipd"), false);
         let at = |name: &str| labels.iter().position(|label| label == name)
             .unwrap_or_else(|| panic!("{name} missing from {labels:?}"));
         assert!(at("Rename") < at("Move") && at("Move") < at("Copy To") && at("Copy To") < at("Delete"), "{labels:?}");
         assert!(at("Delete") < at("Duplicate"), "{labels:?}");
         let favorites = std::collections::HashSet::new();
-        let labels = menu_labels_with(&unnamed_entry_of(b"bipd"), Some(&favorites));
+        let labels = menu_labels_with(&unnamed_entry_of(*b"bipd"), Some(&favorites));
         let at = |name: &str| labels.iter().position(|label| label == name)
             .unwrap_or_else(|| panic!("{name} missing from {labels:?}"));
         assert!(at("Delete") < at("Add to Favorites") && at("Add to Favorites") < at("Duplicate"), "{labels:?}");

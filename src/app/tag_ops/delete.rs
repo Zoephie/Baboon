@@ -390,7 +390,7 @@ impl Baboon {
             scripts: None,
             kit,
             key: key.to_owned(),
-            display_path: entry.display_path.clone(),
+            display_path: entry.display_path,
             kind,
             referrers,
             referrers_unavailable,
@@ -1015,7 +1015,7 @@ mod tests {
             display_path: "objects/keep.biped".to_owned(),
             ..container_entry(0, "Meteorite/Content/Tags/objects/keep-biped.ubulk")
         };
-        let entries = vec![entry.clone(), other.clone()];
+        let entries = vec![entry, other.clone()];
         kit.source = Some(LoadedSourceData {
             label: "delete test".to_owned(),
             source: TagSource::IoStoreContainerSet {

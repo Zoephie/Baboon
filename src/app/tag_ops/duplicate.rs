@@ -607,7 +607,7 @@ fn apply_container_duplicate_source_state(
 }
 
 fn register_clean_duplicate_document(mut kit: KitMut, entry: TagEntry, tag: TagFile) {
-    let key = entry.key.clone();
+    let key = entry.key;
     kit.kit.parsed_tags.insert(key.clone(), TagDocument::clean(tag));
     kit.open_tag_pane(&key);
     kit.kit.selected_key = Some(key);
@@ -1039,7 +1039,7 @@ impl Baboon {
                 source_container: target_container,
                 source_container_label: target.chunk_label.clone(),
                 source_utoc: target.utoc_path.clone(),
-                source_ubulk: source_rel_path.clone(),
+                source_ubulk: source_rel_path,
                 source_uasset: resolved.rel_path.clone(),
                 source_uasset_container: containers
                     .get(resolved.container)
@@ -1110,7 +1110,7 @@ impl Baboon {
             target_label,
             is_mod,
             entry_count_before,
-            source_display: entry.display_path.clone(),
+            source_display: entry.display_path,
         };
         // Through spawn_worker so the lease always comes back: a panicking
         // write used to send nothing, leaving the container leased for good.
@@ -1376,7 +1376,7 @@ fn run_container_duplicate(
     };
     let record = CreatedTagRecord {
         utoc_path: target.utoc_path.display().to_string(),
-        chunk_label: chunk_label.clone(),
+        chunk_label,
         package_id: package_id_for(&input.paths.package),
         package_path: input.paths.package.clone(),
         uasset_path: input.paths.uasset.clone(),
@@ -1842,7 +1842,7 @@ mod tests {
         };
         let duplicate_entry = loose_duplicate_entry(
             &TagSource::SingleFile {
-                path: source.clone(),
+                path: source,
             },
             &source_entry,
             &TagNameIndex::default(),

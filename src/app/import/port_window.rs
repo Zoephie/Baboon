@@ -512,7 +512,7 @@ fn source_panel(
         if let Some(kit) = chosen_kit
             && dialog.source_game != kit.game.as_str()
         {
-            dialog.source_game = kit.game.as_str().to_owned();
+            kit.game.as_str().clone_into(&mut dialog.source_game);
             dialog.source_game_note = format!("From {}", kit.name);
             dialog.copy = CopyImport::default();
         }
@@ -534,7 +534,7 @@ fn source_panel(
         game_box(ui, "port_tags_source_game", &game, &short_note(&note), !known && !busy, &choices, &mut chosen);
         if chosen != dialog.source_game {
             dialog.source_game = chosen;
-            dialog.source_game_note = "Chosen by hand".to_owned();
+            "Chosen by hand".clone_into(&mut dialog.source_game_note);
             dialog.source_game_by_hand = true;
             dialog.copy = CopyImport::default();
         }

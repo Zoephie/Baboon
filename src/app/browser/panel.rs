@@ -1103,7 +1103,7 @@ fn draw_kit_browser_inner(
         if !cx.model.prefs.reveal_active_tab_in_browser {
             view.browser.followed_item = None;
         } else if selected != view.browser.followed_item && browser.reveal_target.is_none() {
-            view.browser.followed_item = selected.clone();
+            view.browser.followed_item.clone_from(&selected);
             browser.reveal_target = selected.as_deref().and_then(|item| follow_reveal(kit_id, kit, item));
         }
         let reveal_owned = match &browser.reveal_target {

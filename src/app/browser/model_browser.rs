@@ -336,11 +336,11 @@ mod tests {
     // render_model → `.model` owner resolution, and the CPU rasterizer that must
     // never panic on the geometry a shipped tag can hold.
 
-    fn entry(display_path: &str, group: &[u8; 4], group_name: Option<&str>) -> TagEntry {
+    fn entry(display_path: &str, group: [u8; 4], group_name: Option<&str>) -> TagEntry {
         TagEntry {
             key: format!("file:{display_path}"),
             display_path: display_path.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
+            group_tag: u32::from_be_bytes(group),
             group_name: group_name.map(str::to_owned),
             location: TagEntryLocation::LooseFile(tag_path::to_relative(display_path)),
         }
@@ -355,15 +355,15 @@ mod tests {
     fn render_geometry_is_listed_by_its_group_in_its_game() {
         let render_model = entry(
             "objects\\warthog.render_model",
-            b"mode",
+            *b"mode",
             Some("render_model"),
         );
-        let gbxmodel = entry("vehicles\\hog.gbxmodel", b"mod2", Some("gbxmodel"));
-        let halo_ce_model = entry("weapons\\rifle.model", b"mode", Some("model"));
-        let the_owning_model = entry("objects\\warthog.model", b"hlmt", Some("model"));
-        let unnamed = entry("objects\\warthog.render_model", b"mode", None);
-        let misnamed = entry("objects\\a", b"____", Some("render_model"));
-        let a_bitmap = entry("bitmaps\\e.bitmap", b"bitm", Some("bitmap"));
+        let gbxmodel = entry("vehicles\\hog.gbxmodel", *b"mod2", Some("gbxmodel"));
+        let halo_ce_model = entry("weapons\\rifle.model", *b"mode", Some("model"));
+        let the_owning_model = entry("objects\\warthog.model", *b"hlmt", Some("model"));
+        let unnamed = entry("objects\\warthog.render_model", *b"mode", None);
+        let misnamed = entry("objects\\a", *b"____", Some("render_model"));
+        let a_bitmap = entry("bitmaps\\e.bitmap", *b"bitm", Some("bitmap"));
 
         assert!(is_render_model_tag(&render_model));
         assert!(is_render_model_tag(&gbxmodel));
@@ -396,13 +396,13 @@ mod tests {
     fn double_clicking_resolves_the_owning_model_tag() {
         let render = entry(
             "objects\\vehicles\\warthog\\warthog.render_model",
-            b"mode",
+            *b"mode",
             Some("render_model"),
         );
         // Different separators and case, as two build steps can leave them.
         let model = entry(
             "Objects\\Vehicles\\Warthog\\Warthog.model",
-            b"hlmt",
+            *b"hlmt",
             Some("model"),
         );
         let entries = vec![render.clone(), model.clone()];
@@ -414,8 +414,8 @@ mod tests {
     /// not exist must resolve to `None`, not to a guessed key.
     #[test]
     fn a_render_model_with_no_model_beside_it_opens_itself() {
-        let render = entry("objects\\orphan.render_model", b"mode", Some("render_model"));
-        let unrelated = entry("objects\\other.model", b"hlmt", Some("model"));
+        let render = entry("objects\\orphan.render_model", *b"mode", Some("render_model"));
+        let unrelated = entry("objects\\other.model", *b"hlmt", Some("model"));
         let entries = vec![render.clone(), unrelated];
 
         assert_eq!(owning_model_key(&entries, &render), None);
@@ -426,14 +426,14 @@ mod tests {
     /// mistaken for an owner.
     #[test]
     fn a_gbxmodel_never_redirects_to_a_legacy_dot_model() {
-        let gbx = entry("vehicles\\hog\\hog.gbxmodel", b"mod2", Some("gbxmodel"));
-        let legacy = entry("vehicles\\hog\\hog.model", b"mode", Some("model"));
+        let gbx = entry("vehicles\\hog\\hog.gbxmodel", *b"mod2", Some("gbxmodel"));
+        let legacy = entry("vehicles\\hog\\hog.model", *b"mode", Some("model"));
         let entries = vec![gbx.clone(), legacy.clone()];
 
         assert_eq!(owning_model_key(&entries, &gbx), None);
         // And the hlmt gate holds for a `mode` render model too: an H1 kit's
         // legacy `.model` is not an owner either.
-        let render = entry("vehicles\\hog\\hog.render_model", b"mode", None);
+        let render = entry("vehicles\\hog\\hog.render_model", *b"mode", None);
         let entries = vec![render.clone(), legacy];
         assert_eq!(owning_model_key(&entries, &render), None);
     }

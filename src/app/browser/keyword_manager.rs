@@ -59,7 +59,7 @@ impl Dialog for KeywordManager {
             }
             _ => {
                 let counts = std::sync::Arc::new(store.counts_in_kit(root.as_deref()));
-                self.counts = Some((snapshot, root.clone(), std::sync::Arc::clone(&counts)));
+                self.counts = Some((snapshot, root, std::sync::Arc::clone(&counts)));
                 counts
             }
         };
@@ -527,7 +527,7 @@ impl Baboon {
             {
                 if let Some(at) = pills.iter().position(|pill| *pill == old_key) {
                     match &new_key {
-                        Some(new_key) if !pills.contains(new_key) => pills[at] = new_key.clone(),
+                        Some(new_key) if !pills.contains(new_key) => pills[at].clone_from(new_key),
                         _ => {
                             pills.remove(at);
                         }

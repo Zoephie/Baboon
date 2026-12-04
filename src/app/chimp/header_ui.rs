@@ -676,14 +676,14 @@ fn draw_chimp_identity_panel(
                 .on_hover_text("Every shipped tag group except the five cooked per level")
                 .clicked()
             {
-                edit.package_flags = "80002200".to_owned();
+                "80002200".clone_into(&mut edit.package_flags);
             }
             if ui
                 .button("0x88002200")
                 .on_hover_text("The _Generated_ level groups, which carry PKG_CookGenerated")
                 .clicked()
             {
-                edit.package_flags = "88002200".to_owned();
+                "88002200".clone_into(&mut edit.package_flags);
             }
         });
 

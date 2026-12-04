@@ -1313,7 +1313,7 @@ mod tests {
         let dialog = app.dialogs.get_mut::<TagImportDialog>().unwrap();
         dialog.source_game = "halo2_mcc".to_owned();
         dialog.source_game_by_hand = true;
-        app.handle_import_source_resolved(input.clone(), Ok(facts(false)));
+        app.handle_import_source_resolved(input, Ok(facts(false)));
         assert_eq!(app.dialogs.get::<TagImportDialog>().unwrap().source_game, "halo2_mcc");
     }
 

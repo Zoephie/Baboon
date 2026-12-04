@@ -1640,7 +1640,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.model.prefs.enable_chimp = true;
         app.model.kits[0].chimp.mount = ChimpMount::Idle;
-        app.begin_chimp_mount(0, ctx.clone());
+        app.begin_chimp_mount(0, ctx);
         app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
         apply_until(&mut app, |app| {
             matches!(app.model.kits[0].chimp.mount, ChimpMount::Ready(_))

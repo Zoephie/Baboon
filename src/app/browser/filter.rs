@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn the_tag_filter_and_the_scoped_search_are_one_grammar() {
-        let mut rifle = entry("objects\\weapons\\rifle.render_model", b"mode");
+        let mut rifle = entry("objects\\weapons\\rifle.render_model", *b"mode");
         rifle.group_name = Some("render_model".into());
         for (filter, expected) in [
             ("rifle mode", true),
@@ -345,11 +345,11 @@ mod tests {
         }
     }
 
-    fn entry(display_path: &str, group: &[u8; 4]) -> TagEntry {
+    fn entry(display_path: &str, group: [u8; 4]) -> TagEntry {
         TagEntry {
             key: display_path.to_owned(),
             display_path: display_path.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
+            group_tag: u32::from_be_bytes(group),
             group_name: None,
             location: TagEntryLocation::LooseFile(tag_path::to_relative(display_path)),
         }
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn search_scopes_match_folders_keywords_and_combined_terms() {
-        let e = entry("objects\\brute\\armor.bitmap", b"bitm");
+        let e = entry("objects\\brute\\armor.bitmap", *b"bitm");
         let tags = BrowserSearchScope {
             tags: true,
             folders: false,
@@ -410,7 +410,7 @@ mod tests {
             std::env::temp_dir().join(format!("baboon-folder-search-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("empty_brute/nested")).unwrap();
         let mut cache = FilterCache::default();
-        let e = entry("objects\\armor.bitmap", b"bitm");
+        let e = entry("objects\\armor.bitmap", *b"bitm");
         let mut keywords = std::collections::BTreeMap::new();
         cache.refresh_scoped(
             1,
@@ -478,7 +478,7 @@ mod tests {
         cache.refresh_scoped(
             1,
             "brute",
-            &[entry("objects\\armor.bitmap", b"bitm")],
+            &[entry("objects\\armor.bitmap", *b"bitm")],
             false,
             Path::new(""),
             Some(&root),
@@ -502,8 +502,8 @@ mod tests {
     /// A folder carrying it is found by its own keywords.
     #[test]
     fn keyword_pills_match_exactly_and_combine_with_typed_text() {
-        let wip = entry("objects\\wip.model", b"mode");
-        let old = entry("objects\\old.model", b"mode");
+        let wip = entry("objects\\wip.model", *b"mode");
+        let old = entry("objects\\old.model", *b"mode");
         let scope = BrowserSearchScope::default();
         let wip_keywords = ["wip".to_owned(), "to be deleted".to_owned()];
         let old_keywords = ["wip-old".to_owned()];
@@ -538,7 +538,7 @@ mod tests {
         cache.refresh_scoped(
             1,
             &pill,
-            &[wip.clone(), old.clone()],
+            &[wip.clone(), old],
             false,
             Path::new(""),
             Some(&root),
@@ -556,8 +556,8 @@ mod tests {
     #[test]
     fn matches_filename_not_parent_folders() {
         let entries = vec![
-            entry("floodcombat_elite\\garbage\\hg_arm\\hg_arm.model", b"mode"),
-            entry("characters\\elite\\elite.model", b"mode"),
+            entry("floodcombat_elite\\garbage\\hg_arm\\hg_arm.model", *b"mode"),
+            entry("characters\\elite\\elite.model", *b"mode"),
         ];
         // "elite" should match only the tag whose *filename* contains it.
         let matches = compute_filter_matches(&entries, "elite");
@@ -567,8 +567,8 @@ mod tests {
     #[test]
     fn matches_group_tag_and_is_case_insensitive() {
         let entries = vec![
-            entry("fx\\spark.effect", b"effe"),
-            entry("weapons\\rifle.weapon", b"weap"),
+            entry("fx\\spark.effect", *b"effe"),
+            entry("weapons\\rifle.weapon", *b"weap"),
         ];
         // Group four-CC match, regardless of query case.
         assert_eq!(compute_filter_matches(&entries, "WEAP"), vec![1]);
@@ -576,7 +576,7 @@ mod tests {
 
     #[test]
     fn reference_input_uses_fourcc_and_backslash_path_without_extension() {
-        let e = entry("objects\\weapons\\rifle\\rifle.weapon", b"weap");
+        let e = entry("objects\\weapons\\rifle\\rifle.weapon", *b"weap");
         // "weap" four-CC, backslash path, extension stripped.
         assert_eq!(
             entry_reference_input(&e),
@@ -603,9 +603,9 @@ mod tests {
     #[test]
     fn boolean_and_or_and_anchors() {
         let entries = vec![
-            entry("characters\\elite\\elite_arm.model", b"mode"),
-            entry("characters\\elite\\elite.model", b"mode"),
-            entry("weapons\\rifle.weapon", b"weap"),
+            entry("characters\\elite\\elite_arm.model", *b"mode"),
+            entry("characters\\elite\\elite.model", *b"mode"),
+            entry("weapons\\rifle.weapon", *b"weap"),
         ];
         // AND: both terms must match the same entry.
         assert_eq!(compute_filter_matches(&entries, "elite arm"), vec![0]);
@@ -622,9 +622,9 @@ mod tests {
     #[test]
     fn folder_hlsl_include_collector_finds_nested_include_entries() {
         let entries = vec![
-            entry("rasterizer\\hlsl\\ssao.hlsl_include", b"hlsl"),
-            entry("rasterizer\\hlsl\\post\\tonemap.hlsl_include", b"hlsl"),
-            entry("rasterizer\\bitmaps\\noise.bitmap", b"bitm"),
+            entry("rasterizer\\hlsl\\ssao.hlsl_include", *b"hlsl"),
+            entry("rasterizer\\hlsl\\post\\tonemap.hlsl_include", *b"hlsl"),
+            entry("rasterizer\\bitmaps\\noise.bitmap", *b"bitm"),
         ];
         let tree = crate::core::source::build_tree(&entries);
         let rasterizer = tree
@@ -647,13 +647,13 @@ mod tests {
         let entries = vec![
             entry(
                 "shaders\\material_shaders\\decals\\base.material_shader",
-                b"mats",
+                *b"mats",
             ),
             entry(
                 "shaders\\material_shaders\\decals\\palette\\palette.material_shader",
-                b"mats",
+                *b"mats",
             ),
-            entry("shaders\\material_shaders\\decals\\noise.bitmap", b"bitm"),
+            entry("shaders\\material_shaders\\decals\\noise.bitmap", *b"bitm"),
         ];
         let tree = crate::core::source::build_tree(&entries);
         let shaders = tree
@@ -672,15 +672,15 @@ mod tests {
     }
 
     /// An entry of `group` in `game`, named as that game names it.
-    fn game_entry(game: GameId, group: &[u8; 4]) -> TagEntry {
-        let group_tag = u32::from_be_bytes(*group);
+    fn game_entry(game: GameId, group: [u8; 4]) -> TagEntry {
+        let group_tag = u32::from_be_bytes(group);
         let name = crate::app::help::bundled_group_hierarchy(Some(game))
             .name(group_tag)
             .map(str::to_owned);
         assert!(
             name.is_some(),
             "{game:?} has no {}",
-            String::from_utf8_lossy(group)
+            String::from_utf8_lossy(&group)
         );
         TagEntry {
             key: format!("file:a.{group_tag:08x}"),
@@ -705,7 +705,7 @@ mod tests {
             (GameId::HaloCe, b"antr"),
         ] {
             assert!(
-                supports_tag_extract_menu(&game_entry(game, group)),
+                supports_tag_extract_menu(&game_entry(game, *group)),
                 "{game:?} {}",
                 String::from_utf8_lossy(group)
             );
@@ -718,7 +718,7 @@ mod tests {
             (GameId::HaloReach, b"hlsl"),
         ] {
             assert!(
-                supports_tag_extract_menu(&game_entry(game, group)),
+                supports_tag_extract_menu(&game_entry(game, *group)),
                 "{} should enable the Extract menu",
                 String::from_utf8_lossy(group)
             );
@@ -729,7 +729,7 @@ mod tests {
         // menu must enable for both groups.
         for group in [b"sbsp", b"scnr"] {
             assert!(
-                supports_tag_extract_menu(&game_entry(GameId::HaloReach, group)),
+                supports_tag_extract_menu(&game_entry(GameId::HaloReach, *group)),
                 "{} should enable the Extract menu",
                 String::from_utf8_lossy(group)
             );
@@ -739,7 +739,7 @@ mod tests {
         // tag of the same name, which routes through the same menu item.
         for (game, group) in [(GameId::HaloReach, b"pmdf"), (GameId::Halo2, b"PRTM")] {
             assert!(
-                supports_tag_extract_menu(&game_entry(game, group)),
+                supports_tag_extract_menu(&game_entry(game, *group)),
                 "{} should enable the Extract menu",
                 String::from_utf8_lossy(group)
             );
@@ -747,11 +747,11 @@ mod tests {
         // A plain weapon has no extractor at all — it must leave it disabled.
         assert!(!supports_tag_extract_menu(&game_entry(
             GameId::HaloReach,
-            b"weap"
+            *b"weap"
         )));
         // A model FOURCC its game doesn't name as one, or doesn't name at all,
         // is not a model: the FOURCC alone says nothing.
-        let mut renamed = game_entry(GameId::HaloReach, b"mode");
+        let mut renamed = game_entry(GameId::HaloReach, *b"mode");
         renamed.group_name = Some("structure_meta".to_owned());
         assert!(!supports_tag_geometry_extraction(&renamed));
         renamed.group_name = None;

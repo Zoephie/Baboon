@@ -200,7 +200,7 @@ impl Dialog for NewTagDialog {
                                 .unwrap_or(0);
                             if let Some(next) = combo_scroll_next_index(current, games.len(), delta)
                             {
-                                self.game = games[next].clone();
+                                self.game.clone_from(&games[next]);
                             }
                         }
                         if self.game != before {

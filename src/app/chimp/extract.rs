@@ -2,6 +2,7 @@
 //! It owns the export prompts, menus, workers and writers; decoding belongs in `package` and saving edits in `save`.
 
 use super::*;
+use std::fmt::Write as _;
 
 /// A mesh export waiting on the answer to "textures as well?".
 ///
@@ -1145,7 +1146,7 @@ fn write_chimp_texture_previews(
         if written.len() == 1 { "" } else { "s" }
     );
     if !failures.is_empty() {
-        message.push_str(&format!("; skipped {}", failures.join("; ")));
+        let _ = write!(message, "; skipped {}", failures.join("; "));
     }
     Ok(message)
 }
@@ -1490,22 +1491,21 @@ fn write_chimp_mesh(
             Some(subject) => format!(" matching \"{subject}\""),
             None => String::new(),
         };
-        message.push_str(&match (written, failures.len()) {
-            (0, 0) => format!(
+        let _ = match (written, failures.len()) {
+            (0, 0) => write!(
+                message,
                 ", but no texture{scope} could be read from its materials — nothing was written \
                  to {}",
                 directory.display()
             ),
-            (_, 0) => format!(
-                ", with {written} texture(s){scope} in {}",
-                directory.display()
-            ),
-            (_, count) => format!(
+            (_, 0) => write!(message, ", with {written} texture(s){scope} in {}", directory.display()),
+            (_, count) => write!(
+                message,
                 ", with {written} texture(s){scope} in {} — {count} failed: {}",
                 directory.display(),
                 failures.join("; ")
             ),
-        });
+        };
     }
     Ok(message)
 }

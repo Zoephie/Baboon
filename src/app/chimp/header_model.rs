@@ -837,14 +837,14 @@ pub(super) fn chimp_import_edit_for(
             edit.kind = ChimpImportKind::Script;
             // Only the mount can name a script hash; an unknown one is left
             // blank rather than filled with something invented.
-            edit.script_path = world
+            world
                 .class_path(index.raw_index())
                 .unwrap_or_default()
-                .to_owned();
+                .clone_into(&mut edit.script_path);
         }
         ImportSlot::Package(target) => {
             edit.kind = ChimpImportKind::Package;
-            edit.package_path = target.package.clone();
+            edit.package_path.clone_from(&target.package);
             // The object name is not in the file — only its hash is. Recover it
             // from the package that holds the export, and leave it blank when
             // that is not possible rather than guessing.
@@ -1036,7 +1036,7 @@ mod tests {
         };
         write_import_slots(
             &mut document.header,
-            &[target("Zulu").clone(), target("Alpha").clone()],
+            &[target("Zulu"), target("Alpha")],
         )
         .unwrap();
         // The export is a Blueprint-class export: its class is a package import.

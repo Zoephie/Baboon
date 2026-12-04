@@ -1112,11 +1112,11 @@ mod tests {
     // One grid, two libraries: each lists only its own kind of tag, searches
     // within it, and queues thumbnail jobs only for what it shows.
 
-    fn entry(display_path: &str, group: &[u8; 4]) -> TagEntry {
+    fn entry(display_path: &str, group: [u8; 4]) -> TagEntry {
         TagEntry {
             key: format!("file:{display_path}"),
             display_path: display_path.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
+            group_tag: u32::from_be_bytes(group),
             // Named as a scan names it: by its game, which is its extension.
             group_name: display_path
                 .rsplit_once('.')
@@ -1128,13 +1128,13 @@ mod tests {
     /// A kit holding bitmaps, render models, a gbxmodel, and tags of neither kind.
     fn app_with_mixed_kit() -> Baboon {
         let mut entries = vec![
-            entry("objects\\warthog\\warthog.render_model", b"mode"),
-            entry("objects\\ghost\\ghost.gbxmodel", b"mod2"),
-            entry("objects\\warthog\\warthog.model", b"hlmt"),
-            entry("objects\\warthog\\warthog.vehicle", b"vehi"),
+            entry("objects\\warthog\\warthog.render_model", *b"mode"),
+            entry("objects\\ghost\\ghost.gbxmodel", *b"mod2"),
+            entry("objects\\warthog\\warthog.model", *b"hlmt"),
+            entry("objects\\warthog\\warthog.vehicle", *b"vehi"),
         ];
         for index in 0..40 {
-            entries.push(entry(&format!("textures/grass_{index:02}.bitmap"), b"bitm"));
+            entries.push(entry(&format!("textures/grass_{index:02}.bitmap"), *b"bitm"));
         }
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
@@ -1365,11 +1365,11 @@ mod tests {
         }
     }
 
-    fn loose_entry(path: &str, group: &[u8; 4]) -> TagEntry {
+    fn loose_entry(path: &str, group: [u8; 4]) -> TagEntry {
         TagEntry {
             key: path.into(),
             display_path: path.into(),
-            group_tag: u32::from_be_bytes(*group),
+            group_tag: u32::from_be_bytes(group),
             group_name: path.rsplit_once('.').map(|(_, name)| name.to_owned()),
             location: TagEntryLocation::LooseFile(tag_path::to_relative(path)),
         }
@@ -1402,9 +1402,9 @@ mod tests {
     #[test]
     fn the_asset_order_is_kept_until_its_inputs_change() {
         let entries = vec![
-            loose_entry("objects\\brute\\zeta.bitmap", b"bitm"),
-            loose_entry("objects\\brute\\alpha.bitmap", b"bitm"),
-            loose_entry("objects\\other\\beta.bitmap", b"bitm"),
+            loose_entry("objects\\brute\\zeta.bitmap", *b"bitm"),
+            loose_entry("objects\\brute\\alpha.bitmap", *b"bitm"),
+            loose_entry("objects\\other\\beta.bitmap", *b"bitm"),
         ];
         let ctx = egui::Context::default();
         let mut pane = folder_pane();
@@ -1428,10 +1428,10 @@ mod tests {
     #[test]
     fn mixed_grid_is_folder_scoped_and_type_filters_work() {
         let entries = vec![
-            loose_entry("objects\\brute\\grass.bitmap", b"bitm"),
-            loose_entry("objects\\brute\\nested\\brute.render_model", b"mode"),
-            loose_entry("objects\\brute\\brute.biped", b"bipd"),
-            loose_entry("objects\\brute_other\\other.bitmap", b"bitm"),
+            loose_entry("objects\\brute\\grass.bitmap", *b"bitm"),
+            loose_entry("objects\\brute\\nested\\brute.render_model", *b"mode"),
+            loose_entry("objects\\brute\\brute.biped", *b"bipd"),
+            loose_entry("objects\\brute_other\\other.bitmap", *b"bitm"),
         ];
         for (bitmap, model, expected_bitmaps, expected_models) in [
             (true, true, 1, 1),
@@ -1506,9 +1506,9 @@ mod tests {
     fn folder_grid_search_uses_the_same_scoped_cache_as_the_tree() {
         let mut pane = folder_pane();
         let entries = vec![
-            loose_entry("objects\\brute\\grass.bitmap", b"bitm"),
-            loose_entry("objects\\brute\\brute.render_model", b"mode"),
-            loose_entry("objects\\elite\\grass.bitmap", b"bitm"),
+            loose_entry("objects\\brute\\grass.bitmap", *b"bitm"),
+            loose_entry("objects\\brute\\brute.render_model", *b"mode"),
+            loose_entry("objects\\elite\\grass.bitmap", *b"bitm"),
         ];
         let keywords =
             std::collections::BTreeMap::from([(entries[0].key.clone(), vec!["wip".into()])]);

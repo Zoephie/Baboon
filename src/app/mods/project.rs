@@ -1696,7 +1696,7 @@ impl Baboon {
             if let Some(mut overlay) = project.overlays.remove(&legacy)
                 && !project.overlays.contains_key(&current)
             {
-                overlay.identity = current.clone();
+                overlay.identity.clone_from(&current);
                 overlay.logical_path = logical_path;
                 project.overlays.insert(current.clone(), overlay);
             }
@@ -2783,7 +2783,7 @@ impl Baboon {
             };
             let key = entry.key.clone();
             self.register_in_memory_tag(entry, *tag);
-            identity_to_key.insert(overlay.identity.clone(), key);
+            identity_to_key.insert(overlay.identity, key);
         }
 
         for tab in &snapshot.tabs {
@@ -3437,7 +3437,7 @@ mod tests {
 
         // The tag was edited again, but the journal did not move.
         let mut later = snapshot_of(vec![overlay("a", b"two")]);
-        later.history = snapshot.history.clone();
+        later.history = snapshot.history;
         save_campaign_project(&path, &later, Some(&saved), ProjectScope::Session).unwrap();
         let loaded = load_campaign_project(&path).unwrap();
         assert_eq!(loaded.history["a"].undo[0].label, "sentinel", "rewritten");
@@ -3510,7 +3510,7 @@ mod tests {
         assert_eq!(loaded.history["a"].undo[0].label, "Old edit");
         // What the app believes is on disk after adopting the file.
         let adopted = loaded.digests();
-        let mut next = loaded.clone();
+        let mut next = loaded;
         next.history.get_mut("a").unwrap().revision += 1;
         save_campaign_project(&path, &next, Some(&adopted), ProjectScope::Session).unwrap();
 
@@ -3802,7 +3802,7 @@ mod tests {
         assert_ne!(with_folder.fingerprint(), other.fingerprint());
 
         // Same set, same fingerprint — otherwise every tick would rewrite.
-        let mut repeat = base.clone();
+        let mut repeat = base;
         repeat.folders = ["objects/vehicles".to_owned()].into_iter().collect();
         assert_eq!(with_folder.fingerprint(), repeat.fingerprint());
     }
@@ -3871,7 +3871,7 @@ mod tests {
         assert!(loaded.folders.is_empty());
 
         // And saving it forward adds the table without disturbing anything.
-        let mut forward = loaded.clone();
+        let mut forward = loaded;
         forward.folders = ["objects/vehicles".to_owned()].into_iter().collect();
         save_campaign_project(&path, &forward, None, ProjectScope::Session).unwrap();
         let reloaded = load_campaign_project(&path).unwrap();
@@ -4263,7 +4263,7 @@ mod tests {
         assert!(app.model.campaign_entry_for_identity(0, tabs[2]).is_none());
         // Two tags that had the same old identity: neither is guessed.
         app.install_loaded_source(mounted(vec![
-            rock.clone(),
+            rock,
             container("levels/v1.3/bitmaps/rock", b"bitm", "bitmap"),
         ]));
         assert!(app.model.campaign_entry_for_identity(0, tabs[1]).is_none());
@@ -4990,7 +4990,7 @@ mod tests {
         let mut one = restarted();
         assert!(one.discard_campaign_stash_for(0, &key("objects/rock")), "rock had a stashed overlay");
         one.checkpoint_campaign_project(0, 3.0).unwrap();
-        assert_eq!(trails_in_file(), vec![stone.clone()], "rock's trail outlived its discard, or stone's went with it");
+        assert_eq!(trails_in_file(), vec![stone], "rock's trail outlived its discard, or stone's went with it");
         assert!(!one.model.kits[0].restore.pending_history.contains_key(&key("objects/rock")));
         assert!(one.model.kits[0].restore.pending_history.contains_key(&key("objects/stone")));
     }
