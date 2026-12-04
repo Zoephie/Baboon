@@ -619,14 +619,7 @@ impl Baboon {
             .dialogs
             .get::<TagImportDialog>()
             .and_then(|dialog| self.model.kit_index(dialog.kit))
-            .map(|index| {
-                self.model.kits[index]
-                    .parsed_tags
-                    .iter()
-                    .filter(|(_, document)| document.dirty.is_set())
-                    .map(|(key, _)| key_identity(key))
-                    .collect()
-            })
+            .map(|index| self.unsaved_tag_identities(index))
             .unwrap_or_default();
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
             return false;
@@ -665,6 +658,16 @@ impl Baboon {
     }
 
     /// Copy the reviewed tags in, on a worker.
+    /// The kit's open tags with unsaved edits, by key identity.
+    fn unsaved_tag_identities(&self, kit: usize) -> HashSet<String> {
+        self.model.kits[kit]
+            .parsed_tags
+            .iter()
+            .filter(|(_, document)| document.dirty.is_set())
+            .map(|(key, _)| key_identity(key))
+            .collect()
+    }
+
     pub(in crate::app) fn begin_copy_import(&mut self) {
         if self.refuse_read_only_tag_import() {
             return;
@@ -679,6 +682,26 @@ impl Baboon {
             return;
         };
         let review = dialog.copy.review.as_ref().expect("checked current above");
+        // The window is not modal: a tag the review saw clean may have been
+        // edited since. Replacing it would close its document and drop those
+        // edits with no warning (its row did not say "unsaved"), so the port
+        // waits for a fresh check instead.
+        let unsaved_now = self.unsaved_tag_identities(kit);
+        let edited_since = review.items.iter().enumerate().find_map(|(index, item)| {
+            let Clash::Differs { existing, .. } = &item.clash else { return None };
+            (review.choices.get(index) == Some(&Some(Choice::Replace))
+                && !review.unsaved.get(index).copied().unwrap_or(false)
+                && unsaved_now.contains(&key_identity(&file_entry_key(existing))))
+            .then(|| item.target_rel.clone())
+        });
+        if let Some(target) = edited_since {
+            if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+                dialog.error = Some(format!(
+                    "{target} has unsaved changes made since the check. Check again to see what replacing it would lose."
+                ));
+            }
+            return;
+        }
         let root = dialog.target_tags_root.clone();
         let planned = match kit_import::plan(&review.items, &review.choices, &root) {
             Ok(planned) => planned,
@@ -2022,6 +2045,29 @@ mod tests {
             .filter(|entry| entry.file_name() == "crate.model")
             .any(|entry| fs::read(entry.path()).is_ok_and(|bytes| bytes == old));
         assert!(preserved, "the replaced tag is in the recovery folder");
+    }
+
+    /// A tag edited after the review saw it clean is not replaced: its row never
+    /// warned about unsaved changes, and the port would have closed its document
+    /// and dropped the edits. The port waits for a fresh check.
+    #[test]
+    fn a_tag_edited_after_the_check_is_not_replaced_without_a_fresh_one() {
+        let (source, destination) = (source_kit(), destination_kit());
+        destination.write_mcc("objects\\props\\crate", "model", |_| {});
+        let old = fs::read(destination.path(MODEL)).unwrap();
+        let mut app = app();
+        destination.install(&mut app);
+        let key = destination.open(&mut app, MODEL);
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        assert!(dialog(&app).copy.review.as_ref().unwrap().unsaved.iter().all(|unsaved| !unsaved));
+        choose_all(&mut app, Choice::Replace);
+        // Edited after the review saw it clean.
+        app.model.kits[app.model.active].parsed_tags.get_mut(&key).unwrap().dirty.touch();
+        import(&mut app);
+        let error = dialog(&app).error.clone().unwrap_or_default();
+        assert!(error.contains("unsaved changes made since the check"), "{error:?}");
+        assert_eq!(fs::read(destination.path(MODEL)).unwrap(), old, "the edited tag was replaced");
+        assert!(app.model.kits[app.model.active].parsed_tags[&key].dirty.is_set(), "and its edits were dropped");
     }
 
     #[test]
