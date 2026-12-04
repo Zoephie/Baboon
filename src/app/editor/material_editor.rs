@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::app::editor::dialogs::ShaderSwitchTarget;
-use crate::app::model_preview::material_editor::{EditorMaterial, MaterialKey, editor_materials};
+use crate::app::model_preview::material_editor::{EditorMaterial, MaterialKey, editor_materials_of};
 use crate::app::shell::AppAction;
 
 /// What the Material Editor asks the app for.
@@ -309,7 +309,7 @@ pub(in crate::app) fn draw_material_editor_section(
     let Some(shown) = shown else {
         return;
     };
-    let materials = editor_materials(&shown.preview);
+    let materials = editor_materials_of(shown);
     let shows_textures = state.render_mode.uses_textures();
     follow_switched_slot(&mut editor_state, shown, &materials);
     let render_model = state.material_live.render_model.clone();
@@ -884,6 +884,7 @@ fn draw_reset_confirmation(
 
 #[cfg(test)]
 mod tests {
+    use crate::app::model_preview::material_editor::editor_materials;
     use super::*;
 
     /// After a switch, the editor shows the material in the switched slot

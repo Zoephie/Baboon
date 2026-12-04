@@ -28,8 +28,9 @@ pub(super) fn tag_reference_picker_group_allowed(
     expert_mode || allowed_groups.is_empty() || allowed_groups.contains(&candidate_group)
 }
 
+#[cfg(test)]
 pub(super) fn tag_reference_catalog_entry_matches(entry: &TagEntry, filter: &str) -> bool {
-    entry_matches(entry, filter)
+    crate::app::browser::entry_matches(entry, filter)
 }
 
 pub(in crate::app) fn draw_tag_reference_catalog_picker_contents(
@@ -160,6 +161,7 @@ fn tag_reference_picker_matches<'m>(
     // and picked, whatever had moved into the cached indices.
     let key = (query.to_owned(), allowed_groups.to_vec(), catalog.expert_mode, catalog.revision);
     if matches.key.as_ref() != Some(&key) {
+        let search = crate::app::browser::ScopedSearchQuery::new(query);
         matches.groups = catalog
             .group_tree
             .children
@@ -175,7 +177,7 @@ fn tag_reference_picker_matches<'m>(
                                 allowed_groups,
                                 entry.group_tag,
                                 catalog.expert_mode,
-                            ) && tag_reference_catalog_entry_matches(entry, query)
+                            ) && search.tags_only(entry)
                         })
                     })
                     .collect::<Vec<_>>();
@@ -575,10 +577,15 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     // reference. Accept only when the field is editable and the dropped group
     // is one the reference takes.
     if droppable {
+        // A tag path names a tag only in its own kit: one dragged from
+        // another kit's browser would point at nothing here, or at an
+        // unrelated tag that happens to share the path.
+        let own_kit = edit.kit;
         let accepts = |payload: &DraggedTagRef| {
-            accepted
-                .as_ref()
-                .is_none_or(|accepted| accepted.contains(&payload.group_tag))
+            payload.fits_kit(own_kit)
+                && accepted
+                    .as_ref()
+                    .is_none_or(|accepted| accepted.contains(&payload.group_tag))
         };
         if let Some(drag) = crate::app::browser::drag_move::hovered_tag(&row_response) {
             let color = match drag {

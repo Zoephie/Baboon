@@ -136,21 +136,21 @@ pub(in crate::app) fn build_field_value_index(
     blobs
 }
 
+/// Every searchable value under `element`, lowercased, joined into `blob`.
+/// Nothing is cut short: the index answers every field search once it is
+/// built, so a cap here made later searches miss whatever a large tag (a
+/// scenario, a long string list) holds past it, while the live search before
+/// the index existed found it. The depth guard only stops a malformed tag
+/// from recursing without end; real tags nest far less.
 pub(in crate::app) fn collect_searchable_text(element: &TagStruct, blob: &mut String, depth: usize) {
-    const CAP: usize = 4000;
-    if blob.len() >= CAP || depth > 32 {
+    const MAX_DEPTH: usize = 256;
+    if depth > MAX_DEPTH {
         return;
     }
     for field in element.fields() {
-        if blob.len() >= CAP {
-            return;
-        }
         if let Some(elements) = container_elements(&field) {
             for (_, child) in elements {
                 collect_searchable_text(&child, blob, depth + 1);
-                if blob.len() >= CAP {
-                    return;
-                }
             }
             continue;
         }
@@ -495,6 +495,33 @@ mod tests {
             None
         );
         assert_eq!(field_searchable_text(None), None);
+    }
+
+    /// The index holds a large tag's text whole: a value far past the first
+    /// few kilobytes is found by an indexed search as by a live one.
+    #[test]
+    fn the_index_keeps_text_past_the_first_kilobytes_of_a_tag() {
+        let mut tag = TagFile::new("definitions/halo2_mcc/model.json").unwrap();
+        let mut dirty = Dirty::default();
+        // Long names, as the block holds at most 64 variants.
+        let mut ops: Vec<ModelVariantOp> = (0..40)
+            .map(|index| ModelVariantOp::Create {
+                name: format!("filler_variant_{index:04}_{}", "x".repeat(100)),
+                regions: Vec::new(),
+            })
+            .collect();
+        ops.push(ModelVariantOp::Create {
+            name: "needle".to_owned(),
+            regions: Vec::new(),
+        });
+        apply_model_variant_ops(&mut tag, ops, &mut dirty);
+
+        let mut blob = String::new();
+        collect_searchable_text(&tag.root(), &mut blob, 0);
+
+        assert!(blob.len() > 4000, "the fixture is larger than the old cap");
+        assert!(first_field_value_match(&tag.root(), "needle", "").is_some());
+        assert!(blob.contains("needle"), "the indexed text matches the live search");
     }
 
     #[test]

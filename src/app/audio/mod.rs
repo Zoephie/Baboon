@@ -764,6 +764,10 @@ pub(super) struct AudioState {
     /// The language the currently-open FMOD banks were opened for (so a language
     /// change re-opens them). `Some(None)` = the default/primary set.
     banks_lang: Option<Option<String>>,
+    /// Every FMOD bank set opened so far, by tags root and language. Opening
+    /// one reads each bank's header, names and `.fsb.info`; with one slot, an
+    /// H3 tab and a Reach tab played in turn reopened their banks every time.
+    bank_sets: HashMap<(PathBuf, Option<String>), Arc<SoundBanks>>,
     cache: PcmCache<(usize, usize)>,
     /// Lazily-opened Wwise packages (Halo 4) + a decoded-event cache. The index
     /// is built on a background thread (`wwise_loading`), since it reads every
@@ -948,9 +952,8 @@ struct ExtractSources {
 }
 
 /// Open every FMOD bank set a request needs and prove that each requested
-/// permutation resolves before extraction creates any output. This is run once
-/// at the UI boundary for immediate feedback and again on the worker to guard
-/// against the banks being moved between the click and the write.
+/// permutation resolves before extraction creates any output. Run on the
+/// extraction worker, before the first write.
 fn preflight_fmod_banks(
     request: &ExtractRequest,
     tags_root: Option<&Path>,
@@ -1100,9 +1103,17 @@ impl AudioState {
             || self.banks_root.as_deref() != Some(tags_root)
             || self.banks_lang.as_ref() != Some(&lang)
         {
-            match SoundBanks::open_pc_language(tags_root, lang.as_deref()) {
+            let key = (tags_root.to_path_buf(), lang.clone());
+            let opened = match self.bank_sets.get(&key) {
+                Some(banks) => Ok(banks.clone()),
+                None => SoundBanks::open_pc_language(tags_root, lang.as_deref()).map(Arc::new),
+            };
+            match opened {
                 Ok(banks) => {
-                    self.banks = Some(Arc::new(banks));
+                    // Only sets that opened are kept: one that failed is
+                    // tried again, in case its files were put back.
+                    self.bank_sets.insert(key, banks.clone());
+                    self.banks = Some(banks);
                     self.banks_error = None;
                 }
                 Err(error) => {
@@ -1285,11 +1296,12 @@ impl AudioState {
     /// Queue an extraction batch on a worker: decode each item (with the
     /// audition decoders and banks) and write it to disk. Dialogue tags carry
     /// dozens of permutations, which is too long to hold a frame for.
+    ///
+    /// The banks are opened and every permutation checked on the worker,
+    /// before anything is written (see [`extract_batch`]); a failed check
+    /// comes back as the status. Checking on the UI thread first opened every
+    /// language's banks there, then again on the worker.
     pub(super) fn run_extract(&mut self, request: ExtractRequest, ctx: &egui::Context) {
-        if let Err(error) = preflight_fmod_banks(&request, request.tags_root.as_deref()) {
-            self.status = Some(format!("Extraction cancelled — {error}"));
-            return;
-        }
         let sources = ExtractSources {
             tags_root: request.tags_root.clone(),
             ce_media: self.ce_media.clone(),

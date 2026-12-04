@@ -27,8 +27,8 @@ pub(in crate::app) fn mark_find_render_cell(ui: &egui::Ui, tag_key: &str, field_
             data.insert_temp(
                 find_render_cell_id(),
                 FindRenderCell {
-                    tag_key: tag_key.to_owned(),
-                    field_path: field_path.to_owned(),
+                    tag_key: tag_key.into(),
+                    field_path: field_path.into(),
                 },
             )
         });
@@ -617,9 +617,6 @@ impl FindWalk<'_> {
     }
 }
 
-/// Where a results key's query starts (see `find_results_key`).
-const FIND_KEY_QUERY: char = '\u{1e}';
-
 /// How many recent searches Find keeps the results of, and the most matches
 /// it keeps for one: enough to go back over a few typed letters.
 const FIND_RECENT_SEARCHES: usize = 8;
@@ -644,14 +641,14 @@ pub(in crate::app) const FIND_TYPING_LIMIT: usize = 10_000;
 /// answer only a search with one. The bool says whether they were cut short.
 fn recall_find_results(
     find: &mut FindDialogState,
-    key: &str,
+    key: &FindResultsKey,
     limit: Option<usize>,
 ) -> Option<(std::sync::Arc<Vec<FindOccurrence>>, bool)> {
-    let (base, query) = key.split_once(FIND_KEY_QUERY)?;
+    let (base, query) = (key.base, key.query.as_str());
     if let Some(index) = find
         .recent
         .iter()
-        .position(|recent| recent.key == key && (recent.complete || limit.is_some()))
+        .position(|recent| recent.key == *key && (recent.complete || limit.is_some()))
     {
         let recent = find.recent.remove(index);
         let found = (recent.occurrences.clone(), !recent.complete);
@@ -667,7 +664,7 @@ fn recall_find_results(
         .recent
         .iter()
         .filter_map(|recent| {
-            let (recent_base, recent_query) = recent.key.split_once(FIND_KEY_QUERY)?;
+            let (recent_base, recent_query) = (recent.key.base, recent.key.query.as_str());
             (recent.complete
                 && recent_base == base
                 && !recent_query.is_empty()
@@ -688,11 +685,11 @@ fn recall_find_results(
 
 fn remember_find_results(
     find: &mut FindDialogState,
-    key: &str,
+    key: &FindResultsKey,
     occurrences: &std::sync::Arc<Vec<FindOccurrence>>,
     complete: bool,
 ) {
-    find.recent.retain(|recent| recent.key != key);
+    find.recent.retain(|recent| recent.key != *key);
     if occurrences.len() > FIND_RECENT_MATCHES {
         return;
     }
@@ -700,7 +697,7 @@ fn remember_find_results(
         find.recent.remove(0);
     }
     // Held, not copied: the results shown share this list.
-    find.recent.push(FindRecent { key: key.to_owned(), occurrences: occurrences.clone(), complete });
+    find.recent.push(FindRecent { key: key.clone(), occurrences: occurrences.clone(), complete });
     let mut held: usize = find.recent.iter().map(|recent| recent.occurrences.len()).sum();
     while held > FIND_RECENT_TOTAL_MATCHES && find.recent.len() > 1 {
         held -= find.recent.remove(0).occurrences.len();
@@ -757,15 +754,16 @@ impl Baboon {
     }
 
     fn refresh_find_results(&mut self, ctx: &egui::Context) {
-        // Only a Current Tag or Open Tags search runs over frames
-        // (`step_find_run`). When anything else answers this refresh -- Replace,
-        // a String Find, All Tags -- a run still waiting is for a search nobody
-        // is asking for, and left behind it kept Find on "Searching…" for good:
+        // Searches of open documents run over frames (`step_find_run_over`):
+        // Current Tag, Open Tags, All Tags' open half, and a Replace pass
+        // that Find was pressed for. When anything else answers this refresh
+        // -- Replace with nothing pending, a String Find -- a run still waiting
+        // is for a search nobody is asking for, and left behind it kept Find
+        // on "Searching…" for good:
         // `busy()` stayed true, Enter did nothing, the step arrows stayed off.
         let find = &self.search.find;
-        let steps_over_frames = !find.replace_mode
-            && find.strings.is_none()
-            && find.within != FindWithin::AllTags;
+        let steps_over_frames = (!find.replace_mode || find.replace_pending.is_some())
+            && find.strings.is_none();
         if !steps_over_frames {
             self.search.find.run = None;
             self.search.find.jump_on_results = false;
@@ -775,7 +773,13 @@ impl Baboon {
                 self.search.find.string_context = Some(latest);
             }
         }
-        if self.search.find.open && self.search.find.replace_mode && !self.refresh_replace_capture(ctx) { return; }
+        if self.search.find.open && self.search.find.replace_mode {
+            if self.search.find.replace_pending.is_some() {
+                self.step_replace_find(ctx);
+                return;
+            }
+            if !self.refresh_replace_capture(ctx) { return; }
+        }
         if self.search.find.open && self.search.find.strings.as_ref().is_some_and(|options| options.selected_rows || self.search.find.replace_mode) {
             if self.search.find.selection_run.as_ref().is_some_and(|run| run.query != self.search.find.query()) {
                 self.search.find.selection_run = None;
@@ -809,6 +813,10 @@ impl Baboon {
             return;
         }
         if self.search.find.within == FindWithin::AllTags && !self.search.find.all_requested {
+            // All Tags searches only when asked; a run still waiting from the
+            // scope before it would keep Find on "Searching…" for good.
+            self.search.find.run = None;
+            self.search.find.jump_on_results = false;
             self.search.find.occurrences.clear();
             self.search.find.active = None;
             self.search.find.matching_cells = Default::default();
@@ -840,7 +848,10 @@ impl Baboon {
             self.refresh_string_find();
         } else if self.search.find.within == FindWithin::AllTags {
             self.search.find.capped = false;
-            self.refresh_all_tag_find(ctx);
+            if !self.refresh_all_tag_find(ctx) {
+                self.publish_find_snapshot(ctx);
+                return;
+            }
         } else if !self.step_find_run(ctx, key) {
             self.publish_find_snapshot(ctx);
             return;
@@ -860,14 +871,44 @@ impl Baboon {
     /// starting it if it is new. `true` once it has finished and
     /// `occurrences` holds its results; a small tag finishes in its first
     /// slice, the same frame.
-    fn step_find_run(&mut self, ctx: &egui::Context, key: Option<String>) -> bool {
+    fn step_find_run(&mut self, ctx: &egui::Context, key: Option<FindResultsKey>) -> bool {
         let Some(key) = key else {
-            self.refresh_open_tag_find();
+            self.search.find.run = None;
+            self.search.find.occurrences.clear();
+            self.search.find.capped = false;
             return true;
         };
-        let now = ctx.input(|input| input.time);
         let limit = (!self.search.find.full_results)
             .then(|| self.search.find.typing_limit.unwrap_or(FIND_TYPING_LIMIT));
+        let tags = self.find_run_tags();
+        self.step_find_run_over(ctx, key, tags, limit)
+    }
+
+    /// The open documents a search walks, in order: the selected tag, the
+    /// open tabs, or for All Tags every loaded document (the worker reads
+    /// the rest from disk).
+    pub(super) fn find_run_tags(&self) -> Vec<String> {
+        let kit = &self.model.kits[self.model.active];
+        match self.search.find.within {
+            FindWithin::CurrentTag => kit.selected_key.iter().cloned().collect(),
+            FindWithin::OpenTags => kit.open_tabs.clone(),
+            FindWithin::AllTags => {
+                let mut keys = kit.parsed_tags.keys().cloned().collect::<Vec<_>>();
+                keys.sort();
+                keys
+            }
+        }
+    }
+
+    /// [`Self::step_find_run`] over `tags`, keeping at most `limit` matches.
+    pub(super) fn step_find_run_over(
+        &mut self,
+        ctx: &egui::Context,
+        key: FindResultsKey,
+        tags: Vec<String>,
+        limit: Option<usize>,
+    ) -> bool {
+        let now = ctx.input(|input| input.time);
         if self.search.find.run.as_ref().is_none_or(|run| run.key != key || run.limit != limit) {
             // Searched a moment ago, or narrowing what an earlier query
             // found: no walk needed.
@@ -877,12 +918,6 @@ impl Baboon {
                 self.search.find.capped = capped;
                 return true;
             }
-            let kit = &self.model.kits[self.model.active];
-            let tags = match self.search.find.within {
-                FindWithin::CurrentTag => kit.selected_key.iter().cloned().collect(),
-                FindWithin::OpenTags => kit.open_tabs.clone(),
-                FindWithin::AllTags => unreachable!(),
-            };
             // Typing in a tag too large to search within a frame: wait for a
             // pause, rather than walk it again for every letter.
             let typing = limit.is_some() && self.search.find.slow_search;
@@ -965,45 +1000,54 @@ impl Baboon {
     }
 
     /// Everything Find's results depend on, or `None` while they cannot be
-    /// cached (All Tags waiting on the tag index). The query comes last,
-    /// after [`FIND_KEY_QUERY`], so searches of the same tags with other
-    /// queries can be told apart from the rest (see [`recall_find_results`]).
-    fn find_results_key(&self) -> Option<String> {
-        let mut key = self.find_results_key_without_query()?;
-        key.push(FIND_KEY_QUERY);
-        key.push_str(&self.search.find.query);
-        Some(key)
+    /// cached (All Tags waiting on the tag index). The query is kept apart
+    /// from the rest, so searches of the same tags with other queries can be
+    /// told apart from the rest (see [`recall_find_results`]). Built every
+    /// frame Find is open, so the rest is hashed rather than written out.
+    pub(super) fn find_results_key(&self) -> Option<FindResultsKey> {
+        Some(FindResultsKey {
+            base: self.find_results_base(true)?,
+            query: self.search.find.query.clone(),
+        })
     }
 
-    fn find_results_key_without_query(&self) -> Option<String> {
-        use std::fmt::Write as _;
+    /// The key of the open-document half of an All Tags search: the same as
+    /// [`Self::find_results_key`] without the worker's request, which moves
+    /// as the closed half starts and ends while the open half goes on.
+    fn find_open_half_key(&self) -> Option<FindResultsKey> {
+        Some(FindResultsKey {
+            base: self.find_results_base(false)?,
+            query: self.search.find.query.clone(),
+        })
+    }
+
+    fn find_results_base(&self, with_all_request: bool) -> Option<u64> {
+        use std::hash::{Hash, Hasher};
         let kit = &self.model.kits[self.model.active];
-        let mut key = format!(
-            "{:?}|{}|{:?}|{:?}|{}|{}|{}",
-            kit.id,
-            kit.generation,
-            self.search.find.within,
-            self.search.find.look_in,
-            self.search.find.match_case,
-            self.search.find.whole_word,
-            // Hidden (`!`) fields are searched only in expert mode.
-            self.model.prefs.expert_mode,
-        );
+        let find = &self.search.find;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        // Hidden (`!`) fields are searched only in expert mode.
+        (kit.id, kit.generation, find.within, find.look_in, find.match_case, find.whole_word, self.model.prefs.expert_mode)
+            .hash(&mut hasher);
         // Every edit of the query moves the All Tags request: only its own
         // searches depend on it, and others are remembered across queries.
-        if self.search.find.within == FindWithin::AllTags {
-            let _ = write!(key, "|{}|{}", self.search.find.all_request_id, self.search.find.searching);
+        if find.within == FindWithin::AllTags && with_all_request {
+            (find.all_request_id, find.searching).hash(&mut hasher);
         }
-        if let Some(options) = &self.search.find.strings {
-            let context = self.search.find.string_context.as_ref()?;
+        if let Some(options) = &find.strings {
+            let context = find.string_context.as_ref()?;
             let current = if options.language == StringFindLanguage::Current { context.language } else { 0 };
-            let _ = write!(key, "|strings:{options:?}|{:?}|{}|{current}|{}", context.kit, context.tag_key, context.scope);
-            if let Some(doc) = kit.parsed_tags.get(&context.tag_key) { let _ = write!(key, "|{:?}", doc.content_stamp()); }
-            return Some(key);
+            (1u8, options, context.kit, &context.tag_key, current, &context.scope).hash(&mut hasher);
+            kit.parsed_tags.get(&context.tag_key).map(|doc| doc.content_stamp()).hash(&mut hasher);
+            return Some(hasher.finish());
         }
-        let keys: Vec<&String> = match self.search.find.within {
-            FindWithin::CurrentTag => kit.selected_key.iter().collect(),
-            FindWithin::OpenTags => kit.open_tabs.iter().collect(),
+        let mut hash_tag = |tag_key: &String| {
+            tag_key.hash(&mut hasher);
+            kit.parsed_tags.get(tag_key).map(|doc| doc.content_stamp()).hash(&mut hasher);
+        };
+        match find.within {
+            FindWithin::CurrentTag => kit.selected_key.iter().for_each(&mut hash_tag),
+            FindWithin::OpenTags => kit.open_tabs.iter().for_each(&mut hash_tag),
             FindWithin::AllTags => {
                 let source = kit.source.as_ref()?;
                 if matches!(source.source, TagSource::LooseFolder { .. })
@@ -1011,63 +1055,13 @@ impl Baboon {
                 {
                     return None;
                 }
-                let _ = write!(
-                    key,
-                    "|{}|{}",
-                    source.entries.len(),
-                    source.all_entries.len()
-                );
                 let mut keys = kit.parsed_tags.keys().collect::<Vec<_>>();
                 keys.sort();
-                keys
-            }
-        };
-        for tag_key in keys {
-            let _ = write!(key, "\u{1f}{tag_key}");
-            if let Some(doc) = kit.parsed_tags.get(tag_key) {
-                let _ = write!(key, "@{:?}", doc.content_stamp());
+                keys.into_iter().for_each(&mut hash_tag);
+                (source.entries.len(), source.all_entries.len()).hash(&mut hasher);
             }
         }
-        Some(key)
-    }
-
-    pub(super) fn refresh_open_tag_find(&mut self) {
-        let keys = match self.search.find.within {
-            FindWithin::CurrentTag => self.model.kits[self.model.active]
-                .selected_key
-                .iter()
-                .cloned()
-                .collect::<Vec<_>>(),
-            FindWithin::OpenTags => self.model.kits[self.model.active].open_tabs.clone(),
-            FindWithin::AllTags => unreachable!(),
-        };
-        let groups = self.active_group_hierarchy();
-        let mut occurrences = Vec::new();
-        for key in keys {
-            let Some(entry) = self.model.entry_for_key(&key).cloned() else {
-                continue;
-            };
-            if !supports_field_search(&entry, &groups) {
-                continue;
-            }
-            let docs = self.def_docs_for_entry(self.model.active, &entry);
-            let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&key) else {
-                continue;
-            };
-            occurrences.extend(collect_find_occurrences(
-                &doc.tag,
-                &key,
-                self.model.names(),
-                docs.as_deref(),
-                &self.search.find.query,
-                self.search.find.look_in,
-                self.search.find.match_case,
-                self.search.find.whole_word,
-                self.model.prefs.expert_mode,
-            ));
-        }
-        *self.search.find.occurrences = occurrences;
-        self.search.find.capped = false;
+        Some(hasher.finish())
     }
 
     pub(super) fn finish_find_refresh(&mut self, ctx: &egui::Context, old_active: Option<FindOccurrence>) {
@@ -1139,7 +1133,11 @@ impl Baboon {
         ctx.data_mut(|data| data.insert_temp(find_render_snapshot_id(), snapshot));
     }
 
-    fn refresh_all_tag_find(&mut self, ctx: &egui::Context) {
+    /// The All Tags results: the worker's matches for tags that are not
+    /// loaded, and the loaded documents' own, walked a slice a frame like any
+    /// other search of open tags. `false` while that walk is still going, and
+    /// the results shown are left as they were.
+    fn refresh_all_tag_find(&mut self, ctx: &egui::Context) -> bool {
         let needs_full_scan = self.model.source().is_some_and(|source| {
             matches!(source.source, TagSource::LooseFolder { .. }) && source.all_entries.is_empty()
         });
@@ -1156,21 +1154,20 @@ impl Baboon {
             self.model.status = self.search.find.progress.map_or_else(|| "Find: preparing all-tag search…".to_owned(),
                 |(done, total)| format!("Find: indexing tags… {done}/{total}"));
             self.search.find.occurrences.clear();
-            return;
+            return true;
         }
         if self.model.source().is_none() {
             self.search.find.occurrences.clear();
-            return;
+            return true;
         }
-        let mut open_keys = self.model.kits[self.model.active]
-            .parsed_tags
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
-        open_keys.sort();
         // Read in place: this runs on every edit while Find is open, and the
         // entry list is the whole kit. It used to be cloned, all of it, before
         // the signature said whether anything needed re-searching at all.
+        //
+        // Which tags are open is not part of the signature. The worker reads
+        // every tag, and an open one's matches come from its document instead,
+        // so opening or closing a tab re-reads nothing from disk; it used to
+        // send the whole kit back through the worker.
         let (signature, fresh) = {
             let kit = &self.model.kits[self.model.active];
             let source = kit.source.as_ref().expect("checked above");
@@ -1189,72 +1186,50 @@ impl Baboon {
                 self.search.find.look_in,
                 self.search.find.match_case,
                 self.search.find.whole_word,
+                self.model.prefs.expert_mode,
                 self.search.find.query,
                 entries.len(),
                 entries
                     .first()
                     .map(|entry| entry.key.as_str())
                     .unwrap_or(""),
-                open_keys.join("\u{1f}"),
             );
             let fresh =
                 (self.search.find.all_signature.as_deref() != Some(signature.as_str())).then(|| {
-                    let closed_entries = entries
-                        .iter()
-                        .filter(|entry| !kit.parsed_tags.contains_key(&entry.key))
-                        .cloned()
-                        .collect::<Vec<_>>();
                     let order = entries.iter().map(|entry| entry.key.clone()).collect();
-                    (closed_entries, order)
+                    (entries.to_vec(), order)
                 });
             (signature, fresh)
         };
-        if let Some((closed_entries, order)) = fresh {
+        if let Some((all_entries, order)) = fresh {
             self.search.find.all_signature = Some(signature);
             self.search.find.all_order = order;
-            self.begin_all_tag_find(ctx.clone(), closed_entries);
+            self.begin_all_tag_find(ctx.clone(), all_entries);
         }
 
+        let Some(open_key) = self.find_open_half_key() else {
+            return true;
+        };
+        let tags = self.find_run_tags();
+        if !self.step_find_run_over(ctx, open_key, tags, None) {
+            return false;
+        }
+        let parsed_tags = &self.model.kits[self.model.active].parsed_tags;
         let mut by_key: HashMap<String, Vec<FindOccurrence>> = HashMap::new();
         for hit in &self.search.find.all_closed_occurrences {
-            if !self.model.kits[self.model.active]
-                .parsed_tags
-                .contains_key(&hit.tag_key)
-            {
+            if !parsed_tags.contains_key(&hit.tag_key) {
                 by_key
                     .entry(hit.tag_key.clone())
                     .or_default()
                     .push(hit.clone());
             }
         }
-        let groups = self.active_group_hierarchy();
-        for key in open_keys {
-            let Some(entry) = self.model.entry_for_key(&key).cloned() else {
-                continue;
-            };
-            if !supports_field_search(&entry, &groups) {
-                continue;
-            }
-            let docs = self.def_docs_for_entry(self.model.active, &entry);
-            let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&key) else {
-                continue;
-            };
-            by_key.insert(
-                key.clone(),
-                collect_find_occurrences(
-                    &doc.tag,
-                    &key,
-                    self.model.names(),
-                    docs.as_deref(),
-                    &self.search.find.query,
-                    self.search.find.look_in,
-                    self.search.find.match_case,
-                    self.search.find.whole_word,
-                    self.model.prefs.expert_mode,
-                ),
-            );
+        for hit in self.search.find.occurrences.iter() {
+            by_key.entry(hit.tag_key.clone()).or_default().push(hit.clone());
         }
-        *self.search.find.occurrences = order_find_occurrences(&self.search.find.all_order, by_key);
+        let merged = order_find_occurrences(&self.search.find.all_order, by_key);
+        self.search.find.occurrences.set(merged);
+        true
     }
 
     /// The active kit's group hierarchy, for telling which tags Find can
@@ -1542,6 +1517,50 @@ mod tests {
 
         assert!(first.is_some());
         assert_ne!(app.search.find.all_signature, first, "the other kit is searched");
+    }
+
+    /// Opening a tab while All Tags results are shown searches that tag's
+    /// document, not the whole kit again: which tags are open is no part of
+    /// the worker's signature.
+    #[test]
+    fn opening_a_tag_does_not_send_the_whole_kit_back_through_the_worker() {
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(LoadedSourceData {
+            label: "Campaign Evolved".to_owned(),
+            source: TagSource::IoStoreContainerSet {
+                root: PathBuf::from("C:/find-open-tab-test/Paks"),
+                containers: Vec::new(),
+                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
+                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
+                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
+            },
+            names: TagNameIndex::default(),
+            game: None,
+            entries: Vec::new().into(),
+            tree: TagTree::default(),
+            group_tree: TagTree::default(),
+            all_entries: Vec::new(),
+            reverse_dependencies: None,
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: false,
+            chosen_kit_layout: None,
+        });
+        app.search.find.query = "marine".to_owned();
+        let ctx = egui::Context::default();
+        app.refresh_all_tag_find(&ctx);
+        let request = app.search.find.all_request_id;
+        let signature = app.search.find.all_signature.clone();
+
+        let tag = TagFile::new(crate::core::test_kits::definitions().join("halo3_mcc/test_tag.json")).unwrap();
+        app.model.kits[0]
+            .parsed_tags
+            .insert("file:opened.test_tag".to_owned(), TagDocument::modified(tag));
+        app.refresh_all_tag_find(&ctx);
+
+        assert!(signature.is_some());
+        assert_eq!(app.search.find.all_signature, signature);
+        assert_eq!(app.search.find.all_request_id, request, "no new worker search was started");
     }
 
     /// Toggling expert mode changes which fields Find searches, so the
@@ -2106,7 +2125,11 @@ mod tests {
             text: text.into(),
             range: start..end,
         };
-        let key = |base: &str, query: &str| format!("{base}{FIND_KEY_QUERY}{query}");
+        // Distinct bases stand for distinct tags and options.
+        let key = |base: &str, query: &str| FindResultsKey {
+            base: u64::from(base.as_bytes()[0]),
+            query: query.to_owned(),
+        };
         let mut find = FindDialogState::default();
         let recall = |find: &mut FindDialogState, base: &str, query: &str, limit: Option<usize>| {
             recall_find_results(find, &key(base, query), limit).map(|(hits, capped)| (hits.to_vec(), capped))
@@ -2144,7 +2167,7 @@ mod tests {
             remember_find_results(&mut find, &key("c", &index.to_string()), &std::sync::Arc::new(Vec::new()), true);
         }
         assert_eq!(find.recent.len(), FIND_RECENT_SEARCHES);
-        assert!(find.recent.iter().all(|recent| recent.key.starts_with('c')), "the oldest go first");
+        assert!(find.recent.iter().all(|recent| recent.key.base == key("c", "").base), "the oldest go first");
     }
 
     /// A remembered search holds the list it was given, not a copy, and its
@@ -2158,7 +2181,7 @@ mod tests {
             text: "rifle".into(),
             range: 0..1,
         };
-        let key = |name: &str| format!("a{FIND_KEY_QUERY}{name}");
+        let key = |name: &str| FindResultsKey { base: 1, query: name.to_owned() };
         let mut find = FindDialogState::default();
         let found = std::sync::Arc::new(vec![hit.clone(); 3]);
         remember_find_results(&mut find, &key("r"), &found, true);

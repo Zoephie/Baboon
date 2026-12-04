@@ -125,39 +125,10 @@ pub(in crate::app) fn field_to_json(field: TagField<'_>) -> Value {
     })
 }
 
+/// A field's value as JSON, by the engine's one rendering of every value
+/// kind: reals as numbers, vectors, colors and bounds as objects.
 pub(in crate::app) fn field_value_to_json(value: TagFieldData) -> Value {
-    match value {
-        TagFieldData::String(s) | TagFieldData::LongString(s) => json!(s),
-        TagFieldData::StringId(s) | TagFieldData::OldStringId(s) => {
-            json!({ "string": s.string })
-        }
-        TagFieldData::TagReference(reference) => match reference.group_tag_and_name {
-            Some((group_tag, path)) => json!({
-                "group": format_group_tag(group_tag),
-                "path": path,
-            }),
-            None => Value::Null,
-        },
-        TagFieldData::CharInteger(v) => json!(v),
-        TagFieldData::ShortInteger(v) => json!(v),
-        TagFieldData::LongInteger(v) => json!(v),
-        TagFieldData::Int64Integer(v) => json!(v),
-        TagFieldData::ByteInteger(v) => json!(v),
-        TagFieldData::WordInteger(v) => json!(v),
-        TagFieldData::DwordInteger(v) => json!(v),
-        TagFieldData::QwordInteger(v) => json!(v),
-        TagFieldData::Tag(v) => json!(format_group_tag(v)),
-        TagFieldData::CharEnum { value, name } => json!({ "value": value, "name": name }),
-        TagFieldData::ShortEnum { value, name } => json!({ "value": value, "name": name }),
-        TagFieldData::LongEnum { value, name } => json!({ "value": value, "name": name }),
-        TagFieldData::ByteFlags { value, names } => json!({ "value": value, "names": names }),
-        TagFieldData::WordFlags { value, names } => json!({ "value": value, "names": names }),
-        TagFieldData::LongFlags { value, names } => json!({ "value": value, "names": names }),
-        TagFieldData::Data(bytes) => json!({ "bytes": bytes.len() }),
-        TagFieldData::ApiInterop(value) => json!({ "raw_bytes": value.raw.len() }),
-        TagFieldData::Custom(bytes) => json!({ "bytes": bytes.len() }),
-        other => json!(format!("{other:?}")),
-    }
+    value.to_json()
 }
 
 #[cfg(test)]
@@ -178,6 +149,21 @@ mod tests {
         let import_info = resolve_import_info_struct(&tag, root).expect("root import info block");
 
         assert!(import_info.field("files").is_some());
+    }
+
+    /// Dump Tag JSON writes reals and composites as JSON numbers and
+    /// objects, not as the Debug text of the value.
+    #[test]
+    fn reals_and_vectors_dump_as_numbers_not_debug_text() {
+        assert_eq!(field_value_to_json(TagFieldData::Real(0.5)), json!(0.5));
+        assert_eq!(
+            field_value_to_json(TagFieldData::RealVector3d(blam_tags::math::RealVector3d {
+                i: 0.0,
+                j: 1.0,
+                k: 0.0,
+            })),
+            json!({ "i": 0.0, "j": 1.0, "k": 0.0 })
+        );
     }
 
     /// A classic tag parses only against its game's profile, so a folder

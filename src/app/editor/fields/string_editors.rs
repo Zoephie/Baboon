@@ -40,20 +40,38 @@ pub(in crate::app) fn string_editors(definitions_root: Option<&Path>, game: Opti
     use std::sync::{Mutex, OnceLock};
     type Editors = Option<Arc<StringEditors>>;
     static CACHE: OnceLock<Mutex<HashMap<(PathBuf, GameId), Editors>>> = OnceLock::new();
+    thread_local! {
+        /// The last answer, so the string-id rows a frame draws, which all ask
+        /// for the same game, compare a path instead of copying it and taking
+        /// the lock every time.
+        static LAST: RefCell<Option<(Option<PathBuf>, GameId, Editors)>> = const { RefCell::new(None) };
+    }
     let game = game?;
+    if let Some(editors) = LAST.with(|last| {
+        last.borrow()
+            .as_ref()
+            .filter(|(last_root, last_game, _)| *last_game == game && last_root.as_deref() == definitions_root)
+            .map(|(_, _, editors)| editors.clone())
+    }) {
+        return editors;
+    }
     let bundled = crate::core::bundled::locate_definitions_root();
     let root = definitions_root.unwrap_or(&bundled);
-    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache
-        .entry((root.to_path_buf(), game))
-        .or_insert_with(|| match StringEditors::load(root.join(game.as_str())) {
-            Ok(editors) => Some(Arc::new(editors)),
-            Err(error) => {
-                eprintln!("string editors for {}: {error}", game.as_str());
-                None
-            }
-        })
-        .clone()
+    let editors = {
+        let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache
+            .entry((root.to_path_buf(), game))
+            .or_insert_with(|| match StringEditors::load(root.join(game.as_str())) {
+                Ok(editors) => Some(Arc::new(editors)),
+                Err(error) => {
+                    eprintln!("string editors for {}: {error}", game.as_str());
+                    None
+                }
+            })
+            .clone()
+    };
+    LAST.with(|last| *last.borrow_mut() = Some((definitions_root.map(Path::to_path_buf), game, editors.clone())));
+    editors
 }
 
 pub(in crate::app) fn is_hud_message_list(edit: &FieldEditContext<'_>) -> bool {
@@ -77,13 +95,74 @@ fn kit_relative_path(source: &LoadedSourceData, entry: &TagEntry) -> Option<Stri
     Some(tag_path::relative_tag_path(&relative))
 }
 
+/// How many tags the menus keep read. A menu reads whole tags (the globals,
+/// a referenced object, a resource tag's scenario), so they are few and
+/// recently used, not every one the session ever opened.
+const CACHED_TAGS: usize = 16;
+/// How many built menus are kept: one per string-editor field drawn lately.
+const CACHED_MENUS: usize = 512;
+
 thread_local! {
     /// Tags a menu read, by file, with the modification time they were read
     /// at. Reread when the file changes.
-    static TAGS: RefCell<HashMap<PathBuf, (Option<std::time::SystemTime>, Option<Arc<blam_tags::TagFile>>)>> = RefCell::new(HashMap::new());
+    static TAGS: RefCell<LruCache<PathBuf, (Option<std::time::SystemTime>, Option<Arc<blam_tags::TagFile>>)>> =
+        RefCell::new(LruCache::new(CACHED_TAGS));
     /// Built menus, by (tag key, field path), with what they were built
     /// from.
-    static MENUS: RefCell<HashMap<(String, String), MenuEntry>> = RefCell::new(HashMap::new());
+    static MENUS: RefCell<LruCache<(String, String), MenuEntry>> = RefCell::new(LruCache::new(CACHED_MENUS));
+}
+
+/// A map that keeps at most `capacity` entries, dropping the one used longest
+/// ago to make room. These caches are thread-local and live for the session,
+/// so without a bound everything a menu ever read would stay resident, kits
+/// long closed included.
+struct LruCache<K, V> {
+    capacity: usize,
+    tick: u64,
+    entries: HashMap<K, (u64, V)>,
+}
+
+impl<K: std::hash::Hash + Eq, V> LruCache<K, V> {
+    fn new(capacity: usize) -> Self {
+        Self { capacity: capacity.max(1), tick: 0, entries: HashMap::new() }
+    }
+
+    /// The entry for `key`, marked as just used.
+    fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: std::hash::Hash + Eq + ?Sized,
+    {
+        self.tick += 1;
+        let tick = self.tick;
+        self.entries.get_mut(key).map(|(used, value)| {
+            *used = tick;
+            value
+        })
+    }
+
+    fn insert(&mut self, key: K, value: V)
+    where
+        K: Clone,
+    {
+        self.tick += 1;
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.capacity {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.entries.insert(key, (self.tick, value));
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
 }
 
 struct MenuEntry {
@@ -112,7 +191,7 @@ impl KitTags<'_> {
         let modified = std::fs::metadata(file).and_then(|metadata| metadata.modified()).ok();
         TAGS.with(|tags| {
             let mut tags = tags.borrow_mut();
-            if let Some((when, tag)) = tags.get(file) {
+            if let Some((when, tag)) = tags.get_mut(file) {
                 if *when == modified {
                     return tag.clone();
                 }
@@ -176,7 +255,7 @@ fn menu_for(edit: &FieldEditContext<'_>, editors: &StringEditors, editor: &str, 
     let indexed = tag.source.reverse_dependencies.is_some();
     if !refresh {
         let cached = MENUS.with(|menus| {
-            menus.borrow().get(&key).filter(|entry| entry.stamp == tag.stamp && entry.editor == editor && entry.indexed == indexed).map(|entry| entry.menu.clone())
+            menus.borrow_mut().get_mut(&key).filter(|entry| entry.stamp == tag.stamp && entry.editor == editor && entry.indexed == indexed).map(|entry| entry.menu.clone())
         });
         if let Some(menu) = cached {
             return menu;
@@ -300,6 +379,25 @@ mod tests {
     use blam_tags::string_editor::MenuItem;
     use crate::app::loose_fixture::LooseKit;
     use blam_tags::{StringIdData, TagFile};
+
+    /// The menu caches keep only the entries used most recently: past the
+    /// bound, the one used longest ago goes, and a lookup counts as a use.
+    #[test]
+    fn menu_caches_drop_the_entry_used_longest_ago() {
+        let mut cache = LruCache::new(2);
+        cache.insert(PathBuf::from("a"), 1);
+        cache.insert(PathBuf::from("b"), 2);
+        assert_eq!(cache.get_mut(Path::new("a")).copied(), Some(1));
+        cache.insert(PathBuf::from("c"), 3);
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.get_mut(Path::new("b")), None, "b was used longest ago");
+        assert_eq!(cache.get_mut(Path::new("a")).copied(), Some(1));
+        assert_eq!(cache.get_mut(Path::new("c")).copied(), Some(3));
+        // Replacing a held key evicts nothing.
+        cache.insert(PathBuf::from("c"), 4);
+        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.get_mut(Path::new("a")).copied(), Some(1));
+    }
 
     /// Append one element per name to `block`, setting `label` (and
     /// `parent`, when given) on each.

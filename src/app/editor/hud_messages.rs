@@ -180,6 +180,58 @@ pub(in crate::app) fn usage(
     }
 }
 
+/// What [`usage`] reads, folded into one number: the kit's entry
+/// generation, each open document's id and revision, and what the reference
+/// index records against the HUD tag. The tags it reads from disk are not in
+/// it: a change there is seen by the entry refresh, which moves the
+/// generation.
+fn usage_stamp(
+    generation: u64,
+    source: &LoadedSourceData,
+    key: &str,
+    open: &HashMap<String, TagDocument>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let hash = |value: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        value(&mut hasher);
+        hasher.finish()
+    };
+    // Summed, so the map's iteration order does not matter.
+    let documents = open.iter().fold(0u64, |sum, (key, doc)| {
+        sum.wrapping_add(hash(&|hasher| (key, doc.id, doc.dirty.revision()).hash(hasher)))
+    });
+    let dependents = source.entry_for_key(key).and_then(|entry| {
+        let target = normalized(entry.display_path.strip_suffix(".hud_message_text").unwrap_or(&entry.display_path));
+        source.reverse_dependencies.as_ref().map(|index| index.dependents_for(strings::HUD_GROUP, &target).to_vec())
+    });
+    hash(&|hasher| (generation, key, documents, &dependents).hash(hasher))
+}
+
+/// [`usage`] for a pane, which draws every frame: worked out again only when
+/// something it reads has changed. It reads tags from disk, so working it
+/// out each frame stats and parses them on the UI thread. An edit is checked
+/// against a fresh [`usage`], not this.
+pub(in crate::app) fn cached_usage(
+    ctx: &egui::Context,
+    kit: KitId,
+    generation: u64,
+    source: &LoadedSourceData,
+    key: &str,
+    open: &HashMap<String, TagDocument>,
+) -> HudMessageUsage {
+    let stamp = usage_stamp(generation, source, key, open);
+    let id = egui::Id::unique(("hud_message_usage", kit, key));
+    if let Some((stored, usage)) = ctx.data(|data| data.get_temp::<(u64, HudMessageUsage)>(id))
+        && stored == stamp
+    {
+        return usage;
+    }
+    let fresh = usage(source, key, open);
+    ctx.data_mut(|data| data.insert_temp(id, (stamp, fresh)));
+    fresh
+}
+
 pub(in crate::app) fn same_slots(before: &[StringEntry], after: &[StringEntry]) -> bool {
     before.len() == after.len() && before.iter().zip(after).all(|(a, b)| a.id == b.id)
 }
@@ -348,6 +400,23 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    /// A pane's usage is worked out once and kept while nothing it reads
+    /// has changed: a scenario removed from disk is not seen (the pane does
+    /// not stat it every frame) until the kit's entries refresh.
+    #[test]
+    fn a_panes_hud_usage_is_kept_until_the_kit_changes() {
+        let (kit, app, _global, mission) = fixture();
+        let ctx = egui::Context::default();
+        let state = &app.model.kits[0];
+        let source = state.source.as_ref().unwrap();
+        let cached = |generation| cached_usage(&ctx, state.id, generation, source, &mission, &state.parsed_tags);
+        assert_eq!(cached(state.generation), HudMessageUsage::Mission);
+        std::fs::remove_file(kit.path("levels/a10/a10.scenario")).unwrap();
+        assert_eq!(usage(source, &mission, &state.parsed_tags), HudMessageUsage::Unknown, "a fresh look sees it gone");
+        assert_eq!(cached(state.generation), HudMessageUsage::Mission, "the pane's is kept");
+        assert_eq!(cached(state.generation.wrapping_add(1)), HudMessageUsage::Unknown, "until the entries refresh");
     }
 
     /// The Tag Fields block editor sends the block's resolvable path, with

@@ -113,6 +113,9 @@ impl Baboon {
         tag_key: &str,
         field_path: &str,
     ) {
+        // Spelled as the editor draws it, or nothing it compares against
+        // matches a field under an inherited wrapper.
+        let field_path = &crate::app::references::index::editor_field_path(field_path);
         // Scroll the exact leaf field into view next frame, plus the enclosing
         // block header as a fallback for non-value leaves.
         ctx.data_mut(|data| data.insert_temp(field_jump_target_id(tag_key), field_path.to_owned()));

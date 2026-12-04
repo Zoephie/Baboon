@@ -412,10 +412,14 @@ fn draw_tag_compat_body(ui: &mut Ui, state: &mut TagCompatUiState) -> Option<Tag
                     .color(subtle_dark())
                     .small(),
             );
+            // Only the rows in view are laid out, and each tooltip is only
+            // written while its row is hovered: with the loss filter off there
+            // are thousands of rows, each formatted twice a frame.
+            let row_height = ui.spacing().interact_size.y;
             crate::app::ScrollArea::vertical()
                 .id_salt("tag_compat_group_list")
-                .show(ui, |ui| {
-                    for row in &state.groups {
+                .show_rows(ui, row_height, state.groups.len(), |ui, range| {
+                    for row in &state.groups[range] {
                         let selected = state.selected_group.as_deref() == Some(&row.group);
                         let response = ui.selectable_label(
                             selected,
@@ -424,14 +428,16 @@ fn draw_tag_compat_body(ui: &mut Ui, state: &mut TagCompatUiState) -> Option<Tag
                         );
                         let response = match &row.blocked_reason {
                             Some(reason) => response.on_hover_text(reason),
-                            None => response.on_hover_text(format!(
-                                "{}
+                            None => response.on_hover_ui(|ui| {
+                                ui.label(format!(
+                                    "{}
 {} struct(s) change size · {} field(s) dropped ·                                  {} left at default",
-                                row.verdict.explain(),
-                                row.size_diff_structs,
-                                row.source_only_fields,
-                                row.target_only_fields,
-                            )),
+                                    row.verdict.explain(),
+                                    row.size_diff_structs,
+                                    row.source_only_fields,
+                                    row.target_only_fields,
+                                ));
+                            }),
                         };
                         if response.clicked() {
                             clicked = Some(row.group.clone());
@@ -457,37 +463,57 @@ fn draw_tag_compat_body(ui: &mut Ui, state: &mut TagCompatUiState) -> Option<Tag
             );
             return;
         }
-        crate::app::ScrollArea::both()
+        // A table that lays out only the rows in view: a group can have tens
+        // of thousands of field rows, and a grid laid every one of them out,
+        // with two formatted strings apiece, on every frame. Rows are a fixed
+        // two lines tall, as a cell can hold a name with its type beneath.
+        let line = ui.text_style_height(&egui::TextStyle::Small);
+        let row_height = line * 2.0 + ui.spacing().item_spacing.y;
+        let header_height = line + ui.spacing().item_spacing.y;
+        egui_extras::TableBuilder::new(ui)
             .id_salt("tag_compat_fields")
-            .show(ui, |ui| {
-                egui::Grid::new("tag_compat_field_grid")
-                    .num_columns(4)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for header in ["Where", "Source", "Target", "What happens"] {
-                            ui.label(RichText::new(header).color(subtle_dark()).small());
+            .striped(true)
+            .resizable(true)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .columns(egui_extras::Column::auto().resizable(true), 3)
+            .column(egui_extras::Column::remainder())
+            .header(header_height, |mut header| {
+                for title in ["Where", "Source", "Target", "What happens"] {
+                    header.col(|ui| {
+                        ui.label(RichText::new(title).color(subtle_dark()).small());
+                    });
+                }
+            })
+            .body(|body| {
+                body.rows(row_height, state.fields.len(), |mut table_row| {
+                    let row = &state.fields[table_row.index()];
+                    table_row.col(|ui| {
+                        ui.label(RichText::new(&row.first_path).small())
+                            .on_hover_text(&row.struct_key);
+                    });
+                    table_row.col(|ui| {
+                        ui.label(field_cell(&row.source_name, &row.source_type));
+                    });
+                    table_row.col(|ui| {
+                        ui.label(field_cell(&row.target_name, &row.target_type));
+                    });
+                    table_row.col(|ui| {
+                        let mut text = row.verdict.label().to_owned();
+                        if !row.detail.is_empty() {
+                            text.push_str("  ·  ");
+                            text.push_str(&row.detail);
                         }
-                        ui.end_row();
-                        for row in &state.fields {
-                            ui.label(RichText::new(&row.first_path).small())
-                                .on_hover_text(&row.struct_key);
-                            ui.label(field_cell(&row.source_name, &row.source_type));
-                            ui.label(field_cell(&row.target_name, &row.target_type));
-                            let mut text = row.verdict.label().to_owned();
-                            if !row.detail.is_empty() {
-                                text.push_str("  ·  ");
-                                text.push_str(&row.detail);
-                            }
-                            ui.label(RichText::new(text).color(row.verdict.color()).small())
-                                .on_hover_text(format!(
+                        ui.label(RichText::new(text).color(row.verdict.color()).small())
+                            .on_hover_ui(|ui| {
+                                ui.label(format!(
                                     "{}
 matched by: {}",
                                     row.verdict.explain(),
                                     row.rule,
                                 ));
-                            ui.end_row();
-                        }
+                            });
                     });
+                });
             });
     });
 

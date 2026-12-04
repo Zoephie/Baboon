@@ -775,7 +775,11 @@ pub(in crate::app) fn extract_model_geometry(
                 match crate::app::model_preview::campaign_evolved::campaign_evolved_render_jms(
                     &model, entry, source, skel_ref,
                 ) {
-                    Ok(jms) => {
+                    Ok((jms, missing)) => {
+                        // The meshes that would not read are absent from the
+                        // JMS; say which rather than export a quietly partial
+                        // model.
+                        skipped.extend(missing.into_iter().map(|why| format!("render (CE): {why}")));
                         // Campaign Evolved runs on the Halo Reach engine, whose
                         // toolset uses the Halo 3-era JMS form — N-influence
                         // vertices with region/permutation in the material slot
@@ -1031,12 +1035,22 @@ impl blam_tags::extract::TagResolver for SourceResolver<'_> {
 /// cinematic object graphs among them); the other 34 have no model beside them
 /// and keep today's behaviour. Halo 3's 50 short graphs have no sibling model
 /// at all, so nothing there changes.
+///
+/// A Campaign Evolved graph always goes through its model, complete rest pose
+/// or not: the jmad carries nothing that marks it as Campaign Evolved, and the
+/// extractor only reorients Campaign Evolved bones when it reaches them through
+/// a `.model`. Exported on its own, the same animations came out with the
+/// MetaHuman-splayed bones the model path corrects.
 fn animation_graph_owner(source: &TagSource, entry: &TagEntry, jmad: &TagFile) -> Option<TagFile> {
     if entry.group_tag != u32::from_be_bytes(*b"jmad") {
         return None;
     }
     let skeleton = blam_tags::Skeleton::from_tag(jmad);
-    if skeleton.is_empty() || animation_rest_pose_is_complete(jmad, &skeleton) {
+    if skeleton.is_empty() {
+        return None;
+    }
+    let complete = animation_rest_pose_is_complete(jmad, &skeleton);
+    if !animation_graph_wants_its_owner(source.game(), complete) {
         return None;
     }
     let reference = entry_reference_path(source, entry)?;
@@ -1044,6 +1058,16 @@ fn animation_graph_owner(source: &TagSource, entry: &TagEntry, jmad: &TagFile) -
     let names_this_graph = tag_ref_path(&model.root(), "animation")
         .is_some_and(|r| r.eq_ignore_ascii_case(&reference));
     names_this_graph.then_some(model)
+}
+
+/// Whether a graph should be exported through its owning `.model` rather than
+/// on its own: always for Campaign Evolved, whose reorientation only the model
+/// path applies, and otherwise only when the graph lacks a full rest pose.
+fn animation_graph_wants_its_owner(
+    game: Option<crate::core::game::GameId>,
+    rest_pose_complete: bool,
+) -> bool {
+    game == Some(crate::core::game::GameId::CampaignEvolved) || !rest_pose_complete
 }
 
 /// Whether the jmad's own `additional node data` gives every skeleton bone a
@@ -1514,6 +1538,16 @@ mod tests {
                 "{extension}: the export path did not resolve a skeleton — {message}"
             );
         }
+    }
+
+    #[test]
+    fn a_campaign_evolved_graph_with_a_full_rest_pose_still_exports_through_its_model() {
+        assert!(animation_graph_wants_its_owner(Some(GameId::CampaignEvolved), true));
+        assert!(animation_graph_wants_its_owner(Some(GameId::CampaignEvolved), false));
+        // Other games keep exporting a complete graph on its own.
+        assert!(!animation_graph_wants_its_owner(Some(GameId::HaloReach), true));
+        assert!(animation_graph_wants_its_owner(Some(GameId::HaloReach), false));
+        assert!(!animation_graph_wants_its_owner(None, true));
     }
 
     /// A `model_animation_graph` that stores no `additional node data` has no

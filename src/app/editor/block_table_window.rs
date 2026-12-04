@@ -116,6 +116,43 @@ fn draw_selection_menu(
     pick(ui, delete, None, SelectionAction::Delete);
 }
 
+/// Add Entry gets its own row under the last entry, as Add String does in
+/// the Strings table. Dropping an entry on it moves the entry to the end.
+#[allow(clippy::too_many_arguments)]
+fn draw_add_entry_row(
+    cells: &mut egui_extras::TableRow<'_, '_>,
+    inset: f32,
+    can_grow: bool,
+    painter: &egui::Painter,
+    band: std::ops::RangeInclusive<f32>,
+    drop_stroke: Stroke,
+    operation: &mut Option<BlockOpKind>,
+    drop_move: &mut Option<(u64, usize)>,
+    count: usize,
+) {
+    cells.set_hovered(false);
+    cells.col(|_| {});
+    cells.col(|_| {});
+    cells.col(|_| {});
+    cells.col(|ui| {
+        let width = (ui.available_width() - inset).min(244.0);
+        let image = button_icon_image(ui, ButtonIcon::Add, text_dark(), BUTTON_ICON_SIZE);
+        let add = ui.add_enabled(can_grow, egui::Button::image_and_text(image, "Add Entry")
+            .right_text("").min_size(Vec2::new(width, 24.0)))
+            .on_disabled_hover_text("The block is at its maximum entry count");
+        if add.clicked() {
+            *operation = Some(BlockOpKind::Add);
+        }
+    });
+    let response = cells.response();
+    if response.dnd_hover_payload::<BlockTableDrag>().is_some() {
+        painter.hline(band, response.rect.top(), drop_stroke);
+    }
+    if let Some(source) = response.dnd_release_payload::<BlockTableDrag>() {
+        *drop_move = Some((source.0, count));
+    }
+}
+
 fn draw_block_table(
     ctx: &egui::Context,
     table: &mut BlockTableState,
@@ -230,9 +267,18 @@ fn draw_block_table(
                     let mark_color = table.marked.as_ref().map(|mark| {
                         if mark.cut { crate::app::ui_kit::clipboard_cut_mark() } else { crate::app::ui_kit::clipboard_copy_mark() }
                     });
-                    for (index, row) in table.rows.iter_mut().enumerate() {
+                    // Only the rows in view are laid out: a block can hold
+                    // thousands of entries, and each row is a text box, a drag
+                    // handle and a menu. The last row is Add Entry.
+                    body.rows(36.0, count + 1, |mut cells| {
+                        let index = cells.index();
+                        if index == count {
+                            draw_add_entry_row(&mut cells, inset, can_grow, &painter, band_left..=band_right, drop_stroke, &mut operation, &mut drop_move, count);
+                            return;
+                        }
+                        let row = &mut table.rows[index];
                         let selected = table.selected.contains(&row.id);
-                        body.row(36.0, |mut cells| {
+                        {
                             cells.set_selected(selected);
                             cells.col(|ui| {
                                 ui.add_space(inset - ui.spacing().item_spacing.x);
@@ -336,32 +382,6 @@ fn draw_block_table(
                                 let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);
                                 drop_move = Some((source.0, index + usize::from(below)));
                             }
-                        });
-                    }
-                    // Add Entry gets its own row under the last entry, as Add
-                    // String does in the Strings table.
-                    body.row(36.0, |mut cells| {
-                        cells.set_hovered(false);
-                        cells.col(|_| {});
-                        cells.col(|_| {});
-                        cells.col(|_| {});
-                        cells.col(|ui| {
-                            let width = (ui.available_width() - inset).min(244.0);
-                            let image = button_icon_image(ui, ButtonIcon::Add, text_dark(), BUTTON_ICON_SIZE);
-                            let add = ui.add_enabled(can_grow, egui::Button::image_and_text(image, "Add Entry")
-                                .right_text("").min_size(Vec2::new(width, 24.0)))
-                                .on_disabled_hover_text("The block is at its maximum entry count");
-                            if add.clicked() {
-                                operation = Some(BlockOpKind::Add);
-                            }
-                        });
-                        // Dropping an entry here moves it to the end.
-                        let response = cells.response();
-                        if response.dnd_hover_payload::<BlockTableDrag>().is_some() {
-                            painter.hline(band_left..=band_right, response.rect.top(), drop_stroke);
-                        }
-                        if let Some(source) = response.dnd_release_payload::<BlockTableDrag>() {
-                            drop_move = Some((source.0, count));
                         }
                     });
                 });

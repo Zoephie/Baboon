@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use super::{PlayerDeck, deck_id, random_other};
+use super::{DeckPlay, PlayerDeck, deck_id, random_other};
 
 use egui::{Align2, CornerRadius, Frame, RichText, Sense, Vec2};
 
@@ -306,8 +306,10 @@ fn skip_to(
         requests.push_for_clip(SoundAction::SetRegion(None), from.clone());
     }
     ctx.data_mut(|data| data.insert_temp(deck.selection_id, id.clone()));
-    if let Some(action) = action {
-        requests.play_clip(action.clone(), id.clone());
+    // A referenced sound is read here, when it is skipped to, rather than
+    // when the deck was built.
+    if let Some(action) = action.as_ref().and_then(DeckPlay::action) {
+        requests.play_clip(action, id.clone());
     }
 }
 

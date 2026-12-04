@@ -229,6 +229,7 @@ impl Baboon {
             find.look_in = options;
         }
         find.results_key = None;
+        find.replace_pending = None;
         if !carry_results { find.selection_run = None; find.filter_run = None; }
         find.all_requested = false;
         find.all_request_id += 1;
@@ -272,6 +273,7 @@ impl Baboon {
         self.search.find.replace_run = None;
         self.search.find.selection_run = None;
         self.search.find.replace_status = None;
+        self.search.find.replace_pending = None;
         if self.search.find.query.is_empty() || self.search.find.within == FindWithin::AllTags {
             self.refresh_find(ctx);
             return;
@@ -279,9 +281,41 @@ impl Baboon {
         if self.search.find.strings.is_some() {
             self.run_selected_string_find(ctx);
             if self.search.find.selection_run.is_none() { return; }
-        } else {
-            self.refresh_open_tag_find();
+            self.capture_replace_results(ctx, None);
+            if let Some(hit) = self.search.find.active_occurrence().cloned() { self.activate_find_occurrence(ctx, hit); }
+            return;
         }
+        // The tags are walked a slice a frame, as Find's own search is: in
+        // one go, a large scenario held the window still until it was done.
+        // The results are captured for replacing when the walk finishes; a
+        // small tag finishes in this first slice.
+        let Some(key) = self.find_results_key() else { return; };
+        self.search.find.results_key = None;
+        self.search.find.replace_pending = Some(key);
+        self.step_replace_find(ctx);
+    }
+
+    /// Walk a Replace pass's search a slice further, and capture its results
+    /// once it is done. Changing the query, the options or the tags searched
+    /// drops it: what was pressed for is no longer what would be found.
+    pub(super) fn step_replace_find(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.search.find.replace_pending.clone() else { return; };
+        let key = self.find_results_key();
+        if key.as_ref() != Some(&pending) {
+            self.search.find.replace_pending = None;
+            self.search.find.run = None;
+            self.search.find.occurrences.clear();
+            self.search.find.active = None;
+            self.search.find.matching_cells = Default::default();
+            self.publish_find_snapshot(ctx);
+            return;
+        }
+        let tags = self.find_run_tags();
+        if !self.step_find_run_over(ctx, pending, tags, None) {
+            self.publish_find_snapshot(ctx);
+            return;
+        }
+        self.search.find.replace_pending = None;
         self.capture_replace_results(ctx, None);
         if let Some(hit) = self.search.find.active_occurrence().cloned() { self.activate_find_occurrence(ctx, hit); }
     }
@@ -1685,6 +1719,41 @@ mod tests {
         assert_eq!(app.search.find.occurrences.len(), 6, "an explicit new Find includes inserted text");
     }
 
+    /// Find in Replace mode walks a tag too large for a frame over several
+    /// frames, as Find's own search does, and captures the results for
+    /// replacing only once the walk is done.
+    #[test]
+    fn replace_find_walks_a_large_tag_over_frames_and_captures_at_the_end() {
+        let fixture = LooseKit::new("replace-sliced", "halo3_mcc");
+        fixture.write_mcc("level", "scenario", |_| {});
+        let mut app = Baboon::for_test();
+        fixture.install(&mut app);
+        fixture.open(&mut app, "level.scenario");
+        let ctx = egui::Context::default();
+        // Stopping at every chance: too large for a frame, on any machine.
+        app.search.find.slice = Some(std::time::Duration::ZERO);
+        app.open_find();
+        app.search.find.query = "0".into();
+        app.set_find_mode(true, &ctx);
+
+        app.run_replace_find(&ctx);
+        assert!(app.search.find.replace_run.is_none(), "nothing captured in the press's frame");
+        assert!(app.search.find.busy(), "the search goes on over the next frames");
+        let mut frames = 0;
+        while app.search.find.replace_pending.is_some() {
+            frames += 1;
+            assert!(frames < 5_000, "the search moves forward");
+            app.refresh_find(&ctx);
+        }
+
+        assert!(frames > 0);
+        let run = app.search.find.replace_run.as_ref().expect("captured once the walk finished");
+        assert!(!run.matching_cells.is_empty());
+        assert!(!app.search.find.occurrences.is_empty());
+        assert!(!app.search.find.capped, "a Replace pass holds every match");
+        assert!(!app.search.find.replace_needs_refresh());
+    }
+
     #[test]
     fn switching_modes_restores_targets_but_keeps_current_scope() {
         let mut app = Baboon::for_test();
@@ -1945,7 +2014,7 @@ mod tests {
         let snapshot = ctx.data(|data| data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id())).unwrap();
         assert!(snapshot.filter_results);
         assert_eq!(snapshot.matching_cells, cells, "replaced rows remain visible");
-        assert!(snapshot.matching_cells.contains(&(key, String::new(), FindTargetKind::StringText { index: 0, language: 0 })));
+        assert!(snapshot.matching_cells.contains(&key, "", FindTargetKind::StringText { index: 0, language: 0 }));
         app.run_replace_find(&ctx);
         assert!(app.search.find.replace_run.as_ref().unwrap().matching_cells.is_empty(), "only Find reloads membership");
     }
@@ -2066,13 +2135,13 @@ mod tests {
         }, UndoStep::Own);
         app.refresh_find(&ctx);
         let snapshot = ctx.data(|data| data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id())).unwrap();
-        let cell = (key.clone(), String::new(), FindTargetKind::StringText { index: 0, language: 0 });
-        assert!(snapshot.filter_results && snapshot.matching_cells.contains(&cell));
+        let cell = FindTargetKind::StringText { index: 0, language: 0 };
+        assert!(snapshot.filter_results && snapshot.matching_cells.contains(&key, "", cell));
         assert!(app.search.find.replace_needs_refresh());
         app.replace_find_matches(true, &ctx);
         assert!(app.model.status.contains("Press Find"));
         app.run_replace_find(&ctx);
-        assert!(!app.search.find.replace_run.as_ref().unwrap().matching_cells.contains(&cell));
+        assert!(!app.search.find.replace_run.as_ref().unwrap().matching_cells.contains(&key, "", cell));
         assert_eq!(app.search.find.occurrences.len(), 1);
     }
 

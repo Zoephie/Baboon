@@ -1302,6 +1302,34 @@ fn clip_shader_polygon_to_outline(mut polygon: Vec<egui::Pos2>, outline: &[egui:
     polygon
 }
 
+/// The selected element's label for a block header, kept per document
+/// revision: the label is a field walk or the game's label rules, and every
+/// block header on screen needs one every frame although it changes only with
+/// an edit or a new selection. A context without a revision builds it each
+/// time.
+fn selected_element_label(
+    ui: &Ui,
+    edit: &FieldEditContext<'_>,
+    path: &str,
+    count: usize,
+    selected: usize,
+    build: impl FnOnce() -> String,
+) -> String {
+    if edit.document_revision == (0, 0) {
+        return build();
+    }
+    let id = edit.widget_id(("selected_element_label", path));
+    let key = (edit.document_revision, count, selected);
+    if let Some((cached_key, label)) = ui.data(|data| data.get_temp::<(((u64, u64), usize, usize), String)>(id))
+        && cached_key == key
+    {
+        return label;
+    }
+    let label = build();
+    ui.data_mut(|data| data.insert_temp(id, (key, label.clone())));
+    label
+}
+
 pub(in crate::app) fn draw_foundation_block(
     ui: &mut Ui,
     name: &str,
@@ -1319,7 +1347,7 @@ pub(in crate::app) fn draw_foundation_block(
     let selected_label = if count == 0 {
         "NONE".to_owned()
     } else {
-        labeler.label(path_prefix, block, sel)
+        selected_element_label(ui, edit, path_prefix, count, sel, || labeler.label(path_prefix, block, sel))
     };
 
     let block_default_open = edit.default_open(depth == 0 || is_priority_section(name));
@@ -1613,18 +1641,37 @@ pub(in crate::app) fn element_labels(
             bundled.as_path()
         }
     };
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache
-        .entry((root.to_path_buf(), game))
-        .or_insert_with(|| {
-            blam_tags::element_label::ElementLabels::load(root.join(game.as_str()))
-                .map(Arc::new)
-                .ok()
-        })
-        .clone()
+    thread_local! {
+        /// The last answer, so the block headers and index rows a frame draws,
+        /// which all ask for the same game, compare a path instead of copying
+        /// it and taking the lock every time.
+        static LAST: std::cell::RefCell<Option<(std::path::PathBuf, GameId, Rules)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    if let Some(rules) = LAST.with(|last| {
+        last.borrow()
+            .as_ref()
+            .filter(|(last_root, last_game, _)| *last_game == game && last_root.as_path() == root)
+            .map(|(_, _, rules)| rules.clone())
+    }) {
+        return rules;
+    }
+    let rules = {
+        let mut cache = CACHE
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cache
+            .entry((root.to_path_buf(), game))
+            .or_insert_with(|| {
+                blam_tags::element_label::ElementLabels::load(root.join(game.as_str()))
+                    .map(Arc::new)
+                    .ok()
+            })
+            .clone()
+    };
+    LAST.with(|last| *last.borrow_mut() = Some((root.to_path_buf(), game, rules.clone())));
+    rules
 }
 
 /// Labels block elements as the game's own editor writes them (blam-tags
@@ -2816,6 +2863,57 @@ pub(in crate::app) fn combo_popup_just_opened(ui: &Ui) -> bool {
     !matches!(last, Some(previous) if previous + 1 >= now)
 }
 
+/// What an open block popup lists: each element's label and its lowercased
+/// search text.
+#[derive(Clone)]
+struct PopupElementLabels {
+    last_pass: u64,
+    labels: std::sync::Arc<Vec<(String, String)>>,
+}
+
+/// Every element's label for an open block popup, with its lowercased search
+/// text, built when the popup opens rather than on every frame it stays open:
+/// a label is a field walk or a rule evaluation, and scenario palettes and
+/// placements have thousands of elements. Built again when the element count
+/// changes, or when the selected element's label no longer matches (an undo
+/// while the popup is up), which costs one label a frame to check.
+fn popup_element_labels(
+    ui: &Ui,
+    cache_id: egui::Id,
+    count: usize,
+    selected_index: usize,
+    element_label: &impl Fn(usize) -> String,
+) -> std::sync::Arc<Vec<(String, String)>> {
+    let now = ui.ctx().cumulative_pass_nr();
+    let cached = ui.data(|data| data.get_temp::<PopupElementLabels>(cache_id));
+    let still_open = |cached: &PopupElementLabels| cached.last_pass + 1 >= now;
+    let labels = match cached {
+        Some(cached)
+            if still_open(&cached)
+                && cached.labels.len() == count
+                && cached
+                    .labels
+                    .get(selected_index)
+                    .is_none_or(|(label, _)| *label == element_label(selected_index)) =>
+        {
+            cached.labels
+        }
+        _ => std::sync::Arc::new(
+            (0..count)
+                .map(|index| {
+                    let label = element_label(index);
+                    let lower = label.to_lowercase();
+                    (label, lower)
+                })
+                .collect(),
+        ),
+    };
+    ui.data_mut(|data| {
+        data.insert_temp(cache_id, PopupElementLabels { last_pass: now, labels: labels.clone() })
+    });
+    labels
+}
+
 /// Animation Player-style picker with a fixed search field and scrollable rows.
 /// Labels are only built while open; filtered rows retain their block indices.
 #[allow(clippy::too_many_arguments)]
@@ -2885,6 +2983,8 @@ fn searchable_block_selector_with_none(
             ui.data_mut(|data| data.insert_temp(filter_id, filter.clone()));
             ui.separator();
             let query = filter.trim().to_lowercase();
+            let labels =
+                popup_element_labels(ui, popup_id.with("element_labels"), count, selected_index, element_label);
             picker_results(ui, COMBO_POPUP_MAX_HEIGHT, filter_changed, |ui| {
                 let mut shown = 0;
                 if let Some(label) = none_label
@@ -2900,13 +3000,12 @@ fn searchable_block_selector_with_none(
                         egui::Popup::close_id(ui.ctx(), popup_id);
                     }
                 }
-                for index in 0..count {
-                    let label = element_label(index);
-                    if !query.is_empty() && !label.to_lowercase().contains(&query) {
+                for (index, (label, lower)) in labels.iter().enumerate() {
+                    if !query.is_empty() && !lower.contains(&query) {
                         continue;
                     }
                     shown += 1;
-                    let row = ui.selectable_label(index == selected_index, label);
+                    let row = ui.selectable_label(index == selected_index, label.as_str());
                     if just_opened && query.is_empty() && index == selected_index {
                         row.scroll_to_me(Some(egui::Align::Center));
                     }
@@ -3405,10 +3504,12 @@ pub(in crate::app) fn draw_foundation_block_index_row(
         None => format!("{index}."),
     };
     let selected_text = if in_range {
-        let block = root
-            .and_then(|root| root.field_path(target_block_path))
-            .and_then(|field| field.as_block());
-        target_label(block, current as usize)
+        selected_element_label(ui, edit, &format!("{path}=>{target_block_path}"), target.len, current as usize, || {
+            let block = root
+                .and_then(|root| root.field_path(target_block_path))
+                .and_then(|field| field.as_block());
+            target_label(block, current as usize)
+        })
     } else {
         "<none>".to_owned()
     };
@@ -3511,6 +3612,71 @@ pub(in crate::app) fn draw_foundation_block_index_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block header's selected-element label is built once per document
+    /// revision and selection, not every frame; without a revision it is
+    /// built every time.
+    #[test]
+    fn a_block_headers_selected_label_is_kept_until_the_document_changes() {
+        let ctx = egui::Context::default();
+        let built = std::cell::Cell::new(0usize);
+        with_test_edit_context(|edit| {
+            let frame = |edit: &FieldEditContext<'_>, revision: (u64, u64), selected: usize| {
+                let mut label = String::new();
+                let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                    label = selected_element_label(ui, edit, "palette", 10, selected, || {
+                        built.set(built.get() + 1);
+                        format!("{selected}. crate {}", revision.1)
+                    });
+                });
+                label
+            };
+            edit.document_revision = (1, 1);
+            assert_eq!(frame(&*edit, (1, 1), 2), "2. crate 1");
+            assert_eq!(frame(&*edit, (1, 1), 2), "2. crate 1");
+            assert_eq!(built.get(), 1, "the same revision and selection reuse the label");
+            edit.document_revision = (1, 2);
+            assert_eq!(frame(&*edit, (1, 2), 2), "2. crate 2");
+            assert_eq!(frame(&*edit, (1, 2), 3), "3. crate 2");
+            assert_eq!(built.get(), 3);
+            edit.document_revision = (0, 0);
+            frame(&*edit, (0, 0), 3);
+            frame(&*edit, (0, 0), 3);
+            assert_eq!(built.get(), 5, "no revision, no cache");
+        });
+    }
+
+    /// An open block popup labels its elements once, not every frame: later
+    /// frames check only the selected element's label, and the count changing,
+    /// the selected label changing or the popup reopening builds them again.
+    #[test]
+    fn an_open_block_popup_labels_its_elements_once() {
+        let ctx = egui::Context::default();
+        let built = std::cell::Cell::new(0usize);
+        let suffix = std::cell::RefCell::new(String::new());
+        let cache_id = egui::Id::unique("popup_element_labels_test");
+        let frame = |count: usize| {
+            built.set(0);
+            let mut labels = Vec::new();
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                let label = |index: usize| {
+                    built.set(built.get() + 1);
+                    format!("{index}. Entry{}", suffix.borrow())
+                };
+                labels = popup_element_labels(ui, cache_id, count, 1, &label).to_vec();
+            });
+            (built.get(), labels)
+        };
+        let (first, labels) = frame(100);
+        assert_eq!(first, 100);
+        assert_eq!(labels[1], ("1. Entry".to_owned(), "1. entry".to_owned()));
+        assert_eq!(frame(100).0, 1, "an open popup checks only the selected label");
+        assert_eq!(frame(101).0, 101, "a new element labels them all again");
+        *suffix.borrow_mut() = " renamed".to_owned();
+        let (renamed, labels) = frame(101);
+        assert_eq!(renamed, 1 + 101);
+        assert_eq!(labels[0].0, "0. Entry renamed");
+    }
 
     /// A row's display meta shares the definition's text. Help, unit, range and the
     /// allowed tag groups used to be copied out of the docs overlay for every visible row,

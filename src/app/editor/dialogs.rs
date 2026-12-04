@@ -634,4 +634,57 @@ mod tests {
         assert!(app.model.status.contains("blocks changed"), "{}", app.model.status);
         assert!(!app.model.kits[0].parsed_tags[&key].dirty.is_set(), "nothing was written");
     }
+
+    /// A colour picked on a string cell right after typing in it lands: the
+    /// typed text goes to the tag in the frame the swatch is clicked, and the
+    /// picker's OK, sent through the same command a real OK sends, is not
+    /// refused for the layout move that text made.
+    #[test]
+    fn a_colour_picked_after_typing_in_a_string_cell_is_written() {
+        use blam_tags::string_list::{StringListEdit, apply_string_list_edits, read_string_list};
+        use crate::core::document::ops::StringListOp;
+        use crate::core::game::GameId;
+        let kit = LooseKit::new("picker-typed-string", "halo3_mcc");
+        kit.write_mcc("ui\\menu", "multilingual_unicode_string_list", |tag| {
+            let list = read_string_list(tag).unwrap();
+            let mut entry = list.new_entry();
+            entry.id = Some("go".to_owned());
+            entry.texts[0] = Some("<color argb=#FF00FF00>go".to_owned());
+            apply_string_list_edits(tag, Some(GameId::Halo3), &[StringListEdit::Insert { at: 0, entries: vec![entry] }]).unwrap();
+        });
+        let ctx = egui::Context::default();
+        let set_text = |text: &str| DeferredOps {
+            string_list_ops: vec![StringListOp { game: Some(GameId::Halo3), edit: StringListEdit::SetText { index: 0, language: 0, text: text.to_owned() } }],
+            ..DeferredOps::default()
+        };
+        let pick = |app: &mut Baboon, key: &str, opened_at| {
+            let kit_id = app.model.kits[0].id;
+            app.apply_editor_command(EditorCommand::ApplyPopupOps {
+                opened_from: Some(kit_id),
+                opened_at: Some(opened_at),
+                tag_key: key.to_owned(),
+                label: "Edit color",
+                ops: set_text("<color argb=#FFFF0000>go!"),
+            }, &ctx);
+        };
+        let text_now = |app: &Baboon, key: &str| read_string_list(&app.model.kits[0].parsed_tags[key].tag).unwrap().entries[0].texts[0].clone();
+        for adjusted in [false, true] {
+            let mut app = app();
+            kit.install(&mut app);
+            let key = kit.open(&mut app, "ui\\menu.multilingual_unicode_string_list");
+            // The pane's frame: the typed text is queued, the picker opens.
+            let stamp = app.model.kits[0].parsed_tags[&key].layout_stamp();
+            let typed = set_text("<color argb=#FF00FF00>go!");
+            let opened_at = if adjusted { crate::app::editor::pane::colour_popup_layout_stamp(stamp, &typed, true) } else { stamp };
+            app.apply_doc_ops(0, &key, "Edit", typed, UndoStep::Coalesce);
+            pick(&mut app, &key, opened_at);
+            if adjusted {
+                assert_eq!(text_now(&app, &key).as_deref(), Some("<color argb=#FFFF0000>go!"), "{}", app.model.status);
+            } else {
+                // The stamp read before the frame's own text was applied is
+                // what refused the pick.
+                assert!(app.model.status.contains("blocks changed"), "{}", app.model.status);
+            }
+        }
+    }
 }

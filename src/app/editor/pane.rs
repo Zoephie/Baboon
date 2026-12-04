@@ -73,7 +73,23 @@ impl Baboon {
             row_command = None;
             self.model.status = "The string list changed. Select the destination and paste again.".to_owned();
         }
-        self.apply_doc_ops(kit_index, &key, "Edit", ops, UndoStep::Coalesce);
+        // One tag can be drawn by several panes in a pass (split tiles, a
+        // popped-out window, the Material Editor card), and each sends its
+        // own batch. The idle pane's empty batch must not split the busy
+        // pane's drag into one undo step per frame, whichever order the two
+        // arrive in.
+        let window_id = pane_undo_window_id(kit, &key);
+        let pass = ctx.cumulative_pass_nr();
+        let mut window: PaneUndoWindow = ctx.data(|data| data.get_temp(window_id)).unwrap_or_default();
+        let skip = if let Some(doc) = self.model.kits[kit_index].parsed_tags.get_mut(&key) {
+            window.before_batch(&mut doc.journal, pass, ops.is_empty())
+        } else {
+            false
+        };
+        ctx.data_mut(|data| data.insert_temp(window_id, window));
+        if !skip {
+            self.apply_doc_ops(kit_index, &key, "Edit", ops, UndoStep::Coalesce);
+        }
         if let Some(command) = &mut row_command {
             command.revision = self.model.kits[kit_index].parsed_tags.get(&key).map(|doc| doc.dirty.revision());
         }
@@ -122,6 +138,68 @@ impl Baboon {
         changed |= self.maybe_request_model_animations(kit_index, &key, ctx);
         changed |= self.maybe_request_model_animation_decode(kit_index, &key, ctx);
         changed
+    }
+}
+
+/// Where a tag's undo window stands across the panes drawing it this pass.
+#[derive(Clone, Copy, Default, Debug)]
+struct PaneUndoWindow {
+    /// The last pass in which some pane sent this tag edits.
+    ops_pass: Option<u64>,
+    /// The pass in which an idle pane closed an open window, and the
+    /// journal's revision when it did.
+    closed: Option<(u64, u64)>,
+}
+
+impl PaneUndoWindow {
+    /// Settle the window before one pane's batch is applied, returning
+    /// whether to skip applying it. An empty batch after another pane's
+    /// edits this pass is skipped, so it does not close their window. An
+    /// edit batch after an idle pane closed the window this pass reopens
+    /// it, when nothing has touched the journal since.
+    fn before_batch(&mut self, journal: &mut crate::core::document::journal::EditJournal, pass: u64, empty: bool) -> bool {
+        if empty {
+            if self.ops_pass == Some(pass) {
+                return true;
+            }
+            if journal.is_coalescing() {
+                self.closed = Some((pass, journal.revision()));
+            }
+            return false;
+        }
+        if self.closed == Some((pass, journal.revision())) && self.ops_pass.is_some_and(|last| last + 1 >= pass) {
+            journal.resume_edit_window();
+        }
+        self.closed = None;
+        self.ops_pass = Some(pass);
+        false
+    }
+}
+
+fn pane_undo_window_id(kit: KitId, key: &str) -> egui::Id {
+    egui::Id::unique(("pane_undo_window", kit, key))
+}
+
+/// The layout stamp a colour picker opened this frame holds. The stamp was
+/// read before this frame's edits are applied. A string list colour picker
+/// opened on a cell with typed text sends that text to the tag in the same
+/// frame, so its OK lands on it; applying that text moves the stamp by one,
+/// and the picker holds the stamp it will find. Only when the frame's edits
+/// are nothing but string text: anything else may really move a row.
+/// `text_write` says the picker writes a string list colour into a kit that
+/// accepts edits.
+pub(super) fn colour_popup_layout_stamp(stamp: (u64, u64), ops: &DeferredOps, text_write: bool) -> (u64, u64) {
+    let only_string_text = !ops.string_list_ops.is_empty()
+        && ops.string_list_ops.iter().all(|op| matches!(op.edit, blam_tags::string_list::StringListEdit::SetText { .. }))
+        && ops.block_ops.is_empty()
+        && ops.shader_ops.is_empty()
+        && ops.shader_param_ops.is_empty()
+        && ops.h2_shader_param_ops.is_empty()
+        && ops.model_variant_ops.is_empty();
+    if text_write && only_string_text {
+        (stamp.0, stamp.1.wrapping_add(1))
+    } else {
+        stamp
     }
 }
 
@@ -192,7 +270,7 @@ pub(in crate::app) fn draw_tag_body(
     let window_inputs = inputs.clone();
     let hud_message_usage = if entry.group_tag == blam_tags::string_list::HUD_GROUP {
         let kit = &cx.model.kits[kit_index];
-        kit.source.as_ref().map_or(hud_messages::HudMessageUsage::Unknown, |source| hud_messages::usage(source, &key, &kit.parsed_tags))
+        kit.source.as_ref().map_or(hud_messages::HudMessageUsage::Unknown, |source| hud_messages::cached_usage(ctx, kit.id, kit.generation, source, &key, &kit.parsed_tags))
     } else { hud_messages::HudMessageUsage::Unknown };
     let kit_read_only = cx.model.editing_kit_is_read_only(kit_index);
 
@@ -410,6 +488,7 @@ pub(in crate::app) fn draw_tag_body(
     });
     let mut edit_context = FieldEditContext {
         view_scope: scope,
+        kit: Some(kit_id),
         tag_key: &key,
         document_revision: (doc.id, doc.dirty.revision()),
         group_tag: entry.group_tag,
@@ -693,10 +772,11 @@ pub(in crate::app) fn draw_tag_body(
     // records the kit it was opened from, so confirming it later edits
     // this document rather than whichever kit is active by then.
     if let Some(popup) = grid_color_popup.or(color_request) {
+        let opened_at = colour_popup_layout_stamp(layout_stamp, &ops, !kit_read_only && popup.writes_string_list_colour());
         cx.open_dialog(ColorPopupWindow {
             popup: Some(popup),
             kit: kit_id,
-            opened_at: Some(layout_stamp),
+            opened_at: Some(opened_at),
             live: live_preview.as_deref().map(LivePreviewTarget::new),
         });
     }
@@ -1157,6 +1237,60 @@ fn draw_tag_header_common_actions(cx: &Ctx, ui: &mut Ui, kit_index: usize, entry
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two panes drawing one tag each pass, one dragging (edits every pass)
+    /// and one idle (an empty batch), in the order given. Returns how many
+    /// undo steps the drag took.
+    fn drag_steps_with_two_panes(idle_first: bool) -> usize {
+        let tag = blam_tags::TagFile::new("definitions/halo2_mcc/model.json").unwrap();
+        let mut journal = crate::core::document::journal::EditJournal::default();
+        let mut window = PaneUndoWindow::default();
+        // What `apply_deferred_ops` does with each batch it is given.
+        let apply = |journal: &mut crate::core::document::journal::EditJournal, window: &mut PaneUndoWindow, pass: u64, empty: bool| {
+            if window.before_batch(journal, pass, empty) {
+                return;
+            }
+            if empty {
+                journal.end_edit_window();
+            } else {
+                journal.begin_edit(&tag, "Edit");
+            }
+        };
+        for pass in 10..13 {
+            if idle_first {
+                apply(&mut journal, &mut window, pass, true);
+                apply(&mut journal, &mut window, pass, false);
+            } else {
+                apply(&mut journal, &mut window, pass, false);
+                apply(&mut journal, &mut window, pass, true);
+            }
+        }
+        journal.stacks().0.len()
+    }
+
+    #[test]
+    fn a_drag_in_one_pane_is_one_undo_step_while_another_pane_shows_the_tag() {
+        assert_eq!(drag_steps_with_two_panes(false), 1, "idle pane drawn after the dragging one");
+        assert_eq!(drag_steps_with_two_panes(true), 1, "idle pane drawn before the dragging one");
+    }
+
+    #[test]
+    fn a_pass_with_no_edits_from_any_pane_still_ends_the_undo_step() {
+        let tag = blam_tags::TagFile::new("definitions/halo2_mcc/model.json").unwrap();
+        let mut journal = crate::core::document::journal::EditJournal::default();
+        let mut window = PaneUndoWindow::default();
+        assert!(!window.before_batch(&mut journal, 1, false));
+        journal.begin_edit(&tag, "Edit");
+        // Pass 2: both panes idle.
+        for _ in 0..2 {
+            if !window.before_batch(&mut journal, 2, true) {
+                journal.end_edit_window();
+            }
+        }
+        assert!(!window.before_batch(&mut journal, 3, false));
+        journal.begin_edit(&tag, "Edit");
+        assert_eq!(journal.stacks().0.len(), 2);
+    }
 
     /// What `pane_has_focus` says from a pane in the central panel, with a
     /// text box focused in that pane or in a window over it (as Find is).

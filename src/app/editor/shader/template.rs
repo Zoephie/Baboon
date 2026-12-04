@@ -305,6 +305,32 @@ pub(super) fn merge_template_rows(
         locked_part(name, label)
             .is_some_and(|part| cx.template.method.parameter_locked(cx.category, name, kind, part))
     };
+    use blam_tags::render_method::RenderMethodParameterType as ParameterType;
+    // Tool copies a template's parameter whole only where the shader has no
+    // element for it. Where the shader has one, only a bitmap or an ARGB
+    // color takes anything more from the template (its unset sampler fields
+    // and missing animations); every other type keeps the option's defaults
+    // for what the shader leaves out (`append_parameters_from_reference_shader`).
+    if cx.own.is_some() && !matches!(kind, Some(ParameterType::Bitmap | ParameterType::ArgbColor)) {
+        template_rows.clear();
+    }
+    let own_bitmap_empty = kind == Some(ParameterType::Bitmap)
+        && cx.own.is_some_and(|own| own.bitmap_path.is_empty());
+    // Tool fills an unset x wrap mode from the template's *y* mode when the
+    // shader has its own element (`inherit_bitmap`, reproduced as tool does
+    // it), so the x row shows that.
+    let template_y_wrap = (kind == Some(ParameterType::Bitmap) && cx.own.is_some())
+        .then(|| {
+            template_rows.iter().find(|template_row| {
+                template_row.is_overridden
+                    && locked_part(name, &template_row.label) == Some(Some(LockedPart::AddressModeY))
+            })
+        })
+        .flatten()
+        .map(|template_row| {
+            (template_row.value_cell.clone(), template_row.edit.as_ref().map(|edit| edit.current.clone()))
+        });
+    let is_x_wrap = |label: &str| locked_part(name, label) == Some(Some(LockedPart::AddressModeX));
     let mut rows = Vec::with_capacity(own.len().max(template_rows.len()));
     for mut row in own {
         let from_template = template_rows
@@ -314,6 +340,14 @@ pub(super) fn merge_template_rows(
             .filter(|template_row| template_row.is_overridden);
         let supplies = from_template.is_some();
         if let Some(mut template_row) = from_template {
+            if is_x_wrap(&row.label)
+                && let Some((cell, current)) = template_y_wrap.clone()
+            {
+                template_row.value_cell = cell;
+                if let (Some(edit), Some(current)) = (template_row.edit.as_mut(), current) {
+                    edit.current = current;
+                }
+            }
             let template_value = template_row.edit.as_ref().map(|edit| edit.current.clone());
             strip_edits(&mut template_row);
             // Foundation starts an override from the template's value.
@@ -321,6 +355,13 @@ pub(super) fn merge_template_rows(
                 if let (Some(own_edit), Some(value)) = (row.edit.as_mut(), template_value)
                     && is_create_kind(&own_edit.kind)
                 {
+                    own_edit.current = value;
+                }
+                row.value_cell = template_row.value_cell.clone();
+            } else if own_bitmap_empty && locked_part(name, &row.label) == Some(None) {
+                // The shader's element names no bitmap, so tool takes the
+                // template's: show that, not the option's default.
+                if let (Some(own_edit), Some(value)) = (row.edit.as_mut(), template_value) {
                     own_edit.current = value;
                 }
                 row.value_cell = template_row.value_cell.clone();
@@ -334,7 +375,15 @@ pub(super) fn merge_template_rows(
         rows.push(row);
     }
     // Parts only the template sets, which tool copies onto the shader.
-    for template_row in template_rows.into_iter().filter(|row| row.is_overridden) {
+    for mut template_row in template_rows.into_iter().filter(|row| row.is_overridden) {
+        if is_x_wrap(&template_row.label)
+            && let Some((cell, current)) = template_y_wrap.clone()
+        {
+            template_row.value_cell = cell;
+            if let (Some(edit), Some(current)) = (template_row.edit.as_mut(), current) {
+                edit.current = current;
+            }
+        }
         let value = template_row.edit.as_ref().map(|edit| edit.current.clone());
         let mut row = template_row;
         strip_edits(&mut row);
@@ -520,6 +569,107 @@ fn paint_padlock(painter: &egui::Painter, center: egui::Pos2, locked: bool, colo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn grid_row(label: &str, value: &str, overridden: bool) -> ShaderGridRow {
+        ShaderGridRow {
+            label: label.to_owned(),
+            default_cell: None,
+            value_cell: ShaderGridCell { text: value.to_owned(), color: None },
+            parameter_type: None,
+            is_overridden: overridden,
+            function: None,
+            edit: None,
+            context_menu: None,
+            create_anim_op: None,
+            constant_function_view: None,
+            template: None,
+        }
+    }
+
+    fn option_parameter(name: &str, kind: blam_tags::render_method::RenderMethodParameterType) -> RenderMethodOptionParameter {
+        use blam_tags::render_method::{BitmapAddressMode, BitmapComparisonFunction, BitmapFilterMode};
+        RenderMethodOptionParameter {
+            parameter_name: name.to_owned(),
+            parameter_type: Some(blam_tags::Enum::from_variant(kind)),
+            source_extern: None,
+            default_bitmap_path: String::new(),
+            default_real_value: 0.0,
+            default_int_bool_value: 0,
+            flags: 0,
+            default_filter_mode: blam_tags::Enum::from_variant(BitmapFilterMode::Trilinear),
+            default_comparison_function: blam_tags::Enum::from_variant(BitmapComparisonFunction::Never),
+            default_address_mode: blam_tags::Enum::from_variant(BitmapAddressMode::Wrap),
+            default_filter_mode_index: 0,
+            default_address_mode_index: 0,
+            anisotropy_amount: 0,
+            default_color: blam_tags::math::ArgbColor(0),
+            default_bitmap_scale: 1.0,
+            help_text: String::new(),
+        }
+    }
+
+    /// Merges `own` and `template` rows for one parameter as a shader that
+    /// has its own element `own_param` sees them.
+    fn merged(
+        parameter: &RenderMethodOptionParameter,
+        own_param: &RenderMethodParameter,
+        own: Vec<ShaderGridRow>,
+        template: Vec<ShaderGridRow>,
+    ) -> Vec<ShaderGridRow> {
+        let tag = TagFile::new(crate::core::test_kits::definitions().join("haloreach_mcc/shader.json")).unwrap();
+        let method = RenderMethod::from_tag(&tag).unwrap();
+        let template_shader = ShaderTemplate { tag: TemplateTag::Open(&tag), method, edit_prefix: String::new() };
+        let cx = ChildParameter {
+            template: &template_shader,
+            category: 0,
+            parameter,
+            own: Some(own_param),
+            own_index: Some(0),
+            edit_prefix: "",
+        };
+        merge_template_rows(own, template, &cx)
+    }
+
+    /// Tool takes nothing from a template for a plain color the shader has
+    /// its own element for, so an unset part shows the option's default.
+    #[test]
+    fn a_color_the_shader_has_an_element_for_takes_nothing_from_the_template() {
+        use blam_tags::render_method::RenderMethodParameterType as Kind;
+        let parameter = option_parameter("tint", Kind::Color);
+        let own_param = RenderMethodParameter { parameter_name: "tint".to_owned(), ..Default::default() };
+        let rows = merged(
+            &parameter,
+            &own_param,
+            vec![grid_row("tint", "option default", false), grid_row("tint_alpha", "0.5", true)],
+            vec![grid_row("tint", "template red", true)],
+        );
+        let tint = rows.iter().find(|row| row.label == "tint").unwrap();
+        assert_eq!(tint.value_cell.text, "option default");
+        assert!(!tint.template.as_ref().is_some_and(|template| template.supplies));
+    }
+
+    /// A shader element with no bitmap builds with the template's bitmap,
+    /// and an unset x wrap mode takes the template's y mode, as tool does.
+    #[test]
+    fn an_empty_bitmap_and_an_unset_x_wrap_show_what_the_template_supplies() {
+        use blam_tags::render_method::RenderMethodParameterType as Kind;
+        let parameter = option_parameter("base_map", Kind::Bitmap);
+        let own_param = RenderMethodParameter { parameter_name: "base_map".to_owned(), ..Default::default() };
+        let rows = merged(
+            &parameter,
+            &own_param,
+            vec![grid_row("base_map", "option_default.bitmap", true)],
+            vec![
+                grid_row("base_map", "template.bitmap", true),
+                grid_row("base_map_wrap_mode_x", "clamp", true),
+                grid_row("base_map_wrap_mode_y", "mirror", true),
+            ],
+        );
+        let value = |label: &str| rows.iter().find(|row| row.label == label).unwrap().value_cell.text.clone();
+        assert_eq!(value("base_map"), "template.bitmap");
+        assert_eq!(value("base_map_wrap_mode_x"), "mirror");
+        assert_eq!(value("base_map_wrap_mode_y"), "mirror");
+    }
 
     /// A Reach kit shader's grid, with its template read from the kit.
     fn reach_model(relative: &str) -> Option<(ShaderEditorModel, RenderMethod)> {

@@ -402,7 +402,7 @@ mod tests {
         let row = |function: Option<FunctionView>| ShaderGridRow {
             label: "row".to_owned(),
             default_cell: None,
-            value_cell: ShaderGridCell { text: String::new(), value_kind: "value", color: None },
+            value_cell: ShaderGridCell { text: String::new(), color: None },
             parameter_type: None,
             is_overridden: true,
             function,

@@ -20,22 +20,10 @@ pub(in crate::app) use function_clipboard::RowFunctionClipboard;
 mod template;
 pub(in crate::app) use template::*;
 
-/// Normalized material parameter prepared before the grid is drawn.
-/// `priority` supplies stable ordering without changing the source block order.
-pub(in crate::app) struct MaterialParameterValue {
-    label: String,
-    value: String,
-    value_kind: &'static str,
-    color: Option<MaterialColorPopup>,
-    priority: u8,
-}
-
 #[derive(Clone)]
-/// Display-ready shader cell; `value_kind` is also used to compare inherited
-/// and overridden values without depending on widget presentation.
+/// Display-ready shader cell.
 pub(in crate::app) struct ShaderGridCell {
     text: String,
-    value_kind: &'static str,
     color: Option<MaterialColorPopup>,
 }
 
@@ -245,6 +233,8 @@ pub(in crate::app) struct ShaderParamCreateTarget {
     parameter_name: String,
     parameter_type_index: i32,
     field: &'static str,
+    /// Other fields the new element starts with, ahead of `field`.
+    seed: Vec<ShaderParamInitialField>,
 }
 
 #[derive(Clone)]
@@ -367,7 +357,7 @@ pub(in crate::app) struct UnusedShaderParameter {
 
 fn mark_unused_shader_rows(rows: &mut [ShaderGridRow]) {
     for row in rows {
-        row.default_cell = Some(ShaderGridCell { text: "Unused".to_owned(), value_kind: "default", color: None });
+        row.default_cell = Some(ShaderGridCell { text: "Unused".to_owned(), color: None });
         row.is_overridden = true;
     }
 }
@@ -381,7 +371,7 @@ pub(in crate::app) struct ShaderFlagsRow {
 
 pub(in crate::app) struct ShaderFlagOption {
     bit: u32,
-    label: &'static str,
+    label: String,
 }
 
 pub(in crate::app) fn build_shader_editor_model(
@@ -540,24 +530,13 @@ pub(in crate::app) fn build_shader_editor_model(
         render_method_existing_field_path(tag, &edit_prefix, &["Custom fog setting index"]);
     let sort_layer_path =
         render_method_existing_field_path(tag, &edit_prefix, &["sort layer", "sort layer*"]);
+    let (flags_raw, flags_options) = render_method_flags_schema(tag, &shader_flags_path)
+        .unwrap_or_else(|| (render_method_flags_mask(&render_method), Vec::new()));
     let atmosphere_flags = ShaderFlagsRow {
         label: "Flags".to_owned(),
         path: shader_flags_path,
-        raw: render_method_flags_mask(&render_method),
-        options: vec![
-            ShaderFlagOption {
-                bit: 0,
-                label: "don't fog me",
-            },
-            ShaderFlagOption {
-                bit: 1,
-                label: "use custom setting",
-            },
-            ShaderFlagOption {
-                bit: 2,
-                label: "calculate Z camera",
-            },
-        ],
+        raw: flags_raw,
+        options: flags_options,
     };
     let custom_fog_setting_index = shader_int_value_row(
         "Custom Setting Index".to_owned(),
@@ -565,16 +544,18 @@ pub(in crate::app) fn build_shader_editor_model(
         render_method.custom_fog_setting_index.to_string(),
         custom_fog_path,
     );
-    let sort_layer_options = vec![
-        "invalid".to_owned(),
-        "pre-pass".to_owned(),
-        "normal".to_owned(),
-        "post-pass".to_owned(),
-    ];
+    // The sort layer's options are the field's own, so a game's list is the
+    // one shown, and its stored value is shown as it is.
+    let (sort_layer_index, sort_layer_options) = render_method_sort_layer_schema(tag, &sort_layer_path)
+        .unwrap_or_else(|| {
+            let options: Vec<String> =
+                ["invalid", "pre-pass", "normal", "post-pass"].into_iter().map(str::to_owned).collect();
+            (option_index_for_name(&options, render_method.sort_layer.name()), options)
+        });
     let sort_layer = shader_enum_value_row(
         "Sort layer".to_owned(),
         "normal".to_owned(),
-        option_index_for_name(&sort_layer_options, render_method.sort_layer.name()),
+        sort_layer_index,
         sort_layer_options,
         sort_layer_path,
     );

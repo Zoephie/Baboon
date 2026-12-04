@@ -200,6 +200,7 @@ impl Baboon {
         };
         let tx = self.tx.clone();
         self.model.kits[kit_index].index_jobs.building_references = true;
+        self.model.kits[kit_index].index_jobs.references_build_generation = Some(stamp.generation);
         self.model.kits[kit_index]
             .index_jobs
             .references_changed_during_build
@@ -1250,6 +1251,37 @@ mod tests {
             .to_vec();
         referrers.sort();
         assert_eq!(referrers, ["file:kept", "file:new"]);
+    }
+
+    /// The fix is an undo step of its own, named for what it did, and an
+    /// open draft on a fixed field is dropped rather than left to write the
+    /// broken path back.
+    #[test]
+    fn fixing_dependencies_is_an_undo_step_of_its_own() {
+        use crate::app::loose_fixture::{LooseKit, app, group_tag, reference_of, set_reference};
+        let kit = LooseKit::new("fix-deps-undo", "halo3_mcc");
+        let mode = group_tag("halo3_mcc", "render_model");
+        kit.write_mcc("objects\\moved\\crate", "render_model", |_| {});
+        kit.write_mcc("objects\\props\\crate", "model", |tag| {
+            set_reference(tag, "render model", mode, "objects\\props\\crate");
+        });
+        let mut app = app();
+        kit.install(&mut app);
+        let key = kit.open(&mut app, "objects\\props\\crate.model");
+        app.model.kits[0].selected_key = Some(key.clone());
+
+        app.fix_current_tag_dependencies();
+
+        let doc = app.model.kits[0].parsed_tags.get_mut(&key).expect("still open");
+        assert_eq!(
+            reference_of(&doc.tag, "render model").as_deref(),
+            Some("objects\\moved\\crate"),
+            "{}",
+            app.model.status
+        );
+        let (_, label) = doc.journal.undo(&doc.tag).expect("the fix can be undone");
+        assert_eq!(label, "Fix Tag Dependencies");
+        assert!(!doc.journal.can_undo(), "the fix was not folded into another step");
     }
 
     static CE_PAKS: std::sync::LazyLock<&'static str> =

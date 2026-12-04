@@ -118,6 +118,9 @@ fn extraction_without_fmod_banks_is_cancelled_before_writing() {
     let mut audio = AudioState::default();
 
     audio.run_extract(request, &egui::Context::default());
+    // The banks are opened and checked on the worker, not the UI thread;
+    // the check still runs before anything is written.
+    audio.wait_for_audio_jobs();
 
     assert!(
         audio
@@ -126,10 +129,6 @@ fn extraction_without_fmod_banks_is_cancelled_before_writing() {
             .is_some_and(|status| status.starts_with("Extraction cancelled — FMOD banks"))
     );
     assert!(!output.exists());
-    assert_eq!(
-        audio.jobs.running, 0,
-        "a cancelled extraction starts no worker"
-    );
     let _ = std::fs::remove_dir_all(root);
 }
 

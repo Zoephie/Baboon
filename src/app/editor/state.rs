@@ -597,6 +597,9 @@ pub(in crate::app) struct TsvPasteState {
 /// inventing source roots, definitions, or writable status.
 pub(in crate::app) struct FieldEditContext<'a> {
     pub(in crate::app) view_scope: &'a str,
+    /// The workspace whose tag this view edits, when it is one; a tag
+    /// dragged from another workspace's browser is refused by references.
+    pub(in crate::app) kit: Option<KitId>,
     pub(in crate::app) tag_key: &'a str,
     /// The open document's id and edit revision: a reload (a reimport, say)
     /// gives it a new id, an edit a new revision. Players keep what they
@@ -1149,6 +1152,7 @@ impl<'a> FieldEditContext<'a> {
     ) -> Self {
         Self {
             view_scope,
+            kit: None,
             tag_key,
             group_tag: 0,
             root: None,

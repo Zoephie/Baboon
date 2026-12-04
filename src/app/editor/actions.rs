@@ -102,18 +102,15 @@ impl Baboon {
         };
 
         // The pak set is needed for events whose media is cooked inside a
-        // SoundBank. A decode worker holds the lock only while it reads a
-        // file's bytes.
+        // SoundBank. The resolve locks the shared store only for each bank
+        // it reads, so a decode worker is not held up by the package walk.
         let store = self.audio.ce_media.clone();
-        let mut store = store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let binding = std::sync::Arc::new(ce_audio::resolve_sound_binding(
             containers,
             packages,
             &usmap,
             package,
-            Some((root.as_path(), &mut store)),
+            Some((root.as_path(), &*store)),
         ));
         self.views[self.model.kits[kit_index].id]
             .caches.ce_sound_bindings

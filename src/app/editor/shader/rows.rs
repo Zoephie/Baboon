@@ -505,10 +505,13 @@ pub(in crate::app) fn shader_bitmap_row(
     } else {
         format!("{value}.bitmap")
     };
-    let bitmap_input = display.clone();
     let parameter_type_index = shader_parameter_type_index(parameter);
 
     // Every optional argument stays in the menu so it can be toggled off again.
+    // Without an element, the ones that create it leave its bitmap empty: an
+    // empty bitmap is what lets the template's (or else the rmop default) fill
+    // it, while writing the default path shown here would replace the
+    // template's bitmap in the build.
     let context_menu = {
         let mut items = Vec::new();
         if let Some(pidx) = param_index {
@@ -554,13 +557,7 @@ pub(in crate::app) fn shader_bitmap_row(
                     action: ShaderContextAction::ParameterOp(ShaderParamOp {
                         parameters_block_path: parameters_block_path.clone(),
                         parameter_name: parameter.parameter_name.clone(),
-                        initial_fields: vec![
-                            shader_parameter_type_initial_field(parameter_type_index),
-                            ShaderParamInitialField {
-                                field: "bitmap".to_owned(),
-                                input: bitmap_input.clone(),
-                            },
-                        ],
+                        initial_fields: vec![shader_parameter_type_initial_field(parameter_type_index)],
                         animated_parameters: vec![ShaderParamInitialAnimated {
                             output_type_index: *kind as i32,
                             initial_function_hex: hex.to_string(),
@@ -614,7 +611,7 @@ pub(in crate::app) fn shader_bitmap_row(
                         None,
                         0,
                         initial_index,
-                        Some(bitmap_input.clone()),
+                        None,
                     ),
                 });
             }
@@ -635,10 +632,6 @@ pub(in crate::app) fn shader_bitmap_row(
                         initial_fields: vec![
                             shader_parameter_type_initial_field(parameter_type_index),
                             ShaderParamInitialField {
-                                field: "bitmap".to_owned(),
-                                input: bitmap_input.clone(),
-                            },
-                            ShaderParamInitialField {
                                 field: "bitmap flags".to_owned(),
                                 input: BITMAP_FLAG_EXTERN.to_string(),
                             },
@@ -658,12 +651,10 @@ pub(in crate::app) fn shader_bitmap_row(
         label: parameter.parameter_name.clone(),
         default_cell: Some(ShaderGridCell {
             text: none_if_empty(&parameter.default_bitmap_path),
-            value_kind: "default",
             color: None,
         }),
         value_cell: ShaderGridCell {
             text: display,
-            value_kind: if value.is_empty() { "default" } else { "value" },
             color: None,
         },
         parameter_type: Some("bitmap".to_owned()),
@@ -697,6 +688,7 @@ pub(in crate::app) fn shader_bitmap_row(
                             parameter_name: parameter.parameter_name.clone(),
                             parameter_type_index,
                             field: "bitmap",
+                            seed: Vec::new(),
                         }),
                     },
                 })
@@ -1083,6 +1075,7 @@ pub(in crate::app) fn shader_bool_row(
                         parameter_name: parameter.parameter_name.clone(),
                         parameter_type_index: shader_parameter_type_index(parameter),
                         field: "int/bool",
+                        seed: Vec::new(),
                     }),
                 },
             })
@@ -1185,12 +1178,10 @@ pub(in crate::app) fn shader_color_row(
                     label: parameter.parameter_name.clone(),
                     default_cell: Some(ShaderGridCell {
                         text: "color: RGB".to_owned(),
-                        value_kind: "default",
                         color: Some(default_color),
                     }),
                     value_cell: ShaderGridCell {
                         text: "color: RGB".to_owned(),
-                        value_kind: "value",
                         color: Some(color_val),
                     },
                     parameter_type: Some("color".to_owned()),
@@ -1220,7 +1211,6 @@ pub(in crate::app) fn shader_color_row(
                 let mut row = shader_function_grid_row(parameter.parameter_name.clone(), view);
                 row.default_cell = Some(ShaderGridCell {
                     text: "color: RGB".to_owned(),
-                    value_kind: "default",
                     color: Some(default_color),
                 });
                 return row;
@@ -1235,12 +1225,10 @@ pub(in crate::app) fn shader_color_row(
             label: parameter.parameter_name.clone(),
             default_cell: Some(ShaderGridCell {
                 text: "color: RGB".to_owned(),
-                value_kind: "default",
                 color: Some(default_color),
             }),
             value_cell: ShaderGridCell {
                 text: "color: RGB".to_owned(),
-                value_kind: "value",
                 color: Some(value_color),
             },
             parameter_type: Some("color".to_owned()),
@@ -1270,12 +1258,10 @@ pub(in crate::app) fn shader_color_row(
         label: parameter.parameter_name.clone(),
         default_cell: Some(ShaderGridCell {
             text: "color: RGB".to_owned(),
-            value_kind: "default",
             color: Some(default_color),
         }),
         value_cell: ShaderGridCell {
             text: "color: RGB".to_owned(),
-            value_kind: "value",
             color: Some(value_color),
         },
         parameter_type: Some("color".to_owned()),
@@ -1625,12 +1611,10 @@ pub(in crate::app) fn shader_plain_value_row(
         label,
         default_cell: Some(ShaderGridCell {
             text: default,
-            value_kind: "default",
             color: None,
         }),
         value_cell: ShaderGridCell {
             text: value,
-            value_kind: "value",
             color: None,
         },
         parameter_type,
@@ -1652,12 +1636,10 @@ pub(in crate::app) fn shader_function_grid_row(
         label,
         default_cell: Some(ShaderGridCell {
             text: "value: 1.00".to_owned(),
-            value_kind: "default",
             color: None,
         }),
         value_cell: ShaderGridCell {
             text: shader_function_grid_text(&function.function),
-            value_kind: "value",
             color: None,
         },
         parameter_type: Some("function".to_owned()),
@@ -1674,7 +1656,6 @@ pub(in crate::app) fn shader_function_grid_row(
 pub(in crate::app) fn shader_value_cell(text: String) -> ShaderGridCell {
     ShaderGridCell {
         text,
-        value_kind: "value",
         color: None,
     }
 }
@@ -1682,7 +1663,6 @@ pub(in crate::app) fn shader_value_cell(text: String) -> ShaderGridCell {
 pub(in crate::app) fn shader_default_value_cell(text: String) -> ShaderGridCell {
     ShaderGridCell {
         text,
-        value_kind: "default",
         color: None,
     }
 }
@@ -1875,6 +1855,37 @@ mod tests {
     use crate::app::editor::{
         constant_color_function_hex, extract_constant_color, shader_function_grid_text,
     };
+
+    /// Adding a transform, sampler mode or extern mode to a bitmap the shader
+    /// has no element for creates the element with an empty bitmap, so the
+    /// template's bitmap (or else the option's default) still applies.
+    #[test]
+    fn creating_a_bitmap_element_from_its_menu_leaves_the_bitmap_empty() {
+        let defs = crate::core::test_kits::definitions();
+        let mut rmop = TagFile::new(defs.join("haloreach_mcc/render_method_option.json")).unwrap();
+        add_block_element(&mut rmop, "parameters").unwrap();
+        set(&mut rmop, "parameters[0]/parameter name", "base_map");
+        set(&mut rmop, "parameters[0]/parameter type", "bitmap");
+        set(&mut rmop, "parameters[0]/default bitmap", "shaders\\default_bitmaps\\bitmaps\\gray_50_percent.bitmap");
+        let option = RenderMethodOption::from_tag(&rmop).unwrap();
+        assert!(!option.parameters[0].default_bitmap_path.is_empty(), "the option names a default");
+        let shader = TagFile::new(defs.join("haloreach_mcc/shader.json")).unwrap();
+        let prefix = render_method_edit_prefix(&shader);
+        let row = shader_bitmap_row(&option.parameters[0], None, &prefix, None, &shader);
+        let menu = row.context_menu.as_ref().unwrap();
+        let mut creates = 0;
+        for item in &menu.items {
+            if let ShaderContextAction::ParameterOp(op) = &item.action {
+                creates += 1;
+                assert!(
+                    !op.initial_fields.iter().any(|field| field.field == "bitmap"),
+                    "{} writes a bitmap into the new element",
+                    item.label
+                );
+            }
+        }
+        assert!(creates > 0);
+    }
     use crate::core::document::apply::{add_block_element, apply_field_edit};
     use crate::core::document::value::decode_hex;
 

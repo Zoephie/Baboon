@@ -116,6 +116,7 @@ impl Baboon {
             SearchCommand::FindChanged(query) => {
                 let manual = self.search.find.replace_mode || query.within == FindWithin::AllTags || query.strings.as_ref().is_some_and(|options| options.selected_rows);
                 self.search.find.replace_run = None;
+                self.search.find.replace_pending = None;
                 self.search.find.selection_run = None;
                 self.search.find.all_requested = false;
                 self.search.find.all_request_id += 1;

@@ -63,6 +63,16 @@ impl Baboon {
                 } else if !reloaded {
                     self.model.status = "Tag loaded".to_owned();
                 }
+                // The read survived something (a monolithic build's mesh whose
+                // buffers would not decode, say): the tag opens, but the user is
+                // told why part of it is missing instead of finding it empty.
+                if !tag.read_warnings().is_empty() {
+                    let name = self
+                        .model.entry_for_key_in(index, &key)
+                        .map(|entry| entry.display_path.clone())
+                        .unwrap_or_else(|| key.clone());
+                    self.model.status = tag_read_warning_status(&name, tag.read_warnings());
+                }
                 // A fresh document: its undo history starts here, so undo
                 // cannot bring back the version the file no longer holds.
                 let mut doc = TagDocument::clean(tag);
@@ -143,9 +153,26 @@ impl Baboon {
     }
 }
 
+/// The status line for a tag that opened with read warnings: the tag's name
+/// and every warning, so a problem the engine survived is not silent.
+fn tag_read_warning_status(name: &str, warnings: &[String]) -> String {
+    format!("Loaded {name}, but {}", warnings.join("; "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A read warning reaches the status line with the tag's name and its text.
+    #[test]
+    fn a_tag_read_warning_is_put_on_the_status_line_with_the_tags_name() {
+        let status = tag_read_warning_status(
+            "objects\\elite\\elite.render_model",
+            &["its meshes are empty: unsupported mesh vertex type".to_owned()],
+        );
+        assert!(status.contains("objects\\elite\\elite.render_model"), "{status}");
+        assert!(status.contains("unsupported mesh vertex type"), "{status}");
+    }
 
     /// A tag that fails to load says so. The terminal line was copied from the
     /// folder-refactor handler and reported "Folder refactor failed".

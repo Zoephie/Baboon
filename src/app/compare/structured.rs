@@ -28,6 +28,25 @@ pub(in crate::app) enum DiffSide {
     After,
 }
 
+impl DiffSide {
+    /// The column this side is shown in: the other one when the view is
+    /// swapped.
+    pub(in crate::app) fn shown(self, swapped: bool) -> Self {
+        match (self, swapped) {
+            (side, false) => side,
+            (DiffSide::Before, true) => DiffSide::After,
+            (DiffSide::After, true) => DiffSide::Before,
+        }
+    }
+}
+
+/// A before and after pair as shown, left then right. A comparison is kept
+/// one way round, and a swapped view reads it the other way through this,
+/// rather than through a second, mirrored copy of the whole tree.
+fn shown_pair<T>(swapped: bool, before: T, after: T) -> (T, T) {
+    if swapped { (after, before) } else { (before, after) }
+}
+
 /// A field's value on one side.
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::app) enum DiffValue {
@@ -90,6 +109,21 @@ pub(in crate::app) struct DiffEntry {
 }
 
 impl DiffEntry {
+    /// Its two sides as shown, left then right.
+    pub(in crate::app) fn sides(&self, swapped: bool) -> (Option<&EntrySide>, Option<&EntrySide>) {
+        shown_pair(swapped, self.before.as_ref(), self.after.as_ref())
+    }
+
+    /// The column an added or removed entry is shown in.
+    pub(in crate::app) fn only_side_shown(&self, swapped: bool) -> Option<DiffSide> {
+        self.only_side().map(|side| side.shown(swapped))
+    }
+
+    /// [`Self::moved_by`] as shown: a swapped view moves it the other way.
+    pub(in crate::app) fn moved_by_shown(&self, swapped: bool) -> Option<i64> {
+        self.moved_by().map(|by| if swapped { -by } else { by })
+    }
+
     /// The side an added or removed entry is on.
     pub(in crate::app) fn only_side(&self) -> Option<DiffSide> {
         match (&self.before, &self.after) {
@@ -120,12 +154,33 @@ pub(in crate::app) struct DiffField {
     pub(in crate::app) flags: Vec<FlagChange>,
 }
 
+impl DiffField {
+    /// Its two values as shown, left then right.
+    pub(in crate::app) fn sides(&self, swapped: bool) -> (Option<&DiffValue>, Option<&DiffValue>) {
+        shown_pair(swapped, self.before.as_ref(), self.after.as_ref())
+    }
+}
+
 /// One flag of a flags field, ticked or not on each side that has it.
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::app) struct FlagChange {
     pub(in crate::app) name: String,
     pub(in crate::app) before: Option<bool>,
     pub(in crate::app) after: Option<bool>,
+}
+
+impl FlagChange {
+    /// Its two states as shown, left then right.
+    pub(in crate::app) fn sides(&self, swapped: bool) -> (Option<bool>, Option<bool>) {
+        shown_pair(swapped, self.before, self.after)
+    }
+}
+
+impl DiffGroup {
+    /// Its entry counts as shown, left then right.
+    pub(in crate::app) fn counts_shown(&self, swapped: bool) -> Option<(usize, usize)> {
+        self.counts.map(|(before, after)| shown_pair(swapped, before, after))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -190,18 +245,9 @@ impl DiffTree {
         self
     }
 
-    /// The same comparison with its sides swapped.
-    pub(in crate::app) fn mirrored(&self) -> Self {
-        Self {
-            nodes: self.nodes.iter().map(mirror_node).collect(),
-            changes: self.changes,
-            capped: self.capped,
-            whole_tag: self.whole_tag.map(|side| match side {
-                DiffSide::Before => DiffSide::After,
-                DiffSide::After => DiffSide::Before,
-            }),
-            generation: self.generation,
-        }
+    /// The side a tag on one side only is shown on.
+    pub(in crate::app) fn whole_tag_shown(&self, swapped: bool) -> Option<DiffSide> {
+        self.whole_tag.map(|side| side.shown(swapped))
     }
 
     /// Every entry id that opens and closes: the added and removed entries,
@@ -251,60 +297,25 @@ impl DiffTree {
 
     /// The comparison as plain text, in the same shape as the view: block and
     /// entry headings, then each change, indented beneath them.
+    #[cfg(test)]
     pub(in crate::app) fn copy_text(&self, before_label: &str, after_label: &str) -> String {
-        let mut lines = vec![format!("{before_label} → {after_label}")];
-        match self.whole_tag {
-            Some(DiffSide::After) => lines.push(format!("New tag, only in {after_label}")),
-            Some(DiffSide::Before) => lines.push(format!("Removed tag, only in {before_label}")),
+        self.copy_text_shown(false, before_label, after_label)
+    }
+
+    /// [`Self::copy_text`] the way round it is shown: `left_label` names the
+    /// left column.
+    pub(in crate::app) fn copy_text_shown(&self, swapped: bool, left_label: &str, right_label: &str) -> String {
+        let mut lines = vec![format!("{left_label} → {right_label}")];
+        match self.whole_tag_shown(swapped) {
+            Some(DiffSide::After) => lines.push(format!("New tag, only in {right_label}")),
+            Some(DiffSide::Before) => lines.push(format!("Removed tag, only in {left_label}")),
             None => {}
         }
-        write_nodes(&self.nodes, 0, &mut lines);
+        write_nodes(&self.nodes, swapped, 0, &mut lines);
         if self.capped {
             lines.push("(cut short at its size limit; more differences exist)".to_owned());
         }
         lines.join("\n")
-    }
-}
-
-fn mirror_side<T: Clone>(before: &Option<T>, after: &Option<T>) -> (Option<T>, Option<T>) {
-    (after.clone(), before.clone())
-}
-
-fn mirror_node(node: &DiffNode) -> DiffNode {
-    match node {
-        DiffNode::Group(group) => DiffNode::Group(DiffGroup {
-            label: group.label.clone(),
-            counts: group.counts.map(|(before, after)| (after, before)),
-            children: group.children.iter().map(mirror_node).collect(),
-        }),
-        DiffNode::Entry(entry) => {
-            let (before, after) = mirror_side(&entry.before, &entry.after);
-            DiffNode::Entry(DiffEntry {
-                id: entry.id,
-                before,
-                after,
-                moved: entry.moved,
-                fields: entry.fields,
-                children: entry.children.iter().map(mirror_node).collect(),
-            })
-        }
-        DiffNode::Field(field) => {
-            let (before, after) = mirror_side(&field.before, &field.after);
-            DiffNode::Field(DiffField {
-                label: field.label.clone(),
-                before,
-                after,
-                flags: field
-                    .flags
-                    .iter()
-                    .map(|flag| FlagChange {
-                        name: flag.name.clone(),
-                        before: flag.after,
-                        after: flag.before,
-                    })
-                    .collect(),
-            })
-        }
     }
 }
 
@@ -331,26 +342,26 @@ pub(in crate::app) fn moved_text(by: i64) -> String {
 }
 
 /// An added or removed entry's summary: `added 10 fields`.
-pub(in crate::app) fn one_sided_entry_text(entry: &DiffEntry) -> String {
-    let verb = match entry.only_side() {
+pub(in crate::app) fn one_sided_entry_text(entry: &DiffEntry, swapped: bool) -> String {
+    let verb = match entry.only_side_shown(swapped) {
         Some(DiffSide::After) => "added",
         _ => "removed",
     };
     format!("{verb} {}", fields_text(entry.fields))
 }
 
-fn write_nodes(nodes: &[DiffNode], depth: usize, lines: &mut Vec<String>) {
+fn write_nodes(nodes: &[DiffNode], swapped: bool, depth: usize, lines: &mut Vec<String>) {
     let indent = "  ".repeat(depth);
     for node in nodes {
         match node {
             DiffNode::Group(group) => {
-                lines.push(match group.counts {
+                lines.push(match group.counts_shown(swapped) {
                     Some(counts) => format!("{indent}{} ({})", group.label, entry_counts_text(counts)),
                     None => format!("{indent}{}", group.label),
                 });
-                write_nodes(&group.children, depth + 1, lines);
+                write_nodes(&group.children, swapped, depth + 1, lines);
             }
-            DiffNode::Entry(entry) => match (&entry.before, &entry.after) {
+            DiffNode::Entry(entry) => match entry.sides(swapped) {
                 (None, Some(after)) => lines.push(format!(
                     "{indent}+ {} ({})",
                     after.label,
@@ -362,7 +373,7 @@ fn write_nodes(nodes: &[DiffNode], depth: usize, lines: &mut Vec<String>) {
                     fields_text(entry.fields)
                 )),
                 (Some(before), Some(after)) => {
-                    match entry.moved_by() {
+                    match entry.moved_by_shown(swapped) {
                         Some(by) => lines.push(format!(
                             "{indent}{} → {} ({})",
                             before.label,
@@ -374,14 +385,14 @@ fn write_nodes(nodes: &[DiffNode], depth: usize, lines: &mut Vec<String>) {
                         }
                         None => lines.push(format!("{indent}{}", after.label)),
                     }
-                    write_nodes(&entry.children, depth + 1, lines);
+                    write_nodes(&entry.children, swapped, depth + 1, lines);
                 }
                 (None, None) => {}
             },
             DiffNode::Field(field) if !field.flags.is_empty() => {
                 let state = |set: bool| if set { "on" } else { "off" };
                 for flag in &field.flags {
-                    lines.push(match (flag.before, flag.after) {
+                    lines.push(match flag.sides(swapped) {
                         (Some(before), Some(after)) => format!(
                             "{indent}{}: {} {} → {}",
                             field.label,
@@ -394,7 +405,7 @@ fn write_nodes(nodes: &[DiffNode], depth: usize, lines: &mut Vec<String>) {
                     });
                 }
             }
-            DiffNode::Field(field) => lines.push(match (&field.before, &field.after) {
+            DiffNode::Field(field) => lines.push(match field.sides(swapped) {
                 (Some(before), Some(after)) => {
                     let (before, after) = (before.text(), after.text());
                     match numeric_change(&before, &after) {
@@ -1028,13 +1039,9 @@ mod tests {
         assert_eq!(tree.collapsible_entries(), vec![entry.id]);
 
         // Swapped, the same entry reads as removed.
-        let mirrored = tree.mirrored();
-        let entry = entries(&mirrored.nodes)[0];
-        assert_eq!(entry.only_side(), Some(DiffSide::Before));
-        let DiffNode::Group(group) = &mirrored.nodes[0] else {
-            unreachable!()
-        };
-        assert_eq!(group.counts, Some((1, 0)));
+        assert_eq!(entry.only_side_shown(true), Some(DiffSide::Before));
+        assert_eq!(group.counts_shown(true), Some((1, 0)));
+        assert!(tree.copy_text_shown(true, "After", "Before").contains("− "), "read the other way round");
     }
 
     fn added(id: u64, index: usize, children: Vec<DiffNode>) -> DiffNode {
@@ -1186,11 +1193,9 @@ mod tests {
         assert!(text.contains("flags: plays during pause on → off"), "{text}");
 
         // Swapped, the boxes swap too.
-        let mirrored = tree.mirrored();
-        let DiffNode::Field(field) = &entries(&mirrored.nodes)[0].children[0] else {
-            unreachable!()
-        };
-        assert_eq!((field.flags[0].before, field.flags[0].after), (Some(false), Some(true)));
+        assert_eq!(field.flags[0].sides(true), (Some(false), Some(true)));
+        let text = tree.copy_text_shown(true, "After", "Before");
+        assert!(text.contains("flags: plays during pause off → on"), "{text}");
 
         // An added entry lists the flags it has set.
         let tree = DiffTree::between(&TagFile::new(SOUND_CLASSES).unwrap(), &with_flags("6"), &names);
@@ -1291,7 +1296,7 @@ mod tests {
             "Before → After\n3. ammo pack → 1. ammo pack (↑ 2)"
         );
         assert_eq!(
-            tree.mirrored().copy_text("Before", "After"),
+            tree.copy_text_shown(true, "Before", "After"),
             "Before → After\n1. ammo pack → 3. ammo pack (↓ 2)"
         );
     }

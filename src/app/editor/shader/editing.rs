@@ -91,6 +91,12 @@ pub(super) fn reset_op_for_row(row: &ShaderGridRow) -> Option<BlockOp> {
     shader_parameter_delete_op_from_field_path(&row_edit.path)
 }
 
+/// The edit a row's Clear applies: deleting the override it derives from
+/// its own path, or else the explicit revert the row carries.
+pub(super) fn row_reset_op(row: &ShaderGridRow) -> Option<BlockOp> {
+    reset_op_for_row(row).or_else(|| row.template.as_ref().and_then(|template| template.revert.clone()))
+}
+
 /// The sampler fields of a bitmap parameter element, which each row edits on
 /// its own.
 const SAMPLER_FIELDS: [&str; 5] = [
@@ -290,6 +296,12 @@ fn shader_reference_group(row: &ShaderGridRow) -> Option<u32> {
 }
 
 fn shader_parameter_delete_op_from_field_path(path: &str) -> Option<BlockOp> {
+    // A postprocess slot is not a parameter: Halo 2's slots carry no parameter
+    // index, so they are matched to template parameters by position, and
+    // deleting one would shift every later slot onto its neighbour.
+    if path.starts_with("postprocess definition") {
+        return None;
+    }
     let slash = path.rfind('/')?;
     let parent = &path[..slash];
     let open = parent.rfind('[')?;
@@ -909,8 +921,7 @@ fn draw_shader_grid_row_body(
         .then(|| {
             unused_delete
                 .cloned()
-                .or_else(|| reset_op_for_row(row))
-                .or_else(|| row.template.as_ref().and_then(|template| template.revert.clone()))
+                .or_else(|| row_reset_op(row))
         })
         .flatten();
     // Nothing to clear on a Simplified row at its default (an unused
@@ -3293,6 +3304,7 @@ fn draw_shader_reference_cell(
                     input: format_tag_reference_input(group_tag, &path),
                     rel_path: path,
                     file_path: None,
+                    kit: None,
                 });
                 draft.set_clean(value.clone());
                 commit = Some(value);
@@ -3351,7 +3363,10 @@ fn draw_shader_reference_cell(
             ui.make_persistent_id((cell.id, "drop", buffer_key)),
             Sense::hover(),
         );
-        let accepts = |payload: &DraggedTagRef| payload.group_tag == cell.group_tag;
+        let own_kit = edit.kit;
+        let accepts = |payload: &DraggedTagRef| {
+            payload.group_tag == cell.group_tag && payload.fits_kit(own_kit)
+        };
         if let Some(drag) = crate::app::browser::drag_move::hovered_tag(&drop) {
             let color = match drag {
                 crate::app::browser::drag_move::TagDrag::Tag(payload) if accepts(&payload) => accept_text(),
@@ -3583,13 +3598,13 @@ fn shader_value_edit_ops(
         ops.shader_param_ops.push(ShaderParamOp {
             parameters_block_path: create.parameters_block_path.clone(),
             parameter_name: create.parameter_name.clone(),
-            initial_fields: vec![
-                shader_parameter_type_initial_field(create.parameter_type_index),
-                ShaderParamInitialField {
+            initial_fields: std::iter::once(shader_parameter_type_initial_field(create.parameter_type_index))
+                .chain(create.seed.iter().cloned())
+                .chain(std::iter::once(ShaderParamInitialField {
                     field: create.field.to_owned(),
                     input,
-                },
-            ],
+                }))
+                .collect(),
             animated_parameters: Vec::new(),
         });
     } else {
@@ -4479,7 +4494,7 @@ mod tests {
         for id in ["default:scalar", "category_default:method", "override:scalar"] {
             let output = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
                 draw_shader_grid_cell(ui, rect, Some(&ShaderGridCell {
-                    text: "0.5".to_owned(), value_kind: "real", color: None,
+                    text: "0.5".to_owned(), color: None,
                 }), id, &mut None);
             });
             assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
@@ -4917,7 +4932,6 @@ mod tests {
     fn cell(text: &str) -> ShaderGridCell {
         ShaderGridCell {
             text: text.to_owned(),
-            value_kind: "value",
             color: None,
         }
     }

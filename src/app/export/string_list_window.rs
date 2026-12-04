@@ -53,6 +53,22 @@ pub(in crate::app) struct StringTransferWindow {
     format: StringFormat,
     destination: StringDestination,
     mode: Option<ImportMode>,
+    /// Worked out once per revision rather than every frame: finding it
+    /// locks a global cache and clones the whole syntax.
+    syntax: Option<std::sync::Arc<blam_tags::string_list::TextSyntax>>,
+    /// The file locations last worked out, and what they were worked out
+    /// from, so a frame that changed none of it does not rebuild them.
+    paths: Option<(TransferPathsKey, Result<Vec<(usize, PathBuf)>, String>)>,
+}
+
+/// What [`transfer_paths`](super::string_transfer::transfer_paths) answers
+/// from, beside the list (covered by the revision) and the kit's layout.
+#[derive(Clone, PartialEq)]
+pub(in crate::app) struct TransferPathsKey {
+    pub(in crate::app) revision: Option<(u64, u64)>,
+    pub(in crate::app) path: PathBuf,
+    pub(in crate::app) language: Option<usize>,
+    pub(in crate::app) options: StringTransferOptions,
 }
 
 #[cfg(test)]
@@ -351,6 +367,7 @@ impl Baboon {
             stamp, key: key.to_owned(), import, language: Some(language), stem: tag_file_stem(&entry),
             display_path: entry.display_path.clone(),
             directory, path: None, revision: None, list: None, preview: None, error: None,
+            syntax: None, paths: None,
         });
     }
 

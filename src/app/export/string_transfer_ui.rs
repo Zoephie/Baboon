@@ -41,6 +41,8 @@ impl Dialog for StringTransferWindow {
         if self.revision != Some(revision) {
             self.list = strings::read_string_list(&document.tag).map(std::sync::Arc::new);
             self.revision = Some(revision);
+            self.syntax = None;
+            self.paths = None;
             self.clear_preview();
         }
         let Some(list) = self.list.clone() else { return open; };
@@ -49,12 +51,20 @@ impl Dialog for StringTransferWindow {
         let definitions = source.and_then(|source| match &source.source {
             TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()), _ => None,
         });
-        let syntax = list.storage.text_syntax(crate::app::editor::string_list::text_syntax(definitions, game));
+        let syntax = self
+            .syntax
+            .get_or_insert_with(|| {
+                std::sync::Arc::new(
+                    list.storage.text_syntax(crate::app::editor::string_list::text_syntax(definitions, game)),
+                )
+            })
+            .clone();
         let layout = cx.model.kit_layout_for(index);
         let tool_command = if list.storage == Storage::HudMessages { Err("Use Baboon to import or export HUD messages.".to_owned()) } else { tool_string_command(game, self.import, &self.relative) };
         let text_format = format!(".{}", list.storage.text_extension());
         let tool_error = tool_command.as_ref().err().cloned().or_else(|| {
-            if layout.as_ref().is_none_or(|layout| !layout.root.join("tool.exe").is_file()) { Some("tool.exe was not found in this editing kit".to_owned()) }
+            // Rechecked now and then, not stat'd every frame.
+            if layout.as_ref().is_none_or(|layout| !crate::app::shell::frame::is_file_cached(cx.egui, &layout.root.join("tool.exe"))) { Some("tool.exe was not found in this editing kit".to_owned()) }
             else if cx.model.editing_kit_is_read_only(index) { Some("tool.exe requires a writable editing kit".to_owned()) }
             else { None }
         });
@@ -206,7 +216,22 @@ impl Dialog for StringTransferWindow {
                         if folder && !self.import { ui.label("Existing files will be replaced."); }
                     }
                     let path = if self.destination == StringDestination::Kit { layout.as_ref().map(|layout| layout.data.clone()) } else { self.path.clone() };
-                    let paths = path.as_ref().map(|path| transfer_paths(&list, self.language, &self.stem, &self.relative, path, layout.as_ref(), game, self.options()));
+                    let paths = path.map(|path| {
+                        let key = super::string_list_window::TransferPathsKey {
+                            revision: self.revision,
+                            path,
+                            language: self.language,
+                            options: self.options(),
+                        };
+                        match &self.paths {
+                            Some((cached, paths)) if *cached == key => paths.clone(),
+                            _ => {
+                                let paths = transfer_paths(&list, self.language, &self.stem, &self.relative, &key.path, layout.as_ref(), game, key.options);
+                                self.paths = Some((key, paths.clone()));
+                                paths
+                            }
+                        }
+                    });
                     if let Some(paths) = &paths {
                         match paths {
                             Ok(paths) => {

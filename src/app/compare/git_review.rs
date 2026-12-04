@@ -201,6 +201,14 @@ fn path_in_tags_folder<'a>(git_path: &'a str, tags_prefix: &str) -> Option<&'a s
 
 /// The file a repository path names, spelled from the kit's own tags
 /// folder, so its key is the one the kit's scan made.
+/// Whether `path` is `root` or under it, with no `..` to climb back out.
+fn path_stays_inside(root: &Path, path: &Path) -> bool {
+    path.starts_with(root)
+        && !path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+}
+
 fn kit_file_path(source_root: &Path, tags_prefix: &str, git_path: &str) -> Option<PathBuf> {
     path_in_tags_folder(git_path, tags_prefix).map(|rest| git_worktree_path(source_root, rest))
 }
@@ -836,7 +844,12 @@ impl Baboon {
         };
         let kit = self.model.kits[kit_index].id;
         let state = &mut self.views[self.model.kits[kit_index].id].git_review;
-        state.request += 1;
+        // Numbered across the process, not per view: loading another source
+        // into the kit replaces its view, whose own count started again at
+        // zero, so a slow job for the old source could carry the number the
+        // new source's first job was waiting for, and land over it.
+        static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        state.request = NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         state.loading = true;
         state.background = false;
         state.loading_panes = match &job {
@@ -929,6 +942,15 @@ impl Baboon {
         let Some(absolute) = kit_file_path(root, &state.tags_prefix, path) else {
             return;
         };
+        // Only a file inside this kit's tags folder is one of its tags; a
+        // path climbing out of it would be added to the browser as one.
+        if !path_stays_inside(root, &absolute) {
+            self.model.status = format!(
+                "{} is not in this editing kit's tags folder",
+                native_git_display_path(path)
+            );
+            return;
+        }
         if !absolute.is_file() {
             self.model.status = format!("Cannot open deleted tag {}", native_git_display_path(path));
             return;
@@ -1061,7 +1083,7 @@ mod tests {
         app.views[id].git_review.loading = false;
         app.run_due_git_review_refreshes(&ctx());
         let state = &app.views[id].git_review;
-        assert_eq!(state.request, 8);
+        assert_ne!(state.request, 7, "a new job, with a new number");
         assert!(state.background && !state.refresh_due);
     }
 
@@ -1325,6 +1347,36 @@ R100	tags/c.weapon	tags/d.weapon
             repo,
             &[],
         ));
+    }
+
+    /// A view replaced by a new source starts with nothing running; two jobs
+    /// started one after the other, in any view, never share a number, so an
+    /// old source's job cannot pass for the new one's.
+    #[test]
+    fn git_review_jobs_are_numbered_across_views() {
+        let fixture = LooseKit::new("git-review-numbers", "halo3_mcc");
+        fixture.write_mcc("vehicles\\warthog", "model", |_| {});
+        let mut app = app();
+        fixture.install(&mut app);
+        let id = app.model.kits[0].id;
+        app.run_git_review_job(0, GitReviewJob::Refresh, &ctx());
+        let first = app.views[id].git_review.request;
+        // A new source replaces the view, and its count with it.
+        app.views[id].git_review = Default::default();
+        app.run_git_review_job(0, GitReviewJob::Refresh, &ctx());
+        let second = app.views[id].git_review.request;
+        assert_ne!(first, second);
+        // The first job's result is not taken for the second's.
+        assert!(!app.handle_git_review_updated(id, first, Err("old source".to_owned())));
+        assert_eq!(app.views[id].git_review.error, None);
+    }
+
+    #[test]
+    fn a_path_climbing_out_of_the_kit_is_not_inside_it() {
+        let root = Path::new("kit").join("tags");
+        assert!(path_stays_inside(&root, &root.join("objects").join("a.weapon")));
+        assert!(!path_stays_inside(&root, &root.join("..").join("other").join("a.weapon")));
+        assert!(!path_stays_inside(&root, &Path::new("elsewhere").join("a.weapon")));
     }
 
     /// Jobs finish in any order. A slow comparison for a file the user has

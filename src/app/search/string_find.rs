@@ -208,10 +208,10 @@ impl Baboon {
                 let index = mapping.get(kind.string_row()?).copied().flatten()?;
                 let kind = match kind {
                     FindTargetKind::StringId(_) => FindTargetKind::StringId(index),
-                    FindTargetKind::StringText { language, .. } => FindTargetKind::StringText { index, language: *language },
+                    FindTargetKind::StringText { language, .. } => FindTargetKind::StringText { index, language },
                     _ => return None,
                 };
-                Some((key.clone(), path.clone(), kind))
+                Some((key.to_owned(), path.to_owned(), kind))
             }).collect());
             if let Some(filter) = &mut find.filter_run { filter.cells = capture.matching_cells.clone(); }
         }

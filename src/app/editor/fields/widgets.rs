@@ -144,7 +144,7 @@ fn findable_highlight_data(
     let cell = ui.data(|data| data.get_temp::<FindRenderCell>(find_render_cell_id()))?;
     if !snapshot
         .matching_cells
-        .contains(&(cell.tag_key.clone(), cell.field_path.clone(), kind))
+        .contains(&cell.tag_key, &cell.field_path, kind)
     {
         return None;
     }
@@ -158,8 +158,8 @@ fn findable_highlight_data(
         return None;
     }
     let active = snapshot.active.as_ref().and_then(|active| {
-        (active.tag_key == cell.tag_key
-            && active.field_path == cell.field_path
+        (*active.tag_key == *cell.tag_key
+            && *active.field_path == *cell.field_path
             && active.kind == kind)
             .then_some(active)
             .filter(|active| *active.text == *text)
@@ -755,6 +755,7 @@ pub(in crate::app) fn foundation_editable_component_parts(
 /// Export a block's elements as tab-separated rows (header = leaf scalar field
 /// names; one row per element). Nested block/struct fields are omitted (flat
 /// export). Tabs/newlines in values are flattened to spaces so columns align.
+/// Cells hold [`editable_value_text`], so Paste TSV reads them back.
 pub(in crate::app) fn block_to_tsv(block: &TagBlock<'_>, names: &TagNameIndex) -> String {
     elements_to_tsv(block.len(), names, |index| block.element(index))
 }
@@ -797,7 +798,7 @@ fn elements_to_tsv<'a>(
                 .filter(is_leaf)
                 .filter_map(|field| {
                     field.value().map(|value| {
-                        format_foundation_scalar_value(names, &value).replace(['\t', '\n'], " ")
+                        editable_value_text(names, &field, &value).replace(['\t', '\n'], " ")
                     })
                 })
                 .collect();
@@ -830,6 +831,59 @@ pub(in crate::app) fn block_leaf_columns(block: &TagBlock<'_>) -> Vec<(String, S
             )
         })
         .collect()
+}
+
+/// A value as the text its row's edit box would hold, which is what the field's
+/// parser reads back. Copy Block as TSV writes this so a copied block pastes
+/// back into the same values: the read-only summary forms (`1 (name)`,
+/// `0x0003 [a, b]`, `x=1, y=2`, `data [N bytes]`) are for reading, and the edit
+/// parser refuses every one of them.
+///
+/// An enum is written by option name when that name reads back as the same
+/// option (two options can share a name), else by its index. Types no row can
+/// edit fall back to the summary text.
+pub(in crate::app) fn editable_value_text(
+    names: &TagNameIndex,
+    field: &TagField<'_>,
+    value: &TagFieldData,
+) -> String {
+    if let Some(parts) = foundation_editable_component_parts(value) {
+        let texts = parts.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>();
+        return components_input(&texts);
+    }
+    if let Some((lower, upper)) = foundation_bounds_values(value) {
+        return bounds_input(&lower, &upper);
+    }
+    if let Some(parts) = color_channel_parts(value) {
+        let texts = parts.iter().map(|(_, text)| text.as_str()).collect::<Vec<_>>();
+        return components_input(&texts);
+    }
+    match value {
+        TagFieldData::CharEnum { value: index, name } => enum_text(field, *index as i64, name.as_deref()),
+        TagFieldData::ShortEnum { value: index, name } => enum_text(field, *index as i64, name.as_deref()),
+        TagFieldData::LongEnum { value: index, name } => enum_text(field, *index as i64, name.as_deref()),
+        TagFieldData::ByteFlags { value: mask, .. } => format!("0x{mask:02X}"),
+        TagFieldData::WordFlags { value: mask, .. } => format!("0x{mask:04X}"),
+        TagFieldData::LongFlags { value: mask, .. } => format!("0x{:08X}", *mask as u32),
+        TagFieldData::ByteBlockFlags(mask) => format!("0x{mask:02X}"),
+        TagFieldData::WordBlockFlags(mask) => format!("0x{mask:04X}"),
+        TagFieldData::LongBlockFlags(mask) => format!("0x{:08X}", *mask as u32),
+        TagFieldData::Data(bytes) => crate::core::document::value::encode_hex(bytes),
+        // Strings as stored: the summary quotes them, and trimming quotes off
+        // would also eat any the string itself starts or ends with.
+        TagFieldData::String(text) | TagFieldData::LongString(text) => text.clone(),
+        _ => format_foundation_scalar_value(names, value),
+    }
+}
+
+/// An enum cell: the option's name when it parses back to `index`, else the
+/// index itself.
+fn enum_text(field: &TagField<'_>, index: i64, name: Option<&str>) -> String {
+    name.filter(|name| {
+        crate::core::document::value::parse_enum_value(field, name).ok() == Some(index as i32)
+    })
+    .map(str::to_owned)
+    .unwrap_or_else(|| index.to_string())
 }
 
 pub(in crate::app) fn format_foundation_scalar_value(
@@ -1779,6 +1833,71 @@ mod tests {
             "header should include the `name` column"
         );
         assert!(tsv.contains("alpha") && tsv.contains("beta"));
+    }
+
+    /// Copy Block as TSV and Paste TSV are inverses: every cell an enum, flags,
+    /// color, bounds, point or vector column copies parses back, through the
+    /// paste's own parser, into the value it was copied from.
+    #[test]
+    fn a_copied_block_pastes_back_into_the_same_values() {
+        use blam_tags::math::{RealBounds, RealPoint3d, RealRgbColor, RealVector3d};
+        const BLOCKS: [&str; 2] = ["generic light definitions", "generic light instances"];
+        let fresh = || {
+            let mut tag =
+                TagFile::new(test_definition_path("halo3_mcc/scenario_structure_lighting_info.json")).unwrap();
+            for block in BLOCKS {
+                tag.root_mut().field_path_mut(block).unwrap().as_block_mut().unwrap().add_element();
+            }
+            tag
+        };
+        let mut source = fresh();
+        let set = |tag: &mut TagFile, path: &str, value: TagFieldData| {
+            tag.root_mut()
+                .field_path_mut(path)
+                .unwrap_or_else(|| panic!("no {path}"))
+                .set(value)
+                .unwrap();
+        };
+        set(&mut source, "generic light definitions[0]/type", TagFieldData::ShortEnum { value: 1, name: None });
+        set(&mut source, "generic light definitions[0]/flags", TagFieldData::WordFlags { value: 3, names: Vec::new() });
+        set(&mut source, "generic light definitions[0]/color",
+            TagFieldData::RealRgbColor(RealRgbColor { red: 0.5, green: 0.25, blue: 1.0 }));
+        set(&mut source, "generic light definitions[0]/intensity", TagFieldData::Real(0.3));
+        set(&mut source, "generic light definitions[0]/near attenuation bounds",
+            TagFieldData::RealBounds(RealBounds { lower: 1.5, upper: 4.0 }));
+        set(&mut source, "generic light instances[0]/origin",
+            TagFieldData::RealPoint3d(RealPoint3d { x: 1.0, y: -2.5, z: 3.0 }));
+        set(&mut source, "generic light instances[0]/forward",
+            TagFieldData::RealVector3d(RealVector3d { i: 0.0, j: 1.0, k: 0.0 }));
+
+        let names = TagNameIndex::default();
+        for block_name in BLOCKS {
+            let block = source.root().field_path(block_name).unwrap().as_block().unwrap();
+            let tsv = super::block_to_tsv(&block, &names);
+            let mut lines = tsv.lines();
+            let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
+            let row: Vec<&str> = lines.next().unwrap().split('\t').collect();
+            let columns = super::block_leaf_columns(&block);
+            assert_eq!(header.len(), columns.len());
+
+            let mut target = fresh();
+            for ((name, segment), cell) in columns.iter().zip(&row) {
+                let path = format!("{block_name}[0]/{segment}");
+                let parsed = {
+                    let root = target.root();
+                    let field = root.field_path(&path).unwrap_or_else(|| panic!("no {path}"));
+                    crate::core::document::value::parse_gui_field_value_in_game(&field, cell, None)
+                        .unwrap_or_else(|error| panic!("{name} = {cell:?} does not paste: {error}"))
+                };
+                set(&mut target, &path, parsed);
+            }
+            let pasted = target.root().field_path(block_name).unwrap().as_block().unwrap();
+            assert_eq!(super::block_to_tsv(&pasted, &names), tsv, "{block_name} changed on the way back");
+        }
+        let definitions = source.root().field_path(BLOCKS[0]).unwrap().as_block().unwrap();
+        let copied = super::block_to_tsv(&definitions, &names);
+        assert!(copied.contains("\t0x0003\t"), "flags copy as their bare mask: {copied}");
+        assert!(copied.contains("0.5, 0.25, 1"), "colors copy as their channels: {copied}");
     }
 
     /// Two text boxes drawn in `order`, driven through `steps` of input, one

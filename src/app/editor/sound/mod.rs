@@ -145,7 +145,7 @@ pub(in crate::app) fn find_full_field_name<'a>(
 ) -> Option<&'a str> {
     element
         .field_names()
-        .find(|name| clean_field_name(name).eq_ignore_ascii_case(clean))
+        .find(|name| blam_tags::clean_field_name(name).eq_ignore_ascii_case(clean))
 }
 
 fn read_real_clean(element: &TagStruct, clean: &str) -> Option<f32> {
@@ -1926,6 +1926,47 @@ fn sound_footer_divider(ui: &mut Ui) {
     );
 }
 
+/// What the sound player lists, read out of the tag: a Halo 4 tag's Wwise
+/// events, a Halo 2 tag's per-language audio, and the permutation rows.
+struct SoundPlayerModel {
+    events: Vec<(&'static str, String)>,
+    h2: Option<H2Sound>,
+    rows: Vec<SoundPermRow>,
+}
+
+/// The player's model for this document revision. Reading it walks every
+/// pitch range and permutation (and a Halo 2 tag's whole language table), so
+/// it is read once per revision and game and kept per tag, not every frame.
+fn sound_player_model(
+    ui: &Ui,
+    tag: &TagFile,
+    edit: &FieldEditContext<'_>,
+) -> std::sync::Arc<SoundPlayerModel> {
+    type Cached = ((u64, u64), Option<GameId>, std::sync::Arc<SoundPlayerModel>);
+    let id = egui::Id::unique(("sound_player_model", edit.tag_key));
+    let stamp = (edit.document_revision, edit.game);
+    if let Some((revision, game, model)) = ui.data(|data| data.get_temp::<Cached>(id))
+        && (revision, game) == stamp
+    {
+        return model;
+    }
+    let events = h4_event_names(tag);
+    let model = if events.is_empty() {
+        let h2 = h2_sound_for_game(tag, edit.game);
+        let rows = sound_permutation_rows_for_game(tag, h2.as_ref(), edit.game);
+        SoundPlayerModel { events, h2, rows }
+    } else {
+        SoundPlayerModel {
+            events,
+            h2: None,
+            rows: Vec::new(),
+        }
+    };
+    let model = std::sync::Arc::new(model);
+    ui.data_mut(|data| data.insert_temp::<Cached>(id, (stamp.0, stamp.1, model.clone())));
+    model
+}
+
 pub(in crate::app) fn draw_sound_player(
     ui: &mut Ui,
     tag: &TagFile,
@@ -1946,14 +1987,14 @@ pub(in crate::app) fn draw_sound_player(
         }
         return;
     }
+    let model = sound_player_model(ui, tag, edit);
     // Halo 4: Wwise event reference, no inline pitch-range audio.
-    let events = h4_event_names(tag);
-    if !events.is_empty() {
-        draw_wwise_event_player(ui, &events, edit);
+    if !model.events.is_empty() {
+        draw_wwise_event_player(ui, &model.events, edit);
         return;
     }
-    let h2 = h2_sound_for_game(tag, edit.game);
-    let rows = sound_permutation_rows_for_game(tag, h2.as_ref(), edit.game);
+    let h2: &Option<H2Sound> = &model.h2;
+    let rows: &Vec<SoundPermRow> = &model.rows;
     if rows.is_empty() {
         return;
     }
@@ -2238,10 +2279,17 @@ pub(in crate::app) fn is_dialogue_group(group_tag: u32) -> bool {
     &group_tag.to_be_bytes() == b"udlg"
 }
 
+/// Whether a stored field name, cleaned of its markup, contains `needle`
+/// whatever the letter case. The sound views look fields up this way for
+/// every row they draw, so it borrows rather than building lowercase copies.
+fn clean_name_contains(name: &str, needle: &str) -> bool {
+    crate::app::browser::contains_ignore_ascii_case(&blam_tags::clean_field_name(name), needle)
+}
+
 /// First block field whose cleaned name contains `needle` (lowercased).
 pub(super) fn find_block_field<'a>(element: &TagStruct<'a>, needle: &str) -> Option<TagBlock<'a>> {
     element.field_names().find_map(|name| {
-        if clean_field_name(name).to_ascii_lowercase().contains(needle) {
+        if clean_name_contains(name, needle) {
             element.field(name).and_then(|field| field.as_block())
         } else {
             None
@@ -2256,7 +2304,7 @@ pub(super) fn find_field_name_containing<'a>(
 ) -> Option<&'a str> {
     element
         .field_names()
-        .find(|name| clean_field_name(name).to_ascii_lowercase().contains(needle))
+        .find(|name| clean_name_contains(name, needle))
 }
 
 struct DialogueRow {
@@ -2436,9 +2484,28 @@ fn referenced_clip_play(
             preview: false,
         }));
     }
-    let (sound, _) = load_referenced_sound(game, tags_root, definitions_root, path, group)?;
-    referenced_sound_play_action(&sound, game, Some(path), language, tags_root)
-        .map(ClipPlay::Action)
+    // Listing a clip reads nothing: the referenced tag is read from disk only
+    // when the clip is played, previewed or skipped to.
+    let tags_root = tags_root?.to_path_buf();
+    let definitions_root = definitions_root.map(std::path::Path::to_path_buf);
+    let path = path.to_owned();
+    let language = language.map(str::to_owned);
+    Some(ClipPlay::Deferred(std::sync::Arc::new(move || {
+        let (sound, _) = load_referenced_sound(
+            game,
+            Some(tags_root.as_path()),
+            definitions_root.as_deref(),
+            &path,
+            group,
+        )?;
+        referenced_sound_play_action(
+            &sound,
+            game,
+            Some(&path),
+            language.as_deref(),
+            Some(tags_root.as_path()),
+        )
+    })))
 }
 
 /// What a click on a referenced-sound row produced. A container source can only
@@ -3117,6 +3184,15 @@ pub(in crate::app) fn draw_material_effects_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_is_found_by_its_clean_name_whatever_the_markup_and_letter_case() {
+        assert!(clean_name_contains("Pitch Ranges:range#the pitch bands", "pitch range"));
+        assert!(clean_name_contains("PERMUTATIONS*", "permutations"));
+        // Markup after the name is not part of it.
+        assert!(!clean_name_contains("gain:dB#permutation volume", "permutation"));
+        assert!(!clean_name_contains("flags", "pitch"));
+    }
 
     /// English spelled as `None` by one game and `"english"` by another, or
     /// in another letter case, is the same language: no pane re-commits it.

@@ -3,8 +3,12 @@ use super::*;
 use crate::app::editor::string_picker;
 use blam_tags::string_editor::{StringReferenceList, StringReferenceValidation};
 
+/// How many string-reference lists are kept: one per (tag, editor) drawn lately.
+const CACHED_REFERENCE_LISTS: usize = 64;
+
 thread_local! {
-    static REFERENCES: RefCell<HashMap<(String,String), ReferenceCache>> = RefCell::new(HashMap::new());
+    static REFERENCES: RefCell<super::LruCache<(String,String), ReferenceCache>> =
+        RefCell::new(super::LruCache::new(CACHED_REFERENCE_LISTS));
 }
 struct ReferenceCache {
     editor: String,
@@ -141,7 +145,22 @@ fn snapshot(
     list
 }
 
+/// Whether an entry's id or preview text contains `query`, ignoring case.
+///
+/// The popup tests every entry several times a frame (its width, the source
+/// counts, the list itself), so an ASCII query, which is what is typed almost
+/// always, is compared in place rather than lowercasing a copy of the query,
+/// the id and the preview for every entry. Only a query with other letters
+/// pays for full Unicode lowercasing.
 fn matches(entry: &blam_tags::string_editor::StringReferenceEntry, query: &str) -> bool {
+    use crate::app::browser::contains_ignore_ascii_case;
+    if query.is_ascii() {
+        return contains_ignore_ascii_case(&entry.id, query)
+            || entry
+                .preview
+                .as_deref()
+                .is_some_and(|text| contains_ignore_ascii_case(text, query));
+    }
     let query = query.to_lowercase();
     entry.id.to_lowercase().contains(&query)
         || entry
@@ -504,6 +523,24 @@ mod tests {
     use blam_tags::fields::{TagFieldData, TagReferenceData};
     use blam_tags::string_list::{self as strings, StringListEdit};
     use blam_tags::{StringIdData, TagFile};
+
+    /// The string-id search ignores case in both ids and preview text, for an
+    /// ASCII query and for one with other letters alike.
+    #[test]
+    fn string_reference_search_ignores_case_in_ids_and_previews() {
+        let entry = blam_tags::string_editor::StringReferenceEntry {
+            id: "Elite_Ranger".to_owned(),
+            preview: Some("Café Élan".to_owned()),
+        };
+        assert!(matches(&entry, ""));
+        assert!(matches(&entry, "elite_r"));
+        assert!(matches(&entry, "CAFÉ"));
+        assert!(matches(&entry, "éLAN"));
+        assert!(!matches(&entry, "cafe"));
+        assert!(!matches(&entry, "grunt"));
+        let bare = blam_tags::string_editor::StringReferenceEntry { id: "grunt".to_owned(), preview: None };
+        assert!(matches(&bare, "GRUNT") && !matches(&bare, "elite"));
+    }
     const FIELD: &str = "item/pickup message";
     fn native(group: &str) -> TagFile {
         TagFile::new_classic(

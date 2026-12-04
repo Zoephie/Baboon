@@ -70,38 +70,20 @@ pub(in crate::app) struct TagDiffState {
     pub(in crate::app) git_pending: Option<u64>,
 }
 
-/// A comparison, ready to draw either way round.
+/// A comparison, ready to draw either way round: it is kept one way, and a
+/// swapped view reads each side pair the other way as it draws
+/// ([`DiffViewState::swapped`]). A mirrored copy of the tree for the swapped
+/// view was a deep copy of every label and value, up to the whole tree again.
 #[derive(Clone)]
 pub(in crate::app) struct TagDiffResults {
     pub(in crate::app) tree: std::sync::Arc<DiffTree>,
-    /// The same comparison with its sides swapped, made the first time it is
-    /// shown that way round. Made up front, it was a deep copy of every
-    /// comparison (each label and value again) on the UI thread, most of them
-    /// never swapped. Shared by the clones.
-    mirrored: std::sync::Arc<std::sync::OnceLock<DiffTree>>,
 }
 
 impl TagDiffResults {
     pub(in crate::app) fn new(tree: DiffTree) -> Self {
         Self {
             tree: std::sync::Arc::new(tree),
-            mirrored: Default::default(),
         }
-    }
-
-    /// The comparison as shown: swapped or not.
-    pub(in crate::app) fn shown(&self, swapped: bool) -> &DiffTree {
-        if swapped {
-            self.mirrored.get_or_init(|| self.tree.mirrored())
-        } else {
-            &self.tree
-        }
-    }
-
-    /// Whether the swapped tree has been made yet.
-    #[cfg(test)]
-    pub(in crate::app) fn has_mirrored(&self) -> bool {
-        self.mirrored.get().is_some()
     }
 }
 

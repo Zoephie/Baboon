@@ -364,20 +364,10 @@ pub(in crate::app) fn draw_foundation_value_row(
     );
 }
 
-/// A color value row: one editable cell per channel plus a clickable swatch
-/// that opens the color picker. ARGB rows show all four components in a/r/g/b
-/// order.
-
-pub(in crate::app) fn draw_foundation_color_row(
-    ui: &mut Ui,
-    meta: &FieldDisplayMeta,
-    value: &TagFieldData,
-    depth: usize,
-    path: &str,
-    edit: &mut FieldEditContext<'_>,
-) {
-    // (alpha, red, green, blue, is_argb). RGB rows pin alpha to 1.0.
-    let (a, r, g, b, argb) = match value {
+/// A color value's channels as `(alpha, red, green, blue, is_argb)`, packed
+/// colors unpacked to 0..1. RGB values pin alpha to 1.0.
+fn color_field_channels(value: &TagFieldData) -> Option<(f32, f32, f32, f32, bool)> {
+    Some(match value {
         TagFieldData::RealRgbColor(c) => (1.0, c.red, c.green, c.blue, false),
         TagFieldData::RealArgbColor(c) => (c.alpha, c.red, c.green, c.blue, true),
         TagFieldData::RgbColor(c) => {
@@ -400,20 +390,45 @@ pub(in crate::app) fn draw_foundation_color_row(
                 true,
             )
         }
-        _ => return,
-    };
-    // Same order the color parser reads: "a, r, g, b" / "r, g, b".
+        _ => return None,
+    })
+}
+
+/// A color value's channel cells as `(label, text)`, in the order the color
+/// parser reads them: "a, r, g, b" / "r, g, b".
+pub(in crate::app) fn color_channel_parts(value: &TagFieldData) -> Option<Vec<(String, String)>> {
+    let (a, r, g, b, argb) = color_field_channels(value)?;
     let channels: &[(&str, f32)] = if argb {
         &[("a", a), ("r", r), ("g", g), ("b", b)]
     } else {
         &[("r", r), ("g", g), ("b", b)]
     };
-    let parts = channels
-        .iter()
-        // Unclamped: every channel's text is committed together when any one
-        // is edited, so a clamped text would rewrite an out-of-range channel.
-        .map(|(label, channel)| ((*label).to_owned(), format_float_trimmed(*channel)))
-        .collect::<Vec<_>>();
+    Some(
+        channels
+            .iter()
+            // Unclamped: every channel's text is committed together when any one
+            // is edited, so a clamped text would rewrite an out-of-range channel.
+            .map(|(label, channel)| ((*label).to_owned(), format_float_trimmed(*channel)))
+            .collect(),
+    )
+}
+
+/// A color value row: one editable cell per channel plus a clickable swatch
+/// that opens the color picker. ARGB rows show all four components in a/r/g/b
+/// order.
+
+pub(in crate::app) fn draw_foundation_color_row(
+    ui: &mut Ui,
+    meta: &FieldDisplayMeta,
+    value: &TagFieldData,
+    depth: usize,
+    path: &str,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let Some((a, r, g, b, argb)) = color_field_channels(value) else {
+        return;
+    };
+    let parts = color_channel_parts(value).unwrap_or_default();
     let swatch = Color32::from_rgb(
         float_channel_to_u8(r),
         float_channel_to_u8(g),
@@ -485,13 +500,13 @@ pub(in crate::app) fn single_field_commit(tag_key: &str, buffer_key: &str, path:
 }
 
 /// A bounds value from its two boxes, as the field's parser reads it.
-fn bounds_input(lower: &str, upper: &str) -> String {
+pub(in crate::app) fn bounds_input(lower: &str, upper: &str) -> String {
     format!("{}..{}", lower.trim(), upper.trim())
 }
 
 /// A multi-component value from its boxes, in the order the field's parser
 /// reads them.
-fn components_input(texts: &[&str]) -> String {
+pub(in crate::app) fn components_input(texts: &[&str]) -> String {
     texts.iter().map(|text| text.trim()).collect::<Vec<_>>().join(", ")
 }
 
@@ -777,6 +792,40 @@ fn data_size_text(len: usize) -> String {
     }
 }
 
+/// A text data field's bytes as the box shows them, and whether they were
+/// stored with CRLF line ends. Decoding copies the whole text (twice with
+/// CRLF), so the result is kept per document revision rather than rebuilt
+/// every frame; a context without a revision decodes every time.
+fn decoded_data_text(
+    ui: &Ui,
+    id: egui::Id,
+    document_revision: (u64, u64),
+    bytes: &[u8],
+    definition: blam_tags::data_text::DataDefinitionInfo,
+) -> (std::sync::Arc<str>, bool) {
+    let decode = || {
+        let stored = blam_tags::data_text::text_from_data(bytes, definition);
+        let crlf = stored.contains("\r\n");
+        let shown = if crlf { stored.replace("\r\n", "\n") } else { stored };
+        (std::sync::Arc::<str>::from(shown), crlf)
+    };
+    if document_revision == (0, 0) {
+        return decode();
+    }
+    let cache = id.with("decoded_text");
+    // The length guards a context whose revision does not move with the bytes.
+    let key = (document_revision, bytes.len());
+    if let Some((cached_key, shown, crlf)) =
+        ui.data(|data| data.get_temp::<(((u64, u64), usize), std::sync::Arc<str>, bool)>(cache))
+        && cached_key == key
+    {
+        return (shown, crlf);
+    }
+    let (shown, crlf) = decode();
+    ui.data_mut(|data| data.insert_temp(cache, (key, shown.clone(), crlf)));
+    (shown, crlf)
+}
+
 /// A data field as Foundation shows one: its size, and, when its definition
 /// marks it as text (HaloScript source, a shader include, an import log),
 /// the text in a box, editable when the field is. Text stored with CRLF line
@@ -800,13 +849,11 @@ fn draw_foundation_data_row(
     else {
         return;
     };
-    let stored = blam_tags::data_text::text_from_data(bytes, definition);
-    let crlf = stored.contains("\r\n");
-    let shown = if crlf { stored.replace("\r\n", "\n") } else { stored };
     let editable = edit.can_edit(meta);
     let tag_key = edit.tag_key;
     let buffer_key = format!("{tag_key}|{path}");
     let id = edit.widget_id(("data_text", &buffer_key));
+    let (shown, crlf) = decoded_data_text(ui, id, edit.document_revision, bytes, definition);
     let draft = edit.buffers.draft_mut(&buffer_key, &shown);
     // The bytes the box's text is stored as, with the line ends it was read
     // with.
@@ -818,6 +865,10 @@ fn draw_foundation_data_row(
         let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         field_edit_ops(path, &hex)
     };
+    // Encoded once a frame, again only if the box changes it: the result
+    // colors the text, gates the commit and names the error below, and each
+    // encoding copies the whole text.
+    let mut encoded = stored_bytes(&draft.text);
     ui.horizontal_top(|ui| {
         ui.add_space(if stacked_field_row(ui) { FOUNDATION_LABEL_INSET } else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x });
         // Foundation's box is at least 600 wide and grows to 200 tall; Halo 2
@@ -849,7 +900,7 @@ fn draw_foundation_data_row(
                     let frame_rect = ui.max_rect();
                     let background = ui.painter().add(egui::Shape::Noop);
                     // Greyed when it can't be edited, as the value boxes are.
-                    let text_color = if stored_bytes(&draft.text).is_err() {
+                    let text_color = if encoded.is_err() {
                         invalid_value_text()
                     } else { text_dark() };
                     let scroll = crate::app::ScrollArea::both()
@@ -880,15 +931,18 @@ fn draw_foundation_data_row(
                                 return;
                             }
                             draft.note_response(&response);
+                            if response.changed() {
+                                encoded = stored_bytes(&draft.text);
+                            }
                             if draft.changed
                                 && lost_focus_once(&response)
-                                && let Ok(bytes) = stored_bytes(&draft.text)
+                                && let Ok(bytes) = &encoded
                             {
-                                edit.pending.extend(data_edit(path, bytes).pending);
+                                edit.pending.extend(data_edit(path, bytes.clone()).pending);
                                 draft.mark_committed();
                             }
                         });
-                    let invalid = stored_bytes(&draft.text).is_err();
+                    let invalid = encoded.is_err();
                     let appearance = input_appearance(ui,
                         if invalid { InputState::Invalid } else { InputState::Normal },
                         !editable, ui.memory(|memory| memory.has_focus(id)));
@@ -930,7 +984,7 @@ fn draw_foundation_data_row(
             Ok(data_edit(&owned_path, bytes))
         })
     });
-    if let Err(too_long) = stored_bytes(&draft.text) {
+    if let Err(too_long) = &encoded {
         ui.horizontal(|ui| {
             ui.add_space(if stacked_field_row(ui) { FOUNDATION_LABEL_INSET } else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x });
             ui.label(RichText::new(too_long.to_string()).color(invalid_value_text()).small());
@@ -1151,6 +1205,38 @@ pub(in crate::app) fn block_flags_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text data row decodes its bytes once per document revision: the same
+    /// revision reuses the decoded text, a new one decodes again, and a
+    /// context with no revision never caches.
+    #[test]
+    fn a_text_data_row_decodes_once_per_document_revision() {
+        let definition = blam_tags::data_text::DataDefinitionInfo { flags: 1 << 1, max_size: 1024 };
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            // egui may run more than one pass; only the last one's reads count.
+            seen.clear();
+            let id = egui::Id::unique("decoded_data_text_test");
+            let read = |bytes: &[u8], revision| {
+                let (shown, crlf) = decoded_data_text(ui, id, revision, bytes, definition);
+                (shown.to_string(), crlf)
+            };
+            seen.push(read(b"one\r\ntwo", (1, 1)));
+            // Same revision and length: the cached text, not these bytes.
+            seen.push(read(b"ONE\r\nTWO", (1, 1)));
+            seen.push(read(b"ONE\r\nTWO", (1, 2)));
+            seen.push(read(b"abc", (0, 0)));
+            seen.push(read(b"xyz", (0, 0)));
+        });
+        assert_eq!(seen, vec![
+            ("one\ntwo".to_owned(), true),
+            ("one\ntwo".to_owned(), true),
+            ("ONE\nTWO".to_owned(), true),
+            ("abc".to_owned(), false),
+            ("xyz".to_owned(), false),
+        ]);
+    }
 
     #[test]
     fn field_control_identity_survives_a_breakpoint_change() {

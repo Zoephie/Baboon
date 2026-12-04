@@ -1460,15 +1460,14 @@ mod tests {
         let tag = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
         let names = TagNameIndex::default();
         let added = comparison_results_with_missing(None, Some(&tag), &names);
-        assert_eq!(added.shown(false).whole_tag, Some(DiffSide::After));
-        // The swapped tree is made when it is first asked for, not with the
-        // comparison, and a clone shares it.
+        assert_eq!(added.tree.whole_tag_shown(false), Some(DiffSide::After));
+        // Swapped, the one tree is read the other way round: no second
+        // copy of it is made, and a clone shares it.
         let copy = added.clone();
-        assert!(!added.has_mirrored(), "the swapped tree was made up front");
-        assert_eq!(added.shown(true).whole_tag, Some(DiffSide::Before));
-        assert!(copy.has_mirrored(), "a clone made its own");
+        assert_eq!(added.tree.whole_tag_shown(true), Some(DiffSide::Before));
+        assert!(std::sync::Arc::ptr_eq(&added.tree, &copy.tree));
         let removed = comparison_results_with_missing(Some(&tag), None, &names);
-        assert_eq!(removed.shown(false).whole_tag, Some(DiffSide::Before));
+        assert_eq!(removed.tree.whole_tag_shown(false), Some(DiffSide::Before));
     }
 
     #[test]
@@ -1643,16 +1642,16 @@ mod tests {
         let mut b = TagFile::new("definitions/halo3_mcc/sound_classes.json").unwrap();
         crate::core::document::apply::add_block_element(&mut b, "sound classes").unwrap();
         let results = comparison_results(&a, &b, &TagNameIndex::default());
-        let side = |tree: &DiffTree| {
+        let side = |tree: &DiffTree, swapped: bool| {
             let DiffNode::Group(group) = &tree.nodes[0] else {
                 panic!("a block heading first");
             };
             let DiffNode::Entry(entry) = &group.children[0] else {
                 panic!("an entry under it");
             };
-            entry.only_side()
+            entry.only_side_shown(swapped)
         };
-        assert_eq!(side(results.shown(false)), Some(DiffSide::After));
-        assert_eq!(side(results.shown(true)), Some(DiffSide::Before));
+        assert_eq!(side(&results.tree, false), Some(DiffSide::After));
+        assert_eq!(side(&results.tree, true), Some(DiffSide::Before));
     }
 }

@@ -339,6 +339,7 @@ fn create_target(parameter: &Parameter, field: &'static str) -> ShaderParamCreat
         parameter_name: parameter.parsed.name.clone(),
         parameter_type_index: parameter_type_index(parameter.parsed.kind),
         field,
+        seed: Vec::new(),
     }
 }
 
@@ -360,7 +361,7 @@ fn parameter_rows(parameter: &Parameter, own: Option<&Parameter>) -> Vec<ShaderG
     if parameter.parsed.kind == MaterialParameterType::Bitmap
         && let Some(own) = own
     {
-        rows.extend(transform_rows(&label, own));
+        rows.extend(transform_rows(&label, parameter, own));
     }
     if let Some(own) = own {
         let shown_by_value = own
@@ -399,29 +400,61 @@ fn function_kind_label(kind: MaterialFunctionType) -> &'static str {
     }
 }
 
+/// Whether the bake uses an override's own `real`/`vector` as its texture
+/// transform: only with no functions and both scales non-zero; otherwise it
+/// takes the shader's (blam-tags `material::bake`).
+fn override_transform_holds(own: &Parameter) -> bool {
+    const NEAR_ZERO: f32 = 0.0001;
+    own.parsed.functions.is_empty() && own.parsed.real.abs() >= NEAR_ZERO && own.parsed.vector[0].abs() >= NEAR_ZERO
+}
+
+fn transform_vector_text([i, j, k]: [f32; 3]) -> String {
+    format!("{}, {}, {}", format_shader_float(i), format_shader_float(j), format_shader_float(k))
+}
+
+/// The shader's transform, as fields a new override starts with.
+fn transform_seed(parameter: &Parameter) -> Vec<ShaderParamInitialField> {
+    vec![
+        ShaderParamInitialField { field: "real".to_owned(), input: format_shader_float(parameter.parsed.real) },
+        ShaderParamInitialField { field: "vector".to_owned(), input: transform_vector_text(parameter.parsed.vector) },
+    ]
+}
+
 /// A bitmap override's transform, as the bake reads it: `real` and `vector`
-/// are scale u, then scale v, offset u and offset v.
-fn transform_rows(label: &str, own: &Parameter) -> [ShaderGridRow; 2] {
-    let scale = format_shader_float(own.parsed.real);
+/// are scale u, then scale v, offset u and offset v. The value shown is the
+/// one the game uses (the override's own only where the bake keeps it, else
+/// the shader's), with the shader's as the default. An override with
+/// functions always draws with the shader's, so its rows are read-only.
+fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [ShaderGridRow; 2] {
+    let holds = override_transform_holds(own);
+    let editable = own.parsed.functions.is_empty();
+    let effective = if holds { &own.parsed } else { &parameter.parsed };
+    let suffix = if editable { "" } else { " (functions use the shader's)" };
     let mut scale_u = shader_plain_value_row(
-        format!("{label} scale u"),
-        String::new(),
-        scale.clone(),
+        format!("{label} scale u{suffix}"),
+        format_shader_float(parameter.parsed.real),
+        format_shader_float(effective.real),
         Some("real".to_owned()),
     );
-    scale_u.is_overridden = true;
-    scale_u.edit = Some(ShaderRowEdit { path: field_path(own.index, "real"), current: scale, kind: ShaderRowEditKind::Scalar });
-    let [i, j, k] = own.parsed.vector;
-    let vector = format!("{}, {}, {}", format_shader_float(i), format_shader_float(j), format_shader_float(k));
+    scale_u.is_overridden = holds;
+    scale_u.edit = editable.then(|| ShaderRowEdit {
+        path: field_path(own.index, "real"),
+        current: format_shader_float(own.parsed.real),
+        kind: ShaderRowEditKind::Scalar,
+    });
     let mut rest = shader_plain_value_row(
-        format!("{label} scale v, offset u, offset v"),
-        String::new(),
-        vector.clone(),
+        format!("{label} scale v, offset u, offset v{suffix}"),
+        transform_vector_text(parameter.parsed.vector),
+        transform_vector_text(effective.vector),
         Some("vector".to_owned()),
     );
-    rest.is_overridden = true;
+    rest.is_overridden = holds;
     // A text box: the field parser reads the three components.
-    rest.edit = Some(ShaderRowEdit { path: field_path(own.index, "vector"), current: vector, kind: ShaderRowEditKind::StringId });
+    rest.edit = editable.then(|| ShaderRowEdit {
+        path: field_path(own.index, "vector"),
+        current: transform_vector_text(own.parsed.vector),
+        kind: ShaderRowEditKind::StringId,
+    });
     [scale_u, rest]
 }
 
@@ -547,7 +580,14 @@ fn value_row(
                 ),
                 kind: ShaderRowEditKind::BitmapRef {
                     group_tag: u32::from_be_bytes(*b"bitm"),
-                    create: own.is_none().then(|| create_target(parameter, "bitmap")),
+                    // The bake keeps an override's own scale and offset only
+                    // when both scales are non-zero, so a new override starts
+                    // from the shader's transform: what the game drew before,
+                    // and a scale edit then takes effect.
+                    create: own.is_none().then(|| ShaderParamCreateTarget {
+                        seed: transform_seed(parameter),
+                        ..create_target(parameter, "bitmap")
+                    }),
                 },
             });
             row
@@ -570,12 +610,10 @@ fn value_row(
                 label: label.to_owned(),
                 default_cell: Some(ShaderGridCell {
                     text: "color: RGB".to_owned(),
-                    value_kind: "default",
                     color: Some(swatch(default_rgba)),
                 }),
                 value_cell: ShaderGridCell {
                     text: "color: RGB".to_owned(),
-                    value_kind: "value",
                     color: Some(swatch(current)),
                 },
                 parameter_type: Some("color".to_owned()),
@@ -630,12 +668,10 @@ fn function_value_row(
             label: label.to_owned(),
             default_cell: Some(ShaderGridCell {
                 text: "color: RGB".to_owned(),
-                value_kind: "default",
                 color: Some(swatch(default_rgba)),
             }),
             value_cell: ShaderGridCell {
                 text: "color: RGB".to_owned(),
-                value_kind: "value",
                 color: Some(swatch(rgba)),
             },
             parameter_type: Some("color".to_owned()),
@@ -754,6 +790,82 @@ fn property_rows(root: &TagStruct<'_>) -> Vec<ShaderGridRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bitmap_parameter(index: usize, real: f32, vector: [f32; 3]) -> Parameter {
+        Parameter {
+            index,
+            parsed: blam_tags::material::MaterialParameter {
+                name: "base_map".to_owned(),
+                kind: MaterialParameterType::Bitmap,
+                bitmap: None,
+                bitmap_path: String::new(),
+                color: [0.0; 4],
+                real,
+                vector,
+                int_bool: 0,
+                bitmap_flags: 0,
+                bitmap_filter_mode: 0,
+                bitmap_address_mode: 0,
+                bitmap_address_mode_x: 0,
+                bitmap_address_mode_y: 0,
+                bitmap_sharpen_mode: 0,
+                bitmap_extern_mode: 0,
+                bitmap_min_mipmap: 0,
+                bitmap_max_mipmap: 0,
+                render_phases_used: 0,
+                functions: Vec::new(),
+                display_minimum: 0.0,
+                display_maximum: 0.0,
+                register_index: 0,
+                register_offset: 0,
+                register_count: 0,
+                register_set: 0,
+            },
+            display_name: String::new(),
+            display_group: String::new(),
+        }
+    }
+
+    /// An override with a zero scale draws with the shader's transform, so
+    /// that is what its rows show; with functions, the rows are read-only.
+    #[test]
+    fn a_bitmap_overrides_transform_rows_show_what_the_bake_uses() {
+        let shader = bitmap_parameter(0, 1.0, [1.0, 0.25, 0.5]);
+        let zeroed = bitmap_parameter(3, 0.0, [0.0, 0.0, 0.0]);
+        let [scale, rest] = transform_rows("base", &shader, &zeroed);
+        assert_eq!(scale.value_cell.text, format_shader_float(1.0));
+        assert_eq!(rest.value_cell.text, transform_vector_text([1.0, 0.25, 0.5]));
+        assert!(!scale.is_overridden);
+        assert!(scale.edit.is_some());
+
+        let own = bitmap_parameter(3, 2.0, [3.0, 0.0, 0.0]);
+        let [scale, _] = transform_rows("base", &shader, &own);
+        assert_eq!(scale.value_cell.text, format_shader_float(2.0));
+        assert_eq!(scale.default_cell.as_ref().unwrap().text, format_shader_float(1.0));
+
+        let mut animated = bitmap_parameter(3, 2.0, [3.0, 0.0, 0.0]);
+        animated.parsed.functions.push(blam_tags::material::MaterialFunctionParameter {
+            kind: MaterialFunctionType::OffsetU,
+            input_name: String::new(),
+            range_name: String::new(),
+            output_modifier: 0,
+            output_modifier_input: String::new(),
+            time_period: 0.0,
+            function: None,
+        });
+        let [scale, rest] = transform_rows("base", &shader, &animated);
+        assert_eq!(scale.value_cell.text, format_shader_float(1.0));
+        assert!(scale.edit.is_none() && rest.edit.is_none());
+    }
+
+    /// A bitmap override made from the grid starts with the shader's
+    /// transform, so the game draws what it did before.
+    #[test]
+    fn a_new_bitmap_override_starts_from_the_shaders_transform() {
+        let seed = transform_seed(&bitmap_parameter(0, 1.5, [1.0, 0.25, 0.5]));
+        let inputs: Vec<(&str, &str)> = seed.iter().map(|field| (field.field.as_str(), field.input.as_str())).collect();
+        assert_eq!(inputs, vec![("real", format_shader_float(1.5).as_str()), ("vector", transform_vector_text([1.0, 0.25, 0.5]).as_str())]);
+    }
 
     /// The grid's reference edits carry the extension the reference parser
     /// needs, as the render method grid's do.

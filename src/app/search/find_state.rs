@@ -1,7 +1,7 @@
 //! Find-in-tag state shared by the dialog, matcher, and field renderer.
 
 /// Set of documents searched by the Find dialog.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(in crate::app) enum FindWithin {
     #[default]
     CurrentTag,
@@ -21,7 +21,7 @@ impl FindWithin {
 }
 
 /// Which parts of a schema-backed tag participate in Find.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(in crate::app) struct FindLookIn {
     pub(in crate::app) field_names: bool,
     pub(in crate::app) field_values: bool,
@@ -93,7 +93,7 @@ impl FindTargetKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub(in crate::app) enum StringFindLanguage {
     #[default]
     Current,
@@ -101,7 +101,7 @@ pub(in crate::app) enum StringFindLanguage {
     Language(usize),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(in crate::app) struct StringFindOptions {
     pub(in crate::app) selected_rows: bool,
     pub(in crate::app) ids: bool,
@@ -227,6 +227,9 @@ pub(in crate::app) struct FindDialogState {
     pub(in crate::app) reveal_restored_active: bool,
     pub(in crate::app) all_request_id: u64,
     pub(in crate::app) all_signature: Option<String>,
+    /// Every tag's matches as read from disk by the last All Tags worker
+    /// search. Open tags are answered from their documents instead, so a tab
+    /// opening or closing needs no new read of the kit.
     pub(in crate::app) all_closed_occurrences: Vec<FindOccurrence>,
     pub(in crate::app) all_order: Vec<String>,
     pub(in crate::app) searching: bool,
@@ -235,12 +238,16 @@ pub(in crate::app) struct FindDialogState {
     /// Inputs `occurrences` was last computed from. Find refreshes every frame,
     /// and walking a large scenario takes far longer than a frame, so the walk
     /// runs only when this changes.
-    pub(in crate::app) results_key: Option<String>,
+    pub(in crate::app) results_key: Option<FindResultsKey>,
     /// Render lookup built from `occurrences`, shared by every field widget.
     pub(in crate::app) matching_cells: std::sync::Arc<FindMatchingCells>,
     /// A Current Tag or Open Tags search under way. `occurrences` keeps the
     /// last results until it finishes.
     pub(in crate::app) run: Option<FindRun>,
+    /// Find was pressed in Replace mode and `run` is walking the tags for
+    /// it: the results are captured for replacing once it finishes. The key
+    /// is the one it was pressed for; the search is dropped if that changes.
+    pub(in crate::app) replace_pending: Option<FindResultsKey>,
     /// The last such search took more than one slice: the next waits for a
     /// pause in typing before it starts.
     pub(in crate::app) slow_search: bool,
@@ -267,20 +274,32 @@ pub(in crate::app) struct FindDialogState {
     pub(in crate::app) typing_limit: Option<usize>,
 }
 
+/// What a set of Find results was computed from: a hash of everything but
+/// the query (kit, options, the searched documents and their revisions), and
+/// the query itself, kept apart so that searches of the same tags with other
+/// queries can be told apart from the rest. Find compares it every frame;
+/// it used to be one formatted string of all of that, rebuilt each time.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::app) struct FindResultsKey {
+    pub(in crate::app) base: u64,
+    pub(in crate::app) query: String,
+}
+
 /// One remembered set of Find results and the results key they are for.
 pub(in crate::app) struct FindRecent {
-    pub(in crate::app) key: String,
+    pub(in crate::app) key: FindResultsKey,
     /// Shared with the results shown, when they are these.
     pub(in crate::app) occurrences: std::sync::Arc<Vec<FindOccurrence>>,
     /// Every match, not just the first [`super::FIND_TYPING_LIMIT`].
     pub(in crate::app) complete: bool,
 }
 
-/// A Current Tag or Open Tags search, walked a slice each frame so that a
-/// large tag never holds up a frame for the whole of it.
+/// A search over open documents (Current Tag, Open Tags, the open half of
+/// All Tags, or a Replace pass), walked a slice each frame so that a large tag
+/// never holds up a frame for the whole of it.
 pub(in crate::app) struct FindRun {
     /// The results key it is for: a different one starts a new search.
-    pub(in crate::app) key: String,
+    pub(in crate::app) key: FindResultsKey,
     /// The most matches it keeps, if not all.
     pub(in crate::app) limit: Option<usize>,
     /// When it may start, in egui time.
@@ -297,8 +316,83 @@ pub(in crate::app) struct FindRun {
     pub(in crate::app) occurrences: Vec<FindOccurrence>,
 }
 
-pub(in crate::app) type FindMatchingCells =
-    std::collections::HashSet<(String, String, FindTargetKind)>;
+/// The fields Find has matches in: tag key, then field path, then the
+/// surfaces matched there. Nested by key and path so every drawn field can ask
+/// with the borrowed names it already has; a set of owned tuples needed two
+/// fresh `String`s per probe, per field, per frame.
+#[derive(Clone, Debug, Default)]
+pub(in crate::app) struct FindMatchingCells {
+    by_tag: std::collections::HashMap<String, std::collections::HashMap<String, Vec<FindTargetKind>>>,
+    len: usize,
+}
+
+impl FindMatchingCells {
+    pub(in crate::app) fn contains(&self, tag_key: &str, field_path: &str, kind: FindTargetKind) -> bool {
+        self.by_tag
+            .get(tag_key)
+            .and_then(|paths| paths.get(field_path))
+            .is_some_and(|kinds| kinds.contains(&kind))
+    }
+
+    /// Add one cell; `false` when it was already there.
+    pub(in crate::app) fn insert(&mut self, tag_key: String, field_path: String, kind: FindTargetKind) -> bool {
+        let kinds = self.by_tag.entry(tag_key).or_default().entry(field_path).or_default();
+        if kinds.contains(&kind) {
+            return false;
+        }
+        kinds.push(kind);
+        self.len += 1;
+        true
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn len(&self) -> usize {
+        self.len
+    }
+
+    #[cfg(test)]
+    pub(in crate::app) fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub(in crate::app) fn iter(&self) -> impl Iterator<Item = (&str, &str, FindTargetKind)> + '_ {
+        self.by_tag.iter().flat_map(|(tag_key, paths)| {
+            paths.iter().flat_map(move |(field_path, kinds)| {
+                kinds.iter().map(move |&kind| (tag_key.as_str(), field_path.as_str(), kind))
+            })
+        })
+    }
+}
+
+impl<'a> IntoIterator for &'a FindMatchingCells {
+    type Item = (&'a str, &'a str, FindTargetKind);
+    type IntoIter = Box<dyn Iterator<Item = (&'a str, &'a str, FindTargetKind)> + 'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        Box::new(self.iter())
+    }
+}
+
+/// The same cells, in whatever order they were added.
+impl PartialEq for FindMatchingCells {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && self
+                .iter()
+                .all(|(tag_key, field_path, kind)| other.contains(tag_key, field_path, kind))
+    }
+}
+
+impl Eq for FindMatchingCells {}
+
+impl FromIterator<(String, String, FindTargetKind)> for FindMatchingCells {
+    fn from_iter<I: IntoIterator<Item = (String, String, FindTargetKind)>>(iter: I) -> Self {
+        let mut cells = Self::default();
+        for (tag_key, field_path, kind) in iter {
+            cells.insert(tag_key, field_path, kind);
+        }
+        cells
+    }
+}
 
 pub(in crate::app) struct FindFilterRun {
     pub(in crate::app) query: FindQuery,
@@ -397,6 +491,7 @@ impl FindDialogState {
     /// Close Find and discard transient results while preserving its options.
     pub(in crate::app) fn close(&mut self) {
         self.replace_run = None;
+        self.replace_pending = None;
         self.all_requested = false;
         self.selection_run = None;
         self.open = false;
@@ -430,11 +525,13 @@ pub(in crate::app) struct FindRenderSnapshot {
     pub(in crate::app) filter_results: bool,
 }
 
-/// Identity of the Foundation field currently being painted.
+/// Identity of the Foundation field currently being painted. Shared
+/// strings, because every findable text drawn in the field fetches a copy
+/// from egui's temp data.
 #[derive(Clone)]
 pub(in crate::app) struct FindRenderCell {
-    pub(in crate::app) tag_key: String,
-    pub(in crate::app) field_path: String,
+    pub(in crate::app) tag_key: std::sync::Arc<str>,
+    pub(in crate::app) field_path: std::sync::Arc<str>,
 }
 
 #[cfg(test)]
@@ -472,5 +569,28 @@ mod tests {
         let before = hits.generation();
         let _ = (hits.len(), hits.iter().count(), hits.first().is_some());
         assert_eq!(hits.generation(), before, "reading the matches moved the generation");
+    }
+
+    /// A field is looked up by borrowed names, each surface counts once, and
+    /// two sets holding the same cells compare equal whatever order they
+    /// were filled in.
+    #[test]
+    fn matching_cells_answer_borrowed_lookups_and_ignore_insertion_order() {
+        let a = [
+            ("tag".to_owned(), "field".to_owned(), FindTargetKind::Value),
+            ("tag".to_owned(), "field".to_owned(), FindTargetKind::Label),
+            ("other".to_owned(), String::new(), FindTargetKind::StringId(3)),
+        ];
+        let forward: FindMatchingCells = a.iter().cloned().collect();
+        let backward: FindMatchingCells = a.iter().rev().cloned().chain(a.iter().cloned()).collect();
+
+        assert_eq!(forward.len(), 3, "a repeated cell is held once");
+        assert_eq!(forward, backward);
+        assert!(forward.contains("tag", "field", FindTargetKind::Label));
+        assert!(!forward.contains("tag", "field", FindTargetKind::Block));
+        assert!(!forward.contains("tag", "missing", FindTargetKind::Value));
+        assert!(forward.contains("other", "", FindTargetKind::StringId(3)));
+        assert_eq!(forward.iter().count(), 3);
+        assert_ne!(forward, FindMatchingCells::default());
     }
 }

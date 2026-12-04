@@ -18,6 +18,48 @@ pub(in crate::app) fn render_method_flags_mask(render_method: &RenderMethod) -> 
     mask
 }
 
+/// The render method's `flags` as the tag stores them, with every bit the
+/// field's schema names. Read from the field rather than the typed flags so a
+/// game's own bits are offered (Reach's and Halo 4's shield flags) and a bit
+/// no option names survives a toggle of another.
+pub(in crate::app) fn render_method_flags_schema(tag: &TagFile, path: &str) -> Option<(u64, Vec<ShaderFlagOption>)> {
+    if path.is_empty() {
+        return None;
+    }
+    let field = tag.root().field_path(path)?;
+    let raw = match field.value()? {
+        blam_tags::TagFieldData::ByteFlags { value, .. } => u64::from(value),
+        blam_tags::TagFieldData::WordFlags { value, .. } => u64::from(value),
+        blam_tags::TagFieldData::LongFlags { value, .. } => u64::from(value as u32),
+        _ => return None,
+    };
+    let Some(blam_tags::TagOptions::Flags(options)) = field.options() else {
+        return None;
+    };
+    let options = options
+        .iter()
+        .map(|option| ShaderFlagOption {
+            bit: option.bit,
+            label: blam_tags::parse_field_name(option.name).display().into_owned(),
+        })
+        .collect();
+    Some((raw, options))
+}
+
+/// The `sort layer` field's option names and the index of its stored value.
+pub(in crate::app) fn render_method_sort_layer_schema(tag: &TagFile, path: &str) -> Option<(usize, Vec<String>)> {
+    if path.is_empty() {
+        return None;
+    }
+    let field = tag.root().field_path(path)?;
+    let Some(blam_tags::TagOptions::Enum { names, current }) = field.options() else {
+        return None;
+    };
+    let index = usize::try_from(current?).ok()?;
+    let names = names.iter().map(|name| blam_tags::parse_field_name(name).display().into_owned()).collect();
+    Some((index, names))
+}
+
 pub(in crate::app) fn cached_render_method_definition(
     source: &TagSource,
     reference: &str,
@@ -65,6 +107,31 @@ pub(in crate::app) fn cached_render_method_option(
             .and_then(|tag| RenderMethodOption::from_tag(&tag).ok().map(Arc::new));
     cache.insert(key, parsed.clone());
     parsed
+}
+
+/// Why the shader grid built nothing for `tag`, for the raw-field fallback's
+/// note. The grid's loaders keep only "it did not load", so this reads the
+/// chain again, once, to name the step that failed and its error: the
+/// shader's own render method, the definition it names, or neither.
+pub(in crate::app) fn shader_editor_model_failure(tag: &TagFile, source: Option<&TagSource>) -> String {
+    let Some(source) = source else {
+        return "there is no editing kit to read its render method definition from".to_owned();
+    };
+    let method = match RenderMethod::from_tag(tag) {
+        Ok(method) => method,
+        Err(error) => return format!("the shader's own render method did not read ({error})"),
+    };
+    let path = &method.definition_path;
+    if path.is_empty() {
+        return "the shader names no render method definition".to_owned();
+    }
+    match load_referenced_tag_from_source(source, path, "render_method_definition", b"rmdf") {
+        Err(error) => format!("its render method definition {path} did not load ({error})"),
+        Ok(definition) => match RenderMethodDefinition::from_tag(&definition) {
+            Err(error) => format!("its render method definition {path} did not parse ({error})"),
+            Ok(_) => format!("the shader grid could not be built from {path}"),
+        },
+    }
 }
 
 pub(in crate::app) fn render_method_edit_prefix(tag: &TagFile) -> String {
@@ -270,6 +337,52 @@ mod tests {
 
     // Shader model, editing, and thumbnail unit tests.
     // It owns test-only characterization and does not participate in runtime application behavior.
+
+    /// Reach's flags row offers its shield bits, and toggling a bit keeps one
+    /// no option names.
+    #[test]
+    fn the_flags_row_offers_the_games_bits_and_keeps_unknown_ones() {
+        let defs = crate::core::test_kits::definitions();
+        let mut tag = TagFile::new(defs.join("haloreach_mcc/shader.json")).unwrap();
+        let prefix = render_method_edit_prefix(&tag);
+        let path = render_method_existing_field_path(&tag, &prefix, &["shader flags", "shader flags*"]);
+        crate::core::document::apply::apply_field_edit(&mut tag, &path, &((1u64 << 3) | (1 << 9)).to_string()).unwrap();
+        let (raw, options) = render_method_flags_schema(&tag, &path).unwrap();
+        let labels: Vec<&str> = options.iter().map(|option| option.label.as_str()).collect();
+        assert!(labels.contains(&"never render for shields") && labels.contains(&"only render for shields"), "{labels:?}");
+        assert_eq!(raw, (1 << 3) | (1 << 9), "the unnamed bit 9 is part of the mask a toggle writes back");
+
+        let sort = render_method_existing_field_path(&tag, &prefix, &["sort layer", "sort layer*"]);
+        crate::core::document::apply::apply_field_edit(&mut tag, &sort, "3").unwrap();
+        let (index, names) = render_method_sort_layer_schema(&tag, &sort).unwrap();
+        assert_eq!(names[index], "post-pass");
+    }
+
+    /// The raw-field fallback names the step that failed, not always the
+    /// definition.
+    #[test]
+    fn the_fallback_note_names_why_the_grid_did_not_build() {
+        let defs = crate::core::test_kits::definitions();
+        let mut tag = TagFile::new(defs.join("haloreach_mcc/shader.json")).unwrap();
+        assert!(shader_editor_model_failure(&tag, None).contains("no editing kit"));
+        let root = std::env::temp_dir().join(format!("baboon-shader-fallback-{}", std::process::id()));
+        let source = TagSource::LooseFolder {
+            root,
+            game: Some(crate::core::game::GameId::HaloReach),
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+        };
+        assert!(shader_editor_model_failure(&tag, Some(&source)).contains("names no render method definition"));
+        let path = append_field_path(&render_method_edit_prefix(&tag), "definition");
+        crate::core::document::apply::apply_field_edit_in_game(
+            &mut tag,
+            &path,
+            "shaders\\missing.render_method_definition",
+            Some(crate::core::game::GameId::HaloReach),
+        )
+        .unwrap();
+        let why = shader_editor_model_failure(&tag, Some(&source));
+        assert!(why.contains("shaders\\missing") && why.contains("did not load"), "{why}");
+    }
 
     /// End to end against the shipped H3 tags: create a bool parameter the way the
     /// grid's "Override Default" does, and read back what landed.

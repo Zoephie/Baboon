@@ -127,12 +127,14 @@ fn flatten(
                 push(Row::Group { group, label: &label }, None, None, false, Some(label.clone()));
                 flatten(&group.children, side, &label, view, path, rows);
             }
-            DiffNode::Entry(entry) => match (side, entry.only_side()) {
+            // `side` is the column an opened entry is shown in, already
+            // swapped when the view is.
+            DiffNode::Entry(entry) => match (side, entry.only_side_shown(view.swapped)) {
                 // An added or removed entry, or one in the blocks of an
                 // opened one: a row that opens. Inside an opened entry, one
                 // alone in its block starts open.
                 (Some(_), _) | (None, Some(_)) => {
-                    let only = side.or(entry.only_side());
+                    let only = side.or(entry.only_side_shown(view.swapped));
                     let lone = side.is_some() && lone;
                     let open = view.is_open(entry.id, lone);
                     push(Row::Entry { entry, side: only, toggle: Some(open), lone }, only, Some(open), lone, None);
@@ -358,6 +360,9 @@ fn paint_fitted(
 struct Painting<'a> {
     ui: &'a Ui,
     game: Option<GameId>,
+    /// The comparison is read the other way round: its after side on the
+    /// left.
+    swapped: bool,
     /// The view's own id, so two views' rows never share one.
     id: egui::Id,
 }
@@ -459,7 +464,7 @@ impl Painting<'_> {
     fn group(&self, rect: egui::Rect, group: &DiffGroup, label: &str, index: usize) {
         let painter = self.painter();
         painter.rect_filled(rect, 0.0, foundation_block_bar());
-        let counts = group.counts.map(entry_counts_text);
+        let counts = group.counts_shown(self.swapped).map(entry_counts_text);
         let counts_width = counts
             .as_ref()
             .map_or(0.0, |counts| measure(painter, counts, &FontId::proportional(12.0)) + 12.0);
@@ -504,10 +509,10 @@ impl Painting<'_> {
         match side {
             None => {
                 painter.rect_filled(rect, 0.0, foundation_group_bg());
-                let (Some(before), Some(after)) = (&entry.before, &entry.after) else {
+                let (Some(before), Some(after)) = entry.sides(self.swapped) else {
                     return false;
                 };
-                match entry.moved_by() {
+                match entry.moved_by_shown(self.swapped) {
                     Some(by) => {
                         for (column, label) in [(columns.before, before), (columns.after, after)] {
                             let inner = column.shrink2(Vec2::new(4.0, 0.0));
@@ -558,9 +563,10 @@ impl Painting<'_> {
                 }
             }
             Some(side) => {
+                let (left, right) = entry.sides(self.swapped);
                 let label = match side {
-                    DiffSide::Before => entry.before.as_ref(),
-                    DiffSide::After => entry.after.as_ref(),
+                    DiffSide::Before => left,
+                    DiffSide::After => right,
                 };
                 let Some(label) = label else {
                     return false;
@@ -577,7 +583,7 @@ impl Painting<'_> {
                         .interact(rect, self.id.with(("diff_entry", entry.id)), Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
                     clicked = response.clicked();
-                    let summary = one_sided_entry_text(entry);
+                    let summary = one_sided_entry_text(entry, self.swapped);
                     let gap_column = columns.side(other(side)).shrink2(Vec2::new(4.0, 0.0));
                     paint_fitted(
                         painter,
@@ -642,9 +648,12 @@ impl Painting<'_> {
         let columns = Columns::of(rect);
         let height = flag_panel_height(field.flags.len(), false);
         for side in [DiffSide::Before, DiffSide::After] {
-            let state = |flag: &super::FlagChange| match side {
-                DiffSide::Before => flag.before,
-                DiffSide::After => flag.after,
+            let state = |flag: &super::FlagChange| {
+                let (left, right) = flag.sides(self.swapped);
+                match side {
+                    DiffSide::Before => left,
+                    DiffSide::After => right,
+                }
             };
             if !field.flags.iter().any(|flag| state(flag).is_some()) {
                 continue;
@@ -681,7 +690,8 @@ impl Painting<'_> {
     fn field(&self, rect: egui::Rect, field: &DiffField, index: usize) {
         let painter = self.painter();
         let columns = Columns::of(rect);
-        let one_side = match (&field.before, &field.after) {
+        let (left, right) = field.sides(self.swapped);
+        let one_side = match (left, right) {
             (None, Some(_)) => Some(DiffSide::After),
             (Some(_), None) => Some(DiffSide::Before),
             _ => None,
@@ -733,14 +743,14 @@ impl Painting<'_> {
                 Vec2::new(column.width(), BOX_HEIGHT),
             )
         };
-        if let Some(before) = &field.before {
+        if let Some(before) = left {
             self.value_box(box_for(columns.before), before, (index, 0));
         }
-        if let Some(after) = &field.after {
+        if let Some(after) = right {
             self.value_box(box_for(columns.after), after, (index, 1));
         }
         let diff_rect = box_for(columns.diff);
-        if let (Some(before), Some(after)) = (&field.before, &field.after)
+        if let (Some(before), Some(after)) = (left, right)
             && let Some((direction, change)) = numeric_change(&before.text(), &after.text())
         {
             let color = if direction == Ordering::Greater {
@@ -785,7 +795,7 @@ pub(in crate::app) fn diff_menu(
     before_label: &str,
     after_label: &str,
 ) {
-    let tree = results.shown(view.swapped);
+    let tree = &*results.tree;
     view.follow(tree);
     right_aligned_icon_menu_button(ui, ButtonIcon::Other, "Comparison options", 200.0, |ui| {
         style_list_menu(ui);
@@ -820,7 +830,7 @@ pub(in crate::app) fn diff_menu(
             .clicked()
         {
             let (left, right) = sides(view.swapped, before_label, after_label);
-            ui.copy_text(tree.copy_text(left, right));
+            ui.copy_text(tree.copy_text_shown(view.swapped, left, right));
             close_menu(ui);
         }
     });
@@ -842,14 +852,15 @@ pub(in crate::app) fn draw_diff(
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     max_height: Option<f32>,
 ) {
-    let tree = results.shown(view.swapped);
+    let tree = &*results.tree;
+    let swapped = view.swapped;
     view.follow(tree);
     if tree.is_empty() {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.add_space(SIDE_PAD);
             ui.label(
-                RichText::new(match tree.whole_tag {
+                RichText::new(match tree.whole_tag_shown(swapped) {
                     Some(DiffSide::After) => "A new tag, with nothing in it yet.",
                     Some(DiffSide::Before) => "A removed tag, which held nothing.",
                     None => "No differences.",
@@ -871,12 +882,12 @@ pub(in crate::app) fn draw_diff(
         (rect, response)
     };
     let (header, _) = claim(ui, HEADER_HEIGHT);
-    Painting { ui, game, id }.header(header, left, right);
+    Painting { ui, game, swapped, id }.header(header, left, right);
 
     let layout = row_layout(tree, view, id.with("row_layout"), ui.ctx());
     let bottoms = &layout.bottoms;
     let total = bottoms.last().copied().unwrap_or(0.0);
-    let notice = tree.whole_tag.map(|side| match side {
+    let notice = tree.whole_tag_shown(swapped).map(|side| match side {
         DiffSide::After => format!("A new tag, only in {right}: everything in it is listed."),
         DiffSide::Before => format!("Only in {left}: everything in it is listed."),
     });
@@ -906,7 +917,7 @@ pub(in crate::app) fn draw_diff(
         }
         let (area, _) = claim(ui, total);
         let visible = ui.clip_rect();
-        let painting = Painting { ui, game, id };
+        let painting = Painting { ui, game, swapped, id };
         // The rows in view, the first reaching into it to the last
         // starting in it: rows' bottoms only grow. Only those are drawn,
         // and the walk stops after the last.
@@ -959,6 +970,29 @@ mod tests {
 
     fn group(label: &str, children: Vec<DiffNode>) -> DiffNode {
         DiffNode::Group(DiffGroup { label: label.to_owned(), counts: None, children })
+    }
+
+    /// A swapped view reads the one tree the other way round: an added
+    /// entry is laid out in the left column, with nothing copied.
+    #[test]
+    fn a_swapped_view_lays_an_added_entry_out_in_the_left_column() {
+        let tree = DiffTree {
+            nodes: vec![DiffNode::Entry(DiffEntry {
+                id: 1,
+                before: None,
+                after: Some(EntrySide { index: 0, label: "0.".to_owned(), named_by_path: false }),
+                moved: false,
+                fields: 1,
+                children: Vec::new(),
+            })],
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let side = |view: &DiffViewState| row_layout(&tree, view, egui::Id::unique("swap"), &ctx).rows[0].side;
+        let mut view = DiffViewState::default();
+        assert_eq!(side(&view), Some(DiffSide::After));
+        view.swapped = true;
+        assert_eq!(side(&view), Some(DiffSide::Before));
     }
 
     /// The layout keeps the rows themselves, not only their heights: each

@@ -44,11 +44,13 @@ pub(in crate::app) fn draw_material_tag(
                 // too, so a definition that does not load is not retried
                 // every frame.
                 let memo = egui::Id::unique(("shader_editor_model", document_revision.0));
+                // A failed build keeps the reason with it, read once, for the
+                // fallback's note.
                 let cached = ui.ctx().data(|data| {
-                    data.get_temp::<((u64, u64, u64, u64), Option<Arc<ShaderEditorModel>>)>(memo)
+                    data.get_temp::<((u64, u64, u64, u64), Option<Arc<ShaderEditorModel>>, Option<Arc<str>>)>(memo)
                 });
-                let model = match cached {
-                    Some((revision, model)) if revision == document_revision => model,
+                let (model, failure) = match cached {
+                    Some((revision, model, failure)) if revision == document_revision => (model, failure),
                     _ => {
                         let model =
                             build_material_tag_editor_model(tag, entry.group_tag, source, h2_templates)
@@ -67,10 +69,12 @@ pub(in crate::app) fn draw_material_tag(
                                 .map(Arc::new);
                         #[cfg(test)]
                         SHADER_MODELS_BUILT.with(|built| built.set(built.get() + 1));
+                        let failure = (model.is_none() && !is_material)
+                            .then(|| Arc::<str>::from(shader_editor_model_failure(tag, source)));
                         ui.ctx().data_mut(|data| {
-                            data.insert_temp(memo, (document_revision, model.clone()))
+                            data.insert_temp(memo, (document_revision, model.clone(), failure.clone()))
                         });
-                        model
+                        (model, failure)
                     }
                 };
                 if let Some(model) = model {
@@ -93,424 +97,25 @@ pub(in crate::app) fn draw_material_tag(
                 let why = if is_material {
                     "Material editor unavailable — this material's fields could not be read. \
                      Showing raw fields."
+                        .to_owned()
                 } else {
-                    "Shader editor unavailable — the render method definition this shader \
-                     names did not load or parse. Showing raw fields."
+                    format!(
+                        "Shader editor unavailable — {}. Showing raw fields.",
+                        failure.as_deref().unwrap_or("the shader grid could not be built")
+                    )
                 };
                 ui.label(RichText::new(why).color(subtle_dark()));
                 ui.add_space(4.0);
                 draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
                 return;
             }
+            // A shader-like tag without a grid of its own (Halo 4's
+            // `material_shader`) is edited in the standard field tree, under
+            // a summary of its template; like every tag, it stays editable.
             draw_material_template_summary(ui, tag, names, color_popup);
             ui.add_space(2.0);
-            draw_material_struct_fields(
-                ui,
-                tag.root(),
-                names,
-                0,
-                color_popup,
-                function_popup,
-                expert_mode,
-            );
+            draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
         });
-}
-
-pub(in crate::app) fn draw_material_struct_fields(
-    ui: &mut Ui,
-    tag_struct: TagStruct<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    color_popup: &mut Option<MaterialColorPopup>,
-    function_popup: &mut Option<FunctionPopup>,
-    expert_mode: bool,
-) {
-    for field in tag_struct.fields() {
-        draw_material_field(
-            ui,
-            field,
-            names,
-            depth,
-            color_popup,
-            function_popup,
-            expert_mode,
-        );
-    }
-}
-
-pub(in crate::app) fn draw_material_field(
-    ui: &mut Ui,
-    field: TagField<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    color_popup: &mut Option<MaterialColorPopup>,
-    function_popup: &mut Option<FunctionPopup>,
-    expert_mode: bool,
-) {
-    let key = clean_field_key(field.name());
-    if is_shader_template_reference_key(&key) {
-        return;
-    }
-
-    if let Some(function) = field.as_function() {
-        draw_material_function_value_row(ui, field.name(), &function, depth, function_popup);
-        return;
-    }
-    if let Some(value) = field.value() {
-        if is_hidden_value(&value) {
-            return;
-        }
-        let formatted = format_value(names, &value, false);
-        let color = color_popup_for_value(field.name(), &value, &formatted);
-        draw_material_value_row(
-            ui,
-            field.name(),
-            &formatted,
-            material_row_tint(&value),
-            material_value_kind(&value),
-            depth,
-            color,
-            color_popup,
-        );
-        return;
-    }
-
-    if let Some(nested) = field.as_struct() {
-        egui::CollapsingHeader::new(material_section_text(clean_field_name(field.name())))
-            .default_open(depth == 0)
-            .show(ui, |ui| {
-                draw_material_struct_fields(
-                    ui,
-                    nested,
-                    names,
-                    depth + 1,
-                    color_popup,
-                    function_popup,
-                    expert_mode,
-                )
-            });
-    } else if let Some(block) = field.as_block() {
-        if block.is_empty() {
-            return;
-        }
-        if is_material_parameters_field(field.name()) {
-            draw_material_parameters_block(ui, block, names, depth, color_popup, function_popup);
-            return;
-        }
-        egui::CollapsingHeader::new(material_section_text(format!(
-            "{}  [{} elements]",
-            clean_field_name(field.name()),
-            block.len()
-        )))
-        .default_open(depth == 0 || is_priority_section(field.name()))
-        .show(ui, |ui| {
-            for (index, element) in block.iter().enumerate() {
-                egui::CollapsingHeader::new(material_section_text(format!(
-                    "[{index}] {}",
-                    element.name()
-                )))
-                .default_open(index == 0 && is_priority_section(field.name()))
-                .show(ui, |ui| {
-                    draw_material_struct_fields(
-                        ui,
-                        element,
-                        names,
-                        depth + 1,
-                        color_popup,
-                        function_popup,
-                        expert_mode,
-                    )
-                });
-            }
-        });
-    } else if let Some(array) = field.as_array() {
-        if array.is_empty() {
-            return;
-        }
-        egui::CollapsingHeader::new(material_section_text(format!(
-            "{}  [{} elements]",
-            clean_field_name(field.name()),
-            array.len()
-        )))
-        .default_open(depth == 0)
-        .show(ui, |ui| {
-            for (index, element) in array.iter().enumerate() {
-                egui::CollapsingHeader::new(material_section_text(format!(
-                    "[{index}] {}",
-                    element.name()
-                )))
-                .show(ui, |ui| {
-                    draw_material_struct_fields(
-                        ui,
-                        element,
-                        names,
-                        depth + 1,
-                        color_popup,
-                        function_popup,
-                        expert_mode,
-                    )
-                });
-            }
-        });
-    } else if let Some(resource) = field.as_resource() {
-        draw_material_resource(
-            ui,
-            field.name(),
-            resource,
-            names,
-            depth,
-            color_popup,
-            function_popup,
-            expert_mode,
-        );
-    }
-}
-
-pub(in crate::app) fn draw_material_resource(
-    ui: &mut Ui,
-    name: &str,
-    resource: TagResource<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    color_popup: &mut Option<MaterialColorPopup>,
-    function_popup: &mut Option<FunctionPopup>,
-    expert_mode: bool,
-) {
-    let kind = match resource.kind() {
-        TagResourceKind::Null => "null",
-        TagResourceKind::Exploded => "exploded",
-        TagResourceKind::Xsync => "xsync",
-    };
-    egui::CollapsingHeader::new(material_section_text(format!(
-        "{}  ({kind})",
-        clean_field_name(name)
-    )))
-    .show(ui, |ui| {
-        draw_material_value_row(
-            ui,
-            "inline bytes",
-            &hex_bytes(resource.inline_bytes()),
-            material_editor_data_row(),
-            "value",
-            depth + 1,
-            None,
-            color_popup,
-        );
-        if let Some(payload) = resource.exploded_payload() {
-            draw_material_value_row(
-                ui,
-                "exploded payload",
-                &format!("{} bytes", payload.len()),
-                material_editor_data_row(),
-                "value",
-                depth + 1,
-                None,
-                color_popup,
-            );
-        }
-        if let Some(payload) = resource.xsync_payload() {
-            draw_material_value_row(
-                ui,
-                "xsync payload",
-                &format!("{} bytes", payload.len()),
-                material_editor_data_row(),
-                "value",
-                depth + 1,
-                None,
-                color_popup,
-            );
-        }
-        if let Some(nested) = resource.as_struct() {
-            draw_material_struct_fields(
-                ui,
-                nested,
-                names,
-                depth + 1,
-                color_popup,
-                function_popup,
-                expert_mode,
-            );
-        }
-    });
-}
-
-pub(in crate::app) fn draw_material_value_row(
-    ui: &mut Ui,
-    name: &str,
-    value: &str,
-    fill: Color32,
-    value_kind: &str,
-    depth: usize,
-    color: Option<MaterialColorPopup>,
-    color_popup: &mut Option<MaterialColorPopup>,
-) {
-    let available = ui.available_width().max(520.0);
-    let label_width = (210.0 - (depth as f32 * 10.0)).clamp(150.0, 210.0);
-    let value_width = (available - label_width - 30.0).max(220.0);
-    let height = 28.0;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(available, height), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, fill);
-    ui.painter().line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0_f32, material_editor_grid()),
-    );
-
-    let label_rect = egui::Rect::from_min_size(
-        rect.left_top() + Vec2::new(8.0 + depth as f32 * 10.0, 0.0),
-        Vec2::new(label_width, height),
-    );
-    ui.painter().text(
-        label_rect.left_center(),
-        Align2::LEFT_CENTER,
-        clean_field_name(name),
-        FontId::proportional(13.0),
-        material_editor_text(),
-    );
-
-    let value_rect = egui::Rect::from_min_size(
-        label_rect.right_top() + Vec2::new(8.0, 4.0),
-        Vec2::new(value_width.min(560.0), height - 8.0),
-    );
-    let (value_fill, value_text) = if value_kind == "default" {
-        (material_editor_box(), material_editor_muted_text())
-    } else {
-        (Color32::WHITE, material_editor_text())
-    };
-    ui.painter().rect_filled(value_rect, 0.0, value_fill);
-    ui.painter().rect_stroke(
-        value_rect,
-        0.0,
-        Stroke::new(1.0_f32, material_editor_input_edge()),
-        egui::StrokeKind::Inside,
-    );
-    let text_offset = if let Some(color) = color {
-        let swatch_size = (value_rect.height() - 4.0).max(12.0);
-        let swatch_rect = egui::Rect::from_min_size(
-            value_rect.left_top() + Vec2::new(4.0, 2.0),
-            Vec2::splat(swatch_size),
-        );
-        ui.painter().rect_filled(swatch_rect, 0.0, color.color32());
-        ui.painter().rect_stroke(
-            swatch_rect,
-            0.0,
-            Stroke::new(1.0_f32, material_editor_input_edge()),
-            egui::StrokeKind::Middle,
-        );
-        let swatch_response = ui
-            .interact(
-                swatch_rect,
-                ui.make_persistent_id(format!("material_color:{name}:{value}")),
-                Sense::click(),
-            )
-            .on_hover_text("Click to show Foundation color values");
-        if swatch_response.clicked() {
-            *color_popup = Some(color);
-        }
-        swatch_size + 12.0
-    } else {
-        0.0
-    };
-
-    ui.painter().text(
-        value_rect.left_center() + Vec2::new(6.0 + text_offset, 0.0),
-        Align2::LEFT_CENTER,
-        truncate_for_cell(value, value_rect.width() - text_offset),
-        FontId::monospace(12.5),
-        value_text,
-    );
-    if response.hovered() && value.len() > 40 {
-        response.on_hover_text(value);
-    }
-}
-
-pub(in crate::app) fn draw_material_function_value_row(
-    ui: &mut Ui,
-    name: &str,
-    function: &TagFunction,
-    depth: usize,
-    function_popup: &mut Option<FunctionPopup>,
-) {
-    let available = ui.available_width().max(520.0);
-    let label_width = (210.0 - (depth as f32 * 10.0)).clamp(150.0, 210.0);
-    let height = 34.0;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(available, height), Sense::click());
-    ui.painter()
-        .rect_filled(rect, 0.0, material_editor_function_row());
-    ui.painter().line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0_f32, material_editor_grid()),
-    );
-
-    let label_rect = egui::Rect::from_min_size(
-        rect.left_top() + Vec2::new(8.0 + depth as f32 * 10.0, 0.0),
-        Vec2::new(label_width, height),
-    );
-    ui.painter().text(
-        label_rect.left_center(),
-        Align2::LEFT_CENTER,
-        clean_field_name(name),
-        FontId::proportional(13.0),
-        material_editor_text(),
-    );
-
-    let function_rect = egui::Rect::from_min_max(
-        label_rect.right_top() + Vec2::new(8.0, 5.0),
-        rect.right_bottom() - Vec2::new(44.0, 5.0),
-    );
-    ui.painter().rect_filled(function_rect, 0.0, Color32::WHITE);
-    ui.painter().rect_stroke(
-        function_rect,
-        0.0,
-        Stroke::new(1.0_f32, material_editor_input_edge()),
-        egui::StrokeKind::Middle,
-    );
-    ui.painter().text(
-        function_rect.left_center() + Vec2::new(6.0, 0.0),
-        Align2::LEFT_CENTER,
-        truncate_for_cell(
-            &shader_function_grid_text(function),
-            function_rect.width() - 12.0,
-        ),
-        FontId::monospace(12.5),
-        material_editor_text(),
-    );
-
-    let button_rect = egui::Rect::from_min_size(
-        rect.right_top() + Vec2::new(-36.0, 5.0),
-        Vec2::new(30.0, height - 10.0),
-    );
-    ui.painter().rect_filled(button_rect, 0.0, Color32::WHITE);
-    ui.painter().rect_stroke(
-        button_rect,
-        0.0,
-        Stroke::new(1.0_f32, material_editor_input_edge()),
-        egui::StrokeKind::Middle,
-    );
-    ui.painter().text(
-        button_rect.center(),
-        Align2::CENTER_CENTER,
-        "f()",
-        FontId::proportional(12.0),
-        material_editor_text(),
-    );
-
-    if response.hovered() {
-        response
-            .clone()
-            .on_hover_text("Click to open function viewer");
-    }
-    if response.clicked() {
-        *function_popup = Some(FunctionPopup::new(
-            String::new(),
-            clean_field_name(name),
-            FunctionView::from_function(function.clone()),
-            false,
-        ));
-    }
-}
-
-pub(in crate::app) fn material_section_text(text: String) -> RichText {
-    RichText::new(text).color(material_editor_text()).strong()
 }
 
 pub(in crate::app) fn clean_field_name(name: &str) -> String {
@@ -558,71 +163,12 @@ pub(in crate::app) fn is_material_parameters_field(name: &str) -> bool {
     )
 }
 
-pub(in crate::app) fn is_material_parameter_metadata(key: &str) -> bool {
-    key.starts_with("parameter name")
-        || key.starts_with("parameter type")
-        || key.starts_with("parameter index")
-        || key.starts_with("display ")
-        || key.starts_with("register ")
-}
-
-pub(in crate::app) fn material_parameter_field_matches_type(key: &str, parameter_type: &str) -> bool {
-    if parameter_type.contains("bitmap") {
-        return key == "bitmap" || key == "bitmap path";
-    }
-    if parameter_type.contains("color") {
-        return key == "color";
-    }
-    if parameter_type.contains("real") || parameter_type.contains("scalar") {
-        return key == "real";
-    }
-    if parameter_type.contains("vector") {
-        return key == "vector";
-    }
-    if parameter_type.contains("int") || parameter_type.contains("bool") {
-        return key == "int/bool";
-    }
-
-    matches!(
-        key,
-        "bitmap" | "bitmap path" | "color" | "real" | "vector" | "int/bool"
-    )
-}
-
-pub(in crate::app) fn material_parameter_value_priority(key: &str) -> u8 {
-    match key {
-        "bitmap" => 0,
-        "bitmap path" => 1,
-        "color" => 2,
-        "real" => 3,
-        "vector" => 4,
-        "int/bool" => 5,
-        _ => 9,
-    }
-}
-
-pub(in crate::app) fn should_skip_material_parameter_value(key: &str, value: &str) -> bool {
-    if matches!(key, "bitmap" | "bitmap path") {
-        return is_none_like_value(value);
-    }
-    false
-}
-
 pub(in crate::app) fn is_none_like_value(value: &str) -> bool {
     matches!(value.trim(), "" | "NONE" | "\"NONE\"")
 }
 
 pub(in crate::app) fn trim_formatted_value(value: &str) -> String {
     value.trim().trim_matches('"').to_owned()
-}
-
-pub(in crate::app) fn enum_display_name(value: &str) -> Option<String> {
-    let start = value.find('(')?;
-    let end = value.rfind(')')?;
-    if start >= end {
-        return None;
-    }
-    Some(value[start + 1..end].trim().to_owned())
 }
 
 pub(in crate::app) fn float_channel_to_u8(value: f32) -> u8 {
@@ -744,58 +290,6 @@ pub(in crate::app) fn is_shader_tag(entry: &TagEntry, groups: &GroupHierarchy) -
 /// Halo 2's shader group, the one its classic shader editor reads.
 pub(in crate::app) fn is_h2ek_shader_family_group(group_tag: u32) -> bool {
     group_tag == u32::from_be_bytes(*b"shad")
-}
-
-pub(in crate::app) fn material_row_tint(value: &TagFieldData) -> Color32 {
-    match value {
-        TagFieldData::Data(_) | TagFieldData::ApiInterop(_) | TagFieldData::Custom(_) => {
-            material_data_row()
-        }
-        TagFieldData::RealRgbColor(_)
-        | TagFieldData::RealArgbColor(_)
-        | TagFieldData::RealHsvColor(_)
-        | TagFieldData::RealAhsvColor(_)
-        | TagFieldData::RgbColor(_)
-        | TagFieldData::ArgbColor(_)
-        | TagFieldData::Real(_)
-        | TagFieldData::RealSlider(_)
-        | TagFieldData::RealFraction(_)
-        | TagFieldData::Angle(_)
-        | TagFieldData::CharInteger(_)
-        | TagFieldData::ShortInteger(_)
-        | TagFieldData::LongInteger(_)
-        | TagFieldData::Int64Integer(_)
-        | TagFieldData::ByteInteger(_)
-        | TagFieldData::WordInteger(_)
-        | TagFieldData::DwordInteger(_)
-        | TagFieldData::QwordInteger(_)
-        | TagFieldData::Point2d(_)
-        | TagFieldData::Rectangle2d(_)
-        | TagFieldData::RealPoint2d(_)
-        | TagFieldData::RealPoint3d(_)
-        | TagFieldData::RealVector2d(_)
-        | TagFieldData::RealVector3d(_)
-        | TagFieldData::RealQuaternion(_)
-        | TagFieldData::RealEulerAngles2d(_)
-        | TagFieldData::RealEulerAngles3d(_)
-        | TagFieldData::RealPlane2d(_)
-        | TagFieldData::RealPlane3d(_)
-        | TagFieldData::ShortIntegerBounds(_)
-        | TagFieldData::AngleBounds(_)
-        | TagFieldData::RealBounds(_)
-        | TagFieldData::FractionBounds(_) => material_numeric_row(),
-        _ => material_ref_row(),
-    }
-}
-
-pub(in crate::app) fn material_value_kind(value: &TagFieldData) -> &'static str {
-    match value {
-        TagFieldData::StringId(s) | TagFieldData::OldStringId(s) if s.string.is_empty() => {
-            "default"
-        }
-        TagFieldData::TagReference(r) if r.group_tag_and_name.is_none() => "default",
-        _ => "value",
-    }
 }
 
 #[cfg(test)]
@@ -1034,13 +528,13 @@ mod tests {
         }
         assert_eq!(SHADER_MODELS_BUILT.with(std::cell::Cell::get), 1);
         let memo = ctx.data(|data| {
-            data.get_temp::<((u64, u64, u64, u64), Option<Arc<ShaderEditorModel>>)>(egui::Id::unique((
+            data.get_temp::<((u64, u64, u64, u64), Option<Arc<ShaderEditorModel>>, Option<Arc<str>>)>(egui::Id::unique((
                 "shader_editor_model",
                 7u64,
             )))
         });
         assert!(
-            memo.is_some_and(|(_, model)| model.is_some()),
+            memo.is_some_and(|(_, model, _)| model.is_some()),
             "the grid was drawn"
         );
         draw((7, 2, 0, 0));

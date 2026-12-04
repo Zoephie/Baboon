@@ -12,7 +12,7 @@ pub(in crate::app) enum StringFormat { Text, Csv }
 pub(in crate::app) enum StringMethod { Baboon, Tool }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::app) enum StringDestination { Kit, Custom }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(in crate::app) struct StringTransferOptions {
     pub format: StringFormat,
     pub mode: Option<ImportMode>,

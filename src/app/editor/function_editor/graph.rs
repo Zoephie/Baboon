@@ -476,6 +476,16 @@ pub(super) fn draw_foundation_graph_with_preview(
             };
             Some(overlapping[index])
         };
+        // A right-click on a point selects it, so the menu's "Delete point"
+        // removes the point that was clicked, not the one selected before.
+        if response.secondary_clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+            && let Some((graph, point, distance)) = nearest(pos)
+            && distance <= 13.0
+        {
+            *selected_graph = graph;
+            *selected_point = point;
+        }
         if let Some(pos) = response.interact_pointer_pos() {
             if response.drag_started() || response.clicked() {
                 // Pick where the button went down: egui reports the drag only
@@ -1010,7 +1020,59 @@ fn draw_function_output_preview(
     rect: egui::Rect,
     function: &TagFunction,
 ) {
-    let pixels_per_point = painter.ctx().pixels_per_point();
+    painter.add(egui::Shape::mesh(function_output_preview_mesh(painter.ctx(), rect, function)));
+}
+
+/// The few output preview strips drawn most recently, keyed by what they
+/// show: the function's bytes, the strip's rect and the scale. Each strip
+/// evaluates the function tens of thousands of times, and it is drawn on
+/// every repaint (every pointer move over the editor) while the function
+/// itself changes only on an edit.
+#[derive(Clone, Default)]
+struct OutputPreviewMeshes(Vec<(u64, std::sync::Arc<egui::Mesh>)>);
+
+/// How many strips [`OutputPreviewMeshes`] keeps: one per function editor
+/// open at once is the most a frame draws.
+const OUTPUT_PREVIEW_MESHES_KEPT: usize = 4;
+
+/// The output preview strip for `function` in `rect`, built only when the
+/// function, the rect or the scale differs from a strip drawn recently.
+fn function_output_preview_mesh(
+    ctx: &egui::Context,
+    rect: egui::Rect,
+    function: &TagFunction,
+) -> std::sync::Arc<egui::Mesh> {
+    use std::hash::{Hash, Hasher};
+    let pixels_per_point = ctx.pixels_per_point();
+    let key = {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        function.to_bytes().hash(&mut hasher);
+        [rect.min.x, rect.min.y, rect.max.x, rect.max.y, pixels_per_point].map(f32::to_bits).hash(&mut hasher);
+        hasher.finish()
+    };
+    let id = egui::Id::unique("function_output_preview_meshes");
+    let cached = ctx.data(|data| {
+        data.get_temp::<OutputPreviewMeshes>(id)
+            .and_then(|meshes| meshes.0.iter().find(|(stored, _)| *stored == key).map(|(_, mesh)| mesh.clone()))
+    });
+    if let Some(mesh) = cached {
+        return mesh;
+    }
+    let mesh = std::sync::Arc::new(build_function_output_preview_mesh(rect, pixels_per_point, function));
+    ctx.data_mut(|data| {
+        let meshes = data.get_temp_mut_or_default::<OutputPreviewMeshes>(id);
+        meshes.0.retain(|(stored, _)| *stored != key);
+        meshes.0.insert(0, (key, mesh.clone()));
+        meshes.0.truncate(OUTPUT_PREVIEW_MESHES_KEPT);
+    });
+    mesh
+}
+
+fn build_function_output_preview_mesh(
+    rect: egui::Rect,
+    pixels_per_point: f32,
+    function: &TagFunction,
+) -> egui::Mesh {
     let columns = (rect.width() * pixels_per_point).ceil().clamp(128.0, 4096.0) as u32;
     let rows = if function.is_ranged() {
         (rect.height() * pixels_per_point).ceil().clamp(1.0, 64.0) as u32
@@ -1051,7 +1113,7 @@ fn draw_function_output_preview(
             mesh.add_triangle(start, next_row + 1, next_row);
         }
     }
-    painter.add(egui::Shape::mesh(mesh));
+    mesh
 }
 
 /// The engine stores color stops at non-contiguous slots in the header
@@ -1647,6 +1709,150 @@ mod tests {
             hit_function_segment(&editor, screen((0.25, 0.1)), &screen),
             None
         );
+    }
+
+    #[test]
+    fn the_output_preview_strip_is_built_once_until_the_function_changes() {
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), Vec2::new(300.0, 32.0));
+        let mut editor =
+            TagFunctionEditor::parse(&decode_hex(&constant_function_hex(0.25)).unwrap()).unwrap();
+        let first = function_output_preview_mesh(&ctx, rect, editor.function());
+        let again = function_output_preview_mesh(&ctx, rect, editor.function());
+        assert!(std::sync::Arc::ptr_eq(&first, &again), "an unchanged function reuses its strip");
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
+        let edited = function_output_preview_mesh(&ctx, rect, editor.function());
+        assert!(!std::sync::Arc::ptr_eq(&first, &edited), "an edit rebuilds it");
+        let moved = function_output_preview_mesh(&ctx, rect.translate(Vec2::new(0.0, 5.0)), editor.function());
+        assert!(!std::sync::Arc::ptr_eq(&edited, &moved), "so does a move");
+        assert_eq!(moved.vertices[0].pos.y, edited.vertices[0].pos.y + 5.0);
+    }
+
+    /// One frame of the graph, keeping the selected graph and point across
+    /// frames as the editor that owns them does.
+    fn graph_frame_keeping_selection(
+        ctx: &egui::Context,
+        editor: &mut TagFunctionEditor,
+        view: &mut FunctionGraphView,
+        selection: &mut (usize, usize),
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        crate::app::run_ui_test(
+            ctx,
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                ..Default::default()
+            },
+            |_| {
+                egui::Area::new(egui::Id::unique("graph_selection_test"))
+                    .fixed_pos(egui::Pos2::ZERO)
+                    .show(ctx, |ui| {
+                        let (graph, point) = &mut *selection;
+                        draw_foundation_graph_with_view(ui, editor, true, graph, point, view);
+                    });
+            },
+        )
+    }
+
+    /// Right-click `at`, then click the menu item labelled `item`.
+    fn graph_menu_item_at(
+        ctx: &egui::Context,
+        editor: &mut TagFunctionEditor,
+        view: &mut FunctionGraphView,
+        selection: &mut (usize, usize),
+        at: egui::Pos2,
+        item: &str,
+    ) {
+        let frame = |events, editor: &mut TagFunctionEditor, view: &mut FunctionGraphView, selection: &mut (usize, usize)| {
+            graph_frame_keeping_selection(ctx, editor, view, selection, events)
+        };
+        frame(vec![], editor, view, selection);
+        frame(vec![egui::Event::PointerMoved(at)], editor, view, selection);
+        for pressed in [true, false] {
+            frame(
+                vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE }],
+                editor,
+                view,
+                selection,
+            );
+        }
+        let output = frame(vec![], editor, view, selection);
+        let button = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == item => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()).center())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the menu offers {item}"));
+        frame(vec![egui::Event::PointerMoved(button)], editor, view, selection);
+        for pressed in [true, false] {
+            frame(
+                vec![egui::Event::PointerButton { pos: button, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }],
+                editor,
+                view,
+                selection,
+            );
+        }
+    }
+
+    fn graph_xs(editor: &TagFunctionEditor) -> Vec<f32> {
+        (0..editor.curve_control_point_count(0).unwrap_or(0))
+            .filter_map(|point| editor.curve_control_point(0, point))
+            .map(|(x, _)| x)
+            .collect()
+    }
+
+    #[test]
+    fn delete_point_from_the_menu_removes_the_point_that_was_right_clicked() {
+        let ctx = egui::Context::default();
+        let mut editor =
+            TagFunctionEditor::parse(&decode_hex(&constant_function_hex(0.0)).unwrap()).unwrap();
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
+        editor.insert_curve_point(0, 0.25).unwrap();
+        editor.insert_curve_point(0, 0.75).unwrap();
+        let index_at = |editor: &TagFunctionEditor, wanted: f32| {
+            (0..editor.curve_control_point_count(0).unwrap_or(0))
+                .find(|&point| editor.curve_control_point(0, point).is_some_and(|(x, _)| (x - wanted).abs() < 0.001))
+                .expect("a point there")
+        };
+        let selected = index_at(&editor, 0.25);
+        let (_, y) = editor.curve_control_point(0, index_at(&editor, 0.75)).unwrap();
+        let mut view = FunctionGraphView::default();
+        let plot = egui::Rect::from_min_size(egui::Pos2::ZERO, FUNCTION_GRAPH_SIZE)
+            .shrink2(FUNCTION_PLOT_INSET);
+        let target = egui::pos2(
+            egui::lerp(plot.left()..=plot.right(), 0.75),
+            egui::lerp(plot.bottom()..=plot.top(), y),
+        );
+        // The point at 0.25 is selected; the one at 0.75 is right-clicked.
+        let mut selection = (0, selected);
+        graph_menu_item_at(&ctx, &mut editor, &mut view, &mut selection, target, "Delete point");
+        let xs = graph_xs(&editor);
+        assert!(xs.iter().any(|x| (x - 0.25).abs() < 0.001), "the selected point stays: {xs:?}");
+        assert!(!xs.iter().any(|x| (x - 0.75).abs() < 0.001), "the clicked point goes: {xs:?}");
+    }
+
+    #[test]
+    fn add_point_from_the_menu_adds_it_where_the_graph_was_right_clicked() {
+        let ctx = egui::Context::default();
+        let mut editor =
+            TagFunctionEditor::parse(&decode_hex(&constant_function_hex(0.0)).unwrap()).unwrap();
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
+        let mut view = FunctionGraphView::default();
+        let plot = egui::Rect::from_min_size(egui::Pos2::ZERO, FUNCTION_GRAPH_SIZE)
+            .shrink2(FUNCTION_PLOT_INSET);
+        let target = egui::pos2(
+            egui::lerp(plot.left()..=plot.right(), 0.2),
+            egui::lerp(plot.bottom()..=plot.top(), 0.6),
+        );
+        let mut selection = (0, 0);
+        graph_menu_item_at(&ctx, &mut editor, &mut view, &mut selection, target, "Add point");
+        let xs = graph_xs(&editor);
+        assert!(xs.iter().any(|x| (x - 0.2).abs() < 0.01), "a point at the click, not the centre: {xs:?}");
     }
 
     #[test]

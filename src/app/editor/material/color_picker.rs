@@ -209,6 +209,11 @@ impl MaterialColorPopup {
         self.function_draft_color.as_ref().is_some_and(|write| write.inline.is_none())
     }
 
+    /// Whether OK rewrites a colour in a string list's text.
+    pub(in crate::app) fn writes_string_list_colour(&self) -> bool {
+        self.string_list_colour.is_some()
+    }
+
     pub(in crate::app) fn with_function_draft_color(
         mut self,
         target: FunctionDraftColorTarget,
@@ -395,14 +400,6 @@ pub(in crate::app) fn color_popup_for_value(
         _ if formatted.starts_with("sc#") => parse_sc_color(title, formatted),
         _ => None,
     }
-}
-
-pub(in crate::app) fn material_parameter_color_title(
-    element: TagStruct<'_>,
-    names: &TagNameIndex,
-    fallback: &str,
-) -> String {
-    material_parameter_name(element, names).unwrap_or_else(|| clean_field_name(fallback))
 }
 
 pub(in crate::app) fn parse_sc_color(title: &str, formatted: &str) -> Option<MaterialColorPopup> {

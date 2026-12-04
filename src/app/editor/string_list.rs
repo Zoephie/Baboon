@@ -150,6 +150,52 @@ struct WrapLayout {
 struct WrappedRows {
     layout: WrapLayout,
     heights: Vec<f32>,
+    /// Each entry's [`wrap_key`], in entry order: what its height was measured
+    /// from.
+    keys: Vec<u64>,
+}
+
+impl WrappedRows {
+    /// Whether these heights were measured at the same widths, font and scale,
+    /// so an entry whose text is unchanged keeps its height.
+    fn same_geometry(&self, layout: &WrapLayout) -> bool {
+        self.layout.widths == layout.widths
+            && self.layout.font == layout.font
+            && self.layout.pixels_per_point == layout.pixels_per_point
+    }
+}
+
+/// What one entry's wrapped height depends on besides the geometry: its shown
+/// text, and its id when the id column wraps too.
+fn wrap_key(text: &str, id: Option<&str>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    text.hash(&mut hasher);
+    id.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The wrapped heights for `layout`. An edit or a language switch changes the
+/// layout's revision, but at the same geometry only the entries whose text
+/// changed need laying out again: the rest keep the height measured from the
+/// same text, found by key so an insert or delete that shifts entries does
+/// not invalidate them. A width, font or scale change measures everything.
+fn wrapped_rows(
+    previous: Option<&WrappedRows>,
+    layout: WrapLayout,
+    keys: Vec<u64>,
+    mut measure: impl FnMut(usize) -> f32,
+) -> WrappedRows {
+    let known: std::collections::HashMap<u64, f32> = previous
+        .filter(|rows| rows.same_geometry(&layout))
+        .map(|rows| rows.keys.iter().copied().zip(rows.heights.iter().copied()).collect())
+        .unwrap_or_default();
+    let heights = keys
+        .iter()
+        .enumerate()
+        .map(|(index, key)| known.get(key).copied().unwrap_or_else(|| measure(index)))
+        .collect();
+    WrappedRows { layout, heights, keys }
 }
 
 struct StringDrop {
@@ -254,21 +300,32 @@ struct ListCache {
 /// `&U+XXXX`.
 pub(in crate::app) fn text_syntax(definitions_root: Option<&Path>, game: Option<GameId>) -> TextSyntax {
     use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, GameId), TextSyntax>>> = OnceLock::new();
+    // By game, then by definitions root: a hit compares paths in place, where
+    // a `(PathBuf, GameId)` key had to allocate a path on every call, hit or
+    // miss, from callers that ask once per frame.
+    static CACHE: OnceLock<Mutex<HashMap<GameId, Vec<(PathBuf, TextSyntax)>>>> = OnceLock::new();
     let Some(game) = game else {
         return TextSyntax::unknown();
     };
-    let root = definitions_root.map_or_else(crate::core::bundled::locate_definitions_root, Path::to_path_buf);
+    let bundled;
+    let root = match definitions_root {
+        Some(root) => root,
+        None => {
+            bundled = crate::core::bundled::locate_definitions_root();
+            bundled.as_path()
+        }
+    };
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache
-        .entry((root.clone(), game))
-        .or_insert_with(|| {
-            TextSyntax::load(root.join(game.as_str())).unwrap_or_else(|error| {
-                eprintln!("string text syntax for {}: {error}", game.as_str());
-                TextSyntax::unknown()
-            })
-        })
-        .clone()
+    let loaded = cache.entry(game).or_default();
+    if let Some((_, syntax)) = loaded.iter().find(|(loaded_root, _)| loaded_root == root) {
+        return syntax.clone();
+    }
+    let syntax = TextSyntax::load(root.join(game.as_str())).unwrap_or_else(|error| {
+        eprintln!("string text syntax for {}: {error}", game.as_str());
+        TextSyntax::unknown()
+    });
+    loaded.push((root.to_path_buf(), syntax.clone()));
+    syntax
 }
 
 pub(in crate::app) fn tag_text_syntax(definitions_root: Option<&Path>, game: Option<GameId>, key: &str) -> TextSyntax {
@@ -392,7 +449,7 @@ fn cached_list(
         return Some(cache.clone());
     }
     let visible = if let Some(matches) = &filter_key {
-        matches.iter().filter(|(key, _, _)| key == edit.tag_key)
+        matches.iter().filter(|(key, _, _)| *key == edit.tag_key)
             .filter_map(|(_, _, kind)| kind.string_row()).filter(|&index| index < list.entries.len())
             .collect::<BTreeSet<_>>().into_iter().collect()
     } else { (0..list.entries.len()).collect() };
@@ -940,19 +997,26 @@ fn draw_table_contents(
                     let first = 1 + usize::from(handles) + usize::from(checkboxes);
                     let text_width = layout.widths[first + usize::from(multilingual)];
                     let ui = body.ui_mut();
-                    let heights = list.entries.iter().map(|entry| {
-                        let text = entry.texts.get(language).and_then(Option::as_deref).unwrap_or_default();
-                        let shown = strings::format_shown(text, syntax);
-                        let mut job = highlighted_job(&shown, &strings::analyze(&shown, syntax), &[], &layout.font, &TokenColors::new());
+                    fn entry_text(entry: &StringEntry, language: usize) -> &str {
+                        entry.texts.get(language).and_then(Option::as_deref).unwrap_or_default()
+                    }
+                    let keys = list.entries.iter().map(|entry| wrap_key(entry_text(entry, language),
+                        multilingual.then(|| entry.id.as_deref().unwrap_or_default()))).collect();
+                    let font = layout.font.clone();
+                    let id_width = layout.widths[first];
+                    let rows = wrapped_rows(view.wrapped_rows.as_deref(), layout, keys, |index| {
+                        let entry = &list.entries[index];
+                        let shown = strings::format_shown(entry_text(entry, language), syntax);
+                        let mut job = highlighted_job(&shown, &strings::analyze(&shown, syntax), &font, &TokenColors::new());
                         job.wrap.max_width = (text_width - 24.0).max(1.0);
                         let mut height = ui.fonts_mut(|fonts| fonts.layout_job(job)).size().y + 16.0;
                         if multilingual {
                             let id = entry.id.as_deref().unwrap_or_default();
-                            height = height.max(ui.painter().layout(id.to_owned(), layout.font.clone(), text_dark(), (layout.widths[first] - 24.0).max(1.0)).size().y + 16.0);
+                            height = height.max(ui.painter().layout(id.to_owned(), font.clone(), text_dark(), (id_width - 24.0).max(1.0)).size().y + 16.0);
                         }
                         height.max(ROW_HEIGHT)
-                    }).collect();
-                    view.wrapped_rows = Some(Arc::new(WrappedRows { layout, heights }));
+                    });
+                    view.wrapped_rows = Some(Arc::new(rows));
                 }
                 Some(view.wrapped_rows.as_ref().unwrap().clone())
             } else { None };
@@ -1198,7 +1262,7 @@ fn draw_table_contents(
                 if multilingual {
                     string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
                         let selecting = text_row_selection_gesture(ui, checkboxes);
-                        let response = id_cell(ui, list, index, editable, !selecting, edit);
+                        let response = id_cell(ui, list, index, editable, !selecting, syntax, edit);
                         let response = if selecting { response.interact(Sense::click()) } else { response };
                         text_cells.push((response, "string id", format!("{}|strings|{index}|id", edit.tag_key), entry.id.clone().unwrap_or_default()));
                     }));
@@ -1916,7 +1980,10 @@ fn text_clipboard_menu(ui: &mut Ui, target: &StringTextMenu, editable: bool) {
     }
 }
 
-fn id_cell(ui: &mut Ui, list: &StringList, index: usize, editable: bool, interactive: bool, edit: &mut FieldEditContext<'_>) -> egui::Response {
+/// `syntax` is the one the table was drawn with: this runs for every visible
+/// row on every frame, and looking it up again per row cost a global lock, a
+/// hash and a clone each time.
+fn id_cell(ui: &mut Ui, list: &StringList, index: usize, editable: bool, interactive: bool, syntax: &TextSyntax, edit: &mut FieldEditContext<'_>) -> egui::Response {
     let current = list.entries[index].id.clone().unwrap_or_default();
     let key = format!("{}|strings|{index}|id", edit.tag_key);
     let id = edit.widget_id(("string id", &key));
@@ -1924,14 +1991,13 @@ fn id_cell(ui: &mut Ui, list: &StringList, index: usize, editable: bool, interac
     let tag_key = edit.tag_key.to_owned();
     let game = edit.game;
     let scope = edit.view_scope.to_owned();
-    let syntax = list.storage.text_syntax(text_syntax(edit.definitions_root, game));
     let storage = list.storage;
     let wrap = edit.string_list_wrap_text;
     let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, width: f32| {
         let mut job = egui::text::LayoutJob::default();
         let color = if id_problem(list, index, buffer.as_str()).is_some() { invalid_value_text() } else { text_dark() };
         job.append(buffer.as_str(), 0.0, egui::TextFormat::simple(ui.style().text_styles[&TextStyle::Monospace].clone(), color));
-        let mut job = string_find_job(ui, buffer.as_str(), job, &scope, &tag_key, FindTargetKind::StringId(index), &syntax);
+        let mut job = string_find_job(ui, buffer.as_str(), job, &scope, &tag_key, FindTargetKind::StringId(index), syntax);
         if wrap { job.wrap.max_width = width; }
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
@@ -2125,8 +2191,7 @@ fn text_cell(
     let wrap = edit.string_list_wrap_text;
     let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
         let analysis = strings::analyze(buffer.as_str(), syntax);
-        let unpaired = unpaired_bindings(buffer.as_str(), &analysis, list, game);
-        let mut job = highlighted_job(buffer.as_str(), &analysis, &unpaired, &font_id, &colors);
+        let mut job = highlighted_job(buffer.as_str(), &analysis, &font_id, &colors);
         if analysis.has_errors() || analysis.text.encode_utf16().count() > max_units {
             for section in &mut job.sections { section.format.color = invalid_value_text(); }
         }
@@ -2166,7 +2231,7 @@ fn text_cell(
     } else if too_long {
         response.on_hover_text(format!("{units} characters: the tool keeps only the first {max_units}."))
     } else {
-        match markup_hover(&draft.text, &analysis, &unpaired_bindings(&draft.text, &analysis, list, game)) {
+        match markup_hover(&draft.text, &analysis) {
             Some(hover) => response.on_hover_text(hover),
             None => response,
         }
@@ -2521,30 +2586,9 @@ impl TokenColors {
     }
 }
 
-/// The bindings in `analysis` that have no substitution pair, where the game
-/// needs one and its tool's rule for making them isn't known, so the editor
-/// can't make it (Halo 4, Halo 2 Anniversary). Reach's pairs are rebuilt on
-/// every edit.
-fn unpaired_bindings(shown: &str, analysis: &strings::Analysis, list: &StringList, game: Option<GameId>) -> Vec<Range<usize>> {
-    if !matches!(game, Some(GameId::Halo4 | GameId::Halo2Amp)) {
-        return Vec::new();
-    }
-    analysis
-        .markup
-        .iter()
-        .filter(|span| span.kind == strings::MarkupKind::Binding && !span.warning)
-        .filter(|span| {
-            strings::cui_bindings(&shown[span.range.clone()])
-                .first()
-                .is_some_and(|(component, property)| !list.has_pair(component, property))
-        })
-        .map(|span| span.range.clone())
-        .collect()
-}
-
 /// What the cell's hover says about its markup: warnings first, then what
 /// each kind of markup does.
-fn markup_hover(shown: &str, analysis: &strings::Analysis, unpaired: &[Range<usize>]) -> Option<String> {
+fn markup_hover(shown: &str, analysis: &strings::Analysis) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut add = |line: String| {
         if !lines.contains(&line) {
@@ -2553,12 +2597,6 @@ fn markup_hover(shown: &str, analysis: &strings::Analysis, unpaired: &[Range<usi
     };
     for span in analysis.markup.iter().filter(|span| span.warning) {
         add(format!("⚠ {}: {}", &shown[span.range.clone()], span.note.as_deref().unwrap_or_default()));
-    }
-    for range in unpaired {
-        add(format!(
-            "⚠ {}: this list has no substitution pair for it, so the game shows nothing there",
-            &shown[range.clone()]
-        ));
     }
     for span in analysis.markup.iter().filter(|span| !span.warning) {
         if let Some(note) = &span.note {
@@ -2574,7 +2612,7 @@ fn string_find_job(
     kind: FindTargetKind, syntax: &TextSyntax,
 ) -> egui::text::LayoutJob {
     let Some(snapshot) = string_find_snapshot(ui, scope, key) else { return base; };
-    if !snapshot.matching_cells.contains(&(key.to_owned(), String::new(), kind)) { return base; }
+    if !snapshot.matching_cells.contains(key, "", kind) { return base; }
     let ranges = if matches!(kind, FindTargetKind::StringId(_)) {
         find_text_ranges(shown, &snapshot.query, snapshot.match_case, snapshot.whole_word)
     } else {
@@ -2606,13 +2644,12 @@ fn string_find_job(
 /// Documentation examples use the same tokenizer and theme colours as fields.
 pub(in crate::app) fn highlighted_example(shown: &str, font: &FontId) -> egui::text::LayoutJob {
     let syntax = text_syntax(None, Some(GameId::Halo3));
-    highlighted_job(shown, &strings::analyze(shown, &syntax), &[], font, &TokenColors::new())
+    highlighted_job(shown, &strings::analyze(shown, &syntax), font, &TokenColors::new())
 }
 
 fn highlighted_job(
     shown: &str,
     analysis: &strings::Analysis,
-    unpaired: &[Range<usize>],
     font_id: &egui::FontId,
     colors: &TokenColors,
 ) -> egui::text::LayoutJob {
@@ -2660,7 +2697,7 @@ fn highlighted_job(
             if span.kind == strings::MarkupKind::Comment {
                 format.italics = true;
             }
-            if span.warning || unpaired.iter().any(|range| range.start <= start && start < range.end) {
+            if span.warning {
                 format.underline = Stroke::new(1.0, colors.warning);
             }
         }
@@ -2948,6 +2985,43 @@ fn set_status(edit: &mut FieldEditContext<'_>, message: String) {
 mod tests {
     use super::*;
     use crate::core::bundled::locate_definitions_root;
+
+    /// With Wrap Text on, an edit lays out again only the strings whose text
+    /// changed, even when entries shift; a width change lays out all of them.
+    #[test]
+    fn a_wrapped_list_relays_only_the_strings_an_edit_changed() {
+        let layout = |revision: u64, width: f32| WrapLayout {
+            revision: (1, revision, 0, 0),
+            language: 0,
+            widths: vec![40.0, width],
+            font: egui::FontId::monospace(12.0),
+            pixels_per_point: 1.0,
+        };
+        let keys = |texts: &[&str]| texts.iter().map(|text| wrap_key(text, None)).collect::<Vec<_>>();
+        let mut measured = Vec::new();
+        let first = wrapped_rows(None, layout(1, 300.0), keys(&["a", "bb", "ccc"]), |index| {
+            measured.push(index);
+            20.0 + index as f32
+        });
+        assert_eq!(measured, vec![0, 1, 2]);
+        assert_eq!(first.heights, vec![20.0, 21.0, 22.0]);
+
+        // "bb" edited and a new string inserted before "ccc".
+        measured.clear();
+        let edited = wrapped_rows(Some(&first), layout(2, 300.0), keys(&["a", "BB!", "new", "ccc"]), |index| {
+            measured.push(index);
+            50.0
+        });
+        assert_eq!(measured, vec![1, 2], "only the changed and the new strings are measured");
+        assert_eq!(edited.heights, vec![20.0, 50.0, 50.0, 22.0]);
+
+        measured.clear();
+        let _ = wrapped_rows(Some(&edited), layout(2, 200.0), keys(&["a", "BB!", "new", "ccc"]), |index| {
+            measured.push(index);
+            30.0
+        });
+        assert_eq!(measured, vec![0, 1, 2, 3], "a new width measures everything");
+    }
 
     /// A Halo 3 string list holding `texts` as English, ids `s0`, `s1`, …
     fn string_list_tag(texts: &[&str]) -> TagFile {
@@ -5131,7 +5205,7 @@ mod tests {
         let shown = "#cause_player #not_a_supported_keyword &U+E156";
         let analysis = strings::analyze(shown, &syntax);
         let colors = TokenColors::new();
-        let job = highlighted_job(shown, &analysis, &[], &egui::FontId::default(), &colors);
+        let job = highlighted_job(shown, &analysis, &egui::FontId::default(), &colors);
         let color_at = |at| job.sections.iter().find(|section| section.byte_range.contains(&egui::text::ByteIndex(at))).unwrap().format.color;
         assert_ne!(color_at(0), colors.error);
         assert_eq!(color_at(shown.find("#not").unwrap()), colors.error);
@@ -5145,7 +5219,7 @@ mod tests {
         let shown = "&U+E999 &a_button";
         let analysis = strings::analyze(shown, &syntax);
         let colors = TokenColors::new();
-        let job = highlighted_job(shown, &analysis, &[], &egui::FontId::default(), &colors);
+        let job = highlighted_job(shown, &analysis, &egui::FontId::default(), &colors);
         let color_at = |at| job.sections.iter().find(|section| section.byte_range.contains(&egui::text::ByteIndex(at))).unwrap().format.color;
         assert_eq!(color_at(0), good_news());
         assert_eq!(color_at(8), foundation_blue());
@@ -5297,7 +5371,7 @@ mod tests {
         let shown = "<color>x</color> <build_number/> |kZZ";
         let analysis = strings::analyze(shown, &syntax);
         assert!(!analysis.has_errors(), "markup never stops the tool");
-        let hover = markup_hover(shown, &analysis, &[]).unwrap();
+        let hover = markup_hover(shown, &analysis).unwrap();
         let lines: Vec<&str> = hover.lines().collect();
         assert!(lines[0].starts_with("⚠ <color>:") && lines[0].contains("as written"), "{hover}");
         assert!(lines[1].starts_with("⚠ |k:"), "{hover}");
@@ -5314,22 +5388,17 @@ mod tests {
     }
 
     #[test]
-    fn halo4_bindings_without_a_substitution_pair_are_warned_about() {
+    fn a_halo4_edit_pairs_the_bindings_it_adds() {
         let path = locate_definitions_root().join("halo4_mcc/multilingual_unicode_string_list.json");
         let mut tag = TagFile::new(path).unwrap();
         let mut texts = vec![None; 17];
-        texts[0] = Some("{cui:listing.prop_item_count}".to_owned());
+        texts[0] = Some("{cui:listing.prop_item_count+1}".to_owned());
         let entry = StringEntry { id: Some("a".to_owned()), texts };
         strings::apply_string_list_edits(&mut tag, Some(GameId::Halo4), &[StringListEdit::Insert { at: 0, entries: vec![entry] }]).unwrap();
+        // The tool rebuilds Halo 4's pairs from the text, as it does Reach's,
+        // so no binding the editor writes is left without its pair.
         let list = strings::read_string_list(&tag).unwrap();
-        let syntax = text_syntax(None, Some(GameId::Halo4));
-        let shown = "{cui:listing.prop_item_count} {cui:TEMP GAMERTAG}";
-        let analysis = strings::analyze(shown, &syntax);
-        let unpaired = unpaired_bindings(shown, &analysis, &list, Some(GameId::Halo4));
-        assert_eq!(unpaired.iter().map(|range| &shown[range.clone()]).collect::<Vec<_>>(), ["{cui:listing.prop_item_count}"]);
-        assert!(markup_hover(shown, &analysis, &unpaired).unwrap().contains("no substitution pair"));
-        // Reach's pairs are rebuilt on every edit, so nothing is missing there.
-        assert!(unpaired_bindings(shown, &analysis, &list, Some(GameId::HaloReach)).is_empty());
+        assert!(list.has_pair("listing", "prop_item_count"));
     }
 
     #[test]

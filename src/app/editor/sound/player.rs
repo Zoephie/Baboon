@@ -27,6 +27,39 @@ pub(super) struct PlayerClip {
 pub(super) enum ClipPlay {
     Action(SoundAction),
     CeRef(CeSoundRefRequest),
+    /// A play that reads another tag first, such as a referenced sound. It is
+    /// read only when the clip is actually played or previewed, not when a
+    /// player lists it.
+    Deferred(DeferredPlay),
+}
+
+/// The read behind a [`ClipPlay::Deferred`]: `None` when the tag it reads
+/// is missing or has nothing to play.
+pub(super) type DeferredPlay = std::sync::Arc<dyn Fn() -> Option<SoundAction> + Send + Sync>;
+
+/// A deferred play read now, for a click or a preview that needs it.
+fn resolve_deferred(play: Option<ClipPlay>) -> Option<ClipPlay> {
+    match play {
+        Some(ClipPlay::Deferred(read)) => read().map(ClipPlay::Action),
+        other => other,
+    }
+}
+
+/// What a [`PlayerDeck`] clip starts: its play, or the read that makes it,
+/// left until the mini player skips to the clip.
+#[derive(Clone)]
+pub(super) enum DeckPlay {
+    Ready(SoundAction),
+    Deferred(DeferredPlay),
+}
+
+impl DeckPlay {
+    pub(super) fn action(&self) -> Option<SoundAction> {
+        match self {
+            Self::Ready(action) => Some(action.clone()),
+            Self::Deferred(read) => read(),
+        }
+    }
 }
 
 /// The random-pick button. A shuffle sign: `⤨`, the obvious choice, is in
@@ -530,8 +563,10 @@ pub(super) struct PlayerDeck {
     pub(super) region_id: egui::Id,
     /// Clip indices in the order the player lists them.
     pub(super) order: Vec<usize>,
-    /// Each clip's id and the play it starts, if it has one of its own.
-    pub(super) clips: Vec<(String, Option<SoundAction>)>,
+    /// Each clip's id and the play it starts, if it has one of its own. A
+    /// referenced sound's play stays deferred, so building the deck reads no
+    /// other tag.
+    pub(super) clips: Vec<(String, Option<DeckPlay>)>,
     language: Option<String>,
     /// The document it was built from: see `FieldEditContext::document_revision`.
     document_revision: (u64, u64),
@@ -583,7 +618,8 @@ fn publish_deck(
             .enumerate()
             .map(|(index, clip)| {
                 let action = match play(index) {
-                    Some(ClipPlay::Action(action)) => Some(action),
+                    Some(ClipPlay::Action(action)) => Some(DeckPlay::Ready(action)),
+                    Some(ClipPlay::Deferred(read)) => Some(DeckPlay::Deferred(read)),
                     _ => None,
                 };
                 (clip.id.clone(), action)
@@ -922,7 +958,7 @@ fn queue_play(
     index: usize,
     play: &mut dyn FnMut(usize) -> Option<ClipPlay>,
 ) {
-    match play(index) {
+    match resolve_deferred(play(index)) {
         Some(ClipPlay::Action(action)) => edit
             .sound_play_request
             .play_clip(action, clips[index].id.clone()),
@@ -930,7 +966,7 @@ fn queue_play(
             request.clip = Some(clips[index].id.clone());
             *edit.ce_sound_ref_request = Some(request);
         }
-        None => {}
+        Some(ClipPlay::Deferred(_)) | None => {}
     }
 }
 
@@ -951,7 +987,7 @@ fn request_preview(
     if known.contains(&id) {
         return;
     }
-    match play(index) {
+    match resolve_deferred(play(index)) {
         Some(ClipPlay::Action(action)) => edit.sound_play_request.preview_clip(action, id),
         Some(ClipPlay::CeRef(mut request)) => {
             // One reference request a frame; a click's play wins it.
@@ -961,7 +997,7 @@ fn request_preview(
                 *edit.ce_sound_ref_request = Some(request);
             }
         }
-        None => ui.data_mut(|data| {
+        Some(ClipPlay::Deferred(_)) | None => ui.data_mut(|data| {
             data.get_temp_mut_or_default::<HashSet<String>>(nothing)
                 .insert(id);
         }),
@@ -3299,6 +3335,28 @@ mod tests {
             Some(clip.as_str()),
             "the player did not select the row's sound"
         );
+    }
+
+    /// A player lists every referenced sound, and the mini player's deck holds
+    /// a play for each: listing them reads none of them from disk.
+    #[test]
+    fn a_referenced_sound_is_read_only_when_it_is_played() {
+        let root = std::env::temp_dir().join("baboon-no-such-tags-folder");
+        let play = referenced_clip_play(
+            u32::from_be_bytes(*b"snd!"),
+            "sound\\dialog\\x\\missing",
+            None,
+            Some(root.as_path()),
+            None,
+            None,
+            false,
+        );
+        let Some(ClipPlay::Deferred(read)) = play else {
+            panic!("listing a referenced sound must not read it");
+        };
+        let deck = DeckPlay::Deferred(read);
+        // The tag is missing, so reading it when skipped to finds nothing.
+        assert!(deck.action().is_none());
     }
 
     /// On a Campaign Evolved mount a referenced sound resolves after the frame, so

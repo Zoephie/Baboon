@@ -96,12 +96,10 @@ pub(in crate::app) fn draw_shader_editor_model(
                     label: material.label.clone(),
                     default_cell: Some(ShaderGridCell {
                         text: material.inherited.clone().unwrap_or_else(|| "default_material".to_owned()),
-                        value_kind: "default",
                         color: None,
                     }),
                     value_cell: ShaderGridCell {
                         text: material.value.clone(),
-                        value_kind: "value",
                         color: None,
                     },
                     parameter_type: Some("string id".to_owned()),
@@ -128,7 +126,6 @@ pub(in crate::app) fn draw_shader_editor_model(
             default_cell: None,
             value_cell: ShaderGridCell {
                 text: format!("{}.render_method_definition", model.definition_path),
-                value_kind: "value",
                 color: None,
             },
             parameter_type: Some("tag reference".to_owned()),
@@ -155,7 +152,6 @@ pub(in crate::app) fn draw_shader_editor_model(
             default_cell: None,
             value_cell: ShaderGridCell {
                 text: format!("{template_path}.render_method_template"),
-                value_kind: "value",
                 color: None,
             },
             parameter_type: Some("tag reference".to_owned()),
@@ -220,7 +216,6 @@ pub(in crate::app) fn draw_shader_editor_model(
                             default_cell: None,
                             value_cell: ShaderGridCell {
                                 text: section.option_name.clone(),
-                                value_kind: "value",
                                 color: None,
                             },
                             parameter_type: Some("option".to_owned()),
@@ -367,7 +362,6 @@ pub(in crate::app) fn draw_shader_category_row(
         .unwrap_or_else(|| "NONE".to_owned());
     let default_cell = ShaderGridCell {
         text: default_text.clone(),
-        value_kind: "default",
         color: None,
     };
     let simplified = shader_grid_simplified(ui);
@@ -534,7 +528,6 @@ pub(in crate::app) fn draw_material_template_summary(
         }
         let cell = ShaderGridCell {
             text: value,
-            value_kind: "value",
             color: None,
         };
         let row = ShaderGridRow {
@@ -634,102 +627,6 @@ pub(in crate::app) fn is_shader_template_reference_key(key: &str) -> bool {
     matches!(key, "material shader" | "shader template" | "definition")
 }
 
-pub(in crate::app) fn draw_material_parameters_block(
-    ui: &mut Ui,
-    block: TagBlock<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    color_popup: &mut Option<MaterialColorPopup>,
-    function_popup: &mut Option<FunctionPopup>,
-) {
-    egui::CollapsingHeader::new(material_section_text(format!(
-        "material parameters  [{} elements]",
-        block.len()
-    )))
-    .default_open(true)
-    .show(ui, |ui| {
-        let mut rows: Vec<(&'static str, ShaderGridRow)> = Vec::new();
-        for (index, element) in block.iter().enumerate() {
-            let label = material_parameter_name(element, names)
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| format!("[{index}] {}", element.name()));
-            let parameter_type = material_parameter_type(element, names);
-            let mut values = material_parameter_values(element, names);
-            values.sort_by_key(|value| value.priority);
-            let function = find_first_function(element);
-            let row = shader_grid_row_from_parameter(&label, parameter_type, values, function);
-            rows.push((material_parameter_section(&label), row));
-        }
-
-        let mut last_section = "";
-        for section in MATERIAL_PARAMETER_SECTIONS {
-            for (_, row) in rows
-                .iter()
-                .filter(|(row_section, _)| row_section == section)
-            {
-                if last_section != *section {
-                    draw_shader_grid_section_header(ui, section);
-                    last_section = section;
-                }
-                draw_shader_grid_row_readonly(ui, row, depth + 1, color_popup, function_popup);
-            }
-        }
-        for (section, row) in rows
-            .iter()
-            .filter(|(row_section, _)| !MATERIAL_PARAMETER_SECTIONS.contains(row_section))
-        {
-            if last_section != *section {
-                draw_shader_grid_section_header(ui, section);
-                last_section = section;
-            }
-            draw_shader_grid_row_readonly(ui, row, depth + 1, color_popup, function_popup);
-        }
-    });
-}
-
-pub(in crate::app) fn shader_grid_row_from_parameter(
-    label: &str,
-    parameter_type: Option<String>,
-    values: Vec<MaterialParameterValue>,
-    function: Option<FunctionView>,
-) -> ShaderGridRow {
-    let mut values = values.into_iter();
-    let first = values.next();
-    let second = values.next();
-
-    let default_cell = first.as_ref().map(shader_cell_from_material_value);
-    let mut value_cell = second
-        .as_ref()
-        .or(first.as_ref())
-        .map(shader_cell_from_material_value)
-        .unwrap_or_else(|| ShaderGridCell {
-            text: "Override Default".to_owned(),
-            value_kind: "default",
-            color: None,
-        });
-
-    if function.is_some() {
-        if let Some(function) = function.as_ref() {
-            value_cell.text = shader_function_grid_text(&function.function);
-        }
-        value_cell.value_kind = "value";
-    }
-
-    ShaderGridRow {
-        label: label.to_owned(),
-        default_cell: default_cell.or_else(|| shader_default_cell(parameter_type.as_deref())),
-        value_cell,
-        parameter_type,
-        is_overridden: true,
-        function,
-        edit: None,
-        context_menu: None,
-        create_anim_op: None,
-        constant_function_view: None,
-        template: None,
-    }
-}
-
 /// Render a shader grid row with no edit capability (used by the read-only
 /// `.material` / `.material_shader` views, which have no edit context).
 pub(in crate::app) fn draw_shader_grid_row_readonly(
@@ -743,42 +640,6 @@ pub(in crate::app) fn draw_shader_grid_row_readonly(
     // The shader grid draws no collapsible containers of its own.
     let mut ctx = FieldEditContext::read_only(&mut sinks, "readonly", "");
     draw_shader_grid_row(ui, row, depth, color_popup, function_popup, &mut ctx);
-}
-
-pub(in crate::app) fn shader_cell_from_material_value(
-    value: &MaterialParameterValue,
-) -> ShaderGridCell {
-    ShaderGridCell {
-        text: shader_grid_value_text(value),
-        value_kind: value.value_kind,
-        color: value.color.clone(),
-    }
-}
-
-pub(in crate::app) fn shader_grid_value_text(value: &MaterialParameterValue) -> String {
-    let key = clean_field_key(&value.label);
-    if value.color.is_some() {
-        return "color: RGB".to_owned();
-    }
-    if key == "real" {
-        return format!("value: {}", value.value);
-    }
-    if key == "vector" {
-        return format!("vector: {}", value.value);
-    }
-    if key == "int/bool" {
-        return format!("value: {}", value.value);
-    }
-    value.value.clone()
-}
-
-pub(in crate::app) fn shader_default_cell(parameter_type: Option<&str>) -> Option<ShaderGridCell> {
-    let parameter_type = parameter_type?;
-    Some(ShaderGridCell {
-        text: parameter_type.to_owned(),
-        value_kind: "default",
-        color: None,
-    })
 }
 
 pub(in crate::app) fn draw_shader_grid_section_header(ui: &mut Ui, title: &str) {
@@ -838,7 +699,7 @@ pub(in crate::app) fn draw_shader_flags_row(
     for (index, option) in row.options.iter().enumerate() {
         let bit = 1u64.checked_shl(option.bit).unwrap_or(0);
         let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, &row.path, option.bit));
-        if draw_flag_option(ui, value_rect, index, id, option.label, None,
+        if draw_flag_option(ui, value_rect, index, id, &option.label, None,
             row.raw & bit != 0, enabled).clicked()
         {
             next_mask ^= bit;
@@ -944,152 +805,6 @@ pub(super) fn draw_shader_grid_cell_with_icon(
     );
 }
 
-pub(in crate::app) fn material_parameter_name(
-    element: TagStruct<'_>,
-    names: &TagNameIndex,
-) -> Option<String> {
-    for field in element.fields() {
-        if !clean_field_key(field.name()).starts_with("parameter name") {
-            continue;
-        }
-        let value = field.value()?;
-        return Some(trim_formatted_value(&format_value(names, &value, false)));
-    }
-    None
-}
-
-pub(in crate::app) fn material_parameter_type(
-    element: TagStruct<'_>,
-    names: &TagNameIndex,
-) -> Option<String> {
-    for field in element.fields() {
-        if !clean_field_key(field.name()).starts_with("parameter type") {
-            continue;
-        }
-        let value = field.value()?;
-        let formatted = trim_formatted_value(&format_value(names, &value, false));
-        return enum_display_name(&formatted).or(Some(formatted));
-    }
-    None
-}
-
-pub(in crate::app) fn material_parameter_section(label: &str) -> &'static str {
-    let key = label.to_ascii_lowercase();
-    if key.contains("base")
-        || key.contains("albedo")
-        || key.contains("change_color")
-        || key.contains("change color")
-        || key.contains("detail")
-        || key.contains("color_map")
-        || key.contains("color map")
-    {
-        "ALBEDO"
-    } else if key.contains("bump") || key.contains("normal") {
-        "BUMP_MAPPING"
-    } else if key.contains("env") || key.contains("environment") {
-        "ENVIRONMENT_MAPPING"
-    } else if key.contains("self_illum") || key.contains("self illum") || key.contains("illum") {
-        "SELF_ILLUMINATION"
-    } else if key.contains("atmosphere")
-        || key.contains("fog")
-        || key.contains("soft")
-        || key.contains("distortion")
-        || key.contains("parallax")
-        || key.contains("misc")
-    {
-        "ATMOSPHERE PROPERTIES"
-    } else if key.contains("diffuse")
-        || key.contains("specular")
-        || key.contains("fresnel")
-        || key.contains("roughness")
-        || key.contains("coefficient")
-        || key.contains("material")
-        || key.contains("blend")
-        || key.contains("analytic")
-        || key.contains("area")
-        || key.contains("dynamic")
-        || key.contains("order3")
-    {
-        "MATERIAL_MODEL"
-    } else {
-        "MISC"
-    }
-}
-
-pub(in crate::app) fn material_parameter_values(
-    element: TagStruct<'_>,
-    names: &TagNameIndex,
-) -> Vec<MaterialParameterValue> {
-    let parameter_type = material_parameter_type(element, names)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let mut values = Vec::new();
-
-    for field in element.fields() {
-        let key = clean_field_key(field.name());
-        if is_material_parameter_metadata(&key) {
-            continue;
-        }
-        let Some(value) = field.value() else {
-            continue;
-        };
-        if !material_parameter_field_matches_type(&key, &parameter_type) {
-            continue;
-        }
-
-        let raw_formatted = format_value(names, &value, false);
-        let mut formatted = trim_formatted_value(&raw_formatted);
-        if formatted.is_empty() || should_skip_material_parameter_value(&key, &formatted) {
-            continue;
-        }
-        let color = color_popup_for_value(
-            material_parameter_color_title(element, names, field.name()).as_str(),
-            &value,
-            &formatted,
-        );
-        if let Some(color) = color.as_ref() {
-            formatted = color.sc_hex.clone();
-        }
-
-        values.push(MaterialParameterValue {
-            label: field.name().to_owned(),
-            value: formatted,
-            value_kind: material_value_kind(&value),
-            color,
-            priority: material_parameter_value_priority(&key),
-        });
-    }
-
-    values
-}
-
-pub(in crate::app) fn find_first_function(tag_struct: TagStruct<'_>) -> Option<FunctionView> {
-    for field in tag_struct.fields() {
-        if let Some(function) = field.as_function() {
-            return Some(FunctionView::from_function(function));
-        }
-        if let Some(nested) = field.as_struct() {
-            if let Some(function) = find_first_function(nested) {
-                return Some(function);
-            }
-        }
-        if let Some(block) = field.as_block() {
-            for element in block.iter() {
-                if let Some(function) = find_first_function(element) {
-                    return Some(function);
-                }
-            }
-        }
-        if let Some(array) = field.as_array() {
-            for element in array.iter() {
-                if let Some(function) = find_first_function(element) {
-                    return Some(function);
-                }
-            }
-        }
-    }
-    None
-}
 
 #[cfg(test)]
 mod shader_section_tests {

@@ -4,6 +4,23 @@
 use super::*;
 use crate::app::kits::terminal::trim_terminal_lines;
 
+impl Model {
+    /// The kit a reference-index build's message belongs to, or `None` when
+    /// the kit closed or its source was reloaded since the build started.
+    /// An exact generation match is not required: entry refreshes, new tags
+    /// and opened references bump the generation during a build that takes
+    /// minutes, and dropping the result for those left the kit with no index
+    /// and nothing to start another. The edits made meanwhile are recorded
+    /// and laid over the result instead.
+    pub(in crate::app) fn resolve_reference_build_stamp(&self, stamp: KitStamp) -> Option<usize> {
+        let index = self.kit_index(stamp.kit)?;
+        let kit = &self.kits[index];
+        (kit.generation == stamp.generation
+            || kit.index_jobs.references_build_generation == Some(stamp.generation))
+            .then_some(index)
+    }
+}
+
 impl Baboon {
     /// Applies `WorkerMessage::ReverseDependenciesBuilt`, rejecting stale source generations.
     pub(in crate::app) fn handle_reverse_dependencies_built(
@@ -17,12 +34,13 @@ impl Baboon {
         // running with its own flags and its own record of edits made during
         // it. Clearing those here would drop the newer build's edits from the
         // index it saves.
-        let Some(kit_index) = self.model.resolve_stamp(stamp) else {
+        let Some(kit_index) = self.model.resolve_reference_build_stamp(stamp) else {
             return true;
         };
         // The build is over whether or not its result is still wanted.
         self.model.kits[kit_index].index_jobs.reference_progress = None;
         self.model.kits[kit_index].index_jobs.building_references = false;
+        self.model.kits[kit_index].index_jobs.references_build_generation = None;
         let paired_entry_index_build =
             std::mem::take(&mut self.model.kits[kit_index].index_jobs.references_for_entry_index);
         let changed_during_build = std::mem::take(
@@ -85,7 +103,7 @@ impl Baboon {
     ) -> bool {
         // Drives the global progress bar only; the stamp is checked purely so
         // a closed or reloaded kit's progress stops updating it.
-        let Some(kit_index) = self.model.resolve_stamp(stamp) else {
+        let Some(kit_index) = self.model.resolve_reference_build_stamp(stamp) else {
             return true;
         };
         if !self.model.kits[kit_index].index_jobs.building_references {
@@ -171,9 +189,11 @@ impl Baboon {
             // folder's with the folder.
             let root = self.model.loaded_tags_root_for(kit_index);
             let keywords = &mut self.model.kits[kit_index].keywords;
-            for (old, new) in &done.old_to_new_keys {
-                keywords.rekey_tag(old, new);
-            }
+            keywords.rekey_tags(
+                done.old_to_new_keys
+                    .iter()
+                    .map(|(old, new)| (old.as_str(), new.as_str())),
+            );
             if let Some(root) = root {
                 for (from, to) in &moved_folders {
                     keywords.rekey_folder(
@@ -226,6 +246,28 @@ impl Baboon {
 
 pub(in crate::app) fn normalize_ref(rel_path: &str) -> String {
     crate::core::source::normalize_dependency_path(rel_path)
+}
+
+/// `field_path` as the editor spells it: an inherited wrapper (`object`,
+/// `unit`, `item`, `device`, ...) without the `#ordinal` a schema path gives
+/// it. The editor draws those wrappers without ordinals, and its scroll target
+/// and glow compare paths exactly, so a reference path built from the schema
+/// (`unit#0/object#0/model`) found no field to scroll to or light up.
+pub(in crate::app) fn editor_field_path(field_path: &str) -> String {
+    field_path
+        .split('/')
+        .map(|segment| {
+            let (name, index) = match segment.strip_suffix(']').and_then(|s| s.rsplit_once('[')) {
+                Some((name, _)) => (name, &segment[name.len()..]),
+                None => (segment, ""),
+            };
+            match name.rsplit_once('#') {
+                Some((base, _)) if is_inherited_parent_name(base) => format!("{base}{index}"),
+                _ => segment.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 pub(in crate::app) fn ancestor_block_indices(field_path: &str) -> Vec<(String, usize)> {
@@ -425,6 +467,65 @@ mod tests {
         let jobs = &app.model.kits[0].index_jobs;
         assert!(jobs.building_references, "the newer build is still running");
         assert!(jobs.references_changed_during_build.contains_key("file:saved.model"));
+    }
+
+    /// A routine generation bump (an entry refresh, a new tag) while the
+    /// build runs keeps its result, with the edits made meanwhile laid over.
+    #[test]
+    fn a_reference_build_survives_an_unrelated_generation_bump() {
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(LoadedSourceData {
+            label: "test".to_owned(),
+            source: TagSource::SingleFile {
+                path: PathBuf::from("a.model"),
+            },
+            names: TagNameIndex::default(),
+            game: None,
+            entries: Vec::new().into(),
+            tree: TagTree::default(),
+            group_tree: TagTree::default(),
+            all_entries: Vec::new(),
+            reverse_dependencies: None,
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: false,
+            chosen_kit_layout: None,
+        });
+        let stamp = app.model.kit_stamp();
+        let jobs = &mut app.model.kits[0].index_jobs;
+        jobs.building_references = true;
+        jobs.references_build_generation = Some(stamp.generation);
+        // An entry refresh lands mid-build and records a tag it saw go.
+        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+        app.model.kits[0]
+            .index_jobs
+            .references_changed_during_build
+            .insert("file:gone.model".to_owned(), None);
+        let mut built = ReverseDependencyIndex::default();
+        built.set_tag_dependencies("file:kept.model".to_owned(), Vec::new());
+        built.set_tag_dependencies("file:gone.model".to_owned(), Vec::new());
+
+        app.handle_reverse_dependencies_built(stamp, built, 0);
+
+        let jobs = &app.model.kits[0].index_jobs;
+        assert!(!jobs.building_references);
+        let index = app.model.kits[0]
+            .source
+            .as_ref()
+            .and_then(|source| source.reverse_dependencies.as_ref())
+            .expect("the build's result is installed");
+        assert_eq!(index.len(), 1, "the tag deleted during the build is laid over the result");
+    }
+
+    #[test]
+    fn a_jump_path_drops_inherited_wrapper_ordinals_as_the_editor_draws_them() {
+        assert_eq!(editor_field_path("unit#0/object#0/model"), "unit/object/model");
+        assert_eq!(
+            editor_field_path("unit#0/object#0/attachments#3[2]/type"),
+            "unit/object/attachments#3[2]/type",
+            "only inherited wrappers lose their ordinals"
+        );
+        assert_eq!(editor_field_path("weapon[2]/melee/damage sound"), "weapon[2]/melee/damage sound");
     }
 
     #[test]

@@ -240,7 +240,6 @@ fn h2_standard_parameter_rows(
                 };
                 row.default_cell = Some(ShaderGridCell {
                     text,
-                    value_kind: "default",
                     color: None,
                 });
             }
@@ -583,19 +582,15 @@ impl<'a> H2PostprocessBindings<'a> {
             return empty;
         };
         let base = "postprocess definition[0]";
-        let values = h2_collect_postprocess_elements(postprocess, base, "values");
-        let colors = h2_collect_postprocess_elements(postprocess, base, "colors");
+        // `value properties`, `color properties` and `bitmap properties` are
+        // not per-parameter slots. They are the shader's fixed lightmap
+        // properties, indexed by `e_shader_value_property` and its siblings:
+        // the lightmapper reads value 0 as the emissive power, colour 0 as the
+        // emissive colour and bitmap 0 as the diffuse map. No template
+        // parameter binds to them.
         Self {
-            values: if values.is_empty() {
-                h2_collect_postprocess_elements(postprocess, base, "value properties")
-            } else {
-                values
-            },
-            colors: if colors.is_empty() {
-                h2_collect_postprocess_elements(postprocess, base, "color properties")
-            } else {
-                colors
-            },
+            values: h2_collect_postprocess_elements(postprocess, base, "values"),
+            colors: h2_collect_postprocess_elements(postprocess, base, "colors"),
             bitmap_transforms: h2_collect_postprocess_elements(
                 postprocess,
                 base,
@@ -696,21 +691,25 @@ impl<'a> H2PostprocessBindings<'a> {
                 h2_read_usize(reference.element, "parameter index") == Some(parameter_index)
             })?;
         let animated = self.animated_parameters.get(animated_index)?;
-        let overlay_reference_index = animated
+        // An animated parameter owns a run of overlay references, one per
+        // transform it drives (Tool writes up to ten for a bitmap), so the
+        // field is a packed range rather than a single index.
+        let range = animated
             .element
             .field("overlay references")
             .and_then(|field| field.as_struct())
-            .and_then(|overlay_refs| h2_read_usize(overlay_refs, "block index data"))?;
-        let overlay_reference = self.overlay_references.get(overlay_reference_index)?;
-        let transform_index = h2_read_i32(overlay_reference.element, "transform index");
-        if animation_type != 11
-            && animation_type != 12
-            && !transform_index.is_some_and(|index| {
-                h2_bitmap_transform_index_aliases(animation_type).contains(&index)
-            })
-        {
-            return None;
-        }
+            .and_then(|overlay_refs| overlay_refs.read_int_any("block index data"))
+            .map(h2_tag_block_index_range)?;
+        let wanted_transform = h2_overlay_transform_index(animation_type);
+        let overlay_reference = self.overlay_references.get(range)?.iter().find(|reference| {
+            // A value or colour parameter gets a single reference, written
+            // with transform -1 when animated and 0 when Tool fills in a
+            // constant, so any reference in its run is the one.
+            matches!(animation_type, 11 | 12)
+                || wanted_transform.is_some_and(|wanted| {
+                    h2_read_i32(reference.element, "transform index") == Some(wanted)
+                })
+        })?;
         let overlay_index = h2_read_usize(overlay_reference.element, "overlay index")?;
         self.overlays.get(overlay_index)
     }
@@ -767,6 +766,31 @@ fn h2_find_postprocess_transform<'a, 'b>(
                 h2_bitmap_transform_index_aliases(animation_type).contains(&index)
             })
     })
+}
+
+/// Halo 2 packs a `tag_block_index` into 16 bits: a 9-bit first index and a
+/// 7-bit count. Tool's shader compiler masks the start with `0x1FF` and shifts
+/// the count down by 9 (`k_tag_block_index_start_bits` is 9). Gen3's
+/// `s_tag_block_index` splits the bits 10/6, so the engine's `TagBlockIndex`
+/// does not decode Halo 2 data.
+fn h2_tag_block_index_range(packed: i128) -> std::ops::Range<usize> {
+    // The field is a signed short; keep its low 16 bits as Tool does.
+    let bits = packed as u16;
+    let start = usize::from(bits & 0x1FF);
+    start..start + usize::from(bits >> 9)
+}
+
+/// The overlay-reference transform index Tool's shader postprocess writes for
+/// each animation property type, from its own lookup table. A uniform scale
+/// drives transform 1 (Tool adds 2 and 3 beside it), the rotation angle and
+/// rotation axis x share 7, the bitmap index is 0, and value and colour
+/// animations carry none.
+fn h2_overlay_transform_index(animation_type: i32) -> Option<i32> {
+    const TRANSFORM_BY_ANIMATION_TYPE: [i32; 14] = [1, 1, 2, 3, 4, 5, 6, 7, 7, 8, 9, -1, -1, 0];
+    usize::try_from(animation_type)
+        .ok()
+        .and_then(|index| TRANSFORM_BY_ANIMATION_TYPE.get(index).copied())
+        .filter(|&transform| transform >= 0)
 }
 
 fn h2_bitmap_transform_index_aliases(animation_type: i32) -> &'static [i32] {
@@ -903,7 +927,6 @@ fn h2_template_base_parameter_row(
         h2_template_default_cell(template_param, default_field, names).or_else(|| {
             Some(ShaderGridCell {
                 text: h2_parameter_type_label(parameter_type).to_owned(),
-                value_kind: "default",
                 color: None,
             })
         });
@@ -957,7 +980,7 @@ fn h2_template_base_parameter_row(
             })
     });
     let live_value = postprocess_value.or(parameter_value);
-    let (value_text, value_kind, color, edit) = if let Some((path, value)) = live_value {
+    let (value_text, color, edit) = if let Some((path, value)) = live_value {
         let formatted = format_value(names, &value, false);
         let color = color_popup_for_value(&label, &value, &formatted);
         (
@@ -966,9 +989,8 @@ fn h2_template_base_parameter_row(
             } else {
                 formatted.clone()
             },
-            "value",
             color,
-            classic_shader_row_edit(&path, &value, &formatted),
+            classic_shader_row_edit(&path, field_name, &value, &formatted),
         )
     } else {
         let fallback = h2_template_default_text(template_param, default_field, names)
@@ -1019,7 +1041,6 @@ fn h2_template_base_parameter_row(
         };
         (
             fallback,
-            "default",
             color,
             Some(ShaderRowEdit {
                 path: format!(
@@ -1037,7 +1058,6 @@ fn h2_template_base_parameter_row(
         default_cell,
         value_cell: ShaderGridCell {
             text: value_text,
-            value_kind,
             color,
         },
         parameter_type: Some(parameter_type_label.to_owned()),
@@ -1047,7 +1067,18 @@ fn h2_template_base_parameter_row(
         context_menu: None,
         create_anim_op: None,
         constant_function_view: None,
-        template: None,
+        // The override this row stands for is the `parameters` element, even
+        // when the value it shows and edits is a postprocess slot. Clear must
+        // remove that element; deriving the delete from a postprocess path
+        // would remove a slot instead, and every later slot would then be read
+        // by its neighbour's parameter.
+        template: instance.map(|instance| RowTemplate {
+            revert: Some(BlockOp {
+                path: "parameters".to_owned(),
+                kind: BlockOpKind::Delete(instance.index),
+            }),
+            ..RowTemplate::default()
+        }),
     })
 }
 
@@ -1234,7 +1265,6 @@ fn h2_template_animation_row(
                 ))
             )
         },
-        value_kind: "default",
         color: default_color,
     });
     row
@@ -1272,14 +1302,12 @@ fn h2_function_template_row(
                 label,
                 default_cell: Some(ShaderGridCell {
                     text: "color: RGB".to_owned(),
-                    value_kind: "default",
                     color: h2_template_animation_default_color(template_param, animation_type).map(
                         |rgba| MaterialColorPopup::new("", rgba[0], rgba[1], rgba[2], rgba[3]),
                     ),
                 }),
                 value_cell: ShaderGridCell {
                     text: "color: RGB".to_owned(),
-                    value_kind: "value",
                     color: Some(color),
                 },
                 parameter_type: Some("color".to_owned()),
@@ -1306,7 +1334,6 @@ fn h2_function_template_row(
             h2_template_animation_default_color(template_param, animation_type).map(|rgba| {
                 ShaderGridCell {
                     text: "color: RGB".to_owned(),
-                    value_kind: "default",
                     color: Some(MaterialColorPopup::new(
                         "", rgba[0], rgba[1], rgba[2], rgba[3],
                     )),
@@ -1331,7 +1358,6 @@ fn h2_function_template_row(
             label,
             default_cell: Some(ShaderGridCell {
                 text: String::new(),
-                value_kind: "default",
                 color: None,
             }),
             value_cell: shader_value_cell(format!("value: {current}")),
@@ -1362,7 +1388,6 @@ fn h2_function_template_row(
             default_cell: None,
             value_cell: ShaderGridCell {
                 text: "<function data goes here>".to_owned(),
-                value_kind: "value",
                 color: None,
             },
             parameter_type: Some("function".to_owned()),
@@ -1385,7 +1410,6 @@ fn h2_function_template_row(
                 animation_type
             ))
         ),
-        value_kind: "default",
         color: None,
     });
     row
@@ -1417,7 +1441,7 @@ fn h2_postprocess_constant_animation_row(
     let formatted = format_value(&TagNameIndex::default(), &value, false);
     let color = color_popup_for_value(label, &value, &formatted);
     let path = live.path(field_name);
-    let edit = classic_shader_row_edit(&path, &value, &formatted);
+    let edit = classic_shader_row_edit(&path, field_name, &value, &formatted);
     Some(ShaderGridRow {
         label: label.to_owned(),
         default_cell: None,
@@ -1427,7 +1451,6 @@ fn h2_postprocess_constant_animation_row(
             } else {
                 format!("value: {}", trim_formatted_value(&formatted))
             },
-            value_kind: "value",
             color,
         },
         parameter_type: Some(parameter_type.to_owned()),
@@ -1458,7 +1481,6 @@ fn h2_missing_function_row(
             default_cell: None,
             value_cell: ShaderGridCell {
                 text: "color: RGB".to_owned(),
-                value_kind: "default",
                 color: Some(MaterialColorPopup::new(
                     "", rgba[0], rgba[1], rgba[2], rgba[3],
                 )),
@@ -1484,7 +1506,6 @@ fn h2_missing_function_row(
         default_cell: None,
         value_cell: ShaderGridCell {
             text: format!("value: {}", format_shader_float(default_value)),
-            value_kind: "default",
             color: None,
         },
         parameter_type: Some("function".to_owned()),
@@ -1626,7 +1647,6 @@ fn h2_template_default_cell(
         } else {
             formatted
         },
-        value_kind: "default",
         color,
     })
 }
@@ -1661,12 +1681,11 @@ fn h2_compact_parameter_row(
     let value = field.value()?;
     let formatted = format_value(names, &value, false);
     let color = color_popup_for_value(&label, &value, &formatted);
-    let edit = classic_shader_row_edit(&path, &value, &formatted);
+    let edit = classic_shader_row_edit(&path, field_name, &value, &formatted);
     Some(ShaderGridRow {
         label,
         default_cell: Some(ShaderGridCell {
             text: h2_parameter_type_label(parameter_type).to_owned(),
-            value_kind: "default",
             color: None,
         }),
         value_cell: ShaderGridCell {
@@ -1675,7 +1694,6 @@ fn h2_compact_parameter_row(
             } else {
                 formatted
             },
-            value_kind: "value",
             color,
         },
         parameter_type: Some(parameter_type_label.to_owned()),
@@ -1702,7 +1720,6 @@ fn h2_animation_parameter_row(
     let mut row = shader_function_grid_row(label, view);
     row.default_cell = Some(ShaderGridCell {
         text: h2_animation_type_label(animation).to_owned(),
-        value_kind: "default",
         color: None,
     });
     Some(row)
@@ -1719,7 +1736,6 @@ fn h2_raw_parameter_rows(root: TagStruct<'_>) -> Vec<ShaderGridRow> {
         default_cell: None,
         value_cell: ShaderGridCell {
             text: count.to_string(),
-            value_kind: "value",
             color: None,
         },
         parameter_type: Some("count".to_owned()),
@@ -1826,7 +1842,7 @@ fn h2_shader_row_from_field(
     let label = h2_nested_label(label_prefix, field.name());
     let formatted = format_value(names, &value, false);
     let color = color_popup_for_value(&label, &value, &formatted);
-    let edit = classic_shader_row_edit(path, &value, &formatted).or_else(|| {
+    let edit = classic_shader_row_edit(path, field.name(), &value, &formatted).or_else(|| {
         (field.name() == "flags").then(|| ShaderRowEdit {
             path: path.to_owned(),
             current: parent
@@ -1839,11 +1855,6 @@ fn h2_shader_row_from_field(
             }),
         })
     });
-    let value_kind = if is_none_like_value(&formatted) {
-        "default"
-    } else {
-        "value"
-    };
     Some(ShaderGridRow {
         label,
         default_cell: None,
@@ -1853,7 +1864,6 @@ fn h2_shader_row_from_field(
             } else {
                 formatted
             },
-            value_kind,
             color,
         },
         parameter_type: Some(classic_shader_value_kind(&value).to_owned()),
@@ -2288,8 +2298,24 @@ pub(in crate::app) fn first_h2_function_edit_summary(
     None
 }
 
+/// The group a Halo 2 shader's reference field may name, as its schema
+/// (`definitions/halo2_mcc/shader.json`) declares it. A cleared reference
+/// stores no group, so the cell's kind has to come from the field, not from
+/// its value; otherwise clearing a bitmap or template would turn the cell into
+/// a plain text box with no Browse, Open or drop target.
+fn h2_shader_reference_group(field_name: &str) -> Option<u32> {
+    Some(u32::from_be_bytes(*match field_name {
+        "template" => b"stem",
+        "bitmap" | "diffuse map*" | "lightmap emissive map*" | "alphatest map*" | "translucent map*" => b"bitm",
+        "light response" => b"slit",
+        "shader pass" => b"spas",
+        _ => return None,
+    }))
+}
+
 fn classic_shader_row_edit(
     path: &str,
+    field_name: &str,
     value: &TagFieldData,
     formatted: &str,
 ) -> Option<ShaderRowEdit> {
@@ -2335,13 +2361,20 @@ fn classic_shader_row_edit(
             })
         }
         TagFieldData::TagReference(reference) => {
-            let Some((group_tag, name)) = reference.group_tag_and_name.as_ref() else {
+            let stored = reference.group_tag_and_name.as_ref();
+            // Group -1 is Guerilla's "type cleared to NONE"; it says nothing
+            // about what the field holds.
+            let Some(group_tag) = h2_shader_reference_group(field_name)
+                .or_else(|| stored.map(|(group, _)| *group).filter(|group| *group != u32::MAX))
+            else {
                 return Some(ShaderRowEdit {
                     path: path.to_owned(),
                     current: "NONE".to_owned(),
                     kind: ShaderRowEditKind::StringId,
                 });
             };
+            let group_tag = &group_tag;
+            let name = stored.map(|(_, name)| name.as_str()).unwrap_or("");
             if *group_tag != u32::from_be_bytes(*b"bitm") {
                 if *group_tag == u32::from_be_bytes(*b"stem") {
                     let current = if name.is_empty() {
@@ -2461,7 +2494,6 @@ pub(super) fn empty_shader_grid_row() -> ShaderGridRow {
         default_cell: None,
         value_cell: ShaderGridCell {
             text: String::new(),
-            value_kind: "value",
             color: None,
         },
         parameter_type: None,
@@ -2873,8 +2905,11 @@ mod tests {
         );
     }
 
+    /// `value properties` are the shader's six fixed lightmap properties
+    /// (emissive power, resolution scale, ...), not one slot per template
+    /// parameter, so a template's scalar rows must neither show nor edit them.
     #[test]
-    fn h2ek_shader_keeps_template_categories_and_global_postprocess_indices() {
+    fn h2ek_shader_keeps_template_categories_and_leaves_lightmap_properties_alone() {
         let mut shader = h2_classic_shader_tag();
         apply_one_block_op(
             &mut shader,
@@ -2948,12 +2983,18 @@ mod tests {
             );
             assert_eq!(section.rows.len(), 1);
             assert_eq!(section.rows[0].label, category);
-            let edit = section.rows[0].edit.as_ref().unwrap();
-            assert_eq!(
-                edit.path,
-                format!("postprocess definition[0]/value properties[{index}]/value"),
+            if let Some(edit) = section.rows[0].edit.as_ref() {
+                assert!(
+                    !edit.path.contains("value properties"),
+                    "row {index} edits a lightmap property: {}",
+                    edit.path
+                );
+            }
+            assert_ne!(
+                section.rows[0].value_cell.text.trim().parse::<f32>().ok(),
+                Some((index + 1) as f32),
+                "row {index} shows the lightmap property's value"
             );
-            assert_eq!(edit.current.parse::<f32>().unwrap(), (index + 1) as f32);
         }
     }
 
@@ -3581,8 +3622,12 @@ mod tests {
         assert!(!rows.iter().any(|row| row.label == "color_sharp_tint"));
     }
 
+    /// The postprocess `value properties` and `color properties` are the
+    /// lightmapper's fixed slots (Tool reads value 0 as the emissive power and
+    /// colour 0 as the emissive colour), so filling them must not change what a
+    /// template parameter's row shows or where its edit writes.
     #[test]
-    fn h2ek_shader_postprocess_constants_initialize_template_rows() {
+    fn h2ek_shader_lightmap_properties_do_not_initialize_template_rows() {
         let mut shader = h2_classic_shader_tag();
         apply_one_block_op(
             &mut shader,
@@ -3666,31 +3711,140 @@ mod tests {
             }
         }
 
-        assert_eq!(
+        assert_ne!(
             h2_template_row_value_text_for_test(&shader, &template, "noyze0_scale").as_deref(),
-            Some("value: 7.5")
+            Some("value: 7.5"),
+            "the bitmap scale row shows the emissive power"
         );
-        assert_eq!(
-            h2_template_row_edit_kind_for_test(&shader, &template, "noyze0_scale"),
-            Some("scalar")
-        );
-        assert_eq!(
+        assert_ne!(
             h2_template_row_value_color_for_test(&shader, &template, "color_sharp"),
-            Some((255, 0, 0, 255))
+            Some((255, 0, 0, 255)),
+            "the colour row shows a lightmap colour"
         );
         let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+        for row in &rows {
+            if let Some(edit) = row.edit.as_ref() {
+                assert!(
+                    !edit.path.contains("value properties") && !edit.path.contains("color properties"),
+                    "{} edits a lightmap property: {}",
+                    row.label,
+                    edit.path
+                );
+            }
+        }
         let color = rows.iter().find(|row| row.label == "color_sharp").unwrap();
-        assert_eq!(color.edit.as_ref().unwrap().path, "postprocess definition[0]/color properties[1]/color");
         let Some(ShaderContextAction::H2ParameterOp(H2ShaderParamOp::EnsureAnimationProperty {
             animation_type_index, initial_function_data, ..
         })) = color.create_anim_op.as_ref() else { panic!("the color row can still add an animation"); };
         assert_eq!(*animation_type_index, 12);
-        assert_eq!(extract_constant_color(&h2_tag_function(initial_function_data).unwrap()), Some([1.0, 0.0, 0.0, 1.0]));
-        assert!(!rows.iter().any(|row| row.label == "color_sharp_tint"));
-        assert_eq!(
-            h2_template_row_edit_kind_for_test(&shader, &template, "color_sharp"),
-            Some("color")
+        assert_ne!(
+            extract_constant_color(&h2_tag_function(initial_function_data).unwrap()),
+            Some([1.0, 0.0, 0.0, 1.0]),
+            "a new colour animation starts from a lightmap colour"
         );
+        assert!(!rows.iter().any(|row| row.label == "color_sharp_tint"));
+    }
+
+    #[test]
+    fn clearing_a_value_with_both_an_instance_and_a_postprocess_slot_deletes_the_instance() {
+        let mut shader = h2_classic_shader_tag();
+        apply_one_block_op(&mut shader, &BlockOp { path: "parameters".to_owned(), kind: BlockOpKind::Add }).unwrap();
+        apply_field_edit(&mut shader, "parameters[0]/name", "glow").unwrap();
+        apply_field_edit(&mut shader, "parameters[0]/type", "1").unwrap();
+        apply_field_edit(&mut shader, "parameters[0]/const value", "2").unwrap();
+        apply_one_block_op(&mut shader, &BlockOp { path: "postprocess definition".to_owned(), kind: BlockOpKind::Add }).unwrap();
+        apply_one_block_op(
+            &mut shader,
+            &BlockOp { path: "postprocess definition[0]/value properties".to_owned(), kind: BlockOpKind::Add },
+        )
+        .unwrap();
+        apply_field_edit(&mut shader, "postprocess definition[0]/value properties[0]/value", "7.5").unwrap();
+
+        let mut template =
+            TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
+        apply_one_block_op(&mut template, &BlockOp { path: "categories".to_owned(), kind: BlockOpKind::Add }).unwrap();
+        apply_field_edit(&mut template, "categories[0]/name", "illumination").unwrap();
+        apply_one_block_op(
+            &mut template,
+            &BlockOp { path: "categories[0]/parameters".to_owned(), kind: BlockOpKind::Add },
+        )
+        .unwrap();
+        apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "glow").unwrap();
+        apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "1").unwrap();
+
+        let rows = h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
+        let glow = rows.iter().find(|row| row.label == "glow").unwrap();
+        assert!(glow.is_overridden);
+        // Template rows never bind to the postprocess `value properties`: those
+        // are fixed lightmap slots in Halo 2's tool, so the row edits its own
+        // parameter instance.
+        assert!(!glow.edit.as_ref().unwrap().path.starts_with("postprocess definition"));
+        let Some(BlockOp { path, kind: BlockOpKind::Delete(index) }) = super::super::editing::row_reset_op(glow) else {
+            panic!("an overridden row can be cleared");
+        };
+        assert_eq!((path.as_str(), index), ("parameters", 0), "Clear removes the parameter, not the slot");
+    }
+
+    #[test]
+    fn a_cleared_bitmap_or_template_keeps_its_reference_cell() {
+        let mut tag = h2_classic_shader_tag();
+        apply_one_block_op(&mut tag, &BlockOp { path: "parameters".to_owned(), kind: BlockOpKind::Add }).unwrap();
+        apply_field_edit(&mut tag, "parameters[0]/name", "base_map").unwrap();
+        apply_field_edit(&mut tag, "parameters[0]/type", "0").unwrap();
+        // What the grid's Clear commits: a reference with no group at all.
+        apply_field_edit(&mut tag, "parameters[0]/bitmap", "NONE").unwrap();
+        apply_field_edit(&mut tag, "template", "NONE").unwrap();
+        let model = build_h2ek_shader_editor_model(
+            &tag,
+            &h2_shader_entry(u32::from_be_bytes(*b"shad")),
+            &TagNameIndex::default(),
+            None,
+            &mut H2TemplateCache::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            shader_row_edit_path_and_kind(&model, "base_map"),
+            Some(("parameters[0]/bitmap".to_owned(), "bitmap_ref"))
+        );
+        assert_eq!(
+            shader_row_edit_path_and_kind(&model, "template"),
+            Some(("template".to_owned(), "shader_template_ref"))
+        );
+    }
+
+    #[test]
+    fn the_shader_reference_groups_match_the_halo_2_schema() {
+        let path = test_definition_path("halo2_mcc/shader.json");
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut references = Vec::new();
+        fn walk(value: &serde_json::Value, out: &mut Vec<(String, Vec<String>)>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    if map.get("type").and_then(|ty| ty.as_str()) == Some("tag_reference") {
+                        let name = map.get("name").and_then(|name| name.as_str()).unwrap_or("").to_owned();
+                        let allowed = map
+                            .get("definition")
+                            .and_then(|definition| definition.get("allowed"))
+                            .and_then(|allowed| allowed.as_array())
+                            .map(|allowed| allowed.iter().filter_map(|group| group.as_str().map(str::to_owned)).collect())
+                            .unwrap_or_default();
+                        out.push((name, allowed));
+                    }
+                    map.values().for_each(|value| walk(value, out));
+                }
+                serde_json::Value::Array(items) => items.iter().for_each(|value| walk(value, out)),
+                _ => {}
+            }
+        }
+        walk(&json, &mut references);
+        assert!(!references.is_empty());
+        for (name, allowed) in references {
+            let expected = match allowed.as_slice() {
+                [group] if group.len() == 4 => Some(u32::from_be_bytes(group.as_bytes().try_into().unwrap())),
+                _ => None,
+            };
+            assert_eq!(h2_shader_reference_group(&name), expected, "{name} allows {allowed:?}");
+        }
     }
 
     #[test]
@@ -3854,6 +4008,34 @@ mod tests {
         assert_eq!(&color_edit[..8], &[1, 0x20, 0, 0, 0, 255, 0, 255]);
     }
 
+    /// Halo 2 packs a block index as a 9-bit start and a 7-bit count; read as
+    /// a plain index, any real reference (count of at least one) lands past 511.
+    #[test]
+    fn an_h2_packed_block_index_reads_as_a_nine_bit_start_and_seven_bit_count() {
+        assert_eq!(h2_tag_block_index_range(0), 0..0);
+        assert_eq!(h2_tag_block_index_range(512), 0..1);
+        assert_eq!(h2_tag_block_index_range((3 << 9) | 7), 7..10);
+        // A full start and the largest count, as the signed short stores it.
+        assert_eq!(h2_tag_block_index_range(i128::from(-1i16)), 511..638);
+    }
+
+    /// Tool tags each overlay reference with the transform it drives, from a
+    /// table keyed by animation type; uniform scale shares transform 1 with
+    /// scale x, and value/colour animations carry none.
+    #[test]
+    fn an_h2_animation_type_selects_the_overlay_transform_tool_writes() {
+        assert_eq!(h2_overlay_transform_index(0), Some(1));
+        assert_eq!(h2_overlay_transform_index(1), Some(1));
+        assert_eq!(h2_overlay_transform_index(4), Some(4));
+        assert_eq!(h2_overlay_transform_index(5), Some(5));
+        assert_eq!(h2_overlay_transform_index(8), Some(7));
+        assert_eq!(h2_overlay_transform_index(10), Some(9));
+        assert_eq!(h2_overlay_transform_index(11), None);
+        assert_eq!(h2_overlay_transform_index(12), None);
+        assert_eq!(h2_overlay_transform_index(13), Some(0));
+        assert_eq!(h2_overlay_transform_index(14), None);
+    }
+
     #[test]
     fn h2ek_shader_postprocess_color_overlay_initializes_tint_swatch() {
         let mut shader = h2_classic_shader_tag();
@@ -3904,7 +4086,8 @@ mod tests {
         apply_field_edit(
             &mut shader,
             "postprocess definition[0]/animated parameters[0]/overlay references/block index data",
-            "0",
+            // Start 0, count 1, packed the way Tool writes it (count << 9).
+            "512",
         )
         .unwrap();
         apply_one_block_op(

@@ -429,14 +429,48 @@ fn text_width(ui: &Ui, text: &str, font: &FontId, color: Color32) -> f32 {
         .x
 }
 
-fn commit_matches_filter(commit: &GitReviewCommit, filter: &str) -> bool {
-    let filter = filter.trim().to_lowercase();
-    filter.is_empty()
-        || commit.subject.to_lowercase().contains(&filter)
-        || commit.author.to_lowercase().contains(&filter)
-        || commit.hash.to_lowercase().contains(&filter)
-        || commit.short_hash.to_lowercase().contains(&filter)
+/// A list's search text, folded once a frame rather than once per row it
+/// is tested against. An ASCII filter (nearly every one: paths, hashes,
+/// names) is matched without lowercasing a copy of each row's text.
+struct ListFilter {
+    lower: String,
+    ascii: bool,
 }
+
+impl ListFilter {
+    fn new(text: &str) -> Self {
+        let lower = text.trim().to_lowercase();
+        let ascii = lower.is_ascii();
+        Self { lower, ascii }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.lower.is_empty()
+    }
+
+    fn matches(&self, text: &str) -> bool {
+        if self.lower.is_empty() {
+            true
+        } else if self.ascii {
+            crate::app::browser::contains_ignore_ascii_case(text, &self.lower)
+        } else {
+            text.to_lowercase().contains(&self.lower)
+        }
+    }
+}
+
+fn commit_matches_filter(commit: &GitReviewCommit, filter: &ListFilter) -> bool {
+    filter.is_empty()
+        || filter.matches(&commit.subject)
+        || filter.matches(&commit.author)
+        || filter.matches(&commit.hash)
+        || filter.matches(&commit.short_hash)
+}
+
+/// The height of a commit row and of a changed-tag row: fixed, so only the
+/// rows in view are drawn.
+const COMMIT_ROW_HEIGHT: f32 = 52.0;
+const TAG_CHANGE_ROW_HEIGHT: f32 = 28.0;
 
 fn commit_row_tooltip(
     commit: &GitReviewCommit,
@@ -454,7 +488,7 @@ fn commit_row_tooltip(
 
 fn commit_row(ui: &mut Ui, commit: &GitReviewCommit, selected: bool) -> egui::Response {
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), COMMIT_ROW_HEIGHT), Sense::click());
     let fill = if selected {
         ui.visuals().selection.bg_fill
     } else if response.hovered() {
@@ -536,7 +570,7 @@ fn tag_change_row(
 ) -> egui::Response {
     let display_path = native_git_display_path(&file.path);
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), TAG_CHANGE_ROW_HEIGHT), Sense::click());
     let fill = if selected {
         ui.visuals().selection.bg_fill
     } else if response.hovered() {
@@ -723,36 +757,42 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                         );
                                 });
                                 ui.separator();
+                                let filter = ListFilter::new(&commit_filter);
+                                let shown_commits: Vec<&GitReviewCommit> = commits
+                                    .iter()
+                                    .filter(|commit| commit_matches_filter(commit, &filter))
+                                    .collect();
+                                // Local Changes first, then the commits: only
+                                // the rows in view are drawn.
                                 crate::app::ScrollArea::vertical()
                                     .id_salt(("git_review_revisions", kit))
-                                    .show(ui, |ui| {
-                                    let local_selected =
-                                        selection == GitReviewSelection::Local;
-                                    let local = GitReviewCommit {
-                                        hash: String::new(),
-                                        short_hash: format!("{local_count} changed tag(s)"),
-                                        author: String::new(),
-                                        date: String::new(),
-                                        subject: "Local Changes".to_owned(),
-                                    };
-                                    if commit_row(ui, &local, local_selected).clicked() {
-                                        action = Some(GitReviewAction::SelectRevision(
-                                            GitReviewSelection::Local,
-                                        ));
-                                    }
-                                    for commit in commits
-                                        .iter()
-                                        .filter(|commit| commit_matches_filter(commit, &commit_filter))
-                                    {
-                                        let selected = matches!(&selection, GitReviewSelection::Commit(hash) if hash == &commit.hash);
-                                        if commit_row(ui, commit, selected).clicked() {
-                                            action = Some(GitReviewAction::SelectRevision(
-                                                GitReviewSelection::Commit(
-                                                    commit.hash.clone(),
-                                                ),
-                                            ));
+                                    .show_rows(ui, COMMIT_ROW_HEIGHT, shown_commits.len() + 1, |ui, rows| {
+                                        for row in rows {
+                                            let Some(&commit) =
+                                                row.checked_sub(1).and_then(|at| shown_commits.get(at))
+                                            else {
+                                                let local = GitReviewCommit {
+                                                    hash: String::new(),
+                                                    short_hash: format!("{local_count} changed tag(s)"),
+                                                    author: String::new(),
+                                                    date: String::new(),
+                                                    subject: "Local Changes".to_owned(),
+                                                };
+                                                let local_selected = selection == GitReviewSelection::Local;
+                                                if commit_row(ui, &local, local_selected).clicked() {
+                                                    action = Some(GitReviewAction::SelectRevision(
+                                                        GitReviewSelection::Local,
+                                                    ));
+                                                }
+                                                continue;
+                                            };
+                                            let selected = matches!(&selection, GitReviewSelection::Commit(hash) if hash == &commit.hash);
+                                            if commit_row(ui, commit, selected).clicked() {
+                                                action = Some(GitReviewAction::SelectRevision(
+                                                    GitReviewSelection::Commit(commit.hash.clone()),
+                                                ));
+                                            }
                                         }
-                                    }
                                     });
                             });
                         });
@@ -765,10 +805,10 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                     );
                                     ui.add_space(4.0);
                                     browser_search_field(ui, &mut filter_text, "search tags");
-                                    let filter = filter_text.trim().to_lowercase();
+                                    let filter = ListFilter::new(&filter_text);
                                     visible_files = files
                                         .iter()
-                                        .filter(|file| file.path.to_lowercase().contains(&filter))
+                                        .filter(|file| filter.matches(&file.path))
                                         .collect();
                                     change_list_header(
                                         ui,
@@ -784,21 +824,24 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                 pane_spinner(ui);
                                 return;
                             }
+                            if visible_files.is_empty() {
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new(if filter_text.trim().is_empty() {
+                                        "No changed tags in this revision."
+                                    } else {
+                                        "No tags match this search."
+                                    })
+                                    .color(subtle_dark()),
+                                );
+                                return;
+                            }
+                            // A new kit can list thousands of untracked
+                            // tags: only the rows in view are drawn.
                             crate::app::ScrollArea::vertical()
                                 .id_salt(("git_review_files", kit))
-                                .show(ui, |ui| {
-                                    if visible_files.is_empty() {
-                                        ui.add_space(10.0);
-                                        ui.label(
-                                            RichText::new(if filter_text.trim().is_empty() {
-                                                "No changed tags in this revision."
-                                            } else {
-                                                "No tags match this search."
-                                            })
-                                            .color(subtle_dark()),
-                                        );
-                                    }
-                                    for file in visible_files {
+                                .show_rows(ui, TAG_CHANGE_ROW_HEIGHT, visible_files.len(), |ui, rows| {
+                                    for &file in &visible_files[rows] {
                                         let selected = selected_path.as_deref()
                                             == Some(file.path.as_str());
                                         let response = tag_change_row(ui, file, game, selected);
@@ -946,15 +989,27 @@ mod tests {
     #[test]
     fn commit_filter_matches_title_author_and_hash_case_insensitively() {
         let commit = commit();
-        assert!(commit_matches_filter(&commit, "git review"));
-        assert!(commit_matches_filter(&commit, "PADDY"));
-        assert!(commit_matches_filter(&commit, "9D31CD2"));
-        assert!(!commit_matches_filter(&commit, "unrelated"));
+        assert!(commit_matches_filter(&commit, &ListFilter::new("git review")));
+        assert!(commit_matches_filter(&commit, &ListFilter::new("PADDY")));
+        assert!(commit_matches_filter(&commit, &ListFilter::new("9D31CD2")));
+        assert!(!commit_matches_filter(&commit, &ListFilter::new("unrelated")));
     }
 
     #[test]
     fn empty_commit_filter_matches_every_commit() {
-        assert!(commit_matches_filter(&commit(), "  "));
+        assert!(commit_matches_filter(&commit(), &ListFilter::new("  ")));
+    }
+
+    /// The filter is folded once and matches rows either way: by ASCII case
+    /// for an ASCII filter, by full lowercasing for any other.
+    #[test]
+    fn a_list_filter_matches_paths_and_names_in_any_case() {
+        let filter = ListFilter::new("  Objects\\Elite ");
+        assert!(filter.matches("OBJECTS\\ELITE\\elite.model"));
+        assert!(!filter.matches("objects\\brute\\brute.model"));
+        let filter = ListFilter::new("ÉMILE");
+        assert!(filter.matches("commit by émile"));
+        assert!(!filter.matches("commit by emile"));
     }
 
     #[test]
