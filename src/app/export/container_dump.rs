@@ -155,8 +155,12 @@ fn write_shipped_entry(
     let Some(bytes) = crate::core::source::read_shipped_entry_bytes(source, entry)? else {
         return Ok(None);
     };
-    let relative = safe_relative_path(&entry.display_path)
-        .with_context(|| format!("no usable file name for {}", entry.display_path))?;
+    // Display paths come from container entries, never from a filesystem. A
+    // group with no friendly name falls back to its space-padded FOURCC, and a
+    // `..` joined onto the user's folder would write outside it; the engine's one
+    // rule takes the first as Windows writes it and refuses the second.
+    let relative = contained_path(&entry.display_path)
+        .map_err(|refused| anyhow::anyhow!("no usable file name: {refused}"))?;
     let path = output.join(relative);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
@@ -164,78 +168,4 @@ fn write_shipped_entry(
     }
     fs::write(&path, &bytes).with_context(|| format!("failed to write {}", path.display()))?;
     Ok(Some(bytes.len() as u64))
-}
-
-/// A display path turned into a relative path safe to join onto an output root.
-///
-/// Display paths come from container entries rather than from a filesystem, so
-/// nothing has ever checked them against one. Two things bite on Windows: a
-/// group with no friendly name falls back to the space-padded FOURCC, which
-/// makes a file name ending in a space that cannot be created; and a `..` in a
-/// path joined onto the user's chosen folder writes outside it.
-fn safe_relative_path(display_path: &str) -> Option<PathBuf> {
-    let mut path = PathBuf::new();
-    let mut any = false;
-    // Split on both separators, not just a tag path's: the result is written to
-    // disk, where Windows reads either as one, so a `/` left inside a component
-    // could still carry a `..` out of the folder.
-    for component in display_path.split(['/', '\\']) {
-        let component = component.trim().trim_end_matches([' ', '.']);
-        if component.is_empty() || component == ".." || component.contains(':') {
-            continue;
-        }
-        path.push(component);
-        any = true;
-    }
-    any.then_some(path)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mirrors_the_display_path() {
-        assert_eq!(
-            safe_relative_path("levels/solo/c10/c10.scenario"),
-            Some(
-                PathBuf::from("levels")
-                    .join("solo")
-                    .join("c10")
-                    .join("c10.scenario")
-            )
-        );
-    }
-
-    #[test]
-    fn trims_a_padded_fourcc_extension() {
-        // `format_group_tag` pads a three-letter group to four, and a file name
-        // ending in a space cannot be created on Windows.
-        assert_eq!(
-            safe_relative_path("objects/foo.mat "),
-            Some(PathBuf::from("objects").join("foo.mat"))
-        );
-    }
-
-    #[test]
-    fn refuses_to_escape_the_output_root() {
-        assert_eq!(
-            safe_relative_path("../../windows/system32/foo.scenario"),
-            Some(
-                PathBuf::from("windows")
-                    .join("system32")
-                    .join("foo.scenario")
-            )
-        );
-        assert_eq!(
-            safe_relative_path("c:/absolute/foo.scenario"),
-            Some(PathBuf::from("absolute").join("foo.scenario"))
-        );
-    }
-
-    #[test]
-    fn rejects_a_path_with_nothing_left() {
-        assert_eq!(safe_relative_path("../.."), None);
-        assert_eq!(safe_relative_path(""), None);
-    }
 }
