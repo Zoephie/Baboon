@@ -495,19 +495,12 @@ pub(super) fn draw_variable_function_property(
     let key = function_row_key(ui, &property.view.function, struct_path, depth, edit.editable);
     let rest = property.rest.clone();
     draw_function_row_unless_offscreen(ui, ("variable_function_row", struct_path.to_owned()), key, |ui| {
-        ui.horizontal_top(|ui| {
-            Frame::NONE
-                .fill(foundation_group_bg())
-                .stroke(Stroke::new(1.0_f32, foundation_group_edge()))
-                .inner_margin(egui::Margin::same(5))
-                .show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(623.0);
-                        ui.push_id(("variable_function", struct_path), |ui| {
-                            draw_editable_variable_function(ui, property, edit);
-                        });
-                    });
-                });
+        // The property's own group already frames it; no second border.
+        ui.vertical(|ui| {
+            ui.set_width(VARIABLE_FUNCTION_WIDTH);
+            ui.push_id(("variable_function", struct_path), |ui| {
+                draw_editable_variable_function(ui, property, edit);
+            });
         });
     });
     if !rest.is_empty() {

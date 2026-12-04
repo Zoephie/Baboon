@@ -141,6 +141,7 @@ tokens! {
         GraphCurveSecondary "graph.curve.secondary" ["#DC3737", "#DC3737", "#DC3737"] "A function graph's second curve.";
         GraphCurvePrimaryFill "graph.curve.primary.fill" ["#27BA451A", "#27BA451A", "#27BA451A"] "Fill under the first curve.";
         GraphCurveSecondaryFill "graph.curve.secondary.fill" ["#D83B3B1A", "#D83B3B1A", "#D83B3B1A"] "Fill under the second curve.";
+        GraphOutputFill "graph.output.fill" ["#8A8A8A1A", "#8A8A8A1A", "#8A8A8A1A"] "A property's Output panel, beside the Input and Range ones.";
     }
     group "Material editor" {
         MaterialRowDataBackground "material.row.data.background" ["#D8D8D8", "#D8D8D8", "#D8D8D8"] "A data row in the material editor.";

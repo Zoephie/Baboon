@@ -1170,6 +1170,12 @@ pub(in crate::app) fn graph_curve_fill(graph: usize) -> Color32 {
     })
 }
 
+/// A property's Output panel, a neutral partner to the curve fills its
+/// Input and Range panels use.
+pub(in crate::app) fn graph_output_fill() -> Color32 {
+    themes::color(themes::Token::GraphOutputFill)
+}
+
 /// The box a function graph sits in.
 pub(in crate::app) fn graph_container_fill() -> Color32 {
     themes::color(themes::Token::GraphContainerBackground)

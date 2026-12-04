@@ -67,6 +67,7 @@ pub(in crate::app) const ALIASES: &[(&str, Token)] = &[
     ("graph_band_edge", Token::GraphBandBorder),
     ("graph_band_fill", Token::GraphBandBackground),
     ("graph_container_fill", Token::GraphContainerBackground),
+    ("graph_output_fill", Token::GraphOutputFill),
     ("grid_line", Token::Border),
     ("group_badge_edge", Token::BadgeBorder),
     ("group_badge_fill", Token::BadgeBackground),

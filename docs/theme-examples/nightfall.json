@@ -261,6 +261,8 @@
     "graph.curve.primary.fill": "#27BA451A",
     // Fill under the second curve.
     "graph.curve.secondary.fill": "#D83B3B1A",
+    // A property's Output panel, beside the Input and Range ones.
+    "graph.output.fill": "#8989891A",
 
     // Material editor
     // A data row in the material editor.

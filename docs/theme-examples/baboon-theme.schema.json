@@ -647,6 +647,11 @@
           "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
           "description": "Fill under the second curve. (Shader editor and graphs)"
         },
+        "graph.output.fill": {
+          "type": "string",
+          "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
+          "description": "A property's Output panel, beside the Input and Range ones. (Shader editor and graphs)"
+        },
         "material.row.data.background": {
           "type": "string",
           "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",

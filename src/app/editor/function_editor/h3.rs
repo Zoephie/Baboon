@@ -343,6 +343,7 @@ fn draw_function_type_row(
     selected_graph: &mut usize,
     selected_point: &mut usize,
     graph_view: &mut FunctionGraphView,
+    rail_width: f32,
 ) -> bool {
     let mut changed = false;
     ui.horizontal_top(|ui| {
@@ -353,7 +354,11 @@ fn draw_function_type_row(
             ui.horizontal(|ui| {
                 let has_options = editor.function().as_blob().is_some()
                     && editor.master_type() == EngineMasterType::Curve;
-                let width = FUNCTION_GRAPH_SIZE.x - 32.0 - if has_options { 32.0 } else { 0.0 };
+                // Basic has no zoom button, so its type picker takes the room.
+                let zoom = editor.master_type() != EngineMasterType::Basic;
+                let width = FUNCTION_GRAPH_SIZE.x
+                    - if zoom { 32.0 } else { 0.0 }
+                    - if has_options { 32.0 } else { 0.0 };
                 let retyped = ui
                     .scope(|ui| {
                         ui.set_width(width);
@@ -411,7 +416,7 @@ fn draw_function_type_row(
             });
         });
         ui.vertical(|ui| {
-            ui.set_width(150.0);
+            ui.set_width(rail_width);
             ui.label(RichText::new("Output Type").strong().color(text_dark()));
             changed |= color_type_combo(ui, editor, color_types, editable);
         });
@@ -464,6 +469,7 @@ fn draw_function_editor_contents(
         selected_graph,
         selected_point,
         &mut graph_view,
+        FUNCTION_RAIL_WIDTH,
     );
     if show_wrapper {
         ui.add_space(4.0);
@@ -590,6 +596,7 @@ fn draw_function_editor_contents(
         color_popup,
         show_wrapper,
         &mut time,
+        FUNCTION_RAIL_WIDTH,
     );
     ui.add_space(8.0);
     draw_function_shortcuts(ui, &editor, editable);
@@ -614,6 +621,7 @@ fn draw_function_graph_section(
     color_popup: &mut Option<MaterialColorPopup>,
     show_wrapper: bool,
     time: &mut Option<(&mut f32, bool)>,
+    rail_width: f32,
 ) -> bool {
     let mut changed = false;
     let master = editor.master_type();
@@ -656,7 +664,7 @@ fn draw_function_graph_section(
         );
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.set_width(150.0);
+            ui.set_width(rail_width);
             changed |= draw_foundation_right_rail(
                 ui,
                 editor,
@@ -671,7 +679,7 @@ fn draw_function_graph_section(
                 .corner_radius(4.0)
                 .stroke(Stroke::new(1.0, foundation_input_edge()))
                 .show(ui, |ui| {
-                    ui.set_width(136.0);
+                    ui.set_width(rail_width - 14.0);
                     ui.set_min_height((left_bottom - selection_top - 14.0).max(0.0));
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.spacing_mut().interact_size.y = 20.0;
@@ -1422,9 +1430,14 @@ impl FunctionVariables {
     }
 }
 
-/// Width of each Input, Range and Output panel: three of them, with their
-/// gaps, span the graph and its rail.
-const VARIABLE_PANEL_WIDTH: f32 = (FUNCTION_GRAPH_SIZE.x + 8.0 + 150.0 - 16.0) / 3.0;
+/// The Max/Min rail beside a function graph, and the Output Type above it.
+const FUNCTION_RAIL_WIDTH: f32 = 150.0;
+/// A property box is three equal columns: Input, Range and Output, with the
+/// graph and Function Type spanning the first two and the rail and Output
+/// Type the third.
+const VARIABLE_PANEL_WIDTH: f32 = (FUNCTION_GRAPH_SIZE.x - 8.0) / 2.0;
+/// The whole width of a property box's function.
+pub(in crate::app) const VARIABLE_FUNCTION_WIDTH: f32 = VARIABLE_PANEL_WIDTH * 3.0 + 16.0;
 /// The widest a basic value or swatch grows inside its panel.
 const VARIABLE_VALUE_WIDTH: f32 = 150.0;
 
@@ -1479,7 +1492,7 @@ fn variable_panel(
     contents: impl FnOnce(&mut Ui),
 ) -> f32 {
     egui::Frame::new()
-        .fill(if slot == 2 { foundation_group_bg() } else { graph_curve_fill(slot) })
+        .fill(if slot == 2 { graph_output_fill() } else { graph_curve_fill(slot) })
         .corner_radius(4.0)
         .inner_margin(8.0)
         .show(ui, |ui| {
@@ -1602,6 +1615,7 @@ pub(in crate::app) fn draw_variable_function_editor(
         selected_graph,
         selected_point,
         &mut graph_view,
+        VARIABLE_PANEL_WIDTH,
     );
     let basic = editor.master_type() == EngineMasterType::Basic;
     ui.add_space(4.0);
@@ -1691,6 +1705,7 @@ pub(in crate::app) fn draw_variable_function_editor(
             color_popup,
             false,
             &mut None,
+            VARIABLE_PANEL_WIDTH,
         );
     }
     ui.data_mut(|data| data.insert_temp(graph_view_id, graph_view));

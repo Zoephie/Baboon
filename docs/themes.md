@@ -339,6 +339,7 @@ the rule it follows. Example themes are in
 | `graph.curve.secondary` | A function graph's second curve. | `#DC3737` | `#DC3737` | `#DC3737` | nothing; nothing |
 | `graph.curve.primary.fill` | Fill under the first curve. | `#27BA451A` | `#27BA451A` | `#27BA451A` | nothing; nothing |
 | `graph.curve.secondary.fill` | Fill under the second curve. | `#D83B3B1A` | `#D83B3B1A` | `#D83B3B1A` | nothing; nothing |
+| `graph.output.fill` | A property's Output panel, beside the Input and Range ones. | `#8989891A` | `#8989891A` | `#8989891A` | nothing; nothing |
 
 ### Material editor
 
