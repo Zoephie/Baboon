@@ -24,13 +24,14 @@ pub(crate) fn function_value_copies() -> usize {
     FUNCTION_VALUE_COPIES.with(std::cell::Cell::get)
 }
 
-/// `Option::cloned`, counted -- the shape a step used to take on every frame: once per
-/// particle system, per emitter list, per strip field, keys allocated each time. Nothing on
-/// a draw path should call it; a caller that truly has to hold a map past the frame it read
-/// it in can, and the tests that assert the frames are quiet name this as the thing that
-/// would make them not quiet.
-#[cfg(test)]
+/// `Option::cloned`, counted under `cfg(test)` — the shape a step used to take on every
+/// frame: once per particle system, per emitter list, per strip field, keys allocated each
+/// time. Nothing on a draw path should call it; a caller that truly has to hold a map past
+/// the frame it read it in can. There is exactly one such caller in production — the
+/// screen shader's `alpha` overlay in `gen3::pipeline`, which owns its copy — so the
+/// function is no longer test-only, and the one allowed copy is the one the tests count.
 pub(crate) fn copied_function_values(values: Option<&FunctionValues>) -> Option<FunctionValues> {
+    #[cfg(test)]
     FUNCTION_VALUE_COPIES.with(|copies| copies.set(copies.get() + 1));
     values.cloned()
 }

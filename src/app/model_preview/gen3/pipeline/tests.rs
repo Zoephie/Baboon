@@ -101,3 +101,100 @@ fn other_texels_pass_through_untouched() {
     );
     assert_eq!(&*signed_bytes(&[128, 255], ImageTexels::Srgb), &[128, 255]);
 }
+
+/// A screen shader's `alpha` overlay used to be rebuilt inside the uniform loop: every
+/// name the pass carried paid a whole-map clone and a re-keyed `"alpha"` (the audit's
+/// WP16a-03). `draw_pass` now builds it once, before that loop, through `screen_overlay`.
+/// What this test pins is the overlay itself: the map it returns is exactly the one the
+/// loop used to make, its `alpha` reaches the animations, and the copy is skipped when
+/// no animation could read it. The hoist is structural (the call sits outside the
+/// uniform loop); `draw_pass` needs a GL context, so no headless test watches it.
+#[test]
+fn a_screen_shader_overlay_is_the_old_map_and_copies_only_for_an_animation() {
+    use super::super::super::{
+        frame::build_frame, functions::copied_function_values, functions::function_value_copies,
+        functions::FunctionValues, model_preview_data, ModelGpuFrame, ModelPreviewState,
+        RenderModelPreview,
+    };
+    use super::super::shaders::Gen3Clock;
+
+    let preview = RenderModelPreview {
+        game: Some(crate::core::game::GameId::Halo3),
+        ..Default::default()
+    };
+    let data = model_preview_data(String::new(), String::new(), preview, Vec::new());
+    let rect = eframe::egui::Rect::from_min_size(
+        eframe::egui::Pos2::ZERO,
+        eframe::egui::vec2(64.0, 64.0),
+    );
+    let frame = ModelGpuFrame {
+        function_values: Some(FunctionValues::from([
+            ("alpha".to_owned(), 1.0),
+            ("speed".to_owned(), 0.25),
+        ])),
+        ..build_frame(
+            &data,
+            &ModelPreviewState::default(),
+            rect,
+            0.0,
+            [0.0; 3],
+            &[],
+        )
+    };
+    assert_eq!(
+        frame.function_values_of(0).map(|values| values.len()),
+        Some(2),
+        "the frame answers no map, so the counts below would measure the clone of a `None`"
+    );
+
+    // `alpha` runs an animation, on a function that reads it: Identity over [0, 1]
+    // evaluates to its input, so what the parameter ends up holding is the `alpha`
+    // the animation saw.
+    let mut identity = blam_tags::tag_function::H2Function::new(blam_tags::tag_function::FunctionType::Identity);
+    identity.set_clamp_range(0.0, 1.0).unwrap();
+    let function = blam_tags::TagFunction::parse_encoded(
+        blam_tags::tag_function::FunctionEncoding::H2,
+        &identity.to_bytes(),
+    )
+    .unwrap();
+    let animated = vec![Gen3Animation {
+        uniform: String::new(),
+        writes: Gen3Animated::First,
+        function,
+        input: "alpha".to_owned(),
+        range: String::new(),
+        period: 1.0,
+        clock: Gen3Clock::IndexShift,
+    }];
+    let read = |values: Option<&FunctionValues>| {
+        let mut slot = [0.0; 4];
+        animated[0].apply(&mut slot, 0.0, 0, values);
+        slot
+    };
+    assert_ne!(
+        read(Some(&FunctionValues::from([("alpha".to_owned(), 0.5)]))),
+        read(Some(&FunctionValues::from([("alpha".to_owned(), 1.0)]))),
+        "the fixture function does not read its input, so nothing below can show the alpha reaching an animation"
+    );
+
+    // The map itself: the frame's answers with the screen shader's `alpha` overlaid on
+    // the frame's own value for that name, and nothing else changed.
+    let overlay = screen_overlay(&frame, 0, &animated, Some(0.5))
+        .expect("an animating material under a screen shader");
+    assert_eq!(overlay.get("alpha"), Some(&0.5), "the screen shader's alpha is not what an animation on `alpha` reads");
+    assert_eq!(overlay.get("speed"), Some(&0.25), "the frame's other answers did not survive the copy");
+    let mut old = copied_function_values(frame.function_values_of(0)).unwrap_or_default();
+    old.insert("alpha".to_owned(), 0.5);
+    assert_eq!(overlay, old, "the hoisted overlay is not the map the loop used to build");
+    assert_eq!(read(Some(&overlay))[0], 0.5, "the overlaid alpha never reaches the animation");
+    assert_eq!(read(frame.function_values_of(0))[0], 1.0, "and without the overlay the frame's own alpha is what reads");
+
+    // The gate: the copy is the overlay's, and the overlay is the animations'.
+    let before = function_value_copies();
+    assert!(
+        screen_overlay(&frame, 0, &[], Some(0.5)).is_none(),
+        "a material animating nothing overlaid an alpha nobody reads"
+    );
+    assert!(screen_overlay(&frame, 0, &animated, None).is_none(), "no screen shader draws, so there is no alpha to overlay");
+    assert_eq!(function_value_copies(), before, "a skipped overlay still copied the map");
+}

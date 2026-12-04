@@ -10,9 +10,9 @@ use super::sort::batch_distance;
 use super::targets::Gen3Targets;
 use super::uniforms::{camera_to_world, set_value, view_matrix, view_projection};
 use super::{
-    Gen3Batch, Gen3Blend, Gen3Cx, Gen3Dialect, Gen3Game, Gen3Material, Gen3Pass, Gen3Shield,
-    Gen3ShieldSettings, Gen3State, Gen3Value, SpriteStage, TextureKind, camera_view_frame,
-    layered_distance, model_draw_range,
+    Gen3Animation, Gen3Batch, Gen3Blend, Gen3Cx, Gen3Dialect, Gen3Game, Gen3Material, Gen3Pass,
+    Gen3Shield, Gen3ShieldSettings, Gen3State, Gen3Value, SpriteStage, TextureKind,
+    camera_view_frame, layered_distance, model_draw_range,
 };
 use crate::app::model_preview::decorators::{DecoratorBuffers, decorator_value};
 use crate::app::model_preview::gen3;
@@ -37,6 +37,24 @@ pub(in crate::app::model_preview) fn gen3_shield_showing(
             .unwrap_or(0.0)
     };
     reading(SHIELD_DAMAGE) > 0.0 || reading(OVERSHIELD) > 0.0
+}
+
+/// The object's function values with the drawing screen shader's `alpha` overlaid —
+/// the only place the pipeline copies a frame's map, because the overlay owns it.
+/// `None` when no `shader_screen` is drawing (`screen_alpha`) and when the material
+/// animates nothing, which is what that copy is for. `draw_pass` builds it once per
+/// pass; it used to be rebuilt once per uniform.
+pub(in crate::app::model_preview) fn screen_overlay(
+    frame: &ModelGpuFrame,
+    object: usize,
+    animations: &[Gen3Animation],
+    screen_alpha: Option<f32>,
+) -> Option<functions::FunctionValues> {
+    let alpha = screen_alpha.filter(|_| !animations.is_empty())?;
+    let mut values =
+        functions::copied_function_values(frame.function_values_of(object)).unwrap_or_default();
+    values.insert("alpha".to_owned(), alpha);
+    Some(values)
 }
 
 impl RenderCore {
@@ -136,6 +154,20 @@ impl Gen3State {
                     .as_ref()
                     .map_or([1, 1], |targets| targets.size);
                 let draw_values = state.hooks.draw_values(frame, batch, material, pass);
+                // Loop invariants: the object whose values this pass's animations read,
+                // its owner, and the map with this screen shader's `alpha` overlaid. They
+                // used to be computed inside the uniform loop, so while a `shader_screen`
+                // drew, every uniform of the pass paid a whole-map clone and a re-keyed
+                // `"alpha"` (the audit's WP16a-03).
+                let object = batch.material_index as usize;
+                let screen_values =
+                    screen_overlay(frame, object, &material.animations, state.screen_alpha);
+                let values = screen_values.as_ref().or_else(|| frame.function_values_of(object));
+                let owner = frame
+                    .preview
+                    .materials
+                    .get(object)
+                    .map_or(0, |material| material.object);
                 for (name, ty) in &pass.uniforms {
                     let location = program.location(gl, name);
                     if location.is_none() {
@@ -235,21 +267,6 @@ impl Gen3State {
                                 .cloned()
                         })
                         .or_else(|| material.values.get(name).cloned());
-                    let object = batch.material_index as usize;
-                    let screen_values = state.screen_alpha.map(|alpha| {
-                        let mut values = frame
-                            .function_values_of(object)
-                            .cloned()
-                            .unwrap_or_default();
-                        values.insert("alpha".to_owned(), alpha);
-                        values
-                    });
-                    let values = screen_values.as_ref().or(frame.function_values_of(object));
-                    let owner = frame
-                        .preview
-                        .materials
-                        .get(object)
-                        .map_or(0, |material| material.object);
                     for animation in material
                         .animations
                         .iter()
