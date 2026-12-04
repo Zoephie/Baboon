@@ -795,14 +795,31 @@ impl<'n> Builder<'n> {
 }
 
 /// Names every entry by its place: its parent's id, the heading it sits
-/// under and its entry numbers on each side.
+/// under and its entry numbers on each side -- and, where siblings would share
+/// that, how many came before it. Two block fields can show the same heading
+/// (two fields whose display names match, or struct groups folded to the same
+/// text), and an entry pair can repeat; without the count they shared an id,
+/// so opening one opened the other and egui saw the clash. Counting in order
+/// keeps the ids the same each time the tree is built, so what is open stays
+/// open.
 fn place_ids(nodes: &mut [DiffNode], parent: u64) {
     use std::hash::{Hash, Hasher};
-    let key = |parts: &dyn Fn(&mut std::hash::DefaultHasher)| {
+    let mut seen = HashMap::<u64, u32>::new();
+    let mut key = |parts: &dyn Fn(&mut std::hash::DefaultHasher)| {
         let mut hasher = std::hash::DefaultHasher::new();
         parent.hash(&mut hasher);
         parts(&mut hasher);
-        hasher.finish()
+        let base = hasher.finish();
+        let repeat = seen.entry(base).or_insert(0);
+        let id = if *repeat == 0 {
+            base
+        } else {
+            let mut hasher = std::hash::DefaultHasher::new();
+            (base, *repeat).hash(&mut hasher);
+            hasher.finish()
+        };
+        *repeat += 1;
+        id
     };
     for node in nodes {
         match node {
@@ -1058,6 +1075,41 @@ mod tests {
         grown.generation += 1;
         view.follow(&grown);
         assert!(view.expanded.is_empty());
+    }
+
+    /// Siblings that would share an id -- two headings with the same text, an
+    /// entry pair that repeats -- get ids of their own, and the same ones each
+    /// time the tree is built.
+    #[test]
+    fn same_named_siblings_get_ids_of_their_own() {
+        let side = |index| EntrySide { index, label: String::new(), named_by_path: false };
+        let entry = || DiffNode::Entry(DiffEntry {
+            id: 0,
+            before: Some(side(0)),
+            after: Some(side(0)),
+            moved: false,
+            fields: 0,
+            children: Vec::new(),
+        });
+        let group = || DiffNode::Group(DiffGroup { label: "regions".to_owned(), counts: None, children: vec![entry(), entry()] });
+        let ids = || {
+            let mut nodes = vec![group(), group()];
+            place_ids(&mut nodes, 7);
+            nodes
+                .iter()
+                .flat_map(|node| match node {
+                    DiffNode::Group(group) => group.children.iter().filter_map(|child| match child {
+                        DiffNode::Entry(entry) => Some(entry.id),
+                        _ => None,
+                    }).collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = ids();
+        let distinct: std::collections::HashSet<_> = first.iter().collect();
+        assert_eq!(distinct.len(), 4, "entries under same-named headings share ids: {first:?}");
+        assert_eq!(ids(), first, "the ids changed from one build to the next");
     }
 
     #[test]
