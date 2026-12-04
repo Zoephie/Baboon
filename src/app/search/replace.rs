@@ -184,7 +184,11 @@ impl Baboon {
                 context.editor_active && context.kit == self.model.active_kit_id() && context.selected.len() > 1);
         let change_scope = default_selection && self.search.find.strings.as_ref().is_some_and(|options| !options.selected_rows);
         if self.search.find.replace_mode == replace && !change_scope { return; }
+        // A capped list is the first matches typing kept, not every match: carried
+        // into Replace, Replace All would quietly skip the rest. It waits for
+        // Replace's own Find instead, which walks every match.
         let has_results = replace && self.search.find.open && !self.search.find.searching
+            && !self.search.find.capped
             && self.search.find.within != FindWithin::AllTags && !self.search.find.query.is_empty()
             && self.search.find.occurrences.iter().any(|hit| matches!(hit.kind,
                 FindTargetKind::Value | FindTargetKind::StringId(_) | FindTargetKind::StringText { .. }));
@@ -384,6 +388,9 @@ impl Baboon {
         }
         if find.replace_needs_refresh() {
             return Err("Press Find to refresh the results before replacing.".to_owned());
+        }
+        if find.capped {
+            return Err("Press Find to search every match before replacing.".to_owned());
         }
         let mut hits = if all {
             find.occurrences.clone()

@@ -11645,6 +11645,38 @@ mod tests {
         assert_eq!(find.active, Some(1), "still on the match stepped to");
     }
 
+    /// The first matches typing kept are not every match, so they never become
+    /// what Replace acts on: entering Replace drops a capped list and waits for
+    /// Replace's own Find, which walks them all. Carrying it made Replace All
+    /// rewrite the first 10,000 matches and silently skip the rest.
+    #[test]
+    fn replace_never_acts_on_the_matches_typing_capped() {
+        let mut h = Harness::new();
+        let tag = fixture::new_tag("scenario");
+        pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
+        fixture::open_document(&mut h.app, SCENARIO, tag);
+        settle(&mut h, 3);
+        h.app.search.find.typing_limit = Some(3);
+        h.app.open_find();
+        settle(&mut h, 2);
+        h.frame(vec![egui::Event::Text("0".to_owned())]);
+        frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
+        assert!(h.app.search.find.capped, "typing kept only the first matches");
+
+        let ctx = h.ctx.clone();
+        h.app.set_find_mode(true, &ctx);
+        let find = &h.app.search.find;
+        assert!(find.replace_run.is_none(), "Replace took the capped list as its matches");
+        assert!(find.occurrences.is_empty(), "the capped list is still listed for Replace");
+
+        // The Find button in Replace mode.
+        h.app.apply_search_command(crate::app::search::SearchCommand::FindRunSelection, &ctx);
+        frames_until(&mut h, "every match", |h| !h.app.search.find.busy());
+        let find = &h.app.search.find;
+        assert!(!find.capped, "Replace's own Find is capped too");
+        assert!(find.occurrences.len() > 3, "Replace's Find found {} match(es)", find.occurrences.len());
+    }
+
     /// While Find's box holds text, the tag pane's scroll bar marks where
     /// its matches are, the active one in its own colour; not while Find
     /// filters the fields, nor once it closes.
