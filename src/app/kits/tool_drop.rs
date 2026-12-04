@@ -253,6 +253,7 @@ mod tests {
             input: r"weap:objects\weapons\rifle\rifle".to_owned(),
             rel_path: "objects/weapons/rifle/rifle".to_owned(),
             file_path: file.map(PathBuf::from),
+            kit: None,
         }
     }
 

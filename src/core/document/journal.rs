@@ -164,6 +164,22 @@ impl EditJournal {
         self.coalescing = false;
     }
 
+    /// Whether a run of edits is open: the next [`EditJournal::begin_edit`]
+    /// would join the current step rather than start one.
+    pub(crate) fn is_coalescing(&self) -> bool {
+        self.coalescing
+    }
+
+    /// Reopen a window that [`EditJournal::end_edit_window`] closed, so the
+    /// next edit joins the step it belonged to. For a caller that closed it
+    /// too early: one tag drawn by two panes, where the idle pane's frame
+    /// reached the journal before the busy pane's edits. The caller checks
+    /// that [`EditJournal::revision`] has not moved since it closed, so no
+    /// other step, undo or redo came between.
+    pub(crate) fn resume_edit_window(&mut self) {
+        self.coalescing = true;
+    }
+
     /// The step on top of the undo stack: what an undo would go back to. It
     /// names the state the document is in, as far as the journal can tell.
     /// With the stack emptied after an eviction, that is the evicted step's

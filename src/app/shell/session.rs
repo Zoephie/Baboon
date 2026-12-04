@@ -399,7 +399,16 @@ use crate::app::kits::loading::loose_entry_key_for_canonical_path;
 
 impl Baboon {
     /// Snapshot every kit's source and open tag/folder panes for the restore prompt.
+    ///
+    /// `None` while any kit is still loading: such a kit has no source to
+    /// record, so a snapshot would leave out its workspace and the panes its
+    /// restore staged, and whoever wrote it (a project autosave mid-restore,
+    /// say) would replace the session file with one missing that kit. The
+    /// file on disk still describes it; nothing is written until it lands.
     pub(in crate::app) fn current_session_state(&self) -> Option<LastSessionState> {
+        if self.any_kit_still_loading() {
+            return None;
+        }
         let kits = (0..self.model.kits.len())
             .filter_map(|index| self.session_kit_state(index))
             .collect::<Vec<_>>();
@@ -567,6 +576,18 @@ impl Baboon {
             // load last. Remember the kit the session named and every kit still
             // to land, so the focus can be set once they all have.
             let restoring = self.model.kits[self.model.active].id;
+            // A loader can return without starting a load: the source is
+            // already open (it switched to that kit) or it was refused. Only
+            // a load that lands calls `settle_restored_kit`, so recording such
+            // a kit as restoring kept the saved focus waiting for good, and
+            // panes staged on an open kit waited for a load that never came.
+            let target = &self.model.kits[self.model.active];
+            if target.source.is_some() || target.requested_path.is_none() {
+                if was_active && target.source.is_some() {
+                    self.shell.restored_active_kit = Some(restoring);
+                }
+                continue;
+            }
             self.shell.restoring_kits.insert(restoring);
             if was_active {
                 self.shell.restored_active_kit = Some(restoring);
@@ -593,6 +614,14 @@ impl Baboon {
                 let restoring = self.model.active;
                 self.queue_campaign_project_target(restoring, project_path);
             }
+        }
+        // Nothing left to land (every source was already open, say): the
+        // named kit takes the focus now rather than after loads that never come.
+        if self.shell.restoring_kits.is_empty()
+            && let Some(active) = self.shell.restored_active_kit.take()
+            && let Some(index) = self.model.kit_index(active)
+        {
+            self.focus_kit(index);
         }
     }
 
@@ -1419,6 +1448,67 @@ mod tests {
     use crate::core::test_kits::compat_json;
     use std::path::PathBuf;
     use std::path::Path;
+
+    /// A restored source that is already open starts no load, so it must not
+    /// be waited for: the kit the session named takes the focus at once.
+    #[test]
+    fn restoring_a_source_that_is_already_open_focuses_it_without_waiting() {
+        use crate::app::loose_fixture::*;
+        let kit = LooseKit::new("restore-already-open", "halo3_mcc");
+        kit.write_mcc("objects/crate", "model", |_| {});
+        let mut app = app();
+        kit.install(&mut app);
+        let open = app.model.active;
+        let Some(TagSource::LooseFolder { root, .. }) =
+            app.model.kits[open].source.as_ref().map(|source| source.source.clone())
+        else {
+            panic!("a loose kit");
+        };
+        app.model.kits[open].requested_path = Some(root.clone());
+        app.add_kit();
+        assert_ne!(app.model.active, open);
+
+        app.begin_last_session_restore(
+            vec![RestoreKit {
+                source_kind: LastSessionSourceKind::LooseFolder,
+                source_path: root,
+                profile_id: None,
+                project_path: None,
+                browser_mode: None,
+                browser_sort: None,
+                tags: Vec::new(),
+                folders: Vec::new(),
+                chimp_packages: Vec::new(),
+                active_chimp_package: None,
+                bitmap_library_open: false,
+                model_library_open: false,
+                was_active: true,
+            }],
+            ctx(),
+        );
+
+        assert!(app.shell.restoring_kits.is_empty(), "nothing is loading");
+        assert_eq!(app.shell.restored_active_kit, None);
+        assert_eq!(app.model.active, open);
+    }
+
+    /// A snapshot taken while a restored kit is still loading would drop that
+    /// workspace from the session file, so none is taken.
+    #[test]
+    fn no_session_is_snapshotted_while_a_kit_is_still_loading() {
+        use crate::app::loose_fixture::*;
+        let kit = LooseKit::new("session-while-loading", "halo3_mcc");
+        kit.write_mcc("objects/crate", "model", |_| {});
+        let mut app = app();
+        kit.install(&mut app);
+        assert!(app.current_session_state().is_some(), "the loaded kit alone is recorded");
+        app.add_kit();
+        let loading = app.model.active;
+        app.model.kits[loading].requested_path = Some(PathBuf::from("still-mounting"));
+        assert!(app.current_session_state().is_none());
+        app.model.kits[loading].requested_path = None;
+        assert!(app.current_session_state().is_some());
+    }
 
     #[test]
     fn skipped_restore_tags_enter_recents_once_without_recording_restored_or_missing_tags() {

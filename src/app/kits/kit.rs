@@ -551,10 +551,31 @@ impl Kit {
     }
 }
 
+/// Whether `kit` already has (or is loading) the source a pick of `path`
+/// would open.
+///
+/// The picked path alone is not the source: picking a kit's root and picking
+/// its `tags` folder both scan the `tags` folder, and matching only the
+/// picked paths opened the same kit twice, each with its own documents for
+/// the same files. A loaded loose kit is matched on the folder it scans; one
+/// still loading, on its picked path with or without the `tags` child. A
+/// loaded kit is not matched through its picked path's `tags` child, since a
+/// kit whose tags live elsewhere under the same root is a different kit.
 fn requested_path_matches(kit: &Kit, path: &Path) -> bool {
-    kit.requested_path
-        .as_deref()
-        .is_some_and(|open| same_recent_path(open, path))
+    let Some(open) = kit.requested_path.as_deref() else {
+        return false;
+    };
+    if same_recent_path(open, path) {
+        return true;
+    }
+    let tags_child = path.join("tags");
+    match kit.source.as_ref().map(|source| &source.source) {
+        Some(TagSource::LooseFolder { root, .. }) => {
+            same_recent_path(root, path) || same_recent_path(root, &tags_child)
+        }
+        Some(_) => false,
+        None => same_recent_path(open, &tags_child) || same_recent_path(&open.join("tags"), path),
+    }
 }
 
 fn kit_has_dirty_documents(kit: &Kit) -> bool {
@@ -647,6 +668,12 @@ pub(in crate::app) struct IndexJobs {
     pub(in crate::app) last_refresh_ended: Option<std::time::Instant>,
     /// A reference-index build is running.
     pub(in crate::app) building_references: bool,
+    /// The kit generation that build started at. Routine work (an entry
+    /// refresh, a new tag) bumps the generation while a long build runs; the
+    /// build's result is still this source's, so it is matched by this rather
+    /// than by the current generation. A reload resets these jobs, which
+    /// clears it.
+    pub(in crate::app) references_build_generation: Option<u64>,
     /// That build was started by a tag-index build, which reports them as one.
     pub(in crate::app) references_for_entry_index: bool,
     pub(in crate::app) reference_progress: Option<ReferenceIndexProgressState>,
@@ -957,6 +984,45 @@ mod tests {
             &kit,
             Path::new("campaign-evolved")
         ));
+    }
+
+    /// Picking a kit's root and then its `tags` folder (or the other way
+    /// round) opens one kit, not two over the same files.
+    #[test]
+    fn a_kit_root_and_its_tags_folder_are_the_same_source() {
+        let kit_root = PathBuf::from("Kits").join("H3EK");
+        let tags = kit_root.join("tags");
+        let mut loading = Kit::empty(KitId(0), Default::default());
+        loading.requested_path = Some(kit_root.clone());
+        assert!(super::requested_path_matches(&loading, &tags), "still loading, root picked first");
+        loading.requested_path = Some(tags.clone());
+        assert!(super::requested_path_matches(&loading, &kit_root), "still loading, tags picked first");
+
+        let mut loaded = Kit::empty(KitId(1), Default::default());
+        loaded.requested_path = Some(kit_root.clone());
+        loaded.source = Some(LoadedSourceData {
+            label: "H3EK".to_owned(),
+            source: TagSource::LooseFolder {
+                root: tags.clone(),
+                game: None,
+                definitions_root: PathBuf::new(),
+            },
+            names: TagNameIndex::default(),
+            game: None,
+            entries: Vec::new().into(),
+            tree: TagTree::default(),
+            group_tree: TagTree::default(),
+            all_entries: Vec::new(),
+            reverse_dependencies: None,
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: false,
+            chosen_kit_layout: None,
+        });
+        assert!(super::requested_path_matches(&loaded, &tags));
+        assert!(super::requested_path_matches(&loaded, &kit_root));
+        // Another tags folder under the same root is another kit.
+        assert!(!super::requested_path_matches(&loaded, &kit_root.join("tags_alt")));
     }
 
     /// Two sources loaded one after another into the same kit must not share a

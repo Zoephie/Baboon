@@ -622,10 +622,19 @@ impl LoadedSourceData {
     pub fn upsert_entry(&mut self, entry: TagEntry, pending_folders: &[String]) {
         let key = entry.key.clone();
         if let TagSource::LooseFolder { root, .. } = &self.source {
-            match self.entries.iter_mut().find(|existing| existing.key == key) {
-                Some(slot) => *slot = entry.clone(),
-                None => self.entries.push(entry.clone()),
-            }
+            let index = match self.entries.iter().position(|existing| existing.key == key) {
+                Some(index) => {
+                    self.entries[index] = entry.clone();
+                    index
+                }
+                None => {
+                    self.entries.push(entry.clone());
+                    self.entries.len() - 1
+                }
+            };
+            // The loaded folders keep their rows: only the entry's own folder
+            // gains it (see `insert_loaded_folder_entry`).
+            tree::insert_loaded_folder_entry(&mut self.tree, root, &self.entries, index);
             // An empty `all_entries` is a folder not scanned yet, not an empty
             // one: the scan will find this tag, and there is no index to add it
             // to (`upsert_entry_index_row` will not create one).
@@ -636,13 +645,18 @@ impl LoadedSourceData {
                     let _ = upsert_entry_index_row(game, root, &entry);
                 }
             }
-        } else {
-            self.entries.retain(|existing| existing.key != key);
-            insert_entry_sorted(&mut self.entries, entry.clone());
-            if !self.all_entries.is_empty() {
-                self.all_entries.retain(|existing| existing.key != key);
-                insert_entry_sorted(&mut self.all_entries, entry);
-            }
+            self.group_tree = build_group_tree(if self.all_entries.is_empty() {
+                &self.entries
+            } else {
+                &self.all_entries
+            });
+            return;
+        }
+        self.entries.retain(|existing| existing.key != key);
+        insert_entry_sorted(&mut self.entries, entry.clone());
+        if !self.all_entries.is_empty() {
+            self.all_entries.retain(|existing| existing.key != key);
+            insert_entry_sorted(&mut self.all_entries, entry);
         }
         self.rebuild_trees(pending_folders);
     }

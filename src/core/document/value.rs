@@ -3,7 +3,7 @@
 //! be edited and saved.
 
 use blam_tags::{
-    Endian, StringIdData, TagField, TagFieldData, TagFieldType, TagFile, TagReferenceData,
+    StringIdData, TagField, TagFieldData, TagFieldType, TagFile, TagReferenceData,
     parse_group_tag,
 };
 
@@ -45,22 +45,14 @@ pub(crate) fn is_editable_tag(entry: &TagEntry, _tag: &TagFile) -> bool {
 /// read-only badge on the tag header, and the close prompt's decision not to
 /// treat these edits as unsaved work.
 pub(crate) fn unsaveable_reason(entry: &TagEntry, tag: &TagFile) -> Option<&'static str> {
+    // The engine owns the list (a tag read out of a monolithic build, a
+    // big-endian MCC tag), so the editor and the shell refuse the same tags.
+    // The entry's location is asked as well: a monolithic entry is refused
+    // even if its tag reached the document by some path that did not mark it.
     if matches!(entry.location, TagEntryLocation::Monolithic { .. }) {
-        return Some(
-            "Tags in a monolithic build are read-only — edits stay in this session and are \
-             lost when the tag is closed",
-        );
+        return Some(blam_tags::MONOLITHIC_UNSAVEABLE_REASON);
     }
-    // The MCC tag writer emits a little-endian header, so a big-endian tag
-    // (Xbox 360 / legacy debug build) has no round-trip. Classic tags carry
-    // their own writer and are fine either way.
-    if tag.classic_engine().is_none() && tag.endian != Endian::Le {
-        return Some(
-            "Only little-endian MCC tags can be saved — edits to this big-endian tag stay in \
-             this session",
-        );
-    }
-    None
+    tag.unsaveable_reason()
 }
 
 /// Whether edits to this document can be written back anywhere.

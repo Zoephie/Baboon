@@ -107,6 +107,7 @@ impl Kit {
     fn kit(&self) -> ScriptKit<'_> {
         ScriptKit {
             tags_root: &self.tags,
+            data: None,
             game: GameId::Halo2,
             source: &self.source,
             entries: &self.entries,
@@ -511,6 +512,7 @@ fn halo_ce_paths_with_spaces_are_whole_paths() {
     };
     let kit = ScriptKit {
         tags_root: &tags,
+        data: None,
         game: GameId::HaloCe,
         source: &source,
         entries: &entries,
@@ -553,4 +555,39 @@ fn halo_ce_paths_with_spaces_are_whole_paths() {
         "the whole spaced path is rewritten"
     );
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_chosen_data_folder_is_the_one_whose_scripts_are_fixed() {
+    let kit = Kit::new("script-paths-chosen-data");
+    // The same script under a profile's own data folder; the standard
+    // `data\` beside it belongs to another layout sharing the root.
+    let moda = kit.base.join("H2EK").join("data_moda");
+    let moda_script = moda.join(tag_path::to_relative(DATA_SCRIPT));
+    fs::create_dir_all(moda_script.parent().unwrap()).unwrap();
+    fs::write(&moda_script, SCRIPT).unwrap();
+    let changes = moved(
+        &GRUNT,
+        "objects\\characters\\",
+        "objects\\characters\\covenant\\",
+    );
+    let chosen = ScriptKit {
+        data: Some(&moda),
+        ..kit.kit()
+    };
+    let report = check_scripts(&chosen, &changes, &|| false).unwrap();
+    assert!(report.scripts.iter().any(|script| script.data_file));
+
+    let mut transaction = Transaction::new().unwrap();
+    fix_scripts(&chosen, &changes, &|path| path.to_path_buf(), &mut transaction).unwrap();
+    transaction.commit();
+    assert!(
+        fs::read_to_string(&moda_script).unwrap().contains(COVENANT),
+        "the chosen layout's script is rewritten"
+    );
+    assert_eq!(
+        fs::read_to_string(kit.data_script()).unwrap(),
+        SCRIPT,
+        "the other layout's script is left alone"
+    );
 }

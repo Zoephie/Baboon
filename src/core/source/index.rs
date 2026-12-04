@@ -92,12 +92,34 @@ pub fn upsert_entry_index_row(game: &str, root: &Path, entry: &TagEntry) -> Resu
     Ok(true)
 }
 
+/// A tag file's fingerprint, taken before its contents are read.
+///
+/// A row's fingerprint is what tells the next refresh the tag is up to date,
+/// so it must not be newer than what the row's references were read from. A
+/// stat taken when the row is written is: a kit tool saving the file between
+/// the read and the write leaves the new fingerprint over the old references,
+/// and no refresh looks at the tag again. A stamp taken first can only be
+/// older than the contents, which costs one extra read on the next refresh.
+#[derive(Clone, Copy, Debug)]
+pub struct ReadStamp(Option<EntryFingerprint>);
+
+impl ReadStamp {
+    /// Stat `entry`'s file now, before reading it. A file that cannot be
+    /// stat'ed stamps nothing, so its row is written without a fingerprint
+    /// and the next refresh reads it again.
+    pub fn take(entry: &TagEntry) -> Self {
+        Self(entry_file_path(entry).and_then(|path| file_fingerprint(path).ok().flatten()))
+    }
+}
+
 /// What an `entries` row records for its file's fingerprint.
 #[derive(Clone, Copy)]
 enum RowFingerprint {
     /// The file as it is now: the row is written with its references, or is
     /// part of a complete index.
     Current,
+    /// The file as it was when the caller started reading it.
+    Stamped(ReadStamp),
     /// None, so the next refresh treats the tag as changed and reads it.
     Unknown,
 }
@@ -206,18 +228,20 @@ impl EntryIndexWriter {
         Ok(Some(Self { conn, source_id }))
     }
 
-    /// [`upsert_entry_with_dependencies`], through this writer.
+    /// [`upsert_entry_with_dependencies`], through this writer, recording the
+    /// fingerprint `stamp` took before `references` were read.
     pub fn upsert_with_dependencies(
         &mut self,
         root: &Path,
         entry: &TagEntry,
         references: Option<&[DependencyRef]>,
+        stamp: ReadStamp,
     ) -> Result<()> {
         let tx = self
             .conn
             .transaction()
             .context("begin entry and dependency transaction")?;
-        upsert_entry_row(&tx, self.source_id, root, entry, RowFingerprint::Current)?;
+        upsert_entry_row(&tx, self.source_id, root, entry, RowFingerprint::Stamped(stamp))?;
         if let Some(references) = references {
             replace_tag_dependencies(&tx, self.source_id, &entry.key, Some(references))?;
         }
@@ -402,6 +426,7 @@ fn execute_entry_row(
         RowFingerprint::Current => {
             entry_file_path(entry).and_then(|path| file_fingerprint(path).ok().flatten())
         }
+        RowFingerprint::Stamped(ReadStamp(fingerprint)) => fingerprint,
         RowFingerprint::Unknown => None,
     };
     statement.execute(params![
@@ -1705,5 +1730,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(refreshed.entries.len(), 1);
         assert!(refreshed.removed_keys.contains(&stale_key), "{:?}", refreshed.removed_keys);
+    }
+
+    /// A kit tool saving the tag between the read and the write must leave
+    /// the row's fingerprint older than the file, so the next refresh reads it
+    /// again, rather than the new fingerprint over the old references.
+    #[test]
+    fn a_row_keeps_the_fingerprint_taken_before_its_references_were_read() {
+        let names = halo3_names();
+        let root = scratch("read-stamp");
+        let path = root.join("objects").join("crate.render_model");
+        write_render_model(&path);
+        let entry = loose_file_entry(&root, &path, &names).unwrap().expect("a tag");
+        let game = "test-read-stamp";
+        save_entry_index(game, &root, std::slice::from_ref(&entry)).unwrap();
+
+        let stamp = ReadStamp::take(&entry);
+        let before = file_fingerprint(&path).unwrap().unwrap();
+        // The tool's save lands after the references were read.
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(&[0; 16]);
+        std::fs::write(&path, bytes).unwrap();
+        let mut writer = EntryIndexWriter::open(game, &root).unwrap().expect("an index");
+        writer.upsert_with_dependencies(&root, &entry, Some(&[]), stamp).unwrap();
+        drop(writer);
+
+        let (_, fingerprints) = load_entry_index_from_db(game, &root).unwrap();
+        remove_test_index_rows(game);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            fingerprints.get(&normalize_rel_path(Path::new("objects/crate.render_model"))),
+            Some(&before)
+        );
     }
 }

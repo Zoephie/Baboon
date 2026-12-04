@@ -324,7 +324,9 @@ fn paint_icon_tinted(ui: &Ui, icon: ButtonIcon, rect: egui::Rect, color: Color32
         ui.painter().image(texture, rect, uv, tint);
         return;
     }
-    egui::Image::from_bytes(button_icon_uri(ui.ctx(), icon, color, rect.width()), colorized_icon_bytes(icon, color))
+    let uri = button_icon_uri(ui.ctx(), icon, color, rect.width());
+    super::recoloured_icons::note_recoloured_uri(&uri);
+    egui::Image::from_bytes(uri, colorized_icon_bytes(icon, color))
         .fit_to_exact_size(rect.size())
         .tint(tint)
         .paint_at(ui, rect);
@@ -373,6 +375,7 @@ fn icon_texture(
         return cached;
     }
     let uri = button_icon_uri(ctx, icon, color, size);
+    super::recoloured_icons::note_recoloured_uri(&uri);
     ctx.include_bytes(uri.clone(), colorized_icon_bytes(icon, color));
     let size_hint = egui::load::SizeHint::Size {
         width: key.2,
@@ -401,6 +404,7 @@ pub(in crate::app) fn button_icon_image(
     let color = icon_color(icon, color);
     let svg = colorized_icon_bytes(icon, color);
     let uri = button_icon_uri(ui.ctx(), icon, color, size);
+    super::recoloured_icons::note_recoloured_uri(&uri);
     egui::Image::from_bytes(uri, svg)
         .fit_to_exact_size(Vec2::splat(size))
         .tint(Color32::WHITE)
@@ -453,10 +457,9 @@ pub(in crate::app) fn accent_icon_text_button(
     ui.scope(|ui| {
         accent_visuals(ui, accent);
         let color = text_dark();
-        let image = egui::Image::from_bytes(
-            mono_icon_uri(ui.ctx(), icon, color),
-            mono_icon_bytes(icon, color),
-        )
+        let uri = mono_icon_uri(ui.ctx(), icon, color);
+        super::recoloured_icons::note_recoloured_uri(&uri);
+        let image = egui::Image::from_bytes(uri, mono_icon_bytes(icon, color))
         .fit_to_exact_size(Vec2::splat(BUTTON_ICON_SIZE));
         ui.add_enabled(
             enabled,
@@ -747,7 +750,11 @@ pub(in crate::app) fn with_open_dropdown_visuals<R>(
     popup_id: Option<egui::Id>,
     draw_button: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let popup_id = popup_id.unwrap_or_else(|| ui.next_auto_id().with("popup"));
+    // Every caller names its popup: a guessed automatic id shifts in nested
+    // rows (see `dropdown_popup_id`), so a missing one just draws plainly.
+    let Some(popup_id) = popup_id else {
+        return draw_button(ui);
+    };
     if !egui::Popup::is_id_open(ui.ctx(), popup_id) {
         return draw_button(ui);
     }
@@ -764,14 +771,59 @@ pub(in crate::app) fn with_open_dropdown_visuals<R>(
     result
 }
 
+/// The id of a dropdown's menu, from what the dropdown shows (`salt`: its
+/// label, or its icon and tooltip) and the scope it is drawn in.
+///
+/// `salt` names the *kind* of trigger (its icon, or a fixed name) and must
+/// stay the same from frame to frame. Never a label that shows state: a
+/// dropdown whose label is its current value (the snapshot scale, a picked
+/// option) would get a new id, and close, the moment the value changed.
+///
+/// The menu's id used to come from the button's automatic id, which counts
+/// the widgets drawn before it. In nested rows (block headers, say) a row
+/// appearing above shifted the count, and an open menu closed or jumped to
+/// another row's button. A scope id does not count siblings, so it stays put;
+/// identical dropdowns in one scope are told apart by the order they are
+/// drawn in this pass, which only changes when one like them comes or goes.
+fn dropdown_popup_id(ui: &Ui, salt: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
+    let base = ui.scope_id().with("dropdown popup").with(salt);
+    let pass = ui.ctx().cumulative_pass_nr();
+    let occurrences = egui::Id::NULL.with("dropdown popup occurrences");
+    let occurrence = ui.ctx().data_mut(|data| {
+        let (seen_pass, counts) =
+            data.get_temp_mut_or_default::<(u64, HashMap<egui::Id, u32>)>(occurrences);
+        if *seen_pass != pass {
+            *seen_pass = pass;
+            counts.clear();
+        }
+        let count = counts.entry(base).or_insert(0);
+        let occurrence = *count;
+        *count += 1;
+        occurrence
+    });
+    let id = if occurrence == 0 { base } else { base.with(occurrence) };
+    // Tests open a dropdown's popup by the id it was given.
+    #[cfg(test)]
+    ui.ctx().data_mut(|data| data.insert_temp(last_dropdown_popup_id_key(), id));
+    id
+}
+
+#[cfg(test)]
+fn last_dropdown_popup_id_key() -> egui::Id {
+    egui::Id::NULL.with("last dropdown popup id")
+}
+
 fn dropdown_menu_button<R>(
     ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
     button: egui::Button<'_>,
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> (egui::Response, Option<egui::InnerResponse<R>>) {
-    let response = with_open_dropdown_visuals(ui, None, |ui| ui.add(button));
+    let popup_id = dropdown_popup_id(ui, salt);
+    let response = with_open_dropdown_visuals(ui, Some(popup_id), |ui| ui.add(button));
     let config = menu_config();
     let inner = egui::Popup::menu(&response)
+        .id(popup_id)
         .close_behavior(config.close_behavior)
         .style(config.style.clone())
         .info(egui::UiStackInfo::new(egui::UiKind::Menu)
@@ -800,7 +852,7 @@ pub(in crate::app) fn split_icon_dropdown_button<R>(
         let chevron = egui::Button::new("")
             .min_size(Vec2::new(22.0, BUTTON_HEIGHT))
             .corner_radius(egui::CornerRadius { nw: 0, sw: 0, ne: outer, se: outer });
-        let (chevron, menu) = dropdown_menu_button(ui, chevron, contents);
+        let (chevron, menu) = dropdown_menu_button(ui, icon, chevron, contents);
         let rect = egui::Rect::from_center_size(chevron.rect.center(), Vec2::splat(BUTTON_ICON_SIZE));
         paint_button_icon_at(ui, ButtonIcon::Down, rect, text_dark());
         let image = button_icon_image(ui, icon, text_dark(), BUTTON_ICON_SIZE);
@@ -821,11 +873,13 @@ pub(in crate::app) fn split_icon_dropdown_button<R>(
 /// Shift only the popup anchor so its frame edge aligns with the real button.
 fn aligned_menu_custom_button<R>(
     ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
     button: egui::Button<'_>,
     right_aligned_width: Option<f32>,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
-    let button_response = with_open_dropdown_visuals(ui, None, |ui| ui.add(button));
+    let popup_id = dropdown_popup_id(ui, salt);
+    let button_response = with_open_dropdown_visuals(ui, Some(popup_id), |ui| ui.add(button));
     let mut positioning_response = button_response.clone();
     let frame_left = Frame::menu(ui.style()).total_margin().left;
     positioning_response.rect.min.x = right_aligned_width
@@ -836,6 +890,7 @@ fn aligned_menu_custom_button<R>(
     // bar's style, but placed by the shifted response.
     let config = menu_config();
     let inner = egui::Popup::menu(&positioning_response)
+        .id(popup_id)
         .close_behavior(config.close_behavior)
         .style(config.style.clone())
         .info(
@@ -887,9 +942,10 @@ pub(in crate::app) fn aligned_menu_button<R>(
     title: impl Into<egui::WidgetText>,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
+    let title = title.into();
     let previous_padding = ui.spacing().button_padding.x;
     ui.spacing_mut().button_padding.x = 8.0;
-    let menu = aligned_menu_custom_button(ui, egui::Button::new(title), None, add_contents);
+    let menu = aligned_menu_custom_button(ui, "aligned menu", egui::Button::new(title), None, add_contents);
     ui.spacing_mut().button_padding.x = previous_padding;
     menu
 }
@@ -905,6 +961,7 @@ pub(in crate::app) fn icon_menu_button<R>(
 ) -> egui::Response {
     let menu = aligned_menu_custom_button(
         ui,
+        icon,
         egui::Button::new("").min_size(ICON_BUTTON_SIZE),
         None,
         add_contents,
@@ -924,7 +981,7 @@ pub(in crate::app) fn icon_dropdown_button<R>(
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
     let button = egui::Button::new("").min_size(Vec2::new(44.0, BUTTON_HEIGHT));
-    let (response, inner) = dropdown_menu_button(ui, button, add_contents);
+    let (response, inner) = dropdown_menu_button(ui, icon, button, add_contents);
     for (icon, center_x) in [
         (icon, response.rect.left() + 13.0),
         (ButtonIcon::Down, response.rect.right() - 12.0),
@@ -951,7 +1008,7 @@ pub(in crate::app) fn text_dropdown_button<R>(
         None => egui::Button::new(label),
     }.right_text("    ")
         .min_size(Vec2::new(0.0, BUTTON_HEIGHT));
-    let (response, inner) = dropdown_menu_button(ui, button, add_contents);
+    let (response, inner) = dropdown_menu_button(ui, "text dropdown", button, add_contents);
     let chevron = egui::Rect::from_center_size(
         egui::pos2(response.rect.right() - 12.0, response.rect.center().y),
         Vec2::splat(BUTTON_ICON_SIZE),
@@ -1013,13 +1070,15 @@ fn icon_text_dropdown_button_sized<R>(
             .truncate();
     }
     let menu = if width.is_some() {
-        let response = with_open_dropdown_visuals(ui, None, |ui| ui.add(button));
+        let popup_id = dropdown_popup_id(ui, icon);
+        let response = with_open_dropdown_visuals(ui, Some(popup_id), |ui| ui.add(button));
         let frame = Frame::menu(ui.style());
         let content_width = (response.rect.width() - frame.total_margin().sum().x).max(0.0);
         let mut anchor = response.clone();
         anchor.rect.min.x += frame.total_margin().left;
         let config = menu_config();
         let inner = egui::Popup::menu(&anchor)
+            .id(popup_id)
             .close_behavior(config.close_behavior)
             .frame(frame)
             .width(response.rect.width())
@@ -1035,7 +1094,7 @@ fn icon_text_dropdown_button_sized<R>(
             });
         egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
     } else {
-        let (response, inner) = dropdown_menu_button(ui, button, add_contents);
+        let (response, inner) = dropdown_menu_button(ui, icon, button, add_contents);
         egui::InnerResponse::new(inner.map(|inner| inner.inner), response)
     };
     let icon_rect = egui::Rect::from_center_size(
@@ -1073,6 +1132,7 @@ pub(in crate::app) fn right_aligned_icon_text_dropdown_button<R>(
     let popup_outer_width = popup_width + menu_margin.left + menu_margin.right;
     let menu = aligned_menu_custom_button(
         ui,
+        icon,
         egui::Button::new(format!("     {label}      ")),
         Some(popup_outer_width),
         add_contents,
@@ -1108,6 +1168,7 @@ pub(in crate::app) fn right_aligned_icon_menu_button<R>(
 ) -> egui::Response {
     let menu = aligned_menu_custom_button(
         ui,
+        icon,
         egui::Button::new("").min_size(ICON_BUTTON_SIZE),
         Some(popup_width),
         add_contents,
@@ -1352,7 +1413,14 @@ mod tests {
             frame();
             let idle = frame();
             assert!(!idle.1);
-            let popup_id = if kind == 5 { picker_id } else { egui::Popup::default_response_id(&idle.0) };
+            // Dropdowns open by the scope-based id they were drawn with; the
+            // others by egui's own id for their response.
+            let popup_id = if kind == 5 {
+                picker_id
+            } else {
+                ctx.data(|data| data.get_temp::<egui::Id>(super::last_dropdown_popup_id_key()))
+                    .unwrap_or_else(|| egui::Popup::default_response_id(&idle.0))
+            };
             egui::Popup::open_id(&ctx, popup_id);
             frame();
             let open = frame();
@@ -1362,6 +1430,30 @@ mod tests {
             egui::Popup::close_id(&ctx, popup_id);
             assert!(!frame().1, "closing restores the normal palette");
         }
+    }
+
+    /// A dropdown's menu keeps its id when a row appears above it in the
+    /// same scope, where the button's automatic id would shift; two alike in
+    /// one scope still get ids of their own.
+    #[test]
+    fn a_dropdown_menu_id_survives_a_row_appearing_above_it() {
+        let ctx = egui::Context::default();
+        let mut seen = Vec::new();
+        for rows_above in [0, 3] {
+            let mut ids = None;
+            let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+                for row in 0..rows_above {
+                    ui.label(format!("row {row}"));
+                }
+                ids = Some((
+                    dropdown_popup_id(ui, ButtonIcon::Down),
+                    dropdown_popup_id(ui, ButtonIcon::Down),
+                ));
+            });
+            seen.push(ids.unwrap());
+        }
+        assert_eq!(seen[0], seen[1], "rows above do not move the menu");
+        assert_ne!(seen[0].0, seen[0].1, "two alike in one scope are told apart");
     }
 
     #[test]
@@ -1711,8 +1803,17 @@ std::thread_local! {
     static COLORIZED: ThemedIconSvgCache = std::cell::RefCell::new(HashMap::new());
 }
 
+/// Drops every cached icon texture, for a theme that changed colours. Each is
+/// keyed by its colour, so after a change none would be asked for again, yet
+/// each stayed until 600 passes without use swept it out; dragging a colour
+/// in the Theme Editor piled up a set per step.
+pub(super) fn forget_icon_textures(ctx: &egui::Context) {
+    let id = egui::Id::unique("baboon_icon_textures");
+    ctx.data_mut(|data| data.remove::<IconTextures>(id));
+}
+
 /// Empties the recoloured button-icon SVGs, for a theme that changed colours.
-/// The textures made from them keep their own handles and sweep.
+/// The textures made from them go with [`forget_icon_textures`].
 pub(super) fn forget_button_icon_svgs() {
     MONO.with(|cache| cache.borrow_mut().clear());
     COLORIZED.with(|cache| cache.borrow_mut().clear());

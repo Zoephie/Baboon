@@ -337,23 +337,121 @@ impl CreatedTagLedger {
 /// been deleted: the line only ever moves up, which under-reports what may be
 /// deleted rather than over-reporting it.
 ///
-/// Only the 144-byte TOC header is read, and only after checking the magic, so
-/// this stays cheap enough to run for every mounted container.
+/// A backup only counts while it still describes the container beside it.
+/// Nothing else ties the two together, and extra files survive a game update:
+/// a backup of the pre-update container would otherwise set the line, and every
+/// chunk the update added past it would read as Baboon's to delete. Baboon only
+/// ever appends chunks and retires shipped ones in place, so the container a
+/// backup was taken of keeps the backup's chunk ids, in order, as its prefix
+/// (a retired id still carries the original's bytes). A backup holding more
+/// chunks than the live container, or whose ids the live container no longer
+/// starts with, is from some other container and is ignored.
+///
+/// Only TOC headers and chunk-id arrays are read, and only after checking the
+/// magic, so this stays cheap enough to run for every mounted container.
+#[cfg(test)]
 pub(crate) fn container_original_entry_count(utoc: &Path) -> Option<u32> {
-    let directory = utoc.parent()?;
+    container_original_entry_counts(&[utoc]).pop().flatten()
+}
+
+/// [`container_original_entry_count`] for several containers at once. Mounted
+/// containers share one `Paks` folder, so each folder is listed once rather
+/// than once per container beside it.
+pub(crate) fn container_original_entry_counts(utocs: &[&Path]) -> Vec<Option<u32>> {
+    let mut listings: std::collections::HashMap<PathBuf, Option<Vec<(String, PathBuf)>>> =
+        std::collections::HashMap::new();
+    utocs
+        .iter()
+        .map(|utoc| -> Option<u32> {
+            let directory = utoc.parent()?;
+            let listing = listings
+                .entry(directory.to_path_buf())
+                .or_insert_with(|| {
+                    fs::read_dir(directory).ok().map(|entries| {
+                        entries
+                            .flatten()
+                            .map(|entry| {
+                                (entry.file_name().to_string_lossy().into_owned(), entry.path())
+                            })
+                            .collect()
+                    })
+                });
+            original_entry_count_in(utoc, listing.as_deref()?)
+        })
+        .collect()
+}
+
+/// The line for `utoc`, from `listing`: the names and paths of every file in
+/// its folder.
+fn original_entry_count_in(utoc: &Path, listing: &[(String, PathBuf)]) -> Option<u32> {
     let stem = utoc.file_name()?.to_string_lossy().into_owned();
     let prefix = format!("{stem}{DUPLICATE_BACKUP_SUFFIX}");
+    let mut live: Option<Option<Vec<u8>>> = None;
     let mut lowest = None;
-    for entry in fs::read_dir(directory).ok()?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
+    for (name, path) in listing {
         if !name.starts_with(&prefix) || name.ends_with(".manifest.json") {
             continue;
         }
-        if let Some(count) = toc_entry_count(&entry.path()) {
-            lowest = Some(lowest.map_or(count, |existing: u32| existing.min(count)));
+        let Some(count) = toc_entry_count(path) else {
+            continue;
+        };
+        // The live container's ids, read once and only when there is a backup.
+        let live_ids = live.get_or_insert_with(|| {
+            toc_entry_count(utoc).and_then(|live_count| toc_chunk_ids(utoc, live_count))
+        });
+        let Some(live_ids) = live_ids.as_deref() else {
+            // The live container cannot be read: no line can be vouched for.
+            return None;
+        };
+        let Some(backup_ids) = toc_chunk_ids(path, count) else {
+            continue;
+        };
+        if !chunk_ids_are_prefix(&backup_ids, live_ids) {
+            continue;
         }
+        lowest = Some(lowest.map_or(count, |existing: u32| existing.min(count)));
     }
     lowest
+}
+
+/// Size of one `FIoChunkId` in a TOC's chunk-id array.
+const TOC_CHUNK_ID_SIZE: usize = 12;
+/// Size of the fixed TOC header; the chunk-id array follows it.
+const TOC_HEADER_SIZE: usize = 144;
+/// `EIoChunkType::Invalid`, the type byte a retired chunk id carries. The
+/// engine retires an id by moving its type into the pad byte (index 10) and
+/// writing this in its place (index 11).
+const RETIRED_CHUNK_TYPE: u8 = 0;
+
+/// The first `count` chunk ids of the TOC at `path`, as raw bytes.
+fn toc_chunk_ids(path: &Path, count: u32) -> Option<Vec<u8>> {
+    let length = (count as usize).checked_mul(TOC_CHUNK_ID_SIZE)?;
+    let mut file = fs::File::open(path).ok()?;
+    let mut header = [0u8; TOC_HEADER_SIZE];
+    std::io::Read::read_exact(&mut file, &mut header).ok()?;
+    if &header[..16] != TOC_MAGIC {
+        return None;
+    }
+    let mut ids = vec![0u8; length];
+    std::io::Read::read_exact(&mut file, &mut ids).ok()?;
+    Some(ids)
+}
+
+/// Whether the live container starts with every chunk id of the backup, each
+/// either unchanged or retired in place since.
+fn chunk_ids_are_prefix(backup: &[u8], live: &[u8]) -> bool {
+    if backup.len() > live.len() {
+        return false;
+    }
+    backup
+        .chunks_exact(TOC_CHUNK_ID_SIZE)
+        .zip(live.chunks_exact(TOC_CHUNK_ID_SIZE))
+        .all(|(then, now)| {
+            then == now
+                || (now[11] == RETIRED_CHUNK_TYPE
+                    && now[..10] == then[..10]
+                    && now[10] == then[11])
+        })
 }
 
 /// `entry_count` from a `.utoc` header, or `None` if this is not one.
@@ -365,6 +463,80 @@ fn toc_entry_count(path: &Path) -> Option<u32> {
         return None;
     }
     Some(u32::from_le_bytes(header[24..28].try_into().ok()?))
+}
+
+/// Suffix of the list, beside a container, of the shipped tags renamed inside
+/// it. Deliberately not under [`DUPLICATE_BACKUP_SUFFIX`], so the backup scan
+/// never mistakes it for a TOC.
+const RENAMED_SHIPPED_SUFFIX: &str = ".baboon-renamed-shipped.json";
+
+#[derive(Serialize, Deserialize)]
+struct RenamedShippedFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    ubulk_paths: Vec<String>,
+}
+
+/// Where the renamed-shipped list for `utoc` lives: beside it and its backups.
+pub(crate) fn renamed_shipped_list_path(utoc: &Path) -> Option<PathBuf> {
+    let name = utoc.file_name()?.to_string_lossy().into_owned();
+    Some(utoc.with_file_name(format!("{name}{RENAMED_SHIPPED_SUFFIX}")))
+}
+
+/// The container paths, lowercased, of every shipped tag renamed in place
+/// inside `utoc`.
+///
+/// A renamed shipped tag's chunks sit past the backup line like a copy's, and
+/// the ledger row that tells them apart lives in the installation's data
+/// folder, which can be lost or left behind on another machine. This list
+/// stays with the container, so Delete can still refuse such a tag when the
+/// row is gone. A list that exists but cannot be read is an error, never an
+/// empty list: reading it as empty would make every renamed tag deletable.
+pub(crate) fn renamed_shipped_tags(utoc: &Path) -> Result<std::collections::HashSet<String>, String> {
+    let Some(path) = renamed_shipped_list_path(utoc) else {
+        return Err(format!("{} has no file name", utoc.display()));
+    };
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Default::default());
+        }
+        Err(error) => return Err(format!("Could not read {}: {error}", path.display())),
+    };
+    let file: RenamedShippedFile = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Could not parse {}: {error}", path.display()))?;
+    Ok(file
+        .ubulk_paths
+        .into_iter()
+        .map(|path| path.to_ascii_lowercase())
+        .collect())
+}
+
+/// Add `ubulk_path` to the renamed-shipped list beside `utoc`, writing the
+/// list atomically. Refuses rather than rewrites a list it cannot read, so a
+/// damaged list never loses the paths in it.
+pub(crate) fn record_renamed_shipped_tag(utoc: &Path, ubulk_path: &str) -> Result<(), String> {
+    let path = renamed_shipped_list_path(utoc)
+        .ok_or_else(|| format!("{} has no file name", utoc.display()))?;
+    let existing = renamed_shipped_tags(utoc)?;
+    if existing.contains(&ubulk_path.to_ascii_lowercase()) {
+        return Ok(());
+    }
+    let mut ubulk_paths: Vec<String> = existing.into_iter().collect();
+    ubulk_paths.push(ubulk_path.to_ascii_lowercase());
+    ubulk_paths.sort();
+    let json = serde_json::to_vec_pretty(&RenamedShippedFile {
+        version: 1,
+        ubulk_paths,
+    })
+    .map_err(|error| format!("Could not encode {}: {error}", path.display()))?;
+    let mut file = atomic_write_file::AtomicWriteFile::open(&path)
+        .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
+    file.write_all(&json)
+        .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+    file.commit()
+        .map_err(|error| format!("Could not save {}: {error}", path.display()))
 }
 
 /// Hash a package path to the identity the runtime uses for it.
@@ -564,11 +736,69 @@ mod tests {
         assert!(ledger.is_empty());
     }
 
+    /// A TOC whose chunk `i` has an id made from `i`, so TOCs of one
+    /// container share their ids as a prefix.
     fn write_test_toc(path: &Path, entry_count: u32) {
-        let mut bytes = vec![0u8; 144];
+        write_test_toc_with(path, entry_count, 0);
+    }
+
+    /// [`write_test_toc`], with `salt` mixed into every id: a different salt
+    /// stands for a container the game replaced.
+    fn write_test_toc_with(path: &Path, entry_count: u32, salt: u32) {
+        let mut bytes = vec![0u8; TOC_HEADER_SIZE];
         bytes[..16].copy_from_slice(TOC_MAGIC);
         bytes[24..28].copy_from_slice(&entry_count.to_le_bytes());
+        for index in 0..entry_count {
+            let mut id = [0u8; TOC_CHUNK_ID_SIZE];
+            id[..4].copy_from_slice(&index.to_le_bytes());
+            id[4..8].copy_from_slice(&salt.to_le_bytes());
+            id[11] = 2;
+            bytes.extend_from_slice(&id);
+        }
         fs::write(path, bytes).unwrap();
+    }
+
+    fn scratch_paks(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "baboon-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// A game update replaced the container but left the old backup beside
+    /// it. Its count must not become the line, or every chunk the update
+    /// added past it would read as Baboon's.
+    #[test]
+    fn a_backup_of_a_container_the_game_replaced_sets_no_line() {
+        let root = scratch_paks("stale-backup");
+        let utoc = root.join("pakchunk0-Windows.utoc");
+        write_test_toc_with(&root.join("pakchunk0-Windows.utoc.baboon-duplicate-backup"), 100, 0);
+
+        // The update's container: more chunks, different ids.
+        write_test_toc_with(&utoc, 140, 7);
+        assert_eq!(container_original_entry_count(&utoc), None);
+
+        // An update that shrank the container cannot keep the backup either.
+        write_test_toc_with(&utoc, 50, 0);
+        assert_eq!(container_original_entry_count(&utoc), None);
+
+        // The container as Baboon left it: the backup's ids, one retired in
+        // place, then appended chunks.
+        write_test_toc_with(&utoc, 120, 0);
+        let mut bytes = fs::read(&utoc).unwrap();
+        let slot = TOC_HEADER_SIZE + 5 * TOC_CHUNK_ID_SIZE;
+        bytes[slot + 10] = bytes[slot + 11];
+        bytes[slot + 11] = RETIRED_CHUNK_TYPE;
+        fs::write(&utoc, bytes).unwrap();
+        assert_eq!(container_original_entry_count(&utoc), Some(100));
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -616,6 +846,46 @@ mod tests {
         .unwrap();
         assert_eq!(container_original_entry_count(&utoc), Some(122_804));
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_renamed_shipped_list_keeps_every_path_and_refuses_when_unreadable() {
+        let root = scratch_paks("renamed-shipped");
+        let utoc = root.join("pakchunk0-Windows.utoc");
+        assert!(renamed_shipped_tags(&utoc).unwrap().is_empty(), "no list is an empty one");
+        record_renamed_shipped_tag(&utoc, "Meteorite/Content/Tags/a-biped.ubulk").unwrap();
+        record_renamed_shipped_tag(&utoc, "Meteorite/Content/Tags/b-biped.ubulk").unwrap();
+        let list = renamed_shipped_tags(&utoc).unwrap();
+        assert!(list.contains("meteorite/content/tags/a-biped.ubulk"));
+        assert!(list.contains("meteorite/content/tags/b-biped.ubulk"));
+
+        // The backup scan does not read the list as a backup.
+        write_test_toc(&utoc, 10);
+        assert_eq!(container_original_entry_count(&utoc), None);
+
+        fs::write(renamed_shipped_list_path(&utoc).unwrap(), b"{ not json").unwrap();
+        assert!(renamed_shipped_tags(&utoc).is_err(), "damaged reads as an error, not empty");
+        assert!(
+            record_renamed_shipped_tag(&utoc, "Meteorite/Content/Tags/c-biped.ubulk").is_err(),
+            "and is not overwritten"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn counting_several_containers_in_one_folder_matches_counting_each() {
+        let root = scratch_paks("several-counts");
+        let first = root.join("pakchunk0-Windows.utoc");
+        let second = root.join("pakchunk1-Windows.utoc");
+        write_test_toc(&first, 120);
+        write_test_toc(&second, 30);
+        write_test_toc(&root.join("pakchunk0-Windows.utoc.baboon-duplicate-backup"), 100);
+        assert_eq!(
+            container_original_entry_counts(&[first.as_path(), second.as_path()]),
+            vec![container_original_entry_count(&first), container_original_entry_count(&second)]
+        );
+        assert_eq!(container_original_entry_count(&first), Some(100));
         let _ = fs::remove_dir_all(&root);
     }
 

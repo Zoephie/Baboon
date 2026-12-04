@@ -468,6 +468,30 @@ pub(in crate::app) fn validate_kit_layout(
 /// real tags folder. A draw wants [`profile_tags_folder_cached`] (the same canonical
 /// answer, from the validation the app already ran) or
 /// [`profile_tags_folder_unchecked`] (what the profile says, at no cost).
+/// Each game's configured editing-kit root, for whoever needs "the kit for
+/// this game": a path set in this session (the wizard stages them in
+/// `editing_kit_paths`) first, then the first profile of that game.
+///
+/// `editing_kit_paths` alone is empty after every restart: the stored paths
+/// are migrated into profiles on load. Read on its own, as import did, it
+/// meant no kit was configured at all once Baboon had been restarted.
+/// Sorted by game, so a caller that takes the first is stable.
+pub(in crate::app) fn configured_kit_roots(prefs: &GuiPrefs) -> Vec<(String, PathBuf)> {
+    let mut roots: Vec<(String, PathBuf)> = prefs
+        .editing_kit_paths
+        .iter()
+        .filter(|(_, root)| !root.as_os_str().is_empty())
+        .map(|(game, root)| (game.clone(), root.clone()))
+        .collect();
+    for profile in &prefs.custom_editing_kit_profiles {
+        if !roots.iter().any(|(game, _)| *game == profile.game) {
+            roots.push((profile.game.clone(), profile.root.clone()));
+        }
+    }
+    roots.sort();
+    roots
+}
+
 pub(in crate::app) fn profile_tags_folder_checked(profile: &CustomEditingKitProfile) -> PathBuf {
     validate_profile_layout(profile)
         .map(|layout| layout.tags)
@@ -844,6 +868,41 @@ pub(in crate::app) fn sanitise_project_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// After a restart the session map is empty and the kits live only in
+    /// profiles; they still count as configured.
+    #[test]
+    fn configured_kit_roots_come_from_profiles_after_a_restart() {
+        let mut prefs = GuiPrefs::default();
+        prefs.editing_kit_paths.clear();
+        let profile = |id: &str, game: &str, root: &str| CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: false,
+            git_tracked: false,
+            id: id.to_owned(),
+            name: id.to_owned(),
+            game: game.to_owned(),
+            root: PathBuf::from(root),
+            icon: None,
+            tags_folder: None,
+            data_folder: None,
+        };
+        prefs.custom_editing_kit_profiles = vec![
+            profile("reach", "haloreach_mcc", "K/HREK"),
+            profile("h3", "halo3_mcc", "K/H3EK"),
+            profile("h3-other", "halo3_mcc", "K/H3EK-2"),
+        ];
+        assert_eq!(
+            configured_kit_roots(&prefs),
+            [
+                ("halo3_mcc".to_owned(), PathBuf::from("K/H3EK")),
+                ("haloreach_mcc".to_owned(), PathBuf::from("K/HREK")),
+            ]
+        );
+        // A path set this session wins over the profile for its game.
+        prefs.editing_kit_paths.insert("halo3_mcc".to_owned(), PathBuf::from("K/Typed"));
+        assert_eq!(configured_kit_roots(&prefs)[0].1, PathBuf::from("K/Typed"));
+    }
 
     fn temp_dir(label: &str) -> PathBuf {
         crate::core::test_kits::unique_temp_dir(&format!("editing-kits-{label}"))
@@ -1264,6 +1323,11 @@ mod tests {
             })
         };
         let ctx = egui::Context::default();
+        // The rows are only built while the menu is open; open it.
+        // The pass is read first: asking the context inside its own data
+        // closure deadlocks.
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| data.insert_temp(crate::app::shell::menus::editing_kits_menu_drawn(), pass));
 
         let mut app = Baboon::for_test();
         app.model.prefs.custom_editing_kit_profiles =

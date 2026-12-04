@@ -509,6 +509,9 @@ pub(in crate::app) fn navigate_folder_browser(pane: &mut FolderBrowserState, pat
     pane.cached_source_len = usize::MAX;
     pane.tree = TagTree::default();
     pane.group_tree = TagTree::default();
+    // The Groups draw rebuilds only when this key moves; a new folder under
+    // the same generation and entry count would otherwise keep the empty tree.
+    pane.group_tree_for = None;
     pane.filter_cache = FilterCache::default();
 }
 
@@ -4060,6 +4063,7 @@ mod tests {
         dialog.copy.checked_for =
             Some((dialog.resolved_input.clone(), "objects".to_owned(), false, Default::default(), Vec::new(), Vec::new(), dialog.kit));
         dialog.copy.review = Some(CopyReview {
+            lookups: Default::default(),
             items: vec![
                 incoming(
                     "crate.model",
@@ -11759,9 +11763,16 @@ mod tests {
 
         h.app.set_find_mode(false, &ctx);
         waiting(&mut h);
+        let stuck = h.app.search.find.run.as_ref().map(|run| run.key.clone());
         h.app.search.find.within = crate::app::search::FindWithin::AllTags;
         h.app.refresh_find(&ctx);
-        assert!(!h.app.search.find.busy(), "All Tags left the waiting search running");
+        // All Tags walks the open tags in slices through a run of its own
+        // (which may itself wait for typing to pause); what must be gone is
+        // the Current Tag run that was waiting.
+        assert!(
+            h.app.search.find.run.as_ref().map(|run| run.key.clone()) != stuck,
+            "All Tags left the waiting search running"
+        );
         assert!(!h.app.search.find.jump_on_results, "and its jump still pending");
     }
 

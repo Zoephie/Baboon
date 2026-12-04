@@ -267,7 +267,7 @@ impl Baboon {
     ) -> Self {
         let storage = crate::core::storage::initialize();
         Self::configure_context(&cc.egui_ctx);
-        let prefs = load_gui_prefs();
+        let (prefs, prefs_notice) = load_gui_prefs();
         let terminal_open_games = load_terminal_open_games();
         let suppress_startup_popups = startup_arguments.suppresses_startup_popups();
         let first_run_pending = !load_first_run_complete();
@@ -308,6 +308,9 @@ impl Baboon {
             last_opened_windows,
         );
         app.shell.first_run_pending = first_run_pending;
+        if let Some(notice) = prefs_notice {
+            app.model.status = notice;
+        }
         // Before setup chooses a storage location, `data_path` means the
         // Installed folder; the wizard runs this migration once one is chosen.
         if crate::core::storage::active_mode().is_some()
@@ -481,7 +484,7 @@ impl Baboon {
             },
             kit_tools: KitsFeature {
                 editing_kit_validation,
-                editing_kit_path_inputs: editing_kit_path_inputs(&prefs.editing_kit_paths),
+                editing_kit_path_inputs: editing_kit_path_inputs(&prefs),
                 editing_kit_path_attention: None,
                 kit_tool_drag: KitToolDragState::default(),
                 terminal: TerminalState {
@@ -617,19 +620,14 @@ fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egu
     ))
 }
 
-fn editing_kit_path_inputs(paths: &HashMap<String, PathBuf>) -> HashMap<String, String> {
-    EDITING_KIT_SHORTCUTS
+/// One box per built-in kit, holding the kit Baboon has configured for it.
+fn editing_kit_path_inputs(prefs: &GuiPrefs) -> HashMap<String, String> {
+    let mut inputs: HashMap<String, String> = EDITING_KIT_SHORTCUTS
         .into_iter()
-        .map(|shortcut| {
-            (
-                shortcut.game.as_str().to_owned(),
-                paths
-                    .get(shortcut.game.as_str())
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_default(),
-            )
-        })
-        .collect()
+        .map(|shortcut| (shortcut.game.as_str().to_owned(), String::new()))
+        .collect();
+    crate::app::kits::detect::fill_blank_editing_kit_inputs(&mut inputs, &mut None, prefs);
+    inputs
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {

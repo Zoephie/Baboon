@@ -96,32 +96,33 @@ where
     detected
 }
 
-#[cfg(test)]
-pub(in crate::app) fn apply_detected_editing_kit_paths(
-    editing_kit_paths: &mut HashMap<String, PathBuf>,
-    editing_kit_path_inputs: &mut HashMap<String, String>,
-    editing_kit_path_attention: &mut Option<String>,
-    detected: &HashMap<String, PathBuf>,
+/// Fill every blank kit path box from the kits Baboon has configured: a path
+/// typed this session, or a saved or just-detected profile. A box the user
+/// has typed in is left alone, as the page's own text promises ("Detected
+/// paths fill only empty entries"). The boxes used to be seeded only from the
+/// session map, which is empty after load, so the page showed nothing even
+/// when kits had just been found.
+pub(in crate::app) fn fill_blank_editing_kit_inputs(
+    inputs: &mut HashMap<String, String>,
+    attention: &mut Option<String>,
+    prefs: &GuiPrefs,
 ) -> usize {
-    let mut added = 0;
-    for shortcut in EDITING_KIT_SHORTCUTS {
-        let has_existing = editing_kit_paths
-            .get(shortcut.game.as_str())
-            .is_some_and(|path| !path.as_os_str().is_empty());
-        if has_existing {
+    let mut filled = 0;
+    for (game, root) in crate::app::kits::configured_kit_roots(prefs) {
+        if !EDITING_KIT_SHORTCUTS.iter().any(|shortcut| shortcut.game.as_str() == game) {
             continue;
         }
-        let Some(path) = detected.get(shortcut.game.as_str()) else {
+        let input = inputs.entry(game.clone()).or_default();
+        if !input.trim().is_empty() {
             continue;
-        };
-        editing_kit_paths.insert(shortcut.game.as_str().to_owned(), path.clone());
-        editing_kit_path_inputs.insert(shortcut.game.as_str().to_owned(), path.display().to_string());
-        if editing_kit_path_attention.as_deref() == Some(shortcut.game.as_str()) {
-            *editing_kit_path_attention = None;
         }
-        added += 1;
+        *input = root.display().to_string();
+        if attention.as_deref() == Some(game.as_str()) {
+            *attention = None;
+        }
+        filled += 1;
     }
-    added
+    filled
 }
 
 fn steam_common_roots() -> Vec<PathBuf> {
@@ -302,52 +303,37 @@ mod tests {
     }
 
     #[test]
-    fn apply_detected_editing_kit_paths_fills_blanks_only() {
-        let mut paths = HashMap::from([
-            ("halo3_mcc".to_owned(), PathBuf::from("C:/Custom/H3EK")),
-            (
-                "haloce_evolved".to_owned(),
-                PathBuf::from("D:/Custom/Halo Campaign Evolved"),
-            ),
-        ]);
+    fn detected_and_saved_kits_fill_only_the_blank_path_boxes() {
+        let profile = |id: &str, game: &str, root: &str| CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: false,
+            git_tracked: false,
+            id: id.to_owned(),
+            name: id.to_owned(),
+            game: game.to_owned(),
+            root: PathBuf::from(root),
+            icon: None,
+            tags_folder: None,
+            data_folder: None,
+        };
+        let mut prefs = GuiPrefs::default();
+        prefs.editing_kit_paths.clear();
+        prefs.custom_editing_kit_profiles = vec![
+            profile("h3", "halo3_mcc", "C:/Steam/H3EK"),
+            profile("h4", "halo4_mcc", "C:/Steam/H4EK"),
+        ];
         let mut inputs = HashMap::from([
             ("halo3_mcc".to_owned(), "C:/Custom/H3EK".to_owned()),
-            (
-                "haloce_evolved".to_owned(),
-                "D:/Custom/Halo Campaign Evolved".to_owned(),
-            ),
+            ("halo4_mcc".to_owned(), String::new()),
         ]);
         let mut attention = Some("halo4_mcc".to_owned());
-        let detected = HashMap::from([
-            ("halo3_mcc".to_owned(), PathBuf::from("C:/Steam/H3EK")),
-            ("halo4_mcc".to_owned(), PathBuf::from("C:/Steam/H4EK")),
-            (
-                "haloce_evolved".to_owned(),
-                PathBuf::from("C:/Steam/Halo Campaign Evolved"),
-            ),
-        ]);
 
-        let added =
-            apply_detected_editing_kit_paths(&mut paths, &mut inputs, &mut attention, &detected);
+        let filled = fill_blank_editing_kit_inputs(&mut inputs, &mut attention, &prefs);
 
-        assert_eq!(added, 1);
-        assert_eq!(
-            paths.get("halo3_mcc"),
-            Some(&PathBuf::from("C:/Custom/H3EK"))
-        );
-        assert_eq!(
-            paths.get("halo4_mcc"),
-            Some(&PathBuf::from("C:/Steam/H4EK"))
-        );
-        assert_eq!(
-            paths.get("haloce_evolved"),
-            Some(&PathBuf::from("D:/Custom/Halo Campaign Evolved"))
-        );
-        assert_eq!(
-            inputs.get("halo4_mcc").map(String::as_str),
-            Some("C:/Steam/H4EK")
-        );
-        assert_eq!(attention, None);
+        assert_eq!(filled, 1);
+        assert_eq!(inputs["halo3_mcc"], "C:/Custom/H3EK", "typed text is kept");
+        assert_eq!(inputs["halo4_mcc"], PathBuf::from("C:/Steam/H4EK").display().to_string());
+        assert_eq!(attention, None, "the box that wanted attention is filled");
     }
 
     #[test]

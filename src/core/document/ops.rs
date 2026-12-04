@@ -163,8 +163,8 @@ pub(crate) struct ModelVariantRegionChoice {
     pub(crate) permutation_name: String,
 }
 
-/// One edit to a string list tag's strings, with the game whose tool rules
-/// the write follows (Reach's rebuilds its substitution pairs).
+/// One edit to a string list tag's strings, with the game the edit was made
+/// for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StringListOp {
     pub(crate) game: Option<blam_tags::game::GameId>,

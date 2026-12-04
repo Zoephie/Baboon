@@ -780,21 +780,25 @@ pub(in crate::app) fn material_panel_edge() -> Color32 {
     themes::color(themes::Token::ShaderPanelBorder)
 }
 /// A data row in the material editor, which is light in every theme, as Guerilla's is.
+#[cfg(test)]
 pub(in crate::app) fn material_editor_data_row() -> Color32 {
     themes::color(themes::Token::MaterialRowDataBackground)
 }
 
 /// A function row in the material editor.
+#[cfg(test)]
 pub(in crate::app) fn material_editor_function_row() -> Color32 {
     themes::color(themes::Token::MaterialRowFunctionBackground)
 }
 
 /// A value box at its default in the material editor.
+#[cfg(test)]
 pub(in crate::app) fn material_editor_box() -> Color32 {
     themes::color(themes::Token::MaterialBoxBackground)
 }
 
 /// The material editor's grid lines.
+#[cfg(test)]
 pub(in crate::app) fn material_editor_grid() -> Color32 {
     themes::color(themes::Token::MaterialGrid)
 }
@@ -805,11 +809,13 @@ pub(in crate::app) fn material_editor_input_edge() -> Color32 {
 }
 
 /// Text in the material editor.
+#[cfg(test)]
 pub(in crate::app) fn material_editor_text() -> Color32 {
     themes::color(themes::Token::MaterialText)
 }
 
 /// Secondary text in the material editor.
+#[cfg(test)]
 pub(in crate::app) fn material_editor_muted_text() -> Color32 {
     themes::color(themes::Token::MaterialTextMuted)
 }
@@ -847,10 +853,12 @@ pub(in crate::app) fn material_ref_row() -> Color32 {
     themes::color(themes::Token::ShaderRowReferenceBackground)
 }
 
+#[cfg(test)]
 pub(in crate::app) fn material_numeric_row() -> Color32 {
     themes::color(themes::Token::ShaderRowNumericBackground)
 }
 
+#[cfg(test)]
 pub(in crate::app) fn material_data_row() -> Color32 {
     themes::color(themes::Token::ShaderRowDataBackground)
 }
@@ -929,16 +937,6 @@ pub(in crate::app) fn material_color_swatch_edge(color: Color32) -> Color32 {
         material_input_edge()
     }
 }
-
-pub(in crate::app) const MATERIAL_PARAMETER_SECTIONS: &[&str] = &[
-    "ALBEDO",
-    "BUMP_MAPPING",
-    "MATERIAL_MODEL",
-    "ENVIRONMENT_MAPPING",
-    "SELF_ILLUMINATION",
-    "ATMOSPHERE PROPERTIES",
-    "MISC",
-];
 
 // ---------------------------------------------------------------------------
 // Named colours that used to be written inline where they were drawn. Each

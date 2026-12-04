@@ -43,6 +43,9 @@ pub(in crate::app) struct ThemeState {
     /// theme each frame that Settings or the Theme Editor was open cost a
     /// chain walk and a report per file per frame.
     entries: Option<Vec<ThemeEntry>>,
+    /// The themes folder's files and their fingerprints, as the menu's
+    /// periodic check last saw them.
+    folder_seen: Option<Vec<(PathBuf, Option<Fingerprint>)>>,
     applied: Option<Applied>,
     last_check: Option<Instant>,
     status: Option<String>,
@@ -60,6 +63,8 @@ impl ThemeState {
     }
 
     fn scan(&self) -> ThemeLibrary {
+        #[cfg(test)]
+        SCANS.with(|scans| scans.set(scans.get() + 1));
         self.folder
             .as_deref()
             .map(ThemeLibrary::scan)
@@ -201,14 +206,25 @@ impl ThemeState {
     /// Every theme a menu offers. The folder is read again when the list is
     /// older than a [`RELOAD_CHECK`], so a file added while Settings is open
     /// appears.
+    ///
+    /// The check itself only lists the folder and stats its files; they are
+    /// read and parsed again only when one was added, removed or changed. It
+    /// used to re-read every theme file each second, on the UI thread, for as
+    /// long as a menu was open.
     pub(in crate::app) fn entries(&mut self, now: Instant) -> Vec<ThemeEntry> {
         if self
             .library
             .as_ref()
             .is_none_or(|(_, at)| now.duration_since(*at) >= RELOAD_CHECK)
         {
-            self.library = Some((self.scan(), now));
-            self.entries = None;
+            let listing = self.folder_listing();
+            if self.library.is_none() || self.folder_seen.as_ref() != Some(&listing) {
+                self.library = Some((self.scan(), now));
+                self.entries = None;
+            } else if let Some((_, at)) = self.library.as_mut() {
+                *at = now;
+            }
+            self.folder_seen = Some(listing);
         }
         if self.entries.is_none() {
             self.entries = Some(self.library().entries());
@@ -268,6 +284,27 @@ impl ThemeState {
     pub(in crate::app) fn take_status(&mut self) -> Option<String> {
         self.status.take()
     }
+}
+
+impl ThemeState {
+    /// The themes folder's files, sorted, with their fingerprints: what a
+    /// change to the folder changes, for the cost of a listing and a stat
+    /// apiece.
+    fn folder_listing(&self) -> Vec<(PathBuf, Option<Fingerprint>)> {
+        let Some(entries) = self.folder.as_deref().and_then(|folder| std::fs::read_dir(folder).ok())
+        else {
+            return Vec::new();
+        };
+        let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
+        paths.sort();
+        fingerprinted(paths)
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// How many times this thread read a themes folder in full.
+    static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn fingerprinted(files: Vec<PathBuf>) -> Vec<(PathBuf, Option<Fingerprint>)> {
@@ -333,6 +370,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         install(&before);
         assert!(!changed_again, "the missing file is recorded as missing");
+    }
+
+    /// The menu's once-a-second check re-reads the themes only when the
+    /// folder changed; an unchanged folder costs a listing and stats.
+    #[test]
+    fn an_unchanged_themes_folder_is_not_read_again_each_check() {
+        let folder = crate::core::test_kits::unique_temp_dir("baboon-theme-entries");
+        let path = folder.join("child.json");
+        std::fs::write(
+            &path,
+            r##"{ "name": "Child", "extends": "baboon-dark", "colors": {} }"##,
+        )
+        .unwrap();
+        let mut state = ThemeState::new(Some(folder.clone()));
+        let start = Instant::now();
+        let scans = || SCANS.with(std::cell::Cell::get);
+        let before = scans();
+        let first = state.entries(start);
+        assert_eq!(scans(), before + 1);
+        let again = state.entries(start + RELOAD_CHECK * 2);
+        assert_eq!(scans(), before + 1, "nothing changed: not read again");
+        assert_eq!(first.len(), again.len());
+
+        std::fs::write(folder.join("second.json"), r##"{ "name": "Second", "extends": "baboon-dark", "colors": {} }"##).unwrap();
+        let after = state.entries(start + RELOAD_CHECK * 4);
+        let _ = std::fs::remove_dir_all(&folder);
+        assert_eq!(scans(), before + 2, "a new file is read");
+        assert_eq!(after.len(), first.len() + 1);
     }
 
     /// A theme that fails in its parent watches the parent, so fixing the

@@ -677,6 +677,67 @@ pub(super) fn remove_loaded_folder_entry(tree: &mut TagTree, entries: &mut Vec<T
     retain_loaded_folder_entries(tree, entries, |entry| entry.key != key);
 }
 
+/// Put the lazy list's entry at `index` into a loose folder's tree where it is
+/// already loaded, without unloading anything.
+///
+/// Re-listing the whole tree would replace every expanded folder with an
+/// unloaded one: their rows vanish for a frame and the browser's scroll offset
+/// is clamped to the top before they load again. Here a loaded folder gains
+/// the entry in its sorted place, a loaded parent gains a folder node the tag
+/// was saved into, and anything not loaded yet is left to pick the entry up
+/// when it is expanded (`load_folder_node_entries` keeps its slot).
+pub(super) fn insert_loaded_folder_entry(
+    tree: &mut TagTree,
+    root: &Path,
+    entries: &[TagEntry],
+    index: usize,
+) {
+    let Some(TagEntryLocation::LooseFile(path)) = entries.get(index).map(|entry| &entry.location)
+    else {
+        return;
+    };
+    let Some(folder) = path.strip_prefix(root).ok().and_then(Path::parent) else {
+        return;
+    };
+    let folders: Vec<_> = folder.components().collect();
+    if folders.is_empty() {
+        // The root's own tags are not listed by the lazy tree.
+        return;
+    }
+    let mut nodes = &mut tree.children;
+    let mut rel_path = PathBuf::new();
+    for (depth, component) in folders.iter().enumerate() {
+        rel_path.push(component);
+        let position = match nodes.iter().position(|node| node.rel_path == rel_path) {
+            Some(position) => position,
+            None => {
+                // A folder the save created: listed beside its siblings, and
+                // loaded when it is first expanded.
+                let node = build_folder_node(rel_path.clone());
+                let key = natural_key(&node.label);
+                let at = nodes.partition_point(|sibling| natural_key(&sibling.label) < key);
+                nodes.insert(at, node);
+                return;
+            }
+        };
+        let node = &mut nodes[position];
+        if depth + 1 == folders.len() {
+            if node.entries_loaded && !node.entries.contains(&index) {
+                let key = natural_key(&entries[index].display_path);
+                let at = node
+                    .entries
+                    .partition_point(|&other| natural_key(&entries[other].display_path) < key);
+                node.entries.insert(at, index);
+            }
+            return;
+        }
+        if !node.children_loaded {
+            return;
+        }
+        nodes = &mut node.children;
+    }
+}
+
 /// Compact a lazy browser's entries once while preserving loaded directories
 /// and remapping every node's positional indices.
 pub(crate) fn retain_loaded_folder_entries(
@@ -2277,6 +2338,48 @@ mod tests {
                 expected
             );
         }
+    }
+
+    /// Saving a tag into a loose folder must not unload the folders the user
+    /// has open: the tag joins its loaded folder in sorted order, and a new
+    /// folder appears beside its siblings, still unloaded.
+    #[test]
+    fn an_upserted_loose_tag_joins_its_loaded_folder_without_unloading_the_tree() {
+        let root = PathBuf::from("kit").join("tags");
+        let entry = |key: &str, rel: &str| TagEntry {
+            key: key.into(),
+            display_path: rel.replace('/', "\\"),
+            group_tag: u32::from_be_bytes(*b"weap"),
+            group_name: None,
+            location: TagEntryLocation::LooseFile(root.join(rel)),
+        };
+        let mut weapons = build_folder_node(PathBuf::from("objects").join("weapons"));
+        weapons.children_loaded = true;
+        weapons.entries_loaded = true;
+        weapons.entries = vec![0];
+        let mut objects = build_folder_node(PathBuf::from("objects"));
+        objects.children_loaded = true;
+        objects.entries_loaded = true;
+        objects.children = vec![weapons];
+        let mut tree = TagTree { children: vec![objects], entries: Vec::new() };
+        let mut entries = vec![entry("b", "objects/weapons/b.weapon")];
+
+        entries.push(entry("a", "objects/weapons/a.weapon"));
+        insert_loaded_folder_entry(&mut tree, &root, &entries, 1);
+        let objects = &tree.children[0];
+        assert!(objects.children_loaded && objects.entries_loaded);
+        assert_eq!(objects.children[0].entries, vec![1, 0], "sorted, nothing unloaded");
+
+        // Again for the same slot: already listed, so not listed twice.
+        insert_loaded_folder_entry(&mut tree, &root, &entries, 1);
+        assert_eq!(tree.children[0].children[0].entries, vec![1, 0]);
+
+        entries.push(entry("c", "objects/vehicles/c.weapon"));
+        insert_loaded_folder_entry(&mut tree, &root, &entries, 2);
+        let labels: Vec<_> = tree.children[0].children.iter().map(|node| node.label.as_str()).collect();
+        assert_eq!(labels, ["vehicles", "weapons"]);
+        assert!(!tree.children[0].children[0].entries_loaded, "loaded when first expanded");
+        assert_eq!(tree.children[0].children[1].entries, vec![1, 0]);
     }
 
     #[test]

@@ -226,6 +226,19 @@ fn write_state_atomic(path: &Path, state: &PersistedWindowState) -> Result<(), S
         .map_err(|error| format!("could not commit window state: {error}"))
 }
 
+/// What a window's logical size is multiplied by to get the units its
+/// position and the monitors' rectangles are kept in.
+///
+/// On macOS every display shares one coordinate space, in points, whatever
+/// each display's scale. Positions used to be kept in each display's own
+/// pixels there: a Retina laptop (points 0..1440, so pixels 0..2880) and a 1x
+/// display to its right (points 1440..) overlapped, and a window on the
+/// external display was recorded, and restored, on the laptop. Elsewhere the
+/// desktop is laid out in physical pixels, so positions are pixels.
+fn coordinate_scale(native_scale: f32) -> f32 {
+    if cfg!(target_os = "macos") { 1.0 } else { native_scale }
+}
+
 fn restore_viewport(
     state: &PersistedWindowState,
     monitors: &[MonitorGeometry],
@@ -235,9 +248,10 @@ fn restore_viewport(
     }
 
     let normal = &state.normal;
+    let saved_scale = coordinate_scale(normal.native_scale_factor);
     let saved_outer_size_px = Size {
-        width: normal.outer_size_logical.width * normal.native_scale_factor,
-        height: normal.outer_size_logical.height * normal.native_scale_factor,
+        width: normal.outer_size_logical.width * saved_scale,
+        height: normal.outer_size_logical.height * saved_scale,
     };
     let saved_outer_rect = normal
         .outer_position_px
@@ -332,8 +346,8 @@ fn restore_viewport(
             let saved_offset_logical = normal
                 .inner_position_px
                 .map(|inner| Point {
-                    x: (inner.x - saved_outer_position.x) / normal.native_scale_factor,
-                    y: (inner.y - saved_outer_position.y) / normal.native_scale_factor,
+                    x: (inner.x - saved_outer_position.x) / saved_scale,
+                    y: (inner.y - saved_outer_position.y) / saved_scale,
                 })
                 .unwrap_or_default();
             Point {
@@ -341,7 +355,23 @@ fn restore_viewport(
                 y: outer_position.y / target.scale_factor + saved_offset_logical.y,
             }
         }
-        #[cfg(not(target_os = "macos"))]
+        // winit turns a logical creation position into pixels with the scale
+        // of the monitor the window is created on, which on Windows is the
+        // primary (`CW_USEDEFAULT`), not the one it is going to. Dividing by
+        // the target's scale put a window bound for a 100% monitor beside a
+        // 150% primary half as far again to the right, off every screen.
+        #[cfg(windows)]
+        {
+            let creation_scale = monitors
+                .iter()
+                .find(|monitor| monitor.is_primary)
+                .map_or(target.scale_factor, |primary| primary.scale_factor);
+            Point {
+                x: outer_position.x / creation_scale,
+                y: outer_position.y / creation_scale,
+            }
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             Point {
                 x: outer_position.x / target.scale_factor,
@@ -563,22 +593,25 @@ fn capture_normal_bounds(
         return None;
     }
 
+    // Points to the units positions are kept in (see `coordinate_scale`):
+    // the window's own pixels, or on macOS the shared points.
+    let position_scale = pixels_per_point / native_scale * coordinate_scale(native_scale);
     let inner_position_px = viewport.inner_rect.map(|inner| {
         round_point(Point {
-            x: inner.min.x * pixels_per_point,
-            y: inner.min.y * pixels_per_point,
+            x: inner.min.x * position_scale,
+            y: inner.min.y * position_scale,
         })
     });
     let outer_position_px = viewport.outer_rect.map(|outer| {
         round_point(Point {
-            x: outer.min.x * pixels_per_point,
-            y: outer.min.y * pixels_per_point,
+            x: outer.min.x * position_scale,
+            y: outer.min.y * position_scale,
         })
     });
     let monitor = outer_position_px
         .map(|position| Point {
-            x: position.x + outer_size_logical.width * native_scale * 0.5,
-            y: position.y + outer_size_logical.height * native_scale * 0.5,
+            x: position.x + outer_size_logical.width * coordinate_scale(native_scale) * 0.5,
+            y: position.y + outer_size_logical.height * coordinate_scale(native_scale) * 0.5,
         })
         .and_then(|center| {
             monitors
@@ -620,6 +653,16 @@ fn round_point(point: Point) -> Point {
     }
 }
 
+/// A display's rectangle as display-info reports it, unscaled.
+fn display_bounds(x: i32, y: i32, width: u32, height: u32) -> PixelRect {
+    PixelRect {
+        x: x as f32,
+        y: y as f32,
+        width: width as f32,
+        height: height as f32,
+    }
+}
+
 fn discover_monitors() -> Vec<MonitorGeometry> {
     let Ok(displays) = display_info::DisplayInfo::all() else {
         return Vec::new();
@@ -640,25 +683,14 @@ fn discover_monitors() -> Vec<MonitorGeometry> {
             } else {
                 1.0
             };
-            #[cfg(target_os = "macos")]
-            let bounds = PixelRect {
-                x: display.x as f32 * scale,
-                y: display.y as f32 * scale,
-                width: display.width as f32 * scale,
-                height: display.height as f32 * scale,
-            };
-            #[cfg(not(target_os = "macos"))]
-            let bounds = PixelRect {
-                x: display.x as f32,
-                y: display.y as f32,
-                width: display.width as f32,
-                height: display.height as f32,
-            };
+            // display-info gives points on macOS and pixels elsewhere: in
+            // both, the units positions are kept in (see `coordinate_scale`).
+            let bounds = display_bounds(display.x, display.y, display.width, display.height);
 
             #[cfg(windows)]
             let work_area = windows_work_area(display.raw_handle).unwrap_or(bounds);
             #[cfg(target_os = "macos")]
-            let work_area = macos_work_area(display.raw_handle, scale, primary_height_logical)
+            let work_area = macos_work_area(display.raw_handle, coordinate_scale(scale), primary_height_logical)
                 .unwrap_or(bounds);
             #[cfg(target_os = "linux")]
             let work_area = x11_work_area
@@ -676,7 +708,7 @@ fn discover_monitors() -> Vec<MonitorGeometry> {
                 is_primary: display.is_primary,
                 bounds_px: bounds,
                 work_area_px: work_area,
-                scale_factor: scale,
+                scale_factor: coordinate_scale(scale),
             };
             monitor.validate().then_some(monitor)
         })
@@ -1048,6 +1080,77 @@ mod tests {
         let restored = restore_viewport(&saved, &[primary_monitor()]).unwrap();
         assert_eq!(restored.position, None);
         assert_eq!(restored.inner_size, [1000.0, 700.0]);
+    }
+
+    /// A laptop's high-DPI display with a 1x display to its right, as each
+    /// platform's discovery lays them out: points on macOS (one space for
+    /// every display), pixels elsewhere.
+    fn laptop_and_external() -> [MonitorGeometry; 2] {
+        if cfg!(target_os = "macos") {
+            [
+                monitor("laptop", true, [0.0, 0.0, 1440.0, 900.0], [0.0, 25.0, 1440.0, 875.0], 1.0),
+                monitor("external", false, [1440.0, 0.0, 1920.0, 1080.0], [1440.0, 0.0, 1920.0, 1080.0], 1.0),
+            ]
+        } else {
+            [
+                monitor("laptop", true, [0.0, 0.0, 2880.0, 1800.0], [0.0, 0.0, 2880.0, 1740.0], 2.0),
+                monitor("external", false, [2880.0, 0.0, 1920.0, 1080.0], [2880.0, 0.0, 1920.0, 1040.0], 1.0),
+            ]
+        }
+    }
+
+    /// A window on the 1x display beside a high-DPI one is recorded on that
+    /// display. On macOS the laptop's bounds used to be scaled into its own
+    /// pixels, overlapping the external display, which then lost every window
+    /// on it to the laptop.
+    #[test]
+    fn a_window_on_a_1x_display_beside_a_high_dpi_one_is_recorded_there() {
+        let monitors = laptop_and_external();
+        let external_left = monitors[1].bounds_px.x;
+        let ctx = eframe::egui::Context::default();
+        let rect = |x: f32| {
+            eframe::egui::Rect::from_min_size(eframe::egui::pos2(x, 100.0), eframe::egui::vec2(900.0, 600.0))
+        };
+        let viewport = eframe::egui::ViewportInfo {
+            native_pixels_per_point: Some(1.0),
+            outer_rect: Some(rect(external_left + 60.0)),
+            inner_rect: Some(rect(external_left + 68.0)),
+            ..Default::default()
+        };
+        let captured = capture_normal_bounds(&ctx, &viewport, &monitors, None).unwrap();
+        assert_eq!(captured.monitor_name.as_deref(), Some("external"));
+        assert_eq!(captured.outer_position_px.map(|position| position.x), Some(external_left + 60.0));
+    }
+
+    /// `display_bounds` keeps what discovery reports, so displays of
+    /// different scales stay side by side rather than overlapping.
+    #[test]
+    fn displays_of_different_scales_keep_separate_bounds() {
+        let laptop = display_bounds(0, 0, 1440, 900);
+        let external = display_bounds(1440, 0, 1920, 1080);
+        assert!(laptop.intersection(external).is_none());
+    }
+
+    /// A window saved on a 100% display beside a 150% primary comes back on
+    /// it. On Windows the window is created on the primary and winit scales a
+    /// logical position by the primary's factor, so that is the one to divide
+    /// by; dividing by the target's put it half as far again to the right.
+    #[test]
+    fn a_window_on_a_secondary_display_of_another_scale_comes_back_there() {
+        let monitors = [
+            monitor("primary", true, [0.0, 0.0, 3840.0, 2160.0], [0.0, 0.0, 3840.0, 2100.0], 1.5),
+            monitor("external", false, [3840.0, 0.0, 1920.0, 1080.0], [3840.0, 0.0, 1920.0, 1040.0], 1.0),
+        ];
+        let mut saved = state(WindowMode::Normal, [4000.0, 100.0], [900.0, 600.0]);
+        saved.normal.monitor_name = Some("external".to_owned());
+        let restored = restore_viewport(&saved, &monitors).unwrap();
+        if cfg!(windows) {
+            let position = restored.position.unwrap();
+            assert!((position[0] * 1.5 - 4000.0).abs() < 0.01, "{position:?}");
+            assert!((position[1] * 1.5 - 100.0).abs() < 0.01, "{position:?}");
+        } else {
+            assert_eq!(restored.position, expected_position([4000.0, 100.0]));
+        }
     }
 
     #[test]

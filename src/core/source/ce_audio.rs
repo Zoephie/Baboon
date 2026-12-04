@@ -252,12 +252,16 @@ fn is_audio_package(lower: &str) -> bool {
 /// cooked *inside* a SoundBank: those name no media in the package at all, so
 /// the permutations have to be read out of the bank's own event graph. Pass
 /// `None` to resolve package-staged media only.
+///
+/// The store is shared with the audio decode workers, so it is locked only
+/// for each bank read, never across the package walk: a running decode does
+/// not wait for this resolve to finish.
 pub fn resolve_sound_binding(
     containers: &[MountedContainer],
     packages: &ContainerPackageIndex,
     usmap: &Usmap,
     tag_package: &str,
-    banks: Option<(&Path, &mut CeMediaStore)>,
+    banks: Option<(&Path, &std::sync::Mutex<CeMediaStore>)>,
 ) -> CeSoundBinding {
     let mut binding = CeSoundBinding::default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -292,7 +296,6 @@ pub fn resolve_sound_binding(
         }
     }
 
-    let mut banks = banks;
     for (header, bytes) in &event_packages {
         let Some(export) = header.find_export_of_class(FPackageObjectIndex::create_script_import(
             AK_AUDIO_EVENT_CLASS,
@@ -321,11 +324,14 @@ pub fn resolve_sound_binding(
         // Media-less event: the audio is inside the banks it lists, reachable
         // only through their event graph.
         if cooked.media.is_empty()
-            && let Some((paks_root, store)) = banks.as_mut()
+            && let Some((paks_root, store)) = banks
         {
+            let mut store = store
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             binding
                 .media
-                .extend(bank_embedded_media(paks_root, store, &cooked));
+                .extend(bank_embedded_media(paks_root, &mut store, &cooked));
         }
         binding.events.push(cooked);
     }
@@ -483,6 +489,24 @@ pub fn decode_media_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_resolve_that_reads_no_bank_never_takes_the_media_store_lock() {
+        // A decode worker holding the store must not stall a resolve that
+        // only walks packages: here the lock is held on this very thread, so
+        // taking it again would never return.
+        let store = std::sync::Mutex::new(CeMediaStore::default());
+        let _held = store.lock().unwrap();
+        let usmap = Usmap::meteorite().expect("bundled usmap");
+        let binding = resolve_sound_binding(
+            &[],
+            &ContainerPackageIndex::default(),
+            &usmap,
+            "/Game/Tags/sound/missing-sound",
+            Some((Path::new("Paks"), &store)),
+        );
+        assert!(binding.is_empty());
+    }
 
     #[test]
     fn mounted_path_prefixes_the_wwise_mount() {
@@ -686,7 +710,7 @@ mod tests {
         );
 
         let usmap = Usmap::meteorite().expect("bundled usmap");
-        let mut store = CeMediaStore::default();
+        let store = std::sync::Mutex::new(CeMediaStore::default());
 
         // One tag per shape the resolution has to handle. Each was silent at
         // some point because the walk assumed the previous one's shape.
@@ -712,7 +736,7 @@ mod tests {
                 &packages,
                 &usmap,
                 &tag,
-                Some((root.as_path(), &mut store)),
+                Some((root.as_path(), &store)),
             );
             assert!(!binding.is_empty(), "no media resolved for {tag}");
             println!(
@@ -744,7 +768,11 @@ mod tests {
 
             // And the media has to actually decode to non-silent audio.
             for m in binding.media_for_language(&shown) {
-                let bytes = store.fetch(&root, m).expect("fetch media");
+                let bytes = store
+                    .lock()
+                    .unwrap()
+                    .fetch(&root, m)
+                    .expect("fetch media");
                 let pcm = decode_media_bytes(m, &bytes).expect("decode media");
                 assert!(
                     !pcm.samples.is_empty(),
@@ -834,7 +862,7 @@ mod tests {
         tag_packages.dedup();
 
         let usmap = Usmap::meteorite().expect("bundled usmap");
-        let mut store = CeMediaStore::default();
+        let store = std::sync::Mutex::new(CeMediaStore::default());
         let mut bound = 0usize;
         let mut from_banks = 0usize;
         for pkg in &tag_packages {
@@ -843,7 +871,7 @@ mod tests {
                 &packages,
                 &usmap,
                 pkg,
-                Some((root.as_path(), &mut store)),
+                Some((root.as_path(), &store)),
             );
             if binding.is_empty() {
                 continue;

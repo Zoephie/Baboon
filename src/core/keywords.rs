@@ -132,6 +132,16 @@ impl KeywordStore {
             .collect()
     }
 
+    /// Every stored key, under the identity it compares by: one pass over
+    /// the sidecar for a whole batch, instead of one per tag.
+    fn spellings_index(&self) -> std::collections::HashMap<String, Vec<String>> {
+        let mut index: std::collections::HashMap<String, Vec<String>> = Default::default();
+        for key in self.by_tag.keys() {
+            index.entry(key_identity(key)).or_default().push(key.clone());
+        }
+        index
+    }
+
     /// The latest sidecar problem, once; the shell shows it in the status line.
     pub(crate) fn take_notice(&mut self) -> Option<String> {
         self.notice.take()
@@ -193,14 +203,17 @@ impl KeywordStore {
         self.forget_tags([tag_key]);
     }
 
-    /// [`Self::forget_tag`] for many tags, reindexing once.
+    /// [`Self::forget_tag`] for many tags: one pass over the sidecar to find
+    /// their spellings, and one reindex.
     pub(crate) fn forget_tags<'a>(&mut self, tag_keys: impl IntoIterator<Item = &'a str>) {
+        let index = self.spellings_index();
         let mut removed = false;
         for tag_key in tag_keys {
-            for key in self.spellings(tag_key) {
-                Arc::make_mut(&mut self.by_tag).remove(&key);
-                self.touched.insert(key);
-                removed = true;
+            for key in index.get(&key_identity(tag_key)).into_iter().flatten() {
+                if Arc::make_mut(&mut self.by_tag).remove(key).is_some() {
+                    self.touched.insert(key.clone());
+                    removed = true;
+                }
             }
         }
         if removed {
@@ -216,35 +229,62 @@ impl KeywordStore {
     /// longer exists. Any keywords already at `new_key` are merged rather than
     /// replaced, because the destination may be a path that was in use before.
     pub(crate) fn rekey_tag(&mut self, old_key: &str, new_key: &str) {
-        if old_key == new_key {
-            return;
-        }
-        // Every spelling of the old key, but not the new key itself when
-        // only its letter case or separators change.
-        let from: Vec<String> = self
-            .spellings(old_key)
-            .into_iter()
-            .filter(|key| key != new_key)
-            .collect();
-        if from.is_empty() {
-            return;
-        }
-        let by_tag = Arc::make_mut(&mut self.by_tag);
-        for key in from {
-            let Some(moved) = by_tag.remove(&key) else {
+        self.rekey_tags([(old_key, new_key)]);
+    }
+
+    /// [`Self::rekey_tag`] for many renames, in order: one pass over the
+    /// sidecar to find their spellings, and one reindex. A folder move
+    /// renames every tag in it, and doing each alone scanned the whole
+    /// sidecar and rebuilt its index once per tag.
+    pub(crate) fn rekey_tags<'a>(&mut self, moves: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        let mut index = self.spellings_index();
+        let mut changed = false;
+        for (old_key, new_key) in moves {
+            if old_key == new_key {
                 continue;
-            };
-            let list = by_tag.entry(new_key.to_owned()).or_default();
-            for keyword in moved {
-                if !list.iter().any(|existing| existing == &keyword) {
-                    list.push(keyword);
-                }
             }
-            list.sort();
-            self.touched.insert(key);
+            // Every spelling of the old key, but not the new key itself when
+            // only its letter case or separators change.
+            let old_identity = key_identity(old_key);
+            let from: Vec<String> = index
+                .get(&old_identity)
+                .into_iter()
+                .flatten()
+                .filter(|key| *key != new_key)
+                .cloned()
+                .collect();
+            if from.is_empty() {
+                continue;
+            }
+            let by_tag = Arc::make_mut(&mut self.by_tag);
+            for key in &from {
+                let Some(moved) = by_tag.remove(key) else {
+                    continue;
+                };
+                let list = by_tag.entry(new_key.to_owned()).or_default();
+                for keyword in moved {
+                    if !list.iter().any(|existing| existing == &keyword) {
+                        list.push(keyword);
+                    }
+                }
+                list.sort();
+                self.touched.insert(key.clone());
+            }
+            // Kept in step, so a later rename in the batch finds the tag
+            // where this one put it.
+            if let Some(keys) = index.get_mut(&old_identity) {
+                keys.retain(|key| !from.contains(key));
+            }
+            let spellings = index.entry(key_identity(new_key)).or_default();
+            if !spellings.iter().any(|key| key == new_key) {
+                spellings.push(new_key.to_owned());
+            }
+            self.touched.insert(new_key.to_owned());
+            changed = true;
         }
-        self.touched.insert(new_key.to_owned());
-        self.reindex();
+        if changed {
+            self.reindex();
+        }
     }
 
     /// Carry a folder's keywords, and those of every folder inside it, to its
@@ -270,9 +310,7 @@ impl KeywordStore {
                 Some((key.clone(), format!("{new_key}{rest}")))
             })
             .collect();
-        for (from, to) in moving {
-            self.rekey_tag(&from, &to);
-        }
+        self.rekey_tags(moving.iter().map(|(from, to)| (from.as_str(), to.as_str())));
     }
 
     /// Drop the keywords of a deleted folder and every folder inside it.
@@ -687,6 +725,30 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use crate::core::test_kits::{compat_json, compat_samples, unique_temp_dir};
+
+    /// A folder move renames many tags at once; done as one batch, every
+    /// tag's keywords land where renaming each in turn would put them,
+    /// including a tag renamed twice in the batch and spellings that differ
+    /// only in case.
+    #[test]
+    fn renaming_many_tags_at_once_moves_each_tags_keywords() {
+        let mut store = KeywordStore::default();
+        store.add("file:a", "rock");
+        store.add("FILE:A", "big");
+        store.add("file:b", "tree");
+        store.add("file:keep", "keep");
+        store.rekey_tags([("file:a", "file:x"), ("file:b", "file:y"), ("file:x", "file:z")]);
+        assert!(store.keywords("file:a").is_empty());
+        assert!(store.keywords("file:x").is_empty(), "moved on again in the same batch");
+        assert_eq!(store.keywords("file:z"), ["big", "rock"]);
+        assert_eq!(store.keywords("file:y"), ["tree"]);
+        assert_eq!(store.keywords("file:keep"), ["keep"]);
+
+        store.forget_tags(["file:z", "FILE:Y"]);
+        assert!(store.keywords("file:z").is_empty());
+        assert!(store.keywords("file:y").is_empty());
+        assert_eq!(store.keywords("file:keep"), ["keep"]);
+    }
 
     /// A search reads a snapshot: the same one until the store changes, and a
     /// change leaves a snapshot already taken as it was.

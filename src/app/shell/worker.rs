@@ -68,17 +68,29 @@ pub(in crate::app) struct ContainerRenameFailure {
     /// container really was rewritten, so its lease is released as committed
     /// and the user is told to reload rather than that nothing happened.
     pub(in crate::app) landed: bool,
+    /// For a write that landed: the tag's old container path and its record
+    /// at the new one, so the ledger follows the tag even though this
+    /// workspace could not. The ledger compares paths ignoring case, so a
+    /// path predicted from the package names addresses the same row as the
+    /// container's own spelling.
+    pub(in crate::app) moved: Option<(String, CreatedTagRecord)>,
 }
 
 impl ContainerRenameFailure {
     /// A failure before anything was written.
     pub(in crate::app) fn unwritten(message: impl Into<String>) -> Self {
-        Self { message: message.into(), landed: false }
+        Self { message: message.into(), landed: false, moved: None }
     }
 
     /// A failure after the container was already rewritten.
     pub(in crate::app) fn after_write(message: impl Into<String>) -> Self {
-        Self { message: message.into(), landed: true }
+        Self { message: message.into(), landed: true, moved: None }
+    }
+
+    /// The same failure, carrying where the tag moved for the ledger.
+    pub(in crate::app) fn with_move(mut self, moved: Option<(String, CreatedTagRecord)>) -> Self {
+        self.moved = moved;
+        self
     }
 }
 
@@ -249,6 +261,10 @@ pub(in crate::app) enum WorkerMessage {
         physics: Option<RenderModelPreview>,
         /// What would not build, for the preview to say.
         notes: Vec<String>,
+        /// The preview with the overlays already merged, by the worker, and
+        /// the preview it merged them into: the UI swaps it in only while
+        /// that is still the one it shows. `None` leaves the merge to the UI.
+        merged: Option<crate::app::model_preview::MergedOverlays>,
     },
     /// A unit's weapons, listed once its picker asked; `None` when the
     /// listing crashed.

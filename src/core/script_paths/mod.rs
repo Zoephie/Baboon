@@ -248,6 +248,10 @@ impl ScriptFixSummary {
 /// The kit whose scripts an operation reaches.
 pub(crate) struct ScriptKit<'a> {
     pub tags_root: &'a Path,
+    /// The kit's data folder, from `LoadedSourceData::kit_layout()`: a
+    /// profile may pick one other than `<tags parent>\data` (`data_moda`
+    /// beside `tags_moda`). `None` falls back to the standard layout.
+    pub data: Option<&'a Path>,
     pub game: GameId,
     /// For reading scenario tags.
     pub source: &'a TagSource,
@@ -440,14 +444,21 @@ fn collect(
             .to_ascii_lowercase()
         })
         .collect();
-    if let Some(layout) = KitLayout::from_tags_folder(kit.tags_root) {
-        for path in hsc_files(&layout.data) {
+    // The scripts are the ones in this kit's data folder; deriving it from
+    // the tags root alone would read (and rewrite) another layout's scripts
+    // when two layouts share one root.
+    let data = kit
+        .data
+        .map(Path::to_path_buf)
+        .or_else(|| KitLayout::from_tags_folder(kit.tags_root).map(|layout| layout.data));
+    if let Some(data) = data {
+        for path in hsc_files(&data) {
             cancel()?;
             let Ok(text) = fs::read(&path) else { continue };
             if !contains_any(&text, &needles) {
                 continue;
             }
-            let relative = path.strip_prefix(&layout.data).unwrap_or(&path);
+            let relative = path.strip_prefix(&data).unwrap_or(&path);
             let folder = relative
                 .parent()
                 .map(tag_path::relative_tag_path)

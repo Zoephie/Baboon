@@ -65,17 +65,25 @@ pub(in crate::app) fn tiny_game_icon(
         "bytes://tiny-game-icon-{name}-{r:02x}{g:02x}{b:02x}-{}-{pixels}px.svg",
         if dark { "dark" } else { "light" }
     );
+    super::recoloured_icons::note_recoloured_uri(&uri);
     Some(egui::Image::from_bytes(uri, bytes).fit_to_exact_size(egui::vec2(size, size)))
+}
+
+std::thread_local! {
+    static TINY_ICON_SVGS: std::cell::RefCell<std::collections::HashMap<(usize, [u8; 3], bool), std::sync::Arc<[u8]>>> =
+        Default::default();
+}
+
+/// Empties the recoloured tiny game icons, for a theme that changed colours:
+/// each colouring was otherwise kept for good.
+pub(super) fn forget_tiny_icon_svgs() {
+    TINY_ICON_SVGS.with(|made| made.borrow_mut().clear());
 }
 
 /// A tiny icon's artwork with `currentColor` in `color`, and its disc white
 /// in light themes. Each colouring is made once.
 fn tiny_icon_svg(svg: &'static str, color: [u8; 3], dark: bool) -> std::sync::Arc<[u8]> {
-    type Made = std::collections::HashMap<(usize, [u8; 3], bool), std::sync::Arc<[u8]>>;
-    thread_local! {
-        static MADE: std::cell::RefCell<Made> = Default::default();
-    }
-    MADE.with(|made| {
+    TINY_ICON_SVGS.with(|made| {
         made.borrow_mut()
             .entry((svg.as_ptr() as usize, color, dark))
             .or_insert_with(|| {

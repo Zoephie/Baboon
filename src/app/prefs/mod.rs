@@ -44,17 +44,20 @@ fn first_run_complete_from_text(text: Option<&str>) -> bool {
         .unwrap_or(true)
 }
 
-pub(super) fn load_gui_prefs() -> GuiPrefs {
+/// The stored preferences, and a line for the status bar when the file could
+/// not be read and defaults are in use instead: without it, the only sign that
+/// every setting had reset was the settings themselves.
+pub(super) fn load_gui_prefs() -> (GuiPrefs, Option<String>) {
     let Some(text) = read_prefs_text() else {
-        return GuiPrefs::default();
+        return (GuiPrefs::default(), None);
     };
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
         let path = [prefs_path(), legacy_prefs_path()]
             .into_iter()
             .find(|path| path.exists())
             .unwrap_or_else(prefs_path);
-        set_aside_unreadable_prefs(&path);
-        return GuiPrefs::default();
+        let kept = set_aside_unreadable_prefs(&path);
+        return (GuiPrefs::default(), Some(unreadable_prefs_notice(&path, kept.as_deref())));
     };
     let prefs = prefs_from_value(&value);
     if let Some(migrated) = editing_kit_migration(&value, &prefs)
@@ -63,7 +66,22 @@ pub(super) fn load_gui_prefs() -> GuiPrefs {
     {
         eprintln!("Could not save editing-kit migration: {error}");
     }
-    prefs
+    (prefs, None)
+}
+
+/// What the status bar says when the preferences file could not be read.
+fn unreadable_prefs_notice(path: &Path, kept: Option<&Path>) -> String {
+    match kept {
+        Some(kept) => format!(
+            "Preferences in {} could not be read; defaults are in use and the file was kept as {}",
+            path.display(),
+            kept.display()
+        ),
+        None => format!(
+            "Preferences in {} could not be read or moved aside; defaults are in use",
+            path.display()
+        ),
+    }
 }
 
 /// Move a preferences file that cannot be parsed aside, kept, before Baboon
@@ -2259,6 +2277,17 @@ mod tests {
         assert_eq!(automatic_prefs_write(true, Some(StorageMode::Installed)), Some(false));
     }
 
+    /// Baboon reads JSON objects in file order (which duplicate GUID's docs
+    /// win, a theme schema's token order, the key order of prefs on disk), so
+    /// it asks for serde_json's `preserve_order` itself rather than getting it
+    /// only through the engine's features.
+    #[test]
+    fn json_objects_keep_the_order_their_keys_were_written_in() {
+        let value: Value = serde_json::from_str(r#"{"zebra": 1, "apple": 2, "mango": 3}"#).unwrap();
+        let keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, ["zebra", "apple", "mango"]);
+    }
+
     /// An unparseable prefs file is kept beside itself before defaults are
     /// used, so the next save cannot destroy what it held.
     #[test]
@@ -2269,9 +2298,13 @@ mod tests {
         let kept = set_aside_unreadable_prefs(&path);
         let kept_text = kept.as_ref().and_then(|kept| std::fs::read_to_string(kept).ok());
         let original_gone = !path.exists();
+        let notice = unreadable_prefs_notice(&path, kept.as_deref());
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(kept_text.as_deref(), Some("{"), "the original bytes are kept");
         assert!(original_gone, "a fresh prefs.json can be written in its place");
+        // The user is told, and told where the old file went.
+        let kept = kept.unwrap();
+        assert!(notice.contains(&kept.display().to_string()), "{notice}");
     }
 
     /// The per-frame prefs check runs at most once a second. It ran every

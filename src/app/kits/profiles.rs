@@ -255,14 +255,12 @@ impl Baboon {
             }
             // A kit already open on this profile's tags folder (opened as a
             // folder) becomes this profile's. Matched on the tags folder, not
-            // the root: kits sharing a root are different kits.
+            // the root: kits sharing a root are different kits. Whichever
+            // folder was picked to open it (the root or the tags folder
+            // itself) does not matter.
             if !chosen_folders
                 && let Some(index) = self.model.kits.iter().position(|kit| {
-                    kit.requested_path
-                        .as_deref()
-                        .is_some_and(|open| same_recent_path(open, &layout.root))
-                        && kit
-                            .source
+                    kit.source
                             .as_ref()
                             .and_then(LoadedSourceData::kit_layout)
                             .is_some_and(|open| same_recent_path(&open.tags, &layout.tags))
@@ -371,6 +369,12 @@ impl Baboon {
             self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
         }
         self.refresh_editing_kit_validation();
+        // Show what was found (or saved by an earlier run) in the path boxes.
+        crate::app::kits::detect::fill_blank_editing_kit_inputs(
+            &mut self.kit_tools.editing_kit_path_inputs,
+            &mut self.kit_tools.editing_kit_path_attention,
+            &self.model.prefs,
+        );
         self.model.status = if added == 0 {
             "No new editing kit paths detected".to_owned()
         } else {

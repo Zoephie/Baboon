@@ -1598,9 +1598,12 @@ pub(in crate::app) fn persist_entry_index_changes(
     // them left a current fingerprint over stale references, and no later
     // refresh would look at that tag again.
     for entry in &refresh.touched {
+        // Stat before reading: the row's fingerprint must not be newer than
+        // the references it is written with.
+        let stamp = crate::core::source::ReadStamp::take(entry);
         let references = read_entry_dependencies(tag_source, entry);
         let written = match writer.as_mut() {
-            Some(writer) => writer.upsert_with_dependencies(root, entry, references.as_deref().ok()),
+            Some(writer) => writer.upsert_with_dependencies(root, entry, references.as_deref().ok(), stamp),
             None => Ok(()),
         };
         if let Err(error) = written {

@@ -64,9 +64,14 @@ impl Baboon {
                         && self.search.find.open && self.search.find.all_requested
                         && self.search.find.within == FindWithin::AllTags && request_id == self.search.find.all_request_id
                     {
+                        // The worker read open tags too; theirs are counted
+                        // from their documents, as they are shown.
+                        let parsed_tags = &self.model.kits[self.model.active].parsed_tags;
                         let open_hits = self.search.find.occurrences.iter().filter(|hit|
-                            self.model.kits[self.model.active].parsed_tags.contains_key(&hit.tag_key)).count();
-                        let matches = open_hits + occurrences.len();
+                            parsed_tags.contains_key(&hit.tag_key)).count();
+                        let closed_hits = occurrences.iter().filter(|hit|
+                            !parsed_tags.contains_key(&hit.tag_key)).count();
+                        let matches = open_hits + closed_hits;
                         self.model.status = format!("Find: {matches} {}", if matches == 1 { "match" } else { "matches" });
                         if unreadable > 0 {
                             self.model.status.push_str(&format!("; {unreadable} {} could not be read", if unreadable == 1 { "tag" } else { "tags" }));
@@ -327,7 +332,8 @@ impl Baboon {
                     collision,
                     physics,
                     notes,
-                } => self.handle_model_overlays_built(stamp, key, geometry_id, collision, physics, notes),
+                    merged,
+                } => self.handle_model_overlays_built(stamp, key, geometry_id, collision, physics, notes, merged),
                 WorkerMessage::ModelAnimationsListed { stamp, key, geometry_id, result } => {
                     self.handle_model_animations_listed(stamp, key, geometry_id, result)
                 }

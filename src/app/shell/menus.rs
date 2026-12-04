@@ -25,7 +25,9 @@ pub(in crate::app) struct MenuState {
     chimp_surface: bool,
     /// The menu label and release page of an available update.
     available_update: Option<(String, String)>,
-    editing_kits: Vec<EditingKitRow>,
+    /// The Editing Kits menu's rows, built only while that menu is open
+    /// (see [`editing_kits_menu_drawn`]).
+    editing_kits: Option<Vec<EditingKitRow>>,
     /// What the last import did, while it can be undone.
     import_undo: Option<String>,
 }
@@ -42,15 +44,55 @@ struct EditingKitRow {
     tooltip: String,
 }
 
+/// Where the Editing Kits menu records the pass it was last drawn in.
+pub(in crate::app) fn editing_kits_menu_drawn() -> egui::Id {
+    egui::Id::NULL.with("editing kits menu drawn")
+}
+
 impl Baboon {
-    /// Gather what the menus show beyond the model. Resolving the editing
-    /// kits' banners can load them, which is why this runs before the draw.
+    /// Gather what the menus show beyond the model.
+    ///
+    /// The Editing Kits rows (a clone of every profile, a tooltip apiece, a
+    /// banner lookup) are only built while that menu is open: it marks the
+    /// pass it was drawn in, and on the pass it opens it asks for the pass to
+    /// be run again with its rows. They used to be built every frame for a
+    /// menu that is almost always closed.
     pub(in crate::app) fn menu_state(&mut self, ctx: &egui::Context) -> MenuState {
+        let open = ctx
+            .data(|data| data.get_temp::<u64>(editing_kits_menu_drawn()))
+            .is_some_and(|drawn| drawn.saturating_add(1) >= ctx.cumulative_pass_nr());
+        let editing_kits = open.then(|| self.editing_kit_rows(ctx));
+        MenuState {
+            home: self.shell.home_open,
+            can_undo: self.can_undo_current(),
+            can_redo: self.can_redo_current(),
+            last_poke: self.poke.last_poke.is_some(),
+            poke_undo_running: self.poke.poke_undo_running,
+            container_dump_running: self.export.container_dump_job.is_some(),
+            chimp_surface: self.views[self.model.kits[self.model.active].id].surface == KitSurface::Chimp,
+            available_update: self.shell.available_update.as_ref().map(|update| {
+                (
+                    format!("Update available: {}...", update.short_name()),
+                    update.release_url.clone(),
+                )
+            }),
+            editing_kits,
+            import_undo: self
+                .import
+                .undo
+                .as_ref()
+                .filter(|_| !self.import.undoing)
+                .map(|undo| undo.summary.clone()),
+        }
+    }
+
+    /// The Editing Kits menu's rows, ready to draw.
+    fn editing_kit_rows(&mut self, ctx: &egui::Context) -> Vec<EditingKitRow> {
         let entries = visible_editing_kit_menu_entries(
             &self.model.prefs.custom_editing_kit_profiles,
             &self.kit_tools.editing_kit_validation,
         );
-        let editing_kits = entries
+        entries
             .into_iter()
             .map(|entry| match entry {
                 EditingKitMenuEntry::Custom(profile) => {
@@ -106,29 +148,7 @@ impl Baboon {
                     }
                 }
             })
-            .collect();
-        MenuState {
-            home: self.shell.home_open,
-            can_undo: self.can_undo_current(),
-            can_redo: self.can_redo_current(),
-            last_poke: self.poke.last_poke.is_some(),
-            poke_undo_running: self.poke.poke_undo_running,
-            container_dump_running: self.export.container_dump_job.is_some(),
-            chimp_surface: self.views[self.model.kits[self.model.active].id].surface == KitSurface::Chimp,
-            available_update: self.shell.available_update.as_ref().map(|update| {
-                (
-                    format!("Update available: {}...", update.short_name()),
-                    update.release_url.clone(),
-                )
-            }),
-            editing_kits,
-            import_undo: self
-                .import
-                .undo
-                .as_ref()
-                .filter(|_| !self.import.undoing)
-                .map(|undo| undo.summary.clone()),
-        }
+            .collect()
     }
 }
 
@@ -535,15 +555,10 @@ fn draw_edit_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
         .model
         .current_source_is_campaign_project_capable(cx.model.active)
     {
-        let stashed = cx.model.stashed_campaign_tags(cx.model.active);
-        let unsaved = cx.model.kits[cx.model.active]
-            .parsed_tags
-            .values()
-            .filter(|document| document.dirty.is_set())
-            .count();
+        let (stashed, unsaved) = cx.model.clearable_modifications(cx.model.active);
         if ui
             .add_enabled(
-                !stashed.is_empty() || unsaved > 0,
+                stashed || unsaved > 0,
                 egui::Button::new("Clear All Unsaved Modifications..."),
             )
             .on_hover_text(
@@ -554,11 +569,7 @@ fn draw_edit_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
             .clicked()
         {
             close_menu(ui);
-            cx.send(AppAction::ConfirmClearModifications {
-                kit: cx.model.active_kit_id(),
-                stashed,
-                unsaved,
-            });
+            send_clear_modifications(cx, unsaved);
         }
     }
 
@@ -816,8 +827,16 @@ fn draw_help_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
 /// The Editing Kits menu: one entry per configured editing kit.
 fn draw_editing_kits_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
     ui.set_min_width(EDITING_KIT_MENU_MIN_WIDTH);
-    let total_rows = menu.editing_kits.len();
-    for (index, row) in menu.editing_kits.iter().enumerate() {
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|data| data.insert_temp(editing_kits_menu_drawn(), pass));
+    let Some(rows) = menu.editing_kits.as_ref() else {
+        // Opened this pass, before its rows were built: run the pass again
+        // with them rather than show an empty menu for a frame.
+        ui.ctx().request_discard("the Editing Kits menu opened");
+        return;
+    };
+    let total_rows = rows.len();
+    for (index, row) in rows.iter().enumerate() {
         let response = editing_kit_menu_row_with_read_only(
             ui,
             &row.name,
@@ -861,13 +880,8 @@ fn draw_tool_launcher_buttons(cx: &Ctx, ui: &mut Ui) {
         // shipped tags; it is drawn here, outside the workspace tree, so it
         // always acts on the focused kit.
         if cx.model.current_source_is_campaign_project_capable(cx.model.active) {
-            let stashed = cx.model.stashed_campaign_tags(cx.model.active);
-            let unsaved = cx.model.kits[cx.model.active]
-                .parsed_tags
-                .values()
-                .filter(|document| document.dirty.is_set())
-                .count();
-            let anything = !stashed.is_empty() || unsaved > 0;
+            let (stashed, unsaved) = cx.model.clearable_modifications(cx.model.active);
+            let anything = stashed || unsaved > 0;
             let icon = button_icon_image(ui, ButtonIcon::Garbage, text_dark(), 16.0);
             let response = ui.add_enabled(anything, egui::Button::image(icon));
             if response
@@ -878,13 +892,19 @@ fn draw_tool_launcher_buttons(cx: &Ctx, ui: &mut Ui) {
                 .on_disabled_hover_text("This workspace has no unsaved modifications")
                 .clicked()
             {
-                cx.send(AppAction::ConfirmClearModifications {
-                    kit: cx.model.active_kit_id(),
-                    stashed,
-                    unsaved,
-                });
+                send_clear_modifications(cx, unsaved);
             }
         }
+    });
+}
+
+/// Ask to clear the focused kit's modifications. The stashed tags are listed
+/// here, on the click, rather than on every frame the button is drawn.
+fn send_clear_modifications(cx: &Ctx, unsaved: usize) {
+    cx.send(AppAction::ConfirmClearModifications {
+        kit: cx.model.active_kit_id(),
+        stashed: cx.model.stashed_campaign_tags(cx.model.active),
+        unsaved,
     });
 }
 
@@ -954,5 +974,24 @@ fn draw_assets_tools_menu(cx: &Ctx, ui: &mut Ui) {
     let response = menu.response;
     if !enabled {
         response.on_disabled_hover_text("Load an editing kit to browse its assets");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Editing Kits rows cost a clone of every profile and a tooltip
+    /// apiece, so they are built only while that menu is drawn.
+    #[test]
+    fn the_editing_kits_rows_are_built_only_while_the_menu_is_open() {
+        let ctx = egui::Context::default();
+        let mut app = Baboon::for_test();
+        assert!(app.menu_state(&ctx).editing_kits.is_none(), "closed: nothing built");
+        // Read before taking the context's data lock: asking the context inside
+        // its own closure deadlocks.
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|data| data.insert_temp(editing_kits_menu_drawn(), pass));
+        assert!(app.menu_state(&ctx).editing_kits.is_some(), "drawn last pass: built");
     }
 }

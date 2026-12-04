@@ -193,6 +193,25 @@ pub(in crate::app) struct RuntimeTagIndex {
 #[derive(Clone, Debug)]
 struct RuntimeStringIdIndex {
     by_name: HashMap<Vec<u8>, u32>,
+    /// The registry state this index was read from; `None` for an index not
+    /// read from a running game.
+    registry: Option<StringIdRegistry>,
+}
+
+/// Where the game's string-id registry lives and how full it is. The registry
+/// only grows while a level is loaded, and is rebuilt (new allocations, or a
+/// count that starts again) when it is torn down. An index read at one state
+/// is reused while the state is the same, and a plan whose values came from
+/// one state is refused once the state has moved: an id may now mean another
+/// name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct StringIdRegistry {
+    table_address: u64,
+    storage_address: u64,
+    strings_address: u64,
+    count: usize,
+    storage_used: usize,
 }
 
 impl RuntimeStringIdIndex {
@@ -268,6 +287,13 @@ pub(in crate::app) struct PokePlan {
     root_address: u64,
     pub(in crate::app) patches: Vec<PokePatch>,
     chain_originals: Vec<Option<Vec<u8>>>,
+    /// The live tags the plan's reference values name, as preflight found
+    /// them. The destination being unchanged says nothing about whether a
+    /// handle still names the same tag when Poke is finally clicked.
+    reference_targets: Vec<RuntimeTag>,
+    /// The registry state the plan's string-id values were resolved in;
+    /// `None` when the plan writes no string id.
+    string_id_registry: Option<StringIdRegistry>,
 }
 
 impl PokePlan {
@@ -434,25 +460,24 @@ const RUNTIME_CACHE_STALE: &str = "runtime address cache is stale";
 /// for one rediscovery too; the message and the check share this constant so
 /// they cannot drift apart.
 const REFERENCED_TAG_NOT_LOADED: &str = "referenced tag is not loaded at";
+const UNCORROBORATED_REFERENCE_LAYOUT: &str =
+    "no other tag reference in this tag confirms the live layout, so a blank reference cannot be filled at";
+
+/// The engine's `s_tag_reference`, 16 bytes: group tag at `+0x0`, name
+/// pointer at `+0x4`, name length at `+0x8` and tag index at `+0xc`. A blank
+/// reference is `index == -1` alone; the name slots are bookkeeping that
+/// poking neither reads nor writes. On disk the inline 16 bytes are a
+/// placeholder (group and path live in a separate chunk), so this layout is
+/// the only way to the live fields.
+const TAG_REFERENCE_SIZE: usize = 0x10;
+const TAG_REFERENCE_GROUP_OFFSET: u64 = 0x0;
+const TAG_REFERENCE_INDEX_OFFSET: u64 = 0xc;
+const NULL_TAG_INDEX: u32 = u32::MAX;
 
 fn should_refresh_runtime_index(error: &str) -> bool {
     error.starts_with(RUNTIME_CACHE_STALE)
         || error == "tag is not loaded"
         || error.starts_with(REFERENCED_TAG_NOT_LOADED)
-}
-
-fn loaded_reference_positions(live: &[u8], index: &RuntimeTagIndex, group_tag: u32) -> Vec<usize> {
-    live.chunks_exact(4)
-        .enumerate()
-        .filter_map(|(index_in_field, chunk)| {
-            let handle = u32::from_le_bytes(chunk.try_into().unwrap());
-            index
-                .tags
-                .iter()
-                .any(|tag| tag.handle == handle && tag.group_tag == group_tag)
-                .then_some(index_in_field * 4)
-        })
-        .collect()
 }
 
 fn validate_runtime_tag_entry(memory: &dyn RuntimeMemory, tag: &RuntimeTag) -> Result<(), String> {
@@ -776,7 +801,10 @@ fn parse_runtime_string_id_table(
             by_name.len()
         ));
     }
-    Ok(RuntimeStringIdIndex { by_name })
+    Ok(RuntimeStringIdIndex {
+        by_name,
+        registry: None,
+    })
 }
 
 fn resources_equal(before: TagResource<'_>, after: TagResource<'_>) -> bool {
@@ -1216,6 +1244,48 @@ struct Planner<'a> {
     string_ids: &'a RuntimeStringIdIndex,
     prior: Option<&'a LastPoke>,
     patches: Vec<PokePatch>,
+    /// Every populated shipped reference the walk passed, for the survey
+    /// that must corroborate the layout before a blank reference is filled.
+    surveyed_references: Vec<SurveyedReference>,
+    /// Blank references the edit fills, planned after the walk.
+    deferred_fills: Vec<DeferredFill>,
+    /// Every live tag a planned reference value resolved to.
+    reference_targets: Vec<RuntimeTag>,
+    /// Whether any planned value is a string id.
+    writes_string_ids: bool,
+}
+
+/// A populated shipped reference: where it lives and what it names.
+struct SurveyedReference {
+    field_address: u64,
+    group_tag: u32,
+    name: String,
+}
+
+/// A blank reference the edit fills, waiting on the survey.
+struct DeferredFill {
+    field_address: u64,
+    group_tag: u32,
+    handle: u32,
+    path: String,
+}
+
+/// The previous poke's patch at `address` for this field, with the bytes it
+/// found there, so a revert can be planned against the poked state.
+fn prior_patch_and_original<'p>(
+    prior: Option<&'p LastPoke>,
+    address: u64,
+    path: &str,
+) -> Option<(&'p PokePatch, &'p [u8])> {
+    let last = prior?;
+    last.plan
+        .patches
+        .iter()
+        .zip(&last.originals)
+        .find(|(patch, _)| {
+            patch.address == address && patch.edited.len() == 4 && patch.field_path == path
+        })
+        .map(|(patch, original)| (patch, original.as_slice()))
 }
 
 impl Planner<'_> {
@@ -1281,6 +1351,7 @@ impl Planner<'_> {
                     let before = string_id_text(before_field)?;
                     let after = string_id_text(after_field)?;
                     if before != after {
+                        self.writes_string_ids = true;
                         append_string_id_patch(
                             self.memory,
                             &mut self.patches,
@@ -1305,6 +1376,7 @@ impl Planner<'_> {
                                 last.originals.get(index).map(|original| (patch, original))
                             })
                     }) {
+                        self.writes_string_ids = true;
                         append_patch(
                             self.memory,
                             &mut self.patches,
@@ -1528,23 +1600,36 @@ impl Planner<'_> {
     }
 
     fn reference_handle(
-        &self,
-        reference: Option<(u32, String)>,
+        &mut self,
+        reference: Option<&(u32, String)>,
         path: &str,
     ) -> Result<u32, String> {
         match reference {
-            None => Ok(u32::MAX),
+            None => Ok(NULL_TAG_INDEX),
             Some((group, name)) => {
                 let tag = self
                     .index
-                    .find(&name, group)
+                    .find(name, *group)
                     .map_err(|_| format!("{REFERENCED_TAG_NOT_LOADED} {path}: {name}"))?;
                 validate_runtime_tag_entry(self.memory, tag)?;
-                Ok(tag.handle)
+                let handle = tag.handle;
+                if !self
+                    .reference_targets
+                    .iter()
+                    .any(|known| known.entry_address == tag.entry_address && known.handle == handle)
+                {
+                    self.reference_targets.push(tag.clone());
+                }
+                Ok(handle)
             }
         }
     }
 
+    /// Plans a tag reference by the engine's `s_tag_reference` layout: the
+    /// index is written at `+0xc`, and the group at `+0x0` when the edit
+    /// changes it. Placement is verified, never searched for: `append_patch`
+    /// refuses unless `+0xc` already holds the handle the shipped target
+    /// resolves to (or one a previous poke wrote there).
     fn plan_reference(
         &mut self,
         before_field: TagField<'_>,
@@ -1561,97 +1646,187 @@ impl Planner<'_> {
             Some(TagFieldData::TagReference(reference)) => reference.group_tag_and_name,
             _ => return Err(format!("missing edited tag reference at {path}")),
         };
-        let unchanged = before == after;
-        let reference_group = after.as_ref().or(before.as_ref()).map(|(group, _)| *group);
-        let field_end = checked_add(field_address, span as u64)?;
-        let has_prior_patch = self.prior.is_some_and(|last| {
-            last.plan.patches.iter().any(|patch| {
-                patch.field_path == path
-                    && patch.edited.len() == 4
-                    && patch.address >= field_address
-                    && checked_add(patch.address, 4).is_ok_and(|end| end <= field_end)
-            })
-        });
-        if unchanged && !has_prior_patch {
+        if span != TAG_REFERENCE_SIZE {
+            return Err(format!("unexpected tag-reference size at {path}"));
+        }
+        // Every populated shipped reference can vouch for the layout when a
+        // blank one is filled later in the walk. Nothing is read here: the
+        // survey only runs if a fill needs it, so an untouched reference never
+        // costs a read or gates the plan.
+        if let Some((group_tag, name)) = &before {
+            self.surveyed_references.push(SurveyedReference {
+                field_address,
+                group_tag: *group_tag,
+                name: name.clone(),
+            });
+        }
+        let index_address = checked_add(field_address, TAG_REFERENCE_INDEX_OFFSET)?;
+        let group_address = checked_add(field_address, TAG_REFERENCE_GROUP_OFFSET)?;
+        let prior_index = prior_patch_and_original(self.prior, index_address, path);
+        let prior_group = prior_patch_and_original(self.prior, group_address, path);
+        if before == after && prior_index.is_none() && prior_group.is_none() {
             return Ok(());
         }
-        let expected = self.reference_handle(before, path)?;
-        let edited = self.reference_handle(after, path)?;
-        let live = self.memory.read(field_address, span)?;
-        let positions: Vec<usize> = live
-            .chunks_exact(4)
-            .enumerate()
-            .filter_map(|(index, chunk)| {
-                (u32::from_le_bytes(chunk.try_into().unwrap()) == expected).then_some(index * 4)
-            })
-            .collect();
-        let edited_positions: Vec<usize> = live
-            .chunks_exact(4)
-            .enumerate()
-            .filter_map(|(index, chunk)| {
-                (u32::from_le_bytes(chunk.try_into().unwrap()) == edited).then_some(index * 4)
-            })
-            .collect();
-        let loaded_positions = reference_group
-            .map(|group| loaded_reference_positions(&live, self.index, group))
-            .unwrap_or_default();
-        let trusted_prior = self.prior.and_then(|last| {
-            let mut matches = last.plan.patches.iter().filter(|patch| {
-                patch.field_path == path
-                    && patch.edited.len() == 4
-                    && patch.address >= field_address
-                    && checked_add(patch.address, 4).is_ok_and(|end| end <= field_end)
-                    && self
-                        .memory
-                        .read(patch.address, 4)
-                        .is_ok_and(|current| current == patch.edited)
-            });
-            let first = matches.next();
-            first.filter(|_| matches.next().is_none())
-        });
-        let (address, recovered_live_reference) = if let Some(prior_patch) = trusted_prior {
-            (prior_patch.address, false)
-        } else if unchanged {
-            return Ok(());
-        } else if positions.len() == 1 {
-            (checked_add(field_address, positions[0] as u64)?, false)
-        } else if edited_positions.len() == 1 {
-            (
-                checked_add(field_address, edited_positions[0] as u64)?,
-                false,
-            )
-        } else if !has_prior_patch && loaded_positions.len() == 1 {
-            (
-                checked_add(field_address, loaded_positions[0] as u64)?,
-                true,
-            )
-        } else {
-            return Err(format!(
-                "live tag-reference representation is not uniquely verified at {path}"
-            ));
-        };
-        if recovered_live_reference {
-            let current = self.memory.read(address, 4)?;
-            if !self.memory.is_writable(address, 4)? {
-                return Err(format!("destination is not writable at {path}"));
+        let edited = self.reference_handle(after.as_ref(), path)?;
+        if before.is_none() && prior_index.is_none() {
+            if let Some((group_tag, _)) = &after {
+                // A blank reference holds -1 at `+0xc`, which is not distinctive
+                // enough to prove placement, so the fill waits for the survey.
+                self.deferred_fills.push(DeferredFill {
+                    field_address,
+                    group_tag: *group_tag,
+                    handle: edited,
+                    path: path.to_owned(),
+                });
             }
-            self.patches.push(PokePatch {
-                address,
-                expected: current,
-                edited: edited.to_le_bytes().to_vec(),
-                field_path: path.to_owned(),
-            });
             return Ok(());
         }
+        let expected = self.reference_handle(before.as_ref(), path)?;
         append_patch(
             self.memory,
             &mut self.patches,
             self.prior,
-            address,
+            index_address,
             &expected.to_le_bytes(),
             &edited.to_le_bytes(),
             path,
+        )?;
+        self.plan_reference_group(
+            group_address,
+            before.as_ref().map(|(group, _)| *group),
+            after.as_ref().map(|(group, _)| *group),
+            prior_group,
+            path,
         )
+    }
+
+    /// The group half of a populated reference's edit. The engine matches a
+    /// reference on its group as well as its index, so a change of group must
+    /// reach `+0x0`. The slot is only overwritten when it already holds the
+    /// shipped group (or the value a previous poke wrote): a value that
+    /// disagrees means the encoding is not what we think, and nothing derived
+    /// from it is written. An unchanged group never gates the edit, since
+    /// `append_patch` has already proven placement through the index.
+    fn plan_reference_group(
+        &mut self,
+        group_address: u64,
+        before_group: Option<u32>,
+        after_group: Option<u32>,
+        prior_group: Option<(&PokePatch, &[u8])>,
+        path: &str,
+    ) -> Result<(), String> {
+        // Clearing a reference leaves its group alone (emptiness is the index
+        // alone), unless a previous poke wrote the group: then the revert
+        // restores what that poke found there.
+        let desired = match (after_group, prior_group) {
+            (Some(group), _) => group.to_le_bytes().to_vec(),
+            (None, Some((_, original))) => original.to_vec(),
+            (None, None) => return Ok(()),
+        };
+        let live = self.memory.read(group_address, 4)?;
+        if live == desired {
+            return Ok(());
+        }
+        let trusted = before_group.is_some_and(|group| live == group.to_le_bytes())
+            || prior_group.is_some_and(|(patch, _)| live == patch.edited);
+        if !trusted {
+            return if after_group.is_some() && before_group != after_group {
+                Err(format!(
+                    "live tag-reference group does not match the shipped tag at {path}; a change of group cannot be verified"
+                ))
+            } else {
+                Ok(())
+            };
+        }
+        if !self.memory.is_writable(group_address, 4)? {
+            return Err(format!("destination is not writable at {path}"));
+        }
+        self.patches.push(PokePatch {
+            address: group_address,
+            expected: live,
+            edited: desired,
+            field_path: path.to_owned(),
+        });
+        Ok(())
+    }
+
+    /// Walks the tag, then plans the fills of blank references that the walk
+    /// deferred. This is the only entry point, so a deferred fill cannot be
+    /// dropped by forgetting the second step.
+    fn plan(
+        &mut self,
+        baseline: TagStruct<'_>,
+        edited: TagStruct<'_>,
+        root_address: u64,
+    ) -> Result<(), String> {
+        self.plan_struct(baseline, edited, root_address, "")?;
+        self.finish_deferred_references()
+    }
+
+    /// Fills blank references once at least one other reference in the tag
+    /// shows the shipped group at `+0x0` and its target's handle at `+0xc`.
+    /// With no such corroboration the layout is unproven for this tag and the
+    /// fill is refused rather than written blind.
+    fn finish_deferred_references(&mut self) -> Result<(), String> {
+        let fills = std::mem::take(&mut self.deferred_fills);
+        let Some(first) = fills.first() else {
+            return Ok(());
+        };
+        let corroborated = self
+            .surveyed_references
+            .iter()
+            .any(|reference| self.reference_layout_agrees(reference));
+        if !corroborated {
+            return Err(format!("{UNCORROBORATED_REFERENCE_LAYOUT} {}", first.path));
+        }
+        for fill in &fills {
+            let index_address = checked_add(fill.field_address, TAG_REFERENCE_INDEX_OFFSET)?;
+            append_patch(
+                self.memory,
+                &mut self.patches,
+                self.prior,
+                index_address,
+                &NULL_TAG_INDEX.to_le_bytes(),
+                &fill.handle.to_le_bytes(),
+                &fill.path,
+            )?;
+            // A blank reference's group slot holds whatever was last there,
+            // so what it holds now is the expected value for the write.
+            let group_address = checked_add(fill.field_address, TAG_REFERENCE_GROUP_OFFSET)?;
+            let live = self.memory.read(group_address, 4)?;
+            let desired = fill.group_tag.to_le_bytes();
+            if live != desired {
+                if !self.memory.is_writable(group_address, 4)? {
+                    return Err(format!("destination is not writable at {}", fill.path));
+                }
+                self.patches.push(PokePatch {
+                    address: group_address,
+                    expected: live,
+                    edited: desired.to_vec(),
+                    field_path: fill.path.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Best effort: a reference whose target is not loaded, or whose bytes
+    /// cannot be read, simply does not count.
+    fn reference_layout_agrees(&self, reference: &SurveyedReference) -> bool {
+        let Ok(tag) = self.index.find(&reference.name, reference.group_tag) else {
+            return false;
+        };
+        let Ok(live) = self.memory.read(reference.field_address, TAG_REFERENCE_SIZE) else {
+            return false;
+        };
+        let word = |offset: u64| {
+            let start = offset as usize;
+            live.get(start..start + 4)
+                .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+                .map(u32::from_le_bytes)
+        };
+        word(TAG_REFERENCE_GROUP_OFFSET) == Some(reference.group_tag)
+            && word(TAG_REFERENCE_INDEX_OFFSET) == Some(tag.handle)
     }
 }
 
@@ -1708,8 +1883,12 @@ fn compile_plan(
         string_ids,
         prior,
         patches: Vec::new(),
+        surveyed_references: Vec::new(),
+        deferred_fills: Vec::new(),
+        reference_targets: Vec::new(),
+        writes_string_ids: false,
     };
-    planner.plan_struct(baseline.root(), edited.root(), root_address, "")?;
+    planner.plan(baseline.root(), edited.root(), root_address)?;
     planner
         .patches
         .sort_by_key(|patch| (patch.address, patch.edited.len()));
@@ -1750,7 +1929,38 @@ fn compile_plan(
         root_address,
         patches: planner.patches,
         chain_originals,
+        reference_targets: planner.reference_targets,
+        string_id_registry: planner
+            .writes_string_ids
+            .then(|| string_ids.registry.clone())
+            .flatten(),
     })
+}
+
+/// Whether what the plan's values denote is still what preflight saw: every
+/// referenced tag still in its slot under the same salt and name, and the
+/// string-id registry (`registry`, read now) in the state the plan's ids were
+/// resolved in. Checked before a write and before an undo, which restores
+/// preflight-era values.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn validate_plan_targets(
+    memory: &dyn RuntimeMemory,
+    plan: &PokePlan,
+    registry: Option<&StringIdRegistry>,
+) -> Result<(), String> {
+    if plan
+        .reference_targets
+        .iter()
+        .any(|target| validate_runtime_tag_entry(memory, target).is_err())
+    {
+        return Err("a referenced tag was unloaded or moved; run preflight again".to_owned());
+    }
+    if let Some(planned) = &plan.string_id_registry
+        && registry != Some(planned)
+    {
+        return Err("the game's string ids were rebuilt; run preflight again".to_owned());
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -1779,6 +1989,15 @@ mod platform {
         PROCESS_VM_READ, PROCESS_VM_WRITE,
     };
 
+    /// A remote address as the pointer type the memory calls take. It is
+    /// never dereferenced here, but a plain cast to a narrower pointer would
+    /// silently truncate it and name some other address in the game.
+    pub(super) fn remote_pointer(address: u64) -> Result<*const c_void, String> {
+        usize::try_from(address)
+            .map(|address| address as *const c_void)
+            .map_err(|_| "runtime address does not fit this build's pointers".to_owned())
+    }
+
     struct OwnedHandle(HANDLE);
 
     impl Drop for OwnedHandle {
@@ -1803,6 +2022,14 @@ mod platform {
     /// with its own path, and a preflight only reads it.
     static RUNTIME_INDEX_CACHE: OnceLock<Mutex<Option<Arc<RuntimeTagIndex>>>> = OnceLock::new();
     static VERIFIED_PROCESS_CACHE: OnceLock<Mutex<Option<VerifiedProcess>>> = OnceLock::new();
+    /// The last string-id index read, with the process it was read from; see
+    /// [`runtime_string_id_index`].
+    static STRING_ID_INDEX_CACHE: OnceLock<Mutex<Option<(RuntimeIdentity, Arc<RuntimeStringIdIndex>)>>> =
+        OnceLock::new();
+
+    fn string_id_cache() -> &'static Mutex<Option<(RuntimeIdentity, Arc<RuntimeStringIdIndex>)>> {
+        STRING_ID_INDEX_CACHE.get_or_init(|| Mutex::new(None))
+    }
 
     /// A process whose two binaries have already been hashed, so a repeat
     /// attach can skip re-hashing 245 MiB. The profile is cached alongside the
@@ -1884,6 +2111,9 @@ mod platform {
 
     pub(super) fn clear_runtime_cache() {
         clear_cached_index();
+        *string_id_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     impl RuntimeMemory for ProcessMemory {
@@ -1892,6 +2122,7 @@ mod platform {
                 return Ok(Vec::new());
             }
             self.query_region(address, length, false)?;
+            let source = remote_pointer(address)?;
             let mut bytes = vec![0u8; length];
             let mut read = 0usize;
             // SAFETY: the destination is `bytes`, an owned buffer of exactly
@@ -1900,7 +2131,7 @@ mod platform {
             unsafe {
                 ReadProcessMemory(
                     self.handle.0,
-                    address as *const c_void,
+                    source,
                     bytes.as_mut_ptr().cast(),
                     length,
                     Some(&mut read),
@@ -1934,12 +2165,13 @@ mod platform {
             let mut cursor = address;
             while cursor < end {
                 let mut info = MEMORY_BASIC_INFORMATION::default();
+                let queried = remote_pointer(cursor)?;
                 // SAFETY: `info` is a live local of the size passed, as the
                 // call requires; the queried address is only an input.
                 let returned = unsafe {
                     VirtualQueryEx(
                         self.handle.0,
-                        Some(cursor as *const c_void),
+                        Some(queried),
                         &mut info,
                         size_of::<MEMORY_BASIC_INFORMATION>(),
                     )
@@ -1977,6 +2209,7 @@ mod platform {
     impl RuntimeWriteMemory for ProcessMemory {
         fn write(&self, address: u64, bytes: &[u8]) -> Result<(), String> {
             self.query_region(address, bytes.len(), true)?;
+            let destination = remote_pointer(address)?;
             let mut written = 0usize;
             // SAFETY: the source is `bytes`, readable for its own length,
             // which is the length passed; the destination is in the other
@@ -1984,7 +2217,7 @@ mod platform {
             unsafe {
                 WriteProcessMemory(
                     self.handle.0,
-                    address as *const c_void,
+                    destination,
                     bytes.as_ptr().cast(),
                     bytes.len(),
                     Some(&mut written),
@@ -2344,9 +2577,31 @@ mod platform {
         Ok(())
     }
 
-    fn build_runtime_string_id_index(
+    /// The string-id index for the registry as it is now: the one read last
+    /// while the registry has not moved, else a fresh read. A fresh read is
+    /// the 23 MB mapping table, up to 26 MB of names and the pointer table,
+    /// across processes, which every Ctrl+P used to pay.
+    fn runtime_string_id_index(
         memory: &ProcessMemory,
-    ) -> Result<RuntimeStringIdIndex, String> {
+    ) -> Result<Arc<RuntimeStringIdIndex>, String> {
+        let registry = read_string_id_registry(memory)?;
+        let mut cache = string_id_cache()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((identity, index)) = cache.as_ref()
+            && *identity == memory.identity
+            && index.registry.as_ref() == Some(&registry)
+        {
+            return Ok(Arc::clone(index));
+        }
+        let index = Arc::new(build_runtime_string_id_index(memory, registry)?);
+        *cache = Some((memory.identity.clone(), Arc::clone(&index)));
+        Ok(index)
+    }
+
+    /// The registry's addresses and counters, checked for sanity. Cheap: five
+    /// small reads.
+    fn read_string_id_registry(memory: &ProcessMemory) -> Result<StringIdRegistry, String> {
         let address = |rva| checked_add(memory.identity.module_base, rva);
         let storage_address = read_u64(memory, address(memory.profile.string_id_storage_rva)?)?;
         let storage_used =
@@ -2365,6 +2620,27 @@ mod platform {
                 "runtime string id registry count is outside the supported range".to_owned(),
             );
         }
+        Ok(StringIdRegistry {
+            table_address,
+            storage_address,
+            strings_address,
+            count,
+            storage_used,
+        })
+    }
+
+    fn build_runtime_string_id_index(
+        memory: &ProcessMemory,
+        registry: StringIdRegistry,
+    ) -> Result<RuntimeStringIdIndex, String> {
+        let address = |rva| checked_add(memory.identity.module_base, rva);
+        let StringIdRegistry {
+            table_address,
+            storage_address,
+            strings_address,
+            count,
+            storage_used,
+        } = registry.clone();
 
         let header = memory.read(table_address, STRING_ID_TABLE_HEADER_SIZE)?;
         let bucket_count = u32::from_le_bytes(header[0..4].try_into().unwrap()) as usize;
@@ -2390,7 +2666,8 @@ mod platform {
             .ok_or_else(|| "runtime string id table size overflow".to_owned())?;
         let table = memory.read(table_address, allocation_size)?;
         let storage = memory.read(storage_address, storage_used)?;
-        let index = parse_runtime_string_id_table(table_address, &table, &storage, count)?;
+        let mut index = parse_runtime_string_id_table(table_address, &table, &storage, count)?;
+        index.registry = Some(registry);
 
         let strings_size = count
             .checked_mul(8)
@@ -2456,7 +2733,7 @@ mod platform {
         }
         validate_poke_structure(baseline.root(), edited.root(), "")?;
         let (memory, _) = attach(false)?;
-        let string_ids = build_runtime_string_id_index(&memory)?;
+        let string_ids = runtime_string_id_index(&memory)?;
         if let Some(index) = cached_index(&memory.identity) {
             match compile_plan(
                 &memory,
@@ -2517,7 +2794,12 @@ mod platform {
         {
             return Err("live tag allocation changed; run preflight again".to_owned());
         }
-        Ok(())
+        // A registry that cannot be read now is not the one the plan used.
+        let registry = plan
+            .string_id_registry
+            .as_ref()
+            .and_then(|_| read_string_id_registry(memory).ok());
+        validate_plan_targets(memory, plan, registry.as_ref())
     }
 
     pub(super) fn execute(plan: PokePlan) -> Result<(LastPoke, PokeReport), String> {
@@ -2547,7 +2829,7 @@ mod platform {
     #[cfg(test)]
     pub(super) fn manual_read_only_string_id_index_diagnostic() -> Result<String, String> {
         let (memory, _) = attach(false)?;
-        let index = build_runtime_string_id_index(&memory)?;
+        let index = runtime_string_id_index(&memory)?;
         let warthog = index.resolve("warthog_d")?;
         let fork = index.resolve("fork_d")?;
         Ok(format!(
@@ -3285,6 +3567,8 @@ mod tests {
                 root_address: 8,
                 patches: vec![patch],
                 chain_originals: vec![None],
+                reference_targets: Vec::new(),
+                string_id_registry: None,
             },
             originals: vec![original],
         }
@@ -3449,8 +3733,111 @@ mod tests {
         assert!(index.find("objects/a.weapon", 12).is_err());
     }
 
-    #[test]
-    fn loaded_reference_handle_uniquely_recovers_its_field_position() {
+    const REFERENCE_DEFINITION: u64 = 0x40;
+    const REFERENCE_ROOT: u64 = 0x100;
+    const REFERENCE_EFFECT: u64 = 0x200;
+    const REFERENCE_SOUNDS: u64 = 0x400;
+    const REFERENCE_SOUND_STRIDE: u64 = 44;
+    const REFERENCE_PATHS: [&str; 2] = [
+        "effects[0]/sounds[0]/tag (effect or sound)",
+        "effects[0]/sounds[1]/tag (effect or sound)",
+    ];
+
+    fn group(fourcc: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*fourcc)
+    }
+
+    /// Three loaded tags (two effects, one sound) and their live entries.
+    fn reference_tags() -> Vec<RuntimeTag> {
+        vec![
+            RuntimeTag {
+                path: "effects\\a".to_owned(),
+                group_tag: group(b"effe"),
+                handle: 0x1111_0001,
+                entry_address: 0x800,
+                name_pointer: 0x9000,
+                root_descriptor: 0x800 + TAG_ENTRY_ROOT_OFFSET,
+            },
+            RuntimeTag {
+                path: "sound\\b".to_owned(),
+                group_tag: group(b"snd!"),
+                handle: 0x2222_0002,
+                entry_address: 0x840,
+                name_pointer: 0x9100,
+                root_descriptor: 0x840 + TAG_ENTRY_ROOT_OFFSET,
+            },
+            RuntimeTag {
+                path: "effects\\c".to_owned(),
+                group_tag: group(b"effe"),
+                handle: 0x3333_0003,
+                entry_address: 0x880,
+                name_pointer: 0x9200,
+                root_descriptor: 0x880 + TAG_ENTRY_ROOT_OFFSET,
+            },
+        ]
+    }
+
+    fn put_u32(bytes: &mut [u8], address: u64, value: u32) {
+        let start = address as usize;
+        bytes[start..start + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// Live memory for a material_effects tag with one effect holding two
+    /// sounds. `live_references` gives each sound's live group word and index.
+    fn reference_memory(live_references: [(u32, u32); 2]) -> MockMemory {
+        let mut bytes = vec![0u8; 0x1000];
+        put_u32(&mut bytes, REFERENCE_ROOT, 1);
+        put_u32(&mut bytes, REFERENCE_ROOT + 4, (REFERENCE_EFFECT / 4) as u32);
+        put_u32(&mut bytes, REFERENCE_ROOT + 8, (REFERENCE_DEFINITION / 4) as u32);
+        // `old materials` and `effects` stay empty; `sounds` holds two.
+        put_u32(&mut bytes, REFERENCE_EFFECT + 12, 2);
+        put_u32(&mut bytes, REFERENCE_EFFECT + 16, (REFERENCE_SOUNDS / 4) as u32);
+        put_u32(&mut bytes, REFERENCE_EFFECT + 20, (REFERENCE_DEFINITION / 4) as u32);
+        for (index, (group_word, handle)) in live_references.into_iter().enumerate() {
+            let element = REFERENCE_SOUNDS + REFERENCE_SOUND_STRIDE * index as u64;
+            put_u32(&mut bytes, element + TAG_REFERENCE_GROUP_OFFSET, group_word);
+            put_u32(&mut bytes, element + TAG_REFERENCE_INDEX_OFFSET, handle);
+            // The secondary reference is blank.
+            put_u32(&mut bytes, element + 16 + TAG_REFERENCE_INDEX_OFFSET, NULL_TAG_INDEX);
+        }
+        for tag in reference_tags() {
+            let entry = tag.entry_address as usize;
+            bytes[entry..entry + 2].copy_from_slice(&((tag.handle >> 16) as u16).to_le_bytes());
+            put_u32(&mut bytes, tag.entry_address + TAG_ENTRY_GROUP_OFFSET, tag.group_tag);
+            let name = entry + TAG_ENTRY_NAME_OFFSET as usize;
+            bytes[name..name + 8].copy_from_slice(&tag.name_pointer.to_le_bytes());
+        }
+        MockMemory::new(bytes)
+    }
+
+    /// A shipped and an edited material_effects tag whose two sound
+    /// references name the given tags (`None` is blank).
+    fn reference_tag_pair(shipped: [Option<&str>; 2], edited: [Option<&str>; 2]) -> (TagFile, TagFile) {
+        let mut baseline =
+            TagFile::new(test_definition_path("haloreach_mcc/material_effects.json")).unwrap();
+        add_block_element(&mut baseline, "effects").unwrap();
+        add_block_element(&mut baseline, "effects[0]/sounds").unwrap();
+        add_block_element(&mut baseline, "effects[0]/sounds").unwrap();
+        for (path, value) in REFERENCE_PATHS.iter().zip(shipped) {
+            if let Some(value) = value {
+                apply_field_edit(&mut baseline, path, value).unwrap();
+            }
+        }
+        let bytes = baseline.write_to_bytes().unwrap();
+        let mut changed = TagFile::read_from_bytes(&bytes).unwrap();
+        for (path, (before, after)) in REFERENCE_PATHS.iter().zip(shipped.into_iter().zip(edited)) {
+            if before != after {
+                apply_field_edit(&mut changed, path, after.unwrap_or("")).unwrap();
+            }
+        }
+        (baseline, changed)
+    }
+
+    fn plan_references(
+        memory: &MockMemory,
+        baseline: &TagFile,
+        edited: &TagFile,
+    ) -> Result<Vec<PokePatch>, String> {
         let index = RuntimeTagIndex::new(
             RuntimeIdentity {
                 process_id: 1,
@@ -3458,36 +3845,103 @@ mod tests {
                 module_base: 3,
                 tag_table: 4,
             },
-            vec![
-                RuntimeTag {
-                    path: "objects/projectiles/flak_bolt".to_owned(),
-                    group_tag: u32::from_be_bytes(*b"proj"),
-                    handle: 0x1234_0056,
-                    entry_address: 100,
-                    name_pointer: 1_000,
-                    root_descriptor: 124,
-                },
-                RuntimeTag {
-                    path: "objects/effects/flak".to_owned(),
-                    group_tag: u32::from_be_bytes(*b"effe"),
-                    handle: 0x4321_0065,
-                    entry_address: 200,
-                    name_pointer: 2_000,
-                    root_descriptor: 224,
-                },
-            ],
+            reference_tags(),
         );
-        let mut live = vec![0u8; 16];
-        live[8..12].copy_from_slice(&0x1234_0056u32.to_le_bytes());
-        live[12..16].copy_from_slice(&0x4321_0065u32.to_le_bytes());
-        assert_eq!(
-            loaded_reference_positions(&live, &index, u32::from_be_bytes(*b"proj")),
-            vec![8]
+        let string_ids = RuntimeStringIdIndex {
+            by_name: HashMap::new(),
+            registry: None,
+        };
+        let mut planner = Planner {
+            memory,
+            index: &index,
+            string_ids: &string_ids,
+            prior: None,
+            patches: Vec::new(),
+            surveyed_references: Vec::new(),
+            deferred_fills: Vec::new(),
+            reference_targets: Vec::new(),
+            writes_string_ids: false,
+        };
+        planner.plan(baseline.root(), edited.root(), REFERENCE_ROOT)?;
+        Ok(planner.patches)
+    }
+
+    fn patch_at(patches: &[PokePatch], address: u64) -> Option<&PokePatch> {
+        patches.iter().find(|patch| patch.address == address)
+    }
+
+    #[test]
+    fn filling_a_blank_reference_writes_its_index_and_group_once_another_reference_confirms_the_layout() {
+        let (baseline, edited) = reference_tag_pair(
+            [Some("effects\\a.effect"), None],
+            [Some("effects\\a.effect"), Some("sound\\b.sound")],
         );
-        assert_eq!(
-            loaded_reference_positions(&live, &index, u32::from_be_bytes(*b"effe")),
-            vec![12]
+        let memory = reference_memory([(group(b"effe"), 0x1111_0001), (0, NULL_TAG_INDEX)]);
+        let patches = plan_references(&memory, &baseline, &edited).unwrap();
+
+        let blank = REFERENCE_SOUNDS + REFERENCE_SOUND_STRIDE;
+        assert_eq!(patches.len(), 2, "{patches:?}");
+        let index = patch_at(&patches, blank + TAG_REFERENCE_INDEX_OFFSET).unwrap();
+        assert_eq!(index.expected, NULL_TAG_INDEX.to_le_bytes());
+        assert_eq!(index.edited, 0x2222_0002u32.to_le_bytes());
+        let group_patch = patch_at(&patches, blank + TAG_REFERENCE_GROUP_OFFSET).unwrap();
+        assert_eq!(group_patch.expected, 0u32.to_le_bytes());
+        assert_eq!(group_patch.edited, group(b"snd!").to_le_bytes());
+    }
+
+    #[test]
+    fn filling_a_blank_reference_is_refused_when_no_other_reference_confirms_the_layout() {
+        let (baseline, edited) = reference_tag_pair(
+            [Some("effects\\a.effect"), None],
+            [Some("effects\\a.effect"), Some("sound\\b.sound")],
         );
+        // The populated reference does not hold its target's handle at +0xc,
+        // so nothing in the tag vouches for the layout.
+        let memory = reference_memory([(group(b"effe"), 0), (0, NULL_TAG_INDEX)]);
+        let error = plan_references(&memory, &baseline, &edited).unwrap_err();
+        assert!(error.starts_with(UNCORROBORATED_REFERENCE_LAYOUT), "{error}");
+    }
+
+    #[test]
+    fn retargeting_a_reference_to_another_group_writes_the_group_as_well_as_the_index() {
+        let (baseline, edited) = reference_tag_pair(
+            [Some("effects\\a.effect"), None],
+            [Some("sound\\b.sound"), None],
+        );
+        let memory = reference_memory([(group(b"effe"), 0x1111_0001), (0, NULL_TAG_INDEX)]);
+        let patches = plan_references(&memory, &baseline, &edited).unwrap();
+
+        assert_eq!(patches.len(), 2, "{patches:?}");
+        let index = patch_at(&patches, REFERENCE_SOUNDS + TAG_REFERENCE_INDEX_OFFSET).unwrap();
+        assert_eq!(index.expected, 0x1111_0001u32.to_le_bytes());
+        assert_eq!(index.edited, 0x2222_0002u32.to_le_bytes());
+        let group_patch = patch_at(&patches, REFERENCE_SOUNDS + TAG_REFERENCE_GROUP_OFFSET).unwrap();
+        assert_eq!(group_patch.expected, group(b"effe").to_le_bytes());
+        assert_eq!(group_patch.edited, group(b"snd!").to_le_bytes());
+    }
+
+    #[test]
+    fn a_change_of_group_is_refused_when_the_live_group_slot_disagrees_with_the_shipped_tag() {
+        let (baseline, edited) = reference_tag_pair(
+            [Some("effects\\a.effect"), None],
+            [Some("sound\\b.sound"), None],
+        );
+        let memory = reference_memory([(0, 0x1111_0001), (0, NULL_TAG_INDEX)]);
+        let error = plan_references(&memory, &baseline, &edited).unwrap_err();
+        assert!(error.contains("change of group cannot be verified"), "{error}");
+    }
+
+    #[test]
+    fn retargeting_within_a_group_writes_only_the_index_even_when_the_group_slot_disagrees() {
+        let (baseline, edited) = reference_tag_pair(
+            [Some("effects\\a.effect"), None],
+            [Some("effects\\c.effect"), None],
+        );
+        let memory = reference_memory([(0, 0x1111_0001), (0, NULL_TAG_INDEX)]);
+        let patches = plan_references(&memory, &baseline, &edited).unwrap();
+        assert_eq!(patches.len(), 1, "{patches:?}");
+        assert_eq!(patches[0].address, REFERENCE_SOUNDS + TAG_REFERENCE_INDEX_OFFSET);
+        assert_eq!(patches[0].edited, 0x3333_0003u32.to_le_bytes());
     }
 
     #[test]
@@ -3619,6 +4073,7 @@ mod tests {
                 (b"warthog_d".to_vec(), 0x0000_17d2),
                 (b"fork_d".to_vec(), 0x0000_1677),
             ]),
+            registry: None,
         };
         let mut patches = Vec::new();
         append_string_id_patch(
@@ -3642,6 +4097,7 @@ mod tests {
     fn string_id_patch_rejects_unloaded_or_conflicting_values() {
         let string_ids = RuntimeStringIdIndex {
             by_name: HashMap::from([(b"warthog_d".to_vec(), 0x0000_17d2)]),
+            registry: None,
         };
         let memory = MockMemory::new(0x0000_17d2u32.to_le_bytes().to_vec());
         let missing = append_string_id_patch(
@@ -3662,6 +4118,7 @@ mod tests {
                 (b"warthog_d".to_vec(), 0x0000_17d2),
                 (b"fork_d".to_vec(), 0x0000_1677),
             ]),
+            registry: None,
         };
         let memory = MockMemory::new(0x0000_2222u32.to_le_bytes().to_vec());
         let conflict = append_string_id_patch(
@@ -3682,6 +4139,7 @@ mod tests {
     fn string_id_names_use_engine_normalization_and_none_encoding() {
         let string_ids = RuntimeStringIdIndex {
             by_name: HashMap::from([(b"fork_d".to_vec(), 0x0000_1677)]),
+            registry: None,
         };
         assert_eq!(string_ids.resolve("FORK-D").unwrap(), 0x0000_1677);
         assert_eq!(string_ids.resolve("fork d").unwrap(), 0x0000_1677);
@@ -3776,6 +4234,66 @@ mod tests {
         let error = undo_transaction(&memory, &patches, &originals).unwrap_err();
         assert!(error.contains("re-applied"), "{error}");
         assert_eq!(memory.snapshot(), edited);
+    }
+
+    /// Poke re-checks what the plan's values denote, not only the bytes they
+    /// overwrite: a referenced tag whose slot was reused, or a string-id
+    /// registry rebuilt since preflight, refuses the write.
+    #[test]
+    fn a_poke_refuses_when_a_referenced_tag_or_the_string_ids_moved_since_preflight() {
+        let group_tag = u32::from_be_bytes(*b"weap");
+        let mut entry = vec![0u8; TAG_ENTRY_ROOT_OFFSET as usize];
+        entry[0..2].copy_from_slice(&0x1234u16.to_le_bytes());
+        entry[4..8].copy_from_slice(&group_tag.to_le_bytes());
+        entry[0x10..0x18].copy_from_slice(&0x5000u64.to_le_bytes());
+        let memory = MockMemory::new(entry);
+        let registry = StringIdRegistry {
+            table_address: 1,
+            storage_address: 2,
+            strings_address: 3,
+            count: 4,
+            storage_used: 5,
+        };
+        let mut plan = last_poke_for_test(transaction_patches().remove(0), vec![1, 1]).plan;
+        plan.reference_targets = vec![RuntimeTag {
+            path: "objects\\weapon".to_owned(),
+            group_tag,
+            handle: 0x1234_0007,
+            entry_address: 0,
+            name_pointer: 0x5000,
+            root_descriptor: TAG_ENTRY_ROOT_OFFSET,
+        }];
+        plan.string_id_registry = Some(registry.clone());
+        validate_plan_targets(&memory, &plan, Some(&registry)).unwrap();
+
+        // The registry was rebuilt (or cannot be read at all).
+        let grown = StringIdRegistry { count: 5, ..registry.clone() };
+        assert!(validate_plan_targets(&memory, &plan, Some(&grown)).unwrap_err().contains("string ids"));
+        assert!(validate_plan_targets(&memory, &plan, None).is_err());
+
+        // The referenced tag's slot was reused under a new salt.
+        memory.bytes.borrow_mut()[0..2].copy_from_slice(&0x1235u16.to_le_bytes());
+        assert!(
+            validate_plan_targets(&memory, &plan, Some(&registry))
+                .unwrap_err()
+                .contains("referenced tag")
+        );
+
+        // A plan that writes no string id does not care about the registry.
+        memory.bytes.borrow_mut()[0..2].copy_from_slice(&0x1234u16.to_le_bytes());
+        plan.string_id_registry = None;
+        validate_plan_targets(&memory, &plan, None).unwrap();
+    }
+
+    /// A remote address reaches the memory calls whole, or not at all.
+    #[cfg(windows)]
+    #[test]
+    fn a_remote_address_becomes_a_pointer_only_when_it_fits() {
+        let address = 0x7ff6_1234_5678u64;
+        match usize::try_from(address) {
+            Ok(fits) => assert_eq!(platform::remote_pointer(address).unwrap() as usize, fits),
+            Err(_) => assert!(platform::remote_pointer(address).is_err()),
+        }
     }
 
     #[cfg(windows)]

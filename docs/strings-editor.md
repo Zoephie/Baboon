@@ -22,8 +22,8 @@ Literal Unicode characters can be typed or pasted. Icon characters are converted
 
 - Type `&` to browse the game's glyph names, or `#` for multiplayer keywords. Use **↑/↓**, then **Enter** or **Tab** to insert. **Esc** closes suggestions. The popup's filter helps with long lists.
 - Type `|` or `<` for engine markup. Examples include `|n` (line break), `|r` (align right), `|kAARRGGBB` (colour), `<color argb=#AARRGGBB>`, `<br/>`, and `<build_number/>`.
-- Entities such as `&lt;`, Reach's `{cui:component.property}` bindings, and multiplayer placeholders are highlighted too. Reach's substitution pairs are rebuilt on edit, as its tool does on import.
-- Markup the game may not interpret as intended gets an **amber underline** and a hover explanation, but can still be saved. Examples include an unsupported font, an incomplete colour escape, and a Halo 4 binding without a substitution pair.
+- Entities such as `&lt;`, `{cui:component.property}` bindings (Halo 4 and Halo 2 Anniversary also take an offset, `{cui:component.property+1}`), and multiplayer placeholders are highlighted too. A list's substitution pairs are rebuilt from its bindings on edit, as the tools do on import.
+- Markup the game may not interpret as intended gets an **amber underline** and a hover explanation, but can still be saved. Examples include an unsupported font and an incomplete colour escape.
 
 Glyph tables are engine-specific: Halo 2, Halo 3, ODST and Reach have named glyphs; Reach's numbers differ from Halo 3's. Halo 4, Halo 2 Anniversary and Campaign Evolved currently accept `&&` and `&U+XXXX` because their named tables are unknown. In Halo CE text, `&` is an ordinary character.
 

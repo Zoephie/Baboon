@@ -1,4 +1,5 @@
-//! Build-time asset copying and Windows icon-resource generation.
+//! Build-time asset copying and Windows resource generation (icon and
+//! application manifest).
 //! It owns build-script side effects only; runtime asset behavior and application logic belong under `src`.
 
 use std::env;
@@ -9,6 +10,35 @@ use std::process::Command;
 
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_MANIFEST: u16 = 24;
+/// `CREATEPROCESS_MANIFEST_RESOURCE_ID`: the manifest the loader reads for an
+/// executable.
+const PROCESS_MANIFEST_ID: u16 = 1;
+
+/// Declares Baboon per-monitor DPI aware from the moment it starts.
+///
+/// winit only makes the process DPI aware when its event loop is created,
+/// which is after the window state reads the monitors (to place the window).
+/// Until then Windows reports work areas in scaled, logical units and every
+/// monitor's DPI as 96, while the saved positions are physical pixels, so on
+/// any display above 100% the window crept right and down at each launch.
+/// `supportedOS` names Windows 10 and later, as an unmanifested executable
+/// is otherwise treated as written for Vista.
+const APPLICATION_MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
 const MAIN_ICON_ID: u16 = 1;
 const FIRST_IMAGE_ID: u16 = 2;
 const ICON_MEMORY_FLAGS: u16 = 0x1030;
@@ -44,6 +74,11 @@ fn main() {
 
     write_icon_resource(&ico_path, &res_path).expect("write Baboon icon resource");
     println!("cargo:rustc-link-arg-bin=Baboon={}", res_path.display());
+    // The resource carries the application manifest; the linker must not
+    // make one of its own (a second manifest resource fails the link).
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bin=Baboon=/MANIFEST:NO");
+    }
 }
 
 /// Bakes the commit this binary was built from into `BABOON_BUILD_COMMIT`.
@@ -264,6 +299,15 @@ fn write_icon_resource(ico_path: &Path, res_path: &Path) -> io::Result<()> {
         ICON_MEMORY_FLAGS,
         LANG_EN_US,
         &group,
+    );
+
+    write_resource_record(
+        &mut res,
+        RT_MANIFEST,
+        PROCESS_MANIFEST_ID,
+        ICON_MEMORY_FLAGS,
+        LANG_EN_US,
+        APPLICATION_MANIFEST.as_bytes(),
     );
 
     fs::write(res_path, res)

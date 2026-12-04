@@ -8,7 +8,6 @@
 //! variant's regions cleared and not rebuilt -- still marks the tag dirty, so the
 //! partial change can be seen, saved or undone rather than hidden.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use blam_tags::index_targets::IndexTargets;
@@ -22,8 +21,7 @@ use crate::core::document::ops::{
     ModelVariantRegionChoice, PendingFieldEdit, ShaderOp, ShaderParamInitialField, ShaderParamOp,
     StringListOp,
 };
-use crate::core::document::value::{append_field_path_for, escape_field_path_segment,
-    parse_gui_field_value_in_game};
+use crate::core::document::value::{escape_field_path_segment, parse_gui_field_value_in_game};
 use crate::core::document::{Dirty, TagDocument};
 
 pub(crate) struct FieldEditOutcome {
@@ -872,75 +870,7 @@ fn apply_one_block_structure_op(tag: &mut TagFile, op: &BlockOp) -> Result<Strin
     Err("field is not a block or array".to_owned())
 }
 
-/// An old block index to its new position. `None` means that the old element no
-/// longer exists. The same mapping repairs references after insertions,
-/// deletions, and block-table reordering.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct BlockElementRemap {
-    old_to_new: Vec<Option<usize>>,
-    /// Fresh clipboard/default elements were not part of the old ordering, so
-    /// their authored index values must not be interpreted through old_to_new.
-    excluded_new_elements: Option<std::ops::Range<usize>>,
-}
-
-impl BlockElementRemap {
-    fn inserted(old_len: usize, at: usize, count: usize) -> Self {
-        Self {
-            old_to_new: (0..old_len)
-                .map(|old| Some(if old >= at { old + count } else { old }))
-                .collect(),
-            excluded_new_elements: None,
-        }
-    }
-
-    fn deleted(old_len: usize, at: usize) -> Self {
-        Self {
-            old_to_new: (0..old_len)
-                .map(|old| match old.cmp(&at) {
-                    std::cmp::Ordering::Less => Some(old),
-                    std::cmp::Ordering::Equal => None,
-                    std::cmp::Ordering::Greater => Some(old - 1),
-                })
-                .collect(),
-            excluded_new_elements: None,
-        }
-    }
-
-    fn replaced(old_len: usize, at: usize, replacement_count: usize) -> Self {
-        Self {
-            old_to_new: (0..old_len)
-                .map(|old| {
-                    if old < at {
-                        Some(old)
-                    } else if old == at {
-                        (replacement_count > 0).then_some(at)
-                    } else {
-                        Some(old + replacement_count - 1)
-                    }
-                })
-                .collect(),
-            excluded_new_elements: None,
-        }
-    }
-
-    fn removed_all(old_len: usize) -> Self {
-        Self {
-            old_to_new: vec![None; old_len],
-            excluded_new_elements: None,
-        }
-    }
-
-    fn excluding_new_elements(mut self, range: std::ops::Range<usize>) -> Self {
-        self.excluded_new_elements = Some(range);
-        self
-    }
-
-    fn map(&self, old: i64) -> Option<Option<usize>> {
-        usize::try_from(old)
-            .ok()
-            .and_then(|old| self.old_to_new.get(old).copied())
-    }
-}
+use blam_tags::block_remap::{BlockElementRemap, remap_block_index_references};
 
 /// Validate a structural operation and describe how it moves the old entries.
 /// Appending does not move any old index, so it needs no remap.
@@ -977,16 +907,9 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
             if order.len() != len {
                 return Err("Reorder must include every block entry exactly once".to_owned());
             }
-            let mut old_to_new = vec![None; len];
-            for (new, &old) in order.iter().enumerate() {
-                if old >= len || old_to_new[old].replace(new).is_some() {
-                    return Err("Reorder contains a duplicate or invalid entry index".to_owned());
-                }
-            }
-            Some(BlockElementRemap {
-                old_to_new,
-                excluded_new_elements: None,
-            })
+            Some(BlockElementRemap::reordered(order).ok_or_else(|| {
+                "Reorder contains a duplicate or invalid entry index".to_owned()
+            })?)
         }
         BlockOpKind::Insert(at) => {
             if *at > len {
@@ -1052,191 +975,11 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
     Ok(remap)
 }
 
-#[derive(Debug)]
-struct BlockIndexEdit {
-    path: String,
-    value: i64,
-}
-
-fn remap_block_index_references(
-    tag: &mut TagFile,
-    target_path: &str,
-    remap: &BlockElementRemap,
-    targets: &IndexTargets,
-) -> Result<usize, String> {
-    let root = tag.root();
-    let target_path = path_without_field_ordinals(target_path);
-    let mut edits = Vec::new();
-    collect_block_index_edits(&root, "", root, &target_path, remap, &mut edits, targets);
-
-    for edit in &edits {
-        apply_field_edit(tag, &edit.path, &edit.value.to_string())?;
-    }
-    Ok(edits.len())
-}
-
-fn collect_block_index_edits(
-    tag_struct: &blam_tags::TagStruct<'_>,
-    struct_path: &str,
-    root: blam_tags::TagStruct<'_>,
-    target_path: &str,
-    remap: &BlockElementRemap,
-    edits: &mut Vec<BlockIndexEdit>,
-    targets: &IndexTargets,
-) {
-    // New entries keep schema defaults; existing references are resolved
-    // against the same catalog used by the picker.
-    let is_new_element = remap
-        .excluded_new_elements
-        .as_ref()
-        .is_some_and(|range| path_is_within_target_element(struct_path, target_path, range));
-    // Unannotated fields sharing a declared target resolve alike, so that is
-    // worked out once per struct: resolution descends from the root once per
-    // ancestor, and this runs for the whole tag on every structural block edit.
-    let mut declared: HashMap<String, Option<bool>> = HashMap::new();
-    for field in tag_struct.fields_all() {
-        let definition = field.definition();
-        let declared_target = definition
-            .block_index_target()
-            .or_else(|| definition.block_flags_target());
-        let is_index = declared_target.is_some()
-            || matches!(field.field_type(), TagFieldType::CustomCharBlockIndex
-                | TagFieldType::CustomShortBlockIndex | TagFieldType::CustomLongBlockIndex);
-        let is_target = || {
-            targets
-                .resolve_field(root, *tag_struct, struct_path, field)
-                .map(|target| path_without_field_ordinals(&target.path) == target_path)
-        };
-        let declared_state = if is_new_element || !is_index {
-            None
-        } else {
-            match declared_target {
-                Some(target) if !targets.is_annotated(*tag_struct, field) => {
-                    *declared.entry(target.name().to_owned()).or_insert_with(is_target)
-                }
-                _ => is_target(),
-            }
-        };
-        if declared_state == Some(true) {
-            let field_path = append_field_path_for(struct_path, &field);
-            let value = field.value();
-            if let Some(old) = value.as_ref().and_then(block_index_value)
-                && let Some(mapped) = remap.map(old)
-            {
-                let new = mapped.map(|index| index as i64).unwrap_or(-1);
-                if new != old {
-                    edits.push(BlockIndexEdit {
-                        path: field_path,
-                        value: new,
-                    });
-                }
-            } else if let Some((old, bits)) = value.as_ref().and_then(block_flags_value) {
-                let new = remap_block_flags(old, bits, remap);
-                if new != old {
-                    edits.push(BlockIndexEdit {
-                        path: field_path,
-                        value: new as i64,
-                    });
-                }
-            }
-        }
-
-        if let Some(block) = field.as_block() {
-            let field_path = append_field_path_for(struct_path, &field);
-            for (index, element) in block.iter().enumerate() {
-                collect_block_index_edits(
-                    &element,
-                    &format!("{field_path}[{index}]"),
-                    root,
-                    target_path,
-                    remap,
-                    edits,
-                    targets,
-                );
-            }
-        } else if let Some(array) = field.as_array() {
-            let field_path = append_field_path_for(struct_path, &field);
-            for (index, element) in array.iter().enumerate() {
-                collect_block_index_edits(
-                    &element,
-                    &format!("{field_path}[{index}]"),
-                    root,
-                    target_path,
-                    remap,
-                    edits,
-                    targets,
-                );
-            }
-        } else if let Some(nested) = field.as_struct() {
-            let field_path = append_field_path_for(struct_path, &field);
-            collect_block_index_edits(&nested, &field_path, root, target_path, remap, edits, targets);
-        }
-    }
-}
-
-/// A block-flags value's mask and bit width.
-fn block_flags_value(value: &TagFieldData) -> Option<(u32, u32)> {
-    match value {
-        TagFieldData::ByteBlockFlags(v) => Some((*v as u32, 8)),
-        TagFieldData::WordBlockFlags(v) => Some((*v as u32, 16)),
-        TagFieldData::LongBlockFlags(v) => Some((*v as u32, 32)),
-        _ => None,
-    }
-}
-
-/// Bit `n` of a block-flags field stands for element `n`, so each set bit
-/// follows its element: it moves where the element moves and is cleared when
-/// the element is removed. A bit past the old block's end stands for no
-/// element and stays where it is; one carried past the field's width is lost,
-/// as there is no bit left to hold it.
-fn remap_block_flags(mask: u32, bits: u32, remap: &BlockElementRemap) -> u32 {
-    (0..bits)
-        .filter(|bit| mask & (1 << bit) != 0)
-        .filter_map(|bit| match remap.map(bit as i64) {
-            Some(Some(new)) => u32::try_from(new).ok().filter(|new| *new < bits),
-            Some(None) => None,
-            None => Some(bit),
-        })
-        .fold(0, |mask, bit| mask | (1 << bit))
-}
-
-fn path_is_within_target_element(
-    struct_path: &str,
-    target_path: &str,
-    range: &std::ops::Range<usize>,
-) -> bool {
-    let normalized = path_without_field_ordinals(struct_path);
-    let Some(suffix) = normalized.strip_prefix(target_path) else {
-        return false;
-    };
-    let Some(index) = suffix
-        .strip_prefix('[')
-        .and_then(|suffix| suffix.split_once(']'))
-        .and_then(|(index, _)| index.parse::<usize>().ok())
-    else {
-        return false;
-    };
-    range.contains(&index)
-}
-
 /// Normalize exact field paths for comparison while retaining concrete block
 /// element subscripts. Rendered paths carry `#ordinal`; hand-authored block ops
 /// often do not, but both resolve to the same field.
 pub(crate) fn path_without_field_ordinals(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    let mut ordinal = false;
-    for ch in path.chars() {
-        match ch {
-            '#' => ordinal = true,
-            '/' | '[' if ordinal => {
-                ordinal = false;
-                out.push(ch);
-            }
-            _ if ordinal => {}
-            _ => out.push(ch),
-        }
-    }
-    out
+    blam_tags::block_remap::path_without_field_ordinals(path)
 }
 
 /// Insert `elements` consecutively starting at `at`, preserving their order.

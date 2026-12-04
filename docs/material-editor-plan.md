@@ -57,7 +57,7 @@ These facts shape the plan. Each was read in the code, and the load-bearing ones
   - **Halo CE `shdr` and its children get no special UI.** A test pins this (`only_grid_shaders_are_routed_to_the_shader_grid`). They draw as the generic field tree.
   - **H2 `shad`** gets the H2EK grid, but only for classic Halo2V4 tags.
   - **gen3 `rm*`** gets the render-method grid.
-  - **H4/H2A `mat ` and `mats`** get the material view, which is **read-only**: `draw_material_struct_fields` is never given the edit context.
+  - **H4/H2A `mat `** gets the material grid; **`mats`** (`material_shader`) is edited in the standard field tree, under its template summary. (The read-only material struct view this plan started from has been removed.)
 - Edits never touch the `TagFile`. They are collected as `DeferredOps` and sent each frame as `EditorCommand::PaneDrawn { kit, key, ops }`, which `apply_pane_drawn` hands to `apply_doc_ops(…, UndoStep::Coalesce)`. The empty send on frames without edits is what closes the undo window.
 - `editor/pane.rs` `draw_tag_pane` is documented as "the only place a tag document is rendered". It builds the whole `FieldEditContext` (`pane.rs` ~350–460) and afterwards stamps the colour, function and reference popups with the `KitId` and the document's `layout_stamp()`.
 

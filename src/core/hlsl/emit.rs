@@ -571,6 +571,15 @@ impl Emitter<'_> {
         let value = self.convert_init(init, &ty);
         self.scopes = scopes;
         let value = value?;
+        // A write-back of an `out` argument would have to follow the
+        // assignment, and there is nowhere to put it in an initializer list;
+        // it used to be dropped, leaving the variable unwritten.
+        if !self.after.is_empty() {
+            (self.before, self.after) = saved;
+            return Err(format!(
+                "the initializer of {name} passes an out argument of another shape, which is not supported"
+            ));
+        }
         let mut line = String::new();
         for hoisted in std::mem::take(&mut self.before) {
             line.push_str(&hoisted);
@@ -926,7 +935,8 @@ impl Emitter<'_> {
             Statement::Block(statements) => self.scoped_statement(&Statement::Block(statements.clone()), text)?,
             Statement::If(condition, then, otherwise) => {
                 let condition = self.truth(condition)?;
-                self.flushed(format!("if ({condition})\n"), text);
+                let condition = self.settled(condition, text);
+                text.push_str(&format!("if ({condition})\n"));
                 self.scoped_statement(then, text)?;
                 if let Some(otherwise) = otherwise {
                     text.push_str("else\n");
@@ -940,33 +950,92 @@ impl Emitter<'_> {
                     self.statement(init, text)?;
                 }
                 let condition = match condition {
-                    Some(condition) => self.truth(condition)?,
-                    None => String::new(),
+                    Some(condition) => Some(self.truth(condition)?),
+                    None => None,
                 };
+                let condition_hoists = self.take_hoists();
                 let step = match step {
                     Some(step) => self.expression(step)?.text,
                     None => String::new(),
                 };
-                self.flushed(format!("for (; {condition}; {step})\n"), text);
+                let step_hoists = self.take_hoists();
+                if condition_hoists.0.is_empty()
+                    && condition_hoists.1.is_empty()
+                    && step_hoists.0.is_empty()
+                    && step_hoists.1.is_empty()
+                {
+                    let condition = condition.as_ref().map_or("", |condition| condition.text.as_str());
+                    text.push_str(&format!("for (; {condition}; {step})\n"));
+                } else {
+                    // A hoist in the header would run once, before the loop,
+                    // and a write-back after it would become the loop's body.
+                    // The step goes at the top, skipped on the first pass, so
+                    // `continue` still reaches it; the test follows it.
+                    let first = self.temporary();
+                    text.push_str(&format!("for (bool {first} = true; ; {first} = false) {{\n"));
+                    if !step.is_empty() {
+                        text.push_str(&format!("if (!{first}) {{\n"));
+                        (self.before, self.after) = step_hoists;
+                        self.flushed(format!("{step};\n"), text);
+                        text.push_str("}\n");
+                    }
+                    if let Some(condition) = condition {
+                        (self.before, self.after) = condition_hoists;
+                        let condition = self.settled(condition, text);
+                        text.push_str(&format!("if (!({condition})) break;\n"));
+                    }
+                    self.scoped_statement(body, text)?;
+                    text.push_str("}\n");
+                    text.push_str("}\n");
+                    self.scopes.pop();
+                    return Ok(());
+                }
                 self.scoped_statement(body, text)?;
                 text.push_str("}\n");
                 self.scopes.pop();
             }
             Statement::While(condition, body) => {
                 let condition = self.truth(condition)?;
-                self.flushed(format!("while ({condition})\n"), text);
-                self.scoped_statement(body, text)?;
+                if self.before.is_empty() && self.after.is_empty() {
+                    text.push_str(&format!("while ({})\n", condition.text));
+                    self.scoped_statement(body, text)?;
+                } else {
+                    // The test's hoists run on every pass, not once before
+                    // the loop, and its write-back cannot become the body.
+                    text.push_str("for (;;) {\n");
+                    let condition = self.settled(condition, text);
+                    text.push_str(&format!("if (!({condition})) break;\n"));
+                    self.scoped_statement(body, text)?;
+                    text.push_str("}\n");
+                }
             }
             Statement::DoWhile(body, condition) => {
-                text.push_str("do\n");
-                self.scoped_statement(body, text)?;
+                let mut body_text = String::new();
+                self.scoped_statement(body, &mut body_text)?;
                 let condition = self.truth(condition)?;
-                self.flushed(format!("while ({condition});\n"), text);
+                if self.before.is_empty() && self.after.is_empty() {
+                    text.push_str("do\n");
+                    text.push_str(&body_text);
+                    text.push_str(&format!("while ({});\n", condition.text));
+                } else {
+                    // Nothing may stand between a `do` body and its `while`.
+                    // The test runs at the top of every pass after the first,
+                    // which is also where `continue` lands.
+                    let first = self.temporary();
+                    text.push_str(&format!("for (bool {first} = true; ; {first} = false) {{\n"));
+                    text.push_str(&format!("if (!{first}) {{\n"));
+                    let condition = self.settled(condition, text);
+                    text.push_str(&format!("if (!({condition})) break;\n"));
+                    text.push_str("}\n");
+                    text.push_str(&body_text);
+                    text.push_str("}\n");
+                }
             }
             Statement::Switch(value, cases) => {
                 let value = self.expression(value)?;
                 let value = self.convert(value, &Type::Scalar(Scalar::Int))?;
-                self.flushed(format!("switch ({}) {{\n", value.text), text);
+                let value = self.settled(value, text);
+                text.push_str(&format!("switch ({value}) {{\n"));
                 self.scopes.push(HashMap::new());
                 for (label, statements) in cases {
                     match label {
@@ -1007,13 +1076,34 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// `value`, with every hoist it made written to `text` now: when there
+    /// are any, the value is held in a temporary of its own type between its
+    /// `before` and `after` hoists, and the temporary's name is returned.
+    ///
+    /// A control line (`if (...)`, `switch (...)`) cannot carry hoists:
+    /// written after it, a write-back became the `if`'s body and the real one
+    /// ran every time, or landed before the first `case`.
+    fn settled(&mut self, value: Code, text: &mut String) -> String {
+        if self.before.is_empty() && self.after.is_empty() {
+            return value.text;
+        }
+        let name = self.temporary();
+        self.flushed(format!("{} = {};\n", declaration(&value.ty, &name), value.text), text);
+        name
+    }
+
+    /// The hoists made so far, taken out to be written somewhere else.
+    fn take_hoists(&mut self) -> (Vec<String>, Vec<String>) {
+        (std::mem::take(&mut self.before), std::mem::take(&mut self.after))
+    }
+
     fn declare(&mut self, name: &Arc<str>, code: Code) {
         self.scopes.last_mut().expect("statements run in a scope").insert(name.clone(), code);
     }
 
-    fn truth(&mut self, expression: &Expression) -> Result<String, String> {
+    fn truth(&mut self, expression: &Expression) -> Result<Code, String> {
         let value = self.expression(expression)?;
-        Ok(self.truth_of(value)?.text)
+        self.truth_of(value)
     }
 
     fn truth_of(&mut self, value: Code) -> Result<Code, String> {
@@ -2107,6 +2197,52 @@ mod tests {
         assert!(!source.contains("uniform vec4 g"), "{source}");
         assert!(source.contains("vec4 g_g;"), "{source}");
         assert!(source.contains("g_g = vec4(0);"), "{source}");
+    }
+
+    /// An `out` argument of another shape is written back after the call.
+    /// In a condition that write-back used to be emitted straight after the
+    /// control line, where it became the `if`'s body (the real body then ran
+    /// every time) or the loop's.
+    #[test]
+    fn a_write_back_in_a_condition_lands_before_the_branch() {
+        let call = "bool f(out float3 v) { v = 1; return true; }";
+        let source = pixel(&format!(
+            "{call} float4 main_ps(float4 a : TEXCOORD0) : SV_Target {{ float4 b = 0; if (f(b)) {{ b = 2; }} return b; }}"
+        ));
+        let write_back = source.find("l_b = vec4(hlsl_t").unwrap_or_else(|| panic!("a write-back: {source}"));
+        let branch = source.find("if (hlsl_t").unwrap_or_else(|| panic!("the branch: {source}"));
+        assert!(write_back < branch, "{source}");
+
+        let source = pixel(&format!(
+            "{call} float4 main_ps(float4 a : TEXCOORD0) : SV_Target {{ float4 b = 0; while (f(b)) {{ b.x -= 1; }} return b; }}"
+        ));
+        assert!(!source.contains("while ("), "{source}");
+        let write_back = source.find("l_b = vec4(hlsl_t").unwrap_or_else(|| panic!("a write-back: {source}"));
+        let test = source.find("break;").expect("the test");
+        assert!(source.find("for (;;)").is_some_and(|top| top < write_back && write_back < test), "{source}");
+
+        let source = pixel(&format!(
+            "{call} float4 main_ps(float4 a : TEXCOORD0) : SV_Target {{ float4 b = 0; int i = 0; do {{ i++; }} while (f(b)); return b; }}"
+        ));
+        assert!(!source.contains("do\n"), "nothing may sit between `do` and `while`: {source}");
+    }
+
+    /// An initializer cannot hold a write-back; it is refused rather than
+    /// dropped.
+    #[test]
+    fn a_write_back_in_a_global_initializer_is_refused() {
+        let source = "bool f(out float3 v) { v = 1; return true; } static float4 b; static bool g = f(b);\n\
+                      float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return g ? a : 0; }\n";
+        let attempt = |source: &str| {
+            let mut include = |_: &str, _: &str| None;
+            let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
+            translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel)
+        };
+        assert!(attempt(source).is_err());
+        // The same initializer with an argument of the parameter's own shape
+        // needs no write-back, and translates.
+        let same_shape = source.replace("static float4 b;", "static float3 b;");
+        assert!(attempt(&same_shape).is_ok(), "{:?}", attempt(&same_shape).err());
     }
 
     #[test]

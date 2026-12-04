@@ -57,6 +57,16 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo test --all-targets
 
+      # `--all-targets` leaves out doctests, so examples in doc comments would
+      # rot unseen; and a broken intra-doc link is a broken doc.
+      - name: Doctests and doc links
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --doc
+          cargo doc --no-deps
+        env:
+          RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links
+
       - name: Test
         if: runner.os == 'Windows'
         run: cargo test --all-targets

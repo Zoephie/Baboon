@@ -287,13 +287,9 @@ pub(in crate::app) fn tag_icon_image(
     if icon.svg.contains("currentColor") || backdrop.is_some() {
         let [r, g, b, _] = text_dark().to_array();
         let on = backdrop.map_or(String::new(), |[r, g, b]| format!("-on{r:02x}{g:02x}{b:02x}"));
-        return egui::Image::from_bytes(
-            format!(
-                "{}-rgb{r:02x}{g:02x}{b:02x}{on}.svg",
-                uri.trim_end_matches(".svg")
-            ),
-            themed_tag_icon_bytes(icon, [r, g, b], backdrop),
-        );
+        let uri = format!("{}-rgb{r:02x}{g:02x}{b:02x}{on}.svg", uri.trim_end_matches(".svg"));
+        super::recoloured_icons::note_recoloured_uri(&uri);
+        return egui::Image::from_bytes(uri, themed_tag_icon_bytes(icon, [r, g, b], backdrop));
     }
     egui::Image::from_bytes(uri, icon.svg.as_bytes())
 }
@@ -345,10 +341,9 @@ pub(in crate::app) fn tag_icon_image_in(
             })
             .clone()
     });
-    egui::Image::from_bytes(
-        format!("{}-in{r:02x}{g:02x}{b:02x}.svg", uri.trim_end_matches(".svg")),
-        bytes,
-    )
+    let uri = format!("{}-in{r:02x}{g:02x}{b:02x}.svg", uri.trim_end_matches(".svg"));
+    super::recoloured_icons::note_recoloured_uri(&uri);
+    egui::Image::from_bytes(uri, bytes)
 }
 
 /// Each tag icon in the theme: its text colour, and the backdrop its own
@@ -836,7 +831,8 @@ std::thread_local! {
 }
 
 /// Empties the recoloured tag icons, for a theme that changed colours. Their
-/// URIs carry their colours, so none needs forgetting.
+/// URIs carry their colours; the images egui made from them are forgotten
+/// through [`super::recoloured_icons::note_recoloured_uri`].
 pub(super) fn forget_tag_icon_svgs() {
     COLORED_SVGS.with(|cache| cache.borrow_mut().clear());
     THEMED_SVGS.with(|cache| cache.borrow_mut().clear());

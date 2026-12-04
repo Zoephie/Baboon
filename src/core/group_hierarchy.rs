@@ -19,6 +19,9 @@ use crate::core::game::GameId;
 #[derive(Debug, Default)]
 pub(crate) struct GroupHierarchy {
     parents: HashMap<u32, u32>,
+    /// `parents` the other way round, so the groups descended from one are a
+    /// short walk down rather than an ancestry check of every group.
+    children: HashMap<u32, Vec<u32>>,
     /// Every group the game defines, by its name in this game: a FOURCC can
     /// name different groups in different games (`gldf` is Halo 2's
     /// `chocolate_mountain` and Reach's `cheap_light`).
@@ -102,8 +105,13 @@ impl GroupHierarchy {
             }
         }
         let groups_by_name = by_name;
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (&child, &parent) in &parents {
+            children.entry(parent).or_default().push(child);
+        }
         Self {
             parents,
+            children,
             names,
             groups_by_name,
         }
@@ -137,17 +145,25 @@ impl GroupHierarchy {
 
     /// `groups` and every group descended from any of them, each once: the
     /// groups a reference allowing `groups` takes.
+    ///
+    /// Every tag-reference field drawn asks this each frame, so it walks down
+    /// from `groups` through `children` instead of checking every group's
+    /// ancestry against each of them.
     pub(crate) fn expand(&self, groups: &[u32]) -> Vec<u32> {
         let mut out: Vec<u32> = groups.to_vec();
-        let mut children: Vec<u32> = self
-            .parents
-            .keys()
-            .copied()
-            .filter(|child| groups.iter().any(|&group| self.is_a(*child, group)))
-            .filter(|child| !groups.contains(child))
-            .collect();
-        children.sort_unstable();
-        out.extend(children);
+        let mut seen: std::collections::HashSet<u32> = groups.iter().copied().collect();
+        let mut pending: Vec<u32> = groups.to_vec();
+        let mut descendants = Vec::new();
+        while let Some(group) = pending.pop() {
+            for &child in self.children.get(&group).into_iter().flatten() {
+                if seen.insert(child) {
+                    descendants.push(child);
+                    pending.push(child);
+                }
+            }
+        }
+        descendants.sort_unstable();
+        out.extend(descendants);
         out
     }
 }
@@ -163,7 +179,10 @@ pub(crate) fn group_hierarchy(
     game: Option<GameId>,
 ) -> std::sync::Arc<GroupHierarchy> {
     use std::sync::{Arc, Mutex, OnceLock};
-    type Cache = Mutex<HashMap<(std::path::PathBuf, GameId), Arc<GroupHierarchy>>>;
+    // By game, then by folder: a hit compares the folder in place. A
+    // `(PathBuf, GameId)` key allocated a path on every call, and the editor
+    // asks for every tag-reference field it draws, every frame.
+    type Cache = Mutex<HashMap<GameId, Vec<(std::path::PathBuf, Arc<GroupHierarchy>)>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let Some(game) = game else {
         return Arc::default();
@@ -175,10 +194,13 @@ pub(crate) fn group_hierarchy(
     let mut cache = cache
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache
-        .entry((root.to_path_buf(), game))
-        .or_insert_with(|| Arc::new(GroupHierarchy::load(root, game)))
-        .clone()
+    let loaded = cache.entry(game).or_default();
+    if let Some((_, hierarchy)) = loaded.iter().find(|(loaded_root, _)| loaded_root == root) {
+        return hierarchy.clone();
+    }
+    let hierarchy = Arc::new(GroupHierarchy::load(root, game));
+    loaded.push((root.to_path_buf(), hierarchy.clone()));
+    hierarchy
 }
 
 /// The game's group hierarchy from the definitions Baboon ships with, for
@@ -213,6 +235,33 @@ pub(crate) fn bundled_group_hierarchy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Walking down the children gives what checking every group's ancestry
+    /// gave: the groups asked for, then each descendant once, sorted.
+    #[test]
+    fn expand_lists_every_descendant_once_after_the_groups_asked_for() {
+        let tag = |name: &[u8; 4]| u32::from_be_bytes(*name);
+        let (obje, unit, bipd, vehi, weap, item, bitm) =
+            (tag(b"obje"), tag(b"unit"), tag(b"bipd"), tag(b"vehi"), tag(b"weap"), tag(b"item"), tag(b"bitm"));
+        let parents = HashMap::from([(unit, obje), (bipd, unit), (vehi, unit), (item, obje), (weap, item)]);
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (&child, &parent) in &parents {
+            children.entry(parent).or_default().push(child);
+        }
+        let hierarchy = GroupHierarchy { parents, children, ..GroupHierarchy::default() };
+        let mut descendants = vec![unit, bipd, vehi, item, weap];
+        descendants.sort_unstable();
+        let mut expected = vec![obje];
+        expected.extend(descendants);
+        assert_eq!(hierarchy.expand(&[obje]), expected);
+        // Asked for together, a group and its own descendant are not repeated.
+        let mut under_unit = vec![bipd, vehi];
+        under_unit.sort_unstable();
+        let mut expected = vec![unit, bipd];
+        expected.extend(under_unit.into_iter().filter(|group| *group != bipd));
+        assert_eq!(hierarchy.expand(&[unit, bipd]), expected);
+        assert_eq!(hierarchy.expand(&[bitm]), vec![bitm]);
+    }
 
     /// A source with no definitions folder still knows a group's descendants,
     /// so a reference allowing `obje` accepts a weapon.
