@@ -968,10 +968,15 @@ fn prefs_to_value(
 /// new one. This used to remove the old file before renaming the new one in,
 /// so a crash between the two left no file at all.
 pub(in crate::app) fn write_text_atomic(path: &Path, text: &str, what: &str) -> Result<(), String> {
+    write_bytes_atomic(path, text.as_bytes(), what)
+}
+
+/// [`write_text_atomic`] for bytes.
+pub(in crate::app) fn write_bytes_atomic(path: &Path, bytes: &[u8], what: &str) -> Result<(), String> {
     use std::io::Write as _;
     let mut file = atomic_write_file::AtomicWriteFile::open(path)
         .map_err(|error| format!("Could not save {what}: {error}"))?;
-    file.write_all(text.as_bytes())
+    file.write_all(bytes)
         .map_err(|error| format!("Could not save {what}: {error}"))?;
     file.commit()
         .map_err(|error| format!("Could not install {what}: {error}"))

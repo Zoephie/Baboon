@@ -374,8 +374,13 @@ impl Baboon {
 
 
     fn restore_chimp_recovery(&mut self, kit_index: usize, world: &Arc<World>) {
-        let Some((directory, manifest)) = self.model.load_chimp_recovery_manifest(kit_index) else {
-            return;
+        let (directory, manifest) = match self.model.load_chimp_recovery_manifest(kit_index) {
+            Ok(Some(found)) => found,
+            Ok(None) => return,
+            Err(error) => {
+                self.model.status = error;
+                return;
+            }
         };
         let expected_source = self.model.kits[kit_index]
             .source
@@ -525,15 +530,17 @@ impl Baboon {
                 .collect::<String>()
         );
         let path = directory.join(&filename);
-        fs::write(&path, bytes)
-            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+        crate::app::prefs::write_bytes_atomic(&path, &bytes, &path.display().to_string())?;
         let source = self.model.kits[kit_index]
             .source
             .as_ref()
             .map(|source| source.source.root_path().display().to_string())
             .unwrap_or_default();
+        // An unreadable manifest is refused, never replaced by one that lists
+        // only this package.
         let mut manifest = self
-            .model.load_chimp_recovery_manifest(kit_index)
+            .model
+            .load_chimp_recovery_manifest(kit_index)?
             .map(|(_, manifest)| manifest)
             .unwrap_or_default();
         manifest.source = source;
@@ -541,8 +548,7 @@ impl Baboon {
         let bytes = serde_json::to_vec_pretty(&manifest)
             .map_err(|error| format!("Could not encode the recovery manifest: {error}"))?;
         let path = directory.join("manifest.json");
-        fs::write(&path, bytes)
-            .map_err(|error| format!("Could not write {}: {error}", path.display()))
+        crate::app::prefs::write_bytes_atomic(&path, &bytes, &path.display().to_string())
     }
 
     pub(super) fn clear_chimp_recovery_packages(
@@ -550,7 +556,7 @@ impl Baboon {
         kit_index: usize,
         packages: &[String],
     ) -> Result<(), String> {
-        let Some((directory, mut manifest)) = self.model.load_chimp_recovery_manifest(kit_index) else {
+        let Some((directory, mut manifest)) = self.model.load_chimp_recovery_manifest(kit_index)? else {
             return Ok(());
         };
         let mut removed_files = Vec::new();
@@ -573,12 +579,8 @@ impl Baboon {
         } else {
             let bytes = serde_json::to_vec_pretty(&manifest)
                 .map_err(|error| format!("Could not encode Chimp recovery manifest: {error}"))?;
-            fs::write(directory.join("manifest.json"), bytes).map_err(|error| {
-                format!(
-                    "Could not update Chimp recovery manifest {}: {error}",
-                    directory.display()
-                )
-            })?;
+            let path = directory.join("manifest.json");
+            crate::app::prefs::write_bytes_atomic(&path, &bytes, &path.display().to_string())?;
         }
         // The manifest is the recovery authority. Once it no longer names the
         // packages, stale payload cleanup cannot make discarded edits return.
@@ -1417,6 +1419,25 @@ mod tests {
         assert_eq!(app.discard_chimp_packages(0, &[THING.to_owned()]), Ok(0));
     }
 
+    /// A recovery manifest that is there but cannot be read is left alone: a
+    /// checkpoint refuses rather than replacing it with one that names only the
+    /// package being checkpointed, which dropped every other recovery entry.
+    #[test]
+    fn an_unreadable_recovery_manifest_is_not_overwritten() {
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[THING]);
+        let directory = app.model.chimp_recovery_dir(0).unwrap();
+        fs::create_dir_all(&directory).unwrap();
+        let manifest = directory.join("manifest.json");
+        fs::write(&manifest, b"{ \"source\": truncated mid-wri").unwrap();
+        edit_count(&mut app, THING, 42);
+
+        let refused = app.checkpoint_chimp_document(0, THING);
+        assert!(refused.as_ref().is_err_and(|error| error.contains("could not be read")), "{refused:?}");
+        assert_eq!(fs::read(&manifest).unwrap(), b"{ \"source\": truncated mid-wri", "the unreadable manifest was overwritten");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
     /// A discard needs the mounted source to restore from, and waits for a
     /// running save. Neither refusal touches the document.
     #[test]
@@ -1561,13 +1582,26 @@ impl Model {
         )
     }
 
+    /// The kit's Chimp recovery manifest: `Ok(None)` when there is none, an
+    /// error when one is there and cannot be read. The two used to be the same
+    /// `None`, and a checkpoint then started from an empty manifest and wrote it
+    /// over the unreadable one -- dropping every other package's recovery entry.
     fn load_chimp_recovery_manifest(
         &self,
         kit_index: usize,
-    ) -> Option<(PathBuf, ChimpRecoveryManifest)> {
-        let directory = self.chimp_recovery_dir(kit_index)?;
-        let text = fs::read_to_string(directory.join("manifest.json")).ok()?;
-        let manifest = serde_json::from_str(&text).ok()?;
-        Some((directory, manifest))
+    ) -> Result<Option<(PathBuf, ChimpRecoveryManifest)>, String> {
+        let Some(directory) = self.chimp_recovery_dir(kit_index) else {
+            return Ok(None);
+        };
+        let path = directory.join("manifest.json");
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("Could not read the Chimp recovery manifest {}: {error}", path.display())),
+        };
+        let manifest = serde_json::from_str(&text).map_err(|error| {
+            format!("The Chimp recovery manifest {} could not be read ({error}); it is left as it is", path.display())
+        })?;
+        Ok(Some((directory, manifest)))
     }
 }
