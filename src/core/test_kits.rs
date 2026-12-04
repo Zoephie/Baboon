@@ -43,6 +43,14 @@ pub(crate) fn ce_paks() -> PathBuf {
     ce_install().join("Meteorite/Content/Paks")
 }
 
+/// Whether tests may write into the Campaign Evolved install, which takes
+/// `BLAM_TEST_CE_WRITABLE` as well as the install. A test that writes an
+/// override container into `Paks` cleans up after itself, but a killed run
+/// leaves it there, changing what the game loads; so writing is opted into.
+pub(crate) fn ce_install_writable() -> bool {
+    std::env::var_os("BLAM_TEST_CE_WRITABLE").is_some()
+}
+
 /// The environment variable naming a game's editing-kit `tags` folder.
 fn kit_var(game: &str) -> String {
     match game {

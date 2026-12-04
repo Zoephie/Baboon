@@ -767,14 +767,12 @@ fn container_tag_path(payload: &str, tag_name: &str) -> String {
 }
 
 fn strip_tags_root(path: &str) -> &str {
-    for prefix in ["Meteorite/Content/Tags/", "Tags/"] {
-        if path.len() >= prefix.len() && path[..prefix.len()].eq_ignore_ascii_case(prefix) {
+    // `get` rather than slicing: a mod's own directory index can hold any name,
+    // and a multi-byte character straddling the prefix length must not panic.
+    for prefix in ["Meteorite/Content/Tags/", "Tags/", "Meteorite/Content/"] {
+        if path.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)) {
             return &path[prefix.len()..];
         }
-    }
-    let mc = "Meteorite/Content/";
-    if path.len() >= mc.len() && path[..mc.len()].eq_ignore_ascii_case(mc) {
-        return &path[mc.len()..];
     }
     path
 }
@@ -1189,6 +1187,17 @@ mod tests {
     use blam_tags::TagFieldData;
     use crate::core::bundled::locate_definitions_root;
     use crate::core::document::apply::apply_field_edit;
+
+    /// A mod's directory index can name anything; a multi-byte character
+    /// across the prefix length is left alone rather than sliced through.
+    #[test]
+    fn a_non_ascii_path_across_the_prefix_length_is_kept_rather_than_panicking() {
+        assert_eq!(strip_tags_root("Tagsé/x"), "Tagsé/x");
+        assert_eq!(strip_tags_root("Meteorite/Content/Tagsé"), "Tagsé");
+        assert_eq!(strip_tags_root("tags/objects/a"), "objects/a");
+        assert_eq!(strip_tags_root("Meteorite/Content/Tags/b"), "b");
+        assert_eq!(strip_tags_root("é"), "é");
+    }
 
     /// Containers mount in Unreal's order, the same one Chimp uses, so the two
     /// agree on which mod's copy of a tag wins. Ordered by chunk number and
@@ -1702,6 +1711,10 @@ mod tests {
             eprintln!("skipping: {} not present", *PAKS);
             return;
         }
+        if !crate::core::test_kits::ce_install_writable() {
+            eprintln!("skipping: writes a mod into the install; set BLAM_TEST_CE_WRITABLE to allow it");
+            return;
+        }
         let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
         let names = TagNameIndex::load_from_definitions(&defs);
         let loaded =
@@ -1742,11 +1755,15 @@ mod tests {
         .expect("write override container");
 
         // No install root known: the container has only the folder it is in.
-        let opened = load_iostore_container(out.clone(), None, &names, &defs);
+        // Caught, so the mod is removed from the install even if mounting it
+        // panics.
+        let opened = std::panic::catch_unwind(|| load_iostore_container(out.clone(), None, &names, &defs));
         for ext in ["utoc", "ucas", "pak"] {
             let _ = std::fs::remove_file(out.with_extension(ext));
         }
-        let opened = opened.expect("mount the exported mod on its own");
+        let opened = opened
+            .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+            .expect("mount the exported mod on its own");
 
         assert!(
             !opened.entries.is_empty(),
@@ -1774,6 +1791,10 @@ mod tests {
     fn a_mod_installed_below_the_paks_folder_is_mounted() {
         if !Path::new(*PAKS).exists() {
             eprintln!("skipping: {} not present", *PAKS);
+            return;
+        }
+        if !crate::core::test_kits::ce_install_writable() {
+            eprintln!("skipping: writes a mod into the install; set BLAM_TEST_CE_WRITABLE to allow it");
             return;
         }
         let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
@@ -1887,6 +1908,10 @@ mod tests {
     fn a_tag_served_by_an_exported_mod_can_be_saved_into_it_again() {
         if !Path::new(*PAKS).exists() {
             eprintln!("skipping: {} not present", *PAKS);
+            return;
+        }
+        if !crate::core::test_kits::ce_install_writable() {
+            eprintln!("skipping: writes a mod into the install; set BLAM_TEST_CE_WRITABLE to allow it");
             return;
         }
         let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");

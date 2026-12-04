@@ -32,6 +32,28 @@ pub(crate) fn is_within(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with(SEPARATOR))
 }
 
+/// What follows `folder` in `path` when `path` is that folder or beneath it,
+/// ignoring ASCII letter case and comparing whole segments: in
+/// `objects\Props\crate`, `objects\props` leaves `crate`, and
+/// `objects\prop` leaves nothing. `Some("")` when `path` is the folder
+/// itself. For names whose case a source does not keep consistent, such as a
+/// cache's against the browser's spelling of the same folder.
+pub(crate) fn strip_folder_ignore_case<'a>(path: &'a str, folder: &str) -> Option<&'a str> {
+    let folder = folder.trim_end_matches(SEPARATOR);
+    let head = path.get(..folder.len())?;
+    if !head.eq_ignore_ascii_case(folder) {
+        return None;
+    }
+    let rest = &path[folder.len()..];
+    if rest.is_empty() {
+        Some(rest)
+    } else if folder.is_empty() {
+        Some(path)
+    } else {
+        rest.strip_prefix(SEPARATOR)
+    }
+}
+
 /// Whether `path` stays inside the folder it is relative to, on every host:
 /// no `.` or `..` segment, nothing that names a drive (`C:`) or starts at a
 /// root, and no `/`, which macOS and Linux would split on. Everything that
@@ -104,6 +126,16 @@ pub(crate) fn from_input(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_strips_whole_segments_whatever_their_case() {
+        assert_eq!(strip_folder_ignore_case("objects\\Props\\crate", "objects\\props"), Some("crate"));
+        assert_eq!(strip_folder_ignore_case("objects\\props\\crate", "OBJECTS\\PROPS\\"), Some("crate"));
+        assert_eq!(strip_folder_ignore_case("objects\\props", "objects\\props"), Some(""));
+        assert_eq!(strip_folder_ignore_case("objects\\props_old\\crate", "objects\\props"), None);
+        assert_eq!(strip_folder_ignore_case("objects", "objects\\props"), None);
+        assert_eq!(strip_folder_ignore_case("objects\\crate", ""), Some("objects\\crate"));
+    }
 
     #[test]
     fn a_path_that_climbs_names_a_drive_or_starts_at_a_root_leaves_its_folder() {

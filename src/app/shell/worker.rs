@@ -54,6 +54,32 @@ pub(in crate::app) struct ContainerRenameResult {
     /// The ledger row for the tag's new home. Its origin is decided by
     /// `record_rename` from the row being replaced, not taken from here.
     pub(in crate::app) record: CreatedTagRecord,
+    /// The document's content stamp when its unsaved edits were serialized
+    /// into the rename, or `None` when the rename carried none. The editor is
+    /// not locked while the write runs, so the document is marked saved only
+    /// if it still has this stamp.
+    pub(in crate::app) carried_stamp: Option<(u64, u64)>,
+}
+
+/// A container rename that did not finish.
+pub(in crate::app) struct ContainerRenameFailure {
+    pub(in crate::app) message: String,
+    /// The write itself landed, and what failed was a step after it: the
+    /// container really was rewritten, so its lease is released as committed
+    /// and the user is told to reload rather than that nothing happened.
+    pub(in crate::app) landed: bool,
+}
+
+impl ContainerRenameFailure {
+    /// A failure before anything was written.
+    pub(in crate::app) fn unwritten(message: impl Into<String>) -> Self {
+        Self { message: message.into(), landed: false }
+    }
+
+    /// A failure after the container was already rewritten.
+    pub(in crate::app) fn after_write(message: impl Into<String>) -> Self {
+        Self { message: message.into(), landed: true }
+    }
 }
 
 /// Completed in-place Campaign Evolved deletion, ready for UI-thread teardown.
@@ -92,12 +118,17 @@ pub(in crate::app) enum WorkerMessage {
         game: GameId,
         palettes: Option<Vec<ScenarioPalette>>,
     },
+    /// `mount` is the id of the mount that answered (see
+    /// `ChimpState::mount_request`): a superseded mount's answer at the same
+    /// generation must not be taken for the current one's.
     ChimpMounted {
         stamp: KitStamp,
+        mount: u64,
         result: Result<Arc<blam_tags::iostore::world::World>, String>,
     },
     ChimpTypesIndexed {
         stamp: KitStamp,
+        mount: u64,
         index: ChimpTypeIndex,
     },
     /// A Chimp mod container built and checked at `temporary`, to be
@@ -129,8 +160,11 @@ pub(in crate::app) enum WorkerMessage {
         request: u64,
         view: Result<GitReviewView, String>,
     },
+    /// `mount` is the mount the package was read from, matched instead of
+    /// the generation: a tag created meanwhile does not change the world.
     ChimpPackageLoaded {
         stamp: KitStamp,
+        mount: Option<u64>,
         package: String,
         result: Result<(ChimpDocument, ChimpDocumentUi), String>,
     },
@@ -139,6 +173,7 @@ pub(in crate::app) enum WorkerMessage {
     /// the UI thread.
     ChimpReferrersScanned {
         stamp: KitStamp,
+        mount: Option<u64>,
         package: String,
         scan: Result<ChimpReferrerScan, String>,
     },
@@ -286,7 +321,16 @@ pub(in crate::app) enum WorkerMessage {
         /// the completion handler can put back everything the lease took on the
         /// failure path as well as the success one.
         lease: ContainerLeaseId,
-        result: Result<ContainerRenameResult, String>,
+        result: Result<ContainerRenameResult, ContainerRenameFailure>,
+    },
+    /// A reviewed tag's field differences, computed on a worker.
+    ModReviewDiffed {
+        kit: KitId,
+        identity: String,
+        /// The digest of the overlay the diff was computed from, so a result
+        /// for bytes the review no longer holds is dropped.
+        digest: [u8; 32],
+        diff: Box<crate::app::mods::ModRowDiff>,
     },
     /// A tag written into its own container on a worker.
     InPlaceOverwriteFinished {
@@ -306,6 +350,9 @@ pub(in crate::app) enum WorkerMessage {
     /// quiet for a quarter of an hour.
     ChimpLevelProgress {
         kit: KitId,
+        /// The [`ChimpLevelJob`](crate::app::chimp::ChimpLevelJob) id, so a
+        /// superseded export's progress cannot move the current one's bar.
+        job: u64,
         phase: ChimpLevelPhase,
         done: usize,
         total: usize,
@@ -333,6 +380,8 @@ pub(in crate::app) enum WorkerMessage {
     PokePreflightFinished {
         kit: KitId,
         key: String,
+        /// The number of the preflight this answers, matched against the dialog.
+        preflight: u64,
         result: Result<PokePlan, String>,
     },
     PokeWriteFinished {

@@ -73,7 +73,7 @@ pub(in crate::app) fn with_tool_folder_options(
 /// closing quote read as part of the argument, which swallowed the rest of
 /// the command line. Trailing backslashes are doubled to keep them; a
 /// Windows path holds no quotes, so nothing else needs escaping.
-fn crt_quoted(argument: &str) -> String {
+pub(in crate::app) fn crt_quoted(argument: &str) -> String {
     let trailing = argument.len() - argument.trim_end_matches('\\').len();
     format!("\"{argument}{}\"", "\\".repeat(trailing))
 }

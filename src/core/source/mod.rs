@@ -807,18 +807,19 @@ impl ReverseDependencyIndex {
     {
         self.clear_tag(&tag_key);
         let mut deps = deps.into_iter().collect::<Vec<_>>();
-        deps.sort_by(|a, b| {
-            dependency_key(a.group_tag, &a.rel_path).cmp(&dependency_key(b.group_tag, &b.rel_path))
-        });
+        // Each key built once, not twice per comparison.
+        deps.sort_by_cached_key(|dep| dependency_key(dep.group_tag, &dep.rel_path));
         deps.dedup_by(|a, b| {
             a.group_tag == b.group_tag && a.rel_path.eq_ignore_ascii_case(&b.rel_path)
         });
         for dep in &deps {
             let key = dependency_key(dep.group_tag, &dep.rel_path);
             let tags = self.by_dependency.entry(key).or_default();
-            if !tags.iter().any(|existing| existing == &tag_key) {
-                tags.push(tag_key.clone());
-                tags.sort();
+            // Kept sorted by inserting in place: a shared target (globals, a
+            // common shader) has thousands of dependents, and a push plus a
+            // whole sort for each one was quadratic over an index load.
+            if let Err(at) = tags.binary_search(&tag_key) {
+                tags.insert(at, tag_key.clone());
             }
         }
         self.by_tag.insert(tag_key, deps);

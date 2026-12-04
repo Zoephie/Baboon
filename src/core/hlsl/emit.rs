@@ -431,7 +431,7 @@ impl Emitter<'_> {
                 Type::Vector(_, width) => width,
                 ref other => return Err(format!("assignment to a constructed part of {other:?}")),
             };
-            let share = Code::new(format!("{temporary}.{}", &"xyzw"[at..at + width]), match width {
+            let share = Code::new(format!("{temporary}.{}", swizzle(at..at + width)?), match width {
                 1 => Type::Scalar(scalar),
                 width => Type::Vector(scalar, width),
             });
@@ -542,6 +542,17 @@ impl Emitter<'_> {
                 return Ok(code);
             }
             _ => {}
+        }
+        if variable.init.is_none() && variable.is_static {
+            // A private global the shader writes: zeroed at `main`, as HLSL
+            // starts it. As a uniform, a write to it failed to compile.
+            let glsl = format!("g_{name}");
+            let code = Code::new(glsl.clone(), ty.clone());
+            self.globals.insert(index, code.clone());
+            self.global_lines.push((index, format!("{};\n", declaration(&ty, &glsl))));
+            let zero = self.zero(&ty)?;
+            self.global_inits.push((index, format!("    {glsl} = {zero};\n")));
+            return Ok(code);
         }
         let Some(init) = &variable.init else {
             self.global_lines.push((index, format!("uniform {};\n", declaration(&ty, &name))));
@@ -695,7 +706,7 @@ impl Emitter<'_> {
             }
             (Type::Vector(from, size), Type::Vector(scalar, wanted)) => {
                 let shape = if wanted < size {
-                    format!("{}.{}", value.text, &"xyzw"[..*wanted])
+                    format!("{}.{}", value.text, swizzle(0..*wanted)?)
                 } else if wanted == size {
                     value.text.clone()
                 } else {
@@ -1250,10 +1261,22 @@ impl Emitter<'_> {
                 .map(|digit| (digit - b'0') as usize)
                 .collect();
             let base = usize::from(!rest.starts_with('m'));
-            let parts: Vec<_> = digits
-                .chunks(2)
-                .map(|pair| format!("{}[{}][{}]", object.text, pair[0] - base, pair[1] - base))
-                .collect();
+            // Pairs of digits, one-based for `_11` and zero-based for `_m00`;
+            // a lone digit or a `_00` is malformed source, not a panic.
+            if digits.is_empty() || digits.len() % 2 != 0 || digits.len() > 8 {
+                return Err(format!("matrix swizzle .{name}"));
+            }
+            let parts = digits
+                .chunks_exact(2)
+                .map(|pair| {
+                    let row = pair[0].checked_sub(base);
+                    let column = pair[1].checked_sub(base);
+                    match (row, column) {
+                        (Some(row), Some(column)) => Ok(format!("{}[{row}][{column}]", object.text)),
+                        _ => Err(format!("matrix swizzle .{name}")),
+                    }
+                })
+                .collect::<Result<Vec<_>, String>>()?;
             return Ok(match parts.len() {
                 1 => Code::new(parts[0].clone(), Type::Scalar(scalar)),
                 size => Code::new(format!("{}({})", vector_name(scalar, size), parts.join(", ")), Type::Vector(scalar, size)),
@@ -1366,7 +1389,7 @@ impl Emitter<'_> {
                 kind = Some(kind.map_or(element, |kind| wider(kind, element)));
             }
         }
-        let kind = kind.expect("an intrinsic takes arguments");
+        let kind = kind.ok_or("an intrinsic takes arguments")?;
         let kind = if kind == Scalar::Bool { Scalar::Int } else { kind };
         let ty = match (size, values.iter().find(|value| matches!(value.ty, Type::Matrix(..)))) {
             (_, Some(matrix)) => with_scalar(&matrix.ty, kind),
@@ -1381,6 +1404,13 @@ impl Emitter<'_> {
     }
 
     fn intrinsic(&mut self, name: &str, mut values: Vec<Code>) -> Result<Code, String> {
+        // Every arm below reads its arguments by position; checked once here,
+        // `saturate()` or `lerp(a, t)` in kit source is an error, not a panic.
+        if let Some(wanted) = intrinsic_arity(name)
+            && values.len() != wanted
+        {
+            return Err(format!("{name} takes {wanted} argument(s), given {}", values.len()));
+        }
         let float = Some(Scalar::Float);
         let single = Type::Scalar(Scalar::Float);
         let bool_type = Type::Scalar(Scalar::Bool);
@@ -1718,9 +1748,9 @@ impl Emitter<'_> {
                 };
                 let whole = Type::Vector(Scalar::Int, position + 1);
                 let location = self.convert(location, &whole)?;
-                let swizzle = &"xyzw"[..position];
+                let swizzle = swizzle(0..position)?;
                 let offset_type = if position == 1 { Type::Scalar(Scalar::Int) } else { Type::Vector(Scalar::Int, position) };
-                let (held, lod) = (location.text.clone(), &"xyzw"[level..=level]);
+                let (held, lod) = (location.text.clone(), self::swizzle(level..level + 1)?);
                 let mut text = format!("{held}.{swizzle}");
                 if let Some(offset) = offset {
                     let offset = self.convert(offset, &offset_type)?;
@@ -1950,7 +1980,7 @@ impl Emitter<'_> {
                     Type::Vector(_, 4) => Code::new(source, ty.clone()),
                     Type::Scalar(_) => Code::new(format!("vec4({source}, 0.0, 0.0, 0.0)"), wide.clone()),
                     Type::Vector(_, size) => {
-                        let padding = vec!["0.0"; 4 - size].join(", ");
+                        let padding = vec!["0.0"; 4usize.checked_sub(*size).ok_or("output wider than four")?].join(", ");
                         Code::new(format!("vec4({source}, {padding})"), wide.clone())
                     }
                     other => return Err(format!("output of {other:?}")),
@@ -1991,6 +2021,29 @@ fn field_name(name: &str) -> String {
     if RESERVED_FIELDS.contains(&name) { format!("{name}_") } else { name.to_owned() }
 }
 
+/// The components `range` names, as a swizzle: `0..3` is `xyz`. A range past
+/// four components is malformed source, reported rather than sliced.
+fn swizzle(range: std::ops::Range<usize>) -> Result<&'static str, String> {
+    let text = format!("components {}..{}", range.start, range.end);
+    "xyzw".get(range).ok_or(text)
+}
+
+/// How many arguments an intrinsic with a fixed count takes; `None` for
+/// those checked where they are handled.
+fn intrinsic_arity(name: &str) -> Option<usize> {
+    Some(match name {
+        "frac" | "ddx" | "ddx_fine" | "ddx_coarse" | "ddy" | "ddy_fine" | "ddy_coarse" | "abs" | "sign"
+        | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "exp" | "exp2"
+        | "log" | "log2" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "fwidth" | "radians"
+        | "degrees" | "normalize" | "f16tof32" | "saturate" | "length" | "rcp" | "rsqrt" | "log10"
+        | "transpose" | "determinant" | "all" | "any" | "isnan" | "isinf" | "clip" => 1,
+        "min" | "max" | "step" | "pow" | "atan2" | "fmod" | "reflect" | "ldexp" | "distance" | "dot"
+        | "cross" | "mul" => 2,
+        "lerp" | "mad" | "clamp" | "smoothstep" | "sincos" => 3,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::parse::parse;
@@ -2019,6 +2072,41 @@ mod tests {
         assert!(translated.source.contains("texture(t, "), "{}", translated.source);
         assert!(translated.source.contains("texelFetch(t, "), "{}", translated.source);
         assert!(!translated.source.contains("vec2(u"), "a line reads one coordinate: {}", translated.source);
+    }
+
+    /// Malformed kit source is an error, not a panic: missing intrinsic
+    /// arguments, too many components assigned through a constructor, a bad
+    /// matrix swizzle and an oversized template vector all used to panic.
+    #[test]
+    fn malformed_shader_source_is_refused_rather_than_panicking() {
+        fn attempt(source: &str) -> Result<Translated, String> {
+            let mut include = |_: &str, _: &str| None;
+            let tokens = Preprocessor::new(&[], &mut include).run(source)?;
+            translate(&parse(&tokens)?, "main_ps", Stage::Pixel)
+        }
+        let shaders = [
+            "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return saturate(); }",
+            "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return abs(); }",
+            "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return lerp(a, 0.5); }",
+            "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return mad(a, a); }",
+            "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { float3 b; float3 c; float4(b, c) = a; return a; }",
+            "float4x4 m; float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return m._m0; }",
+            "float4x4 m; float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return m._00; }",
+            "vector<float, 7> v; float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return a; }",
+        ];
+        for source in shaders {
+            assert!(attempt(source).is_err(), "{source}");
+        }
+    }
+
+    /// `static float4 g;` is a private global that starts at zero. It was
+    /// emitted as a uniform, so a shader writing it failed to compile.
+    #[test]
+    fn a_static_global_without_an_initializer_is_private_and_zeroed() {
+        let source = pixel("static float4 g; float4 main_ps(float4 a : TEXCOORD0) : SV_Target { g = a; return g; }");
+        assert!(!source.contains("uniform vec4 g"), "{source}");
+        assert!(source.contains("vec4 g_g;"), "{source}");
+        assert!(source.contains("g_g = vec4(0);"), "{source}");
     }
 
     #[test]

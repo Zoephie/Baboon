@@ -82,6 +82,12 @@ pub(crate) struct EditJournal {
     /// [`Dirty::revision`], and for the same reason: answering it by hashing
     /// the snapshots would only move the cost from the disk to the CPU.
     revision: u64,
+    /// The id of the newest step evicted from the bottom of the undo stack:
+    /// the state the document is in once everything left has been undone.
+    /// Without it an emptied stack read as "no edits at all", so a document
+    /// saved before the evicted step looked unmodified while it still held
+    /// that edit, and closing it lost the edit without a prompt.
+    base_id: Option<u64>,
 }
 
 impl Default for EditJournal {
@@ -93,6 +99,7 @@ impl Default for EditJournal {
             byte_limit: 256 * 1024 * 1024,
             coalescing: false,
             revision: 0,
+            base_id: None,
         }
     }
 }
@@ -146,6 +153,7 @@ impl EditJournal {
     pub(crate) fn restore(&mut self, undo: Vec<Snapshot>, redo: Vec<Snapshot>) {
         self.undo = undo;
         self.redo = redo;
+        self.base_id = None;
         self.coalescing = false;
         self.revision = self.revision.wrapping_add(1);
     }
@@ -158,8 +166,10 @@ impl EditJournal {
 
     /// The step on top of the undo stack: what an undo would go back to. It
     /// names the state the document is in, as far as the journal can tell.
+    /// With the stack emptied after an eviction, that is the evicted step's
+    /// state, not the untouched one.
     pub(crate) fn top_id(&self) -> Option<u64> {
-        self.undo.last().map(|snapshot| snapshot.id)
+        self.undo.last().map(|snapshot| snapshot.id).or(self.base_id)
     }
 
     pub(crate) fn can_undo(&self) -> bool {
@@ -175,7 +185,7 @@ impl EditJournal {
     pub(crate) fn undo(&mut self, current: &impl JournalDocument) -> Option<(Arc<Vec<u8>>, String)> {
         let snapshot = self.undo.pop()?;
         if let Some(bytes) = current.snapshot_bytes() {
-            push_capped_into(
+            let _ = push_capped_into(
                 &mut self.redo,
                 self.limit,
                 self.byte_limit,
@@ -190,13 +200,15 @@ impl EditJournal {
     /// Pop the most recent redo snapshot, recording `current` on the undo stack.
     pub(crate) fn redo(&mut self, current: &impl JournalDocument) -> Option<(Arc<Vec<u8>>, String)> {
         let snapshot = self.redo.pop()?;
-        if let Some(bytes) = current.snapshot_bytes() {
-            push_capped_into(
+        if let Some(bytes) = current.snapshot_bytes()
+            && let Some(evicted) = push_capped_into(
                 &mut self.undo,
                 self.limit,
                 self.byte_limit,
                 Snapshot::new(Arc::new(bytes), snapshot.label.clone()),
-            );
+            )
+        {
+            self.base_id = Some(evicted);
         }
         self.coalescing = false;
         self.revision = self.revision.wrapping_add(1);
@@ -204,25 +216,31 @@ impl EditJournal {
     }
 
     fn push_capped(&mut self, snapshot: Snapshot) {
-        push_capped_into(&mut self.undo, self.limit, self.byte_limit, snapshot);
+        if let Some(evicted) = push_capped_into(&mut self.undo, self.limit, self.byte_limit, snapshot) {
+            self.base_id = Some(evicted);
+        }
         self.revision = self.revision.wrapping_add(1);
     }
 }
 
+/// Push `snapshot`, dropping the oldest entries past either bound. Returns
+/// the id of the newest entry dropped, if any.
 fn push_capped_into(
     stack: &mut Vec<Snapshot>,
     limit: usize,
     byte_limit: usize,
     snapshot: Snapshot,
-) {
+) -> Option<u64> {
     stack.push(snapshot);
     // Always keep the newest entry, even on its own over budget: dropping it
     // would mean an edit that cannot be undone at all.
+    let mut evicted = None;
     while stack.len() > 1
         && (stack.len() > limit || stack.iter().map(|s| s.bytes.len()).sum::<usize>() > byte_limit)
     {
-        stack.remove(0);
+        evicted = Some(stack.remove(0).id);
     }
+    evicted
 }
 
 #[cfg(test)]
@@ -274,6 +292,28 @@ mod tests {
             Snapshot::new(Arc::new(vec![0; budget * 4]), "huge".to_owned()),
         );
         assert_eq!(lone.len(), 1);
+    }
+
+    /// A clean document whose oldest step was evicted, undone as far as it
+    /// goes, still holds the evicted edit, so it must stay modified. It read
+    /// as saved, and closing it lost that edit without a prompt.
+    #[test]
+    fn undoing_past_an_evicted_step_leaves_the_document_modified() {
+        let mut doc = crate::core::document::TagDocument::clean(fresh_model());
+        doc.journal.limit = 2;
+        for _ in 0..3 {
+            doc.journal.begin_edit(&doc.tag, "Add variant");
+            add_variant(&mut doc.tag);
+            doc.dirty.touch();
+            doc.journal.end_edit_window();
+        }
+        while let Some((bytes, _)) = doc.journal.undo(&doc.tag) {
+            doc.tag = TagFile::read_from_bytes(&bytes).unwrap();
+            doc.dirty.touch();
+            doc.settle_after_step();
+        }
+        assert!(!doc.journal.can_undo());
+        assert!(doc.dirty.is_set(), "the first edit is still in the document");
     }
 
     #[test]

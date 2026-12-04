@@ -749,16 +749,29 @@ fn scan_folder_direct_entries(
     names: &TagNameIndex,
 ) -> Result<Vec<TagEntry>> {
     let mut entries = Vec::new();
+    // One file gone, not ours to read or held open by a kit tool is passed
+    // over, as the subtree scan and the refresh do; it used to fail the
+    // whole folder's expansion.
     for item in
         std::fs::read_dir(folder).with_context(|| format!("failed to read {}", folder.display()))?
     {
-        let item = item?;
-        if !item.file_type()?.is_file() {
-            continue;
+        let item = match item {
+            Ok(item) => item,
+            Err(error) if skippable_io_error(&error) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        match item.file_type() {
+            Ok(kind) if kind.is_file() => {}
+            Ok(_) => continue,
+            Err(error) if skippable_io_error(&error) => continue,
+            Err(error) => return Err(error.into()),
         }
         let path = item.path();
-        let Some(group_tag) = probe_tag_group(&path)? else {
-            continue;
+        let group_tag = match probe_tag_group(&path) {
+            Ok(Some(group_tag)) => group_tag,
+            Ok(None) => continue,
+            Err(error) if skippable_file_error(&error) => continue,
+            Err(error) => return Err(error),
         };
         let rel = path.strip_prefix(root).unwrap_or(path.as_path());
         let group_name = names.name_for(group_tag).map(str::to_owned);
@@ -774,7 +787,9 @@ fn scan_folder_direct_entries(
     Ok(entries)
 }
 
-fn probe_tag_group(path: &Path) -> Result<Option<u32>> {
+/// The group a file's header names, or `None` when it is not a tag. Reads
+/// the first 64 bytes only.
+pub fn probe_tag_group(path: &Path) -> Result<Option<u32>> {
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
     if len < 64 {
@@ -1040,6 +1055,37 @@ mod tests {
             // ERROR_INVALID_HANDLE is not a reason to skip.
             assert!(!skippable_io_error(&Error::from_raw_os_error(6)));
         }
+    }
+
+    /// A file the user may not read is left out of one folder's listing,
+    /// which finishes with the rest instead of failing the expansion.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_skipped_by_a_folder_listing() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "baboon-unreadable-listing-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let mut header = [0u8; 64];
+        header[48..52].copy_from_slice(b"weap");
+        header[60..64].copy_from_slice(b"BLAM");
+        fs::write(root.join("free.weapon"), header).unwrap();
+        let locked = root.join("locked.weapon");
+        fs::write(&locked, header).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&locked).is_ok() {
+            // Running with privileges that read it anyway: nothing to test.
+            eprintln!("skipping: the locked file is still readable here");
+        } else {
+            let entries = scan_folder_direct_entries(&root, &root, &TagNameIndex::default())
+                .expect("the listing finishes");
+            assert_eq!(entries.len(), 1);
+        }
+        let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o644));
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A tag another program holds open without sharing (a kit tool saving
@@ -1361,11 +1407,12 @@ mod tests {
         assert_eq!(refresh.entries.len(), 1);
     }
 
-    /// A one-row upsert must leave the index exactly as a full rewrite of the
-    /// new entry set would, fingerprint included, so the next refresh finds
-    /// nothing to do.
+    /// A one-row upsert leaves the index's entries as a full rewrite of the
+    /// new entry set would, but without fingerprints: it writes no references,
+    /// so the next refresh has to read those tags. With a current fingerprint
+    /// the refresh reused them and their references were never indexed.
     #[test]
-    fn entry_index_upsert_matches_a_full_rewrite() {
+    fn entry_index_upsert_matches_a_full_rewrite_and_leaves_the_tags_to_the_refresh() {
         let root = temp_dir("index_upsert");
         let game = unique_game("index_upsert");
         let rewrite_game = unique_game("index_upsert_rewrite");
@@ -1407,8 +1454,12 @@ mod tests {
         };
         assert_eq!(upserted.len(), 2);
         assert_eq!(paths(&upserted), paths(&rewritten));
-        assert!(!refresh.changed);
-        assert_eq!((refresh.added, refresh.updated, refresh.removed), (0, 0, 0));
+        assert_eq!((refresh.added, refresh.updated, refresh.removed), (0, 2, 0));
+        let mut touched: Vec<String> = refresh.touched.iter().map(|entry| entry.key.clone()).collect();
+        touched.sort();
+        let mut keys: Vec<String> = after.iter().map(|entry| entry.key.clone()).collect();
+        keys.sort();
+        assert_eq!(touched, keys, "every upserted tag is read by the refresh");
     }
 
     fn loose_source(
@@ -1544,7 +1595,10 @@ mod tests {
         assert!(replaced_in_place, "a replaced entry keeps its slot, once");
         let keys = |entries: &[TagEntry]| entries.iter().map(|e| e.key.clone()).collect::<Vec<_>>();
         assert_eq!(keys(&indexed), keys(&rewritten));
-        assert!(!refresh.changed, "the index already matches the disk");
+        // An upserted row carries no fingerprint, so the refresh reads those
+        // tags (their references) again; it finds nothing to add or remove.
+        assert!(refresh.updated > 0, "the upserted tags are read again");
+        assert_eq!((refresh.added, refresh.removed), (0, 0), "the index already lists the disk");
     }
 
     /// Expanding a folder again after its tree was rebuilt reuses the entries

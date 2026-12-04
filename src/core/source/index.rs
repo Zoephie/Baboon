@@ -78,13 +78,28 @@ pub fn save_entry_index(game: &str, root: &Path, entries: &[TagEntry]) -> Result
 ///
 /// This is what a single-file change on the UI thread should call —
 /// [`save_entry_index`] rewrites every row and stats every tag file.
+///
+/// The row is written without a fingerprint. No references are written with
+/// it, and a current fingerprint would tell the next refresh the tag is up to
+/// date, so its references would never be read. Without one the refresh
+/// probes the file, reads its references and records both together.
 pub fn upsert_entry_index_row(game: &str, root: &Path, entry: &TagEntry) -> Result<bool> {
     let conn = open_index_db()?;
     let Some(source_id) = source_id(&conn, game, root)? else {
         return Ok(false);
     };
-    upsert_entry_row(&conn, source_id, root, entry)?;
+    upsert_entry_row(&conn, source_id, root, entry, RowFingerprint::Unknown)?;
     Ok(true)
+}
+
+/// What an `entries` row records for its file's fingerprint.
+#[derive(Clone, Copy)]
+enum RowFingerprint {
+    /// The file as it is now: the row is written with its references, or is
+    /// part of a complete index.
+    Current,
+    /// None, so the next refresh treats the tag as changed and reads it.
+    Unknown,
 }
 
 /// Record one tag's index row and its references together, in one
@@ -110,7 +125,7 @@ pub fn upsert_entry_with_dependencies(
     let tx = conn
         .transaction()
         .context("begin entry and dependency transaction")?;
-    upsert_entry_row(&tx, source_id, root, entry)?;
+    upsert_entry_row(&tx, source_id, root, entry, RowFingerprint::Current)?;
     if let Some(references) = references {
         replace_tag_dependencies(&tx, source_id, &entry.key, Some(references))?;
     }
@@ -154,7 +169,7 @@ pub fn patch_refactor_indexes(
     // Insert new keys first: deleting the sole old key must not make the
     // reference writer mistake a one-tag rename for an absent index.
     for entry in changed.iter().filter(|entry| index.contains_tag(&entry.key)) {
-        upsert_entry_row(&tx, source_id, root, entry)?;
+        upsert_entry_row(&tx, source_id, root, entry, RowFingerprint::Current)?;
         replace_tag_dependencies(&tx, source_id, &entry.key, Some(index.dependencies_of(&entry.key)))?;
     }
     for entry in changed.iter().filter(|entry| !index.contains_tag(&entry.key)) {
@@ -202,7 +217,7 @@ impl EntryIndexWriter {
             .conn
             .transaction()
             .context("begin entry and dependency transaction")?;
-        upsert_entry_row(&tx, self.source_id, root, entry)?;
+        upsert_entry_row(&tx, self.source_id, root, entry, RowFingerprint::Current)?;
         if let Some(references) = references {
             replace_tag_dependencies(&tx, self.source_id, &entry.key, Some(references))?;
         }
@@ -230,6 +245,7 @@ fn upsert_entry_row(
     source_id: i64,
     root: &Path,
     entry: &TagEntry,
+    fingerprint: RowFingerprint,
 ) -> Result<()> {
     let mut upsert = conn
         .prepare(
@@ -247,7 +263,7 @@ fn upsert_entry_row(
                 modified_nanos = excluded.modified_nanos",
         )
         .context("prepare entry index upsert")?;
-    execute_entry_row(&mut upsert, source_id, root, entry).context("upsert entry index row")?;
+    execute_entry_row(&mut upsert, source_id, root, entry, fingerprint).context("upsert entry index row")?;
     Ok(())
 }
 
@@ -373,6 +389,7 @@ fn execute_entry_row(
     source_id: i64,
     root: &Path,
     entry: &TagEntry,
+    fingerprint: RowFingerprint,
 ) -> rusqlite::Result<usize> {
     #[cfg(test)]
     ENTRY_INDEX_WRITES.with(|writes| {
@@ -381,7 +398,12 @@ fn execute_entry_row(
     let rel_path = entry_relative_path(root, entry)
         .map(|path| path_to_display(&path))
         .unwrap_or_default();
-    let fingerprint = entry_file_path(entry).and_then(|path| file_fingerprint(path).ok().flatten());
+    let fingerprint = match fingerprint {
+        RowFingerprint::Current => {
+            entry_file_path(entry).and_then(|path| file_fingerprint(path).ok().flatten())
+        }
+        RowFingerprint::Unknown => None,
+    };
     statement.execute(params![
         source_id,
         &entry.key,
@@ -697,15 +719,35 @@ fn refresh_entry_index_from_cache_with_progress(
             .map(|(_, entry)| entry.key.clone()),
     );
     let removed = removed_keys.len() - before;
+    // A cached file entry not under `root` as spelled (the same kit opened
+    // through a symlink, `/var` for `/private/var`, or another letter case
+    // on Windows) shares this index source but is never matched above. Its
+    // file is probed again under this spelling, so the old row goes; left,
+    // it stayed in the database for good and listed every tag twice.
+    removed_keys.extend(
+        cached_entries
+            .iter()
+            .filter(|entry| entry_file_path(entry).is_some() && entry_relative_path(root, entry).is_none())
+            .map(|entry| entry.key.clone()),
+    );
     entries.sort_by_cached_key(|entry| natural_key(&entry.display_path));
+    // Compared as sets: the database returns its rows in SQLite's NOCASE
+    // order, which disagrees with `natural_key` wherever a `\` meets a lower
+    // byte, so a positional comparison reported a change on every refresh of
+    // an unchanged kit.
     let changed = added > 0
         || updated > 0
         || removed > 0
         || entries.len() != cached_entries.len()
-        || entries
-            .iter()
-            .zip(cached_entries.iter())
-            .any(|(a, b)| a.key != b.key || a.group_tag != b.group_tag);
+        || {
+            let cached: HashMap<&str, u32> = cached_entries
+                .iter()
+                .map(|entry| (entry.key.as_str(), entry.group_tag))
+                .collect();
+            entries
+                .iter()
+                .any(|entry| cached.get(entry.key.as_str()) != Some(&entry.group_tag))
+        };
 
     Ok(EntryIndexRefresh {
         entries,
@@ -940,7 +982,7 @@ fn save_entry_index_to_db(game: &str, root: &Path, entries: &[TagEntry]) -> Resu
             )
             .context("prepare entry index insert")?;
         for entry in entries {
-            execute_entry_row(&mut insert, source_id, root, entry)
+            execute_entry_row(&mut insert, source_id, root, entry, RowFingerprint::Current)
                 .context("insert entry index row")?;
         }
     }
@@ -1573,5 +1615,95 @@ mod tests {
             "the old spelling's row and references are dropped"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn halo3_names() -> crate::core::format::TagNameIndex {
+        crate::core::format::TagNameIndex::load_game(
+            &crate::core::bundled::locate_definitions_root(),
+            crate::core::game::GameId::Halo3,
+        )
+        .unwrap()
+    }
+
+    fn write_render_model(path: &Path) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        blam_tags::TagFile::new(
+            crate::core::bundled::locate_definitions_root()
+                .join("halo3_mcc")
+                .join("render_model.json"),
+        )
+        .unwrap()
+        .write(path)
+        .unwrap();
+    }
+
+    /// The database hands rows back in NOCASE order, which puts
+    /// `objects\a.render_model` and `objects\a\b.render_model` the other way
+    /// round from `natural_key`. Compared by position, an unchanged kit was
+    /// reported changed on every refresh.
+    #[test]
+    fn an_unchanged_kit_in_another_order_is_not_changed() {
+        let names = halo3_names();
+        let root = scratch("order-unchanged");
+        let first = root.join("objects").join("a.render_model");
+        let second = root.join("objects").join("a").join("b.render_model");
+        write_render_model(&first);
+        write_render_model(&second);
+        let mut cached: Vec<TagEntry> = [&first, &second]
+            .into_iter()
+            .map(|path| loose_file_entry(&root, path, &names).unwrap().expect("a tag"))
+            .collect();
+        let fingerprints: HashMap<String, EntryFingerprint> = [&first, &second]
+            .into_iter()
+            .map(|path| {
+                (
+                    normalize_rel_path(path.strip_prefix(&root).unwrap()),
+                    file_fingerprint(path).unwrap().unwrap(),
+                )
+            })
+            .collect();
+        for _ in 0..2 {
+            let refreshed = refresh_entry_index_from_cache_with_progress(
+                &root,
+                &names,
+                &cached,
+                &fingerprints,
+                &|_| Ok(()),
+            )
+            .unwrap();
+            assert!(!refreshed.changed, "the same files in another order");
+            cached.reverse();
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A cached entry saved under another spelling of the root is dropped
+    /// with its row, rather than kept beside the entry probed under this one.
+    #[test]
+    fn a_cached_entry_under_another_root_spelling_is_removed() {
+        let names = halo3_names();
+        let root = scratch("root-spelling");
+        let path = root.join("objects").join("crate.render_model");
+        write_render_model(&path);
+        let elsewhere = root.with_file_name(format!(
+            "{}-alias",
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        let mut stale = loose_file_entry(&root, &path, &names).unwrap().expect("a tag");
+        let aliased = elsewhere.join("objects").join("crate.render_model");
+        stale.key = file_entry_key(&aliased);
+        stale.location = TagEntryLocation::LooseFile(aliased);
+        let stale_key = stale.key.clone();
+        let refreshed = refresh_entry_index_from_cache_with_progress(
+            &root,
+            &names,
+            &[stale],
+            &HashMap::new(),
+            &|_| Ok(()),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(refreshed.entries.len(), 1);
+        assert!(refreshed.removed_keys.contains(&stale_key), "{:?}", refreshed.removed_keys);
     }
 }

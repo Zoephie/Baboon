@@ -111,14 +111,19 @@ fn split_arguments(text: &str) -> Vec<String> {
     parts
 }
 
-/// The end of the bracket opening at `open`.
+/// The end of the bracket opening at `open`, which must be an opening
+/// bracket: from anywhere else the first closer would take the depth below
+/// zero.
 fn closing(bytes: &[u8], open: usize) -> Option<usize> {
+    if !matches!(bytes.get(open), Some(b'(' | b'[')) {
+        return None;
+    }
     let mut depth = 0usize;
     for (at, byte) in bytes.iter().enumerate().skip(open) {
         match byte {
             b'(' | b'[' => depth += 1,
             b')' | b']' => {
-                depth -= 1;
+                depth = depth.checked_sub(1)?;
                 if depth == 0 {
                     return Some(at);
                 }
@@ -127,6 +132,15 @@ fn closing(bytes: &[u8], open: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// Copy the character starting at byte `at` of `text` to `out` and return
+/// the byte after it. Whole characters, so a non-ASCII byte in kit source is
+/// neither sliced through nor turned into a different character.
+fn copy_char(out: &mut String, text: &str, at: usize) -> usize {
+    let len = text[at..].chars().next().map_or(1, char::len_utf8);
+    out.push_str(&text[at..at + len]);
+    at + len
 }
 
 fn substitute(body: &str, parameters: &[String], arguments: &[String]) -> String {
@@ -148,8 +162,7 @@ fn substitute(body: &str, parameters: &[String], arguments: &[String]) -> String
             out.push_str(&body[at..end]);
             at = end;
         } else {
-            out.push(bytes[at] as char);
-            at += 1;
+            at = copy_char(&mut out, body, at);
         }
     }
     out
@@ -166,8 +179,7 @@ fn expand_macros(text: &str, macros: &HashMap<String, Macro>) -> Result<String, 
                 out.push_str(&text[at..end]);
                 at = end;
             } else {
-                out.push(bytes[at] as char);
-                at += 1;
+                at = copy_char(&mut out, text, at);
             }
             continue;
         }
@@ -340,9 +352,13 @@ fn rewrite_registers(code: &str, constants: &[RegisterConstant]) -> String {
     let mut at = 0;
     while at < bytes.len() {
         if !(bytes[at].is_ascii_alphabetic() || bytes[at] == b'_') {
-            let end = if bytes[at].is_ascii_digit() { word_at(bytes, at) } else { at + 1 };
-            out.push_str(&code[at..end]);
-            at = end;
+            if bytes[at].is_ascii_digit() {
+                let end = word_at(bytes, at);
+                out.push_str(&code[at..end]);
+                at = end;
+            } else {
+                at = copy_char(&mut out, code, at);
+            }
             continue;
         }
         let end = word_at(bytes, at);
@@ -368,7 +384,9 @@ fn rewrite_registers(code: &str, constants: &[RegisterConstant]) -> String {
         let register = format!("{REGISTER_ARRAY}[int({base} + ({inner}))]");
         at = close + 1;
         if constant.boolean {
-            let component = word_at(bytes, at + 1);
+            // The component read after the `]`, if any: `flags[0].y`. The
+            // `]` may be the last byte (`table[flags[0]]` recursing).
+            let component = if bytes.get(at) == Some(&b'.') { word_at(bytes, at + 1) } else { at };
             out.push_str(&format!("({register}{} != 0.0)", &code[at..component]));
             at = component;
         } else {
@@ -420,8 +438,7 @@ fn truncate_to_rgb(code: &str, widths: &HashMap<String, usize>) -> String {
             out.push_str(&value[at..end]);
             at = end;
         } else {
-            out.push(bytes[at] as char);
-            at += 1;
+            at = copy_char(&mut out, value, at);
         }
     }
     format!("{target}={out}")
@@ -443,8 +460,7 @@ fn renamed(code: &str) -> String {
             out.push_str(&code[at..end]);
             at = end;
         } else {
-            out.push(bytes[at] as char);
-            at += 1;
+            at = copy_char(&mut out, code, at);
         }
     }
     out
@@ -735,6 +751,25 @@ mod tests {
         ];
         assert_eq!(rewrite_registers("table[6*(p)-3 + 0].x", &constants), "ce_registers[int(1 + (6*(p)-3 + 0))].x");
         assert_eq!(rewrite_registers("flags[1].y ? a : one.x", &constants), "(ce_registers[int(19 + (1))].y != 0.0) ? a : ce_registers[16].x");
+    }
+
+    /// Shapes of kit source that used to panic: a bool array whose `]` ends
+    /// the text, an array constant not followed by `[`, and a non-ASCII byte.
+    #[test]
+    fn odd_register_shapes_are_rewritten_without_panicking() {
+        let constants = [
+            RegisterConstant { name: "table".to_owned(), base: 1, array: true, boolean: false },
+            RegisterConstant { name: "flags".to_owned(), base: 19, array: true, boolean: true },
+        ];
+        assert_eq!(
+            rewrite_registers("table[flags[0]]", &constants),
+            "ce_registers[int(1 + ((ce_registers[int(19 + (0))] != 0.0)))]"
+        );
+        assert_eq!(rewrite_registers("foo(table)", &constants), "foo(table)");
+        assert_eq!(rewrite_registers("a = é; // ü", &constants), "a = é; // ü");
+        assert_eq!(renamed("x = \"ü\";"), "x = \"ü\";");
+        assert_eq!(closing(b"(a)", 1), None, "not an opening bracket");
+        assert_eq!(closing(b")(", 0), None);
     }
 
     #[test]

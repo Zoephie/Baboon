@@ -75,6 +75,14 @@ impl Baboon {
                         self.search.find.unreadable = unreadable;
                         self.search.find.searching = false;
                         self.search.find.progress = None;
+                    } else if request_id == self.search.find.all_request_id {
+                        // The search this Find is waiting on ended for a kit
+                        // that is no longer the active one. Left as it was, Find
+                        // stayed "in progress" for good and, back on that kit,
+                        // its unchanged signature never started a new search.
+                        self.search.find.searching = false;
+                        self.search.find.progress = None;
+                        self.search.find.all_signature = None;
                     }
                     false
                 }
@@ -96,17 +104,18 @@ impl Baboon {
                     result,
                     recent_path,
                 } => self.handle_source_loaded(kit, result, recent_path, ctx),
-                WorkerMessage::ChimpMounted { stamp, result } => {
-                    self.handle_chimp_mounted(stamp, result, ctx.clone())
+                WorkerMessage::ChimpMounted { stamp, mount, result } => {
+                    self.handle_chimp_mounted(stamp, mount, result, ctx.clone())
                 }
-                WorkerMessage::ChimpTypesIndexed { stamp, index } => {
-                    self.handle_chimp_types_indexed(stamp, index)
+                WorkerMessage::ChimpTypesIndexed { stamp, mount, index } => {
+                    self.handle_chimp_types_indexed(stamp, mount, index)
                 }
                 WorkerMessage::ChimpReferrersScanned {
                     stamp,
+                    mount,
                     package,
                     scan,
-                } => self.handle_chimp_referrers_scanned(stamp, package, scan),
+                } => self.handle_chimp_referrers_scanned(stamp, mount, package, scan),
                 WorkerMessage::ChimpModBuilt {
                     kit,
                     output,
@@ -132,9 +141,10 @@ impl Baboon {
                 }
                 WorkerMessage::ChimpPackageLoaded {
                     stamp,
+                    mount,
                     package,
                     result,
-                } => self.handle_chimp_package_loaded(stamp, package, result),
+                } => self.handle_chimp_package_loaded(stamp, mount, package, result),
                 WorkerMessage::TagLoaded { kit, epoch, key, result } => {
                     if self.model.resolve_kit(kit).is_some_and(|index| self.model.kits[index].tag_load_epoch == epoch) {
                         self.handle_tag_loaded(kit, key, result)
@@ -173,6 +183,12 @@ impl Baboon {
                     lease,
                     result,
                 } => self.handle_container_rename_finished(stamp, lease, result, ctx),
+                WorkerMessage::ModReviewDiffed {
+                    kit,
+                    identity,
+                    digest,
+                    diff,
+                } => self.handle_mod_review_diffed(kit, identity, digest, *diff),
                 WorkerMessage::InPlaceOverwriteFinished {
                     job,
                     lease,
@@ -185,10 +201,11 @@ impl Baboon {
                 } => self.handle_container_delete_finished(stamp, lease, result),
                 WorkerMessage::ChimpLevelProgress {
                     kit,
+                    job,
                     phase,
                     done,
                     total,
-                } => self.handle_chimp_level_progress(kit, phase, done, total),
+                } => self.handle_chimp_level_progress(kit, job, phase, done, total),
                 WorkerMessage::ContainerDumpProgress { stamp, done, total } => {
                     self.handle_container_dump_progress(stamp, done, total)
                 }
@@ -199,8 +216,8 @@ impl Baboon {
                 WorkerMessage::ChimpLevelExportFinished { job, result } => {
                     self.handle_chimp_level_export_finished(job, result)
                 }
-                WorkerMessage::PokePreflightFinished { kit, key, result } => {
-                    self.handle_poke_preflight(kit, key, result);
+                WorkerMessage::PokePreflightFinished { kit, key, preflight, result } => {
+                    self.handle_poke_preflight(kit, key, preflight, result);
                     false
                 }
                 WorkerMessage::PokeWriteFinished { kit, key, result } => {

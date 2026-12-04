@@ -518,6 +518,17 @@ pub(in crate::app) fn is_render_method_group(group_tag: u32, game: Option<GameId
 }
 
 impl Kit {
+    /// Whether `holder` holds a document with no unsaved edits: one that
+    /// [`KitMut::release_clean_documents_held_by`] would let go of. A holder
+    /// whose held documents are all dirty has nothing to release, so asking
+    /// every frame would only keep the app repainting.
+    pub(in crate::app) fn holds_clean_document_for(&self, holder: &str) -> bool {
+        self.held_documents.iter().any(|(key, holders)| {
+            holders.contains(holder)
+                && !self.parsed_tags.get(key.as_str()).is_some_and(|doc| doc.dirty.is_set())
+        })
+    }
+
     /// Set one tag's references in the loaded reference index, or with `None`
     /// drop the tag from it. Every change made during a session goes through
     /// here, so a rebuild running at the time can be told about it.
@@ -737,6 +748,30 @@ mod tests {
     use std::path::PathBuf;
     use super::EditingKitProfileIdentity;
     use super::{Kit, KitId, TagDocument, active_after_removal, kit_has_dirty_documents};
+
+    /// A closed Materials card asked to release its held documents every
+    /// frame, even when all of them were dirty and none could go, which kept
+    /// the app repainting for good. Only a clean held document is releasable.
+    #[test]
+    fn only_a_clean_held_document_is_worth_releasing() {
+        let mut kit = Kit::empty(KitId(0), Default::default());
+        let tag = || TagFile::new(test_definition_path("halo3_mcc/shader.json")).unwrap();
+        let mut dirty = TagDocument::clean(tag());
+        dirty.dirty.touch();
+        kit.parsed_tags.insert("file:a.shader".to_owned(), dirty);
+        kit.held_documents
+            .entry("file:a.shader".to_owned())
+            .or_default()
+            .insert("file:m.render_model".to_owned());
+        assert!(!kit.holds_clean_document_for("file:m.render_model"));
+        kit.parsed_tags.insert("file:b.shader".to_owned(), TagDocument::clean(tag()));
+        kit.held_documents
+            .entry("file:b.shader".to_owned())
+            .or_default()
+            .insert("file:m.render_model".to_owned());
+        assert!(kit.holds_clean_document_for("file:m.render_model"));
+        assert!(!kit.holds_clean_document_for("file:other.render_model"));
+    }
 
     fn kit_holding(location: TagEntryLocation, endian: blam_tags::Endian) -> Kit {
         let mut tag = TagFile::new(test_definition_path("halo4_mcc/camera_track.json")).unwrap();

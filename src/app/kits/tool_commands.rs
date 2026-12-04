@@ -2,6 +2,7 @@
 //! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 
 use super::*;
+use super::kit_tool_options::crt_quoted;
 
 #[derive(Clone, Debug)]
 pub(in crate::app) struct ToolCommand {
@@ -137,7 +138,14 @@ pub(in crate::app) fn tool_command_preview(
         if value.is_empty() {
             continue;
         }
-        parts.push(value);
+        // This line is what runs, and the C runtime splits an argument at
+        // spaces, so a value holding one (a path outside the kit, a folder
+        // name with a space) is quoted to stay one argument.
+        if value.chars().any(char::is_whitespace) && !value.starts_with('"') {
+            parts.push(crt_quoted(&value));
+        } else {
+            parts.push(value);
+        }
     }
     parts.join(" ")
 }
@@ -159,10 +167,23 @@ pub(in crate::app) fn effective_arg_value(
 ) -> String {
     let key = tool_arg_key("", arg);
     let value = values.get(&key).map(String::as_str).unwrap_or("").trim();
-    if value.is_empty() && arg.kind == ToolCommandArgKind::Enum {
-        return arg.values.first().cloned().unwrap_or_default();
+    if value.is_empty() {
+        return default_arg_value(arg);
     }
     value.to_owned()
+}
+
+/// What an argument holds before anything is picked: a required enum starts
+/// on its first value, and everything else, an optional enum included, starts
+/// empty so it is left off the command. An optional enum used to default to
+/// its first value too, which passed flags like `skip-coarse-optimization`
+/// that the user never chose.
+pub(in crate::app) fn default_arg_value(arg: &ToolCommandArg) -> String {
+    if arg.required && arg.kind == ToolCommandArgKind::Enum {
+        arg.values.first().cloned().unwrap_or_default()
+    } else {
+        String::new()
+    }
 }
 
 pub(in crate::app) fn tool_arg_key(command_name: &str, arg: &ToolCommandArg) -> String {
@@ -207,6 +228,63 @@ mod tests {
         assert_eq!(state.values.len(), 1, "kept while the kit stays");
         state.follow_kit(KitId(1));
         assert!(state.values.is_empty());
+    }
+
+    fn arg(name: &str, kind: ToolCommandArgKind, required: bool, values: &[&str]) -> ToolCommandArg {
+        ToolCommandArg {
+            name: name.to_owned(),
+            kind,
+            description: String::new(),
+            required,
+            values: values.iter().map(|value| (*value).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn an_optional_enum_left_empty_is_left_off_the_command() {
+        let command = ToolCommand {
+            name: "bulk-import-model-folder".to_owned(),
+            category: "Models".to_owned(),
+            description: String::new(),
+            example: String::new(),
+            args: vec![
+                arg("source-directory", ToolCommandArgKind::PathData, true, &[]),
+                arg("skip-coarse-optimization|-s", ToolCommandArgKind::Enum, false, &["skip-coarse-optimization"]),
+                arg("platform", ToolCommandArgKind::Enum, true, &["pc"]),
+            ],
+        };
+        let mut values = HashMap::new();
+        values.insert("source-directory".to_owned(), "objects\\a".to_owned());
+        assert_eq!(
+            tool_command_preview(&command, &values),
+            "tool bulk-import-model-folder objects\\a pc"
+        );
+        values.insert(
+            "skip-coarse-optimization|-s".to_owned(),
+            "skip-coarse-optimization".to_owned(),
+        );
+        assert_eq!(
+            tool_command_preview(&command, &values),
+            "tool bulk-import-model-folder objects\\a skip-coarse-optimization pc"
+        );
+    }
+
+    #[test]
+    fn a_value_with_a_space_is_quoted_to_stay_one_argument() {
+        let command = ToolCommand {
+            name: "bitmaps".to_owned(),
+            category: "Bitmaps".to_owned(),
+            description: String::new(),
+            example: String::new(),
+            args: vec![arg("source-directory", ToolCommandArgKind::PathData, true, &[])],
+        };
+        let mut values = HashMap::new();
+        values.insert("source-directory".to_owned(), "levels\\my map\\".to_owned());
+        // The trailing backslash is doubled so it does not escape the quote.
+        assert_eq!(
+            tool_command_preview(&command, &values),
+            "tool bitmaps \"levels\\my map\\\\\""
+        );
     }
 
     #[test]

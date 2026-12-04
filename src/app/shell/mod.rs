@@ -114,6 +114,12 @@ pub(in crate::app) struct ShellFeature {
     pub(in crate::app) last_pixels_per_point: f32,
     /// When the per-frame prefs check next runs (egui time).
     pub(in crate::app) prefs_next_check_at: f64,
+    /// Setup has not been finished, whether or not the wizard is showing (a
+    /// launch with startup arguments suppresses it). Every automatic prefs
+    /// write then records setup as unfinished, and none is made before a
+    /// storage location is chosen, so quitting or launching with a kit flag
+    /// cannot skip setup for good.
+    pub(in crate::app) first_run_pending: bool,
 }
 
 /// Game and editing-kit artwork, each loaded the first time it is drawn.

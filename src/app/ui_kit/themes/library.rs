@@ -236,6 +236,33 @@ impl ThemeLibrary {
         self.themes.get(id)
     }
 
+    /// The files of `id`'s `extends` chain that the folder holds, child
+    /// first, as far as the chain can be followed: up to a built-in, a
+    /// missing or unparseable theme (whose file is included), or a loop. A
+    /// theme that fails to resolve usually fails in a parent, so this is what
+    /// has to be watched for the fix.
+    pub(in crate::app) fn chain_files(&self, id: &str) -> Vec<PathBuf> {
+        let mut files: Vec<PathBuf> = Vec::new();
+        let mut current = id.to_owned();
+        while files.len() <= MOST_CHAIN_LINKS {
+            let Some(listed) = self.themes.get(current.as_str()) else {
+                break;
+            };
+            if files.contains(&listed.path) {
+                break;
+            }
+            files.push(listed.path.clone());
+            match &listed.parsed {
+                Ok((file, _)) => match &file.extends {
+                    Some(parent) => current = parent.clone(),
+                    None => break,
+                },
+                Err(_) => break,
+            }
+        }
+        files
+    }
+
     /// The theme `id` resolved, or why it cannot be applied.
     pub(in crate::app) fn resolve(&self, id: &str) -> Result<Resolved, Report> {
         self.resolve_with_renames(id, RENAMES)

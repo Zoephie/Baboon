@@ -372,6 +372,10 @@ pub(crate) struct WindowStateTracker {
     last_persisted: Option<PersistedWindowState>,
     dirty_since: Option<Instant>,
     last_write: Instant,
+    /// After a failed write (a read-only config folder, a full disk), no
+    /// automatic write is tried before this instant, so a lasting failure is
+    /// not retried on every frame.
+    retry_after: Option<Instant>,
     startup_mode_pending: Option<(WindowMode, u8)>,
 }
 
@@ -399,6 +403,7 @@ impl WindowStateTracker {
             last_persisted: state,
             dirty_since: None,
             last_write: Instant::now(),
+            retry_after: None,
             startup_mode_pending,
         }
     }
@@ -463,7 +468,11 @@ impl WindowStateTracker {
         let now = Instant::now();
         let mode_changed = previous_mode.is_some_and(|previous| previous != mode);
         let dirty_since = *self.dirty_since.get_or_insert(now);
-        if mode_changed
+        if let Some(retry_after) = self.retry_after
+            && retry_after > now
+        {
+            ctx.request_repaint_after(retry_after - now);
+        } else if mode_changed
             || now.duration_since(dirty_since) >= SETTLE_DELAY
             || now.duration_since(self.last_write) >= CONTINUOUS_SAVE_INTERVAL
         {
@@ -495,10 +504,19 @@ impl WindowStateTracker {
         let (Some(path), Some(current)) = (&self.path, &self.current) else {
             return;
         };
-        if write_state_atomic(path, current).is_ok() {
-            self.last_persisted = Some(current.clone());
-            self.dirty_since = None;
-            self.last_write = Instant::now();
+        match write_state_atomic(path, current) {
+            Ok(()) => {
+                self.last_persisted = Some(current.clone());
+                self.dirty_since = None;
+                self.last_write = Instant::now();
+                self.retry_after = None;
+            }
+            Err(error) => {
+                if self.retry_after.is_none() {
+                    eprintln!("Window state not saved to {}: {error}", path.display());
+                }
+                self.retry_after = Some(Instant::now() + CONTINUOUS_SAVE_INTERVAL);
+            }
         }
     }
 }
@@ -1049,6 +1067,34 @@ mod tests {
         assert_eq!(tracker.current.as_ref().unwrap().normal, initial_normal);
         tracker.record_observation(WindowMode::Normal, Some(changed_normal.clone()));
         assert_eq!(tracker.current.as_ref().unwrap().normal, changed_normal);
+    }
+
+    #[test]
+    fn a_failed_write_backs_off_instead_of_retrying_every_frame() {
+        let temp = std::env::temp_dir().join(format!(
+            "baboon-window-state-blocked-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&temp).unwrap();
+        // A file where the folder should be makes every write fail.
+        let blocker = temp.join("not-a-folder");
+        fs::write(&blocker, "x").unwrap();
+        let path = blocker.join("window-state.json");
+        let saved = state(WindowMode::Normal, [120.0, 80.0], [1000.0, 700.0]);
+        let mut tracker = WindowStateTracker::new(Some(path), vec![primary_monitor()], None);
+        tracker.current = Some(saved);
+
+        let before = Instant::now();
+        tracker.persist_now();
+        let _ = fs::remove_dir_all(&temp);
+        assert!(tracker.last_persisted.is_none());
+        assert!(
+            tracker
+                .retry_after
+                .is_some_and(|retry| retry >= before + CONTINUOUS_SAVE_INTERVAL),
+            "the next automatic write waits out the continuous interval"
+        );
     }
 
     #[test]

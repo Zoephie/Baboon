@@ -55,9 +55,32 @@ pub(in crate::app) fn pressed_shortcuts(ctx: &egui::Context) -> Vec<AppAction> {
     SHORTCUTS
         .iter()
         .filter(|(modifiers, key, _)| !(typing && is_text_undo_key(*modifiers, *key)))
-        .filter(|(modifiers, key, _)| ctx.input_mut(|input| input.consume_key(*modifiers, *key)))
+        .filter(|(modifiers, key, _)| {
+            ctx.input_mut(|input| {
+                // egui ignores an extra Alt when matching, but on Windows AltGr
+                // arrives as Ctrl+Alt: on layouts that type letters with it
+                // (Polish AltGr+Z is ż, AltGr+S is ś) typing that letter would
+                // undo or save the tag. A press with Alt the pattern lacks is
+                // left to the text it types.
+                if !modifiers.alt && alt_press_of(input, *key) {
+                    return false;
+                }
+                input.consume_key(*modifiers, *key)
+            })
+        })
         .map(|(_, _, action)| action())
         .collect()
+}
+
+/// Whether this frame holds a press of `key` with Alt down.
+fn alt_press_of(input: &egui::InputState, key: egui::Key) -> bool {
+    input.events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::Key { key: event_key, pressed: true, modifiers, .. }
+                if *event_key == key && modifiers.alt
+        )
+    })
 }
 
 /// The keys a text box answers with its own undo and redo.
@@ -142,6 +165,16 @@ pub(in crate::app) enum AppAction {
 }
 
 impl Baboon {
+    /// Open Find, or Replace with `replace`, on what is focused. The one way
+    /// both the shortcut and the menu open it: the context is read first, so
+    /// Replace's default scope sees the string rows selected now. The
+    /// shortcut once set the mode first, against the previous context, and
+    /// Ctrl+H lost the "Selected rows" default.
+    pub(in crate::app) fn open_find_with_mode(&mut self, replace: bool, ctx: &egui::Context) {
+        self.open_find_in_context(ctx);
+        self.set_find_mode(replace, ctx);
+    }
+
     pub(in crate::app) fn apply_app_action(&mut self, action: AppAction, ctx: &egui::Context) {
         let active = self.model.active;
         match action {
@@ -171,14 +204,8 @@ impl Baboon {
                     self.open_new_tag_dialog();
                 }
             }
-            AppAction::OpenFind => {
-                self.set_find_mode(false, ctx);
-                self.open_find_in_context(ctx);
-            }
-            AppAction::OpenReplace => {
-                self.open_find_in_context(ctx);
-                self.set_find_mode(true, ctx);
-            }
+            AppAction::OpenFind => self.open_find_with_mode(false, ctx),
+            AppAction::OpenReplace => self.open_find_with_mode(true, ctx),
             AppAction::PortTags => self.open_port_tags_dialog(None),
             AppAction::ImportTags => {
                 if self.model.current_source_is_container() {
@@ -315,6 +342,18 @@ mod tests {
         let mut actions = Vec::new();
         let _ = crate::app::run_ui_test(&ctx, input, |ui| actions = pressed_shortcuts(ui.ctx()));
         actions
+    }
+
+    /// AltGr arrives as Ctrl+Alt on Windows, and egui ignores the extra Alt:
+    /// AltGr+Z (ż on a Polish layout) used to undo the tag's last edit.
+    #[test]
+    fn an_altgr_letter_is_not_a_shortcut() {
+        let altgr = egui::Modifiers::CTRL
+            .plus(egui::Modifiers::COMMAND)
+            .plus(egui::Modifiers::ALT);
+        assert!(pressed(altgr, egui::Key::Z).is_empty());
+        assert!(pressed(altgr, egui::Key::S).is_empty());
+        assert!(pressed(altgr.plus(egui::Modifiers::SHIFT), egui::Key::Z).is_empty());
     }
 
     /// Ctrl+Shift+Z redoes. egui matches a Ctrl+Z pattern against it too, and

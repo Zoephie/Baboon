@@ -49,6 +49,11 @@ pub(super) fn load_gui_prefs() -> GuiPrefs {
         return GuiPrefs::default();
     };
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        let path = [prefs_path(), legacy_prefs_path()]
+            .into_iter()
+            .find(|path| path.exists())
+            .unwrap_or_else(prefs_path);
+        set_aside_unreadable_prefs(&path);
         return GuiPrefs::default();
     };
     let prefs = prefs_from_value(&value);
@@ -59,6 +64,27 @@ pub(super) fn load_gui_prefs() -> GuiPrefs {
         eprintln!("Could not save editing-kit migration: {error}");
     }
     prefs
+}
+
+/// Move a preferences file that cannot be parsed aside, kept, before Baboon
+/// carries on with defaults. The defaults differ from what is stored, so the
+/// next automatic save replaced the file within a second: every kit profile,
+/// favourite, shortcut and theme choice gone, with nothing left to recover.
+fn set_aside_unreadable_prefs(path: &Path) -> Option<PathBuf> {
+    match crate::core::keywords::set_aside(path) {
+        Ok(kept) => {
+            eprintln!(
+                "Preferences in {} could not be read; kept as {} and defaults used",
+                path.display(),
+                kept.display()
+            );
+            Some(kept)
+        }
+        Err(error) => {
+            eprintln!("Preferences in {} could not be read or moved aside: {error}", path.display());
+            None
+        }
+    }
 }
 
 /// The stored preferences with editing kits in their current form, when that
@@ -1082,11 +1108,17 @@ impl Baboon {
 
     /// Write prefs if they changed; whether a write failed.
     pub(in crate::app) fn try_persist_prefs(&mut self) -> bool {
+        let Some(first_run_complete) = automatic_prefs_write(
+            self.shell.first_run_pending,
+            crate::core::storage::active_mode(),
+        ) else {
+            return false;
+        };
         let prefs = self.current_prefs();
         if prefs == self.saved_prefs && self.kit_tools.terminal_open_games == self.kit_tools.saved_terminal_open_games {
             return false;
         }
-        match save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, true) {
+        match save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, first_run_complete) {
             Ok(()) => {
                 self.saved_prefs = prefs;
                 self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
@@ -1120,6 +1152,22 @@ impl Baboon {
             } else {
                 CHECK_INTERVAL
             };
+    }
+}
+
+/// Whether an automatic prefs write (the throttled check, the flush on exit)
+/// may run, and if so the `first_run_complete` it records. While setup is
+/// unfinished it records `false`, and before a storage location is chosen it
+/// writes nothing: the file would land in the Installed folder by default,
+/// and its presence there would skip the Storage page on the next launch.
+fn automatic_prefs_write(
+    first_run_pending: bool,
+    storage: Option<crate::core::storage::StorageMode>,
+) -> Option<bool> {
+    match (first_run_pending, storage) {
+        (false, _) => Some(true),
+        (true, None) => None,
+        (true, Some(_)) => Some(false),
     }
 }
 
@@ -2197,6 +2245,33 @@ mod tests {
         );
         let pane = app.views[kit].browser.folder_browsers.values().next().expect("a folder browser");
         assert_eq!(pane.search_scope, scope);
+    }
+
+    /// Quitting during setup, or launching with a kit flag that hides the
+    /// wizard, used to write `first_run_complete: true`, and to the Installed
+    /// folder when no storage had been chosen, skipping setup for good.
+    #[test]
+    fn an_automatic_prefs_write_never_finishes_setup() {
+        use crate::core::storage::StorageMode;
+        assert_eq!(automatic_prefs_write(false, None), Some(true));
+        assert_eq!(automatic_prefs_write(false, Some(StorageMode::Portable)), Some(true));
+        assert_eq!(automatic_prefs_write(true, None), None, "no storage chosen: nothing written");
+        assert_eq!(automatic_prefs_write(true, Some(StorageMode::Installed)), Some(false));
+    }
+
+    /// An unparseable prefs file is kept beside itself before defaults are
+    /// used, so the next save cannot destroy what it held.
+    #[test]
+    fn unreadable_prefs_are_kept_aside_before_defaults_are_saved() {
+        let dir = crate::core::test_kits::unique_temp_dir("baboon-prefs-unreadable");
+        let path = dir.join("prefs.json");
+        std::fs::write(&path, "{").unwrap();
+        let kept = set_aside_unreadable_prefs(&path);
+        let kept_text = kept.as_ref().and_then(|kept| std::fs::read_to_string(kept).ok());
+        let original_gone = !path.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept_text.as_deref(), Some("{"), "the original bytes are kept");
+        assert!(original_gone, "a fresh prefs.json can be written in its place");
     }
 
     /// The per-frame prefs check runs at most once a second. It ran every

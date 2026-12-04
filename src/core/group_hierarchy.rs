@@ -153,6 +153,11 @@ impl GroupHierarchy {
 }
 
 /// The game's group hierarchy, read once per definitions folder and game.
+///
+/// Without a definitions folder (a Campaign Evolved mount or a monolithic
+/// cache names none) the bundled definitions answer. An empty hierarchy there
+/// made a reference that allows `obje` or `unit` accept only that abstract
+/// parent group, and none of its descendants.
 pub(crate) fn group_hierarchy(
     definitions_root: Option<&Path>,
     game: Option<GameId>,
@@ -160,8 +165,11 @@ pub(crate) fn group_hierarchy(
     use std::sync::{Arc, Mutex, OnceLock};
     type Cache = Mutex<HashMap<(std::path::PathBuf, GameId), Arc<GroupHierarchy>>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
-    let (Some(root), Some(game)) = (definitions_root, game) else {
+    let Some(game) = game else {
         return Arc::default();
+    };
+    let Some(root) = definitions_root else {
+        return bundled_group_hierarchy(Some(game));
     };
     let cache = CACHE.get_or_init(Default::default);
     let mut cache = cache
@@ -200,4 +208,19 @@ pub(crate) fn bundled_group_hierarchy(
             )
         })
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A source with no definitions folder still knows a group's descendants,
+    /// so a reference allowing `obje` accepts a weapon.
+    #[test]
+    fn a_source_without_a_definitions_folder_uses_the_bundled_hierarchy() {
+        let object = u32::from_be_bytes(*b"obje");
+        let weapon = u32::from_be_bytes(*b"weap");
+        let expanded = group_hierarchy(None, Some(GameId::Halo3)).expand(&[object]);
+        assert!(expanded.contains(&weapon), "{expanded:?}");
+    }
 }

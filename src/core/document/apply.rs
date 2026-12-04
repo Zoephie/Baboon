@@ -1222,7 +1222,7 @@ fn path_is_within_target_element(
 /// Normalize exact field paths for comparison while retaining concrete block
 /// element subscripts. Rendered paths carry `#ordinal`; hand-authored block ops
 /// often do not, but both resolve to the same field.
-fn path_without_field_ordinals(path: &str) -> String {
+pub(crate) fn path_without_field_ordinals(path: &str) -> String {
     let mut out = String::with_capacity(path.len());
     let mut ordinal = false;
     for ch in path.chars() {

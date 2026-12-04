@@ -4041,6 +4041,7 @@ mod tests {
             tag_files: 2,
             skipped_files: 0,
             detected_game: None,
+            game_is_settled: false,
             stamp: 0,
             included_stamp: None,
             layout: SourceLayout {
@@ -4971,6 +4972,7 @@ mod tests {
                             matches: Default::default(),
                         },
                         shader_switch: None,
+                        opened_at: None,
                         kit,
                     });
                 },
@@ -5666,6 +5668,7 @@ mod tests {
                     h.app.dialogs.open(OverwriteConfirm {
                         kit: active_id(h),
                         key: ce_key(),
+                        dont_ask: false,
                     });
                 },
                 &["Overwrite game files?"],
@@ -5813,7 +5816,9 @@ mod tests {
                         overwrite_acknowledged: false,
                         expanded: HashSet::new(),
                         diffs: HashMap::new(),
+                        diffing: Default::default(),
                         controls_height: 0.0,
+                        existing_cache: None,
                     });
                 },
                 &["Export Mod", "Smoke_P.utoc"],
@@ -6042,6 +6047,8 @@ mod tests {
                         kit: active_id(h),
                         key: ce_key(),
                         state: PokeDialogState::Scanning,
+                        dont_ask: false,
+                        preflight: 0,
                     });
                 },
                 &["Poke Current Tag"],
@@ -6056,6 +6063,8 @@ mod tests {
                         kit: active_id(h),
                         key: ce_key(),
                         state: PokeDialogState::Error("The smoke process is not running".to_owned()),
+                        dont_ask: false,
+                        preflight: 0,
                     });
                 },
                 &["Poke Current Tag", "The smoke process is not running"],
@@ -6079,6 +6088,7 @@ mod tests {
         ("import.undo_held", "the last import's undo, set aside while a port runs"),
         ("shell.available_update", "data shown in Settings and the status bar"),
         ("shell.last_update_check", "data shown in Settings"),
+        ("shell.first_run_pending", "a flag: setup is not finished, so automatic prefs writes leave it unfinished"),
         ("export.container_dump_job", "a running job; its progress is in the status bar"),
         ("chimp.chimp_level_job", "a running job; its progress is in the status bar"),
         ("mods.last_mod_export_name", "remembered text"),
@@ -12026,6 +12036,8 @@ mod tests {
                 h.frame(Vec::new());
             }
             h.shoot(&dir.join(name));
+            // An open editor is kept when opened again, so close this one first.
+            h.app.dialogs.close::<ThemeEditorWindow>();
             h.app.dialogs.open(ThemeEditorWindow::for_active_theme().with_gallery());
             for _ in 0..30 {
                 h.frame(Vec::new());

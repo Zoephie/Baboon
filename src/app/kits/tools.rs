@@ -284,14 +284,15 @@ impl Baboon {
     /// Run a geometry Import request (`tool render/collision/physics/...`)
     /// streamed to the terminal panel.
     pub(in crate::app) fn process_pending_tool_import(&mut self, ctx: &egui::Context) {
-        if self.model.editing_kit_is_read_only(self.model.active) {
-            self.kit_tools.pending_tool_import = None;
-            self.refuse_read_only_edit(self.model.active);
-            return;
-        }
+        // Runs every frame, so the read-only refusal is raised only when an
+        // import was really asked for; otherwise it would replace every other
+        // status message while a read-only kit has focus.
         let Some(req) = self.kit_tools.pending_tool_import.take() else {
             return;
         };
+        if self.refuse_read_only_edit(self.model.active) {
+            return;
+        }
         if self.model.editing_kit_root().is_none() {
             self.model.status = "Import requires a loaded editing-kit folder".to_owned();
             return;

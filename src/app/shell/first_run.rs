@@ -51,6 +51,7 @@ impl Baboon {
         match command {
             FirstRunCommand::CommitStorage(mode) => {
                 crate::core::storage::activate(mode);
+                self.adopt_committed_storage();
                 match self.save_first_run_checkpoint(false) {
                     Ok(()) => {
                         if let Some(state) = self.dialogs.get_mut::<FirstRunWizardState>() {
@@ -81,6 +82,7 @@ impl Baboon {
             },
             FirstRunCommand::Finish => match self.save_first_run_checkpoint(true) {
                 Ok(()) => {
+                    self.shell.first_run_pending = false;
                     self.dialogs.close::<FirstRunWizardState>();
                     self.model.status = "Setup complete".to_owned();
                 }
@@ -91,6 +93,25 @@ impl Baboon {
             }
             FirstRunCommand::ChooseEditingKitPath(shortcut) => self.choose_editing_kit_path(shortcut),
             FirstRunCommand::ForgetUpdateCheck => self.forget_update_check(),
+        }
+    }
+
+    /// Point what startup bound to a storage location at the one just
+    /// chosen. The keyword catalog keeps the path it was loaded from, which at
+    /// startup was the Installed default, so choosing Portable left
+    /// `keywords.json` behind in the Installed folder. The legacy deleted-tags
+    /// migration waits for the choice for the same reason.
+    fn adopt_committed_storage(&mut self) {
+        use crate::core::keyword_catalog::KeywordCatalog;
+        // Tests keep the catalog in memory: they run side by side.
+        if !cfg!(test) && !self.model.keyword_catalog.is_dirty() {
+            std::sync::Arc::make_mut(&mut self.model.keyword_catalog)
+                .load_at(Some(KeywordCatalog::default_path()));
+        }
+        if let Err(error) =
+            crate::core::recovery::migrate_legacy(&crate::core::storage::data_path("deleted-tags"))
+        {
+            self.model.status = format!("Deleted-tags migration: {error}");
         }
     }
 

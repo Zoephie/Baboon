@@ -183,6 +183,11 @@ struct RuntimeTag {
 pub(in crate::app) struct RuntimeTagIndex {
     identity: RuntimeIdentity,
     tags: Vec<RuntimeTag>,
+    /// Positions in `tags` by group and normalized path, built once with the
+    /// index: a lookup used to normalize every live tag's path each time.
+    /// The index is rebuilt whole for each runtime identity, so this never
+    /// goes stale on its own.
+    by_path: HashMap<(u32, String), Vec<usize>>,
 }
 
 #[derive(Clone, Debug)]
@@ -205,16 +210,34 @@ impl RuntimeStringIdIndex {
 }
 
 impl RuntimeTagIndex {
+    fn new(identity: RuntimeIdentity, tags: Vec<RuntimeTag>) -> Self {
+        let mut by_path: HashMap<(u32, String), Vec<usize>> = HashMap::with_capacity(tags.len());
+        for (position, tag) in tags.iter().enumerate() {
+            by_path
+                .entry((tag.group_tag, normalize_tag_path(&tag.path)))
+                .or_default()
+                .push(position);
+        }
+        Self {
+            identity,
+            tags,
+            by_path,
+        }
+    }
+
     fn find(&self, path: &str, group_tag: u32) -> Result<&RuntimeTag, String> {
         let path = normalize_tag_path(path);
-        let mut matches = self
-            .tags
-            .iter()
-            .filter(|tag| tag.group_tag == group_tag && normalize_tag_path(&tag.path) == path);
+        let positions = self
+            .by_path
+            .get(&(group_tag, path))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut matches = positions.iter().filter_map(|&position| self.tags.get(position));
         let first = matches
             .next()
             .ok_or_else(|| "tag is not loaded".to_owned())?;
         if matches.next().is_some() {
+            let path = normalize_tag_path(&first.path);
             return Err(format!(
                 "runtime tag lookup is ambiguous for {} ({})",
                 path,
@@ -280,6 +303,20 @@ pub(in crate::app) struct PokeDialog {
     pub(in crate::app) kit: KitId,
     pub(in crate::app) key: String,
     pub(in crate::app) state: PokeDialogState,
+    /// The "Don't ask again" tick. Kept on the dialog because it has to
+    /// survive from the frame it is ticked to the frame Poke is clicked.
+    pub(in crate::app) dont_ask: bool,
+    /// The preflight this dialog waits for. Only that preflight's answer may
+    /// fill it: an older one for the same tag would show a stale plan.
+    pub(in crate::app) preflight: u64,
+}
+
+/// Numbers every preflight, process-wide, so a dialog reopened on the same tag
+/// cannot take an earlier preflight's plan.
+static NEXT_POKE_PREFLIGHT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_poke_preflight() -> u64 {
+    NEXT_POKE_PREFLIGHT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 pub(in crate::app) enum PokeDialogState {
@@ -392,8 +429,16 @@ fn read_u64(memory: &dyn RuntimeMemory, address: u64) -> Result<u64, String> {
 
 const RUNTIME_CACHE_STALE: &str = "runtime address cache is stale";
 
+/// The start of the error for a reference whose target is not in the index.
+/// The target may have loaded after the cached index was built, so this asks
+/// for one rediscovery too; the message and the check share this constant so
+/// they cannot drift apart.
+const REFERENCED_TAG_NOT_LOADED: &str = "referenced tag is not loaded at";
+
 fn should_refresh_runtime_index(error: &str) -> bool {
-    error.starts_with(RUNTIME_CACHE_STALE) || error == "tag is not loaded"
+    error.starts_with(RUNTIME_CACHE_STALE)
+        || error == "tag is not loaded"
+        || error.starts_with(REFERENCED_TAG_NOT_LOADED)
 }
 
 fn loaded_reference_positions(live: &[u8], index: &RuntimeTagIndex, group_tag: u32) -> Vec<usize> {
@@ -1493,7 +1538,7 @@ impl Planner<'_> {
                 let tag = self
                     .index
                     .find(&name, group)
-                    .map_err(|_| format!("referenced tag is not loaded at {path}: {name}"))?;
+                    .map_err(|_| format!("{REFERENCED_TAG_NOT_LOADED} {path}: {name}"))?;
                 validate_runtime_tag_entry(self.memory, tag)?;
                 Ok(tag.handle)
             }
@@ -1635,7 +1680,7 @@ fn root_data_address(
 fn compile_plan(
     memory: &dyn RuntimeMemory,
     profile: RuntimeBuildProfile,
-    index: RuntimeTagIndex,
+    index: &RuntimeTagIndex,
     string_ids: &RuntimeStringIdIndex,
     baseline: &TagFile,
     edited: &TagFile,
@@ -1659,7 +1704,7 @@ fn compile_plan(
     });
     let mut planner = Planner {
         memory,
-        index: &index,
+        index,
         string_ids,
         prior,
         patches: Vec::new(),
@@ -1717,7 +1762,7 @@ mod platform {
     use std::io::Read;
     use std::mem::size_of;
     use std::path::{Path, PathBuf};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock};
     use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
     use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
     use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -1738,6 +1783,9 @@ mod platform {
 
     impl Drop for OwnedHandle {
         fn drop(&mut self) {
+            // SAFETY: the handle came from a successful open and is owned by
+            // this value alone (neither `Clone` nor `Copy`), so it is closed
+            // exactly once.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -1751,7 +1799,9 @@ mod platform {
         segment_table: u64,
     }
 
-    static RUNTIME_INDEX_CACHE: OnceLock<Mutex<Option<RuntimeTagIndex>>> = OnceLock::new();
+    /// Shared rather than cloned out: the index holds up to 65,536 tags, each
+    /// with its own path, and a preflight only reads it.
+    static RUNTIME_INDEX_CACHE: OnceLock<Mutex<Option<Arc<RuntimeTagIndex>>>> = OnceLock::new();
     static VERIFIED_PROCESS_CACHE: OnceLock<Mutex<Option<VerifiedProcess>>> = OnceLock::new();
 
     /// A process whose two binaries have already been hashed, so a repeat
@@ -1765,11 +1815,11 @@ mod platform {
         profile: RuntimeBuildProfile,
     }
 
-    fn index_cache() -> &'static Mutex<Option<RuntimeTagIndex>> {
+    fn index_cache() -> &'static Mutex<Option<Arc<RuntimeTagIndex>>> {
         RUNTIME_INDEX_CACHE.get_or_init(|| Mutex::new(None))
     }
 
-    fn cache_guard() -> std::sync::MutexGuard<'static, Option<RuntimeTagIndex>> {
+    fn cache_guard() -> std::sync::MutexGuard<'static, Option<Arc<RuntimeTagIndex>>> {
         index_cache()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1811,7 +1861,7 @@ mod platform {
         });
     }
 
-    fn cached_index(identity: &RuntimeIdentity) -> Option<RuntimeTagIndex> {
+    fn cached_index(identity: &RuntimeIdentity) -> Option<Arc<RuntimeTagIndex>> {
         cache_guard()
             .as_ref()
             .filter(|index| index.identity == *identity)
@@ -1824,7 +1874,7 @@ mod platform {
             .is_some_and(|index| index.identity == *identity)
     }
 
-    fn store_cached_index(index: RuntimeTagIndex) {
+    fn store_cached_index(index: Arc<RuntimeTagIndex>) {
         *cache_guard() = Some(index);
     }
 
@@ -1844,6 +1894,9 @@ mod platform {
             self.query_region(address, length, false)?;
             let mut bytes = vec![0u8; length];
             let mut read = 0usize;
+            // SAFETY: the destination is `bytes`, an owned buffer of exactly
+            // `length` bytes; the source address is in the other process and
+            // never dereferenced here. `read` is a live local.
             unsafe {
                 ReadProcessMemory(
                     self.handle.0,
@@ -1881,6 +1934,8 @@ mod platform {
             let mut cursor = address;
             while cursor < end {
                 let mut info = MEMORY_BASIC_INFORMATION::default();
+                // SAFETY: `info` is a live local of the size passed, as the
+                // call requires; the queried address is only an input.
                 let returned = unsafe {
                     VirtualQueryEx(
                         self.handle.0,
@@ -1923,6 +1978,9 @@ mod platform {
         fn write(&self, address: u64, bytes: &[u8]) -> Result<(), String> {
             self.query_region(address, bytes.len(), true)?;
             let mut written = 0usize;
+            // SAFETY: the source is `bytes`, readable for its own length,
+            // which is the length passed; the destination is in the other
+            // process. `written` is a live local.
             unsafe {
                 WriteProcessMemory(
                     self.handle.0,
@@ -1957,6 +2015,8 @@ mod platform {
     }
 
     fn process_ids() -> Result<Vec<u32>, String> {
+        // SAFETY: no pointers are passed; the returned handle is owned by
+        // `OwnedHandle`, which closes it.
         let snapshot = OwnedHandle(unsafe {
             CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
                 .map_err(|error| format!("could not enumerate processes: {error}"))?
@@ -1966,6 +2026,8 @@ mod platform {
             ..Default::default()
         };
         let mut ids = Vec::new();
+        // SAFETY (both calls below): `entry` is a live local with `dwSize`
+        // set to its size, as Toolhelp requires, and `snapshot` is open.
         if unsafe { Process32FirstW(snapshot.0, &mut entry) }.is_ok() {
             loop {
                 if wide_string(&entry.szExeFile).eq_ignore_ascii_case(PROCESS_NAME) {
@@ -1980,6 +2042,8 @@ mod platform {
     }
 
     fn modules(process_id: u32) -> Result<Vec<ModuleInfo>, String> {
+        // SAFETY: no pointers are passed; the returned handle is owned by
+        // `OwnedHandle`, which closes it.
         let snapshot = OwnedHandle(unsafe {
             CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, process_id)
                 .map_err(|error| format!("could not enumerate game modules: {error}"))?
@@ -1989,6 +2053,8 @@ mod platform {
             ..Default::default()
         };
         let mut modules = Vec::new();
+        // SAFETY (both calls below): `entry` is a live local with `dwSize`
+        // set to its size, as Toolhelp requires, and `snapshot` is open.
         if unsafe { Module32FirstW(snapshot.0, &mut entry) }.is_ok() {
             loop {
                 modules.push(ModuleInfo {
@@ -2009,7 +2075,9 @@ mod platform {
         let mut file = File::open(path)
             .map_err(|error| format!("could not open {}: {error}", path.display()))?;
         let mut hasher = Sha256::new();
-        let mut buffer = [0u8; 1024 * 1024];
+        // On the heap: a worker thread's default stack is 2 MiB, and an
+        // overflow there aborts the app where no panic handler can catch it.
+        let mut buffer = vec![0u8; 1024 * 1024];
         loop {
             let count = file
                 .read(&mut buffer)
@@ -2027,6 +2095,8 @@ mod platform {
         let mut exit = FILETIME::default();
         let mut kernel = FILETIME::default();
         let mut user = FILETIME::default();
+        // SAFETY: every out-parameter is a live local `FILETIME`, and the
+        // handle is open for the duration of the call.
         unsafe {
             GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user)
                 .map_err(|error| format!("could not identify game process: {error}"))?;
@@ -2055,6 +2125,8 @@ mod platform {
         if write {
             rights |= PROCESS_VM_WRITE | PROCESS_VM_OPERATION;
         }
+        // SAFETY: no pointers are passed; the returned handle is owned by
+        // `OwnedHandle`, which closes it.
         let handle = OwnedHandle(unsafe {
             OpenProcess(rights, false, process_id)
                 .map_err(|error| format!("could not open game process: {error}"))?
@@ -2064,15 +2136,9 @@ mod platform {
             Some(profile) => profile,
             None => {
                 clear_cached_index();
-                let host_sha256 = modules
-                    .iter()
-                    .find(|module| module.name.eq_ignore_ascii_case(PROCESS_NAME))
-                    .and_then(|module| sha256(&module.path).ok());
+                // Only the tag module picks the profile (see `PROFILES`), so
+                // the host executable is not hashed.
                 let dll_sha256 = sha256(&dll.path)?;
-                println!(
-                    "Game executable SHA256: {}",
-                    host_sha256.as_deref().unwrap_or("unknown")
-                );
                 println!("Tag module SHA256: {}", dll_sha256);
                 let profile = *PROFILES
                     .iter()
@@ -2080,7 +2146,8 @@ mod platform {
                         profile.dll_sha256 == dll_sha256
                     })
                     .ok_or_else(|| {
-                        format!("Unsupported game build, please check you have the latest game and Baboon version.")
+                        "Unsupported game build, please check you have the latest game and Baboon version."
+                            .to_owned()
                     })?;
 
                 println!("Profile selected: {}", profile.label);
@@ -2213,10 +2280,7 @@ mod platform {
         if tags.len() != used {
             return Err("live tag-table allocation map is inconsistent".to_owned());
         }
-        Ok(RuntimeTagIndex {
-            identity: memory.identity.clone(),
-            tags,
-        })
+        Ok(RuntimeTagIndex::new(memory.identity.clone(), tags))
     }
 
     fn validate_baseline_sample(
@@ -2397,7 +2461,7 @@ mod platform {
             match compile_plan(
                 &memory,
                 memory.profile,
-                index,
+                &index,
                 &string_ids,
                 &baseline,
                 &edited,
@@ -2412,7 +2476,7 @@ mod platform {
                 Err(error) => return Err(error),
             }
         }
-        let index = discover_index(&memory)?;
+        let index = Arc::new(discover_index(&memory)?);
         validate_discovery(
             &memory,
             &index,
@@ -2422,11 +2486,11 @@ mod platform {
             entry.group_tag,
             &baseline,
         )?;
-        store_cached_index(index.clone());
+        store_cached_index(Arc::clone(&index));
         compile_plan(
             &memory,
             memory.profile,
-            index,
+            &index,
             &string_ids,
             &baseline,
             &edited,
@@ -2499,8 +2563,8 @@ mod platform {
         let index = match cached_index(&memory.identity) {
             Some(index) => index,
             None => {
-                let index = discover_index(&memory)?;
-                store_cached_index(index.clone());
+                let index = Arc::new(discover_index(&memory)?);
+                store_cached_index(Arc::clone(&index));
                 index
             }
         };
@@ -2545,7 +2609,7 @@ mod platform {
         let (memory, _) = attach(false)?;
         let index = discover_index(&memory)?;
         let count = index.tags.len();
-        store_cached_index(index);
+        store_cached_index(Arc::new(index));
         let cold = cold_started.elapsed();
 
         clear_runtime_cache();
@@ -2555,7 +2619,7 @@ mod platform {
         if reopened_index.tags.len() != count {
             return Err("runtime index changed while testing source reopen".to_owned());
         }
-        store_cached_index(reopened_index);
+        store_cached_index(Arc::new(reopened_index));
         let reopened = reopened_started.elapsed();
 
         let warm_started = Instant::now();
@@ -2642,9 +2706,9 @@ impl Baboon {
             key,
             source: source_data.source.clone(),
             entries: source_data.full_entry_set().to_vec(),
+            prior: self.poke.record_for(&entry.display_path, entry.group_tag).cloned(),
             entry,
             edited_bytes,
-            prior: self.poke.last_poke.clone(),
         })
     }
 
@@ -2656,7 +2720,13 @@ impl Baboon {
             self.begin_poke_current_tag_direct(ctx);
             return;
         }
-        if self.poke.poke_direct_running || self.poke.poke_undo_running {
+        // A write in flight belongs to the open dialog; replacing that dialog
+        // would orphan the write's answer, or let it close the new dialog.
+        let writing = self
+            .dialogs
+            .get::<PokeDialog>()
+            .is_some_and(|dialog| matches!(dialog.state, PokeDialogState::Writing));
+        if self.poke.poke_direct_running || self.poke.poke_undo_running || writing {
             self.model.status = "A runtime poke or undo is already in progress".to_owned();
             return;
         }
@@ -2678,10 +2748,13 @@ impl Baboon {
         } = request;
         let tx = self.tx.clone();
         self.model.status = "Preparing runtime poke…".to_owned();
+        let preflight = next_poke_preflight();
         self.dialogs.open(PokeDialog {
             kit,
             key: key.clone(),
             state: PokeDialogState::Scanning,
+            dont_ask: false,
+            preflight,
         });
         // Every poke job goes through `spawn_worker`, so one that panics still
         // answers and its dialog or running flag settles.
@@ -2692,11 +2765,13 @@ impl Baboon {
             move || WorkerMessage::PokePreflightFinished {
                 kit,
                 key,
+                preflight,
                 result: platform::prepare(source, entries, entry, edited_bytes, prior),
             },
             move |error| WorkerMessage::PokePreflightFinished {
                 kit,
                 key: panic_key,
+                preflight,
                 result: Err(error),
             },
         );
@@ -2792,6 +2867,9 @@ impl Baboon {
             self.model.status = "There is no runtime poke to undo".to_owned();
             return;
         };
+        // The next Undo Last Poke takes the poke before this one, on another
+        // tag, which is still in the game.
+        self.poke.last_poke = self.poke.earlier_pokes.pop();
         self.poke.poke_undo_running = true;
         // Kept for a panic: the record was taken to run the undo, and an undo
         // that panicked used to lose it, leaving the game patched with no way
@@ -2816,12 +2894,19 @@ impl Baboon {
         &mut self,
         kit: KitId,
         key: String,
+        preflight: u64,
         result: Result<PokePlan, String>,
     ) {
         let Some(dialog) = self.dialogs.get::<PokeDialog>() else {
             return;
         };
-        if dialog.kit != kit || dialog.key != key {
+        // Only the preflight this dialog started, and only while it still
+        // waits: a late answer must not turn a Writing dialog back to Ready.
+        if dialog.kit != kit
+            || dialog.key != key
+            || dialog.preflight != preflight
+            || !matches!(dialog.state, PokeDialogState::Scanning)
+        {
             return;
         }
         // Mirror the outcome to the status line as well as the dialog, so the
@@ -2868,7 +2953,7 @@ impl Baboon {
             .is_some_and(|dialog| dialog.kit == kit && dialog.key == key);
         match result {
             Ok((last, report)) => {
-                self.poke.last_poke = Some(last);
+                self.poke.record(last);
                 self.model.status = report.status();
                 if this_dialog {
                     self.dialogs.close::<PokeDialog>();
@@ -2903,7 +2988,7 @@ impl Baboon {
         match result {
             Ok(Some((last, report))) => {
                 let target = last.plan.tag_path.clone();
-                self.poke.last_poke = Some(last);
+                self.poke.record(last);
                 // The dialog is where the target normally appears. With it gone the
                 // status line has to name the tag the poke landed on, or "poked" is
                 // not enough to know what to undo.
@@ -2937,10 +3022,11 @@ impl Baboon {
                 // process-bound state may now be only partially applicable.
                 // An undo that crashed is the exception: its record comes back
                 // so the game is not left patched with no way to undo it.
-                if let Some(record) = unapplied
-                    && self.poke.last_poke.is_none()
-                {
-                    self.poke.last_poke = Some(record);
+                // No poke can land while an undo runs, so the newest record
+                // now is the earlier one this undo uncovered; the crashed one
+                // goes back on top of it.
+                if let Some(record) = unapplied {
+                    self.poke.record(record);
                     self.model.status.push_str("; it can be tried again");
                 }
             }
@@ -2951,9 +3037,9 @@ impl Baboon {
 /// The poke window, while a poke is being planned, confirmed or written.
 impl Dialog for PokeDialog {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
+        let mut dont_ask = self.dont_ask;
         let dialog = &*self;
         let ctx = cx.egui;
-        let mut dont_ask = !cx.model.prefs.confirm_runtime_poke;
         // A poke that never ran reports as cancelled; an error already put its
         // own message on the status line, so closing that must not erase it.
         let cancellable = matches!(
@@ -3012,7 +3098,10 @@ impl Dialog for PokeDialog {
                     ));
                     ui.separator();
                     if plan.patches.is_empty() {
-                        ui.label("The current tag already matches the shipped runtime values.");
+                        // Said of the tag, not of the game: with no record of an
+                        // earlier poke, a value poked before and reverted here is
+                        // not seen.
+                        ui.label("No supported field differs from the shipped tag.");
                     } else {
                         ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                             for patch in &plan.patches {
@@ -3042,6 +3131,7 @@ impl Dialog for PokeDialog {
                 }
             }
             });
+        self.dont_ask = dont_ask;
         if !open || close {
             if cancellable {
                 cx.set_status("Runtime poke cancelled");
@@ -3264,14 +3354,19 @@ mod tests {
     }
 
     #[test]
-    fn only_stale_or_missing_current_tags_refresh_the_runtime_index() {
+    fn stale_entries_and_tags_missing_from_the_cached_index_refresh_it() {
         assert!(should_refresh_runtime_index(RUNTIME_CACHE_STALE));
         assert!(should_refresh_runtime_index(
             "runtime address cache is stale: unreadable"
         ));
         assert!(should_refresh_runtime_index("tag is not loaded"));
+        // A referenced tag loaded after the index was built is only missing
+        // from the cached index, so it gets one rediscovery as well.
+        assert!(should_refresh_runtime_index(
+            "referenced tag is not loaded at barrels/projectile: objects\\a"
+        ));
         assert!(!should_refresh_runtime_index(
-            "referenced tag is not loaded at barrels/projectile"
+            "live value conflicts with the shipped tag at barrels/projectile"
         ));
     }
 
@@ -3323,14 +3418,14 @@ mod tests {
 
     #[test]
     fn lookup_requires_path_and_group() {
-        let index = RuntimeTagIndex {
-            identity: RuntimeIdentity {
+        let index = RuntimeTagIndex::new(
+            RuntimeIdentity {
                 process_id: 1,
                 creation_time: 2,
                 module_base: 3,
                 tag_table: 4,
             },
-            tags: vec![
+            vec![
                 RuntimeTag {
                     path: "objects/a".to_owned(),
                     group_tag: 10,
@@ -3348,7 +3443,7 @@ mod tests {
                     root_descriptor: 224,
                 },
             ],
-        };
+        );
         assert_eq!(index.find("objects/a.weapon", 10).unwrap().handle, 1);
         assert_eq!(index.find("objects/a.weapon", 11).unwrap().handle, 2);
         assert!(index.find("objects/a.weapon", 12).is_err());
@@ -3356,14 +3451,14 @@ mod tests {
 
     #[test]
     fn loaded_reference_handle_uniquely_recovers_its_field_position() {
-        let index = RuntimeTagIndex {
-            identity: RuntimeIdentity {
+        let index = RuntimeTagIndex::new(
+            RuntimeIdentity {
                 process_id: 1,
                 creation_time: 2,
                 module_base: 3,
                 tag_table: 4,
             },
-            tags: vec![
+            vec![
                 RuntimeTag {
                     path: "objects/projectiles/flak_bolt".to_owned(),
                     group_tag: u32::from_be_bytes(*b"proj"),
@@ -3381,7 +3476,7 @@ mod tests {
                     root_descriptor: 224,
                 },
             ],
-        };
+        );
         let mut live = vec![0u8; 16];
         live[8..12].copy_from_slice(&0x1234_0056u32.to_le_bytes());
         live[12..16].copy_from_slice(&0x4321_0065u32.to_le_bytes());
@@ -3695,6 +3790,7 @@ mod tests {
         };
 
         let mut controlled = [1u8, 2, 3, 4];
+        // SAFETY: opens this process; the handle is closed at the end.
         let handle = unsafe {
             OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION
@@ -3707,6 +3803,7 @@ mod tests {
             .unwrap()
         };
         let mut read_back = [0u8; 4];
+        // SAFETY: both buffers are live locals of the length passed.
         unsafe {
             ReadProcessMemory(
                 handle,
@@ -3719,6 +3816,9 @@ mod tests {
         }
         assert_eq!(read_back, controlled);
         let replacement = [9u8, 8, 7, 6];
+        // SAFETY: both buffers are live locals of the length passed; the
+        // pointer to `controlled` is taken mutably, so writing through it is
+        // allowed, and it is read again only after the call returns.
         unsafe {
             WriteProcessMemory(
                 handle,
@@ -3730,6 +3830,7 @@ mod tests {
             .unwrap();
         }
         assert_eq!(controlled, replacement);
+        // SAFETY: the handle opened above, closed once.
         unsafe {
             CloseHandle(handle).unwrap();
         }
@@ -3775,6 +3876,34 @@ mod tests {
         );
     }
 
+    /// The Campaign Evolved containers named by `BLAM_TEST_CE`, mounted.
+    #[cfg(windows)]
+    fn manual_mount_ce() -> crate::core::source::LoadedSourceData {
+        let paks = crate::core::test_kits::ce_paks();
+        let definitions = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("definitions");
+        let names = TagNameIndex::load_from_definitions(&definitions);
+        crate::core::source::load_iostore_container_set(paks, &names, &definitions)
+            .expect("mount Campaign Evolved containers (set BLAM_TEST_CE)")
+    }
+
+    /// The entry of `group` at `path`. Paths compare after normalizing both
+    /// sides, which spells them with backslashes.
+    #[cfg(windows)]
+    fn manual_find_entry(
+        loaded: &crate::core::source::LoadedSourceData,
+        group: &[u8; 4],
+        path: &str,
+    ) -> TagEntry {
+        let group = u32::from_be_bytes(*group);
+        let wanted = normalize_tag_path(path);
+        loaded
+            .entries
+            .iter()
+            .find(|entry| entry.group_tag == group && normalize_tag_path(&entry.display_path) == wanted)
+            .cloned()
+            .unwrap_or_else(|| panic!("find {path}"))
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "temporarily writes and immediately restores the live CU2 assault-rifle projectile reference"]
@@ -3818,24 +3947,8 @@ mod tests {
             None
         }
 
-        let paks = std::env::var_os("CE_PAKS")
-            .map(PathBuf::from)
-            .expect("set CE_PAKS to Meteorite/Content/Paks");
-        let definitions = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("definitions");
-        let names = TagNameIndex::load_from_definitions(&definitions);
-        let loaded = crate::core::source::load_iostore_container_set(paks, &names, &definitions)
-            .expect("mount Campaign Evolved containers");
-        let weapon_group = u32::from_be_bytes(*b"weap");
-        let entry = loaded
-            .entries
-            .iter()
-            .find(|entry| {
-                entry.group_tag == weapon_group
-                    && normalize_tag_path(&entry.display_path)
-                        == "objects/weapons/rifle/assault_rifle/assault_rifle"
-            })
-            .cloned()
-            .expect("find assault_rifle.weapon");
+        let loaded = manual_mount_ce();
+        let entry = manual_find_entry(&loaded, b"weap", "objects\\weapons\\rifle\\assault_rifle\\assault_rifle");
         let mut edited = read_entry(&loaded.source, &entry).expect("read shipped assault rifle");
         let projectile_path = find_reference_path(edited.root(), "", "projectile")
             .expect("find projectile tag-reference field");
@@ -3913,24 +4026,8 @@ mod tests {
     fn manual_cu2_pokes_and_undoes_loaded_string_id() {
         use std::time::Instant;
 
-        let paks = std::env::var_os("CE_PAKS")
-            .map(PathBuf::from)
-            .expect("set CE_PAKS to Meteorite/Content/Paks");
-        let definitions = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("definitions");
-        let names = TagNameIndex::load_from_definitions(&definitions);
-        let loaded = crate::core::source::load_iostore_container_set(paks, &names, &definitions)
-            .expect("mount Campaign Evolved containers");
-        let vehicle_group = u32::from_be_bytes(*b"vehi");
-        let entry = loaded
-            .entries
-            .iter()
-            .find(|entry| {
-                entry.group_tag == vehicle_group
-                    && normalize_tag_path(&entry.display_path)
-                        == "objects/vehicles/human/warthog/warthog"
-            })
-            .cloned()
-            .expect("find warthog vehicle tag");
+        let loaded = manual_mount_ce();
+        let entry = manual_find_entry(&loaded, b"vehi", "objects\\vehicles\\human\\warthog\\warthog");
         let baseline = read_entry(&loaded.source, &entry).expect("read warthog vehicle tag");
         let original_bytes = baseline
             .write_to_bytes()
@@ -4007,6 +4104,70 @@ mod tests {
         assert!(app.model.status.contains("tried again"), "{}", app.model.status);
     }
 
+    /// Poking a second tag used to replace the only undo record, leaving the
+    /// first tag patched with nothing to plan against. Each tag keeps its
+    /// record, and Undo Last Poke works back through them newest first.
+    #[test]
+    fn each_poked_tag_keeps_its_record() {
+        let mut first = last_poke_for_test(patch_for_test(), vec![1]);
+        first.plan.tag_path = normalize_tag_path("objects/a");
+        let mut second = last_poke_for_test(patch_for_test(), vec![2]);
+        second.plan.tag_path = normalize_tag_path("objects/b");
+        let mut app = Baboon::for_test();
+        app.poke.record(first);
+        app.poke.record(second);
+        let group = u32::from_be_bytes(*b"test");
+        assert!(app.poke.record_for("objects/a", group).is_some(), "the first tag's record is kept");
+        assert!(app.poke.record_for("objects\\b", group).is_some());
+        assert!(app.poke.record_for("objects/c", group).is_none());
+
+        let ctx = egui::Context::default();
+        crate::app::shell::with_panicking_workers(|| app.begin_undo_last_poke(ctx.clone()));
+        assert_eq!(
+            app.poke.last_poke.as_ref().map(|record| record.plan.tag_path.as_str()),
+            Some(normalize_tag_path("objects/a").as_str()),
+            "the next undo takes the first tag"
+        );
+    }
+
+    /// A preflight answer fills only the dialog that started it, and only
+    /// while that dialog still waits: a late or older answer used to turn a
+    /// Writing dialog back to Ready, enabling Poke a second time.
+    #[test]
+    fn a_stale_or_late_preflight_leaves_the_dialog_alone() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let key = "file:objects/test".to_owned();
+        let plan = last_poke_for_test(patch_for_test(), vec![1]).plan;
+        app.dialogs.open(PokeDialog {
+            kit,
+            key: key.clone(),
+            state: PokeDialogState::Scanning,
+            dont_ask: false,
+            preflight: 7,
+        });
+        app.handle_poke_preflight(kit, key.clone(), 6, Ok(plan.clone()));
+        assert!(matches!(
+            app.dialogs.get::<PokeDialog>().map(|dialog| &dialog.state),
+            Some(PokeDialogState::Scanning)
+        ));
+
+        app.dialogs.get_mut::<PokeDialog>().unwrap().state = PokeDialogState::Writing;
+        app.handle_poke_preflight(kit, key.clone(), 7, Ok(plan.clone()));
+        assert!(matches!(
+            app.dialogs.get::<PokeDialog>().map(|dialog| &dialog.state),
+            Some(PokeDialogState::Writing)
+        ));
+
+        // A second Ctrl+P while the write runs keeps the writing dialog.
+        app.begin_poke_current_tag(egui::Context::default());
+        assert!(matches!(
+            app.dialogs.get::<PokeDialog>().map(|dialog| &dialog.state),
+            Some(PokeDialogState::Writing)
+        ));
+        assert!(app.model.status.contains("already in progress"), "{}", app.model.status);
+    }
+
     /// A poke whose dialog closed before the answer arrived.
     ///
     /// The write had already landed in the game. The result was thrown away with
@@ -4025,6 +4186,8 @@ mod tests {
             kit,
             key: key.clone(),
             state: PokeDialogState::Ready(plan.clone()),
+            dont_ask: false,
+            preflight: 0,
         });
         app.confirm_poke(egui::Context::default());
         assert!(app.dialogs.get::<PokeDialog>().is_some(), "the dialog is up while the write runs");
@@ -4084,6 +4247,8 @@ mod tests {
             kit: app.model.kits[0].id,
             key: "file:objects/test".to_owned(),
             state: PokeDialogState::Ready(plan),
+            dont_ask: false,
+            preflight: 0,
         });
         let ctx = egui::Context::default();
         crate::app::shell::with_panicking_workers(|| app.confirm_poke(ctx.clone()));
@@ -4106,10 +4271,48 @@ mod tests {
 /// Memory poking: the record that undoes the last poke, and whether a poke or
 /// its undo is running. The poke dialog is in the host.
 pub(in crate::app) struct PokeFeature {
-    /// One guarded, process-bound undo record. Never persisted to a project.
+    /// The newest guarded, process-bound undo record: what Undo Last Poke
+    /// undoes. Never persisted to a project.
     pub(in crate::app) last_poke: Option<LastPoke>,
+    /// The records of earlier pokes, one per tag, oldest first. A poke of
+    /// another tag used to replace the only record, so the first tag stayed
+    /// patched in the game while its next plan, with no record, read the
+    /// leftover poke as the shipped value.
+    pub(in crate::app) earlier_pokes: Vec<LastPoke>,
     pub(in crate::app) poke_direct_running: bool,
     pub(in crate::app) poke_undo_running: bool,
+}
+
+impl PokeFeature {
+    /// Keep `last` as the newest record. The newest record of another tag
+    /// moves to the earlier ones; an earlier record of `last`'s own tag goes,
+    /// since `last` carries its originals forward.
+    pub(in crate::app) fn record(&mut self, last: LastPoke) {
+        self.earlier_pokes.retain(|earlier| !same_poked_tag(earlier, &last));
+        if let Some(previous) = self.last_poke.take()
+            && !same_poked_tag(&previous, &last)
+        {
+            self.earlier_pokes.push(previous);
+        }
+        self.last_poke = Some(last);
+    }
+
+    /// The record of the newest poke of the tag at `path` in `group_tag`, if
+    /// any.
+    pub(in crate::app) fn record_for(&self, path: &str, group_tag: u32) -> Option<&LastPoke> {
+        let path = normalize_tag_path(path);
+        self.last_poke
+            .iter()
+            .chain(self.earlier_pokes.iter().rev())
+            .find(|record| record.plan.group_tag == group_tag && record.plan.tag_path == path)
+    }
+}
+
+/// Whether two records poked the same live tag.
+fn same_poked_tag(a: &LastPoke, b: &LastPoke) -> bool {
+    a.plan.identity == b.plan.identity
+        && a.plan.group_tag == b.plan.group_tag
+        && a.plan.tag_path == b.plan.tag_path
 }
 
 impl Model {

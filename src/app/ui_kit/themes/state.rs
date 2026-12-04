@@ -39,6 +39,10 @@ struct Applied {
 pub(in crate::app) struct ThemeState {
     folder: Option<PathBuf>,
     library: Option<(ThemeLibrary, Instant)>,
+    /// The library's menu entries, built once per library: resolving every
+    /// theme each frame that Settings or the Theme Editor was open cost a
+    /// chain walk and a report per file per frame.
+    entries: Option<Vec<ThemeEntry>>,
     applied: Option<Applied>,
     last_check: Option<Instant>,
     status: Option<String>,
@@ -66,6 +70,7 @@ impl ThemeState {
     fn library(&mut self) -> &ThemeLibrary {
         if self.library.is_none() {
             self.library = Some((self.scan(), Instant::now()));
+            self.entries = None;
         }
         &self.library.as_ref().unwrap().0
     }
@@ -120,11 +125,9 @@ impl ThemeState {
                     id: id.to_owned(),
                     slot,
                     reports: Vec::new(),
-                    files: self
-                        .library()
-                        .listed(id)
-                        .map(|listed| fingerprinted(vec![listed.path.clone()]))
-                        .unwrap_or_default(),
+                    // The whole chain: the failure is usually in a parent,
+                    // and fixing that file has to be noticed.
+                    files: fingerprinted(self.library().chain_files(id)),
                     failed: Some(report),
                     colors: slot.colors(),
                 });
@@ -153,6 +156,7 @@ impl ThemeState {
     /// reports why.
     pub(in crate::app) fn reload_with(&mut self, library: ThemeLibrary, now: Instant) {
         self.library = Some((library, now));
+        self.entries = None;
         let Some(applied) = self.applied.clone() else {
             return;
         };
@@ -175,11 +179,16 @@ impl ThemeState {
                     "The theme {} could not be reloaded ({report}); its last colours are kept",
                     applied.id
                 ));
-                let files = self
-                    .library()
-                    .listed(&applied.id)
-                    .map(|listed| fingerprinted(vec![listed.path.clone()]))
-                    .unwrap_or(applied.files.clone());
+                // The chain's files with fingerprints taken now. A theme whose
+                // own file is gone has no chain; its old files are kept with
+                // their state now (missing), so the next check sees no change
+                // and the folder is not re-read every second.
+                let chain = self.library().chain_files(&applied.id);
+                let files = if chain.is_empty() {
+                    fingerprinted(applied.files.iter().map(|(path, _)| path.clone()).collect())
+                } else {
+                    fingerprinted(chain)
+                };
                 self.applied = Some(Applied {
                     failed: Some(report),
                     files,
@@ -199,8 +208,12 @@ impl ThemeState {
             .is_none_or(|(_, at)| now.duration_since(*at) >= RELOAD_CHECK)
         {
             self.library = Some((self.scan(), now));
+            self.entries = None;
         }
-        self.library().entries()
+        if self.entries.is_none() {
+            self.entries = Some(self.library().entries());
+        }
+        self.entries.clone().unwrap_or_default()
     }
 
     /// Draws the theme `id` while a menu's pointer rests on it, or, given
@@ -286,4 +299,57 @@ pub(in crate::app) fn with_state<R>(f: impl FnOnce(&mut ThemeState) -> R) -> R {
 #[cfg(test)]
 pub(in crate::app) fn use_folder(folder: PathBuf) {
     STATE.with(|state| *state.borrow_mut() = Some(ThemeState::new(Some(folder))));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::installed;
+
+    /// A theme whose own file was deleted used to keep the deleted file's old
+    /// fingerprint, so every reload check saw a change, re-read the folder
+    /// and raised the status again, once a second for good.
+    #[test]
+    fn a_deleted_theme_file_is_not_reloaded_every_check() {
+        let _lock = super::super::tests::INSTALL_LOCK.lock().unwrap();
+        let before = installed();
+        let folder = crate::core::test_kits::unique_temp_dir("baboon-theme-deleted");
+        let path = folder.join("child.json");
+        std::fs::write(
+            &path,
+            r##"{ "name": "Child", "extends": "baboon-dark", "colors": { "accent": "#FF8800" } }"##,
+        )
+        .unwrap();
+        let mut state = ThemeState::new(Some(folder.clone()));
+        let now = Instant::now();
+        state.apply("child", BuiltIn::Dark, now);
+        assert!(state.applied.as_ref().is_some_and(|applied| applied.failed.is_none()));
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(state.files_changed());
+        state.reload(now);
+        assert!(state.take_status().is_some_and(|status| status.contains("could not be reloaded")));
+        let changed_again = state.files_changed();
+        let _ = std::fs::remove_dir_all(&folder);
+        install(&before);
+        assert!(!changed_again, "the missing file is recorded as missing");
+    }
+
+    /// A theme that fails in its parent watches the parent, so fixing the
+    /// parent is noticed; only the child's own file used to be watched.
+    #[test]
+    fn a_theme_that_fails_in_its_parent_watches_the_parent() {
+        let child = r##"{ "name": "Child", "extends": "parent", "colors": {} }"##;
+        let library = ThemeLibrary::from_texts(&[("child", child), ("parent", "{ not json")]);
+        assert!(library.resolve("child").is_err());
+        assert_eq!(
+            library.chain_files("child"),
+            [PathBuf::from("child.json"), PathBuf::from("parent.json")]
+        );
+        let looped = ThemeLibrary::from_texts(&[
+            ("a", r##"{ "name": "A", "extends": "b", "colors": {} }"##),
+            ("b", r##"{ "name": "B", "extends": "a", "colors": {} }"##),
+        ]);
+        assert_eq!(looped.chain_files("a"), [PathBuf::from("a.json"), PathBuf::from("b.json")]);
+    }
 }

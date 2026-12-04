@@ -270,7 +270,8 @@ impl Baboon {
         let prefs = load_gui_prefs();
         let terminal_open_games = load_terminal_open_games();
         let suppress_startup_popups = startup_arguments.suppresses_startup_popups();
-        let first_run_wizard = (!suppress_startup_popups && !load_first_run_complete())
+        let first_run_pending = !load_first_run_complete();
+        let first_run_wizard = (!suppress_startup_popups && first_run_pending)
             .then(|| FirstRunWizardState::new(storage.mode, &prefs));
         let (theme, slot) = prefs.active_theme(cc.egui_ctx.system_theme());
         crate::app::ui_kit::apply_theme(theme, slot);
@@ -306,7 +307,12 @@ impl Baboon {
             names,
             last_opened_windows,
         );
-        if let Err(error) = crate::core::recovery::migrate_legacy(&crate::core::storage::data_path("deleted-tags")) {
+        app.shell.first_run_pending = first_run_pending;
+        // Before setup chooses a storage location, `data_path` means the
+        // Installed folder; the wizard runs this migration once one is chosen.
+        if crate::core::storage::active_mode().is_some()
+            && let Err(error) = crate::core::recovery::migrate_legacy(&crate::core::storage::data_path("deleted-tags"))
+        {
             app.model.status = format!("Deleted-tags migration: {error}");
             eprintln!("{}", app.model.status);
         }
@@ -428,6 +434,7 @@ impl Baboon {
             ce_usmap: None,
             poke: PokeFeature {
                 last_poke: None,
+                earlier_pokes: Vec::new(),
                 poke_direct_running: false,
                 poke_undo_running: false,
             },
@@ -521,6 +528,7 @@ impl Baboon {
                 restoring_kits: HashSet::new(),
                 restored_active_kit: None,
                 prefs_next_check_at: 0.0,
+                first_run_pending: false,
                 blender_icon: load_ico_texture(
                     &ctx,
                     "blender_icon",

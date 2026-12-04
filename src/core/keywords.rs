@@ -422,6 +422,27 @@ impl KeywordStore {
             .count()
     }
 
+    /// [`Self::count_in_kit`] for every keyword at once, in one pass over the
+    /// sidecar, keyed by the stored (lowercase) keyword. For a list of every
+    /// keyword: asking each one in turn walked the whole sidecar per row.
+    pub(crate) fn counts_in_kit(&self, root: Option<&std::path::Path>) -> std::collections::HashMap<String, usize> {
+        let root = root.map(crate::core::tag_key::path_identity);
+        let root = root.as_deref().map(|root| root.trim_end_matches('\\'));
+        let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (key, keywords) in self.by_identity.iter() {
+            if !key_is_in_kit(key, root) {
+                continue;
+            }
+            for (index, keyword) in keywords.iter().enumerate() {
+                // Once per tag, as `count_in_kit` counts tags.
+                if !keywords[..index].contains(keyword) {
+                    *counts.entry(keyword.clone()).or_default() += 1;
+                }
+            }
+        }
+        counts
+    }
+
     /// Rename `old` to `new` on every tag and folder carrying it (`new`
     /// `None` removes it), as Manage Keywords does across games. Returns how
     /// many changed.
@@ -520,14 +541,16 @@ impl KeywordStore {
                 }
             },
         };
-        let touched = std::mem::take(&mut self.touched);
-        for key in touched {
-            match self.by_tag.get(&key) {
+        // The changes stay pending until the write succeeds: a failed write
+        // (a sharing violation, a full disk) is retried on a later frame
+        // rather than dropping them for good.
+        for key in &self.touched {
+            match self.by_tag.get(key) {
                 Some(keywords) => {
-                    merged.insert(key, keywords.clone());
+                    merged.insert(key.clone(), keywords.clone());
                 }
                 None => {
-                    merged.remove(&key);
+                    merged.remove(key);
                 }
             }
         }
@@ -539,11 +562,14 @@ impl KeywordStore {
         let result = serde_json::to_string_pretty(&self.by_tag)
             .map_err(|error| error.to_string())
             .and_then(|text| write_atomic(&path, &text));
-        if let Err(error) = result {
-            self.notice = Some(format!(
-                "Keywords not saved to {}: {error}",
-                path.display()
-            ));
+        match result {
+            Ok(()) => self.touched.clear(),
+            Err(error) => {
+                let message = format!("Keywords not saved to {}: {error}", path.display());
+                if self.notice.as_deref() != Some(message.as_str()) {
+                    self.notice = Some(message);
+                }
+            }
         }
     }
 }
@@ -621,7 +647,7 @@ fn read_sidecar(path: &std::path::Path) -> Result<BTreeMap<String, Vec<String>>,
 }
 
 /// Rename an unparseable sidecar to a free `.unreadable` name beside it.
-fn set_aside(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+pub(crate) fn set_aside(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -780,6 +806,10 @@ mod tests {
         assert_eq!(store.count_in_kit("wip", Some(root)), 2);
         assert_eq!(store.count_in_kit("WIP", Some(std::path::Path::new("c:/kit/tags/"))), 2);
         assert_eq!(store.count_in_kit("wip", None), 0);
+        let counts = store.counts_in_kit(Some(root));
+        assert_eq!(counts.get("wip"), Some(&2));
+        assert_eq!(counts.get("needs work"), Some(&1));
+        assert!(store.counts_in_kit(None).is_empty());
         store.remove("file:C:\\Kit\\tags\\objects\\brute\\brute.model", "wip");
         assert_eq!(store.count_in_kit("wip", Some(root)), 1);
         assert!(store.by_tag.keys().all(|key| !key.ends_with("brute.model") || key.contains("Other")));
@@ -944,6 +974,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(reloaded.keywords("file:a"), &["hero"]);
         assert_eq!(reloaded.keywords("file:c"), &["new"], "the pending change lands once readable");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_sidecar_write_keeps_the_change_pending_until_it_lands() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = unique_temp_dir("baboon-keywords-unwritable");
+        let path = dir.join("halo3_mcc_keywords.json");
+        std::fs::write(&path, "{\"file:a\": [\"hero\"]}").unwrap();
+        // A read-only folder still lets the sidecar be read, but the atomic
+        // write cannot create its temporary file beside it.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let mut store = KeywordStore::default();
+        store.path = Some(path.clone());
+        store.add("file:c", "new");
+        store.save_if_dirty();
+        let failed = store.take_notice().is_some_and(|notice| notice.contains("not saved"));
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !failed {
+            // Running as root ignores the folder's permissions.
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!("skipping: the read-only folder was still writable");
+            return;
+        }
+        store.save_if_dirty();
+        let mut reloaded = KeywordStore::default();
+        reloaded.load_at(Some(path));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(reloaded.keywords("file:a"), &["hero"]);
+        assert_eq!(reloaded.keywords("file:c"), &["new"], "the pending change lands once writable");
     }
 
     // Every saved format Baboon reads, fed through the real readers from the

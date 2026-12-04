@@ -154,10 +154,19 @@ fn draw_theme_menu(
 }
 
 impl Dialog for ThemeEditorWindow {
+    /// Opening the editor again (View or Settings) while it is open leaves
+    /// the open one and its draft as they are. Replaced, its edits went
+    /// without a prompt, and the new editor took the old draft's colours as
+    /// the theme to put back on Cancel.
+    fn kept_when_reopened(&self) -> bool {
+        true
+    }
+
     fn show(&mut self, cx: &Ctx, _app: &AppReads) -> bool {
         let ctx = cx.egui;
         let mut open = true;
         let mut cancel = false;
+        let mut saved_as = false;
         // The draft is what is drawn while the editor is open, unless the
         // Theme menu is previewing another: installing an unchanged theme
         // does nothing.
@@ -272,6 +281,7 @@ impl Dialog for ThemeEditorWindow {
                         &mut self.confirm_overwrite,
                         &mut self.message,
                         &mut open,
+                        &mut saved_as,
                     );
                 }
             }
@@ -320,7 +330,7 @@ impl Dialog for ThemeEditorWindow {
         if (!open || cancel) && self.previewing {
             with_state(|state| state.preview(None));
         }
-        if (!open || cancel)
+        if closing_cancels_edits(open, cancel, saved_as)
             && let Ok(draft) = &self.draft
         {
             themes::install(draft.before());
@@ -332,7 +342,16 @@ impl Dialog for ThemeEditorWindow {
     }
 }
 
-/// The editor's body. Returns whether Cancel was pressed.
+/// Whether closing the window drops the draft's edits: closed or cancelled,
+/// unless it closed because Save As kept them as the new theme in use. Save
+/// As used to run the cancel path too, putting the old colours back and
+/// replacing its own status with "Theme edits cancelled".
+fn closing_cancels_edits(open: bool, cancel: bool, saved_as: bool) -> bool {
+    (!open || cancel) && !saved_as
+}
+
+/// The editor's body. Returns whether Cancel was pressed; `saved_as` is set
+/// when Save As closed the window.
 #[allow(clippy::too_many_arguments)]
 fn draw_editor(
     cx: &Ctx,
@@ -345,6 +364,7 @@ fn draw_editor(
     confirm_overwrite: &mut bool,
     message: &mut Option<String>,
     open: &mut bool,
+    saved_as: &mut bool,
 ) -> bool {
     let mut cancel = false;
     if draft.is_built_in() {
@@ -468,6 +488,7 @@ fn draw_editor(
                         ));
                         // The new theme is now the one in use, as drawn.
                         *open = false;
+                        *saved_as = true;
                         done = true;
                     }
                     Err(error) => *message = Some(format!("Could not save the theme: {error}")),
@@ -608,6 +629,14 @@ mod tests {
             .collect();
         assert_eq!(found, [Token::StatusError]);
         assert!(!token_matches(Token::Text, "save_error"));
+    }
+
+    #[test]
+    fn closing_after_save_as_keeps_the_saved_theme() {
+        assert!(!closing_cancels_edits(false, false, true), "Save As closed it");
+        assert!(closing_cancels_edits(false, false, false), "closed with the X");
+        assert!(closing_cancels_edits(true, true, false), "Cancel");
+        assert!(!closing_cancels_edits(true, false, false), "still open");
     }
 }
 

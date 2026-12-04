@@ -48,6 +48,9 @@ pub(crate) struct Variable {
     pub(crate) init: Option<Expression>,
     /// Array lengths not yet folded, outermost first.
     pub(crate) dimensions: Vec<Option<Expression>>,
+    /// A `static` global: private to the shader and zero until written,
+    /// rather than a uniform the engine sets.
+    pub(crate) is_static: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,6 +335,7 @@ impl Parser<'_> {
             }
             return Ok(());
         }
+        let is_static = self.modifiers_include("static");
         self.modifiers();
         let ty = self.type_name()?;
         let after_type = self.at;
@@ -341,6 +345,9 @@ impl Parser<'_> {
         }
         self.at = after_type;
         let mut declared = self.declarators(ty)?;
+        for variable in &mut declared {
+            variable.is_static = is_static;
+        }
         self.program.globals.append(&mut declared);
         Ok(())
     }
@@ -413,9 +420,15 @@ impl Parser<'_> {
         self.expect("<")?;
         let element = self.identifier()?;
         let scalar = scalar_type(&element).ok_or("template of a non-scalar")?;
+        // One to four, as for `float4x4`: a wider size has no swizzle or
+        // GLSL type to become.
         let mut size = || -> Result<usize, String> {
             self.expect(",")?;
-            let value = self.peek().and_then(|token| token.text.parse().ok()).ok_or("template size")?;
+            let value = self
+                .peek()
+                .and_then(|token| token.text.parse().ok())
+                .filter(|value| (1..=4).contains(value))
+                .ok_or("template size")?;
             self.at += 1;
             Ok(value)
         };
@@ -495,10 +508,18 @@ impl Parser<'_> {
         if self.at_mark("=") && self.peek_at(1).is_some_and(|token| token.is("sampler_state")) {
             self.at += 2;
             self.skip_braces()?;
-            return Ok(Variable { ty, name, semantic, init: None, dimensions });
+            return Ok(Variable { ty, name, semantic, init: None, dimensions, is_static: false });
         }
         let init = if self.eat("=") { Some(self.initializer()?) } else { None };
-        Ok(Variable { ty, name, semantic, init, dimensions })
+        Ok(Variable { ty, name, semantic, init, dimensions, is_static: false })
+    }
+
+    /// Whether the storage words starting here include `word`, without moving.
+    fn modifiers_include(&self, word: &str) -> bool {
+        self.tokens[self.at.min(self.tokens.len())..]
+            .iter()
+            .take_while(|token| MODIFIERS.iter().any(|modifier| token.is(modifier)))
+            .any(|token| token.is(word))
     }
 
     /// Whether storage words lead up to `word`, without moving.

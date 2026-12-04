@@ -354,6 +354,9 @@ fn draw_selected_tool_command(
 }
 
 
+/// The combo entry that leaves an optional enum off the command.
+const NO_ENUM_VALUE: &str = "(none)";
+
 fn draw_tool_command_arg(
     cx: &Ctx,
     ui: &mut Ui,
@@ -366,13 +369,7 @@ fn draw_tool_command_arg(
         .values
         .get(&key)
         .cloned()
-        .unwrap_or_else(|| {
-            if arg.kind == ToolCommandArgKind::Enum {
-                arg.values.first().cloned().unwrap_or_default()
-            } else {
-                String::new()
-            }
-        });
+        .unwrap_or_else(|| default_arg_value(arg));
     // Inline validation: a required parameter left empty is flagged before
     // Run (the Run button is also disabled). Enum args always have a value.
     let is_invalid =
@@ -393,12 +390,20 @@ fn draw_tool_command_arg(
                     ui,
                     crate::app::ui_kit::ValueComboBox::from_id_salt(("tool_arg_enum", &command.name, &arg.name))
                         .selected_text(if value.is_empty() {
-                            arg.values.first().map(String::as_str).unwrap_or("")
+                            if arg.required {
+                                arg.values.first().map(String::as_str).unwrap_or("")
+                            } else {
+                                NO_ENUM_VALUE
+                            }
                         } else {
                             value.as_str()
                         })
                         .width(180.0),
                     |ui| {
+                        // An optional enum can be left off the command.
+                        if !arg.required {
+                            ui.selectable_value(&mut value, String::new(), NO_ENUM_VALUE);
+                        }
                         for option in &arg.values {
                             ui.selectable_value(&mut value, option.clone(), option);
                         }
@@ -457,7 +462,7 @@ fn draw_tool_command_arg(
             );
         }
     });
-    if browse_clicked && let Some(path) = pick_tool_command_path(cx.model, arg.kind) {
+    if browse_clicked && let Some(path) = pick_tool_command_path(cx.model, arg) {
         value = path;
     }
     state.values.insert(key, value);
@@ -472,7 +477,7 @@ fn draw_tool_command_arg(
     ) {
         ui.label(
             RichText::new(
-                "Use backslashes and paths relative to the EK data or tags folder. Quotes are not needed.",
+                "Use backslashes and paths relative to the EK data or tags folder. A value with spaces is quoted for you.",
             )
             .color(subtle_dark()),
         );
@@ -526,10 +531,41 @@ impl ToolCommandsUiState {
     }
 }
 
-/// Ask for a path for a tool command argument of `kind`, starting in the
+/// Ask for a path for the tool command argument `arg`, starting in the
 /// active kit's tags or data folder.
-pub(in crate::app) fn pick_tool_command_path(model: &Model, kind: ToolCommandArgKind) -> Option<String> {
-    let layout = model.kit_layout_for(model.active);
+fn pick_tool_command_path(model: &Model, arg: &ToolCommandArg) -> Option<String> {
+    pick_tool_command_path_in(model, model.active, arg.kind, path_tag_names_a_folder(&arg.name))
+}
+
+/// Whether a `path_tag` argument names a folder of tags rather than one tag.
+/// Nearly every `path_tag` argument in the catalogs is a tag file ("a scenario
+/// tag without extension"); only the few root-folder arguments of the sound
+/// and dialogue commands take a directory.
+fn path_tag_names_a_folder(arg_name: &str) -> bool {
+    let name = arg_name.to_ascii_lowercase();
+    name.contains("root-path") || name.contains("root-directory")
+}
+
+/// [`pick_tool_command_path`] for a given kit. A pane drawn in one kit's tile
+/// starts the dialog in that kit's folders and makes the path relative to
+/// them, whichever kit is active.
+pub(in crate::app) fn pick_tool_command_path_for(
+    model: &Model,
+    kit_index: usize,
+    kind: ToolCommandArgKind,
+) -> Option<String> {
+    pick_tool_command_path_in(model, kit_index, kind, false)
+}
+
+/// [`pick_tool_command_path_for`], told whether a `path_tag` argument takes a
+/// folder; otherwise it takes a tag file, picked with a file dialog.
+fn pick_tool_command_path_in(
+    model: &Model,
+    kit_index: usize,
+    kind: ToolCommandArgKind,
+    tag_folder: bool,
+) -> Option<String> {
+    let layout = model.kit_layout_for(kit_index);
     let kit_root = layout.as_ref().map(|layout| layout.root.clone());
     let data_root = layout.as_ref().map(|layout| layout.data.clone());
     let tags_root = layout.as_ref().map(|layout| layout.tags.clone());
@@ -547,12 +583,42 @@ pub(in crate::app) fn pick_tool_command_path(model: &Model, kind: ToolCommandArg
         ToolCommandArgKind::PathData => dialog
             .pick_folder()
             .map(|path| path_arg_from_picker(&path, data_root.as_deref(), false)),
-        ToolCommandArgKind::PathTag => dialog
+        // A folder keeps its whole name: `with_extension("")` would cut a
+        // folder name at its last dot.
+        ToolCommandArgKind::PathTag if tag_folder => dialog
             .pick_folder()
+            .map(|path| path_arg_from_picker(&path, tags_root.as_deref(), false)),
+        ToolCommandArgKind::PathTag => dialog
+            .pick_file()
             .map(|path| path_arg_from_picker(&path, tags_root.as_deref(), true)),
         ToolCommandArgKind::PathFile => dialog.pick_file().map(|path| {
             path_arg_from_picker(&path, data_root.as_deref().or(tags_root.as_deref()), false)
         }),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Browse on a tag argument picks a tag file, so only the root-folder
+    /// arguments still get a folder dialog.
+    #[test]
+    fn only_root_folder_tag_arguments_browse_for_a_folder() {
+        assert!(path_tag_names_a_folder("root-path"));
+        assert!(path_tag_names_a_folder("root-directory"));
+        assert!(!path_tag_names_a_folder("scenario"));
+        assert!(!path_tag_names_a_folder("bitmap"));
+    }
+
+    /// A picked tag file goes in as its tag path without the extension.
+    #[test]
+    fn a_picked_tag_file_becomes_its_tag_path_without_extension() {
+        let tags = Path::new("/ek/tags");
+        assert_eq!(
+            path_arg_from_picker(&tags.join("levels/multi/chill/chill.scenario"), Some(tags), true),
+            "levels\\multi\\chill\\chill"
+        );
     }
 }

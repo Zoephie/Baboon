@@ -614,10 +614,19 @@ pub(crate) fn parse_enum_value(field: &TagField<'_>, input: &str) -> Result<i32,
     let Some(names) = names else {
         return Err("expected enum name or integer".to_owned());
     };
-    let Some((index, _)) = names
+    // Option strings carry markup (`missile launcher{missle launcher}`,
+    // `name#help`), so a name is matched as the editors show it, and by its
+    // bare name, as well as raw: typed, pasted or replaced text holds the
+    // name the user saw.
+    let Some(index) = names
         .iter()
-        .enumerate()
-        .find(|(_, name)| name.eq_ignore_ascii_case(input))
+        .position(|name| name.eq_ignore_ascii_case(input))
+        .or_else(|| {
+            names.iter().position(|name| {
+                blam_tags::option_display_name(name).eq_ignore_ascii_case(input)
+                    || blam_tags::clean_field_name(name).eq_ignore_ascii_case(input)
+            })
+        })
     else {
         return Err("expected enum name or integer".to_owned());
     };
@@ -898,6 +907,48 @@ mod tests {
             }
         }
         panic!("no fresh Halo 3 tag has a {wanted:?} field outside a block");
+    }
+
+    /// An option is named by what the editor shows, not its raw string with
+    /// markup; `missile launcher{missle launcher}` was refused when typed.
+    #[test]
+    fn an_enum_option_is_named_as_shown_without_its_markup() {
+        fn find<'a>(root: TagStruct<'a>) -> Option<(TagField<'a>, usize, String)> {
+            root.fields_all().find_map(|field| {
+                if let Some(blam_tags::TagOptions::Enum { names, .. }) = field.options()
+                    && let Some(index) = names
+                        .iter()
+                        .position(|name| blam_tags::option_display_name(name) != *name)
+                {
+                    let shown = blam_tags::option_display_name(&names[index]).into_owned();
+                    // Only a name no earlier option also shows as.
+                    if names[..index]
+                        .iter()
+                        .all(|name| !blam_tags::option_display_name(name).eq_ignore_ascii_case(&shown))
+                    {
+                        return Some((field, index, shown));
+                    }
+                }
+                field.as_struct().and_then(find)
+            })
+        }
+        let schemas = locate_definitions_root().join("halo3_mcc");
+        let mut paths: Vec<_> = std::fs::read_dir(&schemas)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .collect();
+        paths.sort();
+        for path in paths {
+            let Ok(tag) = TagFile::new(&path) else {
+                continue;
+            };
+            if let Some((field, index, shown)) = find(tag.root()) {
+                assert_eq!(parse_enum_value(&field, &shown), Ok(index as i32), "{shown}");
+                return;
+            }
+        }
+        panic!("no fresh Halo 3 tag has an enum option with markup outside a block");
     }
 
     /// A typed value that does not fit its field is an error. These were `as`

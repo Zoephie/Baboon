@@ -327,8 +327,7 @@ impl Baboon {
             // Opened now, before Find refreshes and draws below; applied with
             // the frame's commands, it opened a frame late.
             if matches!(action, AppAction::OpenFind | AppAction::OpenReplace) {
-                self.set_find_mode(matches!(action, AppAction::OpenReplace), ctx);
-                self.open_find_in_context(ctx);
+                self.open_find_with_mode(matches!(action, AppAction::OpenReplace), ctx);
             } else {
                 self.commands.send(action);
             }
@@ -350,7 +349,7 @@ impl Baboon {
     }
 
     fn draw_auxiliary_windows(&mut self, ctx: &egui::Context) {
-        self.diff_expanded_mod_export_rows();
+        self.diff_expanded_mod_export_rows(ctx);
         // Walk any expanded rows whose fields are not known yet before the
         // window reads them.
         self.refresh_ref_jump_occurrences(ctx);
@@ -549,6 +548,16 @@ pub(in crate::app) fn draw_status_bar(
                         draw_index_progress_bar(ui, 260.0, Some(fraction), &text);
                     }
                 } else {
+                    ui.label(&cx.model.status);
+                }
+                // Beside the progress, not instead of it: a status raised
+                // during a long index build (a save's result, a worker's
+                // error) used to be hidden, then expired unseen.
+                let kit = &cx.model.kits[cx.model.active];
+                if (kit.scanning_entries || kit.index_jobs.building_references)
+                    && !cx.model.status.is_empty()
+                {
+                    ui.separator();
                     ui.label(&cx.model.status);
                 }
                 // Additive rather than part of the chain above: the

@@ -614,12 +614,35 @@ impl Baboon {
     /// cannot prompt: the loop is already exiting and `LoopExiting` cannot be
     /// vetoed, so unsaved tag edits still go unremarked on a Cmd+Q.
     pub(in crate::app) fn persist_session_on_exit(&mut self) {
-        match self.current_session_state() {
-            Some(session) => {
-                let _ = save_last_session(&session);
-            }
-            None => clear_last_session(),
+        if let Err(error) = self.write_session_for_exit() {
+            eprintln!("Closing without saving the session: {error}");
         }
+    }
+
+    /// Write the session file as the app closes, or clear it when nothing is
+    /// open — unless a kit is still loading.
+    ///
+    /// A kit whose source has not landed has nothing to record yet, so it was
+    /// left out, and when every kit was still loading (quit right after
+    /// Restore Selected, before a container mount finished) the session file
+    /// was deleted outright. The file on disk still describes those kits, so
+    /// it is kept as it is.
+    pub(in crate::app) fn write_session_for_exit(&self) -> std::io::Result<()> {
+        if self.any_kit_still_loading() {
+            return Ok(());
+        }
+        match self.current_session_state() {
+            Some(session) => save_last_session(&session).map_err(std::io::Error::other),
+            None => {
+                clear_last_session();
+                Ok(())
+            }
+        }
+    }
+
+    /// Whether some kit was asked to open a source that has not loaded yet.
+    pub(in crate::app) fn any_kit_still_loading(&self) -> bool {
+        self.model.kits.iter().any(|kit| kit.source.is_none() && kit.requested_path.is_some())
     }
 
     /// Mark one restored kit's load as settled, whatever became of it, and once
