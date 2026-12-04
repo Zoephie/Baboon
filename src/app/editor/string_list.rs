@@ -3048,7 +3048,7 @@ mod tests {
                 edit.expert_mode = expert;
                 edit.string_list_checkboxes = *checkboxes;
                 edit.string_list_wrap_text = *wrap_text;
-                edit.find_marks = find_marks.as_ref().map(|(occurrences, active)| FindScrollMarks { occurrences, active: *active });
+                edit.find_marks = find_marks.as_ref().map(|(occurrences, active)| FindScrollMarks { occurrences, generation: 0, active: *active });
                 edit.string_row_document = Some(row_clipboard::RowDocument { kit: KitId(1), key: edit.tag_key.to_owned(), id: document_revision });
                 edit.buffers.begin_pass(ui.ctx().cumulative_pass_nr());
                 draw_string_list_tag(ui, tag, revision, Some(game), expert, &mut edit);

@@ -147,6 +147,40 @@ pub(in crate::app) struct FindOccurrence {
     pub(in crate::app) range: std::ops::Range<usize>,
 }
 
+/// Find's matches, with a generation that changes whenever they may have:
+/// any mutable access bumps it. What is drawn from the matches each frame (the
+/// scroll bar's marks) keys its cache on the generation, rather than hashing
+/// every match every frame to learn that nothing changed. Bumping on access,
+/// not on change, means no write can forget to.
+#[derive(Default)]
+pub(in crate::app) struct FindHits {
+    list: Vec<FindOccurrence>,
+    generation: u64,
+}
+
+impl FindHits {
+    /// Changes whenever the matches may have; never repeats in a run, so a key
+    /// holding one cannot match a later list by chance.
+    pub(in crate::app) fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+impl std::ops::Deref for FindHits {
+    type Target = Vec<FindOccurrence>;
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for FindHits {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        &mut self.list
+    }
+}
+
 /// Persistent state for the modeless Ctrl+F window.
 #[derive(Default)]
 pub(in crate::app) struct FindDialogState {
@@ -167,7 +201,7 @@ pub(in crate::app) struct FindDialogState {
     pub(in crate::app) whole_word: bool,
     pub(in crate::app) filter_results: bool,
     pub(in crate::app) filter_run: Option<FindFilterRun>,
-    pub(in crate::app) occurrences: Vec<FindOccurrence>,
+    pub(in crate::app) occurrences: FindHits,
     pub(in crate::app) active: Option<usize>,
     /// History restoration has no egui context; reveal its active row on the
     /// next refresh, through the same navigation used by Find Next.
@@ -373,4 +407,42 @@ pub(in crate::app) struct FindRenderSnapshot {
 pub(in crate::app) struct FindRenderCell {
     pub(in crate::app) tag_key: String,
     pub(in crate::app) field_path: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the scroll-bar marks are cached on: every way of changing the
+    /// matches moves the generation, and reading them does not.
+    #[test]
+    fn find_hits_move_their_generation_on_every_write_and_no_read() {
+        let hit = |text: &str| FindOccurrence {
+            tag_key: "tag".into(),
+            field_path: "field".into(),
+            kind: FindTargetKind::Value,
+            text: text.into(),
+            range: 0..1,
+        };
+        let mut hits = FindHits::default();
+        let mut seen = vec![hits.generation()];
+        let mut moved = |hits: &FindHits, how: &str| {
+            assert!(!seen.contains(&hits.generation()), "{how} left the generation where it was");
+            seen.push(hits.generation());
+        };
+        *hits = vec![hit("a"), hit("b")];
+        moved(&hits, "replacing the list");
+        hits.push(hit("c"));
+        moved(&hits, "adding a match");
+        hits.iter_mut().for_each(|hit| hit.range = 0..0);
+        moved(&hits, "editing matches in place");
+        hits.retain(|hit| &*hit.text != "b");
+        moved(&hits, "dropping a match");
+        hits.clear();
+        moved(&hits, "clearing");
+
+        let before = hits.generation();
+        let _ = (hits.len(), hits.iter().count(), hits.first().is_some());
+        assert_eq!(hits.generation(), before, "reading the matches moved the generation");
+    }
 }

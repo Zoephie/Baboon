@@ -429,7 +429,7 @@ fn paint_find_scroll_marks<R>(
         .filter(|active| active.tag_key == tag_key)
         .and_then(|active| heights.locate(&active.field_path))
         .map(|(top, height)| find_mark_span(top, height, content_height, track));
-    let spans = heights.find_marks(marks.occurrences, tag_key, content_height, track);
+    let spans = heights.find_marks(marks.occurrences, marks.generation, tag_key, content_height, track);
     paint_find_marks_on_bar(ui, output, spans, active);
 }
 

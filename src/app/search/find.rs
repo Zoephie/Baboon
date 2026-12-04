@@ -840,7 +840,7 @@ impl Baboon {
             // found: no walk needed.
             if let Some((occurrences, capped)) = recall_find_results(&mut self.search.find, &key, limit) {
                 self.search.find.run = None;
-                self.search.find.occurrences = occurrences;
+                *self.search.find.occurrences = occurrences;
                 self.search.find.capped = capped;
                 return true;
             }
@@ -921,7 +921,7 @@ impl Baboon {
         }
         self.search.find.slow_search = run.slices > 1;
         remember_find_results(&mut self.search.find, &run.key, &run.occurrences, !capped);
-        self.search.find.occurrences = run.occurrences;
+        *self.search.find.occurrences = run.occurrences;
         self.search.find.capped = capped;
         true
     }
@@ -1028,7 +1028,7 @@ impl Baboon {
                 self.model.prefs.expert_mode,
             ));
         }
-        self.search.find.occurrences = occurrences;
+        *self.search.find.occurrences = occurrences;
         self.search.find.capped = false;
     }
 
@@ -1205,7 +1205,7 @@ impl Baboon {
                 ),
             );
         }
-        self.search.find.occurrences = order_find_occurrences(&self.search.find.all_order, by_key);
+        *self.search.find.occurrences = order_find_occurrences(&self.search.find.all_order, by_key);
     }
 
     /// The active kit's group hierarchy, for telling which tags Find can

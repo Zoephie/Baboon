@@ -325,7 +325,7 @@ impl Baboon {
         if !changed_keys.is_empty() {
             run.changed = true;
             if !strings {
-                for hit in &mut self.search.find.occurrences {
+                for hit in self.search.find.occurrences.iter_mut() {
                     if changed_keys.contains(&hit.tag_key) { hit.range = 0..0; }
                 }
             }
@@ -657,7 +657,7 @@ impl Baboon {
         }
         // Preserve captured filter membership. Only retire processed matches
         // and shift the other original ranges; never run a new query here.
-        self.search.find.occurrences = original_occurrences.into_iter().filter_map(|mut hit| {
+        *self.search.find.occurrences = original_occurrences.into_iter().filter_map(|mut hit| {
             let identity = (hit.tag_key.clone(), hit.field_path.clone(), hit.kind);
             let Some(text) = updated_text.get(&identity) else { return Some(hit); };
             if all || previous.as_ref() == Some(&hit) { return None; }
@@ -769,7 +769,7 @@ impl Baboon {
                 self.rebase_selected_string_find(list.entries, Some(mapping), stamp);
             }
         } else {
-            for hit in &mut self.search.find.occurrences {
+            for hit in self.search.find.occurrences.iter_mut() {
                 if hit.tag_key == key { hit.range = 0..0; }
             }
         }
@@ -809,7 +809,7 @@ impl Baboon {
         let expected_matches = if redo { &link.before } else { &link.after };
         let restore_matches = self.search.find.open && self.search.find.replace_mode
             && !self.search.find.replace_needs_refresh()
-            && self.search.find.occurrences == expected_matches.occurrences
+            && *self.search.find.occurrences == expected_matches.occurrences
             && self.search.find.replace_run.as_ref().is_some_and(|run|
                 run.kit == kit.id && Arc::ptr_eq(&run.matching_cells, &link.capture)
                 && run.selected_tag.as_ref().is_none_or(|key| kit.selected_key.as_ref() == Some(key))
@@ -890,7 +890,7 @@ impl Baboon {
         if restore_matches {
             let find = &mut self.search.find;
             let matches = if redo { &link.after } else { &link.before };
-            find.occurrences = matches.occurrences.clone();
+            *find.occurrences = matches.occurrences.clone();
             find.active = matches.active;
             find.reveal_restored_active = true;
             find.matching_cells = link.capture.clone();
@@ -1370,7 +1370,7 @@ mod tests {
         }, ctx.clone());
         assert_eq!(app.model.kits[0].parsed_tags[&key].id, document_id, "the searched document is unchanged");
         app.refresh_find(&ctx);
-        assert_eq!(app.search.find.occurrences, hits, "index refresh must not clear captured matches");
+        assert_eq!(*app.search.find.occurrences, hits, "index refresh must not clear captured matches");
         assert_eq!(app.search.find.active, Some(1));
         assert!(app.search.find.filter_results);
         assert!(!app.search.find.replace_needs_refresh());
@@ -1409,7 +1409,7 @@ mod tests {
             touched: Vec::new(), removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new(),
         }, ctx.clone());
         app.refresh_find(&ctx);
-        assert_eq!(app.search.find.occurrences, hits);
+        assert_eq!(*app.search.find.occurrences, hits);
         assert_eq!(app.search.find.active, Some(1));
         assert!(app.search.find.filter_results && !app.search.find.replace_needs_refresh());
         app.search.find.replacement = "18".into();
@@ -1765,16 +1765,16 @@ mod tests {
                 app.undo_current_tag();
                 app.refresh_find(&ctx);
                 assert!(!app.search.find.replace_needs_refresh(), "Undo re-enables Replace");
-                assert_eq!(app.search.find.occurrences, hits);
+                assert_eq!(*app.search.find.occurrences, hits);
                 assert_eq!(app.search.find.active, active);
                 assert!(app.search.find.filter_results);
                 app.redo_current_tag();
                 app.refresh_find(&ctx);
                 assert!(!app.search.find.replace_needs_refresh());
-                assert_eq!(app.search.find.occurrences, replaced_hits);
+                assert_eq!(*app.search.find.occurrences, replaced_hits);
                 app.undo_current_tag();
                 app.refresh_find(&ctx);
-                assert_eq!(app.search.find.occurrences, hits);
+                assert_eq!(*app.search.find.occurrences, hits);
             }
         }
     }
@@ -1936,7 +1936,7 @@ mod tests {
         let hits = app.search.find.occurrences.clone();
         app.apply_search_command(SearchCommand::ReplacementChanged("aa".into()), &ctx);
         app.refresh_find(&ctx);
-        assert_eq!(app.search.find.occurrences, hits);
+        assert_eq!(*app.search.find.occurrences, hits);
         let mut query = app.search.find.query();
         query.text = "français".into();
         app.apply_search_command(SearchCommand::FindChanged(query), &ctx);
@@ -1954,7 +1954,7 @@ mod tests {
         app.search.find.filter_results = true;
         let hits = app.search.find.occurrences.clone();
         app.set_find_mode(true, &ctx);
-        assert_eq!(app.search.find.occurrences, hits);
+        assert_eq!(*app.search.find.occurrences, hits);
         assert_eq!(app.search.find.active, Some(2));
         assert!(app.search.find.filter_results);
         assert!(!app.search.find.replace_needs_refresh());
@@ -1974,7 +1974,7 @@ mod tests {
         app.search.find.active = Some(1);
         let hits = app.search.find.occurrences.clone();
         app.set_find_mode(true, &ctx);
-        assert_eq!(app.search.find.occurrences, hits);
+        assert_eq!(*app.search.find.occurrences, hits);
         assert_eq!(app.search.find.active, Some(1));
         assert!(!app.search.find.replace_needs_refresh());
         app.search.find.replacement = "carried".into();
@@ -2013,7 +2013,7 @@ mod tests {
         assert_eq!(hits.len(), 1);
         app.search.find.filter_results = true;
         app.set_find_mode(true, &ctx);
-        assert_eq!(app.search.find.occurrences, hits);
+        assert_eq!(*app.search.find.occurrences, hits);
         assert!(app.search.find.filter_results && !app.search.find.replace_needs_refresh());
         app.search.find.replacement = "18".into();
         app.replace_find_matches(true, &ctx);

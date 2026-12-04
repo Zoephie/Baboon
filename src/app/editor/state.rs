@@ -779,9 +779,9 @@ type RowPlace = Option<(f32, f32)>;
 #[derive(Clone, Copy, PartialEq)]
 struct FindMarksKey {
     revision: u64,
-    /// The matches by what they are, not where they are kept: a new list
-    /// can land where an old one was.
-    occurrences: u64,
+    /// The matches' generation: it changes whenever they may have, and a new
+    /// list never takes an old one's.
+    generation: u64,
     content_height: f32,
     track_height: f32,
 }
@@ -791,6 +791,9 @@ struct FindMarksKey {
 #[derive(Clone, Copy)]
 pub(in crate::app) struct FindScrollMarks<'a> {
     pub(in crate::app) occurrences: &'a [crate::app::search::FindOccurrence],
+    /// [`crate::app::search::FindHits::generation`] of `occurrences`: what the
+    /// marks' cache is keyed on.
+    pub(in crate::app) generation: u64,
     pub(in crate::app) active: Option<usize>,
 }
 
@@ -994,25 +997,15 @@ impl RowHeights {
     pub(in crate::app) fn find_marks(
         &mut self,
         occurrences: &[crate::app::search::FindOccurrence],
+        generation: u64,
         tag_key: &str,
         content_height: f32,
         track_height: f32,
     ) -> &[(f32, f32)] {
-        let key = FindMarksKey {
-            revision: self.revision,
-            occurrences: {
-                use std::hash::{Hash, Hasher};
-                let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                for occurrence in occurrences {
-                    occurrence.tag_key.hash(&mut hasher);
-                    occurrence.field_path.hash(&mut hasher);
-                    occurrence.range.hash(&mut hasher);
-                }
-                hasher.finish()
-            },
-            content_height,
-            track_height,
-        };
+        // Keyed on the matches' generation: hashing every match to build the
+        // key cost a pass over all of them each frame, for every pane -- with
+        // an uncapped list, millions -- only to learn nothing had changed.
+        let key = FindMarksKey { revision: self.revision, generation, content_height, track_height };
         if self.marks.as_ref().is_none_or(|(known, _)| *known != key) {
             let mut spans = Vec::new();
             let mut last_path: Option<&str> = None;

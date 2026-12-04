@@ -271,7 +271,7 @@ impl Baboon {
             context.definitions_root.as_deref(),
             context.game,
         ).with_hud_messages(list.storage == strings::Storage::HudMessages);
-        self.search.find.occurrences = collect_string_find_occurrences(
+        *self.search.find.occurrences = collect_string_find_occurrences(
             &list,
             context,
             self.search.find.strings.as_ref().expect("string Find mode"),
@@ -565,7 +565,7 @@ mod tests {
         cx.selected = [1].into_iter().collect();
         publish(&cx);
         app.refresh_find(&ctx);
-        assert_eq!(app.search.find.occurrences, original);
+        assert_eq!(*app.search.find.occurrences, original);
         assert!(app.search.find.selection_needs_refresh());
         app.step_find(&ctx, 1);
         assert_eq!(app.search.find.selection_run.as_ref().unwrap().context.selected, [0].into_iter().collect());
@@ -583,7 +583,7 @@ mod tests {
         publish(&cx);
         let previous = app.search.find.occurrences.clone();
         app.run_selected_string_find(&ctx);
-        assert_eq!(app.search.find.occurrences, previous, "empty selection cannot execute a new search");
+        assert_eq!(*app.search.find.occurrences, previous, "empty selection cannot execute a new search");
         let mut query = app.search.find.query();
         query.strings.as_mut().unwrap().selected_rows = false;
         query.text = "Find".to_owned();
