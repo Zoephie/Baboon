@@ -688,8 +688,16 @@ pub(crate) fn parse_tag_reference_in_game(
     let Some((path, extension)) = tag_path::split_extension(&input) else {
         return Err("expected <path>.<group> or GROUP:<path>".to_owned());
     };
+    // A FOURCC typed as the extension (`x.weap`) is a group only if the game has
+    // it: with a game in hand, any four characters were accepted before.
     let group_tag = extension_to_group_tag_in_game(extension, game)
-        .or_else(|| parse_group_tag(extension))
+        .or_else(|| {
+            parse_group_tag(extension).filter(|&fourcc| {
+                game.is_none_or(|game| {
+                    crate::core::group_hierarchy::bundled_group_hierarchy(Some(game)).name(fourcc).is_some()
+                })
+            })
+        })
         .ok_or_else(|| format!("unknown tag group {extension:?}"))?;
     Ok(TagReferenceData {
         group_tag_and_name: Some((group_tag, path.to_owned())),
@@ -707,16 +715,19 @@ pub(crate) fn extension_to_group_tag(extension: &str) -> Option<u32> {
 /// The group `extension` names in `game`, from that game's definitions.
 ///
 /// Every group Baboon can open is covered, because the answer comes from the
-/// game's own `_meta.json` and schema headers rather than a hand-kept list.
-/// `None` game falls back to [`fallback_extension_to_group_tag`].
+/// game's own `_meta.json` and schema headers rather than a hand-kept list. A
+/// game that has no such group answers `None`: the curated table is for when no
+/// game is known, and consulting it after a miss handed a game another game's
+/// group (`x.shader_terrain` in a Halo CE tag became Reach's `rmtr`). `None` game
+/// uses [`fallback_extension_to_group_tag`].
 pub(crate) fn extension_to_group_tag_in_game(
     extension: &str,
     game: Option<crate::core::game::GameId>,
 ) -> Option<u32> {
-    let group_tag = game.and_then(|game| {
-        crate::core::group_hierarchy::bundled_group_hierarchy(Some(game)).group_named(extension)
-    });
-    group_tag.or_else(|| fallback_extension_to_group_tag(extension))
+    match game {
+        Some(game) => crate::core::group_hierarchy::bundled_group_hierarchy(Some(game)).group_named(extension),
+        None => fallback_extension_to_group_tag(extension),
+    }
 }
 
 /// Extension and group, for [`fallback_extension_to_group_tag`]. Each is the

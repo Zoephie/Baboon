@@ -556,5 +556,22 @@ mod tests {
             Some("unknown tag group \"shader_template\""),
             "a Halo 2 group was resolved for a Halo 3 tag"
         );
+        // The same when the no-game table does know the name: a game that lacks
+        // the group refuses it rather than borrowing another game's.
+        use crate::core::game::GameId;
+        assert!(
+            crate::core::document::value::extension_to_group_tag("shader_terrain").is_some(),
+            "the no-game table no longer has the name, so this tests nothing"
+        );
+        assert_eq!(
+            crate::core::document::value::parse_tag_reference_in_game("levels\\x.shader_terrain", Some(GameId::HaloCe))
+                .err()
+                .as_deref(),
+            Some("unknown tag group \"shader_terrain\""),
+            "Halo CE borrowed another game's shader_terrain group"
+        );
+        // A FOURCC spelled as the extension, likewise: only a group the game has.
+        assert!(crate::core::document::value::parse_tag_reference_in_game("levels\\x.rmtr", Some(GameId::HaloCe)).is_err());
+        assert!(crate::core::document::value::parse_tag_reference_in_game("levels\\x.rmtr", Some(GameId::HaloReach)).is_ok());
     }
 }
