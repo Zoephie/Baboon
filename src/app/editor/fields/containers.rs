@@ -1332,18 +1332,8 @@ pub(in crate::app) fn draw_foundation_block(
     // cross-version paste out of the menu (the engine would reject it after the
     // click anyway) and prevents version corruption until upgrade/downgrade.
     let paste_gate = match edit.block_clipboard {
-        Some(clip)
-            if edit.editable
-                && !edit.structure_locked
-                && clip.group_tag == edit.group_tag
-                && strip_element_indices(&clip.block_path)
-                    == strip_element_indices(path_prefix) =>
-        {
-            if clip.element_size == Some(block.element_size()) {
-                PasteGate::Ready { count: clip.elements.len(), whole_block: clip.whole_block }
-            } else {
-                PasteGate::VersionMismatch
-            }
+        Some(clip) if edit.editable && !edit.structure_locked => {
+            clip.paste_gate(edit.game, edit.group_tag, path_prefix, Some(block.element_size()))
         }
         _ => PasteGate::Empty,
     };
@@ -1418,6 +1408,7 @@ pub(in crate::app) fn draw_foundation_block(
             .collect();
         if !elements.is_empty() {
             *edit.block_clip_request = Some(BlockClipboard {
+                game: edit.game,
                 group_tag: edit.group_tag,
                 block_path: path_prefix.to_owned(),
                 label: clean_field_name(name),
@@ -1908,14 +1899,7 @@ pub(in crate::app) fn draw_foundation_array(
     // Arrays are fixed-count inline structs, not FieldSet-versioned, so there's
     // no version dimension to gate on (only group + schema position).
     let paste_gate = match edit.block_clipboard {
-        Some(clip)
-            if edit.editable
-                && clip.group_tag == edit.group_tag
-                && strip_element_indices(&clip.block_path)
-                    == strip_element_indices(path_prefix) =>
-        {
-            PasteGate::Ready { count: clip.elements.len(), whole_block: clip.whole_block }
-        }
+        Some(clip) if edit.editable => clip.paste_gate(edit.game, edit.group_tag, path_prefix, None),
         _ => PasteGate::Empty,
     };
     let actions = draw_foundation_block_control(
@@ -1979,6 +1963,7 @@ pub(in crate::app) fn draw_foundation_array(
             .collect();
         if !elements.is_empty() {
             *edit.block_clip_request = Some(BlockClipboard {
+                game: edit.game,
                 group_tag: edit.group_tag,
                 block_path: path_prefix.to_owned(),
                 label: clean_field_name(name),
@@ -2106,7 +2091,12 @@ pub(in crate::app) enum PasteGate {
     /// the user learns why — guards against cross-version corruption until
     /// upgrade/downgrade lands.
     VersionMismatch,
+    /// A clipboard for this same block, copied from another game's tag.
+    OtherGame,
 }
+
+const PASTE_OTHER_GAME: &str =
+    "The copied entries come from another game's tag, whose fields can differ even where the block looks the same.";
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_foundation_block_control(
@@ -2626,6 +2616,9 @@ fn draw_block_header_menu(
                          versions isn't supported yet.",
                     );
                 }
+                PasteGate::OtherGame => {
+                    response.on_disabled_hover_text(PASTE_OTHER_GAME);
+                }
                 PasteGate::Empty => {
                     response.on_disabled_hover_text("Copy a compatible entry or block first.");
                 }
@@ -2640,6 +2633,7 @@ fn draw_block_header_menu(
         let hint = match paste_gate {
             PasteGate::Empty => "Copy a compatible entry or block first.",
             PasteGate::VersionMismatch => "Clipboard entries use a different struct version and cannot be pasted here.",
+            PasteGate::OtherGame => PASTE_OTHER_GAME,
             PasteGate::Ready { count: n, .. } if !fits(n) =>
                 "The copied entries exceed this block's maximum entry count",
             PasteGate::Ready { whole_block: false, .. } if count == 0 && capacity == Some(1) =>

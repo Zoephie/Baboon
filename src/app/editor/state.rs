@@ -322,6 +322,10 @@ impl EditDrafts {
 /// element compatibility before inserting.
 #[derive(Clone)]
 pub(in crate::app) struct BlockClipboard {
+    /// The game whose definitions laid the copied entries out. Two games can
+    /// share a group, a block path and an element size while their fields (or
+    /// their nested blocks' fields) differ, so a paste is refused across games.
+    pub(in crate::app) game: Option<GameId>,
     pub(in crate::app) group_tag: u32,
     pub(in crate::app) block_path: String,
     /// Human label for the menu, e.g. "initial permutation".
@@ -343,6 +347,31 @@ pub(in crate::app) struct BlockClipboard {
 }
 
 impl BlockClipboard {
+    /// Whether these entries can be pasted into the block (or array) at `path`
+    /// in a tag of `group_tag` from `game`, whose elements are `element_size`
+    /// bytes (`None` for an array, which has no struct version). The one rule
+    /// the field tree's block and array headers and the Block Entry Table
+    /// share: same group and block position, the same game, then the same
+    /// struct version.
+    pub(in crate::app) fn paste_gate(
+        &self,
+        game: Option<GameId>,
+        group_tag: u32,
+        path: &str,
+        element_size: Option<usize>,
+    ) -> crate::app::editor::fields::PasteGate {
+        use crate::app::editor::fields::{strip_element_indices, PasteGate};
+        if self.group_tag != group_tag || strip_element_indices(&self.block_path) != strip_element_indices(path) {
+            PasteGate::Empty
+        } else if self.game != game {
+            PasteGate::OtherGame
+        } else if self.element_size != element_size {
+            PasteGate::VersionMismatch
+        } else {
+            PasteGate::Ready { count: self.elements.len(), whole_block: self.whole_block }
+        }
+    }
+
     /// What a block copy puts on the system clipboard when its entries have
     /// no names to list: "3 'variants' entries". Some text has to be there,
     /// as in the Strings editor, or Ctrl+V never reaches the Block Entry

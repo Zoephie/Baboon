@@ -297,6 +297,7 @@ impl BlockTableState {
             return Err("Select the entries to copy first".to_owned());
         }
         Ok(BlockClipboard {
+            game: self.game,
             group_tag: self.tag.group().tag,
             block_path: self.request.path.clone(),
             label: self.request.label.clone(),
@@ -309,23 +310,22 @@ impl BlockTableState {
 
     /// How many entries `clip` would paste here, or why it can't.
     pub(in crate::app) fn paste_count(&self, clip: Option<&BlockClipboard>) -> Result<usize, &'static str> {
-        use crate::app::editor::fields::strip_element_indices;
+        use crate::app::editor::fields::PasteGate;
         let clip = clip.ok_or("Copy entries from this block first")?;
-        if clip.group_tag != self.tag.group().tag
-            || strip_element_indices(&clip.block_path) != strip_element_indices(&self.request.path)
-        {
-            return Err("The copied entries come from a different block");
-        }
         let element_size = self
             .tag
             .root()
             .field_path(&self.request.path)
             .and_then(|field| field.as_block())
             .map(|block| block.element_size());
-        if clip.element_size != element_size {
-            return Err("The copied entries use a different struct version and cannot be pasted here");
+        match clip.paste_gate(self.game, self.tag.group().tag, &self.request.path, element_size) {
+            PasteGate::Ready { count, .. } => Ok(count),
+            PasteGate::Empty => Err("The copied entries come from a different block"),
+            PasteGate::OtherGame => Err("The copied entries come from another game's tag"),
+            PasteGate::VersionMismatch => {
+                Err("The copied entries use a different struct version and cannot be pasted here")
+            }
         }
-        Ok(clip.elements.len())
     }
 
     /// Insert `clip`'s entries after the selection (at the end when nothing
@@ -1078,9 +1078,24 @@ mod tests {
         assert_eq!(to.rows.len(), 7);
         assert_eq!(to.selected_indices(), vec![5, 6]);
 
-        let other = BlockClipboard { block_path: "variants[0]/regions".to_owned(), ..clip };
+        let other = BlockClipboard { block_path: "variants[0]/regions".to_owned(), ..clip.clone() };
         assert!(to.paste_count(Some(&other)).is_err(), "only the same block pastes");
         assert!(to.paste_count(None).is_err());
+
+        // Another game's tag can share the group, the block and even the element
+        // size while its fields differ: the same entries are refused there, by the
+        // rule the field tree's block headers use too.
+        assert_eq!(clip.game, to.game, "the copy records the game it came from");
+        let mut elsewhere = staged(&fixture());
+        elsewhere.game = Some(GameId::Halo3Odst);
+        assert_eq!(
+            elsewhere.paste_count(Some(&clip)),
+            Err("The copied entries come from another game's tag")
+        );
+        assert!(matches!(
+            clip.paste_gate(Some(GameId::Halo3Odst), elsewhere.tag.group().tag, &elsewhere.request.path, Some(clip.element_size.unwrap())),
+            crate::app::editor::fields::PasteGate::OtherGame
+        ));
     }
 
     #[test]
