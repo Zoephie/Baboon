@@ -673,6 +673,17 @@ impl Baboon {
         );
     }
 
+    /// Add a ledger save failure to a status an early return set, so a
+    /// completion that stopped short still says the record was not saved.
+    pub(in crate::app) fn note_ledger_error(&mut self, ledger_error: Option<&str>) {
+        if let Some(error) = ledger_error {
+            self.model.status = format!(
+                "{} The tag's record could not be saved either: {error}",
+                self.model.status
+            );
+        }
+    }
+
     pub(in crate::app) fn handle_container_rename_finished(
         &mut self,
         stamp: KitStamp,
@@ -706,6 +717,16 @@ impl Baboon {
                 return false;
             }
         };
+        // Recorded before anything can return: the tag is at its new path in the
+        // pak whatever has happened to this workspace, and the ledger is
+        // app-wide. Left at the old path, the row would make the moved tag read
+        // as shipped from then on -- refused for rename and delete -- and the
+        // row itself would name a path nothing is at. The ledger decides the
+        // origin from the row being replaced, so a tag that was Baboon's stays
+        // Baboon's across any number of moves.
+        self.tag_ops.created_tags
+            .record_rename(&result.old_ubulk_path, result.record.clone());
+        let ledger_error = self.tag_ops.created_tags.save().err();
         let Some(kit_index) = kit_index else {
             // The workspace closed mid-write. The tag is at its new path in the
             // pak and will be there on the next load; there is no browser left
@@ -723,6 +744,7 @@ impl Baboon {
                 result.target_label,
                 backup_paths_text(&result.backup)
             );
+            self.note_ledger_error(ledger_error.as_deref());
             return false;
         };
 
@@ -736,14 +758,17 @@ impl Baboon {
         {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
                 self.model.status = "Rename completed after its source was unloaded".to_owned();
+                self.note_ledger_error(ledger_error.as_deref());
                 return false;
             };
             let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source else {
                 self.model.status = "Rename completed against a non-container source".to_owned();
+                self.note_ledger_error(ledger_error.as_deref());
                 return false;
             };
             let Some(target) = containers.get_mut(target_container) else {
                 self.model.status = "Rename completed with stale container provenance".to_owned();
+                self.note_ledger_error(ledger_error.as_deref());
                 return false;
             };
             target.archive = result.archive.clone();
@@ -768,15 +793,10 @@ impl Baboon {
                 &folder_seeds,
             ) {
                 self.model.status = error;
+                self.note_ledger_error(ledger_error.as_deref());
                 return false;
             }
         }
-
-        // The ledger decides the origin itself from the row being replaced, so
-        // a tag that was Baboon's stays Baboon's across any number of moves.
-        self.tag_ops.created_tags
-            .record_rename(&result.old_ubulk_path, result.record);
-        let ledger_error = self.tag_ops.created_tags.save().err();
 
         // The project stashes overlays under the tag's logical path, so the old
         // identity has to go or a checkpoint restores the tag at both paths.
@@ -1158,6 +1178,55 @@ mod tests {
 
     const UTOC: &str = "C:/Game/Paks/pakchunk240-Windows.utoc";
     const REL: &str = "Meteorite/Content/Tags/objects/copy-biped.ubulk";
+
+    /// A rename whose workspace closed while the pak was rewritten still moves
+    /// its ledger row: the tag is at its new path in the pak, and the ledger is
+    /// app-wide. Left at the old path, the moved tag read as shipped from then
+    /// on and could no longer be renamed or deleted.
+    #[test]
+    fn a_rename_that_lands_after_its_workspace_closed_still_moves_its_ledger_row() {
+        const NEW: &str = "Meteorite/Content/Tags/objects/moved-biped.ubulk";
+        let dir = crate::core::test_kits::unique_temp_dir("rename-ledger");
+        let utoc = dir.join("mod.utoc");
+        blam_tags::iostore::writer::write_package_mod_container(&[], &utoc).expect("an empty container");
+        let archive = Arc::new(blam_tags::iostore::IoStoreArchive::open(&utoc).expect("it opens"));
+
+        let mut app = crate::app::loose_fixture::app();
+        app.tag_ops.created_tags = CreatedTagLedger::default();
+        app.tag_ops.created_tags.record(record(CreatedTagOrigin::Authored));
+        let mut moved = record(CreatedTagOrigin::Authored);
+        moved.ubulk_path = NEW.to_owned();
+        let lease = app
+            .acquire_container_write_lease(Path::new(UTOC), crate::app::mods::container_write::ContainerWriteMode::AppendInPlace)
+            .expect("a lease");
+        let lease = app.park_container_write_lease(lease);
+        // A kit id nothing holds: the workspace has closed.
+        let stamp = KitStamp { kit: KitId(u64::MAX), generation: 0 };
+        let result = ContainerRenameResult {
+            old_key: entry_at(REL).key,
+            target_container: 0,
+            target_utoc: PathBuf::from(UTOC),
+            archive,
+            entry: entry_at(NEW),
+            group_tag: 0x6269_7064,
+            old_package: "/Game/Tags/objects/copy-biped".to_owned(),
+            new_package: "/Game/Tags/objects/moved-biped".to_owned(),
+            new_uasset_path: "Meteorite/Content/Tags/objects/moved-biped.uasset".to_owned(),
+            old_ubulk_path: REL.to_owned(),
+            new_ubulk_path: NEW.to_owned(),
+            old_display: "objects\\copy.biped".to_owned(),
+            target_label: "pakchunk240-Windows".to_owned(),
+            is_mod: false,
+            backup: DuplicateBackupPaths { utoc: dir.join("backup.utoc"), manifest: dir.join("backup.json") },
+            record: moved,
+        };
+        app.handle_container_rename_finished(stamp, lease, Ok(result), &crate::app::loose_fixture::ctx());
+
+        let ledger = &app.tag_ops.created_tags;
+        assert!(ledger.find(Path::new(UTOC), NEW).is_some(), "the row did not follow the tag");
+        assert!(ledger.find(Path::new(UTOC), REL).is_none(), "the old row names a path nothing is at");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn entry_at(rel_path: &str) -> TagEntry {
         TagEntry {

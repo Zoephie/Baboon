@@ -1165,15 +1165,23 @@ impl Baboon {
             }
             return false;
         }
+        let result = match result {
+            Ok(result) => result,
+            Err(_) => unreachable!("failed duplicate was handled above"),
+        };
+        // Recorded before anything else, and before anything can return: this
+        // is the only evidence that Baboon authored the copy, and without it the
+        // tag can never be deleted again -- nor recognised by an export as new
+        // content rather than as an edit to whatever it was copied from. The
+        // copy is in the pak whatever has happened to the workspace, and the
+        // ledger is app-wide.
+        self.tag_ops.created_tags.record(result.record.clone());
+        let ledger_error = self.tag_ops.created_tags.save().err();
         let Some(kit_index) = kit_index else {
             // The workspace closed while the pak was being rewritten. The copy
             // is on disk and will be there on the next load; there is no
             // workspace left to show it in, and no status bar that belongs to it.
             return true;
-        };
-        let result = match result {
-            Ok(result) => result,
-            Err(_) => unreachable!("failed duplicate was handled above"),
         };
         // Where the container this was written to sits *now*. The tag is in the
         // pak either way, so the only thing that can genuinely stop it being
@@ -1189,6 +1197,7 @@ impl Baboon {
                 result.target_label,
                 backup_paths_text(&result.backup)
             );
+            self.note_ledger_error(ledger_error.as_deref());
             return false;
         };
         let mut result = result;
@@ -1205,14 +1214,17 @@ impl Baboon {
         {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
                 self.model.status = "Duplicate completed after its source was unloaded".to_owned();
+                self.note_ledger_error(ledger_error.as_deref());
                 return false;
             };
             let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source else {
                 self.model.status = "Duplicate completed against a non-container source".to_owned();
+                self.note_ledger_error(ledger_error.as_deref());
                 return false;
             };
             let Some(target) = containers.get_mut(result.target_container) else {
                 self.model.status = "Duplicate completed with stale container provenance".to_owned();
+                self.note_ledger_error(ledger_error.as_deref());
                 return false;
             };
             target.archive = result.archive;
@@ -1229,15 +1241,10 @@ impl Baboon {
                 &folder_seeds,
             ) {
                 self.model.status = error;
+                self.note_ledger_error(ledger_error.as_deref());
                 return false;
             }
         }
-        // Recorded before anything else user-visible: this is the only evidence
-        // that Baboon authored the copy, and without it the tag can never be
-        // deleted again — nor recognised by an export as new content rather
-        // than as an edit to whatever it was copied from.
-        self.tag_ops.created_tags.record(result.record);
-        let ledger_error = self.tag_ops.created_tags.save().err();
         let entry = result.entry;
         let key = entry.key.clone();
         // Stashed straight away, so the copy is in the next Export Mod whether
@@ -1405,6 +1412,70 @@ mod tests {
     use super::*;
     use crate::app::kits::{KitMut, KitView};
     use crate::core::source::ContainerPackageIndex;
+
+    /// A duplicate whose workspace closed while the pak was rewritten is still
+    /// recorded: the copy is in the pak, and the ledger row is the only proof
+    /// Baboon made it -- without it the copy can never be deleted.
+    #[test]
+    fn a_duplicate_that_lands_after_its_workspace_closed_is_still_recorded() {
+        const UTOC: &str = "C:/Game/Paks/pakchunk240-Windows.utoc";
+        const UBULK: &str = "Meteorite/Content/Tags/objects/copy-biped.ubulk";
+        let dir = crate::core::test_kits::unique_temp_dir("duplicate-ledger");
+        let utoc = dir.join("mod.utoc");
+        blam_tags::iostore::writer::write_package_mod_container(&[], &utoc).expect("an empty container");
+        let archive = Arc::new(blam_tags::iostore::IoStoreArchive::open(&utoc).expect("it opens"));
+
+        let mut app = crate::app::loose_fixture::app();
+        app.tag_ops.created_tags = CreatedTagLedger::default();
+        let record = CreatedTagRecord {
+            utoc_path: UTOC.to_owned(),
+            chunk_label: "pakchunk240-Windows".to_owned(),
+            package_path: "/Game/Tags/objects/copy-biped".to_owned(),
+            package_id: 7,
+            uasset_path: "Meteorite/Content/Tags/objects/copy-biped.uasset".to_owned(),
+            ubulk_path: UBULK.to_owned(),
+            display_path: "objects\\copy.biped".to_owned(),
+            group_tag: 0x6269_7064,
+            source_display: "objects\\original.biped".to_owned(),
+            container_entry_count_before: 4096,
+            origin: CreatedTagOrigin::Authored,
+            created_unix_secs: 1,
+        };
+        let lease = app
+            .acquire_container_write_lease(Path::new(UTOC), crate::app::mods::container_write::ContainerWriteMode::AppendInPlace)
+            .expect("a lease");
+        let lease = app.park_container_write_lease(lease);
+        let stamp = KitStamp { kit: KitId(u64::MAX), generation: 0 };
+        let tag = TagFile::new(crate::app::loose_fixture::definition("halo3_mcc", "biped")).expect("a biped");
+        let result = ContainerDuplicateResult {
+            source_key: "ublock:pakchunk0-Windows:objects/original".to_owned(),
+            target_container: 0,
+            target_utoc: PathBuf::from(UTOC),
+            archive,
+            entry: TagEntry {
+                key: format!("ublock:pakchunk240-Windows:{UBULK}"),
+                display_path: "objects\\copy.biped".to_owned(),
+                group_tag: 0x6269_7064,
+                group_name: None,
+                location: TagEntryLocation::Container { container: 0, rel_path: UBULK.to_owned() },
+            },
+            tag,
+            package: "/Game/Tags/objects/copy-biped".to_owned(),
+            uasset_path: "Meteorite/Content/Tags/objects/copy-biped.uasset".to_owned(),
+            ubulk_path: UBULK.to_owned(),
+            target_label: "pakchunk240-Windows".to_owned(),
+            is_mod: false,
+            backup: DuplicateBackupPaths { utoc: dir.join("backup.utoc"), manifest: dir.join("backup.json") },
+            record,
+        };
+        app.handle_container_duplicate_finished(stamp, lease, Ok(result), &crate::app::loose_fixture::ctx());
+
+        assert!(
+            app.tag_ops.created_tags.find(Path::new(UTOC), UBULK).is_some(),
+            "the copy is in the pak with no record that Baboon made it"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A stand-in for the mount's directory indexes: one `Vec` of paths per
     /// container, matched exactly the way `IoStoreArchive` matches them.
