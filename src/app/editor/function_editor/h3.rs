@@ -571,8 +571,12 @@ fn draw_function_editor_contents(
     let master = editor.master_type();
     if master == EngineMasterType::Basic {
         // A constant's value is its output range (min, and max when ranged).
+        // As wide as the rail beside a graph, not the whole editor.
         ui.add_space(8.0);
-        changed |= draw_foundation_right_rail(ui, &mut editor, editable, color_popup, None);
+        ui.vertical(|ui| {
+            ui.set_width(FUNCTION_RAIL_WIDTH);
+            changed |= draw_foundation_right_rail(ui, &mut editor, editable, color_popup, None);
+        });
         ui.add_space(6.0);
         if show_wrapper && has_time {
             changed |=

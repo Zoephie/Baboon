@@ -282,6 +282,17 @@ fn plan_rows<'t>(
     top
 }
 
+/// The function a struct holds when that is all it shows: one nested struct
+/// that is a function, beside nothing but markers and padding.
+fn lone_wrapped_function(tag_struct: TagStruct<'_>, struct_path: &str) -> Option<(FunctionView, String)> {
+    let mut rows = tag_struct.fields_all().filter(shows_as_a_row);
+    let field = rows.next()?;
+    if rows.next().is_some() {
+        return None;
+    }
+    inline_mapping_function_from_struct(field.as_struct()?, &append_field_path_for(struct_path, &field))
+}
+
 /// Whether a field draws a row of its own: not a marker, padding, or the
 /// inherited parent an object tag's struct opens with.
 fn shows_as_a_row(field: &TagField<'_>) -> bool {
@@ -617,10 +628,11 @@ pub(in crate::app) fn draw_field(
         if let Some((function_view, data_path)) =
             inline_mapping_function_from_struct(nested, &field_path)
         {
-            // A function edited right here (an object's default function)
-            // gets a group of its own, titled with its field, as a particle
+            // A function in a struct of its own (an object's default
+            // function, a HUD animation's, a sound effect's) gets a group
+            // titled with its field and edits in place, as a particle
             // property does.
-            if edits_inline(&function_view, &data_path, edit) {
+            if edits_inline(edit) {
                 let nested_default_open = edit.default_open(true);
                 let open_override = edit.resolve_open(&field_path, nested_default_open);
                 draw_foundation_group(
@@ -641,6 +653,24 @@ pub(in crate::app) fn draw_field(
                 depth,
                 &data_path,
                 edit,
+            );
+            return;
+        }
+        // A struct that only wraps a function (a screen effect's distance
+        // falloff around its Mapping) is one group, under the outer name.
+        if edits_inline(edit)
+            && let Some((function_view, data_path)) = lone_wrapped_function(nested, &field_path)
+        {
+            let nested_default_open = edit.default_open(true);
+            let open_override = edit.resolve_open(&field_path, nested_default_open);
+            draw_foundation_group(
+                ui,
+                visible_container_title(field.name(), path_prefix),
+                ("field_struct", strip_node_indices(&field_path)),
+                depth + 1,
+                nested_default_open,
+                open_override,
+                |ui| draw_inline_function_box(ui, function_view, &data_path, depth + 1, edit),
             );
             return;
         }
@@ -6176,6 +6206,20 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn a_struct_that_only_wraps_a_function_is_one_function_group() {
+        let defs = locate_definitions_root();
+        let mut tag = TagFile::new(defs.join("halo3_mcc/area_screen_effect.json")).unwrap();
+        tag.root_mut().field_path_mut("screen effects").unwrap().as_block_mut().unwrap().add_element();
+        let effect = tag.root().field_path("screen effects").unwrap().as_block().unwrap().element(0).unwrap();
+        // The falloff struct holds only its Mapping: its function is lifted out.
+        let falloff = effect.field_path("distance falloff").unwrap().as_struct().unwrap();
+        let (_, data_path) = lone_wrapped_function(falloff, "screen effects[0]/distance falloff").unwrap();
+        assert!(data_path.starts_with("screen effects[0]/distance falloff/") && data_path.ends_with("/data"), "{data_path}");
+        // A struct with fields of its own beside a function is not.
+        assert!(lone_wrapped_function(effect, "screen effects[0]").is_none());
     }
 
     #[test]

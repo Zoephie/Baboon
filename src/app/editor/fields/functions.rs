@@ -147,11 +147,12 @@ pub(in crate::app) fn draw_foundation_inline_function_row(
     draw_foundation_wrapped_function_row(ui, label, view, depth, edit);
 }
 
-/// Whether the function at `data_path` edits directly on the tag page (an
-/// object's functions) rather than in the f() popup. Halo 2 HUD functions
-/// edit inline too, but keep their own layout.
-pub(super) fn edits_inline(view: &FunctionView, data_path: &str, edit: &FieldEditContext<'_>) -> bool {
-    is_inline_object_function(data_path, view.function.encoding(), edit.game)
+/// Whether a function held in its own struct (an object's default function,
+/// a HUD animation's, a sound effect's) edits on the tag page in a group of
+/// its own. Every one does except Halo 2 HUD functions, which edit inline
+/// too but sit under their section's own heading.
+pub(super) fn edits_inline(edit: &FieldEditContext<'_>) -> bool {
+    !is_h2_hud_function_tag(edit.game, edit.group_tag)
 }
 
 /// The body of an inline-edited function's own group: the editor alone,
@@ -828,7 +829,7 @@ mod tests {
     }
 
     #[test]
-    fn halo3_and_odst_object_functions_edit_inline_without_changing_reach_or_halo4() {
+    fn object_functions_edit_inline_in_every_game() {
         for (schema, game) in [("halo3_mcc", GameId::Halo3), ("halo3odst_mcc", GameId::Halo3Odst)] {
             for kind in ["biped", "vehicle", "weapon"] {
                 let mut tag = TagFile::new(test_definition_path(&format!("{schema}/{kind}.json"))).unwrap();
@@ -885,8 +886,15 @@ mod tests {
                 assert!((edited.curve_control_point(0, 0).unwrap().1 - 0.5).abs() < 0.01);
             }
         }
-        for game in [GameId::HaloReach, GameId::Halo4] {
-            assert!(!is_inline_object_function("object#0/functions#21[0]/default function#5/data", FunctionEncoding::Blob, Some(game)));
+        // Every game's functions now edit in place in a group of their own;
+        // only Halo 2 HUD functions keep their section-headed layout.
+        for game in [GameId::HaloReach, GameId::Halo4, GameId::Halo2] {
+            with_test_edit_context(|edit| {
+                edit.game = Some(game);
+                assert!(edits_inline(edit), "{game:?}");
+                edit.group_tag = u32::from_be_bytes(*b"nhdt");
+                assert_eq!(edits_inline(edit), game != GameId::Halo2, "{game:?} HUD");
+            });
         }
     }
 
