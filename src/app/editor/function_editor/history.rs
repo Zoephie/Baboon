@@ -63,11 +63,9 @@ pub(in crate::app) struct InlineFunctionGesture {
 }
 
 impl InlineFunctionGesture {
-    pub(in crate::app) fn new(view: &FunctionView) -> Self {
-        Self {
-            original: FunctionSnapshot::from_view(view),
-            view: view.clone(),
-        }
+    /// A drag's draft `view`, begun from the tag's function `original`.
+    pub(in crate::app) fn continuing(original: FunctionSnapshot, view: FunctionView) -> Self {
+        Self { original, view }
     }
 
     pub(in crate::app) fn matches_document(&self, view: &FunctionView) -> bool {
@@ -131,7 +129,7 @@ mod tests {
     fn no_op_gestures_and_external_document_changes() {
         let mut view = view();
         let mut history = FunctionHistory::new(&view);
-        let gesture = InlineFunctionGesture::new(&view);
+        let gesture = InlineFunctionGesture::continuing(FunctionSnapshot::from_view(&view), view.clone());
         view.time_period_in_seconds = 2.0;
         history.observe(&view, true);
         view.time_period_in_seconds = 0.0;

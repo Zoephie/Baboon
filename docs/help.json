@@ -155,6 +155,7 @@
                 "For animation graphs, Baboon uses the model-animations-uncompressed tool command.",
                 "Block-index fields render as a dropdown of target elements plus a go-to control.",
                 "Field docs, units, ranges, and explanation blocks come from the JSON definitions.",
+                "Fields the game's editor gathers into sections, such as an emitter's Emission Settings, sit in collapsible sections: green where the game colours them, blue otherwise. They start open.",
                 "Undo and redo cover field edits and structural block edits.",
                 "Search fields collapses the editor to matching fields and their ancestors. Use its jump button or press Enter repeatedly to cycle through matches; use a matching block's jump button to clear the search and anchor that block in the full editor.",
                 "Expert mode reveals advanced fields that are normally hidden."
@@ -210,6 +211,8 @@
               "items": [
                 "Tag mapping functions can be edited as identity, constant, linear, or linear key functions.",
                 "Curve points, color graphs, and input or range string_ids are exposed through focused controls.",
+                "Function Type and Output Type lead every function editor, above its Input and Range panels. The Input and Range name boxes and the Time Period only show where the tag has those fields, as shader parameters do.",
+                "Particle, beam, contrail, light volume and tracer properties show as one box each: the type row, then Input, Range and Output panels holding the property's variables, then the graph. A basic property is just its panels, with its value in Input and, with Range ticked, a second value in Range; the Range variable picks a point between them. Output adds (Plus) or multiplies (Times) its own variable, and settings that do nothing right now, such as Output's variable under None, show muted. A property's Output Type is fixed: colour properties choose 1 to 4 colours on a curve.",
                 "Common inputs such as time, frame, random, and shield vitality are available for selection.",
                 "Right-click a shader row, or its function button, for Copy Function and Paste Function: the whole function, its colors or min and max, input, range and time period included. Paste Function onto a row with no function yet adds one; rows that take no function don't offer it. Between a color row and a single-value row, the row keeps its own colors or min and max, and the tooltip says so.",
                 "The graph's own right-click menu has Copy Shape and Paste Shape, for the curve alone.",

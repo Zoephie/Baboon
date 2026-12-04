@@ -102,6 +102,28 @@ fn draw_foundation_function_row_contents(
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
+    // As in the wrapped row: a function edited right here has no label
+    // column or border.
+    if is_inline_field_function(path, function.encoding(), edit.game, edit.group_tag) {
+        // Clear of the value rows above, and in from the left as far as
+        // their labels.
+        ui.add_space(6.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(FOUNDATION_LABEL_INSET);
+            ui.vertical(|ui| {
+                #[cfg(test)]
+                FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
+                ui.push_id(("function", path), |ui| {
+                    let view = FunctionView::from_function(function.clone()).with_edit(
+                        foundation_function_edit_paths(path, function.encoding()),
+                    );
+                    draw_editable_inline_field_function(ui, view, edit.can_edit(meta), edit);
+                });
+            });
+        });
+        return;
+    }
     foundation_function_row(ui, meta, depth, |ui| {
         crate::app::ScrollArea::horizontal().id_salt(("function_surface", path))
             .auto_shrink([false, true]).show(ui, |ui| {
@@ -189,6 +211,39 @@ pub(in crate::app) fn draw_foundation_inline_function_row(
     draw_foundation_wrapped_function_row(ui, label, view, depth, edit);
 }
 
+/// Whether a function held in its own struct (an object's default function,
+/// a HUD animation's, a sound effect's) edits on the tag page in a group of
+/// its own. Every one does except Halo 2 HUD functions, which edit inline
+/// too but sit under their section's own heading.
+pub(super) fn edits_inline(edit: &FieldEditContext<'_>) -> bool {
+    !is_h2_hud_function_tag(edit.game, edit.group_tag)
+}
+
+/// The body of an inline-edited function's own group: the editor alone,
+/// with no label column or border, as a particle property's is.
+pub(super) fn draw_inline_function_box(
+    ui: &mut Ui,
+    view: FunctionView,
+    data_path: &str,
+    depth: usize,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let encoding = view.function.encoding();
+    let view = view.with_edit(foundation_function_edit_paths(data_path, encoding));
+    let key = function_bytes_key(ui, &view.function.to_bytes(), data_path, depth, edit.editable);
+    let editable = edit.editable;
+    draw_function_row_unless_offscreen(ui, ("inline_function_box", data_path), key, |ui| {
+        ui.vertical(|ui| {
+            #[cfg(test)]
+            FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
+            ui.push_id(("wrapped_function", data_path), |ui| {
+                draw_editable_inline_field_function(ui, view, editable, edit);
+            });
+        });
+        true
+    });
+}
+
 fn draw_foundation_wrapped_function_row(
     ui: &mut Ui,
     label: String,
@@ -217,6 +272,25 @@ fn draw_foundation_wrapped_function_row_contents(
     depth: usize,
     edit: &mut FieldEditContext<'_>,
 ) {
+    // A function edited right here sits under its section's own heading
+    // (a HUD effect's Scale, Theta, Offset): no label column or border.
+    if is_inline_field_function(data_path_id(&view), view.function.encoding(), edit.game, edit.group_tag) {
+        // Clear of the value rows above, and in from the left as far as
+        // their labels.
+        ui.add_space(6.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(FOUNDATION_LABEL_INSET);
+            ui.vertical(|ui| {
+                #[cfg(test)]
+                FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
+                ui.push_id(("wrapped_function", data_path_id(&view)), |ui| {
+                    draw_editable_inline_field_function(ui, view.clone(), edit.editable, edit);
+                });
+            });
+        });
+        return;
+    }
     let meta = field_display_meta(&label);
     foundation_function_row(ui, &meta, depth, |ui| {
         crate::app::ScrollArea::horizontal().id_salt(("wrapped_function_surface", data_path_id(&view)))
@@ -419,14 +493,7 @@ fn draw_editable_inline_field_function(
         .unwrap_or_default();
     let previous = FunctionSnapshot::from_view(&view);
     let gesture_id = id.with("function_gesture");
-    let mut gesture = ui.data_mut(|data| {
-        let gesture = data.get_temp::<InlineFunctionGesture>(gesture_id);
-        data.remove::<InlineFunctionGesture>(gesture_id);
-        gesture
-    })
-        .filter(|gesture| gesture.matches_document(&view))
-        .unwrap_or_else(|| InlineFunctionGesture::new(&view));
-    view = gesture.view.clone();
+    view = gesture_view(ui, gesture_id, view);
     if is_h2_hud_function_tag(edit.game, edit.group_tag) && view.function.encoding() == FunctionEncoding::H2 {
         view.color_types = ColorTypeChoices::ScalarOnly;
     }
@@ -439,8 +506,7 @@ fn draw_editable_inline_field_function(
         ui.data_mut(|data| data.insert_temp(row.with("gesture_active"), dragging));
     }
     if dragging {
-        gesture.view = view.clone();
-        ui.data_mut(|data| data.insert_temp(gesture_id, gesture));
+        keep_gesture(ui, gesture_id, &previous, &view);
         ui.ctx().request_repaint();
     }
     if !dragging && FunctionSnapshot::from_view(&view) != previous
@@ -461,6 +527,198 @@ fn draw_editable_inline_field_function(
     }
     ui.data_mut(|data| data.insert_temp(id, (graph, point)));
     if let Some(color) = color
+        && let Some(paths) = view.edit.as_ref()
+    {
+        *edit.color_request = Some(color.with_inline_function_target(
+            edit.tag_key,
+            paths.data.clone(),
+            view.function.clone(),
+        ));
+    }
+}
+
+/// The draft of a drag under way on this function, or the tag's own view
+/// when there is none (or the tag changed under it, by an undo, say).
+fn gesture_view(ui: &Ui, gesture_id: egui::Id, view: FunctionView) -> FunctionView {
+    // Only a drag stores one, so outside a drag nothing is copied.
+    let stored = ui.data_mut(|data| {
+        let gesture = data.get_temp::<InlineFunctionGesture>(gesture_id);
+        if gesture.is_some() {
+            data.remove::<InlineFunctionGesture>(gesture_id);
+        }
+        gesture
+    });
+    match stored {
+        Some(gesture) if gesture.matches_document(&view) => gesture.view,
+        _ => view,
+    }
+}
+
+/// Keep a drag's draft for the next frame. Only a drag copies the view;
+/// `original` is the tag's function the drag started from.
+fn keep_gesture(ui: &Ui, gesture_id: egui::Id, original: &FunctionSnapshot, view: &FunctionView) {
+    let gesture = InlineFunctionGesture::continuing(original.clone(), view.clone());
+    ui.data_mut(|data| data.insert_temp(gesture_id, gesture));
+}
+
+/// A property whose function is fed by the four variables stored beside it
+/// (Input Variable, Range Variable, Output Modifier, Output Modifier Input):
+/// particles, beams, contrails, light volumes and tracers. Drawn as one group
+/// instead of four dropdown rows over a function preview.
+pub(super) struct VariableFunctionProperty<'t> {
+    view: FunctionView,
+    variables: FunctionVariables<'t>,
+    /// Write paths of the input, range, modifier and modifier input fields.
+    paths: [String; 4],
+    color: bool,
+    /// The struct's other fields (a spherical vector's interpolants, runtime
+    /// values), drawn below the function as usual.
+    rest: Vec<usize>,
+}
+
+pub(super) fn variable_function_property<'t>(
+    tag_struct: TagStruct<'t>,
+    struct_path: &str,
+) -> Option<VariableFunctionProperty<'t>> {
+    const NAMES: [&str; 4] = ["input variable", "range variable", "output modifier", "output modifier input"];
+    let mut found: [Option<(FunctionVariable, String)>; 4] = Default::default();
+    let mut mapping = None;
+    let mut rest = Vec::new();
+    for field in tag_struct.fields_all() {
+        let label = field_display_meta(field.name()).label;
+        let slot = NAMES.iter().position(|name| label.trim().eq_ignore_ascii_case(name));
+        if let Some(slot) = slot
+            && found[slot].is_none()
+            && let Some(blam_tags::TagOptions::Enum { names, current }) = field.options()
+        {
+            found[slot] = Some((
+                FunctionVariable {
+                    options: names,
+                    current: current.unwrap_or(0),
+                },
+                append_field_path_for(struct_path, &field),
+            ));
+            continue;
+        }
+        if mapping.is_none()
+            && let Some(nested) = field.as_struct()
+            && let Some(function) =
+                inline_mapping_function_from_struct(nested, &append_field_path_for(struct_path, &field))
+        {
+            mapping = Some(function);
+            continue;
+        }
+        // The `fned` marker beside the mapping struct is the editor itself.
+        if field.field_type() == TagFieldType::Custom {
+            continue;
+        }
+        rest.push(field.ordinal());
+    }
+    let (view, data_path) = mapping?;
+    // Halo 2 particles keep Guerilla's raw function types; this layout is
+    // for the Basic / Curve editor.
+    if view.function.encoding() != FunctionEncoding::Blob {
+        return None;
+    }
+    let [Some(input), Some(range), Some(modifier), Some(modifier_input)] = found else {
+        return None;
+    };
+    let color = tag_struct.definition().name().to_ascii_lowercase().contains("color")
+        || view.function.color_graph_type() != blam_tags::ColorGraphType::Scalar;
+    Some(VariableFunctionProperty {
+        view: view.with_edit(foundation_function_edit_paths(&data_path, FunctionEncoding::Blob)),
+        paths: [input.1, range.1, modifier.1, modifier_input.1],
+        variables: FunctionVariables {
+            input: input.0,
+            range: range.0,
+            modifier: modifier.0,
+            modifier_input: modifier_input.0,
+        },
+        color,
+        rest,
+    })
+}
+
+/// The property's group body: the function and its variables, framed like
+/// an inline function, then any other fields of the struct.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_variable_function_property(
+    ui: &mut Ui,
+    mut property: VariableFunctionProperty<'_>,
+    tag_struct: TagStruct<'_>,
+    names: &TagNameIndex,
+    depth: usize,
+    expert_mode: bool,
+    struct_path: &str,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let key = function_bytes_key(ui, &property.view.function.to_bytes(), struct_path, depth, edit.editable);
+    let rest = std::mem::take(&mut property.rest);
+    draw_function_row_unless_offscreen(ui, ("variable_function_row", struct_path), key, |ui| {
+        // The property's own group already frames it; no second border.
+        ui.vertical(|ui| {
+            ui.set_width(VARIABLE_FUNCTION_WIDTH);
+            ui.push_id(("variable_function", struct_path), |ui| {
+                draw_editable_variable_function(ui, property, edit);
+            });
+        });
+        true
+    });
+    if !rest.is_empty() {
+        super::containers::draw_selected_fields(
+            ui, &tag_struct, names, depth, expert_mode, struct_path, edit, &rest,
+        );
+    }
+}
+
+fn draw_editable_variable_function(
+    ui: &mut Ui,
+    property: VariableFunctionProperty<'_>,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let VariableFunctionProperty { mut view, mut variables, paths, color, .. } = property;
+    let id = edit.widget_id(("variable_function_selection", data_path_id(&view)));
+    let (mut graph, mut point) = ui
+        .data(|data| data.get_temp::<(usize, usize)>(id))
+        .unwrap_or_default();
+    let previous = FunctionSnapshot::from_view(&view);
+    // Only the choices can change, so only they are kept to compare.
+    let previous_choices = variables.choices();
+    let gesture_id = id.with("function_gesture");
+    view = gesture_view(ui, gesture_id, view);
+    let mut color_popup = None;
+    let (_, variables_changed) = draw_variable_function_editor(
+        ui,
+        &mut view,
+        &mut variables,
+        color,
+        edit.editable,
+        &mut graph,
+        &mut point,
+        &mut color_popup,
+    );
+    let dragging = ui.input(|input| input.pointer.primary_down());
+    if let Some(row) = ui.data(|data| data.get_temp::<egui::Id>(egui::Id::unique("drawing_function_row"))) {
+        ui.data_mut(|data| data.insert_temp(row.with("gesture_active"), dragging));
+    }
+    if dragging {
+        keep_gesture(ui, gesture_id, &previous, &view);
+        ui.ctx().request_repaint();
+    }
+    if !dragging && FunctionSnapshot::from_view(&view) != previous
+        && let Some(paths) = view.edit.as_ref()
+    {
+        edit.pending.extend(push_function_edit(paths, &previous, &view).edits);
+    }
+    if variables_changed {
+        for ((now, before), path) in variables.choices().into_iter().zip(previous_choices).zip(paths) {
+            if now != before {
+                edit.pending.push(PendingFieldEdit { path, input: now.to_string() });
+            }
+        }
+    }
+    ui.data_mut(|data| data.insert_temp(id, (graph, point)));
+    if let Some(color) = color_popup
         && let Some(paths) = view.edit.as_ref()
     {
         *edit.color_request = Some(color.with_inline_function_target(
@@ -723,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn halo3_and_odst_object_functions_edit_inline_without_changing_reach_or_halo4() {
+    fn object_functions_edit_inline_in_every_game() {
         for (schema, game) in [("halo3_mcc", GameId::Halo3), ("halo3odst_mcc", GameId::Halo3Odst)] {
             for kind in ["biped", "vehicle", "weapon"] {
                 let mut tag = TagFile::new(test_definition_path(&format!("{schema}/{kind}.json"))).unwrap();
@@ -780,8 +1038,15 @@ mod tests {
                 assert!((edited.curve_control_point(0, 0).unwrap().1 - 0.5).abs() < 0.01);
             }
         }
-        for game in [GameId::HaloReach, GameId::Halo4] {
-            assert!(!is_inline_object_function("object#0/functions#21[0]/default function#5/data", FunctionEncoding::Blob, Some(game)));
+        // Every game's functions now edit in place in a group of their own;
+        // only Halo 2 HUD functions keep their section-headed layout.
+        for game in [GameId::HaloReach, GameId::Halo4, GameId::Halo2] {
+            with_test_edit_context(|edit| {
+                edit.game = Some(game);
+                assert!(edits_inline(edit), "{game:?}");
+                edit.group_tag = u32::from_be_bytes(*b"nhdt");
+                assert_eq!(edits_inline(edit), game != GameId::Halo2, "{game:?} HUD");
+            });
         }
     }
 
@@ -833,21 +1098,26 @@ mod tests {
                 assert!(!texts.iter().any(|text| text.to_lowercase().contains("your mom")), "{texts:?}");
                 assert!(!texts.contains(&"f()"), "HUD functions edit directly");
                 assert!(!texts.contains(&"Function"), "no collapsible function heading");
-                assert_eq!(texts.iter().filter(|text| **text == "function").count(), 5,
-                    "one static label per function, without an extra wrapper heading");
+                // Each function sits under its section's heading: no label
+                // column, no border, its editor lined up with the labels.
+                assert!(!texts.contains(&"function"), "no static function label: {texts:?}");
                 for section in ["Scale", "Horizontal Scale", "Vertical Scale", "Theta", "Offset", "Horizontal Offset", "Vertical Offset"] {
                     assert!(texts.contains(&section), "keep meaningful effect sections: {section}");
                 }
                 for label in ["input name", "range name", "time period in seconds", "Function Type"] {
                     assert_eq!(texts.iter().filter(|text| **text == label).count(), 5, "{label}: {texts:?}");
                 }
-                let panels = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                let panels = output.shapes.iter().filter(|shape| matches!(&shape.shape,
                     egui::Shape::Rect(rect) if rect.fill == foundation_group_bg()
-                        && rect.stroke.color == foundation_group_edge() && rect.rect.height() > 150.0 => Some(rect.rect),
+                        && rect.stroke.color == foundation_group_edge() && rect.rect.height() > 150.0)).count();
+                assert_eq!(panels, 0, "no bordered panel around a HUD function");
+                let left_of = |label: &str| output.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos.x),
                     _ => None,
                 }).collect::<Vec<_>>();
-                assert_eq!(panels.len(), 5, "one panel per HUD function: {panels:?}");
-                assert!(panels.iter().all(|rect| rect.width() <= 640.0), "HUD editors must stay compact: {panels:?}");
+                for (types, inputs) in left_of("Function Type").iter().zip(left_of("input name")) {
+                    assert!((types - inputs).abs() < 16.0, "Function Type lines up with the labels: {types} {inputs}");
+                }
             }
         }
     }
@@ -1002,14 +1272,38 @@ mod tests {
         }).collect()
     }
 
+    /// Click `title`'s text, or with `chevron`, the chevron before it: a
+    /// section's title is only a label.
     fn hud_click_text(
         ctx: &egui::Context, tag: &TagFile, path: &str, docs: &'static crate::app::help::DefDocs, title: &str,
+    ) -> egui::FullOutput {
+        hud_click(ctx, tag, path, docs, title, false)
+    }
+
+    fn hud_click_chevron(
+        ctx: &egui::Context, tag: &TagFile, path: &str, docs: &'static crate::app::help::DefDocs, title: &str,
+    ) -> egui::FullOutput {
+        hud_click(ctx, tag, path, docs, title, true)
+    }
+
+    fn hud_click(
+        ctx: &egui::Context, tag: &TagFile, path: &str, docs: &'static crate::app::help::DefDocs, title: &str,
+        chevron: bool,
     ) -> egui::FullOutput {
         let output = hud_group_frame(ctx, tag, path, docs, vec![]);
         let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(text) if text.galley.text() == title => Some(text.pos + text.galley.size() * 0.5),
             _ => None,
         }).unwrap_or_else(|| panic!("missing clickable label: {title}"));
+        let left = pos.x - output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == title => Some(text.galley.size().x * 0.5),
+            _ => None,
+        }).unwrap_or_default();
+        let pos = if chevron {
+            egui::pos2(left - crate::app::editor::HEADER_TITLE_GAP - ICON_BUTTON_SIZE.x / 2.0, pos.y)
+        } else {
+            pos
+        };
         hud_group_frame(ctx, tag, path, docs, vec![egui::Event::PointerMoved(pos),
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
@@ -1042,7 +1336,7 @@ mod tests {
                     ..Default::default()
                 }, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        crate::app::ScrollArea::vertical().auto_shrink([false, false]).vertical_scroll_offset(750.0).show(ui, |ui| {
+                        crate::app::ScrollArea::vertical().auto_shrink([false, false]).vertical_scroll_offset(650.0).show(ui, |ui| {
                             draw_struct_fields_inline(ui, tag.root().descend(&path).unwrap(), &TagNameIndex::default(), 0, false, &path, edit);
                         });
                     });
@@ -1153,10 +1447,10 @@ mod tests {
         let open = hud_group_frame(&ctx, &tag, &path, docs, vec![]);
         assert_eq!(hud_texts(&open).iter().filter(|text| text.starts_with("[Y]") || text.starts_with("[N]")).count(), 8);
         assert!(hud_texts(&open).iter().any(|text| text.contains("this section is split up")));
-        let closed = hud_click_text(&ctx, &tag, &path, docs, "Widget States");
+        let closed = hud_click_chevron(&ctx, &tag, &path, docs, "Widget States");
         assert!(!hud_texts(&closed).iter().any(|text| text.starts_with("[Y]") || text.starts_with("[N]") || text.contains("this section is split up")));
         for cutoff in ["age cutoff", "clip cutoff", "total cutoff"] { assert!(hud_texts(&closed).contains(&cutoff)); }
-        let reopened = hud_click_text(&ctx, &tag, &path, docs, "Widget States");
+        let reopened = hud_click_chevron(&ctx, &tag, &path, docs, "Widget States");
         assert_eq!(hud_texts(&reopened).iter().filter(|text| text.starts_with("[Y]") || text.starts_with("[N]")).count(), 8);
         assert_eq!(tag.write_to_bytes().unwrap(), before);
     }
@@ -1174,10 +1468,10 @@ mod tests {
             ctx.set_fonts(crate::app::foundation_fonts());
             ctx.all_styles_mut(|style| style.animation_time = 0.0);
             hud_group_frame(&ctx, &tag, &path, docs, vec![]);
-            let closed = hud_click_text(&ctx, &tag, &path, docs, section);
+            let closed = hud_click_chevron(&ctx, &tag, &path, docs, section);
             assert_eq!(hud_texts(&closed).iter().filter(|text| **text == "Function Type").count(), remaining, "{section}");
             for title in hidden { assert!(!hud_texts(&closed).contains(title)); }
-            let reopened = hud_click_text(&ctx, &tag, &path, docs, section);
+            let reopened = hud_click_chevron(&ctx, &tag, &path, docs, section);
             assert_eq!(hud_texts(&reopened).iter().filter(|text| **text == "Function Type").count(), 5);
             let static_header = hud_click_text(&ctx, &tag, &path, docs, "Horizontal Scale");
             assert_eq!(hud_texts(&static_header).iter().filter(|text| **text == "Function Type").count(), 5);
@@ -1300,6 +1594,29 @@ mod tests {
             FunctionEncoding::Blob,
             "a Reach function is an H3+ blob, not a Halo 2 byte-block"
         );
+    }
+
+    /// Particle, beam and light volume properties (four variables beside a
+    /// function) get the property layout; Halo 2's raw-typed ones and plain
+    /// functions do not.
+    #[test]
+    fn variable_fed_properties_are_found_by_their_fields() {
+        let property = |schema: &str, path: &str| {
+            let tag = TagFile::new(test_definition_path(schema)).expect("schema loads");
+            tag.root()
+                .field_path(path)
+                .and_then(|field| field.as_struct())
+                .and_then(|nested| variable_function_property(nested, path))
+                .map(|property| (property.color, property.paths))
+        };
+        let (color, paths) = property("halo3_mcc/particle.json", "color").expect("a particle's colour");
+        assert!(color);
+        assert_eq!(paths, ["color/Input Variable#0", "color/Range Variable#1",
+            "color/Output Modifier#2", "color/Output Modifier Input#3"].map(str::to_owned));
+        let (color, _) = property("halo3_mcc/particle.json", "aspect ratio").expect("a scalar one");
+        assert!(!color);
+        assert!(property("haloreach_mcc/particle.json", "aspect ratio").is_some());
+        assert!(property("halo2_mcc/particle.json", "aspect ratio").is_none());
     }
 
     /// The seeded function has to be the engine's, not merely non-empty: Identity,

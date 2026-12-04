@@ -1316,6 +1316,28 @@ impl FieldEditContext<'_> {
         }
     }
 
+    /// The open state to force on a section of fields this frame, the way
+    /// [`Self::resolve_open`] does for containers. A section has no field
+    /// path of its own, so it goes by the `field_paths` it holds: open while
+    /// Find filters (its matches are inside), and when a jump lands in it.
+    pub(in crate::app) fn section_open(&self, field_paths: &[String], default_open: bool) -> Option<bool> {
+        if self.expand_all.is_some() {
+            return self.expand_all;
+        }
+        if let Some(nav) = self.field_nav
+            && nav.tag_key == self.tag_key
+        {
+            let target = strip_node_indices(&nav.field_path);
+            if field_paths.iter().any(|path| path_is_ancestor(&strip_node_indices(path), &target)) {
+                return Some(true);
+            }
+        }
+        match self.field_filter? {
+            FieldFilterAction::RestoreDefaults => Some(default_open),
+            FieldFilterAction::Apply(_) => Some(true),
+        }
+    }
+
     /// Whether a Find filter is applied this frame — i.e. the editor
     /// is hiding non-matches. Used to also suppress injected section/explanation
     /// rows so no orphan headers remain.

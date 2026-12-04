@@ -83,6 +83,8 @@ tokens! {
         GroupBackground "group.background" ["#2B2B2B", "#F5F4F3", "#ECECEA"] "Background of a group of fields." => both(reference(Background));
         GroupBorder "group.border" ["#525252", "#D8CFC7", "#989894"] "Outline of a group of fields, and of windows." => dark(tint(Background, 0.195));
         SectionHeaderBackground "section.header.background" ["#444444", "#F2E7DB", "#D6D6D2"] "Header bar of a section of fields." => dark(tint(Background, 0.13));
+        SectionHeaderGreen "section.header.green" ["#3E4A3D", "#DCE6D3", "#C8D5C3"] "Header bar of a section the game's own editor colours green, such as an emitter's settings.";
+        SectionHeaderBlue "section.header.blue" ["#3C4551", "#D5E0E9", "#C5D0DB"] "Header bar of a section of fields the game's own editor leaves uncoloured, such as a unit's pings.";
         BlockHeaderBackground "block.header.background" ["#484848", "#F0E2D4", "#CCCCC8"] "Header bar of a tag block, and of popup footers." => dark(tint(Background, 0.149));
         BlockHeaderText "block.header.text" ["#F2F2F2", "#1C1815", "#191918"] "Text on a tag block header." => both(reference(Text));
         BlockBorder "block.border" ["#5E5E5E", "#D6C8BC", "#9A9A95"] "Outline of a tag block." => dark(tint(Background, 0.251));
@@ -141,6 +143,7 @@ tokens! {
         GraphCurveSecondary "graph.curve.secondary" ["#DC3737", "#DC3737", "#DC3737"] "A function graph's second curve.";
         GraphCurvePrimaryFill "graph.curve.primary.fill" ["#27BA451A", "#27BA451A", "#27BA451A"] "Fill under the first curve.";
         GraphCurveSecondaryFill "graph.curve.secondary.fill" ["#D83B3B1A", "#D83B3B1A", "#D83B3B1A"] "Fill under the second curve.";
+        GraphOutputFill "graph.output.fill" ["#8A8A8A1A", "#8A8A8A1A", "#8A8A8A1A"] "A property's Output panel, beside the Input and Range ones.";
     }
     group "Material editor" {
         MaterialRowDataBackground "material.row.data.background" ["#D8D8D8", "#D8D8D8", "#D8D8D8"] "A data row in the material editor.";
