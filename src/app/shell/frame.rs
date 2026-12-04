@@ -7011,6 +7011,17 @@ mod tests {
         assert_eq!(h.app.model.prefs.model_preview_shading, ModelShading::GameShaders, "kept as picked");
     }
 
+    /// Override a Simplified grid row at its default, as a user does: type
+    /// `input` into its value box (showing `shown`) and commit. Simplified
+    /// has no Override Default; an edit to an at-default row creates its value.
+    fn type_into_row(h: &mut Harness, label: &str, shown: &str, input: &str) {
+        h.click_at(rightmost_on_row(h, label, shown));
+        press_key(h, egui::Key::A, egui::Modifiers::COMMAND);
+        h.frame(vec![egui::Event::Text(input.to_owned())]);
+        press_key(h, egui::Key::Enter, egui::Modifiers::NONE);
+        idle(h);
+    }
+
     /// The centre of the rightmost `text` painted on `label`'s row.
     fn rightmost_on_row(h: &Harness, label: &str, text: &str) -> egui::Pos2 {
         let row = h
@@ -7084,9 +7095,7 @@ mod tests {
             .fold(top, f32::max);
         assert!(top + room - last < 60.0, "ends under its last row: room {room}, last row {}", last - top);
 
-        let at = rightmost_on_row(&h, "Diffuse Intensity", "Override Default");
-        h.click_at(at);
-        idle(&mut h);
+        type_into_row(&mut h, "Diffuse Intensity", "1.0", "0.5");
         let document = &h.app.model.kits[0].parsed_tags[&material_key];
         assert!(document.dirty.is_set(), "the material has unsaved edits");
         let names: Vec<String> = document
@@ -7155,9 +7164,10 @@ mod tests {
             .collect();
         cells.sort_by(|a, b| a.left().total_cmp(&b.left()));
         match cells[..] {
-            // The swatch is left of its label.
+            // The swatch is left of its label: the override's in Classic,
+            // and in Simplified (no Default column) the row's only one.
             [_, override_cell, ..] => egui::pos2(override_cell.left() - 14.0, row),
-            [default] => egui::pos2(default.right() + 40.0, row),
+            [only] => egui::pos2(only.left() - 14.0, row),
             [] => panic!("no Color Tint cells in {:?}", h.painted),
         }
     }
@@ -7246,7 +7256,7 @@ mod tests {
     /// Override Diffuse Intensity in the Material Editor's window, as a user
     /// would, and wait for it to land.
     fn override_diffuse_intensity(h: &mut Harness, material: &str) {
-        h.click_at(rightmost_on_row(h, "Diffuse Intensity", "Override Default"));
+        type_into_row(h, "Diffuse Intensity", "1.0", "0.5");
         frames_until(h, "the edit", |h| h.app.model.kits[0].parsed_tags[material].dirty.is_set());
     }
 
@@ -7367,7 +7377,7 @@ mod tests {
         frames_until(&mut h, "the material's grid", |h| h.painted_contains("Diffuse Intensity"));
         // The card's room follows what it drew.
         idle(&mut h);
-        h.click_at(rightmost_on_row(&h, "Diffuse Intensity", "Override Default"));
+        type_into_row(&mut h, "Diffuse Intensity", "1.0", "0.5");
         frames_until(&mut h, "the edit", |h| h.app.model.kits[0].parsed_tags[&key].dirty.is_set());
         assert!(parameter_names(&h.app.model.kits[0].parsed_tags[&key].tag).contains(&"diffuse_intensity".to_owned()));
     }
@@ -7483,7 +7493,7 @@ mod tests {
         };
         let (geometry, textures) = loaded(&h);
 
-        h.click_at(rightmost_on_row(&h, "Diffuse Intensity", "Override Default"));
+        type_into_row(&mut h, "Diffuse Intensity", "1.0", "0.5");
         let edited = h.app.model.kits[0].parsed_tags[&material_key].content_stamp();
         frames_until(&mut h, "the material to be resolved from the edit", |h| {
             h.app.views[id].caches.model_previews[&model].material_live.drawn.get(&material_key).is_some_and(|drawn| drawn.stamp == Some(edited))
