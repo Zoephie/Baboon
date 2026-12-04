@@ -180,11 +180,12 @@ pub(in crate::app) fn browser_search_field_with_keywords(
         egui::pos2(clear_rect.left() - BROWSER_SEARCH_ICON_TEXT_GAP, rect.bottom()),
     );
     let hint = if pills.is_empty() { hint } else { "" };
+    let suggestions_id = edit_id.with("keyword_suggestions");
     // While suggestions show, Tab picks one rather than moving on.
     let suggesting = suggest
         && keywords.is_some()
         && ui.data(|data| {
-            data.get_temp::<egui::Rect>(edit_id.with("keyword_suggestions").with("suggestions"))
+            data.get_temp::<egui::Rect>(suggestions_id.with("suggestions"))
                 .is_some()
         });
     let edit_response = ui.put(
@@ -211,13 +212,14 @@ pub(in crate::app) fn browser_search_field_with_keywords(
     }
     // The word being typed suggests keywords; picking one makes it a pill.
     //
-    // Only while the box has the keyboard. The words it looks at are read to be turned
-    // into a pill the user is on their way to typing, and with the box not focused no
-    // pick can happen: `draw_keyword_suggestions` gives up on focus, but it is handed the
-    // word this loop found. Every keyword-scoped pane paints this box, so the old
-    // unconditional version walked the kit's keywords and the whole shared catalog on
-    // every frame they were on screen (the audit's WP02b-02, with the cheap probe below).
-    if let Some((store, catalog)) = keywords.filter(|_| suggest && edit_response.has_focus()) {
+    // Only while the suggestions can act: the words it looks at are read to be turned into
+    // a pill the user is on their way to typing. Every keyword-scoped pane paints this box,
+    // so the old unconditional version walked the kit's keywords and the whole shared
+    // catalog on every frame they were on screen (the audit's WP02b-02, with the cheap
+    // probe below). Focus alone is not the gate: Enter on a highlighted suggestion and a
+    // click on the list both land in a frame where the box has just lost the keyboard.
+    let live = KeywordSuggestionFrame::read(ui, suggestions_id, &edit_response).live();
+    if let Some((store, catalog)) = keywords.filter(|_| suggest && live) {
         // The longest run of typed words, at the end, that some keyword
         // matches: "to be d" can be one keyword, and "elite wi" text then
         // a keyword.
@@ -242,7 +244,7 @@ pub(in crate::app) fn browser_search_field_with_keywords(
             let typed = word.clone();
             let picked = draw_keyword_suggestions(
                 ui,
-                edit_id.with("keyword_suggestions"),
+                suggestions_id,
                 &edit_response,
                 rect,
                 store,
@@ -1180,6 +1182,45 @@ pub(in crate::app) fn keyword_suggestions(
     found
 }
 
+/// Whether a keyword field's suggestion list has anything to do this frame.
+///
+/// More than focus: the frames that act on the list are often the ones in which the
+/// field has just given up the keyboard. Enter on a highlighted suggestion arrives as
+/// `lost_focus`, and a press on the list takes the field's focus before the click lands.
+/// A caller that gates work on this (the search box walks keywords to find the word to
+/// suggest for) must ask the same question [`draw_keyword_suggestions`] does, or the pick
+/// is lost in exactly those frames.
+struct KeywordSuggestionFrame {
+    focused: bool,
+    /// The pointer is pressing (or releasing) on last frame's list.
+    pressing_list: bool,
+    /// The field gave up the keyboard to Enter this frame.
+    entered: bool,
+}
+
+impl KeywordSuggestionFrame {
+    fn read(ui: &Ui, draft_id: egui::Id, field: &egui::Response) -> Self {
+        // The list's rect last frame: a press on it takes the field's focus
+        // before the click lands, so the list stays up for that press.
+        let last_rect = ui.data(|data| data.get_temp::<egui::Rect>(draft_id.with("suggestions")));
+        let pressing_list = last_rect.is_some_and(|rect| {
+            ui.input(|input| {
+                input.pointer.interact_pos().is_some_and(|pos| rect.contains(pos))
+                    && (input.pointer.any_down() || input.pointer.any_released())
+            })
+        });
+        Self {
+            focused: field.has_focus(),
+            pressing_list,
+            entered: field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)),
+        }
+    }
+
+    fn live(&self) -> bool {
+        self.focused || self.pressing_list || self.entered
+    }
+}
+
 /// What the keyword suggestions gave this frame.
 enum KeywordPick {
     None,
@@ -1205,17 +1246,9 @@ fn draw_keyword_suggestions(
 ) -> KeywordPick {
     let highlight_id = draft_id.with("suggestion_highlight");
     let list_id = draft_id.with("suggestions");
-    // The list's rect last frame: a press on it takes the field's focus
-    // before the click lands, so the list stays up for that press.
-    let last_rect = ui.data(|data| data.get_temp::<egui::Rect>(list_id));
-    let pressing_list = last_rect.is_some_and(|rect| {
-        ui.input(|input| {
-            input.pointer.interact_pos().is_some_and(|pos| rect.contains(pos))
-                && (input.pointer.any_down() || input.pointer.any_released())
-        })
-    });
-    let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-    if !field.has_focus() && !pressing_list && !entered {
+    let frame = KeywordSuggestionFrame::read(ui, draft_id, field);
+    let entered = frame.entered;
+    if !frame.live() {
         ui.data_mut(|data| {
             data.remove::<egui::Rect>(list_id);
             data.remove::<usize>(highlight_id);
@@ -12303,6 +12336,41 @@ mod tests {
         press_key(&mut h, egui::Key::Backspace, egui::Modifiers::NONE);
         h.idle(2);
         assert!(h.app.views[kit].browser.keyword_terms.is_empty());
+    }
+
+    /// Enter on a highlighted suggestion, and a click on one, make it a pill too. Both
+    /// land in a frame where the box has just given up the keyboard, so a gate on focus
+    /// alone drops them; only Tab, which keeps the focus, survived one.
+    #[test]
+    fn enter_or_a_click_on_a_suggestion_in_the_search_box_makes_a_pill() {
+        let (_kit, mut h, kit, alpha, _beta) = keyword_kit("search-pick");
+        add_keyword(&mut h, kit, &alpha, "Sp Ready");
+        h.app.views[kit].browser.search_scope.keywords = true;
+        h.idle(2);
+        let hint = h.app.views[kit].browser.search_scope.hint();
+        let type_word = |h: &mut Harness| {
+            h.click(&hint, 0);
+            h.frame(vec![egui::Event::Text("sp re".to_owned())]);
+            h.idle(2);
+            assert!(h.painted_contains("Sp Ready"), "the suggestion: {:?}", h.painted);
+        };
+
+        type_word(&mut h);
+        press_key(&mut h, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        press_key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
+        h.idle(2);
+        let browser = &h.app.views[kit].browser;
+        assert_eq!(browser.keyword_terms, ["sp ready"], "Enter on the highlighted suggestion");
+        assert_eq!(browser.filter, "");
+
+        h.app.views[kit].browser.keyword_terms.clear();
+        h.idle(2);
+        type_word(&mut h);
+        h.click("Sp Ready", 0);
+        h.idle(2);
+        let browser = &h.app.views[kit].browser;
+        assert_eq!(browser.keyword_terms, ["sp ready"], "a click on the suggestion");
+        assert_eq!(browser.filter, "");
     }
 
     /// Search results start with their folders closed and counted; opening
