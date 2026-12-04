@@ -16,6 +16,7 @@ pub(in crate::app) fn draw_struct_fields(
     path_prefix: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let scope = FieldScope { names, depth, expert_mode, path_prefix };
     let title = if depth == 0 {
         let cleaned = clean_field_name(tag_struct.name());
         if clean_field_key(&cleaned) == "model" {
@@ -41,10 +42,7 @@ pub(in crate::app) fn draw_struct_fields(
             draw_fields_with_docs(
                 ui,
                 &tag_struct,
-                names,
-                depth,
-                expert_mode,
-                path_prefix,
+                scope,
                 edit,
                 None,
             );
@@ -81,10 +79,7 @@ pub(in crate::app) fn draw_inherited_object_fields(
                 draw_fields_with_docs(
                     ui,
                     struct_value,
-                    names,
-                    0,
-                    expert_mode,
-                    path_prefix,
+                    FieldScope { names, depth: 0, expert_mode, path_prefix },
                     edit,
                     parent_field,
                 );
@@ -140,26 +135,23 @@ pub(in crate::app) fn is_inherited_parent_name(name: &str) -> bool {
 pub(in crate::app) fn draw_fields_with_docs(
     ui: &mut Ui,
     tag_struct: &TagStruct<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    expert_mode: bool,
-    path_prefix: &str,
+    scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
     skip_field: Option<&str>,
 ) {
-    if super::hud_layout::draw_hud_struct(ui, *tag_struct, names, depth, expert_mode, path_prefix, edit) {
+    if super::hud_layout::draw_hud_struct(ui, *tag_struct, scope, edit) {
         return;
     }
-    draw_fields_with_docs_inner(ui, tag_struct, names, depth, expert_mode, path_prefix, edit, skip_field, None);
+    draw_fields_with_docs_inner(ui, tag_struct, scope, edit, skip_field, None);
 }
 
 /// Render original field ordinals with their definition metadata. A custom
 /// presentation owns the section documentation, so it is not injected again.
 pub(super) fn draw_selected_fields(
-    ui: &mut Ui, tag_struct: &TagStruct<'_>, names: &TagNameIndex, depth: usize,
-    expert_mode: bool, path_prefix: &str, edit: &mut FieldEditContext<'_>, ordinals: &[usize],
+    ui: &mut Ui, tag_struct: &TagStruct<'_>, scope: FieldScope<'_>, edit: &mut FieldEditContext<'_>,
+    ordinals: &[usize],
 ) {
-    draw_fields_with_docs_inner(ui, tag_struct, names, depth, expert_mode, path_prefix, edit, None, Some(ordinals));
+    draw_fields_with_docs_inner(ui, tag_struct, scope, edit, None, Some(ordinals));
 }
 
 /// One row of a struct's fields in drawing order: a field with the metadata
@@ -298,8 +290,7 @@ fn section_field_paths(rows: &[PlannedRow<'_>], path_prefix: &str, out: &mut Vec
 }
 
 fn draw_fields_with_docs_inner(
-    ui: &mut Ui, tag_struct: &TagStruct<'_>, names: &TagNameIndex, depth: usize,
-    expert_mode: bool, path_prefix: &str, edit: &mut FieldEditContext<'_>,
+    ui: &mut Ui, tag_struct: &TagStruct<'_>, scope: FieldScope<'_>, edit: &mut FieldEditContext<'_>,
     skip_field: Option<&str>, selected: Option<&[usize]>,
 ) {
     let previous_row_gap = ui.spacing().item_spacing.y;
@@ -309,7 +300,7 @@ fn draw_fields_with_docs_inner(
         .map(|docs| docs.entries_for_struct(tag_struct))
         .unwrap_or(&[]);
     let rows = plan_rows(tag_struct, entries, skip_field, selected);
-    let context = StructRows { tag_struct, entries, names, depth, expert_mode, path_prefix };
+    let context = StructRows { tag_struct, entries, scope };
     draw_planned_rows(ui, rows, &context, edit);
     ui.spacing_mut().item_spacing.y = previous_row_gap;
 }
@@ -318,16 +309,14 @@ fn draw_fields_with_docs_inner(
 struct StructRows<'a, 't> {
     tag_struct: &'a TagStruct<'t>,
     entries: &'a [DefEntry],
-    names: &'a TagNameIndex,
-    depth: usize,
-    expert_mode: bool,
-    path_prefix: &'a str,
+    scope: FieldScope<'a>,
 }
 
 fn draw_planned_rows(
     ui: &mut Ui, rows: Vec<PlannedRow<'_>>, context: &StructRows<'_, '_>, edit: &mut FieldEditContext<'_>,
 ) {
-    let StructRows { entries, depth, path_prefix, .. } = *context;
+    let StructRows { entries, scope, .. } = *context;
+    let FieldScope { depth, path_prefix, .. } = scope;
     let reference_value_width = shared_tag_reference_value_width(ui, depth);
     for row in rows {
         match row {
@@ -378,7 +367,8 @@ fn draw_planned_field(
     ui: &mut Ui, field: TagField<'_>, meta_override: Option<FieldDisplayMeta>,
     context: &StructRows<'_, '_>, reference_value_width: f32, edit: &mut FieldEditContext<'_>,
 ) {
-    let StructRows { tag_struct, names, depth, expert_mode, path_prefix, .. } = *context;
+    let StructRows { tag_struct, scope, .. } = *context;
+    let FieldScope { path_prefix, .. } = scope;
     let field_path = append_field_path_for(path_prefix, &field);
     // A row wholly out of view stands in as the space it took last time.
     if let Some((height, trailing_gap)) = edit
@@ -415,14 +405,9 @@ fn draw_planned_field(
         field,
         &field_path,
         tag_struct.raw(),
-        names,
-        depth,
-        expert_mode,
-        path_prefix,
+        scope,
         edit,
-        meta_override,
-        block_index,
-        reference_value_width,
+        RowHints { meta_override, block_index, reference_value_width },
     );
     let height = ui.cursor().min.y - top;
     let trailing_gap = (ui.cursor().top() - ui.min_rect().bottom()).max(0.0);
@@ -469,20 +454,36 @@ fn field_meta_for_entry(name: &str, entry: &DefEntry) -> Option<FieldDisplayMeta
     Some(meta)
 }
 
+/// Where a struct's fields are drawn: the tag's names, the nesting depth, whether expert
+/// fields show, and the path the fields' own paths extend.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FieldScope<'a> {
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) depth: usize,
+    pub(in crate::app) expert_mode: bool,
+    pub(in crate::app) path_prefix: &'a str,
+}
+
+/// What the row planner learned about a field before drawing it: the definition's display
+/// meta, the block a block-index field points into, and the width shared by the struct's
+/// tag-reference values.
+pub(in crate::app) struct RowHints {
+    pub(in crate::app) meta_override: Option<FieldDisplayMeta>,
+    pub(in crate::app) block_index: Option<BlockIndexTarget>,
+    pub(in crate::app) reference_value_width: f32,
+}
+
 pub(in crate::app) fn draw_field(
     ui: &mut Ui,
     field: TagField<'_>,
     field_path: &str,
     parent_raw: &[u8],
-    names: &TagNameIndex,
-    depth: usize,
-    expert_mode: bool,
-    path_prefix: &str,
+    scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
-    meta_override: Option<FieldDisplayMeta>,
-    block_index: Option<BlockIndexTarget>,
-    tag_reference_value_width: f32,
+    hints: RowHints,
 ) {
+    let FieldScope { names, depth, expert_mode, path_prefix } = scope;
+    let RowHints { meta_override, block_index, reference_value_width: tag_reference_value_width } = hints;
     if edit.editable && edit.structure_locked && is_structural_value(field.field_type()) {
         edit.editable = false;
         draw_field(
@@ -490,14 +491,9 @@ pub(in crate::app) fn draw_field(
             field,
             field_path,
             parent_raw,
-            names,
-            depth,
-            expert_mode,
-            path_prefix,
+            scope,
             edit,
-            meta_override,
-            block_index,
-            tag_reference_value_width,
+            RowHints { meta_override, block_index, reference_value_width: tag_reference_value_width },
         );
         edit.editable = true;
         return;
@@ -661,14 +657,14 @@ pub(in crate::app) fn draw_field(
             draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
                 if !draw_struct_function_box(ui, &function, &data_path, depth + 1, edit) {
                     // Bytes that are not a function show as the fields they are.
-                    draw_struct_fields_inline(ui, nested, names, depth + 1, expert_mode, field_path, edit);
+                    draw_struct_fields_inline(ui, nested, FieldScope { depth: depth + 1, path_prefix: field_path, ..scope }, edit);
                 }
             });
             return;
         }
         if let Some(property) = variable_function_property(nested, field_path) {
             draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
-                draw_variable_function_property(ui, property, names, depth + 1, expert_mode, field_path, edit);
+                draw_variable_function_property(ui, property, FieldScope { depth: depth + 1, path_prefix: field_path, ..scope }, edit);
             });
             return;
         }
@@ -681,21 +677,18 @@ pub(in crate::app) fn draw_field(
                     "hud_widget_effect_function_struct_2" | "scalar_function_struct_2"
                         | "screen_effect_bonus_struct_2"))
         {
-            draw_struct_fields_inline(ui, nested, names, depth, expert_mode, field_path, edit);
+            draw_struct_fields_inline(ui, nested, FieldScope { path_prefix: field_path, ..scope }, edit);
             return;
         }
         draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
-            draw_struct_fields_inline(ui, nested, names, depth + 1, expert_mode, field_path, edit);
+            draw_struct_fields_inline(ui, nested, FieldScope { depth: depth + 1, path_prefix: field_path, ..scope }, edit);
         });
     } else if let Some(block) = field.as_block() {
         draw_foundation_block(
             ui,
             field.name(),
             block,
-            names,
-            depth,
-            expert_mode,
-            field_path,
+            FieldScope { path_prefix: field_path, ..scope },
             edit,
         );
     } else if let Some(array) = field.as_array() {
@@ -703,10 +696,7 @@ pub(in crate::app) fn draw_field(
             ui,
             field.name(),
             array,
-            names,
-            depth,
-            expert_mode,
-            field_path,
+            FieldScope { path_prefix: field_path, ..scope },
             edit,
         );
     } else if let Some(resource) = field.as_resource() {
@@ -714,10 +704,7 @@ pub(in crate::app) fn draw_field(
             ui,
             field.name(),
             resource,
-            names,
-            depth,
-            expert_mode,
-            field_path,
+            FieldScope { path_prefix: field_path, ..scope },
             edit,
         );
     } else {
@@ -728,19 +715,13 @@ pub(in crate::app) fn draw_field(
 pub(in crate::app) fn draw_struct_fields_inline(
     ui: &mut Ui,
     tag_struct: TagStruct<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    expert_mode: bool,
-    path_prefix: &str,
+    scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
 ) {
     draw_fields_with_docs(
         ui,
         &tag_struct,
-        names,
-        depth,
-        expert_mode,
-        path_prefix,
+        scope,
         edit,
         None,
     );
@@ -1248,6 +1229,9 @@ pub(in crate::app) fn draw_resettable_box(
     reset
 }
 
+/// Draws a header's own controls into the part of the header it is given.
+type HeaderControls<'a> = &'a mut dyn FnMut(&mut Ui, BoxPart);
+
 #[allow(clippy::too_many_arguments)]
 fn draw_foundation_collapsing_header_inner(
     ui: &mut Ui,
@@ -1261,7 +1245,7 @@ fn draw_foundation_collapsing_header_inner(
     collapsible: bool,
     leading_icon: Option<ButtonIcon>,
     clip_body: bool,
-    header_controls: Option<&mut dyn FnMut(&mut Ui, BoxPart)>,
+    header_controls: Option<HeaderControls<'_>>,
     add_contents: impl FnOnce(&mut Ui),
 ) -> bool {
     let documentation = find_kind == FindTargetKind::Documentation;
@@ -1542,13 +1526,10 @@ pub(in crate::app) fn draw_foundation_block(
     ui: &mut Ui,
     name: &str,
     block: TagBlock<'_>,
-
-    names: &TagNameIndex,
-    depth: usize,
-    expert_mode: bool,
-    path_prefix: &str,
+    scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let FieldScope { names, depth, expert_mode, path_prefix } = scope;
     let count = block.len();
     let sel = block_selected_index(ui, edit, path_prefix, count);
     let labeler = BlockLabeler::new(edit, names);
@@ -1609,10 +1590,7 @@ pub(in crate::app) fn draw_foundation_block(
                 draw_struct_fields_inline(
                     ui,
                     element,
-                    names,
-                    depth + 1,
-                    expert_mode,
-                    &element_path,
+                    FieldScope { depth: depth + 1, path_prefix: &element_path, ..scope },
                     edit,
                 );
             }
@@ -2140,12 +2118,10 @@ pub(in crate::app) fn draw_foundation_array(
     ui: &mut Ui,
     name: &str,
     array: blam_tags::TagArray<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    expert_mode: bool,
-    path_prefix: &str,
+    scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let FieldScope { names, depth, path_prefix, .. } = scope;
     let count = array.len();
     let sel = block_selected_index(ui, edit, path_prefix, count);
     let selected_label = if count == 0 {
@@ -2197,10 +2173,7 @@ pub(in crate::app) fn draw_foundation_array(
                 draw_struct_fields_inline(
                     ui,
                     element,
-                    names,
-                    depth + 1,
-                    expert_mode,
-                    &element_path,
+                    FieldScope { depth: depth + 1, path_prefix: &element_path, ..scope },
                     edit,
                 );
             }
@@ -3524,7 +3497,6 @@ pub(in crate::app) fn foundation_header_stepper_clicked(
 }
 
 /// Like [`foundation_header_button_clicked`] but shows `disabled_hint` as a
-
 /// hover tooltip while the button is disabled (e.g. block at capacity).
 pub(in crate::app) fn foundation_header_button_clicked_hint(
     ui: &mut Ui,
@@ -4065,7 +4037,7 @@ mod tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1240.0, 600.0))),
                 ..Default::default()
             }, |ui| {
-                for pane in 0..2 {
+                for (pane, pane_opened) in opened.iter_mut().enumerate() {
                     let area = egui::Rect::from_min_size(egui::pos2(pane as f32 * 620.0, 0.0), Vec2::new(600.0, 600.0));
                     ui.scope_builder(egui::UiBuilder::new().id_salt(pane).max_rect(area), |ui| {
                         let scope = format!("workspace_{pane}/tag_pane");
@@ -4073,7 +4045,7 @@ mod tests {
                         draw_foundation_block_control(ui, "Variants", "0. entry", 0, 1,
                             None, true, true, &scope, key, "variants", 0,
                             false, None, false, PasteGate::Empty, None, |_| "0. entry".to_owned(), |_| {
-                                opened[pane] = true;
+                                *pane_opened = true;
                             });
                         // The child is drawn independently so opening the target
                         // parent exposes which pane consumed the actual click.
@@ -5727,10 +5699,7 @@ mod tests {
                         draw_fields_with_docs(
                             ui,
                             &tag.root(),
-                            &TagNameIndex::default(),
-                            0,
-                            true,
-                            "",
+                            FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: true, path_prefix: "" },
                             edit,
                             None,
                         );
@@ -5846,7 +5815,7 @@ mod tests {
                             }
                             shown_offset = area
                                 .show(ui, |ui| {
-                                    draw_fields_with_docs(ui, &self.tag.root(), &TagNameIndex::default(), 0, false, "", edit, None);
+                                    draw_fields_with_docs(ui, &self.tag.root(), FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: false, path_prefix: "" }, edit, None);
                                 })
                                 .state
                                 .clamped_offset()
@@ -6040,7 +6009,7 @@ mod tests {
                     }, |ui| {
                         egui::CentralPanel::default().show(ui, |ui| {
                             crate::app::ScrollArea::vertical().show(ui, |ui| {
-                                draw_fields_with_docs(ui, &tag.root(), &TagNameIndex::default(), 0, false, "", edit, None);
+                                draw_fields_with_docs(ui, &tag.root(), FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: false, path_prefix: "" }, edit, None);
                             });
                         });
                     });
@@ -6133,7 +6102,7 @@ mod tests {
                 };
                 let output = crate::app::run_ui_test(&ctx, input, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        draw_fields_with_docs(ui, &tag.root(), &TagNameIndex::default(), 0, false, "", edit, None);
+                        draw_fields_with_docs(ui, &tag.root(), FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: false, path_prefix: "" }, edit, None);
                     });
                 });
                 texts = output
@@ -6189,10 +6158,7 @@ mod tests {
                             draw_fields_with_docs(
                                 ui,
                                 &tag.root(),
-                                &TagNameIndex::default(),
-                                0,
-                                expert_mode,
-                                "",
+                                FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode, path_prefix: "" },
                                 edit,
                                 None,
                             );

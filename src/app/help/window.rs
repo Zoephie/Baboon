@@ -887,7 +887,7 @@ fn draw_video_tutorial_body(ui: &mut Ui, tutorial: &TutorialEntry) {
     let Some(url) = tutorial.url.as_deref() else {
         return;
     };
-    let thumbnail_width = ui.available_width().min(720.0).max(1.0);
+    let thumbnail_width = ui.available_width().clamp(1.0, 720.0);
     let thumbnail_size = Vec2::new(thumbnail_width, thumbnail_width * 9.0 / 16.0);
     let response = match &tutorial.thumbnail_texture {
         Some(texture) => ui.add(

@@ -134,12 +134,10 @@ fn subheading(
 pub(super) fn draw_hud_struct(
     ui: &mut Ui,
     st: TagStruct<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    expert_mode: bool,
-    path: &str,
+    scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
 ) -> bool {
+    let FieldScope { depth, path_prefix: path, .. } = scope;
     if !is_h2_hud_function_tag(edit.game, edit.group_tag) {
         return false;
     }
@@ -176,16 +174,13 @@ pub(super) fn draw_hud_struct(
                     draw_selected_fields(
                         ui,
                         &st,
-                        names,
-                        depth + 1,
-                        expert_mode,
-                        path,
+                        FieldScope { depth: depth + 1, ..scope },
                         edit,
                         &flags,
                     );
                 },
             );
-            draw_selected_fields(ui, &st, names, depth, expert_mode, path, edit, &remaining);
+            draw_selected_fields(ui, &st, scope, edit, &remaining);
             true
         }
         "hud_widget_effect_block_struct" => {
@@ -214,7 +209,7 @@ pub(super) fn draw_hud_struct(
                     ui, doc.title, doc.body, depth, path, doc.index, edit,
                 );
             }
-            draw_selected_fields(ui, &st, names, depth, expert_mode, path, edit, &remaining);
+            draw_selected_fields(ui, &st, scope, edit, &remaining);
             for (title, old_title, slots, axes) in [
                 (
                     "Scale",
@@ -258,10 +253,7 @@ pub(super) fn draw_hud_struct(
                             draw_selected_fields(
                                 ui,
                                 &st,
-                                names,
-                                depth + 1,
-                                expert_mode,
-                                path,
+                                FieldScope { depth: depth + 1, ..scope },
                                 edit,
                                 &[*ordinal],
                             );

@@ -416,7 +416,6 @@ pub(in crate::app) fn color_channel_parts(value: &TagFieldData) -> Option<Vec<(S
 /// A color value row: one editable cell per channel plus a clickable swatch
 /// that opens the color picker. ARGB rows show all four components in a/r/g/b
 /// order.
-
 pub(in crate::app) fn draw_foundation_color_row(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
@@ -1521,10 +1520,7 @@ mod tests {
                     draw_fields_with_docs(
                         ui,
                         &zone_set,
-                        &TagNameIndex::default(),
-                        0,
-                        true,
-                        "zone sets[0]",
+                        FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: true, path_prefix: "zone sets[0]" },
                         &mut edit,
                         None,
                     );

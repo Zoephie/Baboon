@@ -133,11 +133,14 @@ pub(in crate::app) fn highlighted_widget_text(
     })
 }
 
+/// The ranges of `text` that match Find, and the one that is the current match.
+type HighlightRanges = (Vec<std::ops::Range<usize>>, Option<std::ops::Range<usize>>);
+
 fn findable_highlight_data(
     ui: &Ui,
     text: &str,
     kind: FindTargetKind,
-) -> Option<(Vec<std::ops::Range<usize>>, Option<std::ops::Range<usize>>)> {
+) -> Option<HighlightRanges> {
     let snapshot = ui.data(|data| {
         data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id())
     })?;
@@ -505,7 +508,7 @@ fn foundation_value_text_box(
 }
 
 fn tag_reference_value_width(available: f32) -> f32 {
-    available.min(520.0).max(300.0)
+    available.clamp(300.0, 520.0)
 }
 
 pub(in crate::app) fn shared_tag_reference_value_width(ui: &Ui, _depth: usize) -> f32 {
@@ -594,7 +597,6 @@ pub(super) fn foundation_tag_reference_text_edit_cell(
         crate::app::ui_kit::INPUT_CORNER_RADIUS,
         show.as_mut().map(|show| show as ShowTextEdit<'_>),
     );
-    drop(show);
     paint_tag_reference_icon(ui, rect, icon);
     let response = if let Some((_, reason)) = rejected {
         response.on_hover_text(format!("{reason}\nThis text was not applied. Saving keeps the last accepted reference.\nCorrect the value, or press Esc in this field to restore the accepted value."))
@@ -1003,12 +1005,10 @@ pub(in crate::app) fn draw_resource(
     ui: &mut Ui,
     name: &str,
     resource: TagResource<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    expert_mode: bool,
-    path_prefix: &str,
+    scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let FieldScope { depth, .. } = scope;
     let kind = match resource.kind() {
         TagResourceKind::Null => "null",
         TagResourceKind::Exploded => "exploded",
@@ -1059,10 +1059,7 @@ pub(in crate::app) fn draw_resource(
                 draw_struct_fields_inline(
                     ui,
                     nested,
-                    names,
-                    depth + 1,
-                    expert_mode,
-                    path_prefix,
+                    FieldScope { depth: depth + 1, ..scope },
                     edit,
                 );
             }

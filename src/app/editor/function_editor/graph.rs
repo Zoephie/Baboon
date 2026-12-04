@@ -1548,7 +1548,7 @@ mod tests {
             let mesh = function_color_grid_mesh(plot, grid);
             let cells: Vec<_> = mesh
                 .vertices
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .map(|vertices| {
                     let mut rect = egui::Rect::NOTHING;
                     for vertex in vertices {

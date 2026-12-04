@@ -3526,7 +3526,7 @@ fn h2_create_template_value_ops(
 }
 
 pub(super) fn shader_color_swatch_rect(rect: egui::Rect) -> egui::Rect {
-    let size = (rect.height() - 2.0).min(22.0).max(1.0);
+    let size = (rect.height() - 2.0).clamp(1.0, 22.0);
     egui::Rect::from_min_size(
         egui::pos2(rect.left() + 1.0, rect.center().y - size / 2.0),
         Vec2::splat(size),

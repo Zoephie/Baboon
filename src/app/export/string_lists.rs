@@ -36,7 +36,7 @@ pub(super) fn decode_text(bytes: &[u8]) -> Result<String, String> {
     } else { bytes.strip_prefix(&[0xfe, 0xff]).map(|body| (body, false)) };
     if let Some((body, little)) = utf16 {
         if body.len() % 2 != 0 { return Err("UTF-16 file ends with an incomplete character".to_owned()); }
-        let units: Vec<_> = body.chunks_exact(2).map(|pair| {
+        let units: Vec<_> = body.as_chunks::<2>().0.iter().map(|pair| {
             if little { u16::from_le_bytes([pair[0], pair[1]]) } else { u16::from_be_bytes([pair[0], pair[1]]) }
         }).collect();
         let text = String::from_utf16(&units).map_err(|error| format!("Invalid UTF-16: {error}"))?;
@@ -178,8 +178,8 @@ mod tests {
             assert_eq!(after.entries[0].texts[0], before_list.entries[0].texts[0]);
             assert_eq!(after.entries[1..3], before_list.entries[1..3]);
             assert_eq!(after.damaged_offsets, 0);
-            for language in 0..after.languages.len() {
-                if language != 1 { assert_eq!(after.entries[3].texts[language], None); }
+            for (language, text) in after.entries[3].texts.iter().enumerate().take(after.languages.len()) {
+                if language != 1 { assert_eq!(*text, None); }
             }
             doc.journal.end_edit_window();
             assert_eq!(*doc.journal.undo(&doc.tag).unwrap().0, before);

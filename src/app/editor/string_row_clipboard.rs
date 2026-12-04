@@ -276,7 +276,7 @@ pub(in crate::app) fn encode(data: &RowData, syntax: &TextSyntax) -> Result<(Str
 fn decode(html: &str) -> Option<(RowData, String)> {
     let encoded = html.split_once(MARKER)?.1.split_once("-->")?.0;
     if encoded.len() > MAX_CLIPBOARD * 2 || !encoded.len().is_multiple_of(2) { return None; }
-    let bytes = encoded.as_bytes().chunks_exact(2).map(|pair| {
+    let bytes = encoded.as_bytes().as_chunks::<2>().0.iter().map(|pair| {
         let hex = std::str::from_utf8(pair).ok()?;
         u8::from_str_radix(hex, 16).ok()
     }).collect::<Option<Vec<_>>>()?;

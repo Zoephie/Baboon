@@ -303,7 +303,8 @@ pub(in crate::app) fn text_syntax(definitions_root: Option<&Path>, game: Option<
     // By game, then by definitions root: a hit compares paths in place, where
     // a `(PathBuf, GameId)` key had to allocate a path on every call, hit or
     // miss, from callers that ask once per frame.
-    static CACHE: OnceLock<Mutex<HashMap<GameId, Vec<(PathBuf, TextSyntax)>>>> = OnceLock::new();
+    type SyntaxByRoot = HashMap<GameId, Vec<(PathBuf, TextSyntax)>>;
+    static CACHE: OnceLock<Mutex<SyntaxByRoot>> = OnceLock::new();
     let Some(game) = game else {
         return TextSyntax::unknown();
     };
@@ -3584,7 +3585,7 @@ mod tests {
                 panel.frame(vec![]);
                 let frame=panel.frame(vec![]);
                 let source=text_position(&frame,"A");
-                let handle=frame.grabber_dots.chunks_exact(6).map(|dots|egui::pos2(
+                let handle=frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots|egui::pos2(
                     dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0))
                     .min_by(|a,b|(a.y-source.y).abs().total_cmp(&(b.y-source.y).abs())).unwrap();
                 let target=text_position(&frame,"D")+Vec2::new(0.0,12.0);
@@ -4244,7 +4245,7 @@ mod tests {
                     panel.frame(vec![]);
                     let frame=panel.frame(vec![]);
                     let source=text_position(&frame,"A_pickup");
-                    let handle=frame.grabber_dots.chunks_exact(6).map(|dots|egui::pos2(
+                    let handle=frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots|egui::pos2(
                         dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0))
                         .min_by(|a,b|(a.y-source.y).abs().total_cmp(&(b.y-source.y).abs())).unwrap();
                     let target=if expanded {text_position(&frame,"B_other")+Vec2::new(0.0,if descending {-12.0}else{12.0})}
@@ -4304,7 +4305,7 @@ mod tests {
                     panel.frame(vec![]);
                     let frame=panel.frame(vec![]);
                     let source=text_position(&frame,if whole_group {"A"}else{"A_zulu"});
-                    let handle=frame.grabber_dots.chunks_exact(6).map(|dots|egui::pos2(
+                    let handle=frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots|egui::pos2(
                         dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0))
                         .min_by(|a,b|(a.y-source.y).abs().total_cmp(&(b.y-source.y).abs())).unwrap();
                     let target=if whole_group {text_position(&frame,"B")-Vec2::new(0.0,12.0)}
@@ -4358,7 +4359,7 @@ mod tests {
                 panel.frame(vec![]);
                 let frame = panel.frame(vec![]);
                 let at = text_position(&frame,"A_zulu");
-                let handle = frame.grabber_dots.chunks_exact(6).map(|dots|egui::pos2(
+                let handle = frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots|egui::pos2(
                     dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0))
                     .min_by(|a,b|(a.y-at.y).abs().total_cmp(&(b.y-at.y).abs())).unwrap();
                 let pointer = |pos,pressed|egui::Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
@@ -4404,7 +4405,7 @@ mod tests {
                 panel.frame(vec![]);
                 let frame=panel.frame(vec![]);
                 let source=text_position(&frame,"A_pickup");
-                let handle=frame.grabber_dots.chunks_exact(6).map(|dots|egui::pos2(
+                let handle=frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots|egui::pos2(
                     dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0))
                     .min_by(|a,b|(a.y-source.y).abs().total_cmp(&(b.y-source.y).abs())).unwrap();
                 let target=text_position(&frame,if into_source {"A_swap"}else{"B_other"})+Vec2::new(0.0,if descending {-12.0}else{12.0});
@@ -4457,7 +4458,7 @@ mod tests {
                 panel.frame(vec![]);
                 let frame = panel.frame(vec![]);
                 let source_y = text_position(&frame, "A_one").y;
-                let handle = frame.grabber_dots.chunks_exact(6).map(|dots| {
+                let handle = frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots| {
                     egui::pos2(dots.iter().map(|p|p.x).sum::<f32>()/6.0, dots.iter().map(|p|p.y).sum::<f32>()/6.0)
                 }).min_by(|a,b|(a.y-source_y).abs().total_cmp(&(b.y-source_y).abs())).unwrap();
                 let target = text_position(&frame, if allowed { "A_two" } else { "B_one" })
@@ -4562,7 +4563,7 @@ mod tests {
         let frame=panel.frame(vec![]);
         assert!(frame.texts.contains(&"solo_pickup".into()));
         let source=text_position(&frame,"solo_pickup");
-        let handle=frame.grabber_dots.chunks_exact(6).map(|dots|egui::pos2(
+        let handle=frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots|egui::pos2(
             dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0))
             .min_by(|a,b|(a.y-source.y).abs().total_cmp(&(b.y-source.y).abs())).unwrap();
         let target=text_position(&frame,"A_other")+Vec2::new(0.0,12.0);
@@ -4608,7 +4609,7 @@ mod tests {
                     panel.frame(vec![]);
                     let frame = panel.frame(vec![]);
                     let source_y = text_position(&frame, "C").y;
-                    let handle = frame.grabber_dots.chunks_exact(6).map(|dots| {
+                    let handle = frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots| {
                         egui::pos2(dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0)
                     }).min_by(|a,b|(a.y-source_y).abs().total_cmp(&(b.y-source_y).abs())).unwrap();
                     let mut sections: Vec<_> = ["A", "B", "plain", "C"].iter().map(|name| {
@@ -4654,7 +4655,7 @@ mod tests {
                 panel.frame(vec![]);
                 let frame = panel.frame(vec![]);
                 let header_y = text_position(&frame,"B").y;
-                let handle = frame.grabber_dots.chunks_exact(6).map(|dots| {
+                let handle = frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots| {
                     egui::pos2(dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0)
                 }).min_by(|a,b|(a.y-header_y).abs().total_cmp(&(b.y-header_y).abs())).unwrap();
                 let target = text_position(&frame,"plain") + Vec2::new(0.0,if descending {-12.0}else{12.0});

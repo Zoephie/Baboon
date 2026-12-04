@@ -58,8 +58,11 @@ pub(in crate::app) struct StringTransferWindow {
     syntax: Option<std::sync::Arc<blam_tags::string_list::TextSyntax>>,
     /// The file locations last worked out, and what they were worked out
     /// from, so a frame that changed none of it does not rebuild them.
-    paths: Option<(TransferPathsKey, Result<Vec<(usize, PathBuf)>, String>)>,
+    paths: Option<(TransferPathsKey, TransferPaths)>,
 }
+
+/// The language files a transfer reads or writes, by language, or why there are none.
+type TransferPaths = Result<Vec<(usize, PathBuf)>, String>;
 
 /// What [`transfer_paths`](super::string_transfer::transfer_paths) answers
 /// from, beside the list (covered by the revision) and the kit's layout.
@@ -69,6 +72,197 @@ pub(in crate::app) struct TransferPathsKey {
     pub(in crate::app) path: PathBuf,
     pub(in crate::app) language: Option<usize>,
     pub(in crate::app) options: StringTransferOptions,
+}
+
+impl Baboon {
+    pub(in crate::app) fn open_string_transfer(&mut self, key: &str, import: bool, ctx: &egui::Context) {
+        if import && self.refuse_read_only_edit(self.model.active) { return; }
+        let Some(entry) = self.model.entry_for_key(key).cloned() else {
+            self.model.status = "That string list is no longer available".to_owned(); return;
+        };
+        if !crate::app::editor::string_list::supports_group(entry.group_tag) {
+            self.model.status = "String import/export requires a supported string tag".to_owned(); return;
+        }
+        let kit = self.model.active;
+        if !self.model.kits[kit].parsed_tags.contains_key(key) {
+            let Some(source) = self.model.source() else { return; };
+            match read_entry(&source.source, &entry) {
+                Ok(tag) => self.insert_read_document(kit, key, tag),
+                Err(error) => { self.model.status = format!("Could not read strings: {error:#}"); return; }
+            }
+        }
+        let Some(list) = strings::read_string_list(&self.model.kits[kit].parsed_tags[key].tag) else { return; };
+        let stamp = self.model.kit_stamp();
+        let language = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(stamp.kit, key)))
+            .map_or(0, |context| context.language).min(list.languages.len().saturating_sub(1));
+        let directory = self.model.kit_layout_for(kit).map(|layout| layout.data);
+        self.dialogs.open(StringTransferWindow {
+            source_session: self.model.kits[kit].source_session,
+            relative: PathBuf::from(entry.display_path.replace('\\', "/")).with_extension(""),
+            method: StringMethod::Baboon, format: StringFormat::Text, mode: None,
+            destination: if directory.is_some() { StringDestination::Kit } else { StringDestination::Custom },
+            stamp, key: key.to_owned(), import, language: Some(language), stem: tag_file_stem(&entry),
+            display_path: entry.display_path.clone(),
+            directory, path: None, revision: None, list: None, preview: None, error: None,
+            syntax: None, paths: None,
+        });
+    }
+
+    pub(in crate::app) fn finish_string_transfer_options(&mut self, stamp: KitStamp, key: &str, import: bool, language: Option<usize>, path: &Path, options: StringTransferOptions) {
+        let result = self.run_string_transfer_options(stamp, key, import, language, path, options);
+        match result {
+            Ok(message) => {
+                self.model.status = message;
+                self.dialogs.close::<StringTransferWindow>();
+            }
+            Err(error) => {
+                self.model.status = format!("Could not {} strings: {error}", if import { "import" } else { "export" });
+                if let Some(window) = self.dialogs.get_mut::<StringTransferWindow>() { window.error = Some(error); }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn run_string_transfer(&mut self, stamp: KitStamp, key: &str, import: bool, language: Option<usize>, path: &Path) -> Result<String, String> {
+        self.run_string_transfer_options(stamp, key, import, language, path, StringTransferOptions {
+            format: StringFormat::Text, mode: Some(ImportMode::Amend), destination: StringDestination::Custom,
+        })
+    }
+
+    fn run_string_transfer_options(&mut self, stamp: KitStamp, key: &str, import: bool, language: Option<usize>, path: &Path, options: StringTransferOptions) -> Result<String, String> {
+        let index = self.model.resolve_stamp(stamp).ok_or("The source workspace has closed or changed")?;
+        if import && self.model.editing_kit_is_read_only(index) { return Err("This editing kit is read-only".to_owned()); }
+        // The options dialog lets ordinary focus-loss commits settle. Refused
+        // drafts must be resolved before replacing or exporting their document.
+        if self.views[stamp.kit].edit_buffers.has_changed_prefix(&format!("{key}|")) {
+            return Err("Finish or cancel the current string edit first".to_owned());
+        }
+        let entry = self.model.kits[index].source.as_ref().and_then(|source| source.full_entry_set().iter().find(|entry| entry.key == key))
+            .cloned().ok_or("That string list is no longer in the source")?;
+        let document = self.model.kits[index].parsed_tags.get(key).ok_or("The string list is no longer open")?;
+        let list = strings::read_string_list(&document.tag).ok_or("The tag is not a supported string tag")?;
+        let source = self.model.kits[index].source.as_ref();
+        let game = source.and_then(|source| source.game);
+        let definitions = source.and_then(|source| match &source.source {
+            TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()), _ => None,
+        });
+        let syntax = list.storage.text_syntax(crate::app::editor::string_list::text_syntax(definitions, game));
+        let stem = tag_file_stem(&entry);
+        let relative = PathBuf::from(entry.display_path.replace('\\', "/")).with_extension("");
+        let layout = self.model.kit_layout_for(index);
+        let paths = transfer_paths(&list, language, &stem, &relative, path, layout.as_ref(), game, options)?;
+        if !import {
+            let files = if options.format == StringFormat::Csv {
+                write_file(&paths[0].1, &export_csv(&list, language, &syntax)?)?;
+                1
+            } else {
+                write_text_files(&list, &paths, &syntax)?
+            };
+            return Ok(format!("Exported {files} strings file(s) to {}", path.display()));
+        }
+        let plan = transfer_import_plan(&list, &paths, options, &syntax)?;
+        let changed = !plan.edits.is_empty();
+        if !plan.edits.is_empty() {
+            // Preflight the complete import, including engine limits and Reach's pairs,
+            // before any change reaches the actual document or its undo journal.
+            let bytes = document.tag.write_to_bytes().map_err(|error| error.to_string())?;
+            let mut candidate = crate::core::source::read_tag_from_bytes(
+                &bytes, game, definitions, document.tag.group().tag,
+            ).map_err(|error| error.to_string())?;
+            strings::apply_string_list_edits(&mut candidate, game, &plan.edits)?;
+            if list.storage == Storage::HudMessages {
+                let after = strings::read_string_list(&candidate).ok_or("Could not read imported HUD messages")?;
+                self.check_hud_rows(index, key, &list.entries, &after.entries)?;
+            }
+            candidate.write_to_bytes().map_err(|error| error.to_string())?;
+            self.model.kits[index].parsed_tags.get_mut(key).unwrap().journal.end_edit_window();
+            let ops = DeferredOps {
+                string_list_ops: plan.edits.into_iter().map(|edit| crate::core::document::ops::StringListOp { game, edit }).collect(),
+                ..Default::default()
+            };
+            self.apply_doc_ops(index, key, "Import strings", ops, UndoStep::Own).ok_or("The import could not be applied")?;
+            self.views[stamp.kit].edit_buffers.retain(|draft, _| !draft.starts_with(&format!("{key}|strings|")));
+        }
+        self.kit_and_view(index).open_tag_pane(key);
+        Ok(if changed {
+            format!("Imported strings: updated {}, added {}, removed {} (unsaved)", plan.updated, plan.added, plan.removed)
+        } else { "Strings already match the imported files".to_owned() })
+    }
+
+    pub(in crate::app) fn start_tool_string_transfer(&mut self, stamp: KitStamp, key: &str, import: bool, ctx: &egui::Context) {
+        let result = (|| -> Result<(), String> {
+            let index = self.model.resolve_stamp(stamp).ok_or("The source workspace has changed")?;
+            if self.model.editing_kit_is_read_only(index) { return Err("tool.exe requires a writable editing kit".to_owned()); }
+            let kit = &self.model.kits[index];
+            if self.views[stamp.kit].edit_buffers.has_changed_prefix(&format!("{key}|")) { return Err("Finish or cancel the current edit before running tool.exe".to_owned()); }
+            if import && kit.parsed_tags.values().any(|document| document.dirty.is_set()) || kit.parsed_tags.get(key).is_some_and(|document| document.dirty.is_set()) {
+                return Err("Save tag changes before running tool.exe".to_owned());
+            }
+            if self.kit_tools.terminal.running { return Err("A command is already running".to_owned()); }
+            let layout = self.model.kit_layout_for(index).ok_or("No editing kit folder")?;
+            if !layout.root.join("tool.exe").is_file() { return Err("tool.exe was not found in this editing kit".to_owned()); }
+            let source = kit.source.as_ref().ok_or("Source no longer available")?;
+            let entry = source.full_entry_set().iter().find(|entry| entry.key == key).ok_or("Tag no longer available")?;
+            if entry.group_tag == strings::HUD_GROUP { return Err("Use Baboon to import or export HUD messages.".to_owned()); }
+            let relative = PathBuf::from(entry.display_path.replace('\\', "/")).with_extension("");
+            let command = tool_string_command(source.game, import, &relative)?;
+            let documents = if import {
+                kit.parsed_tags.iter().filter(|(_, document)| strings::read_string_list(&document.tag).is_some())
+                    .map(|(key, document)| (key.clone(), document.id, document.dirty.revision())).collect()
+            } else { Vec::new() };
+            let source_session = kit.source_session;
+            // Bring the workspace's tab forward with it, as every other
+            // kit-stamped command does.
+            self.focus_kit(index);
+            self.submit_terminal_command(command, ctx.clone());
+            if !self.kit_tools.terminal.running { return Err(self.model.status.clone()); }
+            if import {
+                self.export.pending_string_tool_reload = Some(StringToolReload {
+                    run_id: self.kit_tools.terminal.running_id.unwrap(), kit: stamp.kit, source_session, documents,
+                    what: "string lists",
+                });
+            }
+            self.dialogs.close::<StringTransferWindow>();
+            Ok(())
+        })();
+        if let Err(error) = result {
+            self.model.status = error.clone();
+            if let Some(window) = self.dialogs.get_mut::<StringTransferWindow>() { window.error = Some(error); }
+        }
+    }
+
+    pub(in crate::app) fn finish_tool_string_reload(&mut self, run_id: u64) {
+        if !self.export.pending_string_tool_reload.as_ref().is_some_and(|pending| pending.run_id == run_id) { return; }
+        let pending = self.export.pending_string_tool_reload.take().unwrap();
+        let Some(index) = self.model.resolve_kit(pending.kit) else { return; };
+        if self.model.kits[index].source_session != pending.source_session { return; }
+        let mut reloaded = 0;
+        let mut skipped = 0;
+        for (key, id, revision) in pending.documents {
+            let Some(document) = self.model.kits[index].parsed_tags.get(&key) else { continue; };
+            if document.id != id || document.dirty.revision() != revision || document.dirty.is_set()
+                || self.views[pending.kit].edit_buffers.has_changed_prefix(&format!("{key}|")) {
+                skipped += 1;
+                continue;
+            }
+            let Some(source) = self.model.kits[index].source.as_ref() else { continue; };
+            let Some(entry) = source.full_entry_set().iter().find(|entry| entry.key == key) else { continue; };
+            match read_entry(&source.source, entry) {
+                Ok(tag) => {
+                    if tag.write_to_bytes().ok() != document.tag.write_to_bytes().ok() {
+                        // As any clean document the file changed under: stamped
+                        // anew, its banner cleared, its previews dropped.
+                        self.adopt_rewritten_tag(index, &key, tag);
+                        self.views[pending.kit].edit_buffers.retain(|draft, _| !draft.starts_with(&format!("{key}|")));
+                        reloaded += 1;
+                    }
+                }
+                Err(error) => { self.model.status = format!("Tool finished; could not reload {key}: {error}"); return; }
+            }
+        }
+        let what = pending.what;
+        self.model.status = format!("Tool finished; reloaded {reloaded} changed {what}; preserved {skipped} documents with newer edits");
+    }
 }
 
 #[cfg(test)]
@@ -334,196 +528,5 @@ mod tests {
         }, UndoStep::Own);
         app.finish_tool_string_reload(2);
         assert_eq!(strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap().entries[0].texts[0].as_deref(), Some("Newer edit"));
-    }
-}
-
-impl Baboon {
-    pub(in crate::app) fn open_string_transfer(&mut self, key: &str, import: bool, ctx: &egui::Context) {
-        if import && self.refuse_read_only_edit(self.model.active) { return; }
-        let Some(entry) = self.model.entry_for_key(key).cloned() else {
-            self.model.status = "That string list is no longer available".to_owned(); return;
-        };
-        if !crate::app::editor::string_list::supports_group(entry.group_tag) {
-            self.model.status = "String import/export requires a supported string tag".to_owned(); return;
-        }
-        let kit = self.model.active;
-        if !self.model.kits[kit].parsed_tags.contains_key(key) {
-            let Some(source) = self.model.source() else { return; };
-            match read_entry(&source.source, &entry) {
-                Ok(tag) => self.insert_read_document(kit, key, tag),
-                Err(error) => { self.model.status = format!("Could not read strings: {error:#}"); return; }
-            }
-        }
-        let Some(list) = strings::read_string_list(&self.model.kits[kit].parsed_tags[key].tag) else { return; };
-        let stamp = self.model.kit_stamp();
-        let language = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(stamp.kit, key)))
-            .map_or(0, |context| context.language).min(list.languages.len().saturating_sub(1));
-        let directory = self.model.kit_layout_for(kit).map(|layout| layout.data);
-        self.dialogs.open(StringTransferWindow {
-            source_session: self.model.kits[kit].source_session,
-            relative: PathBuf::from(entry.display_path.replace('\\', "/")).with_extension(""),
-            method: StringMethod::Baboon, format: StringFormat::Text, mode: None,
-            destination: if directory.is_some() { StringDestination::Kit } else { StringDestination::Custom },
-            stamp, key: key.to_owned(), import, language: Some(language), stem: tag_file_stem(&entry),
-            display_path: entry.display_path.clone(),
-            directory, path: None, revision: None, list: None, preview: None, error: None,
-            syntax: None, paths: None,
-        });
-    }
-
-    pub(in crate::app) fn finish_string_transfer_options(&mut self, stamp: KitStamp, key: &str, import: bool, language: Option<usize>, path: &Path, options: StringTransferOptions) {
-        let result = self.run_string_transfer_options(stamp, key, import, language, path, options);
-        match result {
-            Ok(message) => {
-                self.model.status = message;
-                self.dialogs.close::<StringTransferWindow>();
-            }
-            Err(error) => {
-                self.model.status = format!("Could not {} strings: {error}", if import { "import" } else { "export" });
-                if let Some(window) = self.dialogs.get_mut::<StringTransferWindow>() { window.error = Some(error); }
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn run_string_transfer(&mut self, stamp: KitStamp, key: &str, import: bool, language: Option<usize>, path: &Path) -> Result<String, String> {
-        self.run_string_transfer_options(stamp, key, import, language, path, StringTransferOptions {
-            format: StringFormat::Text, mode: Some(ImportMode::Amend), destination: StringDestination::Custom,
-        })
-    }
-
-    fn run_string_transfer_options(&mut self, stamp: KitStamp, key: &str, import: bool, language: Option<usize>, path: &Path, options: StringTransferOptions) -> Result<String, String> {
-        let index = self.model.resolve_stamp(stamp).ok_or("The source workspace has closed or changed")?;
-        if import && self.model.editing_kit_is_read_only(index) { return Err("This editing kit is read-only".to_owned()); }
-        // The options dialog lets ordinary focus-loss commits settle. Refused
-        // drafts must be resolved before replacing or exporting their document.
-        if self.views[stamp.kit].edit_buffers.has_changed_prefix(&format!("{key}|")) {
-            return Err("Finish or cancel the current string edit first".to_owned());
-        }
-        let entry = self.model.kits[index].source.as_ref().and_then(|source| source.full_entry_set().iter().find(|entry| entry.key == key))
-            .cloned().ok_or("That string list is no longer in the source")?;
-        let document = self.model.kits[index].parsed_tags.get(key).ok_or("The string list is no longer open")?;
-        let list = strings::read_string_list(&document.tag).ok_or("The tag is not a supported string tag")?;
-        let source = self.model.kits[index].source.as_ref();
-        let game = source.and_then(|source| source.game);
-        let definitions = source.and_then(|source| match &source.source {
-            TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()), _ => None,
-        });
-        let syntax = list.storage.text_syntax(crate::app::editor::string_list::text_syntax(definitions, game));
-        let stem = tag_file_stem(&entry);
-        let relative = PathBuf::from(entry.display_path.replace('\\', "/")).with_extension("");
-        let layout = self.model.kit_layout_for(index);
-        let paths = transfer_paths(&list, language, &stem, &relative, path, layout.as_ref(), game, options)?;
-        if !import {
-            let files = if options.format == StringFormat::Csv {
-                write_file(&paths[0].1, &export_csv(&list, language, &syntax)?)?;
-                1
-            } else {
-                write_text_files(&list, &paths, &syntax)?
-            };
-            return Ok(format!("Exported {files} strings file(s) to {}", path.display()));
-        }
-        let plan = transfer_import_plan(&list, &paths, options, &syntax)?;
-        let changed = !plan.edits.is_empty();
-        if !plan.edits.is_empty() {
-            // Preflight the complete import, including engine limits and Reach's pairs,
-            // before any change reaches the actual document or its undo journal.
-            let bytes = document.tag.write_to_bytes().map_err(|error| error.to_string())?;
-            let mut candidate = crate::core::source::read_tag_from_bytes(
-                &bytes, game, definitions, document.tag.group().tag,
-            ).map_err(|error| error.to_string())?;
-            strings::apply_string_list_edits(&mut candidate, game, &plan.edits)?;
-            if list.storage == Storage::HudMessages {
-                let after = strings::read_string_list(&candidate).ok_or("Could not read imported HUD messages")?;
-                self.check_hud_rows(index, key, &list.entries, &after.entries)?;
-            }
-            candidate.write_to_bytes().map_err(|error| error.to_string())?;
-            self.model.kits[index].parsed_tags.get_mut(key).unwrap().journal.end_edit_window();
-            let ops = DeferredOps {
-                string_list_ops: plan.edits.into_iter().map(|edit| crate::core::document::ops::StringListOp { game, edit }).collect(),
-                ..Default::default()
-            };
-            self.apply_doc_ops(index, key, "Import strings", ops, UndoStep::Own).ok_or("The import could not be applied")?;
-            self.views[stamp.kit].edit_buffers.retain(|draft, _| !draft.starts_with(&format!("{key}|strings|")));
-        }
-        self.kit_and_view(index).open_tag_pane(key);
-        Ok(if changed {
-            format!("Imported strings: updated {}, added {}, removed {} (unsaved)", plan.updated, plan.added, plan.removed)
-        } else { "Strings already match the imported files".to_owned() })
-    }
-
-    pub(in crate::app) fn start_tool_string_transfer(&mut self, stamp: KitStamp, key: &str, import: bool, ctx: &egui::Context) {
-        let result = (|| -> Result<(), String> {
-            let index = self.model.resolve_stamp(stamp).ok_or("The source workspace has changed")?;
-            if self.model.editing_kit_is_read_only(index) { return Err("tool.exe requires a writable editing kit".to_owned()); }
-            let kit = &self.model.kits[index];
-            if self.views[stamp.kit].edit_buffers.has_changed_prefix(&format!("{key}|")) { return Err("Finish or cancel the current edit before running tool.exe".to_owned()); }
-            if import && kit.parsed_tags.values().any(|document| document.dirty.is_set()) || kit.parsed_tags.get(key).is_some_and(|document| document.dirty.is_set()) {
-                return Err("Save tag changes before running tool.exe".to_owned());
-            }
-            if self.kit_tools.terminal.running { return Err("A command is already running".to_owned()); }
-            let layout = self.model.kit_layout_for(index).ok_or("No editing kit folder")?;
-            if !layout.root.join("tool.exe").is_file() { return Err("tool.exe was not found in this editing kit".to_owned()); }
-            let source = kit.source.as_ref().ok_or("Source no longer available")?;
-            let entry = source.full_entry_set().iter().find(|entry| entry.key == key).ok_or("Tag no longer available")?;
-            if entry.group_tag == strings::HUD_GROUP { return Err("Use Baboon to import or export HUD messages.".to_owned()); }
-            let relative = PathBuf::from(entry.display_path.replace('\\', "/")).with_extension("");
-            let command = tool_string_command(source.game, import, &relative)?;
-            let documents = if import {
-                kit.parsed_tags.iter().filter(|(_, document)| strings::read_string_list(&document.tag).is_some())
-                    .map(|(key, document)| (key.clone(), document.id, document.dirty.revision())).collect()
-            } else { Vec::new() };
-            let source_session = kit.source_session;
-            // Bring the workspace's tab forward with it, as every other
-            // kit-stamped command does.
-            self.focus_kit(index);
-            self.submit_terminal_command(command, ctx.clone());
-            if !self.kit_tools.terminal.running { return Err(self.model.status.clone()); }
-            if import {
-                self.export.pending_string_tool_reload = Some(StringToolReload {
-                    run_id: self.kit_tools.terminal.running_id.unwrap(), kit: stamp.kit, source_session, documents,
-                    what: "string lists",
-                });
-            }
-            self.dialogs.close::<StringTransferWindow>();
-            Ok(())
-        })();
-        if let Err(error) = result {
-            self.model.status = error.clone();
-            if let Some(window) = self.dialogs.get_mut::<StringTransferWindow>() { window.error = Some(error); }
-        }
-    }
-
-    pub(in crate::app) fn finish_tool_string_reload(&mut self, run_id: u64) {
-        if !self.export.pending_string_tool_reload.as_ref().is_some_and(|pending| pending.run_id == run_id) { return; }
-        let pending = self.export.pending_string_tool_reload.take().unwrap();
-        let Some(index) = self.model.resolve_kit(pending.kit) else { return; };
-        if self.model.kits[index].source_session != pending.source_session { return; }
-        let mut reloaded = 0;
-        let mut skipped = 0;
-        for (key, id, revision) in pending.documents {
-            let Some(document) = self.model.kits[index].parsed_tags.get(&key) else { continue; };
-            if document.id != id || document.dirty.revision() != revision || document.dirty.is_set()
-                || self.views[pending.kit].edit_buffers.has_changed_prefix(&format!("{key}|")) {
-                skipped += 1;
-                continue;
-            }
-            let Some(source) = self.model.kits[index].source.as_ref() else { continue; };
-            let Some(entry) = source.full_entry_set().iter().find(|entry| entry.key == key) else { continue; };
-            match read_entry(&source.source, entry) {
-                Ok(tag) => {
-                    if tag.write_to_bytes().ok() != document.tag.write_to_bytes().ok() {
-                        // As any clean document the file changed under: stamped
-                        // anew, its banner cleared, its previews dropped.
-                        self.adopt_rewritten_tag(index, &key, tag);
-                        self.views[pending.kit].edit_buffers.retain(|draft, _| !draft.starts_with(&format!("{key}|")));
-                        reloaded += 1;
-                    }
-                }
-                Err(error) => { self.model.status = format!("Tool finished; could not reload {key}: {error}"); return; }
-            }
-        }
-        let what = pending.what;
-        self.model.status = format!("Tool finished; reloaded {reloaded} changed {what}; preserved {skipped} documents with newer edits");
     }
 }

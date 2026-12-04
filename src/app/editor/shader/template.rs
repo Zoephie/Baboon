@@ -130,7 +130,7 @@ pub(in crate::app) enum TemplateLink<'o> {
     /// No reference.
     None,
     /// A template tool lays under the shader.
-    Usable(ShaderTemplate<'o>),
+    Usable(Box<ShaderTemplate<'o>>),
     /// A reference tool ignores, and why.
     Ignored(&'static str),
 }
@@ -157,7 +157,7 @@ pub(super) fn template_link<'o>(
         return TemplateLink::Ignored("The reference does not load, so nothing comes from it.");
     };
     if method.usable_reference(Some(&template.method)).is_some() {
-        return TemplateLink::Usable(template);
+        return TemplateLink::Usable(Box::new(template));
     }
     TemplateLink::Ignored(if method.is_template {
         "A template's own reference is ignored: tool lays no template under a template."

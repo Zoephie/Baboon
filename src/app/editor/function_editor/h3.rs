@@ -467,7 +467,7 @@ fn draw_function_editor_contents(
             .show(ui, |ui| {
                 ui.columns(2, |columns| {
                     let mut input_height = 0.0;
-                    for slot in 0..2 {
+                    for (slot, column) in columns.iter_mut().enumerate() {
                         let fill = if slot == 0 {
                             graph_curve_fill(0)
                         } else {
@@ -477,7 +477,7 @@ fn draw_function_editor_contents(
                             .fill(fill)
                             .corner_radius(4.0)
                             .inner_margin(8.0)
-                            .show(&mut columns[slot], |ui| {
+                            .show(column, |ui| {
                                 // Fill the column even with no name box to widen it.
                                 ui.set_min_width(ui.available_width());
                                 if slot == 1 {

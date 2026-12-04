@@ -1090,7 +1090,7 @@ pub(in crate::app) fn draw_custom_color_swatches(
     }
     let size = color_palette_grid_size();
     let (palette_rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    for index in 0..CUSTOM_COLOR_SWATCH_COUNT {
+    for (index, swatch) in custom_swatches.iter_mut().enumerate().take(CUSTOM_COLOR_SWATCH_COUNT) {
         let column = index % COLOR_PALETTE_COLUMNS;
         let row = index / COLOR_PALETTE_COLUMNS;
         let min = palette_rect.min
@@ -1104,7 +1104,7 @@ pub(in crate::app) fn draw_custom_color_swatches(
             ui.scope_id().with(("material_color_palette_swatch", index)),
             Sense::click(),
         );
-        match custom_swatches[index].as_ref() {
+        match swatch.as_ref() {
             Some(swatch) => {
                 let [r, g, b, a] = swatch.rgba;
                 ui.painter()
@@ -1122,7 +1122,7 @@ pub(in crate::app) fn draw_custom_color_swatches(
             egui::StrokeKind::Middle,
         );
         if response.secondary_clicked() {
-            custom_swatches[index] = Some(ColorPaletteSwatch::unnamed([
+            *swatch = Some(ColorPaletteSwatch::unnamed([
                 float_channel_to_u8(color.red),
                 float_channel_to_u8(color.green),
                 float_channel_to_u8(color.blue),
@@ -1130,7 +1130,7 @@ pub(in crate::app) fn draw_custom_color_swatches(
             ]));
         }
         let instructions = "Left-click to apply. Right-click to save the current colour here.";
-        if let Some(name) = custom_swatches[index]
+        if let Some(name) = swatch
             .as_ref()
             .and_then(|swatch| swatch.name.as_deref())
         {

@@ -102,10 +102,13 @@ const CACHED_TAGS: usize = 16;
 /// How many built menus are kept: one per string-editor field drawn lately.
 const CACHED_MENUS: usize = 512;
 
+/// A tag a menu read: the file's modification time when read, and the tag, if it read.
+type ReadTag = (Option<std::time::SystemTime>, Option<Arc<blam_tags::TagFile>>);
+
 thread_local! {
     /// Tags a menu read, by file, with the modification time they were read
     /// at. Reread when the file changes.
-    static TAGS: RefCell<LruCache<PathBuf, (Option<std::time::SystemTime>, Option<Arc<blam_tags::TagFile>>)>> =
+    static TAGS: RefCell<LruCache<PathBuf, ReadTag>> =
         RefCell::new(LruCache::new(CACHED_TAGS));
     /// Built menus, by (tag key, field path), with what they were built
     /// from.

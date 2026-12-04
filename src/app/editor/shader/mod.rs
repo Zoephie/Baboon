@@ -762,14 +762,15 @@ mod tests {
         tag
     }
 
-    /// `categories` categories of two options each; every option declares one
-    /// parameter of each kind in [`KINDS`], named `p{category}_{kind index}`.
-    fn render_method_caches(
-        categories: usize,
-    ) -> (
+    /// The definition and option caches a shader grid reads, by tag path.
+    type RenderMethodCaches = (
         HashMap<String, Option<Arc<RenderMethodDefinition>>>,
         HashMap<String, Option<Arc<RenderMethodOption>>>,
-    ) {
+    );
+
+    /// `categories` categories of two options each; every option declares one
+    /// parameter of each kind in [`KINDS`], named `p{category}_{kind index}`.
+    fn render_method_caches(categories: usize) -> RenderMethodCaches {
         let mut rmdf = HashMap::new();
         let mut rmop = HashMap::new();
         let mut definition_categories = Vec::new();

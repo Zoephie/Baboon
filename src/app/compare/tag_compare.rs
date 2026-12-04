@@ -349,7 +349,7 @@ pub(in crate::app) enum TagCompareGitUpdate {
     },
     /// The tag as committed at HEAD, to diff against the open document —
     /// which stays on the UI thread, so the diff is done there.
-    Head(Result<TagFile, String>),
+    Head(Result<Box<TagFile>, String>),
     /// A commit against its parent, diffed already.
     Revision(Result<TagDiffResults, String>),
 }
@@ -1268,6 +1268,7 @@ impl Dialog for TagDiffState {
                                     definitions_root.as_deref(),
                                     group,
                                 )
+                                .map(Box::new)
                                 .map_err(|error| {
                                     format!("Could not load tag from Git HEAD: {error}")
                                 })

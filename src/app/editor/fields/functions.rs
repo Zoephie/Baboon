@@ -656,12 +656,10 @@ pub(super) fn variable_function_property<'t>(
 pub(super) fn draw_variable_function_property(
     ui: &mut Ui,
     property: VariableFunctionProperty<'_>,
-    names: &TagNameIndex,
-    depth: usize,
-    expert_mode: bool,
-    struct_path: &str,
+    scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let FieldScope { depth, path_prefix: struct_path, .. } = scope;
     let VariableFunctionProperty { tag_struct, function, data_path, mut variables, color, rest } = property;
     let key = function_bytes_key(ui, function.bytes(), struct_path, depth, edit.editable);
     let is_function = draw_function_row_unless_offscreen(ui, ("variable_function_row", struct_path), key, |ui| {
@@ -697,11 +695,9 @@ pub(super) fn draw_variable_function_property(
         true
     });
     if !is_function {
-        draw_struct_fields_inline(ui, tag_struct, names, depth, expert_mode, struct_path, edit);
+        draw_struct_fields_inline(ui, tag_struct, scope, edit);
     } else if !rest.is_empty() {
-        super::containers::draw_selected_fields(
-            ui, &tag_struct, names, depth, expert_mode, struct_path, edit, &rest,
-        );
+        super::containers::draw_selected_fields(ui, &tag_struct, scope, edit, &rest);
     }
 }
 
@@ -1100,7 +1096,7 @@ mod tests {
                                 edit.group_tag = u32::from_be_bytes(*b"nhdt");
                                 edit.docs = Some(docs);
                                 draw_struct_fields_inline(ui, tag.root().descend(&path).unwrap(),
-                                    &TagNameIndex::default(), 0, false, &path, edit);
+                                    FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: false, path_prefix: &path }, edit);
                                 assert!(edit.function_request.is_none());
                                 assert!(edit.pending.is_empty() && edit.h2_shader_param_ops.is_empty(),
                                     "drawing a fresh HUD effect must not modify it");
@@ -1159,7 +1155,7 @@ mod tests {
                         edit.group_tag = u32::from_be_bytes(*b"nhdt");
                         edit.docs = Some(docs);
                         draw_struct_fields_inline(ui, tag.root().descend("bitmap widgets[0]").unwrap(),
-                            &TagNameIndex::default(), 0, false, "bitmap widgets[0]", edit);
+                            FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: false, path_prefix: "bitmap widgets[0]" }, edit);
                     });
                 });
             }));
@@ -1221,7 +1217,7 @@ mod tests {
                 edit.group_tag = u32::from_be_bytes(*b"nhdt");
                 edit.docs = Some(docs);
                 draw_struct_fields_inline(ui, tag.root().descend(&effect_path).unwrap(),
-                    &TagNameIndex::default(), 0, false, &effect_path, edit);
+                    FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: false, path_prefix: &effect_path }, edit);
                 assert!(edit.function_request.is_none());
                 pending.extend(edit.h2_shader_param_ops.iter().cloned());
             });
@@ -1276,7 +1272,7 @@ mod tests {
                     edit.group_tag = u32::from_be_bytes(*b"nhdt");
                     edit.docs = Some(docs);
                     draw_struct_fields_inline(ui, tag.root().descend(path).unwrap(),
-                        &TagNameIndex::default(), 0, false, path, edit);
+                        FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: false, path_prefix: path }, edit);
                     assert!(edit.pending.is_empty() && edit.h2_shader_param_ops.is_empty(), "layout controls must not edit tag data");
                 });
             });
@@ -1348,7 +1344,7 @@ mod tests {
                 }, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         crate::app::ScrollArea::vertical().auto_shrink([false, false]).vertical_scroll_offset(650.0).show(ui, |ui| {
-                            draw_struct_fields_inline(ui, tag.root().descend(&path).unwrap(), &TagNameIndex::default(), 0, false, &path, edit);
+                            draw_struct_fields_inline(ui, tag.root().descend(&path).unwrap(), FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: false, path_prefix: &path }, edit);
                         });
                     });
                 })
@@ -1395,8 +1391,7 @@ mod tests {
                     with_test_edit_context(|edit| {
                         edit.game = Some(GameId::Halo2);
                         edit.group_tag = u32::from_be_bytes(*b"nhdt");
-                        draw_field(ui, field, &path, wrapper.raw(), &TagNameIndex::default(),
-                            0, false, &wrapper_path, edit, None, None, 300.0);
+                        draw_field(ui, field, &path, wrapper.raw(), FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: false, path_prefix: &wrapper_path }, edit, RowHints { meta_override: None, block_index: None, reference_value_width: 300.0 });
                         pending.extend(edit.pending.iter().cloned());
                     });
                 });
@@ -1683,7 +1678,7 @@ mod tests {
         let names = TagNameIndex::default();
         type DrawBox<'a> = &'a dyn Fn(&mut eframe::egui::Ui, &mut FieldEditContext<'_>);
         let boxes: [DrawBox<'_>; 2] = [
-            &|ui, edit| draw_variable_function_property(ui, property(), &names, 0, false, "aspect ratio", edit),
+            &|ui, edit| draw_variable_function_property(ui, property(), FieldScope { names: &names, depth: 0, expert_mode: false, path_prefix: "aspect ratio" }, edit),
             &|ui, edit| {
                 assert!(draw_struct_function_box(ui, &mapping, &data_path, 0, edit), "a function");
             },
@@ -1707,7 +1702,7 @@ mod tests {
         let names = TagNameIndex::default();
         let draw = |ui: &mut eframe::egui::Ui, edit: &mut FieldEditContext<'_>| {
             let property = variable_function_property(property_struct, "color").unwrap();
-            draw_variable_function_property(ui, property, &names, 0, false, "color", edit);
+            draw_variable_function_property(ui, property, FieldScope { names: &names, depth: 0, expert_mode: false, path_prefix: "color" }, edit);
         };
         let ctx = egui::Context::default();
         crate::app::editor::set_combo_scroll_cycle_enabled(&ctx, true);

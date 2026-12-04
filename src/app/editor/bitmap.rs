@@ -900,7 +900,7 @@ fn draw_bitmap_canvas_and_footer(
     {
         let fit_w = canvas_rect.width() / image_size.x;
         let fit_h = canvas_rect.height() / image_size.y;
-        fit_w.min(fit_h).min(1.0).max(0.001)
+        fit_w.min(fit_h).clamp(0.001, 1.0)
     } else {
         0.001
     };
@@ -1137,10 +1137,6 @@ fn draw_bitmap_stats_footer(ui: &mut Ui, data: &BitmapPreviewData, selection: Op
     );
 }
 
-/// Field-aware diff of two same-group tags: walk both root structs in parallel
-/// (same layout → same field order) and collect every differing leaf value plus
-/// block element-count mismatches. Returns the diffs and whether the cap was hit.
-
 pub(in crate::app) fn build_bitmap_preview(
     tag: &TagFile,
     image_index: usize,
@@ -1248,7 +1244,7 @@ pub(in crate::app) fn filtered_bitmap_rgba(
     let alpha_only =
         !preview.show_red && !preview.show_green && !preview.show_blue && preview.show_alpha;
     let mut out = data.rgba.clone();
-    for pixel in out.chunks_exact_mut(4) {
+    for pixel in out.as_chunks_mut::<4>().0.iter_mut() {
         let [r, g, b, a] = [pixel[0], pixel[1], pixel[2], pixel[3]];
         if alpha_only {
             pixel[0] = a;
@@ -1392,11 +1388,13 @@ mod tests {
 
     #[test]
     fn excluding_a_channel_disables_it_and_enables_the_rest() {
-        let mut preview = BitmapPreviewState::default();
-        preview.show_red = false;
-        preview.show_green = false;
-        preview.show_blue = false;
-        preview.show_alpha = false;
+        let mut preview = BitmapPreviewState {
+            show_red: false,
+            show_green: false,
+            show_blue: false,
+            show_alpha: false,
+            ..Default::default()
+        };
         apply_bitmap_channel_action(
             &mut preview,
             ButtonIcon::ChannelGreen,
@@ -1490,7 +1488,7 @@ mod tests {
         // the third component to mean anything. A wrongly-signed decode puts
         // most texels well outside it.
         let mut inside = 0usize;
-        for px in preview.rgba.chunks_exact(4) {
+        for px in preview.rgba.as_chunks::<4>().0.iter() {
             let x = px[0] as f32 / 127.5 - 1.0;
             let y = px[1] as f32 / 127.5 - 1.0;
             // Slack absorbs the byte round-trip on an exactly-flat texel.
@@ -1509,7 +1507,7 @@ mod tests {
 
         // Z is derived per texel, so a constant blue plane means it was never
         // derived — the symptom that made extracted normal maps unusable.
-        let blues: Vec<u8> = preview.rgba.chunks_exact(4).map(|px| px[2]).collect();
+        let blues: Vec<u8> = preview.rgba.as_chunks::<4>().0.iter().map(|px| px[2]).collect();
         assert!(
             blues.iter().any(|&b| b != blues[0]),
             "blue channel is a constant {} — Z was not reconstructed",

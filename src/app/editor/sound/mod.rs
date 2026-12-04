@@ -3522,7 +3522,7 @@ mod tests {
             assert_eq!(&bytes[8..12], b"WAVE", "{} is not a WAVE", path.display());
             // Real audio, not a buffer of zeroes.
             let loud = bytes[44..]
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .any(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs() > 64);
             assert!(loud, "{} decoded to silence", path.display());
             println!("wrote {} ({} bytes)", path.display(), bytes.len());
@@ -4108,7 +4108,7 @@ mod tests {
             let bytes = std::fs::read(&wav).unwrap();
             assert!(bytes.len() > 44, "empty WAV: {}", wav.display());
             assert!(
-                bytes[44..].chunks_exact(2).any(|sample| sample != [0, 0]),
+                bytes[44..].as_chunks::<2>().0.iter().any(|sample| *sample != [0, 0]),
                 "silent WAV: {} ({:?})",
                 wav.display(),
                 audio.status

@@ -196,7 +196,7 @@ mod tests {
         // red and blue swapped they'd read as red and yellow.
         let mut colors: Vec<[u8; 4]> = plate
             .rgba
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|px| [px[0], px[1], px[2], px[3]])
             .collect();
         colors.sort();
