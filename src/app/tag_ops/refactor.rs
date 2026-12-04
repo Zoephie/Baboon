@@ -13,6 +13,10 @@ impl Baboon {
         label: String,
         move_folder: bool,
     ) {
+        // Both write into the kit: a move takes the folder away, a copy adds one.
+        if self.refuse_read_only_edit(self.model.active) {
+            return;
+        }
         if self.tag_ops.folder_refactor.is_some() {
             self.model.status = "A folder move/copy is already running".to_owned();
             return;
@@ -415,6 +419,11 @@ impl Baboon {
     /// Starts a filesystem refactoring transaction from a captured source snapshot.
     /// Progress and the final replacement tree are applied only through worker messages.
     pub(in crate::app) fn begin_move_tag(&mut self, key: &str) {
+        // Every branch writes into the kit; the container one is refused again
+        // by the rename it opens.
+        if self.refuse_read_only_edit(self.model.active) {
+            return;
+        }
         // Nothing inside a pak has a folder to browse to, so the folder picker
         // below has nothing to show either way. Both container cases edit the
         // whole path in the rename dialog instead: for a brand-new tag that is
@@ -1731,6 +1740,47 @@ mod tests {
         }
         kit.write_mcc("objects\\props\\barrel", "model", |_| {});
         kit
+    }
+
+    /// A read-only kit refuses a folder move or copy, and a tag move, before
+    /// anything else is asked: not even "save first", since nothing may be
+    /// written. Rename, Duplicate and folder Rename refused; these went on.
+    #[test]
+    fn a_read_only_kit_refuses_moves_and_folder_copies() {
+        let kit = kit("read-only-moves");
+        let mut app = app();
+        kit.install(&mut app);
+        let key = kit.open(&mut app, BARREL);
+        edit_field(&mut app, &key, "disappear distance", "4");
+        let profile = crate::app::prefs::state::CustomEditingKitProfile {
+            recovery: Default::default(),
+            read_only: true,
+            git_tracked: false,
+            id: "protected".to_owned(),
+            name: "Protected".to_owned(),
+            game: "halo3_mcc".to_owned(),
+            root: kit.root.clone(),
+            icon: None,
+            tags_folder: None,
+            data_folder: None,
+        };
+        app.model.kits[0].profile = Some(crate::app::prefs::state::EditingKitProfileIdentity {
+            id: profile.id.clone(),
+            name: profile.name.clone(),
+        });
+        app.model.prefs.custom_editing_kit_profiles = vec![profile];
+        let before = tree(&kit);
+        app.begin_refactor_loose_folder("objects/props".into(), "props".to_owned(), true);
+        assert!(app.model.status.contains("read-only"), "folder move: {}", app.model.status);
+        app.model.status.clear();
+        app.begin_refactor_loose_folder("objects/props".into(), "props".to_owned(), false);
+        assert!(app.model.status.contains("read-only"), "folder copy: {}", app.model.status);
+        app.model.status.clear();
+        app.begin_move_tag(&key);
+        assert!(app.model.status.contains("read-only"), "tag move: {}", app.model.status);
+        assert!(app.dialogs.get_mut::<super::super::folder_merge_review::SaveBeforeFolderOperation>().is_none());
+        assert!(app.tag_ops.folder_refactor.is_none());
+        assert_eq!(tree(&kit), before);
     }
 
     fn render_reference(kit: &LooseKit, rel: &str) -> Option<String> {
