@@ -3,6 +3,18 @@
 
 use super::*;
 
+/// What became of a tag a tool rewrote on disk: see
+/// [`Baboon::adopt_rewritten_tag`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum RewrittenTag {
+    /// Nothing had it open.
+    NotOpen,
+    /// Its clean document now holds the new file.
+    Reloaded,
+    /// Its document has unsaved edits and was kept; the banner offers the file.
+    LeftAlone,
+}
+
 impl Baboon {
     /// Applies `WorkerMessage::TagLoaded`, discarding results for tabs closed
     /// (and documents released) while loading.
@@ -105,49 +117,14 @@ impl Baboon {
         };
         match result {
             Ok(tag) => {
-                let open = self.model.kits[index].open_tabs.iter().any(|tab| tab == &key);
-                // Where the reimported file lives, so the document can be stamped
-                // with it: an un-stamped document stops being compared against the
-                // file, and every later outside change goes unnoticed. A container
-                // tag has no loose file, and keeps `None` as it did.
-                let disk = self
-                    .model
-                    .entry_for_key_in(index, &key)
-                    .and_then(|entry| match &entry.location {
-                        TagEntryLocation::LooseFile(path) => DiskStamp::of_file(path).ok(),
-                        _ => None,
-                    });
-                let dirty = self.model.kits[index]
-                    .parsed_tags
-                    .get(&key)
-                    .is_some_and(|doc| doc.dirty.is_set());
-                if open && dirty {
-                    // The tool rewrote the file; this document holds edits nobody
-                    // else has. Replacing it here deleted them without a word, so
-                    // the new file is offered the way every other outside change
-                    // is — the banner asks Reload from Disk or Keep My Edits — and
-                    // the document is left exactly as it was.
-                    if let Some(now) = disk {
-                        self.model.kits[index]
-                            .disk
-                            .notices
-                            .insert(key.clone(), DiskNotice::Changed(now));
-                    }
-                    self.model.status =
+                self.model.status = match self.adopt_rewritten_tag(index, &key, tag) {
+                    RewrittenTag::LeftAlone => {
                         "Bitmap reimported; the open copy has unsaved changes, so it was left alone"
-                            .to_owned();
-                } else if open {
-                    let mut document = TagDocument::clean(tag);
-                    document.disk = disk;
-                    self.model.kits[index].parsed_tags.insert(key.clone(), document);
-                    // The file now matches the document, so a notice left over from
-                    // the watcher would be asking about a change already taken.
-                    self.model.kits[index].disk.forget(&key);
-                    self.views[self.model.kits[index].id].caches.bitmap_previews.remove(&key);
-                    self.model.status = "Bitmap reimported and reloaded".to_owned();
-                } else {
-                    self.model.status = "Bitmap reimported".to_owned();
+                    }
+                    RewrittenTag::Reloaded => "Bitmap reimported and reloaded",
+                    RewrittenTag::NotOpen => "Bitmap reimported",
                 }
+                .to_owned();
             }
             Err(error) => self.model.status = format!("Bitmap reimport failed: {error}"),
         }
@@ -286,6 +263,40 @@ mod tests {
             Some(DiskNotice::Changed(_)),
         );
         assert!(offered, "the new file was not offered as a change");
+    }
+
+    /// Import (the tool workflow) takes rewritten tags into open documents by the
+    /// same rule as a bitmap reimport: an open document with unsaved edits keeps
+    /// them and is offered the new file. It used to be replaced with an un-stamped
+    /// clean copy, losing the edits and every later changed-on-disk notice.
+    #[test]
+    fn an_import_leaves_an_unsaved_open_tag_alone() {
+        let (mut app, key, file) = kit_with_one_tag("import-dirty");
+        let stamp = app.model.kit_stamp();
+        let entry = app.model.entry_for_key_in(0, &key).expect("the tag's entry").clone();
+        let mut document = TagDocument::clean(
+            TagFile::new(crate::core::bundled::locate_definitions_root().join("halo3_mcc/model.json"))
+                .expect("a tag"),
+        );
+        document.dirty.touch();
+        document.disk = DiskStamp::of_file(&file).ok();
+        let before = document.tag.write_to_bytes().expect("the edited bytes");
+        app.model.kits[0].parsed_tags.insert(key.clone(), document);
+
+        let fresh = reimported(&file);
+        app.handle_blam_import_finished(stamp, Vec::new(), vec![(entry, fresh)]);
+
+        let root = file.parent().unwrap().parent().unwrap().to_path_buf();
+        let _ = crate::core::source::remove_test_index_source(crate::core::game::GameId::Halo3.as_str(), &root);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let held = &app.model.kits[0].parsed_tags[&key];
+        assert!(held.dirty.is_set(), "the import dropped the unsaved state");
+        assert_eq!(held.tag.write_to_bytes().unwrap(), before, "the import replaced the open document");
+        assert!(
+            matches!(app.model.kits[0].disk.notices.get(&key), Some(DiskNotice::Changed(_))),
+            "the imported file was not offered as a change"
+        );
     }
 
     /// A clean document is replaced, and the replacement is stamped with the file
@@ -443,6 +454,40 @@ impl Baboon {
     /// Drop cached previews derived from a tag's contents so they rebuild from
     /// the (newly restored) tag bytes after an undo/redo.
     /// Drop derived previews for `key` in `kit`, after its document changed.
+    /// Take a tag a tool has just rewritten on disk (a reimport) into the
+    /// document that is open for it, if one is.
+    ///
+    /// A document with unsaved edits holds work nobody else has: replacing it
+    /// deleted them without a word, so it is left exactly as it was and the new
+    /// file is offered the way every other outside change is -- the banner asks
+    /// Reload from Disk or Keep My Edits. A clean document is replaced, stamped
+    /// from the file (an un-stamped document is taken out of the changed-on-disk
+    /// comparison, so every later outside change went unnoticed), a notice left
+    /// by the watcher is forgotten, and the tag's caches are invalidated.
+    pub(in crate::app) fn adopt_rewritten_tag(&mut self, kit: usize, key: &str, tag: TagFile) -> RewrittenTag {
+        let Some(document) = self.model.kits[kit].parsed_tags.get(key) else {
+            return RewrittenTag::NotOpen;
+        };
+        let dirty = document.dirty.is_set();
+        // A container tag has no loose file, and keeps `None`.
+        let disk = self.model.entry_for_key_in(kit, key).and_then(|entry| match &entry.location {
+            TagEntryLocation::LooseFile(path) => DiskStamp::of_file(path).ok(),
+            _ => None,
+        });
+        if dirty {
+            if let Some(now) = disk {
+                self.model.kits[kit].disk.notices.insert(key.to_owned(), DiskNotice::Changed(now));
+            }
+            return RewrittenTag::LeftAlone;
+        }
+        let mut document = TagDocument::clean(tag);
+        document.disk = disk;
+        self.model.kits[kit].parsed_tags.insert(key.to_owned(), document);
+        self.model.kits[kit].disk.forget(key);
+        self.invalidate_tag_caches_in(kit, key);
+        RewrittenTag::Reloaded
+    }
+
     pub(in crate::app) fn invalidate_tag_caches_in(&mut self, kit: usize, key: &str) {
         if let Some(preview) = self.views[self.model.kits[kit].id].caches.model_previews.get_mut(key) {
             preview.invalidate_load();

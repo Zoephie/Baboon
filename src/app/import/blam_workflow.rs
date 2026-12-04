@@ -166,19 +166,17 @@ impl Baboon {
         };
         let created_count = created.len();
         let folder_seeds = self.model.kits[kit_index].folder_seeds();
+        let mut kept = Vec::new();
         for (entry, tag) in created {
             let key = entry.key.clone();
             if let Some(source) = self.model.kits[kit_index].source.as_mut() {
                 register_created_tag_in_source(source, entry, &folder_seeds);
             }
-            // A re-imported tag that is open would keep showing — and could
-            // save — the bytes from before the import; replace the document
-            // with what is now on disk. Any unsaved edits to it are already
-            // overwritten on disk, which is what Import was asked to do.
-            if self.model.kits[kit_index].parsed_tags.contains_key(&key) {
-                self.model.kits[kit_index]
-                    .parsed_tags
-                    .insert(key, TagDocument::clean(tag));
+            // An open re-imported tag would keep showing -- and could save --
+            // the bytes from before the import. A clean one takes the new file;
+            // one with unsaved edits keeps them, and is offered the new file.
+            if self.adopt_rewritten_tag(kit_index, &key, tag) == crate::app::documents::selection::RewrittenTag::LeftAlone {
+                kept.push(self.model.tag_path_label(&key));
             }
         }
         if created_count > 0 {
@@ -186,6 +184,12 @@ impl Baboon {
             // keyed to the old revision must not answer for the new one.
             self.model.kits[kit_index].generation = self.model.kits[kit_index].generation.wrapping_add(1);
             self.model.kits[kit_index].field_index.invalidate();
+        }
+        for label in &kept {
+            self.views[self.model.kits[kit_index].id].blam.push_log(
+                BlamLogKind::Info,
+                format!("{label}: open with unsaved changes, so it was left alone; reload it to see the import"),
+            );
         }
         let mut failures = 0usize;
         for (label, result) in &outcomes {
