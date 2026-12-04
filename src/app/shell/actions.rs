@@ -44,12 +44,25 @@ pub(in crate::app) const SHORTCUTS: &[(egui::Modifiers, egui::Key, fn() -> AppAc
 ];
 
 /// The actions this frame's key presses ask for, each press consumed.
+///
+/// While a text box has the keyboard, its own undo and redo keys are left to
+/// it. Taken here first, Ctrl+Z in the Find query, a Settings box or a rename
+/// field undid the selected tag's last committed edit -- often a field not even
+/// on screen -- and the typing itself was never undone, since egui's text undo
+/// never saw the key.
 pub(in crate::app) fn pressed_shortcuts(ctx: &egui::Context) -> Vec<AppAction> {
+    let typing = ctx.egui_wants_keyboard_input();
     SHORTCUTS
         .iter()
+        .filter(|(modifiers, key, _)| !(typing && is_text_undo_key(*modifiers, *key)))
         .filter(|(modifiers, key, _)| ctx.input_mut(|input| input.consume_key(*modifiers, *key)))
         .map(|(_, _, action)| action())
         .collect()
+}
+
+/// The keys a text box answers with its own undo and redo.
+fn is_text_undo_key(modifiers: egui::Modifiers, key: egui::Key) -> bool {
+    modifiers.command && matches!(key, egui::Key::Z | egui::Key::Y)
 }
 
 /// An application-level action, carried out once the frame's drawing is over.
@@ -356,5 +369,51 @@ mod tests {
             assert!(matches!(pressed(command, egui::Key::S).as_slice(),
                 [AppAction::Defer(DeferredFileAction::SaveCurrentTag)]));
         }
+    }
+}
+
+#[cfg(test)]
+mod text_undo_tests {
+    use super::*;
+
+    /// Ctrl+Z is the tag's Undo only when no text box has the keyboard; in a
+    /// focused text box it is that box's own undo.
+    #[test]
+    fn a_focused_text_box_keeps_its_own_undo() {
+        let ctx = egui::Context::default();
+        let undo = || egui::Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let mut text = String::new();
+        let id = egui::Id::new("typing");
+        let frame = |events: Vec<egui::Event>, focus: bool, text: &mut String| -> Vec<bool> {
+            let mut undid = Vec::new();
+            let _ = crate::app::run_ui_test(
+                &ctx,
+                egui::RawInput { events, ..Default::default() },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        if focus {
+                            ui.memory_mut(|memory| memory.request_focus(id));
+                        }
+                        // Shortcuts are read before the panes draw, as the frame does.
+                        undid = pressed_shortcuts(ui.ctx()).iter().map(|action| matches!(action, AppAction::Undo)).collect();
+                        ui.add(egui::TextEdit::singleline(text).id(id));
+                    });
+                },
+            );
+            undid
+        };
+        frame(Vec::new(), true, &mut text);
+        frame(Vec::new(), true, &mut text);
+        assert!(frame(vec![undo()], true, &mut text).is_empty(), "Ctrl+Z in a focused text box became the tag's Undo");
+
+        ctx.memory_mut(|memory| memory.surrender_focus(id));
+        frame(Vec::new(), false, &mut text);
+        assert_eq!(frame(vec![undo()], false, &mut text), [true], "with no text box focused, Ctrl+Z is the tag's Undo");
     }
 }
