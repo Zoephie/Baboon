@@ -309,9 +309,14 @@ impl Baboon {
                     return;
                 }
                 if let Some(session) = self.current_session_state() {
+                    // A session file that will not save (an unwritable prefs
+                    // folder, a full disk) is not worth keeping the app open
+                    // for: returning here made every later close take the same
+                    // path, and the window could only be killed. The next launch
+                    // starts without the session; the user's tags are already
+                    // resolved by now.
                     if let Err(error) = save_last_session(&session) {
-                        self.model.status = error;
-                        return;
+                        eprintln!("Closing without saving the session: {error}");
                     }
                 } else {
                     clear_last_session();
@@ -1639,6 +1644,27 @@ mod tests {
         assert!(outside.is_file());
         assert!(app.model.status.contains("outside the loaded tags folder"), "{}", app.model.status);
         assert!(tab_open(&app, &key) && is_dirty(&app, &key));
+    }
+
+    /// A session file that will not save does not keep the app open: every
+    /// later close used to take the same path and fail the same way.
+    #[test]
+    fn a_session_that_will_not_save_does_not_trap_the_app() {
+        let _session = crate::app::loose_fixture::session_file_lock();
+        let kit = crate::app::loose_fixture::LooseKit::new("close-unsaveable-session", "halo3_mcc");
+        kit.write_mcc("objects/a", "scenery", |_| {});
+        let mut app = Baboon::for_test();
+        kit.install(&mut app);
+        assert!(app.current_session_state().is_some(), "no session to save, so this tests nothing");
+        // A directory where the file goes: the save fails every time.
+        let path = crate::app::shell::session::last_session_path();
+        let _ = std::fs::remove_file(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(crate::app::shell::session::save_last_session(&app.current_session_state().unwrap()).is_err());
+
+        app.execute_close_action(PendingCloseAction::CloseApp, &egui::Context::default());
+        let _ = std::fs::remove_dir_all(&path);
+        assert!(app.documents.allow_app_close_once, "the app would not close: {}", app.model.status);
     }
 
     #[test]
