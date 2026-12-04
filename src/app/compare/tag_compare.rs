@@ -1435,7 +1435,12 @@ mod tests {
         let names = TagNameIndex::default();
         let added = comparison_results_with_missing(None, Some(&tag), &names);
         assert_eq!(added.shown(false).whole_tag, Some(DiffSide::After));
+        // The swapped tree is made when it is first asked for, not with the
+        // comparison, and a clone shares it.
+        let copy = added.clone();
+        assert!(!added.has_mirrored(), "the swapped tree was made up front");
         assert_eq!(added.shown(true).whole_tag, Some(DiffSide::Before));
+        assert!(copy.has_mirrored(), "a clone made its own");
         let removed = comparison_results_with_missing(Some(&tag), None, &names);
         assert_eq!(removed.shown(false).whole_tag, Some(DiffSide::Before));
     }

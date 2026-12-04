@@ -69,22 +69,34 @@ pub(in crate::app) struct TagDiffState {
 #[derive(Clone)]
 pub(in crate::app) struct TagDiffResults {
     pub(in crate::app) tree: std::sync::Arc<DiffTree>,
-    /// The same comparison with its sides swapped.
-    pub(in crate::app) mirrored: std::sync::Arc<DiffTree>,
+    /// The same comparison with its sides swapped, made the first time it is
+    /// shown that way round. Made up front, it was a deep copy of every
+    /// comparison (each label and value again) on the UI thread, most of them
+    /// never swapped. Shared by the clones.
+    mirrored: std::sync::Arc<std::sync::OnceLock<DiffTree>>,
 }
 
 impl TagDiffResults {
     pub(in crate::app) fn new(tree: DiffTree) -> Self {
-        let mirrored = tree.mirrored();
         Self {
             tree: std::sync::Arc::new(tree),
-            mirrored: std::sync::Arc::new(mirrored),
+            mirrored: Default::default(),
         }
     }
 
     /// The comparison as shown: swapped or not.
     pub(in crate::app) fn shown(&self, swapped: bool) -> &DiffTree {
-        if swapped { &self.mirrored } else { &self.tree }
+        if swapped {
+            self.mirrored.get_or_init(|| self.tree.mirrored())
+        } else {
+            &self.tree
+        }
+    }
+
+    /// Whether the swapped tree has been made yet.
+    #[cfg(test)]
+    pub(in crate::app) fn has_mirrored(&self) -> bool {
+        self.mirrored.get().is_some()
     }
 }
 
