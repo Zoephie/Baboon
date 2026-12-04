@@ -128,6 +128,15 @@ pub(super) fn operation_read_only(ui: &Ui) -> bool {
     ui.data(|data| data.get_temp::<bool>(slot().with("readonly")))
         .unwrap_or(true)
 }
+/// Change the selection being drawn where it is shared, rather than clone it
+/// out and publish a new one. `false` when no selection is being drawn.
+pub(super) fn update_multi(ui: &Ui, change: impl FnOnce(&mut MultiDraw)) -> bool {
+    let Some(shared) = ui.data(|data| data.get_temp::<Arc<std::sync::Mutex<MultiDraw>>>(slot())) else {
+        return false;
+    };
+    change(&mut shared.lock().unwrap_or_else(|e| e.into_inner()));
+    true
+}
 pub(super) fn end_multi(ui: &Ui) -> Option<MultiDraw> {
     let result = multi(ui);
     ui.data_mut(|data| data.remove::<Arc<std::sync::Mutex<MultiDraw>>>(slot()));
@@ -153,11 +162,21 @@ pub(super) fn set_operation_entries(
         }
         value.1.clone()
     });
+    set_drag_kit(ui, kit);
     ui.data_mut(|data| {
         data.insert_temp(slot().with("entries"), snapshot);
         data.insert_temp(slot().with("readonly"), readonly);
         data.insert_temp(slot().with("complete"), complete);
     });
+}
+/// Record which kit the browser being drawn shows, so a tag dragged from
+/// it carries that kit. Every browser sets it before drawing rows.
+pub(super) fn set_drag_kit(ui: &Ui, kit: KitId) {
+    ui.data_mut(|data| data.insert_temp(slot().with("kit"), kit));
+}
+/// The kit [`set_drag_kit`] recorded for the browser being drawn.
+pub(super) fn drag_kit(ui: &Ui) -> Option<KitId> {
+    ui.data(|data| data.get_temp::<KitId>(slot().with("kit")))
 }
 pub(super) fn operation_entries(ui: &Ui) -> Option<Arc<Vec<TagEntry>>> {
     ui.data(|data| data.get_temp::<Arc<Vec<TagEntry>>>(slot().with("entries")))

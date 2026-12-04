@@ -755,6 +755,7 @@ pub(in crate::app) fn selection_rows(
 #[allow(clippy::too_many_arguments)]
 fn delete_review(
     root: &Path,
+    data: Option<&Path>,
     roots: &[PathBuf],
     snapshot: &std::collections::BTreeMap<PathBuf, disk::Fingerprint>,
     entries: &[TagEntry],
@@ -799,7 +800,7 @@ fn delete_review(
             .filter(|entry| deleting.contains(&entry.key))
             .map(|entry| entry.display_path.as_str()),
     );
-    let report = crate::app::tag_ops::script_fixes::check(root, game, entries, &changes, cancelled);
+    let report = crate::app::tag_ops::script_fixes::check(root, data, game, entries, &changes, cancelled);
     review::ReviewKind::Delete {
         selected,
         referrers,
@@ -865,7 +866,7 @@ fn delete_files(
             .collect::<Result<Vec<_>, _>>()?;
         let deleting:HashSet<_>=entries.iter().filter(|entry|matches!(&entry.location,TagEntryLocation::LooseFile(path) if snapshot.contains_key(path))).map(|entry|entry.key.clone()).collect();
         let review = delete_review(
-            root, &roots, &snapshot, &entries, &deleting, &index, names, game, &cancelled,
+            root, context.data.as_deref(), &roots, &snapshot, &entries, &deleting, &index, names, game, &cancelled,
         );
         let (tags, other_files) = match &review {
             review::ReviewKind::Delete { tags, files, .. } => (*tags, *files),
@@ -1028,6 +1029,7 @@ mod tests {
                 },
             )),
             control: Arc::new(review::MergeControl::default()),
+            data: None,
         }
     }
     fn run(

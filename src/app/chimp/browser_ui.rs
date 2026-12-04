@@ -347,12 +347,16 @@ fn draw_chimp_groups(ui: &mut Ui, cx: &Ctx, view: &ChimpView, world: &World, kit
                     .id_salt(("chimp_group", kit.0, &kind))
                     .default_open(false)
                     .show(ui, |ui| {
-                        for &index in indices {
-                            let package = &world.packages()[index];
+                        // A type group can hold thousands of packages: only
+                        // the rows on screen are laid out.
+                        draw_chimp_visible_rows(ui, indices.len(), |ui, row| {
+                            let package = &world.packages()[indices[row]];
                             let label = package.name.rsplit('/').next().unwrap_or(&package.name);
                             let response = ui
                                 .selectable_label(selected.as_deref() == Some(&package.name), label)
-                                .on_hover_text(&package.name);
+                                .on_hover_ui(|ui| {
+                                    ui.label(&package.name);
+                                });
                             let actions =
                                 ChimpPackageActions::of(&package.name, Some(kind.as_str()));
                             if actions.any() {
@@ -383,7 +387,7 @@ fn draw_chimp_groups(ui: &mut Ui, cx: &Ctx, view: &ChimpView, world: &World, kit
                             if response.clicked() {
                                 open_package = Some(package.name.clone());
                             }
-                        }
+                        });
                     });
             }
         });
@@ -727,7 +731,10 @@ fn draw_chimp_folder_node(
             clicked = child_clicked;
         }
     }
-    for leaf in &node.packages {
+    // A generated folder can hold thousands of packages: only the rows on
+    // screen are laid out, and a row's hover text is built when it shows.
+    draw_chimp_visible_rows(ui, node.packages.len(), |ui, row| {
+        let leaf = &node.packages[row];
         let package = &world.packages()[leaf.package];
         let mut label = leaf.name.clone();
         if package.providers.len() > 1 {
@@ -735,12 +742,14 @@ fn draw_chimp_folder_node(
         }
         let response = ui.selectable_label(selected_package == Some(package.name.as_str()), label);
         let response = if let Some(provider) = package.active_provider() {
-            response.on_hover_text(format!(
-                "{}\n{}\n{} provider(s)",
-                package.name,
-                world.containers()[provider.container].path.display(),
-                package.providers.len()
-            ))
+            response.on_hover_ui(|ui| {
+                ui.label(format!(
+                    "{}\n{}\n{} provider(s)",
+                    package.name,
+                    world.containers()[provider.container].path.display(),
+                    package.providers.len()
+                ));
+            })
         } else {
             response
         };
@@ -774,8 +783,9 @@ fn draw_chimp_folder_node(
         if response.clicked() {
             clicked = Some(ChimpTreeClick::Package(package.name.clone()));
         }
-    }
-    for leaf in &node.files {
+    });
+    draw_chimp_visible_rows(ui, node.files.len(), |ui, row| {
+        let leaf = &node.files[row];
         let file = &world.pak_files()[leaf.file];
         let mut label = leaf.name.clone();
         if file.providers.len() > 1 {
@@ -783,20 +793,65 @@ fn draw_chimp_folder_node(
         }
         let response = ui.selectable_label(selected_file == Some(file.path.as_str()), label);
         let response = if let Some(provider) = file.active_provider() {
-            response.on_hover_text(format!(
-                "{}\n{}\n{} provider(s)",
-                file.path,
-                world.pak_containers()[provider.container].path.display(),
-                file.providers.len()
-            ))
+            response.on_hover_ui(|ui| {
+                ui.label(format!(
+                    "{}\n{}\n{} provider(s)",
+                    file.path,
+                    world.pak_containers()[provider.container].path.display(),
+                    file.providers.len()
+                ));
+            })
         } else {
             response
         };
         if response.clicked() {
             clicked = Some(ChimpTreeClick::File(file.path.clone()));
         }
-    }
+    });
     clicked
+}
+
+/// Draw `count` rows of one fixed height, laying out only those inside the
+/// clip rect and reserving the space of the rest, so a long list inside a
+/// scrolled tree costs what is on screen. Every row is exactly
+/// `interact_size.y` tall, which is what makes the skipped space exact.
+fn draw_chimp_visible_rows(ui: &mut Ui, count: usize, mut row: impl FnMut(&mut Ui, usize)) {
+    if count == 0 {
+        return;
+    }
+    let (first, last, stride) = chimp_visible_row_range(ui, count);
+    let height = ui.spacing().interact_size.y;
+    let spacing = ui.spacing().item_spacing.y;
+    let width = ui.available_width();
+    if first > 0 {
+        ui.allocate_space(egui::vec2(width, first as f32 * stride - spacing));
+    }
+    for index in first..last {
+        ui.allocate_ui_with_layout(
+            egui::vec2(width, height),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_height(height);
+                row(ui, index);
+            },
+        );
+    }
+    if last < count {
+        ui.allocate_space(egui::vec2(width, (count - last) as f32 * stride - spacing));
+    }
+}
+
+/// Which of `count` rows starting at the cursor fall inside the clip rect,
+/// as `first..last`, and the distance from one row to the next.
+fn chimp_visible_row_range(ui: &Ui, count: usize) -> (usize, usize, f32) {
+    let stride = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+    let top = ui.cursor().top();
+    let clip = ui.clip_rect();
+    let first = (((clip.top() - top) / stride).floor().max(0.0) as usize).min(count);
+    let last = ((((clip.bottom() - top) / stride).ceil().max(0.0) as usize) + 1)
+        .min(count)
+        .max(first);
+    (first, last, stride)
 }
 
 fn chimp_workspace_toolbar<R>(
@@ -814,6 +869,37 @@ fn chimp_workspace_toolbar<R>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder of thousands of packages lays out only the rows on screen,
+    /// and still takes the height of all of them, so the scroll bar and the
+    /// rows below it stay where they were.
+    #[test]
+    fn a_long_list_lays_out_only_the_rows_on_screen() {
+        let ctx = egui::Context::default();
+        let count = 2_334;
+        let mut drawn = 0;
+        let mut height = 0.0;
+        let mut stride = 0.0;
+        let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::app::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                    let top = ui.cursor().top();
+                    stride = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+                    draw_chimp_visible_rows(ui, count, |ui, index| {
+                        drawn += 1;
+                        ui.label(format!("row {index}"));
+                    });
+                    height = ui.cursor().top() - top;
+                });
+            });
+        });
+        assert!(drawn > 0 && drawn < 40, "{drawn} rows laid out");
+        assert!(
+            (height - count as f32 * stride).abs() < 1.0,
+            "{height} tall, not {}",
+            count as f32 * stride
+        );
+    }
 
     #[test]
     fn chimp_workspace_toolbar_does_not_consume_the_editor_viewport() {

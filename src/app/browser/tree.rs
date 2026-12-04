@@ -660,8 +660,14 @@ fn entry_filename_lower(entry: &TagEntry) -> String {
     tag_path::name(&entry.display_path).to_ascii_lowercase()
 }
 
+/// How long a column sort's order is reused. Its dates and sizes come from
+/// a cache that refreshes on the same interval, so a newer order could not
+/// differ sooner.
+const TABLE_ORDER_REUSE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Reorder a node's entry indices for display. `Natural` borrows the input with
-/// no allocation; `Name`/`Type` clone-and-sort.
+/// no allocation; `Name`/`Type` and column sorts are sorted once and kept
+/// until the folder's rows, their names or the sort change.
 fn ordered_indices<'a>(
     ui: &Ui,
     indices: &'a [usize],
@@ -669,10 +675,60 @@ fn ordered_indices<'a>(
     sort: BrowserSort,
 ) -> std::borrow::Cow<'a, [usize]> {
     use std::borrow::Cow;
-    if let Some(indices) = table_order_entries(ui, indices, entries) {
-        return Cow::Owned(indices);
+    use std::hash::{Hash, Hasher};
+    let table = table_sort_signature(ui);
+    if table.is_none() && sort == BrowserSort::Natural {
+        return Cow::Borrowed(indices);
     }
-    match sort {
+    // Hashing the rows is far cheaper than sorting them, which allocated a
+    // lowercased name per row for every expanded folder every frame. The
+    // names are part of the key, so a rename in place sorts again.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (sort, table).hash(&mut hasher);
+    for &index in indices {
+        index.hash(&mut hasher);
+        if let Some(entry) = entries.get(index) {
+            entry.display_path.hash(&mut hasher);
+            entry.group_tag.hash(&mut hasher);
+        }
+    }
+    let signature = hasher.finish();
+    // One shared map, keyed by the signature itself and emptied when it grows
+    // past the folders one screen can show, so orders of trees long rebuilt
+    // do not pile up in egui's memory.
+    type Orders = std::sync::Arc<std::sync::Mutex<HashMap<u64, (std::time::Instant, Vec<usize>)>>>;
+    let orders = ui.data_mut(|data| {
+        data.get_temp_mut_or_default::<Orders>(egui::Id::unique("browser_ordered_indices")).clone()
+    });
+    let mut orders = orders.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some((at, order)) = orders.get(&signature)
+        && (table.is_none() || at.elapsed() < TABLE_ORDER_REUSE)
+    {
+        return Cow::Owned(order.clone());
+    }
+    let order = ordered_indices_uncached(ui, indices, entries, sort);
+    if orders.len() >= ORDERED_INDICES_KEPT {
+        orders.clear();
+    }
+    orders.insert(signature, (std::time::Instant::now(), order.clone()));
+    Cow::Owned(order)
+}
+
+/// How many folder orders [`ordered_indices`] keeps before starting over.
+const ORDERED_INDICES_KEPT: usize = 256;
+
+/// [`ordered_indices`], worked out from scratch.
+fn ordered_indices_uncached(
+    ui: &Ui,
+    indices: &[usize],
+    entries: &[TagEntry],
+    sort: BrowserSort,
+) -> Vec<usize> {
+    use std::borrow::Cow;
+    if let Some(indices) = table_order_entries(ui, indices, entries) {
+        return indices;
+    }
+    let order: Cow<'_, [usize]> = match sort {
         BrowserSort::Natural => Cow::Borrowed(indices),
         // `sort_by_cached_key`, not `sort_by`: the key is a freshly lowercased
         // String, and computing it inside the comparator meant two allocations
@@ -693,7 +749,8 @@ fn ordered_indices<'a>(
             });
             Cow::Owned(sorted)
         }
-    }
+    };
+    order.into_owned()
 }
 
 fn ordered_child_indices(ui: &Ui, children: &[TagTreeNode], sort: BrowserSort) -> Vec<usize> {
@@ -1689,13 +1746,15 @@ pub(super) fn draw_folder_context_menu_contents(
         context_menu_separator(ui);
     }
 
-    let tag_keys = collect_tag_keys(node, entries);
-    if tag_keys.is_empty() {
+    // Counted for the label, every frame the menu is open; the keys are
+    // gathered only on the click.
+    let tag_count = count_tag_keys(node, entries);
+    if tag_count == 0 {
         ui.label(RichText::new("No tags in this folder").color(subtle_dark()));
-    } else if context_menu_button(ui, &format!("Dump folder to JSON... ({})", tag_keys.len()))
+    } else if context_menu_button(ui, &format!("Dump folder to JSON... ({tag_count})"))
         .clicked()
     {
-        clicked = Some(BrowserAction::DumpLoadedFolderJson(tag_keys));
+        clicked = Some(BrowserAction::DumpLoadedFolderJson(collect_tag_keys(node, entries)));
         close_menu(ui);
     }
 
@@ -2943,6 +3002,16 @@ pub(in crate::app) fn collect_tag_keys(node: &TagTreeNode, entries: &[TagEntry])
     keys
 }
 
+/// How many tags [`collect_tag_keys`] would list, without cloning a key.
+pub(in crate::app) fn count_tag_keys(node: &TagTreeNode, entries: &[TagEntry]) -> usize {
+    node.entries.iter().filter(|&&index| index < entries.len()).count()
+        + node
+            .children
+            .iter()
+            .map(|child| count_tag_keys(child, entries))
+            .sum::<usize>()
+}
+
 pub(in crate::app) fn collect_tag_keys_into(
     node: &TagTreeNode,
     entries: &[TagEntry],
@@ -3157,11 +3226,12 @@ pub(in crate::app) fn draw_entry_list(
     let matching: std::borrow::Cow<'_, [usize]> = if filter.is_empty() {
         ordered
     } else {
+        let query = ScopedSearchQuery::new(filter);
         std::borrow::Cow::Owned(
             ordered
                 .iter()
                 .copied()
-                .filter(|&index| entry_matches(&entries[index], filter))
+                .filter(|&index| query.tags_only(&entries[index]))
                 .collect(),
         )
     };
@@ -3365,6 +3435,7 @@ pub(in crate::app) fn draw_entry_in(
             input: entry_reference_input(entry),
             rel_path: entry_rel_path(entry),
             file_path: entry_loose_file(entry),
+            kit: super::selection::drag_kit(ui),
         };
         if !super::drag_move::start(ui, &response, &entry.key, Some(tag.clone())) {
             response.dnd_set_drag_payload(tag);
@@ -3863,16 +3934,30 @@ pub(in crate::app) fn draw_favorites(
                     Some(true),
                     browser_is_folder_pane(ui),
                     |ui| {
-                        let subtree = crate::core::source::build_tree_beneath(folder_entries, folder);
-                        let folder_node = TagTreeNode {
-                            label: label.clone(),
-                            rel_path: folder.clone(),
-                            children: subtree.children,
-                            children_loaded: true,
-                            entries: subtree.entries,
-                            entries_loaded: true,
-                            pending: false,
-                        };
+                        // Built once while the menu is open, not on every
+                        // frame it is drawn: it walks every entry.
+                        let id = response.id.with((
+                            "favorite_extract_tree",
+                            folder_entries.as_ptr() as usize,
+                            folder_entries.len(),
+                        ));
+                        let folder_node = ui
+                            .data(|data| data.get_temp::<std::sync::Arc<TagTreeNode>>(id))
+                            .unwrap_or_else(|| {
+                                let subtree =
+                                    crate::core::source::build_tree_beneath(folder_entries, folder);
+                                let node = std::sync::Arc::new(TagTreeNode {
+                                    label: label.clone(),
+                                    rel_path: folder.clone(),
+                                    children: subtree.children,
+                                    children_loaded: true,
+                                    entries: subtree.entries,
+                                    entries_loaded: true,
+                                    pending: false,
+                                });
+                                ui.data_mut(|data| data.insert_temp(id, node.clone()));
+                                node
+                            });
                         folder_extract_menu_button(ui, &folder_node, folder_entries, false, false)
                     },
                 ) {
@@ -5265,6 +5350,56 @@ mod tests {
         assert_eq!(native_display_path("kit/tags\\brute.model"), expected);
     }
 
+    /// The Dump label counts what the click would collect.
+    #[test]
+    fn the_dump_count_matches_the_keys_a_click_collects() {
+        let entries: Vec<TagEntry> = (0..4)
+            .map(|index| TagEntry {
+                key: format!("k{index}"),
+                ..entry(TagEntryLocation::LooseFile(std::path::PathBuf::from("x")))
+            })
+            .collect();
+        let node = TagTreeNode {
+            entries: vec![0, 1, 9],
+            children: vec![TagTreeNode { entries: vec![2, 3], ..Default::default() }],
+            ..Default::default()
+        };
+        assert_eq!(count_tag_keys(&node, &entries), collect_tag_keys(&node, &entries).len());
+        assert_eq!(count_tag_keys(&node, &entries), 4, "an index past the list is not a tag");
+    }
+
+    /// A folder's sorted order is kept between frames, and a rename in
+    /// place (same rows, new names) sorts it again rather than reusing it.
+    #[test]
+    fn a_kept_sort_order_follows_a_rename() {
+        let named = |names: &[&str]| -> Vec<TagEntry> {
+            names
+                .iter()
+                .map(|name| TagEntry {
+                    key: (*name).to_owned(),
+                    display_path: format!("objects\\{name}.model"),
+                    group_tag: 0,
+                    group_name: None,
+                    location: TagEntryLocation::LooseFile(std::path::PathBuf::from(*name)),
+                })
+                .collect()
+        };
+        let ctx = egui::Context::default();
+        let indices = vec![0, 1, 2];
+        let order = |entries: &[TagEntry]| {
+            let mut result = Vec::new();
+            let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                result = ordered_indices(ui, &indices, entries, BrowserSort::Name).into_owned();
+            });
+            result
+        };
+        let before = named(&["cobra", "alpha", "brute"]);
+        assert_eq!(order(&before), [1, 2, 0]);
+        assert_eq!(order(&before), [1, 2, 0], "the kept order");
+        let renamed = named(&["cobra", "zulu", "brute"]);
+        assert_eq!(order(&renamed), [2, 0, 1], "sorted again after the rename");
+    }
+
     fn entry(location: TagEntryLocation) -> TagEntry {
         TagEntry {
             key: "test".to_owned(),
@@ -5784,6 +5919,7 @@ mod tests {
                             input: String::new(),
                             rel_path: "control".to_owned(),
                             file_path: None,
+                            kit: None,
                         });
                     });
                 },

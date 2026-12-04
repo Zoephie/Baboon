@@ -698,6 +698,7 @@ mod tests {
             input: entry_reference_input(&bitmap),
             rel_path: entry_rel_path(&bitmap),
             file_path: entry_loose_file(&bitmap),
+            kit: None,
         };
 
         // `src/app/shader/editing/mod.rs` gates the drop on exactly this.

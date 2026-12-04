@@ -327,6 +327,8 @@ pub(in crate::app) fn draw_thumbnail_library<S: ThumbnailSource>(
     let total = library.matches.len();
     let all = library.entries.len();
     let scanning = cx.model.kits[kit_index].scanning_entries;
+    // Its cells' drags carry this kit, not the last browser drawn.
+    super::selection::set_drag_kit(ui, cx.model.kits[kit_index].id);
 
     draw_thumbnail_library_toolbar::<S>(ui, library, total, all, scanning);
     ui.separator();
@@ -573,7 +575,17 @@ pub(in crate::app) fn draw_folder_asset_grid(
 ) {
     let order = asset_grid_order(ui, pane_key, pane, entries, entries_signature);
     let visible: Vec<&TagEntry> = order.iter().map(|&index| &entries[index]).collect();
-    if let Some(mut state)=multi(ui) { state.selection.rows=asset_grid_rows(ui, pane_key, &order, &visible); state.selection.retain_rows(); begin_multi(ui,&state.pane,state.kit,&state.selection,true); }
+    // In place, and pruned only when the rows are a new list: cloning the
+    // selection out and publishing it again cost a copy of every selected
+    // key, and the prune a set of every row, each frame.
+    let rows = asset_grid_rows(ui, pane_key, &order, &visible);
+    update_multi(ui, |state| {
+        state.assets = true;
+        if !Arc::ptr_eq(&state.selection.rows, &rows) {
+            state.selection.rows = rows;
+            state.selection.retain_rows();
+        }
+    });
 
     let game = cx.model.kits[kit_index]
         .source
@@ -762,6 +774,7 @@ fn draw_thumbnail_entry<S: ThumbnailSource>(
         input: entry_reference_input(entry),
         rel_path: entry_rel_path(entry),
         file_path: entry_loose_file(entry),
+        kit: super::selection::drag_kit(ui),
     });
     let (caption, hover_hint) = (S::caption(entry), S::hover_hint(entry));
     let preview_rect = egui::Rect::from_min_size(rect.min, Vec2::splat(cell));
@@ -951,12 +964,12 @@ impl Baboon {
 
         let library = S::library_mut(&mut self.views[self.model.kits[kit_index].id]);
         if library.matched_for.as_deref() != Some(library.filter.as_str()) {
-            let filter = library.filter.trim().to_owned();
+            let query = ScopedSearchQuery::new(library.filter.trim());
             library.matches = library
                 .entries
                 .iter()
                 .enumerate()
-                .filter(|(_, entry)| filter.is_empty() || entry_matches(entry, &filter))
+                .filter(|(_, entry)| query.tags_only(entry))
                 .map(|(index, _)| index)
                 .collect();
             library.matched_for = Some(library.filter.clone());
@@ -1313,6 +1326,21 @@ mod tests {
             failed > std::time::Duration::from_secs(1),
             "failed thumbnails still repaint every {failed:?}"
         );
+    }
+
+    /// Moving a pane to another folder under the same generation and entry
+    /// count must still rebuild its Groups tree, or Groups draws the empty
+    /// default until something else moves the kit.
+    #[test]
+    fn navigating_a_pane_forgets_what_its_group_tree_was_built_for() {
+        let mut pane = folder_pane();
+        pane.group_tree_for = Some((7, 120));
+        crate::app::shell::frame::navigate_folder_browser(
+            &mut pane,
+            tag_path::to_relative(r"objects\elite"),
+            "elite".into(),
+        );
+        assert_eq!(pane.group_tree_for, None);
     }
 
     fn folder_pane() -> FolderBrowserState {

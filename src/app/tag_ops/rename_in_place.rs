@@ -87,6 +87,56 @@ struct ContainerRenameWorkerInput {
     carried_stamp: Option<(u64, u64)>,
 }
 
+/// The ledger row for a tag renamed to `new_uasset`/`new_ubulk`.
+fn rename_record(
+    input: &ContainerRenameWorkerInput,
+    target: &crate::core::source::MountedContainer,
+    new_uasset: &str,
+    new_ubulk: &str,
+) -> CreatedTagRecord {
+    CreatedTagRecord {
+        utoc_path: target.utoc_path.display().to_string(),
+        chunk_label: target.chunk_label.clone(),
+        package_id: package_id_for(&input.new_package),
+        package_path: input.new_package.clone(),
+        uasset_path: new_uasset.to_owned(),
+        ubulk_path: new_ubulk.to_owned(),
+        display_path: input.new_display.clone(),
+        group_tag: input.group_tag,
+        source_display: input.old_display.clone(),
+        container_entry_count_before: input.minimum_appended_index,
+        // Overwritten by `record_rename` from whatever the old row said. Set
+        // here only because the struct needs a value.
+        origin: CreatedTagOrigin::Authored,
+        created_unix_secs: 0,
+    }
+}
+
+/// Where a rename put the tag's `.uasset` and `.ubulk`, predicted from the
+/// old container path and the two package names, for when the container
+/// cannot be read back. The writer keeps the container's spelling of the
+/// mount prefix and changes only the package part, so the old path's prefix
+/// carries over; the case of the rest may differ from the container's,
+/// which the ledger's case-blind comparison does not mind.
+fn predicted_container_paths(
+    old_ubulk: &str,
+    old_package: &str,
+    new_package: &str,
+) -> Option<(String, String)> {
+    let old_tail = old_package.strip_prefix("/Game/")?;
+    let new_tail = new_package.strip_prefix("/Game/")?;
+    let suffix = format!("{old_tail}.ubulk").to_ascii_lowercase();
+    let prefix_len = old_ubulk.len().checked_sub(suffix.len())?;
+    if !old_ubulk.get(prefix_len..)?.eq_ignore_ascii_case(&suffix) {
+        return None;
+    }
+    let prefix = old_ubulk.get(..prefix_len)?;
+    Some((
+        format!("{prefix}{new_tail}.uasset"),
+        format!("{prefix}{new_tail}.ubulk"),
+    ))
+}
+
 fn run_container_rename(
     input: ContainerRenameWorkerInput,
 ) -> Result<ContainerRenameResult, ContainerRenameFailure> {
@@ -125,6 +175,18 @@ fn run_container_rename(
     // Everything from here on runs after the container was rewritten, so a
     // failure says so: the handler releases the lease as committed and asks
     // for a reload rather than reporting a rename that did happen as failed.
+    // Each carries the predicted row, so the ledger still follows the tag.
+    let predicted_move = predicted_container_paths(
+        &input.old_ubulk,
+        &input.old_package,
+        &input.new_package,
+    )
+    .map(|(uasset, ubulk)| {
+        (
+            input.old_ubulk.clone(),
+            rename_record(&input, target, &uasset, &ubulk),
+        )
+    });
 
     let reopened = crate::core::source::reopen_container_archive(
         &input.root,
@@ -138,6 +200,7 @@ fn run_container_rename(
             input.target_label,
             backup_paths_text(&backup)
         ))
+        .with_move(predicted_move.clone())
     })?;
 
     // Read back rather than predicted. `blam-tags` rewrites only the folder tail
@@ -161,6 +224,7 @@ fn run_container_rename(
                 input.new_package,
                 backup_paths_text(&backup)
             ))
+            .with_move(predicted_move.clone())
         })?;
     let new_ubulk = new_uasset
         .strip_suffix(".uasset")
@@ -172,6 +236,7 @@ fn run_container_rename(
                 input.target_label,
                 backup_paths_text(&backup)
             ))
+            .with_move(predicted_move.clone())
         })?;
 
     let chunk_label = target.chunk_label.clone();
@@ -185,22 +250,7 @@ fn run_container_rename(
             rel_path: new_ubulk.clone(),
         },
     };
-    let record = CreatedTagRecord {
-        utoc_path: target.utoc_path.display().to_string(),
-        chunk_label,
-        package_id: package_id_for(&input.new_package),
-        package_path: input.new_package.clone(),
-        uasset_path: new_uasset.clone(),
-        ubulk_path: new_ubulk.clone(),
-        display_path: input.new_display.clone(),
-        group_tag: input.group_tag,
-        source_display: input.old_display.clone(),
-        container_entry_count_before: input.minimum_appended_index,
-        // Overwritten by `record_rename` from whatever the old row said. Set
-        // here only because the struct needs a value.
-        origin: CreatedTagOrigin::Authored,
-        created_unix_secs: 0,
-    };
+    let record = rename_record(&input, target, &new_uasset, &new_ubulk);
 
     Ok(ContainerRenameResult {
         old_key: input.key,
@@ -744,6 +794,30 @@ impl Baboon {
         }
     }
 
+    /// File a landed rename in the ledger and save it. A tag the ledger files
+    /// as renamed from the game's own is also added to the list beside its
+    /// container, which keeps Delete refusing it if the ledger row is ever
+    /// lost. Returns what could not be saved.
+    fn file_container_rename(&mut self, old_ubulk: &str, record: CreatedTagRecord) -> Option<String> {
+        let utoc = PathBuf::from(&record.utoc_path);
+        let ubulk = record.ubulk_path.clone();
+        self.tag_ops.created_tags.record_rename(old_ubulk, record);
+        let mut errors = Vec::new();
+        if self
+            .tag_ops
+            .created_tags
+            .find(&utoc, &ubulk)
+            .is_some_and(|row| row.origin == CreatedTagOrigin::RenamedFromShipped)
+            && let Err(error) = crate::core::created_tags::record_renamed_shipped_tag(&utoc, &ubulk)
+        {
+            errors.push(error);
+        }
+        if let Err(error) = self.tag_ops.created_tags.save() {
+            errors.push(error);
+        }
+        (!errors.is_empty()).then(|| errors.join("; "))
+    }
+
     /// Add a ledger save failure to a status an early return set, so a
     /// completion that stopped short still says the record was not saved.
     pub(in crate::app) fn note_ledger_error(&mut self, ledger_error: Option<&str>) {
@@ -785,10 +859,15 @@ impl Baboon {
         let result = match result {
             Ok(result) => result,
             Err(failure) => {
-                // The tag moved, but where to is not known here (finding that
-                // out is what failed), so neither the ledger nor this
-                // workspace can be brought up to date: a reload reads both
-                // from the container again.
+                // The tag moved, but this workspace cannot follow it (finding
+                // out where is what failed): a reload reads it from the
+                // container again. The ledger is app-wide and outlives the
+                // reload, so it is moved to the predicted path now; left at
+                // the old one, the tag would read as shipped from then on.
+                let ledger_error = failure
+                    .moved
+                    .clone()
+                    .and_then(|(old_ubulk, record)| self.file_container_rename(&old_ubulk, record));
                 let (title, message) = if failure.landed {
                     (
                         "Renamed — reload the source",
@@ -800,6 +879,10 @@ impl Baboon {
                     )
                 } else {
                     ("Rename failed", failure.message)
+                };
+                let message = match ledger_error {
+                    Some(error) => format!("{message} The tag's record could not be saved: {error}"),
+                    None => message,
                 };
                 self.model.status = message.clone();
                 self.dialogs.open(OperationNotice {
@@ -817,9 +900,8 @@ impl Baboon {
         // row itself would name a path nothing is at. The ledger decides the
         // origin from the row being replaced, so a tag that was Baboon's stays
         // Baboon's across any number of moves.
-        self.tag_ops.created_tags
-            .record_rename(&result.old_ubulk_path, result.record.clone());
-        let ledger_error = self.tag_ops.created_tags.save().err();
+        let ledger_error =
+            self.file_container_rename(&result.old_ubulk_path, result.record.clone());
         let Some(kit_index) = kit_index else {
             // The workspace closed mid-write. The tag is at its new path in the
             // pak and will be there on the next load; there is no browser left
@@ -975,6 +1057,55 @@ mod tests {
     const NEW: &str = "ublock:pakchunk0:objects/vehicles/scorpion";
     /// A second tag in the same kit, which must come through untouched.
     const BYSTANDER: &str = "ublock:pakchunk0:objects/weapons/magnum";
+
+    /// When the container cannot be read back after a rename landed, the
+    /// ledger is moved to a predicted path; it must address the row the
+    /// read-back path would have, so the tag does not read as shipped.
+    #[test]
+    fn a_landed_rename_predicts_the_path_the_ledger_files_it_under() {
+        let (uasset, ubulk) = predicted_container_paths(
+            "../../../Meteorite/Content/Tags/Objects/Warthog-vehicle.ubulk",
+            "/Game/Tags/objects/warthog-vehicle",
+            "/Game/Tags/objects/moved/scorpion-vehicle",
+        )
+        .expect("the old path ends with the old package");
+        assert_eq!(uasset, "../../../Meteorite/Content/Tags/objects/moved/scorpion-vehicle.uasset");
+        assert_eq!(ubulk, "../../../Meteorite/Content/Tags/objects/moved/scorpion-vehicle.ubulk");
+
+        let mut ledger = CreatedTagLedger::default();
+        let old = "../../../Meteorite/Content/Tags/Objects/Warthog-vehicle.ubulk";
+        let utoc = "C:/Game/Paks/pakchunk240-Windows.utoc";
+        ledger.record(CreatedTagRecord {
+            utoc_path: utoc.to_owned(),
+            chunk_label: "pakchunk240-Windows".to_owned(),
+            package_path: "/Game/Tags/objects/warthog-vehicle".to_owned(),
+            package_id: 1,
+            uasset_path: String::new(),
+            ubulk_path: old.to_owned(),
+            display_path: "objects\\warthog.vehicle".to_owned(),
+            group_tag: 0,
+            source_display: String::new(),
+            container_entry_count_before: 9,
+            origin: CreatedTagOrigin::Authored,
+            created_unix_secs: 1,
+        });
+        let moved = CreatedTagRecord {
+            ubulk_path: ubulk,
+            ..ledger.find(Path::new(utoc), old).unwrap().clone()
+        };
+        ledger.record_rename(old, moved);
+        // The container's own spelling, as a reload would read it.
+        let reread = "../../../Meteorite/Content/Tags/Objects/Moved/Scorpion-vehicle.ubulk";
+        let row = ledger.find(Path::new(utoc), reread).expect("the row followed the tag");
+        assert_eq!(row.origin, CreatedTagOrigin::Authored);
+        assert!(ledger.find(Path::new(utoc), old).is_none());
+
+        assert!(
+            predicted_container_paths("Tags/other-vehicle.ubulk", "/Game/Tags/warthog-vehicle", "/Game/Tags/x-vehicle")
+                .is_none(),
+            "a path that does not end with the package predicts nothing"
+        );
+    }
 
     fn definition(group: &str) -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

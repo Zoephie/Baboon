@@ -121,6 +121,11 @@ struct FileDetails {
     size: Option<u64>,
     date: String,
 }
+/// How many paths the date cache holds before it drops stale ones.
+const DATE_CACHE_PRUNE_AT: usize = 4096;
+/// How long a path not drawn since stays in the date cache once it prunes.
+const DATE_CACHE_KEEP: Duration = Duration::from_secs(30);
+
 #[derive(Clone, Default)]
 pub(in crate::app) struct FolderDateCache(Arc<Mutex<HashMap<PathBuf, (Instant, FileDetails)>>>);
 impl FolderDateCache {
@@ -142,6 +147,12 @@ impl FolderDateCache {
                 .map(|metadata| metadata.len()),
             date: modified.and_then(local_date).unwrap_or_else(|| "—".into()),
         };
+        // Rows scrolled past are not drawn again soon, so once the map is
+        // large what has not been refreshed lately goes, rather than every
+        // path ever shown staying for the session.
+        if cache.len() >= DATE_CACHE_PRUNE_AT {
+            cache.retain(|_, (at, _)| at.elapsed() < DATE_CACHE_KEEP);
+        }
         cache.insert(path.to_owned(), (Instant::now(), details.clone()));
         details
     }
@@ -166,7 +177,7 @@ fn table_id() -> egui::Id {
 }
 
 pub(in crate::app) fn folder_table_sort_signature(ui:&Ui)->Option<(FolderColumn,bool)> {
-    ui.data(|data|data.get_temp::<FolderTable>(table_id())).and_then(|table|table.sort)
+    ui.data(|data|data.get_temp::<Arc<FolderTable>>(table_id())).and_then(|table|table.sort)
 }
 
 pub(in crate::app) fn begin_folder_table(
@@ -276,31 +287,33 @@ pub(in crate::app) fn begin_folder_table(
         ui.ctx().request_repaint();
     }
     ui.data_mut(|data| {
+        // Shared, not cloned: every row of every frame reads it, and a copy
+        // held the columns, the root path and three shared maps.
         data.insert_temp(
             table_id(),
-            FolderTable {
+            Arc::new(FolderTable {
                 columns,
                 sort: layout.sort,
                 root,
                 keywords,
                 catalog,
                 dates,
-            },
+            }),
         )
     });
 }
 pub(in crate::app) fn end_folder_table(ui: &Ui) {
-    ui.data_mut(|data| data.remove::<FolderTable>(table_id()));
+    ui.data_mut(|data| data.remove::<Arc<FolderTable>>(table_id()));
 }
 pub(in crate::app) fn folder_name_clip(ui: &Ui) -> egui::Rect {
     let mut clip = ui.clip_rect();
-    if let Some(table) = ui.data(|data| data.get_temp::<FolderTable>(table_id())) {
+    if let Some(table) = ui.data(|data| data.get_temp::<Arc<FolderTable>>(table_id())) {
         clip.max.x = clip.max.x.min(table.columns[0].1.right() - 8.0);
     }
     clip
 }
 pub(in crate::app) fn folder_table_active(ui: &Ui) -> bool {
-    ui.data(|data| data.get_temp::<FolderTable>(table_id()).is_some())
+    ui.data(|data| data.get_temp::<Arc<FolderTable>>(table_id()).is_some())
 }
 pub(in crate::app) fn paint_folder_columns(
     ui: &Ui,
@@ -311,7 +324,7 @@ pub(in crate::app) fn paint_folder_columns(
     if !ui.is_rect_visible(rect) {
         return;
     }
-    let Some(table) = ui.data(|data| data.get_temp::<FolderTable>(table_id())) else {
+    let Some(table) = ui.data(|data| data.get_temp::<Arc<FolderTable>>(table_id())) else {
         return;
     };
     let path = entry
@@ -449,12 +462,29 @@ fn compare_values(a: &Option<SortValue>, b: &Option<SortValue>, descending: bool
         (None, None) => Ordering::Equal,
     }
 }
+/// What a column sort orders by besides the rows themselves: the column,
+/// its direction, and the keyword maps a Keywords sort reads. `None` when
+/// no column sort is on.
+pub(in crate::app) fn table_sort_signature(ui: &Ui) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let table = ui.data(|data| data.get_temp::<Arc<FolderTable>>(table_id()))?;
+    let sort = table.sort?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (
+        sort,
+        Arc::as_ptr(&table.keywords) as usize,
+        Arc::as_ptr(&table.catalog) as usize,
+    )
+        .hash(&mut hasher);
+    Some(hasher.finish())
+}
+
 pub(in crate::app) fn table_order_entries(
     ui: &Ui,
     indices: &[usize],
     entries: &[TagEntry],
 ) -> Option<Vec<usize>> {
-    let table = ui.data(|data| data.get_temp::<FolderTable>(table_id()))?;
+    let table = ui.data(|data| data.get_temp::<Arc<FolderTable>>(table_id()))?;
     let (column, descending) = table.sort?;
     let mut rows: Vec<_> = indices
         .iter()
@@ -477,7 +507,7 @@ pub(in crate::app) fn table_order_entries(
     Some(rows.into_iter().map(|row| row.0).collect())
 }
 pub(in crate::app) fn table_order_folders(ui: &Ui, nodes: &[TagTreeNode]) -> Option<Vec<usize>> {
-    let table = ui.data(|data| data.get_temp::<FolderTable>(table_id()))?;
+    let table = ui.data(|data| data.get_temp::<Arc<FolderTable>>(table_id()))?;
     let (column, descending) = table.sort?;
     let mut rows: Vec<_> = nodes
         .iter()
@@ -582,7 +612,7 @@ mod tests {
                             layout,
                         );
                         columns = ui
-                            .data(|data| data.get_temp::<FolderTable>(table_id()).unwrap().columns);
+                            .data(|data| data.get_temp::<Arc<FolderTable>>(table_id()).unwrap().columns.clone());
                         end_folder_table(ui);
                     });
                 },

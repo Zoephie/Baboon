@@ -1396,7 +1396,7 @@ fn write_chimp_mesh(
     let document = load_chimp_package(world, package)?;
     let kind = chimp_mesh_kind(&document.exports)
         .ok_or_else(|| format!("{package} is not a StaticMesh or SkeletalMesh"))?;
-    let materials = chimp_material_names(&document.header);
+    let materials = chimp_mesh_material_names(&document, kind);
     let mut writer = std::io::BufWriter::new(
         fs::File::create(output)
             .map_err(|error| format!("Could not create {}: {error}", output.display()))?,

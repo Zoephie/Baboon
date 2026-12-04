@@ -83,7 +83,13 @@ impl Baboon {
         job_label: String,
     ) {
         self.forget_import_undo();
-        let merge_context = new_name.is_none().then(|| self.new_merge_context());
+        let merge_context = Some(match new_name {
+            None => self.new_merge_context(),
+            // A rename is never a merge, so it has no review; it still fixes
+            // the kit's own scripts.
+            Some(_) => super::folder_merge_ops::MergeContext::unreviewed()
+                .with_data(self.active_kit_data_folder()),
+        });
         let names = self.model.names().clone();
         let existing_all_entries = self
             .model.source()
@@ -509,6 +515,7 @@ impl Baboon {
         let stamp = self.model.kit_stamp();
         let tx = self.tx.clone();
         let job_label = job_label.to_owned();
+        let data = self.active_kit_data_folder();
         // A new file operation: the last import can no longer be undone.
         self.forget_import_undo();
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
@@ -520,8 +527,9 @@ impl Baboon {
         self.spawn_job(
             move || WorkerMessage::FolderRefactorFinished {
                 stamp,
-                result: run_tag_rename_job(
+                result: run_tag_rename_job_in(
                     root,
+                    data,
                     entry,
                     new_rel,
                     job_label,
@@ -575,8 +583,38 @@ pub(in crate::app) fn rewrite_failure_lines(failed: &[(String, String)]) -> Vec<
 /// returns a [`FolderRefactorFinished`] so the existing finish handler applies
 /// the in-memory update.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(in crate::app) fn run_tag_rename_job(
     root: PathBuf,
+    entry: TagEntry,
+    new_rel: String,
+    job_label: String,
+    names: TagNameIndex,
+    game: Option<GameId>,
+    all_entries_before: Vec<TagEntry>,
+    existing_reverse_dependencies: Option<ReverseDependencyIndex>,
+    tx: &Sender<WorkerMessage>,
+) -> Result<FolderRefactorFinished, String> {
+    run_tag_rename_job_in(
+        root,
+        None,
+        entry,
+        new_rel,
+        job_label,
+        names,
+        game,
+        all_entries_before,
+        existing_reverse_dependencies,
+        tx,
+    )
+}
+
+/// [`run_tag_rename_job`] for a kit whose data folder (for its scripts) is
+/// `data`, as its layout chooses; `None` is the one beside the tags folder.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn run_tag_rename_job_in(
+    root: PathBuf,
+    data: Option<PathBuf>,
     entry: TagEntry,
     new_rel: String,
     job_label: String,
@@ -653,7 +691,7 @@ pub(in crate::app) fn run_tag_rename_job(
         game,
         all_entries_before,
         existing_reverse_dependencies,
-        super::folder_merge_ops::MergeContext::unreviewed(),
+        super::folder_merge_ops::MergeContext::unreviewed().with_data(data),
         tx,
     )
 }
@@ -1728,6 +1766,7 @@ impl ReferenceNeedles {
 
 /// One-off form of [`ReferenceNeedles::found_in`]. A caller searching many
 /// tags for the same needles builds a [`ReferenceNeedles`] once instead.
+#[cfg(test)]
 pub(in crate::app) fn bytes_contain_any_ascii_case_insensitive(bytes: &[u8], needles: &[Vec<u8>]) -> bool {
     ReferenceNeedles::new(needles).found_in(bytes)
 }

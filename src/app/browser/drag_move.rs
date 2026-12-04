@@ -47,7 +47,12 @@ impl TagDrag {
         match (tag, items) {
             (Some(tag), _) => Some(Self::Tag(tag)),
             (None, Some(items)) => Some(match &items.tag {
-                Some(tag) => Self::Tag(Arc::new(tag.clone())),
+                // The items know which kit they came from even when the row
+                // that built the tag did not.
+                Some(tag) => Self::Tag(Arc::new(DraggedTagRef {
+                    kit: Some(items.kit),
+                    ..tag.clone()
+                })),
                 None => Self::Refused,
             }),
             (None, None) => None,
@@ -774,6 +779,32 @@ mod tests {
         );
     }
 
+    /// Side by side, a tag dragged from one kit's browser must not set a
+    /// reference in a tag of the other: its path names nothing there.
+    #[test]
+    fn a_dragged_tag_fits_only_its_own_kit() {
+        let tag = DraggedTagRef {
+            group_tag: 1,
+            input: "x".into(),
+            rel_path: "x".into(),
+            file_path: None,
+            kit: None,
+        };
+        let items = DraggedItems {
+            tag: Some(tag.clone()),
+            ..drag(&[("a.model", false)])
+        };
+        let from = items.kit;
+        let Some(TagDrag::Tag(carried)) = TagDrag::of(None, Some(Arc::new(items))) else {
+            panic!("one tag is offered");
+        };
+        assert_eq!(carried.kit, Some(from), "the items' kit is carried onto the tag");
+        assert!(carried.fits_kit(Some(from)));
+        assert!(!carried.fits_kit(Some(KitId(from.0.wrapping_add(1)))));
+        assert!(carried.fits_kit(None), "a view with no kit cannot tell, so it takes it");
+        assert!(tag.fits_kit(Some(from)), "nor can a drag that did not say");
+    }
+
     #[test]
     fn reference_fields_take_one_dragged_tag_and_refuse_the_rest() {
         let tag = DraggedTagRef {
@@ -781,6 +812,7 @@ mod tests {
             input: "x".into(),
             rel_path: "x".into(),
             file_path: None,
+            kit: None,
         };
         let one = DraggedItems {
             tag: Some(tag.clone()),

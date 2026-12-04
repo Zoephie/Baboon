@@ -764,6 +764,105 @@ fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
     Ok(staged)
 }
 
+/// A conversion's source kit, asked for the tag a converted reference names.
+///
+/// A converted reference carries the destination game's group, but the
+/// source kit holds the tag under its own game's extension, which differs
+/// where a group was renamed between games (Campaign Evolved's `model` is
+/// Gen3's `render_model`) or where conversion changed the group (a
+/// `gbxmodel` becomes a model). So a reference is looked for by its stem:
+/// every file beside it with that stem whose extension is a source group
+/// landing in the reference's group.
+pub(in crate::app) struct SourceCandidates {
+    root: PathBuf,
+    source_game: String,
+    target_game: String,
+    definitions_root: PathBuf,
+    /// The source game's group names, loaded on first use: built on the UI
+    /// thread, asked on a worker.
+    source_names: std::cell::OnceCell<Option<TagNameIndex>>,
+    /// Which destination group each source extension lands in, asked once.
+    landing: std::cell::RefCell<HashMap<String, Option<u32>>>,
+}
+
+impl SourceCandidates {
+    pub(in crate::app) fn new(root: PathBuf, source_game: String, target_game: String) -> Self {
+        Self {
+            root,
+            source_game,
+            target_game,
+            definitions_root: locate_definitions_root(),
+            source_names: std::cell::OnceCell::new(),
+            landing: Default::default(),
+        }
+    }
+
+    /// The source game's group names, when its definitions load.
+    pub(in crate::app) fn source_names(&self) -> Option<&TagNameIndex> {
+        self.source_names
+            .get_or_init(|| {
+                GameId::from_id(&self.source_game)
+                    .and_then(|game| TagNameIndex::load_game(&self.definitions_root, game).ok())
+            })
+            .as_ref()
+    }
+
+    /// The destination group a source tag with `extension` converts to.
+    fn lands_in(&self, extension: &str) -> Option<u32> {
+        if let Some(known) = self.landing.borrow().get(extension) {
+            return *known;
+        }
+        let landed = self
+            .source_names()
+            .and_then(|names| names.group_tag_for(extension))
+            .and_then(|_| {
+                blam_tags::convert::converted_group(
+                    extension,
+                    &self.source_game,
+                    &self.target_game,
+                    &self.definitions_root,
+                )
+                .ok()
+                .flatten()
+            })
+            .map(|(group_tag, _)| group_tag);
+        self.landing.borrow_mut().insert(extension.to_owned(), landed);
+        landed
+    }
+
+    /// The source tag at `stem` that converts to `target_group`, as a path
+    /// with its own extension, if the source kit has one.
+    pub(in crate::app) fn find(&self, stem: &str, target_group: u32) -> Option<String> {
+        let file = self.root.join(tag_path::to_relative(stem));
+        let leaf = file.file_name()?.to_string_lossy().to_ascii_lowercase();
+        let prefix = format!("{leaf}.");
+        for entry in fs::read_dir(file.parent()?).ok()?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.len() <= prefix.len()
+                || !name.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
+            {
+                continue;
+            }
+            let Some(extension) = name.get(prefix.len()..) else { continue };
+            if entry.path().is_file() && self.lands_in(&extension.to_ascii_lowercase()) == Some(target_group) {
+                return Some(format!("{stem}.{extension}"));
+            }
+        }
+        None
+    }
+
+    /// Whether the source kit has the tag a converted reference names:
+    /// `path` with the destination's extension, as `names` spells it.
+    pub(in crate::app) fn has(&self, path: &str, names: &TagNameIndex) -> bool {
+        if self.root.join(tag_path::to_relative(path)).is_file() {
+            return true;
+        }
+        tag_path::split_extension(path)
+            .and_then(|(stem, extension)| Some((stem, names.group_tag_for(extension)?)))
+            .is_some_and(|(stem, group)| self.find(stem, group).is_some())
+    }
+}
+
 struct IncludeJob {
     /// Held for the run, so the folder outlives a window closed meanwhile.
     dir: Arc<StagingFolder>,
@@ -794,40 +893,65 @@ fn referenced_from_source(job: &IncludeJob, staged_tags: &Path) -> Vec<String> {
         definitions_root,
     };
     let exists = |root: &Path, path: &str| root.join(tag_path::to_relative(path)).is_file();
-    let references = |source: &TagSource, root: &Path, file: &Path| -> Vec<(u32, String)> {
-        let Ok(Some(entry)) = loose_file_entry(root, file, &job.names) else {
-            return Vec::new();
+    // The staged tags are the destination game's; the source kit's tags are
+    // named and read by the source game's own groups.
+    let candidates = SourceCandidates::new(
+        job.source_root.clone(),
+        job.source_game.clone(),
+        job.target_game.clone(),
+    );
+    let source_names = candidates.source_names().unwrap_or(&job.names);
+    let references =
+        |source: &TagSource, root: &Path, file: &Path, names: &TagNameIndex| -> Vec<(u32, String)> {
+            let Ok(Some(entry)) = loose_file_entry(root, file, names) else {
+                return Vec::new();
+            };
+            read_entry_dependencies(source, &entry)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|found| (found.group_tag, found.rel_path))
+                .collect()
         };
-        read_entry_dependencies(source, &entry)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|found| (found.group_tag, found.rel_path))
-            .collect()
-    };
     let mut seen = HashSet::new();
     let mut queue: VecDeque<String> = VecDeque::new();
-    let mut want = |found: Vec<(u32, String)>, queue: &mut VecDeque<String>| {
+    // `converted`: the references are the destination game's, read from a
+    // staged tag, so the source tag is found by what its group converts to.
+    let mut want = |found: Vec<(u32, String)>, converted: bool, queue: &mut VecDeque<String>| {
+        let names = if converted { &job.names } else { source_names };
         for (group, path) in found {
-            let Some(extension) = job.names.name_for(group) else {
+            let Some(extension) = names.name_for(group) else {
                 continue;
             };
             let wanted = format!("{path}.{extension}");
-            if seen.insert(key_identity(&wanted))
-                && !exists(staged_tags, &wanted)
-                && !exists(&job.kit_root, &wanted)
-                && exists(&job.source_root, &wanted)
+            if !seen.insert(key_identity(&wanted))
+                || exists(staged_tags, &wanted)
+                || exists(&job.kit_root, &wanted)
             {
-                queue.push_back(wanted);
+                continue;
+            }
+            let in_source = if exists(&job.source_root, &wanted) {
+                Some(wanted)
+            } else if converted {
+                // Under its own extension: once, however many staged tags
+                // name it.
+                candidates
+                    .find(&path, group)
+                    .filter(|found| seen.insert(key_identity(found)))
+            } else {
+                None
+            };
+            if let Some(in_source) = in_source {
+                queue.push_back(in_source);
             }
         }
     };
     for file in blam_tags::convert::walk_files(staged_tags) {
-        want(references(&staged_source, staged_tags, &file), &mut queue);
+        want(references(&staged_source, staged_tags, &file, &job.names), true, &mut queue);
     }
     let mut found = Vec::new();
     while let Some(rel) = queue.pop_front() {
         let file = job.source_root.join(tag_path::to_relative(&rel));
-        want(references(&source, &job.source_root, &file), &mut queue);
+        want(references(&source, &job.source_root, &file, source_names), false, &mut queue);
         found.push(rel);
     }
     found
@@ -968,6 +1092,46 @@ mod tests {
 
     use super::*;
     use crate::app::loose_fixture::*;
+
+    /// A converted reference carries the destination's group, and a group
+    /// renamed between games (`model_collision_geometry` in Halo CE is
+    /// `collision_model` in Halo 3) is held by the source under its own
+    /// extension: it is still found, by what its group converts to.
+    #[test]
+    fn a_source_tag_is_found_under_its_own_games_extension() {
+        let root = crate::core::test_kits::unique_temp_dir("source-candidates");
+        let folder = root.join("objects").join("rock");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("rock.model_collision_geometry"), b"").unwrap();
+        let candidates = SourceCandidates::new(
+            root.clone(),
+            "haloce_mcc".to_owned(),
+            "halo3_mcc".to_owned(),
+        );
+        let Some((target_group, target_name)) = blam_tags::convert::converted_group(
+            "model_collision_geometry",
+            "haloce_mcc",
+            "halo3_mcc",
+            &locate_definitions_root(),
+        )
+        .ok()
+        .flatten() else {
+            eprintln!("skipped: no conversion route for model_collision_geometry");
+            let _ = fs::remove_dir_all(&root);
+            return;
+        };
+        assert_ne!(target_name, "model_collision_geometry", "the name differs between games");
+        assert_eq!(
+            candidates.find("objects\\rock\\rock", target_group).as_deref(),
+            Some("objects\\rock\\rock.model_collision_geometry")
+        );
+        assert!(
+            !root.join("objects").join("rock").join(format!("rock.{target_name}")).exists(),
+            "probing by the destination's name would have missed it"
+        );
+        assert_eq!(candidates.find("objects\\rock\\stone", target_group), None);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     fn dialog(app: &Baboon) -> &TagImportDialog {
         app.dialogs.get::<TagImportDialog>().expect("Port Tags is open")

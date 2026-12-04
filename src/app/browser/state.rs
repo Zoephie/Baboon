@@ -406,6 +406,21 @@ pub(in crate::app) struct DraggedTagRef {
     /// when the drag ends over Sapien's window; a cache or container tag has
     /// no file to hand over and stays `None`.
     pub(in crate::app) file_path: Option<PathBuf>,
+    /// The workspace whose browser started the drag, when known. A tag path
+    /// means something only in its own kit, so a reference in another kit's
+    /// tag open beside it refuses the drop.
+    pub(in crate::app) kit: Option<KitId>,
+}
+
+impl DraggedTagRef {
+    /// Whether this drag may set a reference in a tag of `kit`: its own kit,
+    /// or either side unknown.
+    pub(in crate::app) fn fits_kit(&self, kit: Option<KitId>) -> bool {
+        match (self.kit, kit) {
+            (Some(from), Some(to)) => from == to,
+            _ => true,
+        }
+    }
 }
 
 /// Cross-frame state of a tag drag that may end on a kit tool's window

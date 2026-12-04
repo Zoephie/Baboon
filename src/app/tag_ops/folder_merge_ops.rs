@@ -13,6 +13,10 @@ use std::sync::atomic::Ordering;
 pub(in crate::app) struct MergeContext {
     pub recovery: Result<(PathBuf, RecoveryOrigin), String>,
     pub control: Arc<MergeControl>,
+    /// The kit's data folder, whose `.hsc` scripts a move checks and fixes.
+    /// Taken from the kit's layout on the UI thread, since a profile may
+    /// choose one other than `<tags parent>\data`; `None` means that one.
+    pub data: Option<PathBuf>,
 }
 
 impl MergeContext {
@@ -22,7 +26,14 @@ impl MergeContext {
         Self {
             recovery: Err("This operation never replaces files".into()),
             control: Arc::new(MergeControl::default()),
+            data: None,
         }
+    }
+
+    /// The same context, checking scripts in `data` (see [`Self::data`]).
+    pub(in crate::app) fn with_data(mut self, data: Option<PathBuf>) -> Self {
+        self.data = data;
+        self
     }
 }
 
@@ -57,6 +68,15 @@ impl Baboon {
         self.dialogs.close::<review::SaveBeforeFolderOperation>();
         self.begin_refactor_loose_folder(request.rel_path, request.label, request.moving);
     }
+    /// The active kit's data folder, as its layout chooses it, for script
+    /// checks and fixes that run on a worker.
+    pub(in crate::app) fn active_kit_data_folder(&self) -> Option<PathBuf> {
+        self.model
+            .source()
+            .and_then(|source| source.kit_layout())
+            .map(|layout| layout.data)
+    }
+
     pub(in crate::app) fn new_merge_context(&mut self) -> MergeContext {
         let control = Arc::new(MergeControl::default());
         self.tag_ops.folder_merge = Some(MergeUi {
@@ -67,6 +87,7 @@ impl Baboon {
         MergeContext {
             recovery: self.loose_recovery_context(self.model.active),
             control,
+            data: self.active_kit_data_folder(),
         }
     }
 }
@@ -276,6 +297,7 @@ fn validate_rename_roots(
 /// to, and every tag whose references the move fixes (`referrers`, as keys).
 fn move_review(
     root: &Path,
+    data: Option<&Path>,
     roots: &[(PathBuf, PathBuf)],
     entries: &[TagEntry],
     referrers: &HashSet<String>,
@@ -304,7 +326,7 @@ fn move_review(
             .iter()
             .map(|(old, new)| (old.as_str(), Some(new.as_str()))),
     );
-    let report = super::script_fixes::check(root, game, entries, &changes, cancelled);
+    let report = super::script_fixes::check(root, data, game, entries, &changes, cancelled);
     let scripts =
         crate::app::browser::bulk_rename::ScriptRows::new(game, changes.kind(), Some(&report));
     let sources: Vec<_> = roots.iter().map(|(source, _)| source.clone()).collect();
@@ -468,6 +490,7 @@ fn run_batch(
                 &context.control,
                 move_review(
                     &root,
+                    context.data.as_deref(),
                     &roots,
                     &all_before,
                     &referrers,
@@ -757,6 +780,7 @@ fn run_batch(
                 send_folder_refactor_progress(tx, &label, "Updating script paths", None);
                 super::script_fixes::fix(
                     &root,
+                    context.data.as_deref(),
                     game,
                     &all_before,
                     &super::script_fixes::renames(&old_entries, &new_entries),
@@ -981,6 +1005,7 @@ mod tests {
                     },
                 )),
                 control: Arc::new(MergeControl::default()),
+                data: None,
             },
             &tx,
         );
@@ -1177,6 +1202,7 @@ mod tests {
                     },
                 )),
                 control: Arc::new(MergeControl::default()),
+                data: None,
             },
             &tx,
             true,

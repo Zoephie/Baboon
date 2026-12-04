@@ -1095,6 +1095,10 @@ mod tests {
         let scratch = paks.join(format!(".baboon-mount-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
         std::fs::create_dir_all(&scratch).expect("scratch dir");
+        // Removed however the test ends: the game walks `Paks` recursively,
+        // so a `_P` container left behind by a failed assertion would load
+        // as a live mod.
+        let _cleanup = RemoveDirOnDrop(scratch.clone());
         let target = scratch.join("freshly_written_P.utoc");
         for extension in ["utoc", "ucas", "pak"] {
             let from = donor.with_extension(extension);
@@ -1165,7 +1169,30 @@ mod tests {
             0
         );
 
-        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// Removes a directory when dropped, including while a test unwinds.
+    struct RemoveDirOnDrop(PathBuf);
+
+    impl Drop for RemoveDirOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A panicking test still removes what it put in the game's install.
+    #[test]
+    fn a_scratch_directory_is_removed_even_when_the_test_panics() {
+        let dir = crate::core::test_kits::unique_temp_dir("remove-on-drop");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("freshly_written_P.utoc"), b"x").unwrap();
+        let moved = dir.clone();
+        let result = std::panic::catch_unwind(move || {
+            let _cleanup = RemoveDirOnDrop(moved);
+            panic!("an assertion failed");
+        });
+        assert!(result.is_err());
+        assert!(!dir.exists());
     }
 
     /// The export target has to be recognised as a mounted container before the

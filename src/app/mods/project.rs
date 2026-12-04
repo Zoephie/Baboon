@@ -503,6 +503,16 @@ pub(in crate::app) struct PendingCampaignProject {
     /// fresher copy of the same edits, so re-importing the `.baboon` the user
     /// happened to have open would overwrite newer work with older.
     pub(in crate::app) snapshot: Option<CampaignProjectSnapshot>,
+    /// The folder the project was opened for (the one it names, or the one
+    /// the user located). A pending project waits on its kit for the load,
+    /// and must not be applied to a different source that kit mounts later.
+    pub(in crate::app) source: Option<PathBuf>,
+}
+
+/// Whether a mounted container source rooted at `root` is the Campaign
+/// Evolved install or `Paks` folder `source`.
+fn campaign_source_is(root: &Path, source: &Path) -> bool {
+    root == source || crate::core::source::find_paks_dir(source).as_deref() == Some(root)
 }
 
 /// A project open held for the user's answer, because this workspace's
@@ -2431,6 +2441,7 @@ impl Baboon {
         self.model.kits[kit].project.pending = Some(PendingCampaignProject {
             path,
             snapshot: None,
+            source: None,
         });
     }
 
@@ -2556,29 +2567,29 @@ impl Baboon {
         // holds it and starts nothing, so the project staged for that load
         // would never be applied, and would wait on the kit for whatever it
         // loads next. Applied here instead, on the kit that has the source.
-        let paks = crate::core::source::find_paks_dir(&source_path);
         if let Some(index) = self.model.kits.iter().position(|kit| {
             kit.source.as_ref().is_some_and(|source| {
                 matches!(source.source, TagSource::IoStoreContainerSet { .. })
-                    && (source.source.root_path() == source_path.as_path()
-                        || paks.as_deref() == Some(source.source.root_path()))
+                    && campaign_source_is(source.source.root_path(), &source_path)
             })
         }) {
             self.focus_kit(index);
             self.model.kits[index].project.pending = Some(PendingCampaignProject {
                 path,
                 snapshot: Some(snapshot),
+                source: Some(source_path),
             });
             let now = ctx.input(|input| input.time);
             self.apply_pending_campaign_project(index, now, &ctx);
             return;
         }
-        self.begin_load_folder_path(source_path, ctx);
+        self.begin_load_folder_path(source_path.clone(), ctx);
         // Staged after the load starts: the loader has routed to a kit and
         // left it active, so this lands on the kit the source will mount into.
         self.model.kits[self.model.active].project.pending = Some(PendingCampaignProject {
             path,
             snapshot: Some(snapshot),
+            source: Some(source_path),
         });
     }
 
@@ -2611,6 +2622,20 @@ impl Baboon {
             .source
             .as_ref()
             .map(|source| source.source.root_path().to_path_buf());
+        // Staged for one folder and left waiting on this kit, which has since
+        // mounted another: applying it there would load the project's edits
+        // onto the wrong install and share its recovery file.
+        if let (Some(source), Some(root)) = (pending.source.as_deref(), root.as_deref())
+            && !campaign_source_is(root, source)
+        {
+            self.model.status = format!(
+                "{} was opened for {}, not {}; open it again to use it here",
+                project_path.display(),
+                source.display(),
+                root.display()
+            );
+            return;
+        }
         let recovery_path = campaign_recovery_path(root.as_deref());
         match recovery_before_open(&recovery_path, root.as_deref(), &snapshot, now) {
             RecoveryBeforeOpen::Clear => {
@@ -3019,6 +3044,25 @@ impl Model {
             .project.active
             .as_ref()
             .is_some_and(|project| project.overlays.contains_key(&identity))
+    }
+
+    /// Whether this kit has stashed tags, and how many of its documents are
+    /// unsaved: what decides whether "Clear All Unsaved Modifications" is
+    /// offered. Allocates nothing, since the toolbar asks every frame; the
+    /// sorted list itself ([`Self::stashed_campaign_tags`]) is built only when
+    /// the button is clicked.
+    pub(in crate::app) fn clearable_modifications(&self, kit: usize) -> (bool, usize) {
+        let stashed = self.kits[kit]
+            .project
+            .active
+            .as_ref()
+            .is_some_and(|project| !project.overlays.is_empty());
+        let unsaved = self.kits[kit]
+            .parsed_tags
+            .values()
+            .filter(|document| document.dirty.is_set())
+            .count();
+        (stashed, unsaved)
     }
 
     /// Identities of the tags this kit currently has stashed, as display paths.
@@ -4703,6 +4747,7 @@ mod tests {
         assert!(app.model.tag_has_stashed_overlay(0, &key("objects/rock")));
         assert!(!app.model.tag_has_stashed_overlay(0, &key("objects/stone")));
         assert_eq!(app.model.stashed_campaign_tags(0), vec!["objects/rock".to_owned()]);
+        assert!(app.model.clearable_modifications(0).0, "the stash is offered for clearing");
 
         assert_eq!(app.checkpoint_campaign_project(0, 1.0), Ok(true));
         let written = load_campaign_project(&kit.recovery()).unwrap();
@@ -5026,6 +5071,7 @@ mod tests {
             app.model.kits[0].project.pending = Some(PendingCampaignProject {
                 path: user.clone(),
                 snapshot: Some(load_campaign_project(&user).unwrap()),
+                source: None,
             });
             app.apply_pending_campaign_project(0, 4.0, &ctx());
             let confirm = app.dialogs.get::<OpenProjectConfirm>().expect("the question");
@@ -5083,6 +5129,38 @@ mod tests {
         assert!(fs::read(kit.recovery()).unwrap() == stashed_bytes);
     }
 
+    /// A project staged for one install and left waiting on its kit is not
+    /// applied when that kit mounts a different one.
+    #[test]
+    fn a_project_staged_for_another_source_is_not_applied() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-other-source");
+        let user = kit.root.join("rock.baboon");
+        {
+            let mut app = kit.app(&["objects/rock"]);
+            edit_field(&mut app, &key("objects/rock"), FRICTION, "0.5");
+            save_user_project(&mut app, &user);
+        }
+        let _ = fs::remove_file(kit.recovery());
+        let elsewhere = kit.root.join("another-install");
+        let mut app = kit.app(&["objects/rock"]);
+        app.model.kits[0].parsed_tags.clear();
+        app.model.kits[0].project.active = None;
+        app.model.kits[0].project.pending = Some(PendingCampaignProject {
+            path: user.clone(),
+            snapshot: Some(load_campaign_project(&user).unwrap()),
+            source: Some(elsewhere),
+        });
+        app.apply_pending_campaign_project(0, 2.0, &ctx());
+        assert!(app.model.status.contains("was opened for"), "{}", app.model.status);
+        assert!(app.model.kits[0].project.pending.is_none(), "taken, not left waiting");
+        assert!(
+            app.model.kits[0].project.active.as_ref().is_none_or(|project| project.project_path.is_none()),
+            "the project did not become this kit's"
+        );
+        assert!(!app.model.kits[0].parsed_tags.contains_key(&key("objects/rock")), "no edits were loaded");
+    }
+
     /// Opening a project hands each restored document its undo trail, and the
     /// project then stops carrying that trail. The trails were applied before the
     /// project was installed, so the installed project kept them as awaiting,
@@ -5108,6 +5186,7 @@ mod tests {
         app.model.kits[0].project.pending = Some(PendingCampaignProject {
             path: user.clone(),
             snapshot: Some(load_campaign_project(&user).unwrap()),
+            source: None,
         });
         app.apply_pending_campaign_project(0, 2.0, &ctx());
 

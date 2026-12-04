@@ -158,6 +158,11 @@ impl ScopedSearchQuery {
                         .any(|keyword| search_term_matches(term, keyword)))
         })
     }
+    /// Whether a tag's name, four-CC or group name matches: the tag
+    /// browser's plain filter, with no folder or keyword scope.
+    pub(in crate::app) fn tags_only(&self, entry: &TagEntry) -> bool {
+        self.entry(entry, BrowserSearchScope::default(), &[])
+    }
     /// Whether a folder's own keywords match.
     pub(in crate::app) fn keywords(&self, keywords: &[String]) -> bool {
         self.matches(|term| match keyword_term(term) {
@@ -221,13 +226,7 @@ pub(in crate::app) fn search_entry_is_beneath(entry: &TagEntry, prefix: &str) ->
 }
 
 pub(in crate::app) fn node_matches(node: &TagTreeNode, entries: &[TagEntry], filter: &str) -> bool {
-    node.entries
-        .iter()
-        .any(|&index| entry_matches(&entries[index], filter))
-        || node
-            .children
-            .iter()
-            .any(|child| node_matches(child, entries, filter))
+    node_holds_match(node, entries, &ScopedSearchQuery::new(filter))
 }
 
 pub(in crate::app) fn lazy_node_matches(
@@ -237,13 +236,19 @@ pub(in crate::app) fn lazy_node_matches(
 ) -> bool {
     // Only show a folder node if it contains files whose NAME matches —
     // don't keep a folder open just because its own path contains the term.
+    node_holds_match(node, entries, &ScopedSearchQuery::new(filter))
+}
+
+/// Whether any tag in `node` or beneath it matches, with the query parsed
+/// once for the whole walk.
+fn node_holds_match(node: &TagTreeNode, entries: &[TagEntry], query: &ScopedSearchQuery) -> bool {
     node.entries
         .iter()
-        .any(|&index| entry_matches(&entries[index], filter))
+        .any(|&index| entries.get(index).is_some_and(|entry| query.tags_only(entry)))
         || node
             .children
             .iter()
-            .any(|child| lazy_node_matches(child, entries, filter))
+            .any(|child| node_holds_match(child, entries, query))
 }
 
 /// Whether `haystack` contains `needle`, ignoring ASCII case, without
@@ -257,76 +262,19 @@ pub(in crate::app) fn contains_ignore_ascii_case(haystack: &str, needle: &str) -
             .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
+/// Whether one tag matches the tag browser's filter. The grammar (all
+/// case-insensitive): whitespace is AND (`elite arm`), `|` is OR
+/// (`elite | rifle`), `^foo` anchors to the start of the filename and `foo$`
+/// to its end, so `^foo$` is an exact filename match. A plain term matches
+/// the filename, the group four-CC or the group name; an anchored term
+/// matches the filename only, never a parent folder.
+///
+/// This parses `filter` on every call: a caller testing many tags builds
+/// one [`ScopedSearchQuery`] and calls [`ScopedSearchQuery::tags_only`],
+/// which every production caller does.
+#[cfg(test)]
 pub(in crate::app) fn entry_matches(entry: &TagEntry, filter: &str) -> bool {
-    if filter.is_empty() {
-        return true;
-    }
-    entry_matches_lower(entry, &filter.to_ascii_lowercase())
-}
-
-/// Like [`entry_matches`] but takes an already-lowercased filter, so callers
-/// that test many entries against one query don't re-lowercase it each time.
-///
-/// Query syntax (all case-insensitive):
-/// - whitespace = AND (`elite arm` → both terms must match),
-/// - `|` = OR (`elite | rifle`),
-/// - `^foo` anchors to the start of the filename, `foo$` to the end,
-///   `^foo$` is an exact filename match.
-///
-/// A plain (un-anchored) term matches the filename, the group four-CC, or the
-/// group name; anchored terms match the filename only.
-fn entry_matches_lower(entry: &TagEntry, filter_lower: &str) -> bool {
-    // Match only the filename (last path segment), not parent folder names.
-    // A tag at "floodcombat_elite\garbage\hg_arm\hg_arm.model" should NOT
-    // appear when searching "elite" — only "elite.model" etc. should match.
-    let filename = tag_path::name(&entry.display_path).to_ascii_lowercase();
-    let fourcc = format_group_tag(entry.group_tag).to_ascii_lowercase();
-    let group = entry
-        .group_name
-        .as_deref()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-
-    let mut had_term = false;
-    for or_group in filter_lower.split('|') {
-        let mut group_ok = true;
-        let mut group_had_term = false;
-        for term in or_group.split_whitespace() {
-            group_had_term = true;
-            had_term = true;
-            if !filter_term_matches(term, &filename, &fourcc, &group) {
-                group_ok = false;
-                break;
-            }
-        }
-        if group_had_term && group_ok {
-            return true;
-        }
-    }
-    // A filter with no real terms (e.g. just "|" or whitespace) matches all.
-    !had_term
-}
-
-fn filter_term_matches(term: &str, filename: &str, fourcc: &str, group: &str) -> bool {
-    let anchored_start = term.starts_with('^');
-    let anchored_end = term.ends_with('$') && term.len() > 1;
-    let inner = term.trim_start_matches('^');
-    let inner = if anchored_end {
-        &inner[..inner.len().saturating_sub(1)]
-    } else {
-        inner
-    };
-    if inner.is_empty() {
-        return true; // a lone anchor matches anything
-    }
-    match (anchored_start, anchored_end) {
-        (true, true) => filename == inner,
-        (true, false) => filename.starts_with(inner),
-        (false, true) => filename.ends_with(inner),
-        (false, false) => {
-            filename.contains(inner) || fourcc.contains(inner) || group.contains(inner)
-        }
-    }
+    filter.is_empty() || ScopedSearchQuery::new(filter).tags_only(entry)
 }
 
 /// A human-readable warning for a degenerate browser filter, or `None` when it's
@@ -354,68 +302,47 @@ pub(in crate::app) fn browser_filter_warning(filter: &str) -> Option<String> {
     None
 }
 
-/// Collect the indices of all entries matching `filter`, in display order.
-/// Called only when the cached query changes (see [`FilterCache`]), not per
-/// frame, so the O(N) lowercase scan happens at most once per keystroke.
-#[cfg(test)]
-pub(in crate::app) fn compute_filter_matches(entries: &[TagEntry], filter: &str) -> Vec<usize> {
-    let filter_lower = filter.to_ascii_lowercase();
-    entries
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| entry_matches_lower(entry, &filter_lower))
-        .map(|(index, _)| index)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::source::{TagEntry, TagEntryLocation};
     use std::path::PathBuf;
 
+    /// The indices of the tags the browser's filter keeps, in order.
+    fn compute_filter_matches(entries: &[TagEntry], filter: &str) -> Vec<usize> {
+        let query = ScopedSearchQuery::new(filter);
+        entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| query.tags_only(entry))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     #[test]
-    fn prepared_browser_matcher_handles_large_kits_without_changing_results() {
-        let entries: Vec<_> = (0..60_000)
-            .map(|index| {
-                let mut e = entry(
-                    &format!("objects/weapons/rifle{index}.render_model"),
-                    b"mode",
-                );
-                e.group_name = Some("render_model".into());
-                e
-            })
-            .collect();
-        let started = std::time::Instant::now();
-        let baseline = entries
-            .iter()
-            .filter(|entry| entry_matches(entry, "rifle mode"))
-            .count();
-        let baseline_time = started.elapsed();
-        let query = ScopedSearchQuery::new("rifle mode");
-        let started = std::time::Instant::now();
-        let prepared = entries
-            .iter()
-            .filter(|entry| {
-                query.entry(
-                    entry,
-                    BrowserSearchScope {
-                        tags: true,
-                        folders: false,
-                        keywords: false,
-                    },
-                    &[],
-                )
-            })
-            .count();
-        let prepared_time = started.elapsed();
-        assert_eq!(baseline, prepared);
-        assert_eq!(prepared, 60_000);
-        eprintln!(
-            "60,000 tags: legacy matcher {:.2} ms, prepared matcher {:.2} ms",
-            baseline_time.as_secs_f64() * 1000.0,
-            prepared_time.as_secs_f64() * 1000.0
-        );
+    fn the_tag_filter_and_the_scoped_search_are_one_grammar() {
+        let mut rifle = entry("objects\\weapons\\rifle.render_model", b"mode");
+        rifle.group_name = Some("render_model".into());
+        for (filter, expected) in [
+            ("rifle mode", true),
+            ("RENDER_model", true),
+            ("^rifle", true),
+            ("^rifle.render_model$", true),
+            ("model$", true),
+            // Anchored terms test the filename only, never the group.
+            ("^mode", false),
+            // Parent folders are not part of a tag's name.
+            ("weapons", false),
+            ("pistol | rifle", true),
+            ("", true),
+        ] {
+            assert_eq!(entry_matches(&rifle, filter), expected, "{filter:?}");
+            assert_eq!(
+                ScopedSearchQuery::new(filter).tags_only(&rifle),
+                expected,
+                "{filter:?}"
+            );
+        }
     }
 
     fn entry(display_path: &str, group: &[u8; 4]) -> TagEntry {

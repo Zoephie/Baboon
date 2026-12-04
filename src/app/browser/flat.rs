@@ -14,16 +14,60 @@ struct FlatListing {
 fn path_key(path: &Path) -> String {
     tag_path::relative_tag_path(path).to_ascii_lowercase()
 }
+/// Whether `path` is `folder` or lies beneath it. Folder names compare
+/// without regard to ASCII case, one component at a time, so the check
+/// allocates nothing.
+fn within_folder(path: &Path, folder: &Path) -> bool {
+    let mut parts = path.components();
+    folder.components().all(|part| {
+        parts
+            .next()
+            .is_some_and(|other| other.as_os_str().eq_ignore_ascii_case(part.as_os_str()))
+    })
+}
+/// The children of the folder at `path`. The listing asks for this every
+/// frame, so it walks down the one branch that holds the folder rather than
+/// searching the whole tree.
 fn children<'a>(nodes: &'a [TagTreeNode], path: &Path) -> Option<&'a [TagTreeNode]> {
-    for node in nodes {
-        if path_key(&node.rel_path) == path_key(path) {
+    let depth = path.components().count();
+    let mut nodes = nodes;
+    loop {
+        let node = nodes
+            .iter()
+            .find(|node| within_folder(path, &node.rel_path))?;
+        if node.rel_path.components().count() >= depth {
             return Some(&node.children);
         }
-        if let Some(found) = children(&node.children, path) {
-            return Some(found);
-        }
+        nodes = &node.children;
     }
-    None
+}
+/// The folder with its whole subtree, as the folder menu needs it. Building
+/// it walks every entry in the kit, and the menu draws every frame it is open,
+/// so it is built once per folder and kit generation and kept in temp data.
+fn folder_menu_node(
+    ui: &Ui,
+    kit: KitId,
+    generation: u64,
+    entries: &[TagEntry],
+    node: &TagTreeNode,
+) -> Arc<TagTreeNode> {
+    let id = egui::Id::unique(("flat_folder_menu_tree", kit))
+        .with((generation, entries.as_ptr() as usize, entries.len()))
+        .with(path_key(&node.rel_path));
+    if let Some(cached) = ui.data(|data| data.get_temp::<Arc<TagTreeNode>>(id)) {
+        return cached;
+    }
+    let tree = crate::core::source::build_tree_beneath(entries, &node.rel_path);
+    let menu_node = Arc::new(TagTreeNode {
+        label: node.label.clone(),
+        rel_path: node.rel_path.clone(),
+        children: tree.children,
+        entries: tree.entries,
+        pending: node.pending,
+        ..Default::default()
+    });
+    ui.data_mut(|data| data.insert_temp(id, menu_node.clone()));
+    menu_node
 }
 pub(super) fn immediate_folders<'a>(
     pane: &'a FolderBrowserState,
@@ -429,16 +473,7 @@ pub(super) fn draw(
                         } else {
                             // Flat rows intentionally omit descendants, but the standard
                             // folder menu needs the complete subtree and matching indices.
-                            let tree =
-                                crate::core::source::build_tree_beneath(entries, &node.rel_path);
-                            let menu_node = TagTreeNode {
-                                label: node.label.clone(),
-                                rel_path: node.rel_path.clone(),
-                                children: tree.children,
-                                entries: tree.entries,
-                                pending: node.pending,
-                                ..Default::default()
-                            };
+                            let menu_node = folder_menu_node(ui, kit, generation, entries, node);
                             if let Some(request) = draw_folder_context_menu_contents(
                                 ui,
                                 &menu_node,
@@ -490,6 +525,66 @@ pub(super) fn draw(
 mod tests {
     use super::*;
     use crate::app::loose_fixture::*;
+
+    #[test]
+    fn the_folder_menu_builds_its_subtree_once_per_generation() {
+        let entry = |path: &str| TagEntry {
+            key: path.to_owned(),
+            display_path: path.to_owned(),
+            group_tag: 0,
+            group_name: None,
+            location: crate::core::source::TagEntryLocation::LooseFile(PathBuf::from(path)),
+        };
+        let entries = vec![
+            entry("objects\\weapons\\rifle.model"),
+            entry("objects\\weapons\\pistol.model"),
+            entry("levels\\a10.scenario"),
+        ];
+        let node = TagTreeNode {
+            label: "objects".into(),
+            rel_path: PathBuf::from("objects"),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut built = Vec::new();
+        for generation in [1, 1, 2] {
+            crate::app::run_ui_test(&ctx, Default::default(), |ui| {
+                built.push(folder_menu_node(ui, KitId(7), generation, &entries, &node));
+            });
+        }
+        assert!(Arc::ptr_eq(&built[0], &built[1]), "an open menu reuses its subtree");
+        assert!(!Arc::ptr_eq(&built[1], &built[2]), "a new generation builds it again");
+        assert_eq!(built[2].children.len(), 1, "only the weapons folder is beneath objects");
+        assert_eq!(built[2].children[0].entries.len(), 2);
+    }
+    #[test]
+    fn a_folder_is_found_down_its_own_branch_whatever_its_letter_case() {
+        let folder = |path: &str, children: Vec<TagTreeNode>| TagTreeNode {
+            label: path.rsplit('/').next().unwrap_or(path).into(),
+            rel_path: path.split('/').collect(),
+            children,
+            ..Default::default()
+        };
+        let tree = vec![
+            folder("levels", vec![folder("levels/a10", vec![folder("levels/a10/bsp", vec![])])]),
+            folder(
+                "objects",
+                vec![
+                    folder("objects/weapons", vec![folder("objects/weapons/rifle", vec![])]),
+                    folder("objects/vehicles", vec![]),
+                ],
+            ),
+        ];
+        let path = |path: &str| path.split('/').collect::<PathBuf>();
+        let found = children(&tree, &path("OBJECTS/Weapons")).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].label, "rifle");
+        assert_eq!(children(&tree, &path("levels")).unwrap()[0].label, "a10");
+        assert!(children(&tree, &path("levels/a10/bsp")).unwrap().is_empty());
+        // A folder whose name only starts the same is not the folder asked for.
+        assert!(children(&tree, &path("objects/weapon")).is_none());
+        assert!(children(&tree, &path("sound")).is_none());
+    }
     struct Harness {
         app: Baboon,
         ctx: egui::Context,

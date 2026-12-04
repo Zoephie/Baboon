@@ -841,8 +841,7 @@ fn compatibility(dialog: &TagImportDialog) -> (Look, &'static str, String) {
 fn routed_line(dialog: &TagImportDialog) -> Option<String> {
     let staged = dialog.staged()?;
     let review = dialog.copy.review.as_ref()?;
-    let ported: HashSet<String> =
-        review.items.iter().map(|item| key_identity(&item.source.to_string_lossy())).collect();
+    let ported = &review.lookups().ported;
     let routed: Vec<_> = staged
         .routed_rows(dialog.copy.include_missing)
         .into_iter()
@@ -954,19 +953,16 @@ fn draw_review(
     }
     // The converted copies the port takes: a tag unticked leaves Field
     // Losses too.
-    let ported: HashSet<String> = dialog.copy.review.as_ref().map_or_else(HashSet::new, |review| {
-        review.items.iter().map(|item| key_identity(&item.source.to_string_lossy())).collect()
-    });
+    let no_lookups = HashSet::new();
+    let ported: &HashSet<String> =
+        dialog.copy.review.as_ref().map_or(&no_lookups, |review| &review.lookups().ported);
     let (cant_port, losses, complete) = dialog.staged().map_or((0, 0, 0), |staged| {
-        let losses = ported_losses(staged, include, &ported).len();
+        let losses = ported_losses(staged, include, ported).len();
         let ported_count = dialog.copy.review.as_ref().map_or(0, |review| review.items.len());
         (staged.cant_port_rows(include).len(), losses, ported_count.saturating_sub(losses))
     });
     let (all_ticks, missing_ticks): (Vec<bool>, Vec<bool>) = match dialog.copy.review.as_ref() {
-        Some(review) => (
-            review.all.iter().map(|tag| dialog.port_tag_ticked(&tag.rel)).collect(),
-            review.chain.iter().map(|row| dialog.missing_ticked(&row.path)).collect(),
-        ),
+        Some(review) => dialog.review_ticks(review),
         None => (Vec::new(), Vec::new()),
     };
     let review = dialog.copy.review.as_ref();
@@ -1086,7 +1082,12 @@ fn draw_review(
                 }
                 (PortTab::FieldLosses, _) => {
                     if let Some(staged) = copy.staged.as_ref() {
-                        let rows = ported_losses(staged, copy.include_missing, &ported);
+                        let no_lookups = HashSet::new();
+                        let ported = copy
+                            .review
+                            .as_ref()
+                            .map_or(&no_lookups, |review| &review.lookups().ported);
+                        let rows = ported_losses(staged, copy.include_missing, ported);
                         losses_box(ui, &mut header, rows, &target_game, source_id);
                     }
                 }
@@ -1292,10 +1293,7 @@ fn all_tags_box(
 ) {
     let total = review.all.len();
     let ticked = ticks.iter().filter(|ticked| **ticked).count();
-    let clashes: HashMap<String, &Clash> =
-        review.items.iter().map(|item| (key_identity(&item.rel), &item.clash)).collect();
-    let needed: HashMap<String, usize> =
-        review.chain.iter().map(|row| (key_identity(&row.path), row.needed_by.len())).collect();
+    let lookups = review.lookups();
     let group = |path: &str| {
         tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension))
     };
@@ -1307,10 +1305,10 @@ fn all_tags_box(
         total,
         |ui, index| {
             let tag = &review.all[index];
-            let id = key_identity(&tag.rel);
+            let id = &lookups.all_ids[index];
             let mut on = ticks.get(index).copied().unwrap_or(true);
             let (note, color, hover) = if on {
-                match clashes.get(&id) {
+                match lookups.item_by_id.get(id).map(|&item| &review.items[item].clash) {
                     Some(Clash::None) => ("new".to_owned(), subtle_dark(), "New to this kit".to_owned()),
                     Some(Clash::Identical) => (
                         "already here".to_owned(),
@@ -1325,7 +1323,7 @@ fn all_tags_box(
                     None => (String::new(), subtle_dark(), String::new()),
                 }
             } else {
-                match needed.get(&id).copied().unwrap_or(0) {
+                match lookups.needed_by_id.get(id).copied().unwrap_or(0) {
                     0 => ("left out".to_owned(), subtle_dark(), "Unticked, so it isn't ported".to_owned()),
                     count => (
                         format!("left out \u{b7} needed by {count}"),
@@ -1682,12 +1680,9 @@ fn missing_box(
     };
     let target_name = game.map_or("this kit's game", GameId::display_name);
     // Where each included tag lands, by the identity of its source path:
-    // built once a frame, where each visible row searched the whole list.
-    let lands_at: HashMap<String, _> = if including {
-        review.included.iter().map(|tag| (key_identity(&tag.from), tag)).collect()
-    } else {
-        HashMap::new()
-    };
+    // worked out once for the review, where each visible row searched the
+    // whole list.
+    let lookups = review.lookups();
     let hint = if fixed_later {
         "None of these are in the source. Baboon will offer Fix Dependencies after porting.".to_owned()
     } else if !*answered {
@@ -1718,8 +1713,9 @@ fn missing_box(
             let needed_by = row.needed_by.join("\n");
             // Where an included row lands, which Include Alongside moves.
             let lands = (including && row.in_source)
-                .then(|| lands_at.get(&key_identity(&row.path)).copied())
-                .flatten();
+                .then(|| lookups.included_by_id.get(&lookups.chain_ids[index]))
+                .flatten()
+                .map(|&included| &review.included[included]);
             let shown_path = lands.map_or(row.path.as_str(), |tag| tag.to.as_str());
             let (note, color, hover) = match (row.in_source, including) {
                 (true, true) if !ticked => (

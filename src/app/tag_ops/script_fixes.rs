@@ -28,9 +28,12 @@ pub(in crate::app) fn renames(old: &[TagEntry], new: &[TagEntry]) -> ScriptChang
 }
 
 /// Which scripts `changes` affects, for a review. A game without checked
-/// scripts, or a check that fails, reports none.
+/// scripts, or a check that fails, reports none. `data` is the kit's data
+/// folder from its layout (`LoadedSourceData::kit_layout`); `None` means the
+/// standard one beside `root`.
 pub(in crate::app) fn check(
     root: &Path,
+    data: Option<&Path>,
     game: Option<GameId>,
     entries: &[TagEntry],
     changes: &ScriptChanges,
@@ -44,6 +47,7 @@ pub(in crate::app) fn check(
     let source = loose_source(root, Some(game));
     let kit = ScriptKit {
         tags_root: root,
+        data,
         game,
         source: &source,
         entries,
@@ -53,9 +57,10 @@ pub(in crate::app) fn check(
 
 /// Rewrite the script paths a rename or move changes, recording every file
 /// in `transaction`. `relocate` maps a tag's path before the operation to
-/// where it is now.
+/// where it is now. `data` is as for [`check`].
 pub(in crate::app) fn fix(
     root: &Path,
+    data: Option<&Path>,
     game: Option<GameId>,
     entries: &[TagEntry],
     changes: &ScriptChanges,
@@ -68,6 +73,7 @@ pub(in crate::app) fn fix(
     let source = loose_source(root, Some(game));
     let kit = ScriptKit {
         tags_root: root,
+        data,
         game,
         source: &source,
         entries,
@@ -110,6 +116,7 @@ impl ScriptCheck {
     pub fn start(
         ctx: &egui::Context,
         root: PathBuf,
+        data: Option<PathBuf>,
         game: Option<GameId>,
         entries: Vec<TagEntry>,
         changes: ScriptChanges,
@@ -134,7 +141,7 @@ impl ScriptCheck {
         crate::app::shell::spawn_worker(
             &sender,
             ctx,
-            move || check(&root, game, &entries, &changes, &|| false),
+            move || check(&root, data.as_deref(), game, &entries, &changes, &|| false),
             move |_| ScriptReport {
                 kind,
                 scripts: Vec::new(),
@@ -175,7 +182,8 @@ impl ScriptCheck {
                 source.all_entries.clone()
             };
             let changes = changes(&entries);
-            *slot = Some(Self::start(cx.egui, root.clone(), *game, entries, changes));
+            let data = source.kit_layout().map(|layout| layout.data);
+            *slot = Some(Self::start(cx.egui, root.clone(), data, *game, entries, changes));
         }
         slot.as_mut().map(Self::rows).unwrap_or_default()
     }
@@ -411,6 +419,7 @@ mod tests {
         let context = folder_merge_ops::MergeContext {
             recovery: Err("Rename must not overwrite anything".into()),
             control: std::sync::Arc::new(super::super::folder_merge_review::MergeControl::default()),
+            data: None,
         };
         let done = folder_merge_ops::run_renames(
             kit.root.clone(),
@@ -487,7 +496,7 @@ mod tests {
             biped,
             Some(r"objects\characters\covenant\grunt\grunt.biped"),
         )]);
-        let report = check(&kit.root, Some(GameId::Halo2), &entries, &changes, &|| {
+        let report = check(&kit.root, None, Some(GameId::Halo2), &entries, &changes, &|| {
             false
         });
         let rows = ScriptRows::new(Some(GameId::Halo2), changes.kind(), Some(&report));
@@ -508,7 +517,7 @@ mod tests {
         );
 
         let deleting = ScriptChanges::deleting([biped]);
-        let report = check(&kit.root, Some(GameId::Halo2), &entries, &deleting, &|| {
+        let report = check(&kit.root, None, Some(GameId::Halo2), &entries, &deleting, &|| {
             false
         });
         let rows = ScriptRows::new(Some(GameId::Halo2), deleting.kind(), Some(&report));

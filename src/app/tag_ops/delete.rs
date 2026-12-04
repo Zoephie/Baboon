@@ -79,15 +79,74 @@ pub(in crate::app) struct ContainerDeleteTarget {
     pub(in crate::app) minimum_appended_index: Option<u32>,
 }
 
-/// The chunk index above which each mounted container's contents were appended
-/// by Baboon, resolved once per container because it reads the directory.
+/// What Baboon's files beside one mounted container say about it, read once
+/// per container because it reads the disk.
+#[derive(Clone, Debug)]
+pub(in crate::app) struct ContainerProvenance {
+    /// The chunk index above which the container's contents were appended by
+    /// Baboon, from its backups.
+    pub(in crate::app) threshold: Option<u32>,
+    /// Lowercased container paths of the shipped tags renamed in place inside
+    /// it, or why that list could not be read.
+    pub(in crate::app) renamed_shipped: Result<HashSet<String>, String>,
+}
+
+/// [`ContainerProvenance`] for each mounted container. The `Paks` folder they
+/// share is listed once, not once per container.
 pub(in crate::app) fn container_appended_thresholds(
     containers: &[crate::core::source::MountedContainer],
-) -> Vec<Option<u32>> {
-    containers
+) -> Vec<ContainerProvenance> {
+    let utocs: Vec<&Path> = containers
         .iter()
-        .map(|container| crate::core::created_tags::container_original_entry_count(&container.utoc_path))
+        .map(|container| container.utoc_path.as_path())
+        .collect();
+    crate::core::created_tags::container_original_entry_counts(&utocs)
+        .into_iter()
+        .zip(&utocs)
+        .map(|(threshold, utoc)| ContainerProvenance {
+            threshold,
+            renamed_shipped: crate::core::created_tags::renamed_shipped_tags(utoc),
+        })
         .collect()
+}
+
+/// The answer when the ledger has none: the renamed-shipped list beside the
+/// container refuses first, and only then may the backup line authorise the
+/// delete. `chunk_index` is asked only when the line is known.
+fn provenance_delete_verdict(
+    provenance: Option<&ContainerProvenance>,
+    rel_path: &str,
+    chunk_index: impl FnOnce() -> Result<u32, String>,
+) -> Result<u32, String> {
+    let provenance =
+        provenance.ok_or("Baboon has no record of creating any tag in this container")?;
+    // A shipped tag renamed in place sits past the line like a copy does; the
+    // ledger row that tells them apart may be lost, but this list stays with
+    // the container. An unreadable list could be hiding one, so it refuses.
+    match &provenance.renamed_shipped {
+        Ok(renamed) if renamed.contains(&rel_path.to_ascii_lowercase()) => {
+            return Err(
+                "This tag was renamed from one the game ships; deleting it would \
+                 remove the game's own content"
+                    .to_owned(),
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            return Err(format!(
+                "Baboon's list of renamed game tags for this container could not be read, \
+                 so it cannot tell whether deleting this tag is safe: {error}"
+            ));
+        }
+    }
+    let threshold = provenance
+        .threshold
+        .ok_or("Baboon has no record of creating any tag in this container")?;
+    let index = chunk_index()?;
+    if index < threshold {
+        return Err("Only tags duplicated by Baboon can be deleted".to_owned());
+    }
+    Ok(threshold)
 }
 
 /// What the ledger says about one container path: a target, a refusal, or
@@ -146,7 +205,7 @@ fn ledger_delete_verdict(
 /// indistinguishable from a tag the game shipped.
 pub(in crate::app) fn resolve_container_delete_target(
     containers: &[crate::core::source::MountedContainer],
-    thresholds: &[Option<u32>],
+    thresholds: &[ContainerProvenance],
     container: usize,
     rel_path: &str,
     ledger: &CreatedTagLedger,
@@ -159,18 +218,12 @@ pub(in crate::app) fn resolve_container_delete_target(
     if let Some(verdict) = ledger_delete_verdict(ledger, &target.utoc_path, rel_path) {
         return verdict;
     }
-    let threshold = thresholds
-        .get(container)
-        .copied()
-        .flatten()
-        .ok_or("Baboon has no record of creating any tag in this container")?;
-    let index = target
-        .archive
-        .chunk_index_for(rel_path)
-        .map_err(|_| "This tag is no longer in its container".to_owned())?;
-    if index < threshold {
-        return Err("Only tags duplicated by Baboon can be deleted".to_owned());
-    }
+    let threshold = provenance_delete_verdict(thresholds.get(container), rel_path, || {
+        target
+            .archive
+            .chunk_index_for(rel_path)
+            .map_err(|_| "This tag is no longer in its container".to_owned())
+    })?;
     let uasset_path = rel_path
         .strip_suffix(".ubulk")
         .map(|stem| format!("{stem}.uasset"))
@@ -189,7 +242,7 @@ pub(in crate::app) fn resolve_container_delete_target(
 pub(in crate::app) fn delete_eligibility(
     entry: &TagEntry,
     containers: &[crate::core::source::MountedContainer],
-    thresholds: &[Option<u32>],
+    thresholds: &[ContainerProvenance],
     ledger: &CreatedTagLedger,
 ) -> Result<(), String> {
     match &entry.location {
@@ -223,7 +276,9 @@ pub(in crate::app) fn deletable_container_keys(
         return HashSet::new();
     };
     let thresholds = container_appended_thresholds(containers);
-    if thresholds.iter().all(Option::is_none) && ledger.is_empty() {
+    // Nothing to authorise a delete: no ledger row and no backup line. (A
+    // renamed-shipped list only ever refuses, so it cannot add a key.)
+    if thresholds.iter().all(|provenance| provenance.threshold.is_none()) && ledger.is_empty() {
         return HashSet::new();
     }
     source
@@ -811,6 +866,47 @@ mod tests {
             .expect("the rename is recorded, so the ledger has an answer");
         let error = verdict.expect_err("and the answer is no");
         assert!(error.contains("the game ships"), "{error}");
+    }
+
+    fn provenance(threshold: u32, renamed: &[&str]) -> ContainerProvenance {
+        ContainerProvenance {
+            threshold: Some(threshold),
+            renamed_shipped: Ok(renamed.iter().map(|path| path.to_ascii_lowercase()).collect()),
+        }
+    }
+
+    /// The ledger row is gone (lost, or left on another machine), but the
+    /// list beside the container still names the tag: past the line or not,
+    /// it is the game's own and stays undeletable.
+    #[test]
+    fn a_renamed_shipped_tag_without_its_ledger_row_is_refused() {
+        let ubulk = "Meteorite/Content/Tags/objects/renamed-biped.ubulk";
+        let listed = provenance(12, &[ubulk]);
+        let error = provenance_delete_verdict(Some(&listed), ubulk, || Ok(40))
+            .expect_err("listed as renamed from the game");
+        assert!(error.contains("the game ships"), "{error}");
+        // Matched whatever the container's casing.
+        assert!(provenance_delete_verdict(Some(&listed), &ubulk.to_ascii_uppercase(), || Ok(40)).is_err());
+        // A list that cannot be read could be hiding it.
+        let unreadable = ContainerProvenance {
+            threshold: Some(12),
+            renamed_shipped: Err("damaged".to_owned()),
+        };
+        assert!(provenance_delete_verdict(Some(&unreadable), ubulk, || Ok(40)).is_err());
+    }
+
+    /// The backup line still authorises a copy Baboon made with no row, when
+    /// the list does not name it.
+    #[test]
+    fn a_copy_past_the_line_with_no_row_is_still_deletable() {
+        let copy = "Meteorite/Content/Tags/objects/copy-biped.ubulk";
+        let other = provenance(12, &["Meteorite/Content/Tags/objects/renamed-biped.ubulk"]);
+        assert_eq!(provenance_delete_verdict(Some(&other), copy, || Ok(40)), Ok(12));
+        assert!(
+            provenance_delete_verdict(Some(&other), copy, || Ok(3)).is_err(),
+            "below the line is the game's"
+        );
+        assert!(provenance_delete_verdict(None, copy, || Ok(40)).is_err());
     }
 
     /// An origin a newer build wrote is not `Authored`, so it is not deletable.

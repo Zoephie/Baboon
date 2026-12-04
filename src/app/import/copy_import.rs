@@ -25,6 +25,19 @@ use crate::app::tag_ops::folder_merge_review::MergeControl;
 pub(in crate::app) const PORT_LOCK_TITLE: &str = "Porting Tags";
 /// The lock's title while Undo Port takes a port back.
 pub(in crate::app) const UNDO_PORT_LOCK_TITLE: &str = "Undoing Port";
+/// A check's reading of the source's files: which are tags, and what each
+/// references. Reading every tag's references is most of a check, and a
+/// tick or an option changed between checks changes none of it.
+pub(in crate::app) struct SourceScan {
+    /// What it was read from: the picked path, its tags folder, the
+    /// destination kit (whose group names identified the files), the game,
+    /// and the files' sizes and times.
+    key: (PathBuf, PathBuf, PathBuf, Option<GameId>, u64),
+    /// Every tag file, with its group.
+    tags: Vec<(PathBuf, u32)>,
+    references: HashMap<PathBuf, Vec<(u32, String)>>,
+}
+
 /// The finished port's summary once Undo Port has taken it back.
 pub(in crate::app) const PORT_UNDONE: &str = "Port undone";
 
@@ -34,6 +47,9 @@ pub(in crate::app) const PORT_UNDONE: &str = "Port undone";
 pub(in crate::app) struct CopyImport {
     /// What each incoming tag meets in the kit, once checked.
     pub(in crate::app) review: Option<CopyReview>,
+    /// The last check's reading of the source, for the next check of the
+    /// same files: a tick or an option changes only what is filtered.
+    pub(in crate::app) source_scan: Arc<std::sync::Mutex<Option<SourceScan>>>,
     /// The source and destination the last check was started for, so the
     /// window starts one only when either changes (and never retries one
     /// that failed until something does).
@@ -220,9 +236,56 @@ pub(in crate::app) struct CopyReview {
     pub(in crate::app) chain: Vec<MissingRow>,
     /// Every tag picked, the unticked ones too, in path order.
     pub(in crate::app) all: Vec<PickedTag>,
+    /// Its lists' lookups by tag identity, worked out on first use. A
+    /// review is replaced, never changed in place, once it lands.
+    pub(in crate::app) lookups: std::sync::OnceLock<ReviewLookups>,
+}
+
+/// What the review's lists look up by tag identity ([`key_identity`]),
+/// worked out once per review: done every frame, each row of a whole-kit
+/// port allocated a handful of identities and searched lists for them.
+#[derive(Default)]
+pub(in crate::app) struct ReviewLookups {
+    /// The source files the port takes.
+    pub(in crate::app) ported: HashSet<String>,
+    /// Each item's index, by the identity of where it lands.
+    pub(in crate::app) item_by_id: HashMap<String, usize>,
+    /// How many tags reference each Missing References row.
+    pub(in crate::app) needed_by_id: HashMap<String, usize>,
+    /// Each included tag's index, by the identity of its source path.
+    pub(in crate::app) included_by_id: HashMap<String, usize>,
+    /// The identity of each of `all`, in order.
+    pub(in crate::app) all_ids: Vec<String>,
+    /// The identity of each Missing References row, in order.
+    pub(in crate::app) chain_ids: Vec<String>,
 }
 
 impl CopyReview {
+    pub(in crate::app) fn lookups(&self) -> &ReviewLookups {
+        self.lookups.get_or_init(|| ReviewLookups {
+            ported: self.items.iter().map(|item| key_identity(&item.source.to_string_lossy())).collect(),
+            item_by_id: self
+                .items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| (key_identity(&item.rel), index))
+                .collect(),
+            needed_by_id: self
+                .chain
+                .iter()
+                .map(|row| (key_identity(&row.path), row.needed_by.len()))
+                .collect(),
+            included_by_id: self
+                .included
+                .iter()
+                .enumerate()
+                .map(|(index, tag)| (key_identity(&tag.from), index))
+                .collect(),
+            all_ids: self.all.iter().map(|tag| key_identity(&tag.rel)).collect(),
+            chain_ids: self.chain.iter().map(|row| key_identity(&row.path)).collect(),
+        })
+    }
+
     pub(in crate::app) fn clashes(&self) -> usize {
         self.items.iter().filter(|item| item.clash.needs_choice()).count()
     }
@@ -459,6 +522,27 @@ impl TagImportDialog {
     }
 
     /// Whether `rel` (a tag path in the source) is ticked on All Tags.
+    /// Every All Tags row's tick and every Missing References row's, as
+    /// [`Self::port_tag_ticked`] and [`Self::missing_ticked`] answer them,
+    /// with the source worked out once rather than once a row.
+    pub(in crate::app) fn review_ticks(&self, review: &CopyReview) -> (Vec<bool>, Vec<bool>) {
+        let here = self.copy.ticks_for == self.copy_source();
+        let lookups = review.lookups();
+        (
+            lookups
+                .all_ids
+                .iter()
+                .map(|id| !here || !self.copy.left_out.contains(id))
+                .collect(),
+            lookups
+                .chain_ids
+                .iter()
+                .map(|id| !here || !(self.copy.left_missing.contains(id) || self.copy.left_out.contains(id)))
+                .collect(),
+        )
+    }
+
+    #[cfg(test)]
     pub(in crate::app) fn port_tag_ticked(&self, rel: &str) -> bool {
         self.copy.ticks_for != self.copy_source() || !self.copy.left_out.contains(&key_identity(rel))
     }
@@ -466,6 +550,7 @@ impl TagImportDialog {
     /// Whether a missing tag the source has is ticked to come along under
     /// an Include option. A tag unticked on All Tags starts unticked here
     /// too.
+    #[cfg(test)]
     pub(in crate::app) fn missing_ticked(&self, rel: &str) -> bool {
         let id = key_identity(rel);
         self.copy.ticks_for != self.copy_source()
@@ -538,12 +623,23 @@ impl TagImportDialog {
 
 /// Every `tags` folder Baboon knows: the configured kits and the open ones.
 pub(in crate::app) fn known_tags_roots(model: &Model) -> Vec<PathBuf> {
+    // Every profile's own tags folder (which a CE or H2 kit may have moved),
+    // and any path typed this session; the session map alone is empty after
+    // a restart.
     let mut roots: Vec<PathBuf> = model
         .prefs
         .editing_kit_paths
         .values()
+        .filter(|root| !root.as_os_str().is_empty())
         .map(|root| import_tags_root(root))
         .collect();
+    roots.extend(
+        model
+            .prefs
+            .custom_editing_kit_profiles
+            .iter()
+            .map(crate::app::kits::profile_tags_folder_checked),
+    );
     roots.extend(model.kits.iter().filter_map(|kit| {
         match kit.source.as_ref().map(|source| &source.source) {
             Some(TagSource::LooseFolder { root, .. }) => Some(root.clone()),
@@ -595,7 +691,13 @@ impl Baboon {
         let left_missing: HashSet<String> = key.5.iter().cloned().collect();
         let kit_root = dialog.target_tags_root.clone();
         let roots = known_tags_roots(&self.model);
-        let unconverted = dialog.unconverted_source();
+        let unconverted = dialog.unconverted_source().map(|root| {
+            super::port_convert::SourceCandidates::new(
+                root,
+                dialog.source_game.clone(),
+                dialog.target_game.clone(),
+            )
+        });
         // The window's own kit, which needn't be the one focused.
         let names = self
             .model
@@ -603,6 +705,7 @@ impl Baboon {
             .cloned()
             .unwrap_or_else(|| TagNameIndex::load_from_definitions(&locate_definitions_root()));
         let game = GameId::from_id(&dialog.target_game);
+        let source_scan = Arc::clone(&dialog.copy.source_scan);
         let stop = Arc::new(AtomicBool::new(false));
         let job_stop = Arc::clone(&stop);
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
@@ -630,8 +733,8 @@ impl Baboon {
             move || WorkerMessage::CopyImportChecked {
                 result: check_copy_import_job(
                     &picked, is_folder, &destination, &kit_root, &roots, &names, game,
-                    include_missing, place, unconverted.as_deref(), &left_out, &left_missing,
-                    &job_stop,
+                    include_missing, place, unconverted.as_ref(), &left_out, &left_missing,
+                    &job_stop, &source_scan,
                 ),
                 key,
             },
@@ -688,6 +791,7 @@ impl Baboon {
                     included,
                     chain,
                     all,
+                    lookups: Default::default(),
                 });
             }
             Err(error) => {
@@ -1275,10 +1379,11 @@ fn check_copy_import_job(
     game: Option<GameId>,
     include_missing: bool,
     place: IncludePlace,
-    unconverted: Option<&Path>,
+    unconverted: Option<&super::port_convert::SourceCandidates>,
     left_out: &HashSet<String>,
     left_missing: &HashSet<String>,
     stop: &AtomicBool,
+    source_scan: &std::sync::Mutex<Option<SourceScan>>,
 ) -> Result<CopyCheck, String> {
     let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
     let layout = kit_import::source_layout(picked, known_roots);
@@ -1296,30 +1401,63 @@ fn check_copy_import_job(
     } else {
         vec![layout.picked.clone()]
     };
+    // Stopped before anything is read: a newer check took this one's place.
+    if stopped() {
+        return Err("Replaced by a newer check".into());
+    }
+    let scan_key = (
+        layout.picked.clone(),
+        layout.tags_root.clone(),
+        kit_root.to_path_buf(),
+        game,
+        super::tags::files_stamp(&files),
+    );
+    let cached = source_scan.lock().ok().and_then(|scan| {
+        scan.as_ref()
+            .filter(|scan| scan.key == scan_key)
+            .map(|scan| (scan.tags.clone(), scan.references.clone()))
+    });
     let source = TagSource::LooseFolder {
         root: layout.tags_root.clone(),
         game,
         definitions_root: locate_definitions_root(),
     };
-    let mut tags = Vec::new();
-    let mut references: HashMap<PathBuf, Vec<(u32, String)>> = HashMap::new();
-    for file in files {
-        // A newer check took this one's place: its answer would be dropped.
-        if stopped() {
-            return Err("Replaced by a newer check".into());
+    let (scanned_tags, mut references) = match cached {
+        Some(scanned) => scanned,
+        None => {
+            let mut scanned_tags = Vec::new();
+            let mut references: HashMap<PathBuf, Vec<(u32, String)>> = HashMap::new();
+            for file in files {
+                // A newer check took this one's place: its answer would be dropped.
+                if stopped() {
+                    return Err("Replaced by a newer check".into());
+                }
+                // Files that aren't tags (a readme, the package's data files) are
+                // left where they are.
+                let Ok(Some(entry)) = loose_file_entry(&layout.tags_root, &file, names) else {
+                    continue;
+                };
+                // A tag whose references can't be read is still copied; it just
+                // has nothing to say about what is missing.
+                let found = read_entry_dependencies(&source, &entry).unwrap_or_default();
+                references.insert(
+                    file.clone(),
+                    found.into_iter().map(|found| (found.group_tag, found.rel_path)).collect(),
+                );
+                scanned_tags.push((file, entry.group_tag));
+            }
+            if let Ok(mut scan) = source_scan.lock() {
+                *scan = Some(SourceScan {
+                    key: scan_key,
+                    tags: scanned_tags.clone(),
+                    references: references.clone(),
+                });
+            }
+            (scanned_tags, references)
         }
-        // Files that aren't tags (a readme, the package's data files) are
-        // left where they are.
-        let Ok(Some(entry)) = loose_file_entry(&layout.tags_root, &file, names) else {
-            continue;
-        };
-        // A tag whose references can't be read is still copied; it just
-        // has nothing to say about what is missing.
-        let found = read_entry_dependencies(&source, &entry).unwrap_or_default();
-        references.insert(
-            file.clone(),
-            found.into_iter().map(|found| (found.group_tag, found.rel_path)).collect(),
-        );
+    };
+    let mut tags = Vec::new();
+    for (file, group_tag) in scanned_tags {
         let rel = file
             .strip_prefix(&layout.tags_root)
             .map(tag_path::relative_tag_path)
@@ -1327,7 +1465,7 @@ fn check_copy_import_job(
         tags.push(SourceTag {
             source: file,
             rel,
-            group_tag: entry.group_tag,
+            group_tag,
         });
     }
     if tags.is_empty() {
@@ -1347,8 +1485,10 @@ fn check_copy_import_job(
     }
     let mut items = kit_import::scan(tags, &from, destination, kit_root, &stopped)?;
     let exists = |root: &Path, path: &str| root.join(tag_path::to_relative(path)).is_file();
+    // `path` carries the destination's extension; the unconverted source
+    // may hold the tag under its own game's (`SourceCandidates`).
     let in_source = |path: &str| {
-        exists(&layout.tags_root, path) || unconverted.is_some_and(|root| exists(root, path))
+        exists(&layout.tags_root, path) || unconverted.is_some_and(|source| source.has(path, names))
     };
     let extension = |group| names.name_for(group).map(str::to_owned);
     let referenced = |items: &[Incoming], references: &HashMap<PathBuf, Vec<(u32, String)>>| {
@@ -1735,6 +1875,8 @@ fn apply_copy_import(
         if needles.is_empty() {
             return Ok(());
         }
+        // Built once for the whole run, not once per copied tag.
+        let finders = ReferenceNeedles::new(&needles);
         for (done, file) in planned.plan.files.iter().enumerate() {
             report(true, done);
             if cancelled() {
@@ -1745,7 +1887,7 @@ fn apply_copy_import(
             };
             let bytes = fs::read(&file.target)
                 .map_err(|e| format!("Could not read {}: {e}", file.target.display()))?;
-            if !bytes_contain_any_ascii_case_insensitive(&bytes, &needles) {
+            if !finders.found_in(&bytes) {
                 continue;
             }
             let mut tag = crate::core::source::read_tag_at_path(
@@ -1954,6 +2096,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &AtomicBool::new(true),
+            &std::sync::Mutex::new(None),
         );
         assert!(checked.is_err_and(|error| error.contains("newer check")));
     }
@@ -1978,6 +2121,54 @@ mod tests {
         assert!(!destination.path("objects").exists());
     }
 
+    /// A tick or an option starts a new check of the same files, which
+    /// reuses the last one's reading of them rather than reading every tag
+    /// again; a file that changed is read again.
+    #[test]
+    fn a_second_check_of_the_same_files_reuses_their_scan() {
+        // An empty kit, so stocky's reference to `levels\\stock\\stock` is missing.
+        let (source, destination) = (source_kit(), LooseKit::new("import-empty", "halo3_mcc"));
+        let layout = kit_import::source_layout(&source.path("objects\\props"), std::slice::from_ref(&source.root));
+        let names = source.names();
+        let scan = std::sync::Mutex::new(None);
+        let check = |left_out: &HashSet<String>| {
+            check_copy_import_job(
+                &layout.picked,
+                true,
+                "objects\\props",
+                &destination.root,
+                std::slice::from_ref(&source.root),
+                &names,
+                Some(GameId::Halo3),
+                false,
+                IncludePlace::Matching,
+                None,
+                left_out,
+                &HashSet::new(),
+                &AtomicBool::new(false),
+                &scan,
+            )
+            .unwrap()
+        };
+        let first = check(&HashSet::new());
+        assert!(!first.references.missing.is_empty(), "the scan found stocky's reference");
+        let read = scan.lock().unwrap().as_ref().map(|scan| scan.key.clone()).expect("the scan is kept");
+        // Forget what the scan found: a check that reused it finds nothing
+        // referenced, so it reads as the scan rather than the files.
+        if let Some(scan) = scan.lock().unwrap().as_mut() {
+            scan.references.clear();
+        }
+        let ticked = HashSet::from([key_identity("objects\\props\\crate.model")]);
+        let second = check(&ticked);
+        assert_eq!(scan.lock().unwrap().as_ref().unwrap().key, read, "the same files, the same scan");
+        assert!(second.items.len() < first.items.len(), "the tick still filters");
+        assert!(second.references.missing.is_empty(), "the kept scan was used");
+        // A changed file is read again.
+        std::fs::write(source.path("objects\\props\\stocky.model"), b"changed").unwrap();
+        check(&HashSet::new());
+        assert_ne!(scan.lock().unwrap().as_ref().unwrap().key, read);
+    }
+
     /// The port tells the lock how far it has got: copying first, then
     /// fixing the references between the tags, up to the whole.
     #[test]
@@ -1999,6 +2190,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &AtomicBool::new(false),
+            &std::sync::Mutex::new(None),
         )
         .unwrap()
         .items;
@@ -2224,6 +2416,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             &AtomicBool::new(false),
+            &std::sync::Mutex::new(None),
         )
         .unwrap()
         .items;

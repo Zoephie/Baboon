@@ -158,7 +158,7 @@ fn draw_chimp_property_block(
                             } else {
                                 format!("{name}[{array_index}]")
                             };
-                            let default = default_value_for_type_in_with(ty, usmap, false, types.resolver);
+                            let default = default_value_for_type_in_with(ty, usmap, false, types.resolver, names);
                             let hover = match &default {
                                 Ok(_) => format!("{ty:?}"),
                                 Err(error) => format!("{ty:?}\nNo default value to add: {error}"),
@@ -463,7 +463,7 @@ fn draw_chimp_value(
                         changed = true;
                     }
                     if ui.small_button("+ segment").clicked() {
-                        path.push(blam_tags::iostore::object::value::FName::none());
+                        path.push(blam_tags::iostore::object::edit::none_name(names));
                         changed = true;
                     }
                 });
@@ -473,7 +473,7 @@ fn draw_chimp_value(
             if let Some(PropertyType::Optional(inner)) = declared
                 && ui.button("Set value").clicked()
             {
-                match default_value_for_type_in_with(inner, usmap, false, types.resolver) {
+                match default_value_for_type_in_with(inner, usmap, false, types.resolver, names) {
                     Ok(default) => {
                         *value = default;
                         return true;
@@ -762,7 +762,7 @@ fn draw_chimp_sequence(
     // An element is inside a container: an enum there is an FName, not the raw
     // integer it is at the top of a block, and a default built for the top was
     // one the writer refuses.
-    let default = inner_type.and_then(|ty| default_value_for_type_in_with(ty, usmap, true, types.resolver).ok());
+    let default = inner_type.and_then(|ty| default_value_for_type_in_with(ty, usmap, true, types.resolver, names).ok());
     // Kept only for a set, which may have to put an edit back. An array
     // allows duplicates, and copying it every frame was copying for nothing.
     let before = (!allow_duplicates).then(|| values.clone());
@@ -813,8 +813,8 @@ fn draw_chimp_map(
         _ => (None, None),
     };
     let default = key_type
-        .and_then(|key| default_value_for_type_in_with(key, usmap, true, types.resolver).ok())
-        .zip(value_type.and_then(|value| default_value_for_type_in_with(value, usmap, true, types.resolver).ok()));
+        .and_then(|key| default_value_for_type_in_with(key, usmap, true, types.resolver, names).ok())
+        .zip(value_type.and_then(|value| default_value_for_type_in_with(value, usmap, true, types.resolver, names).ok()));
     let before = values.clone();
     let mut changed = draw_chimp_list(ui, id, "Map", values, default, |ui, index, pair| {
         let mut changed = false;
@@ -871,7 +871,7 @@ fn draw_chimp_multicast_delegate(
         id,
         "Multicast delegate",
         values,
-        Some((0, blam_tags::iostore::object::value::FName::none())),
+        Some((0, blam_tags::iostore::object::edit::none_name(names))),
         |ui, _, (object, function)| {
             let mut changed = ui
                 .add(egui::DragValue::new(object).prefix("Object "))
@@ -933,17 +933,6 @@ fn draw_chimp_i64_values(ui: &mut Ui, values: &mut [i64]) -> bool {
     changed
 }
 
-fn draw_chimp_i32_values(ui: &mut Ui, values: &mut [i32]) -> bool {
-    let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        for (index, value) in values.iter_mut().enumerate() {
-            changed |= ui
-                .add(egui::DragValue::new(value).prefix(format!("{index}: ")))
-                .changed();
-        }
-    });
-    changed
-}
 
 fn draw_chimp_native(ui: &mut Ui, id: egui::Id, value: &mut NativeStruct) -> bool {
     let mut changed = false;
@@ -1203,6 +1192,36 @@ fn shader_dimension_counts(dimension: u8) -> usize {
 /// The `EMovieSceneTimeWarpType` that carries an object reference.
 const TIME_WARP_CUSTOM_KIND: u8 = 1;
 
+/// Set a font's face asset, keeping the inline face the reader expects:
+/// one exactly when the asset is 0.
+fn set_chimp_font_face_asset(font: &mut chimp_hw::FontData, asset: i32) {
+    font.font_face_asset = asset;
+    if asset != 0 {
+        font.inline_face = None;
+    } else if font.inline_face.is_none() {
+        font.inline_face = Some(chimp_hw::InlineFontFace {
+            filename: Default::default(),
+            hinting: 0,
+            loading_policy: 0,
+        });
+    }
+}
+
+/// The custom date pattern an `AsDateTime` text reads: one exactly when its
+/// kind is 9 (date and time) and its date style is 5 (custom).
+fn settle_chimp_date_pattern(
+    kind: i8,
+    date_style: i8,
+    pattern: &mut Option<blam_tags::iostore::object::value::FStr>,
+) {
+    let wanted = kind == 9 && date_style == 5;
+    if wanted && pattern.is_none() {
+        *pattern = Some(Default::default());
+    } else if !wanted {
+        *pattern = None;
+    }
+}
+
 /// The struct kind of a shader value type: the one whose body is a struct.
 const SHADER_STRUCT_KIND: u8 = 4;
 
@@ -1409,15 +1428,17 @@ fn draw_chimp_text(
             changed |= ui
                 .add(egui::DragValue::new(source_date_time).prefix("Ticks: "))
                 .changed();
-            for (label, value) in [("Date style", date_style), ("Time style", time_style)] {
-                let mut present = value.is_some();
-                if ui.baboon_checkbox(&mut present, label).changed() {
-                    *value = present.then_some(0);
+            // The kind decides which styles are read (a date style unless it
+            // is a time, a time style unless it is a date), so they are not
+            // added or removed here; only their values change.
+            if let Some(style) = date_style {
+                if ui.add(egui::DragValue::new(style).prefix("Date style: ")).changed() {
+                    settle_chimp_date_pattern(*kind, *style, custom_pattern);
                     changed = true;
                 }
-                if let Some(value) = value {
-                    changed |= ui.add(egui::DragValue::new(value)).changed();
-                }
+            }
+            if let Some(style) = time_style {
+                changed |= ui.add(egui::DragValue::new(style).prefix("Time style: ")).changed();
             }
             if let Some(pattern) = custom_pattern {
                 changed |= draw_chimp_fstr(ui, "Pattern", pattern);
@@ -1472,69 +1493,6 @@ fn draw_chimp_sampler(
     changed |= ui
         .add(egui::DragValue::new(&mut value.total_weight).prefix("Total weight: "))
         .changed();
-    changed
-}
-
-fn draw_chimp_property_bag_type(
-    ui: &mut Ui,
-    id: egui::Id,
-    value: &mut chimp_hw::PropertyBagPropertyType,
-) -> bool {
-    use chimp_hw::PropertyBagPropertyType as T;
-    let mut changed = false;
-    crate::app::ui_kit::ValueComboBox::from_id_salt(id)
-        .selected_text(format!("{value:?}"))
-        .show_ui(ui, |ui| {
-            for candidate in [
-                T::None,
-                T::Bool,
-                T::Byte,
-                T::Int32,
-                T::Int64,
-                T::Float,
-                T::Double,
-                T::Name,
-                T::String,
-                T::Text,
-                T::Enum,
-                T::Struct,
-                T::Object,
-                T::SoftObject,
-                T::Class,
-                T::SoftClass,
-                T::UInt32,
-                T::UInt64,
-            ] {
-                changed |= ui
-                    .selectable_value(value, candidate, format!("{candidate:?}"))
-                    .changed();
-            }
-            if matches!(value, T::Unknown(_)) {
-                ui.label("Unknown type is preserved read-only");
-            }
-        });
-    changed
-}
-
-fn draw_chimp_property_bag_container(
-    ui: &mut Ui,
-    id: egui::Id,
-    value: &mut chimp_hw::PropertyBagContainerType,
-) -> bool {
-    use chimp_hw::PropertyBagContainerType as T;
-    let mut changed = false;
-    crate::app::ui_kit::ValueComboBox::from_id_salt(id)
-        .selected_text(format!("{value:?}"))
-        .show_ui(ui, |ui| {
-            for candidate in [T::None, T::Array, T::Set] {
-                changed |= ui
-                    .selectable_value(value, candidate, format!("{candidate:?}"))
-                    .changed();
-            }
-            if matches!(value, T::Unknown(_)) {
-                ui.label("Unknown container is preserved read-only");
-            }
-        });
     changed
 }
 
@@ -1673,21 +1631,17 @@ fn draw_chimp_hand_written(
                     inner
                 }
                 chimp_hw::HandWritten::FontData(value) => {
+                    // A face asset of 0 is what says an inline face follows,
+                    // so the face comes and goes with it.
+                    let mut asset = value.font_face_asset;
                     let mut inner = ui
-                        .add(
-                            egui::DragValue::new(&mut value.font_face_asset).prefix("Face asset: "),
-                        )
+                        .add(egui::DragValue::new(&mut asset).prefix("Face asset: "))
                         .changed();
-                    let mut inline = value.inline_face.is_some();
-                    if ui.baboon_checkbox(&mut inline, "Inline face").changed() {
-                        value.inline_face = inline.then(|| chimp_hw::InlineFontFace {
-                            filename: Default::default(),
-                            hinting: 0,
-                            loading_policy: 0,
-                        });
-                        inner = true;
+                    if inner {
+                        set_chimp_font_face_asset(value, asset);
                     }
                     if let Some(face) = &mut value.inline_face {
+                        ui.label("Inline face");
                         inner |= draw_chimp_fstr(ui, "Filename", &mut face.filename);
                         inner |= ui
                             .add(egui::DragValue::new(&mut face.hinting).prefix("Hinting: "))
@@ -1702,12 +1656,14 @@ fn draw_chimp_hand_written(
                     inner
                 }
                 chimp_hw::HandWritten::MaterialOverrideNanite(value) => {
-                    let mut inner = ui.baboon_checkbox(&mut value.cooked, "Cooked").changed();
-                    inner |= draw_chimp_optional_i32(
+                    // Only a cooked value carries an override material, so the
+                    // one follows the other.
+                    let mut inner = draw_chimp_optional_i32(
                         ui,
-                        "Override material",
+                        "Override material (cooked)",
                         &mut value.override_material,
                     );
+                    value.cooked = value.override_material.is_some();
                     inner |= draw_chimp_property_block(
                         ui,
                         &mut value.properties,
@@ -1912,8 +1868,8 @@ fn draw_chimp_hand_written(
                                 "Specifiers",
                                 &mut function.specifiers,
                                 Some((
-                                    blam_tags::iostore::object::value::FName::none(),
-                                    blam_tags::iostore::object::value::FName::none(),
+                                    blam_tags::iostore::object::edit::none_name(names),
+                                    blam_tags::iostore::object::edit::none_name(names),
                                 )),
                                 |ui, _, (name, value)| {
                                     draw_chimp_fname(ui, "Name", name, names)
@@ -1921,7 +1877,7 @@ fn draw_chimp_hand_written(
                                 },
                             );
                             let default_reference = chimp_hw::NiagaraVariableCommonReference {
-                                name: blam_tags::iostore::object::value::FName::none(),
+                                name: blam_tags::iostore::object::edit::none_name(names),
                                 underlying_type: 0,
                             };
                             item |= draw_chimp_list(
@@ -1966,57 +1922,30 @@ fn draw_chimp_hand_written(
                         RichText::new(format!("Serial size: {} (as read; written from the values)", value.serial_size))
                             .color(subtle_dark()),
                     );
-                    let mut inner = false;
-                    if let Some(descriptors) = &mut value.descriptors {
-                        let default_descriptor = chimp_hw::PropertyBagDesc {
-                            value_type_object: 0,
-                            id: Default::default(),
-                            name: blam_tags::iostore::object::value::FName::none(),
-                            value_type: chimp_hw::PropertyBagPropertyType::None,
-                            container_types: Vec::new(),
-                        };
-                        inner |= draw_chimp_list(
-                            ui,
-                            id.with("descriptors"),
-                            "Descriptors",
-                            descriptors,
-                            Some(default_descriptor),
-                            |ui, index, descriptor| {
-                                let mut item = ui
-                                    .add(
-                                        egui::DragValue::new(&mut descriptor.value_type_object)
-                                            .prefix("Type object: "),
-                                    )
-                                    .changed();
-                                item |= draw_chimp_fname(ui, "Name", &mut descriptor.name, names);
-                                ui.label("ID");
-                                item |= draw_chimp_i32_values(ui, &mut descriptor.id.0);
-                                ui.horizontal(|ui| {
-                                    ui.label("Type");
-                                    item |= draw_chimp_property_bag_type(
-                                        ui,
-                                        id.with((index, "type")),
-                                        &mut descriptor.value_type,
-                                    );
-                                });
-                                item |= draw_chimp_list(
-                                    ui,
-                                    id.with((index, "containers")),
-                                    "Containers",
-                                    &mut descriptor.container_types,
-                                    Some(chimp_hw::PropertyBagContainerType::None),
-                                    |ui, container, value| {
-                                        draw_chimp_property_bag_container(
-                                            ui,
-                                            id.with((index, container)),
-                                            value,
-                                        )
-                                    },
-                                );
-                                item
-                            },
-                        );
+                    // The descriptors are the schema the values below are
+                    // read with, so they are shown as read, not edited: a
+                    // changed type or a descriptor added or removed would
+                    // write values the reader then parses another way.
+                    if let Some(descriptors) = &value.descriptors {
+                        ui.label(format!("Descriptors ({})", descriptors.len()))
+                            .on_hover_text("Decide the shape of the values below, so they are kept as they were read.");
+                        for descriptor in descriptors {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}: {:?}{}",
+                                    descriptor.name,
+                                    descriptor.value_type,
+                                    if descriptor.container_types.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" in {:?}", descriptor.container_types)
+                                    }
+                                ))
+                                .color(subtle_dark()),
+                            );
+                        }
                     }
+                    let mut inner = false;
                     if let Some(values) = &mut value.values {
                         inner |= draw_chimp_property_block(ui, values, "", names, types, depth + 1);
                     }
@@ -2766,18 +2695,53 @@ mod tests {
         assert!(level.cooked);
         assert_eq!(level.overrides, [(0, 0)]);
 
+        // A face asset of 0 carries an inline face, which edits in place but
+        // is not added or removed apart from the asset that decides it.
         let mut lone = open(H::FontData(chimp_hw::FontData {
+            font_face_asset: 0,
+            inline_face: Some(chimp_hw::InlineFontFace {
+                filename: Default::default(),
+                hinting: 0,
+                loading_policy: 0,
+            }),
+            sub_face_index: 0,
+        }));
+        assert!(lone.shows("Filename"));
+        assert!(!lone.click("Inline face"), "a label, not a toggle");
+        let mut font = chimp_hw::FontData {
             font_face_asset: 0,
             inline_face: None,
             sub_face_index: 0,
+        };
+        set_chimp_font_face_asset(&mut font, 7);
+        assert!(font.inline_face.is_none(), "an asset reads no inline face");
+        set_chimp_font_face_asset(&mut font, 0);
+        assert!(font.inline_face.is_some(), "asset 0 reads one");
+
+        // Only a cooked Nanite override carries a material: the two move
+        // together, so the writer never meets one without the other.
+        let mut lone = open(H::MaterialOverrideNanite(chimp_hw::MaterialOverrideNanite {
+            cooked: false,
+            override_material: None,
+            properties: Default::default(),
         }));
-        assert!(!lone.shows("Filename"));
-        assert!(lone.click("Inline face"));
-        assert!(lone.shows("Filename"));
-        let PropValue::HandWritten(H::FontData(font)) = &lone.value else {
+        assert!(!lone.shows("Cooked"));
+        assert!(lone.click("Override material (cooked)"));
+        let PropValue::HandWritten(H::MaterialOverrideNanite(nanite)) = &lone.value else {
             unreachable!()
         };
-        assert!(font.inline_face.is_some());
+        assert!(nanite.cooked);
+        assert_eq!(nanite.override_material, Some(0));
+
+        // A custom date style (5) on a date-and-time text (9) reads a
+        // pattern, and any other style or kind reads none.
+        let mut pattern = None;
+        settle_chimp_date_pattern(9, 5, &mut pattern);
+        assert!(pattern.is_some());
+        settle_chimp_date_pattern(9, 2, &mut pattern);
+        assert!(pattern.is_none());
+        settle_chimp_date_pattern(7, 5, &mut pattern);
+        assert!(pattern.is_none());
 
         let mut lone = open(H::MaterialLayersTree(chimp_hw::MaterialLayersTree {
             nodes: vec![[1, 2, 3, 4]],

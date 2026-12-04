@@ -522,7 +522,7 @@ impl Baboon {
     ///
     /// Whatever is already in the box wins, then the kit for the profile the
     /// dialog is currently set to import from. Only then anything else — and
-    /// that last case is sorted, because `editing_kit_paths` is a `HashMap` and
+    /// that last case is sorted, because the configured kits come from a map and
     /// a picker that opens somewhere different each time is worse than one that
     /// opens somewhere merely unhelpful.
     fn import_picker_directory(&self) -> Option<PathBuf> {
@@ -539,25 +539,20 @@ impl Baboon {
                 return Some(start);
             }
         }
-        if let Some(root) = self
-            .model.prefs
-            .editing_kit_paths
-            .get(&dialog.source_game)
-            .map(|root| import_tags_root(root))
+        let configured = crate::app::kits::configured_kit_roots(&self.model.prefs);
+        if let Some(root) = configured
+            .iter()
+            .find(|(game, _)| *game == dialog.source_game)
+            .map(|(_, root)| import_tags_root(root))
             .filter(|root| root.is_dir())
         {
             return Some(root);
         }
-        let mut others = self
-            .model.prefs
-            .editing_kit_paths
-            .iter()
-            .filter(|(game, _)| *game != &dialog.target_game)
-            .map(|(game, root)| (game.clone(), import_tags_root(root)))
-            .filter(|(_, root)| root.is_dir())
-            .collect::<Vec<_>>();
-        others.sort();
-        others.into_iter().next().map(|(_, root)| root)
+        configured
+            .into_iter()
+            .filter(|(game, _)| *game != dialog.target_game)
+            .map(|(_, root)| import_tags_root(&root))
+            .find(|root| root.is_dir())
     }
 
     pub(in crate::app) fn set_import_source(&mut self, path: PathBuf, ctx: &egui::Context) {
@@ -590,12 +585,7 @@ impl Baboon {
             }
             return;
         }
-        let kit_roots = self
-            .model.prefs
-            .editing_kit_paths
-            .iter()
-            .map(|(game, root)| (game.clone(), root.clone()))
-            .collect::<Vec<_>>();
+        let kit_roots = crate::app::kits::configured_kit_roots(&self.model.prefs);
         let tags_roots = known_tags_roots(&self.model);
         // What Include These converted for this window, to see whether any
         // of it has been saved since.

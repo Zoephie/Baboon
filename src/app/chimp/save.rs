@@ -258,7 +258,7 @@ impl Baboon {
                             .parent()
                             .map_or(Ok(()), fs::create_dir_all)
                             .map_err(|error| error.to_string())
-                            .and_then(|()| build_chimp_mod(&world, &rebuilt, &temporary));
+                            .and_then(|()| build_chimp_mod(&world, &rebuilt, &temporary, &output));
                         WorkerMessage::ChimpModBuilt {
                             kit,
                             output,
@@ -608,8 +608,9 @@ fn build_chimp_mod(
     world: &World,
     rebuilt: &[ChimpRebuilt],
     temporary: &Path,
+    output: &Path,
 ) -> Result<(), String> {
-    let overrides: Vec<PackageOverride<'_>> = rebuilt
+    let mut overrides: Vec<PackageOverride<'_>> = rebuilt
         .iter()
         .map(|package| PackageOverride {
             archive: &world.archives()[package.provider.container],
@@ -618,6 +619,7 @@ fn build_chimp_mod(
             store: package.store.clone(),
         })
         .collect();
+    overrides.extend(carried_chimp_packages(world, rebuilt, output)?);
     write_package_mod_container(&overrides, temporary).map_err(|error| error.to_string())?;
     drop(overrides);
     let archive = blam_tags::iostore::IoStoreArchive::open(temporary)
@@ -645,6 +647,80 @@ fn build_chimp_mod(
         }
     }
     Ok(())
+}
+
+/// The mounted container a mod export would replace, by its `.utoc` path.
+fn mounted_chimp_container(world: &World, output: &Path) -> Option<usize> {
+    let wanted = crate::core::tag_key::path_identity(output);
+    world
+        .containers()
+        .iter()
+        .position(|container| crate::core::tag_key::path_identity(&container.path) == wanted)
+}
+
+/// The packages of the mounted mod at `output` that this export does not
+/// rebuild, carried forward as they are.
+///
+/// Installing the new container swaps out the whole old one, so without
+/// these every package an earlier export saved there, and not edited since,
+/// would silently go back to the game's. A Chimp mod holds only packages;
+/// a container at that path holding anything else (a tag mod's bulk data)
+/// cannot be carried this way, so the export is refused rather than let it
+/// drop those files.
+fn carried_chimp_packages<'a>(
+    world: &'a World,
+    rebuilt: &[ChimpRebuilt],
+    output: &Path,
+) -> Result<Vec<PackageOverride<'a>>, String> {
+    let Some(index) = mounted_chimp_container(world, output) else {
+        return Ok(Vec::new());
+    };
+    let old = &world.archives()[index];
+    // Rebuilt packages land on their own chunk ids, wherever they were read
+    // from; any of those in the old mod is replaced, not carried.
+    let replaced: std::collections::HashSet<_> = rebuilt
+        .iter()
+        .filter_map(|package| {
+            world.archives()[package.provider.container]
+                .chunk_id_for(&package.provider.entry_path)
+                .ok()
+        })
+        .collect();
+    let mut kept = Vec::new();
+    let mut other = Vec::new();
+    for entry in old.entries() {
+        if entry.path.to_ascii_lowercase().ends_with(".uasset") {
+            let id = old.chunk_id_for(&entry.path).map_err(|error| error.to_string())?;
+            if !replaced.contains(&id) {
+                kept.push(entry.path.as_str());
+            }
+        } else {
+            other.push(entry.path.as_str());
+        }
+    }
+    if !other.is_empty() {
+        return Err(format!(
+            "{} holds files a Chimp export cannot carry over ({}{}); choose another name so \
+             they are not lost",
+            output.display(),
+            other.iter().take(3).copied().collect::<Vec<_>>().join(", "),
+            if other.len() > 3 { ", …" } else { "" }
+        ));
+    }
+    let stores = blam_tags::iostore::container::writer::package_store_entries(old, &kept)
+        .map_err(|error| format!("Could not read {}: {error}", output.display()))?;
+    kept.into_iter()
+        .zip(stores)
+        .map(|(uasset_path, store)| {
+            let bytes = old.read(uasset_path).map_err(|error| {
+                format!("Could not read {uasset_path} from {}: {error}", output.display())
+            })?;
+            let store = store.ok_or_else(|| {
+                format!("{} lists no store entry for {uasset_path}", output.display())
+            })?;
+            Ok(PackageOverride { archive: old, uasset_path, bytes, store })
+        })
+        .collect()
 }
 
 /// Overwrite the rebuilt packages inside their own source containers,
@@ -792,15 +868,10 @@ impl Dialog for ChimpDiscardPrompt {
 }
 
 /// The packages a mounted mod container at `output` provides that are not
-/// among `keeping`, sorted. Exporting over it writes only the packages that
-/// are modified now, so these are the ones the replacement drops.
-fn chimp_mod_packages_dropped(world: &World, output: &Path, keeping: &[String]) -> Vec<String> {
-    let output = crate::core::tag_key::key_identity(&output.to_string_lossy());
-    let Some(container) = world
-        .containers()
-        .iter()
-        .position(|container| crate::core::tag_key::key_identity(&container.path.to_string_lossy()) == output)
-    else {
+/// among `keeping`, sorted: the ones exporting over it carries forward
+/// unchanged (`carried_chimp_packages`), as the save window says.
+fn chimp_mod_packages_carried(world: &World, output: &Path, keeping: &[String]) -> Vec<String> {
+    let Some(container) = mounted_chimp_container(world, output) else {
         return Vec::new();
     };
     let mut dropped: Vec<String> = world
@@ -955,10 +1026,11 @@ impl Dialog for ChimpSaveDialog {
                                 chimp_error_text(),
                                 format!("This will replace: {}", existing.join(", ")),
                             );
-                            // The new container holds only what is modified
-                            // now, so whatever else the old one held is gone.
+                            // What else the old one held goes into the new
+                            // one as it is; said, so the replace is not a
+                            // surprise either way.
                             if let ChimpMount::Ready(world) = &model.kits[kit_index].chimp.mount {
-                                let dropped = chimp_mod_packages_dropped(
+                                let dropped = chimp_mod_packages_carried(
                                     world,
                                     &dialog.folder.join(format!("{stem}.utoc")),
                                     &dirty_packages,
@@ -969,7 +1041,7 @@ impl Dialog for ChimpSaveDialog {
                                     ui.colored_label(
                                         chimp_error_text(),
                                         format!(
-                                            "It also holds {} package(s) not modified now, which it will no longer carry: {}{}",
+                                            "It also holds {} package(s) not modified now, which are carried into the new one unchanged: {}{}",
                                             dropped.len(),
                                             shown.join(", "),
                                             if more > 0 { format!(", and {more} more") } else { String::new() }
@@ -1324,11 +1396,23 @@ mod tests {
         assert_eq!(world.package(THING).unwrap().providers.len(), 2);
         assert_eq!(count(&load_chimp_document(&world, THING).unwrap()), 42);
         assert_eq!(count(&install.document(THING)), 7, "the game is untouched");
-        // A second export over this mod, of some other package, would drop
-        // the one it holds now; one that saves it again drops nothing.
+        // A second export over this mod, of some other package, carries the
+        // one it holds now; one that saves it again carries nothing.
         let mounted_mod = layered.join("ChimpMod_P.utoc");
-        assert_eq!(chimp_mod_packages_dropped(&world, &mounted_mod, &[]), [THING]);
-        assert!(chimp_mod_packages_dropped(&world, &mounted_mod, &[THING.to_owned()]).is_empty());
+        assert_eq!(chimp_mod_packages_carried(&world, &mounted_mod, &[]), [THING]);
+        assert!(chimp_mod_packages_carried(&world, &mounted_mod, &[THING.to_owned()]).is_empty());
+        // And it is carried: a new mod built over this one, rebuilding
+        // nothing, still holds the saved package exactly.
+        let second = layered.join("staging").join("ChimpMod_P.utoc");
+        fs::create_dir_all(second.parent().unwrap()).unwrap();
+        build_chimp_mod(&world, &[], &second, &mounted_mod).unwrap();
+        let carried = blam_tags::iostore::IoStoreArchive::open(&second).unwrap();
+        assert_eq!(
+            carried.read_chunk(carried.find_chunk(&chunk).unwrap()).unwrap(),
+            rebuilt,
+            "the earlier export's package survives the second export"
+        );
+        drop(carried);
         drop(world);
         let _ = fs::remove_dir_all(&layered);
         let _ = fs::remove_dir_all(&staging);

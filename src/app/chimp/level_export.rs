@@ -821,10 +821,10 @@ fn load_prototype(
     let (document, mesh) = load_chimp_package(world, package)
         .and_then(|document| decode_mesh(world, &document, detail).map(|mesh| (document, mesh)))
         .ok()?;
-    // The mesh's own material, resolved the same way the material list written
-    // into a single-mesh export is.
+    // The mesh's first material slot, resolved the same way the material list
+    // written into a single-mesh export is.
     let material = prim_name(
-        &chimp_material_names(&document.header)
+        &chimp_mesh_material_names(&document, ChimpMeshKind::Static)
             .into_iter()
             .next()
             .unwrap_or_else(|| leaf.to_owned()),

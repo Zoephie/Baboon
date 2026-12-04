@@ -307,6 +307,70 @@ pub(super) fn is_chimp_material_package(path: &str) -> bool {
     leaf.starts_with("MI_") || leaf.starts_with("M_")
 }
 
+/// A mesh's material names in its own slot order, which is what a section's
+/// material index counts in (`Materials` on a SkeletalMesh, `StaticMaterials`
+/// on a StaticMesh). Each slot's material is named by its package's leaf, or
+/// by the export it names in this package; a slot with no material keeps its
+/// slot name. A mesh whose slots can't be read falls back to the materials the
+/// package imports, which are in package-id order rather than slot order.
+pub(super) fn chimp_mesh_material_names(document: &ChimpPackage, kind: ChimpMeshKind) -> Vec<String> {
+    let class = match kind {
+        ChimpMeshKind::Skeletal => "SkeletalMesh",
+        ChimpMeshKind::Static => "StaticMesh",
+    };
+    let slots = document
+        .exports
+        .iter()
+        .find(|export| export.class.as_deref() == Some(class))
+        .and_then(|export| export.decoded.as_ref().ok())
+        .and_then(|decoded| match &decoded.block {
+            ExportBlock::Reflected(block) => Some(blam_tags::iostore::asset::mesh_sync::material_slots_of(
+                block,
+                kind == ChimpMeshKind::Skeletal,
+            )),
+            _ => None,
+        })
+        .unwrap_or_default();
+    if slots.is_empty() {
+        return chimp_material_names(&document.header);
+    }
+    let imports = read_import_slots(&document.header).unwrap_or_default();
+    chimp_slot_material_names(&slots, &imports, &document.exports)
+}
+
+/// The material each slot names, in slot order: an import by its package's
+/// leaf, an export by its object name, and otherwise the slot's own name.
+fn chimp_slot_material_names(
+    slots: &[blam_tags::iostore::asset::mesh_sync::MaterialSlot],
+    imports: &[ImportSlot],
+    exports: &[ChimpExport],
+) -> Vec<String> {
+    slots
+        .iter()
+        .enumerate()
+        .map(|(index, slot)| {
+            let material = if slot.material_object < 0 {
+                import_slot_of(slot.material_object)
+                    .and_then(|at| imports.get(at))
+                    .and_then(|import| match import {
+                        ImportSlot::Package(target) => {
+                            Some(target.package.rsplit('/').next().unwrap_or(&target.package).to_owned())
+                        }
+                        _ => None,
+                    })
+            } else {
+                usize::try_from(slot.material_object - 1)
+                    .ok()
+                    .and_then(|at| exports.get(at))
+                    .map(|export| export.object.clone())
+            };
+            material
+                .or_else(|| (!slot.slot_name.is_empty()).then(|| slot.slot_name.clone()))
+                .unwrap_or_else(|| format!("material_{index}"))
+        })
+        .collect()
+}
+
 pub(super) fn chimp_material_names(header: &FZenPackageHeader) -> Vec<String> {
     header
         .imported_package_names
@@ -1178,6 +1242,31 @@ fn chimp_value_json(value: &PropValue) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A section's material index counts in the mesh's own slots, so the
+    /// table is in slot order: two slots on one material both name it, and a
+    /// material the package lists first by package id still lands in its slot.
+    #[test]
+    fn a_mesh_names_its_materials_in_its_own_slot_order() {
+        use blam_tags::iostore::asset::mesh_sync::MaterialSlot;
+        let import = |package: &str| ImportSlot::Package(ImportTarget { package: package.to_owned(), object_hash: 0 });
+        // The import map in package-id order: the visor before the body.
+        let imports = [import("/Game/Elite/MI_Elite_Visor"), import("/Game/Elite/MI_Elite_Body"), ImportSlot::Null];
+        let exports = [ChimpExport { object: "M_Local".to_owned(), class: None, decoded: Err(String::new()) }];
+        let slot = |slot_name: &str, material_object: i32| MaterialSlot { slot_name: slot_name.to_owned(), material_object };
+        let slots = [
+            slot("body", -2),
+            slot("visor", -1),
+            slot("body_again", -2),
+            slot("local", 1),
+            slot("empty", 0),
+            slot("", 0),
+        ];
+        assert_eq!(
+            chimp_slot_material_names(&slots, &imports, &exports),
+            ["MI_Elite_Body", "MI_Elite_Visor", "MI_Elite_Body", "M_Local", "empty", "material_5"]
+        );
+    }
 
     #[test]
     fn a_static_arrays_slots_and_shadowed_names_each_keep_their_json_value() {

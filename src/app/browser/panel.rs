@@ -152,17 +152,18 @@ impl Baboon {
                             kit_status = Some(format!("Could not load folder tab: {error}"));
                         }
                     }
-                    pane.group_tree = TagTree::default();
                 } else {
                     let entries = source.full_entry_set();
                     pane.tree = crate::core::source::build_tree_beneath(entries, &pane.rel_path);
-                    pane.group_tree =
-                        crate::core::source::build_group_tree_beneath(entries, &pane.rel_path);
                 }
             } else {
                 pane.tree = TagTree::default();
-                pane.group_tree = TagTree::default();
             }
+            // The Groups tree is built lazily by the draw, keyed on
+            // `group_tree_for`; clearing both together makes that draw rebuild
+            // it, and panes that never show Groups never pay for it.
+            pane.group_tree = TagTree::default();
+            pane.group_tree_for = None;
             pane.filter_cache = FilterCache::default();
             pane.cached_generation = generation;
             pane.cached_source_len = source_len;

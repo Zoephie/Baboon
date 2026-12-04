@@ -1065,6 +1065,10 @@ pub(in crate::app) struct BulkRenameDialog {
     items: Vec<RenameItem>,
     occupied: HashSet<String>,
     options: RenameOptions,
+    /// The preview rows and the options they were built from. Each frame
+    /// reuses them until the options or the occupied names change, so a
+    /// selection of thousands of tags is not renamed again every frame.
+    preview_cache: Option<(RenameOptions, std::sync::Arc<Vec<PreviewRow>>)>,
     references: Option<RenameReferences>,
     references_revision: Option<(u64, bool)>,
     /// Scripts that name the selected tags, checked once in the background.
@@ -1073,6 +1077,18 @@ pub(in crate::app) struct BulkRenameDialog {
     focus: bool,
 }
 impl BulkRenameDialog {
+    /// The preview for the current options, built again only when they (or
+    /// the occupied names, which clear the cache) have changed.
+    fn preview_rows(&mut self) -> std::sync::Arc<Vec<PreviewRow>> {
+        if let Some((options, rows)) = &self.preview_cache
+            && *options == self.options
+        {
+            return rows.clone();
+        }
+        let rows = std::sync::Arc::new(preview(&self.items, &self.options, &self.occupied));
+        self.preview_cache = Some((self.options.clone(), rows.clone()));
+        rows
+    }
     /// Index refreshes advance generation without replacing the editing kit.
     /// Stay attached to its stable identity, root and engine; apply revalidates
     /// the selected paths and reference index before changing any files.
@@ -1120,7 +1136,7 @@ impl Dialog for BulkRenameDialog {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
         let mut open = true;
         let previous_options = self.options.clone();
-        let rows = preview(&self.items, &self.options, &self.occupied);
+        let rows = self.preview_rows();
         let changes = rows
             .iter()
             .filter(|row| row.changed && row.error.is_none())
@@ -1155,7 +1171,7 @@ impl Dialog for BulkRenameDialog {
         }
         // Every tag in the selection could get a new path. The new names are
         // still being typed, so the rows say how many paths each script has.
-        let selected: Vec<PathBuf> = self.items.iter().map(|item| item.path.clone()).collect();
+        let items = &self.items;
         let scripts = if kit_index.is_some() {
             crate::app::tag_ops::script_fixes::ScriptCheck::rows_for(
                 &mut self.scripts,
@@ -1165,7 +1181,7 @@ impl Dialog for BulkRenameDialog {
                     crate::core::script_paths::ScriptChanges::renaming(entries.iter().filter_map(
                         |entry| match &entry.location {
                             TagEntryLocation::LooseFile(path)
-                                if selected.iter().any(|item| path.starts_with(item)) =>
+                                if items.iter().any(|item| path.starts_with(&item.path)) =>
                             {
                                 Some((entry.display_path.as_str(), None))
                             }
@@ -1500,6 +1516,7 @@ impl Baboon {
                 items,
                 occupied,
                 options: RenameOptions::default(),
+                preview_cache: None,
                 references: None,
                 scripts: None,
                 references_revision: None,
@@ -1611,6 +1628,7 @@ impl Baboon {
             if let Some(dialog) = self.dialogs.get_mut::<BulkRenameDialog>() {
                 if let Ok(occupied) = occupied_names(&dialog.items) {
                     dialog.occupied = occupied;
+                    dialog.preview_cache = None;
                 }
                 dialog.error = Some(error);
             } else {
@@ -1647,6 +1665,7 @@ impl BulkRenameDialog {
             items,
             occupied: HashSet::new(),
             options: RenameOptions::default(),
+            preview_cache: None,
             references: None,
             scripts: None,
             references_revision: None,
@@ -1725,6 +1744,27 @@ mod tests {
             group_tag: None,
             path,
         }
+    }
+    #[test]
+    fn the_preview_is_built_again_only_when_the_options_or_occupied_names_change() {
+        let mut dialog = BulkRenameDialog::for_smoke(app().model.kit_stamp());
+        let first = dialog.preview_rows();
+        let again = dialog.preview_rows();
+        assert!(
+            std::sync::Arc::ptr_eq(&first, &again),
+            "unchanged options reuse the rows of the last frame"
+        );
+        dialog.options.replacement = "old_{name}".into();
+        let renamed = dialog.preview_rows();
+        assert!(!std::sync::Arc::ptr_eq(&first, &renamed));
+        assert!(renamed.iter().all(|row| row.changed && row.error.is_none()));
+        assert!(renamed[0].target.ends_with("old_rifle.model"));
+        // A refreshed occupied set clears the cache, so a name taken since
+        // the dialog opened is refused on the next frame.
+        dialog.occupied = HashSet::from([path_key(Path::new("tags").join("old_rifle.model").as_path())]);
+        dialog.preview_cache = None;
+        let refused = dialog.preview_rows();
+        assert!(refused[0].error.is_some());
     }
     #[test]
     fn shared_stems_keep_extensions_and_parent_folders() {
@@ -1962,6 +2002,7 @@ mod tests {
         let context = folder_merge_ops::MergeContext {
             recovery: Err("Rename must not overwrite anything".into()),
             control: Arc::new(crate::app::tag_ops::folder_merge_review::MergeControl::default()),
+            data: None,
         };
         folder_merge_ops::run_renames(
             kit.root.clone(),
