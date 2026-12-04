@@ -12,6 +12,9 @@ pub(in crate::app) struct DeleteFolderConfirm {
 }
 
 pub(in crate::app) struct DeletedFolder {
+    /// The tags folder the job deleted from, so the cleanup lands on the kit
+    /// that still has it loaded, not merely the one with the same id.
+    root: PathBuf,
     relative: PathBuf,
     keys: HashSet<String>,
     destination: PathBuf,
@@ -187,7 +190,15 @@ impl Baboon {
             Ok(done) => done,
             Err(error) => { self.model.status = error; return; }
         };
-        if let Some(index) = self.model.resolve_stamp(stamp) {
+        // By kit id and tags folder, not by generation: the folder is already
+        // gone from disk, and anything that moved the generation while the job
+        // ran (an index refresh, a reference jump, closing a missing tab) used
+        // to skip the whole cleanup, leaving the deleted tags open and saveable
+        // -- saving one recreated the folder. A kit that reloaded a different
+        // folder under the same id is still left alone.
+        let kit = self.model.kit_index(stamp.kit)
+            .filter(|&index| self.model.loaded_tags_root_for(index).as_deref() == Some(done.root.as_path()));
+        if let Some(index) = kit {
             let tabs: HashSet<_> = self.model.kits[index].parsed_tags.keys().chain(self.model.kits[index].open_tabs.iter())
                 .filter(|key| done.keys.contains(*key)).cloned()
                 .chain(self.views[stamp.kit].browser.folder_browsers.iter()
@@ -254,7 +265,7 @@ fn delete_folder(confirm: DeleteFolderConfirm, game: Option<GameId>, names: TagN
         }
         Ok(())
     })().err().map(|error| format!("Could not update the saved index: {error}")));
-    Ok(DeletedFolder { relative: confirm.relative, keys, destination, warning })
+    Ok(DeletedFolder { root: confirm.root, relative: confirm.relative, keys, destination, warning })
 }
 
 fn move_folder_to_trash(root: &Path, relative: &Path, destination: &Path,
@@ -365,7 +376,7 @@ mod tests {
         assert!(destination.join("sub/collision.collision_model").exists());
         assert!(!kit.root.join("doomed").exists());
         app.handle_folder_delete_finished(stamp, Ok(DeletedFolder {
-            relative: "doomed".into(), keys, destination, warning: None,
+            root: kit.root.clone(), relative: "doomed".into(), keys, destination, warning: None,
         }), &ctx());
         assert!(!app.model.kits[0].parsed_tags.contains_key(&internal));
         assert!(app.model.kits[0].parsed_tags.contains_key(&outside));
@@ -375,6 +386,37 @@ mod tests {
         assert!(!source.tree.children.iter().any(|node| node.rel_path == Path::new("doomed")));
         assert!(!source.reverse_dependencies.as_ref().unwrap().contains_tag(&internal));
         assert!(source.reverse_dependencies.as_ref().unwrap().contains_tag(&outside));
+    }
+
+    /// The cleanup runs on the kit the folder was deleted from even when its
+    /// generation moved during the job, and not on a kit that has since loaded
+    /// another tags folder under the same id.
+    #[test]
+    fn a_finished_delete_cleans_up_after_a_generation_bump_but_not_another_folder() {
+        for (root_moved, cleaned) in [(false, true), (true, false)] {
+            let kit = fixture();
+            let mut app = app();
+            kit.install_indexed(&mut app);
+            let internal = kit.open(&mut app, "doomed/internal.model");
+            app.open_delete_folder("doomed".into(), ctx());
+            let confirm = app.dialogs.close::<DeleteFolderConfirm>().unwrap();
+            let keys = confirm.entries.iter().map(|entry| entry.key.clone()).collect();
+            let stamp = app.model.kit_stamp();
+            let destination = kit.root.parent().unwrap().join("recovery/doomed");
+            let (tx, _rx) = mpsc::channel();
+            move_folder_to_trash(&kit.root, Path::new("doomed"), &destination, &tx).unwrap();
+            // An index refresh landing mid-job.
+            app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+            let root = if root_moved { kit.root.join("elsewhere") } else { kit.root.clone() };
+            app.handle_folder_delete_finished(stamp, Ok(DeletedFolder {
+                root, relative: "doomed".into(), keys, destination, warning: None,
+            }), &ctx());
+            assert_eq!(
+                !app.model.kits[0].parsed_tags.contains_key(&internal),
+                cleaned,
+                "root moved: {root_moved}"
+            );
+        }
     }
 
     #[test]
