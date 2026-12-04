@@ -11677,6 +11677,43 @@ mod tests {
         assert!(find.occurrences.len() > 3, "Replace's Find found {} match(es)", find.occurrences.len());
     }
 
+    /// A typed search waiting for a pause in typing belongs to Current Tag and
+    /// Open Tags; when Replace or All Tags takes over, it ends. Left waiting it
+    /// kept Find on "Searching…" for good -- Enter did nothing and the step arrows
+    /// stayed off -- until Find closed or went back to Current Tag.
+    #[test]
+    fn a_waiting_search_ends_when_replace_or_all_tags_takes_over() {
+        let mut h = Harness::new();
+        let tag = fixture::new_tag("scenario");
+        pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
+        fixture::open_document(&mut h.app, SCENARIO, tag);
+        settle(&mut h, 3);
+        let ctx = h.ctx.clone();
+        let waiting = |h: &mut Harness| {
+            h.app.search.find.close();
+            h.app.open_find();
+            settle(h, 2);
+            // As after a slow search: the next one waits for typing to pause.
+            h.app.search.find.slow_search = true;
+            h.frame(vec![egui::Event::Text("0".to_owned())]);
+            let now = h.ctx.input(|input| input.time);
+            let run = h.app.search.find.run.as_ref().expect("a search waiting for a pause");
+            assert!(run.start_at > now, "the search did not wait, so nothing below is tested");
+        };
+
+        waiting(&mut h);
+        h.app.set_find_mode(true, &ctx);
+        settle(&mut h, 2);
+        assert!(!h.app.search.find.busy(), "Replace left the waiting search running");
+
+        h.app.set_find_mode(false, &ctx);
+        waiting(&mut h);
+        h.app.search.find.within = crate::app::search::FindWithin::AllTags;
+        h.app.refresh_find(&ctx);
+        assert!(!h.app.search.find.busy(), "All Tags left the waiting search running");
+        assert!(!h.app.search.find.jump_on_results, "and its jump still pending");
+    }
+
     /// While Find's box holds text, the tag pane's scroll bar marks where
     /// its matches are, the active one in its own colour; not while Find
     /// filters the fields, nor once it closes.

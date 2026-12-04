@@ -724,6 +724,19 @@ impl Baboon {
     }
 
     fn refresh_find_results(&mut self, ctx: &egui::Context) {
+        // Only a Current Tag or Open Tags search runs over frames
+        // (`step_find_run`). When anything else answers this refresh -- Replace,
+        // a String Find, All Tags -- a run still waiting is for a search nobody
+        // is asking for, and left behind it kept Find on "Searching…" for good:
+        // `busy()` stayed true, Enter did nothing, the step arrows stayed off.
+        let find = &self.search.find;
+        let steps_over_frames = !find.replace_mode
+            && find.strings.is_none()
+            && find.within != FindWithin::AllTags;
+        if !steps_over_frames {
+            self.search.find.run = None;
+            self.search.find.jump_on_results = false;
+        }
         if let Some(context) = &self.search.find.string_context {
             if let Some(latest) = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(context.kit, &context.tag_key))) {
                 self.search.find.string_context = Some(latest);
