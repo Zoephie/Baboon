@@ -2581,7 +2581,7 @@ mod tests {
             let mut draw = |ui: &mut egui::Ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let types = ChimpTypes { usmap: &usmap, resolver };
-                    draw_chimp_sequence(ui, egui::Id::new("structs"), "Array", &mut values, Some(&element), &mut names, types, 0, true);
+                    draw_chimp_sequence(ui, egui::Id::unique("structs"), "Array", &mut values, Some(&element), &mut names, types, 0, true);
                 });
             };
             frames.frame(Vec::new(), &mut draw);
@@ -2612,7 +2612,7 @@ mod tests {
         let mut draw = |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 let types = ChimpTypes { usmap: &usmap, resolver: None };
-                draw_chimp_sequence(ui, egui::Id::new("enums"), "Array", &mut values, Some(&element), &mut names, types, 0, true);
+                draw_chimp_sequence(ui, egui::Id::unique("enums"), "Array", &mut values, Some(&element), &mut names, types, 0, true);
             });
         };
         frames.frame(Vec::new(), &mut draw);

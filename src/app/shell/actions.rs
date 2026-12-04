@@ -389,7 +389,7 @@ mod text_undo_tests {
             modifiers: egui::Modifiers::COMMAND,
         };
         let mut text = String::new();
-        let id = egui::Id::new("typing");
+        let id = egui::Id::unique("typing");
         let frame = |events: Vec<egui::Event>, focus: bool, text: &mut String| -> Vec<bool> {
             let mut undid = Vec::new();
             let _ = crate::app::run_ui_test(

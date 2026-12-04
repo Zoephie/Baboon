@@ -2534,7 +2534,6 @@ fn posing_with_the_armature_hidden_still_takes_a_joint() {
         });
         (rect, labelled)
     };
-    let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     let button = |pos, pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
