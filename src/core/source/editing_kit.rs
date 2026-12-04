@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::core::game::{GameId, game_for_kit_folder, game_for_saved_id};
+use std::fmt::Write as _;
 
 pub(crate) fn resolve_folder_root(
     selected_root: &Path,
@@ -149,7 +150,7 @@ fn folder_source_label(
         selected_label
     };
     if let Some(game) = game {
-        label.push_str(&format!(" ({game})"));
+        let _ = write!(label, " ({game})");
     }
     label
 }

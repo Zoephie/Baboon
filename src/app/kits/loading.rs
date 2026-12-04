@@ -1883,7 +1883,7 @@ mod tests {
         let utoc = dir.join("pakchunk0-Windows.utoc");
         std::fs::write(&utoc, b"").unwrap();
         let mut app = Baboon::for_test();
-        app.load_recent_folder(utoc.clone(), egui::Context::default());
+        app.load_recent_folder(utoc, egui::Context::default());
         let status = app.model.status.clone();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(status.starts_with("Mounting "), "{status}");

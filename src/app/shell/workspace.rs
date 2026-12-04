@@ -8,6 +8,7 @@ use crate::app::shell::frame::terminal_line_is_strong;
 use crate::app::shell::frame::terminal_line_color;
 use crate::app::kits::terminal::open_terminal_log;
 use crate::app::shell::frame::draw_index_progress_bar;
+use std::fmt::Write as _;
 
 /// How often a progress bar is redrawn while its job runs.
 const PROGRESS_REPAINT: std::time::Duration = std::time::Duration::from_millis(200);
@@ -636,10 +637,8 @@ pub(in crate::app) fn draw_status_bar(
                                      File > Save Baboon Project"
                                 .to_owned(),
                         };
-                        hover.push_str(&format!(
-                            "\nAutosaved to {}",
-                            project.recovery_path.display()
-                        ));
+                        let _ = write!(hover, "\nAutosaved to {}",
+                            project.recovery_path.display());
                         (format!("Project: {}", project.label()), hover)
                     });
                 if update.is_some() || project.is_some() {

@@ -55,7 +55,7 @@ impl ValueComboBox {
 
     /// Muted text at the right, before the arrow.
     pub(in crate::app) fn selected_note(mut self, note: &str) -> Self {
-        self.note = note.to_owned();
+        note.clone_into(&mut self.note);
         self
     }
 

@@ -9,6 +9,7 @@ use super::rules::Rule;
 use super::{BuiltIn, ThemeColors, Token};
 use eframe::egui::Color32;
 use std::path::{Path, PathBuf};
+use std::fmt::Write as _;
 
 /// The id a built-in's draft resolves under. Not a possible file name, so no
 /// theme file can have it.
@@ -378,18 +379,18 @@ pub(in crate::app) fn theme_id_for(name: &str) -> Option<String> {
 pub(in crate::app) fn file_text(file: &ThemeFile) -> String {
     let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
     let mut out = String::from("{\n  \"$schema\": \"./baboon-theme.schema.json\",\n");
-    out.push_str(&format!("  \"name\": {}", quote(&file.name)));
+    let _ = write!(out, "  \"name\": {}", quote(&file.name));
     if let Some(appearance) = file.appearance {
-        out.push_str(&format!(",\n  \"appearance\": \"{}\"", appearance.key()));
+        let _ = write!(out, ",\n  \"appearance\": \"{}\"", appearance.key());
     }
     if let Some(extends) = &file.extends {
-        out.push_str(&format!(",\n  \"extends\": {}", quote(extends)));
+        let _ = write!(out, ",\n  \"extends\": {}", quote(extends));
     }
     let object = |out: &mut String, key: &str, entries: &[(String, String)]| {
-        out.push_str(&format!(",\n  \"{key}\": {{"));
+        let _ = write!(out, ",\n  \"{key}\": {{");
         for (at, (name, value)) in entries.iter().enumerate() {
             let comma = if at + 1 < entries.len() { "," } else { "" };
-            out.push_str(&format!("\n    {}: {}{comma}", quote(name), quote(value)));
+            let _ = write!(out, "\n    {}: {}{comma}", quote(name), quote(value));
         }
         out.push_str(if entries.is_empty() { "}" } else { "\n  }" });
     };

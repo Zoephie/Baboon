@@ -8,6 +8,7 @@ use crate::app::kits::KitMut;
 use crate::app::tag_ops::rename_in_place::rekey_tag_in_kit;
 
 use std::time::Instant;
+use std::fmt::Write as _;
 
 impl Baboon {
     /// Applies `WorkerMessage::ExportFinished` to the application status.
@@ -131,22 +132,18 @@ impl Baboon {
                     format_byte_count(report.bytes as usize)
                 );
                 if report.skipped > 0 {
-                    message.push_str(&format!(
-                        "\n{} tag(s) skipped: only a mod provides them, so the game ships no copy \
+                    let _ = write!(message, "\n{} tag(s) skipped: only a mod provides them, so the game ships no copy \
                          to extract.",
-                        report.skipped
-                    ));
+                        report.skipped);
                 }
                 if report.failed > 0 {
-                    message.push_str(&format!("\n{} tag(s) failed:", report.failed));
+                    let _ = write!(message, "\n{} tag(s) failed:", report.failed);
                     for failure in &report.failures {
-                        message.push_str(&format!("\n  {failure}"));
+                        let _ = write!(message, "\n  {failure}");
                     }
                     if report.failed > report.failures.len() {
-                        message.push_str(&format!(
-                            "\n  ...and {} more",
-                            report.failed - report.failures.len()
-                        ));
+                        let _ = write!(message, "\n  ...and {} more",
+                            report.failed - report.failures.len());
                     }
                 }
                 self.model.status = if report.cancelled {
@@ -976,7 +973,7 @@ mod tests {
             entries: entries.clone().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: entries.clone(),
+            all_entries: entries,
             reverse_dependencies: Some(ReverseDependencyIndex::default()),
             initial_tag: None,
             key_hints: Default::default(),
@@ -1045,12 +1042,12 @@ mod tests {
                 game: Some(game),
                 definitions_root: PathBuf::new(),
             },
-            names: names.clone(),
+            names,
             game: None,
             entries: entries.clone().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: entries.clone(),
+            all_entries: entries,
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -1179,7 +1176,7 @@ mod tests {
                 game: Some(game),
                 definitions_root: PathBuf::new(),
             },
-            names: names.clone(),
+            names,
             game: Some(game),
             entries: entries.clone().into(),
             tree: TagTree::default(),
@@ -1225,12 +1222,12 @@ mod tests {
         assert_eq!(option, (true, true), "saving an option drops them");
     }
 
-    fn write_classic_ce_tag(path: &Path, group: &[u8; 4]) {
+    fn write_classic_ce_tag(path: &Path, group: [u8; 4]) {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
         let mut bytes = [0u8; 64];
-        bytes[36..40].copy_from_slice(group);
+        bytes[36..40].copy_from_slice(&group);
         bytes[60..64].copy_from_slice(b"blam");
         std::fs::write(path, bytes).unwrap();
     }
@@ -1239,14 +1236,14 @@ mod tests {
     fn save_as_registers_classic_ce_copy_in_loaded_folder() {
         let root = crate::core::test_kits::unique_temp_path("save-as-register-ce");
         let old_path = root.join("objects").join("old").join("old.gbxmodel");
-        write_classic_ce_tag(&old_path, b"mod2");
+        write_classic_ce_tag(&old_path, *b"mod2");
         std::fs::create_dir_all(root.join("objects")).unwrap();
 
         let names = TagNameIndex::default();
         let old_entry = loose_file_entry(&root, &old_path, &names)
             .unwrap()
             .expect("old CE tag should probe");
-        let entries = vec![old_entry.clone()];
+        let entries = vec![old_entry];
         let mut source = LoadedSourceData {
             label: "test".to_owned(),
             source: TagSource::LooseFolder {
@@ -1268,7 +1265,7 @@ mod tests {
         };
 
         let saved_path = root.join("saved").join("cyborg.gbxmodel");
-        write_classic_ce_tag(&saved_path, b"mod2");
+        write_classic_ce_tag(&saved_path, *b"mod2");
 
         let registered = register_saved_copy_in_loaded_source(&mut source, &saved_path).unwrap();
         // The key the folder scan gives the copy. The root is a temp folder,

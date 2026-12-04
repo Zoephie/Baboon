@@ -2,6 +2,7 @@
 //! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 
 use super::*;
+use std::fmt::Write as _;
 
 /// A tag-group icon: its name, which keys its texture, and its SVG.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -400,7 +401,7 @@ fn darken_hex_colors(svg: &str, backdrop: [u8; 3]) -> String {
             Some(value) => {
                 let color = [(value >> 16) as u8, (value >> 8) as u8, value as u8];
                 let [r, g, b] = readable_on(color, backdrop);
-                out.push_str(&format!("#{r:02x}{g:02x}{b:02x}"));
+                let _ = write!(out, "#{r:02x}{g:02x}{b:02x}");
                 rest = &rest[at + 7..];
             }
             None => {
@@ -503,8 +504,8 @@ mod tests {
 
     use super::*;
 
-    fn icon(fourcc: &[u8; 4], game: GameId) -> &'static str {
-        tag_icon(Some(u32::from_be_bytes(*fourcc)), Some(game)).name
+    fn icon(fourcc: [u8; 4], game: GameId) -> &'static str {
+        tag_icon(Some(u32::from_be_bytes(fourcc)), Some(game)).name
     }
 
     /// A FOURCC means a different group in some games, and each game's tag
@@ -512,22 +513,22 @@ mod tests {
     #[test]
     fn a_fourcc_takes_the_icon_of_its_group_in_that_game() {
         // Halo 2's chocolate mountain; Reach's, H4's and H2A's cheap light.
-        assert_eq!(icon(b"gldf", GameId::Halo2), "chocolate_mountain");
+        assert_eq!(icon(*b"gldf", GameId::Halo2), "chocolate_mountain");
         for game in [GameId::HaloReach, GameId::Halo4, GameId::Halo2Amp] {
-            assert_eq!(icon(b"gldf", game), "default_tag", "{game:?}");
+            assert_eq!(icon(*b"gldf", game), "default_tag", "{game:?}");
         }
         // Halo CE's meter shader; H2A's and H4's structure meta.
-        assert_eq!(icon(b"smet", GameId::HaloCe), "shader");
-        assert_eq!(icon(b"smet", GameId::Halo4), "default_tag");
-        assert_eq!(icon(b"smet", GameId::Halo2Amp), "default_tag");
+        assert_eq!(icon(*b"smet", GameId::HaloCe), "shader");
+        assert_eq!(icon(*b"smet", GameId::Halo4), "default_tag");
+        assert_eq!(icon(*b"smet", GameId::Halo2Amp), "default_tag");
         // Halo CE's `mode` is named `model` there; `hlmt` is `model` too.
-        assert_eq!(icon(b"mode", GameId::HaloCe), "render_model");
-        assert_eq!(icon(b"mode", GameId::HaloReach), "render_model");
-        assert_eq!(icon(b"hlmt", GameId::HaloReach), "model");
-        assert_eq!(icon(b"mod2", GameId::HaloCe), "render_model");
+        assert_eq!(icon(*b"mode", GameId::HaloCe), "render_model");
+        assert_eq!(icon(*b"mode", GameId::HaloReach), "render_model");
+        assert_eq!(icon(*b"hlmt", GameId::HaloReach), "model");
+        assert_eq!(icon(*b"mod2", GameId::HaloCe), "render_model");
         // A group a game doesn't have is nothing in it.
-        assert_eq!(icon(b"mod2", GameId::HaloReach), "default_tag");
-        assert_eq!(icon(b"actr", GameId::Halo3), "default_tag");
+        assert_eq!(icon(*b"mod2", GameId::HaloReach), "default_tag");
+        assert_eq!(icon(*b"actr", GameId::Halo3), "default_tag");
         // Without a game a FOURCC says nothing.
         assert_eq!(
             tag_icon(Some(u32::from_be_bytes(*b"bipd")), None).name,
@@ -566,7 +567,7 @@ mod tests {
         ] {
             for fourcc in fourccs {
                 assert_eq!(
-                    icon(fourcc, game),
+                    icon(**fourcc, game),
                     "shader",
                     "{game:?} {:?}",
                     String::from_utf8_lossy(*fourcc)
@@ -583,14 +584,14 @@ mod tests {
             (GameId::Halo3, b"vtsh"),
         ] {
             assert_eq!(
-                icon(fourcc, game),
+                icon(*fourcc, game),
                 "default_tag",
                 "{game:?} {:?}",
                 String::from_utf8_lossy(fourcc)
             );
         }
-        assert_eq!(icon(b"stem", GameId::Halo2), "shader_template");
-        assert_eq!(icon(b"spas", GameId::Halo2), "shader_pass");
+        assert_eq!(icon(*b"stem", GameId::Halo2), "shader_template");
+        assert_eq!(icon(*b"spas", GameId::Halo2), "shader_pass");
     }
 
     #[test]
@@ -604,7 +605,7 @@ mod tests {
             GameId::Halo2Amp,
             GameId::Halo4,
         ] {
-            assert_eq!(icon(b"hsc*", game), "scenario_hs_source_file", "{game:?}");
+            assert_eq!(icon(*b"hsc*", game), "scenario_hs_source_file", "{game:?}");
         }
     }
 
@@ -632,11 +633,11 @@ mod tests {
         }
         assert!(checked > 0);
         assert_eq!(
-            icon(b"hudg", GameId::HaloCe),
+            icon(*b"hudg", GameId::HaloCe),
             "hud_definition",
             "keep the dedicated HUD globals icon"
         );
-        assert_eq!(icon(b"bitm", GameId::Halo3), "bitmap");
+        assert_eq!(icon(*b"bitm", GameId::Halo3), "bitmap");
     }
 
     #[test]

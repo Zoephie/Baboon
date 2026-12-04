@@ -915,7 +915,7 @@ fn draw_kit_folder_input(ui: &mut Ui, draft: &mut CustomEditingKitDraft, folder:
                 let selected = input.trim().eq_ignore_ascii_case(name);
                 if ui.selectable_label(selected, name).clicked() {
                     changed = true;
-                    *input = name.clone();
+                    input.clone_from(name);
                     *auto = false;
                     ui_repaint_for_kit_draft(ui);
                 }
@@ -1377,7 +1377,7 @@ impl Baboon {
                     if source_changed {
                         kit.profile = None;
                     } else if let Some(identity) = &mut kit.profile {
-                        identity.name = profile.name.clone();
+                        identity.name.clone_from(&profile.name);
                     }
                 }
             }
@@ -2352,15 +2352,15 @@ impl ThemeChoice {
             ThemeChoice::System => {}
             ThemeChoice::Light => {
                 prefs.dark_mode = false;
-                prefs.light_theme = BuiltIn::Light.id().to_owned();
+                BuiltIn::Light.id().clone_into(&mut prefs.light_theme);
             }
             ThemeChoice::ClassicLight => {
                 prefs.dark_mode = false;
-                prefs.light_theme = BuiltIn::ClassicLight.id().to_owned();
+                BuiltIn::ClassicLight.id().clone_into(&mut prefs.light_theme);
             }
             ThemeChoice::Dark => {
                 prefs.dark_mode = true;
-                prefs.dark_theme = BuiltIn::Dark.id().to_owned();
+                BuiltIn::Dark.id().clone_into(&mut prefs.dark_theme);
             }
         }
     }
@@ -2467,7 +2467,7 @@ fn draw_theme_menu(
                         *hovered = Some(entry.id.clone());
                     }
                     if response.clicked() {
-                        *id = entry.id.clone();
+                        id.clone_from(&entry.id);
                     }
                 });
             }

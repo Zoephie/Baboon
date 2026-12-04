@@ -1623,7 +1623,7 @@ mod tests {
 
         assert_eq!(
             super::loose_entry_key_for_canonical_path(std::iter::once(&entry), &canonical),
-            Some(entry.key.clone())
+            Some(entry.key)
         );
         let _ = std::fs::remove_dir_all(root);
     }

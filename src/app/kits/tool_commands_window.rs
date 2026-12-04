@@ -418,7 +418,7 @@ fn draw_tool_command_arg(
                     if let Some(next) =
                         combo_scroll_next_index(current, arg.values.len(), delta)
                     {
-                        value = arg.values[next].clone();
+                        value.clone_from(&arg.values[next]);
                     }
                 }
             }

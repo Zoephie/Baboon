@@ -1200,9 +1200,9 @@ mod tests {
         crate::core::test_kits::unique_temp_path(name)
     }
 
-    fn write_fake_tag(path: &Path, group: &[u8; 4]) {
+    fn write_fake_tag(path: &Path, group: [u8; 4]) {
         let mut bytes = [0u8; 64];
-        let group_tag = u32::from_be_bytes(*group);
+        let group_tag = u32::from_be_bytes(group);
         bytes[48..52].copy_from_slice(&group_tag.to_le_bytes());
         bytes[60..64].copy_from_slice(b"MALB");
         fs::write(path, bytes).unwrap();
@@ -1220,7 +1220,7 @@ mod tests {
     fn scans_loose_folder_with_header_probe() {
         let root = temp_dir("scan");
         fs::create_dir_all(root.join("objects/characters")).unwrap();
-        write_fake_tag(&root.join("objects/characters/test.biped"), b"bipd");
+        write_fake_tag(&root.join("objects/characters/test.biped"), *b"bipd");
         fs::write(root.join("not_a_tag.txt"), b"hello").unwrap();
 
         let index = TagNameIndex::default();
@@ -1241,7 +1241,7 @@ mod tests {
             .join("characters")
             .join("brute")
             .join("brute.shader");
-        write_fake_tag(&path, b"shdr");
+        write_fake_tag(&path, *b"shdr");
 
         let names = TagNameIndex::default();
         let entry = loose_file_entry(&root, &path, &names)
@@ -1264,7 +1264,7 @@ mod tests {
         let root = temp_dir("disk_spelling");
         let folder = root.join("Levels").join("A10").join("Bitmaps");
         fs::create_dir_all(&folder).unwrap();
-        write_fake_tag(&folder.join("Armor.bitmap"), b"bitm");
+        write_fake_tag(&folder.join("Armor.bitmap"), *b"bitm");
         let names = TagNameIndex::default();
 
         // Only the listings are read, so this holds on a case-sensitive file
@@ -1305,9 +1305,9 @@ mod tests {
         }
     }
 
-    fn write_fake_tag_with_padding(path: &Path, group: &[u8; 4], padding: usize) {
+    fn write_fake_tag_with_padding(path: &Path, group: [u8; 4], padding: usize) {
         let mut bytes = vec![0u8; 64 + padding];
-        let group_tag = u32::from_be_bytes(*group);
+        let group_tag = u32::from_be_bytes(group);
         bytes[48..52].copy_from_slice(&group_tag.to_le_bytes());
         bytes[60..64].copy_from_slice(b"MALB");
         fs::write(path, bytes).unwrap();
@@ -1318,8 +1318,8 @@ mod tests {
         let root = temp_dir("index_refresh_unchanged");
         let game = unique_game("index_refresh_unchanged");
         fs::create_dir_all(root.join("objects")).unwrap();
-        write_fake_tag(&root.join("objects/a.model"), b"hlmt");
-        write_fake_tag(&root.join("objects/b.shader"), b"shdr");
+        write_fake_tag(&root.join("objects/a.model"), *b"hlmt");
+        write_fake_tag(&root.join("objects/b.shader"), *b"shdr");
         let names = TagNameIndex::default();
         let entries = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
         save_entry_index(&game, &root, &entries).unwrap();
@@ -1348,7 +1348,7 @@ mod tests {
         let game = unique_game("index_refresh_parallel");
         fs::create_dir_all(root.join("objects")).unwrap();
         for i in 0..400 {
-            write_fake_tag(&root.join(format!("objects/tag{i:03}.model")), b"hlmt");
+            write_fake_tag(&root.join(format!("objects/tag{i:03}.model")), *b"hlmt");
         }
         // Not tags: they must be walked, counted as seen, and left out.
         for i in 0..40 {
@@ -1380,8 +1380,8 @@ mod tests {
 
         // One file changes and one appears; the counts have to survive being
         // tallied by whichever worker happened to see them.
-        write_fake_tag(&root.join("objects/tag007.model"), b"bipd");
-        write_fake_tag(&root.join("objects/brand_new.weapon"), b"weap");
+        write_fake_tag(&root.join("objects/tag007.model"), *b"bipd");
+        write_fake_tag(&root.join("objects/brand_new.weapon"), *b"weap");
         let changed = refresh_entry_index(&game, &root, &names).unwrap();
 
         remove_test_index(&game);
@@ -1402,15 +1402,15 @@ mod tests {
         let changed = root.join("objects/a.model");
         let removed = root.join("objects/b.shader");
         let added = root.join("objects/c.biped");
-        write_fake_tag(&changed, b"hlmt");
-        write_fake_tag(&removed, b"shdr");
+        write_fake_tag(&changed, *b"hlmt");
+        write_fake_tag(&removed, *b"shdr");
         let names = TagNameIndex::default();
         let entries = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
         save_entry_index(&game, &root, &entries).unwrap();
 
-        write_fake_tag_with_padding(&changed, b"bipd", 1);
+        write_fake_tag_with_padding(&changed, *b"bipd", 1);
         fs::remove_file(&removed).unwrap();
-        write_fake_tag(&added, b"bipd");
+        write_fake_tag(&added, *b"bipd");
         let refresh = refresh_entry_index(&game, &root, &names).unwrap();
 
         remove_test_index(&game);
@@ -1434,7 +1434,7 @@ mod tests {
         let game = unique_game("legacy_index");
         fs::create_dir_all(root.join("objects")).unwrap();
         let path = root.join("objects/a.model");
-        write_fake_tag(&path, b"hlmt");
+        write_fake_tag(&path, *b"hlmt");
         let text = serde_json::to_string(&serde_json::json!({
             "root": root.display().to_string(),
             "entries": [{
@@ -1473,14 +1473,14 @@ mod tests {
         let rewrite_game = unique_game("index_upsert_rewrite");
         fs::create_dir_all(root.join("objects")).unwrap();
         fs::create_dir_all(root.join("saved")).unwrap();
-        write_fake_tag(&root.join("objects/a.model"), b"hlmt");
+        write_fake_tag(&root.join("objects/a.model"), *b"hlmt");
         let names = TagNameIndex::default();
         let before = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
         save_entry_index(&game, &root, &before).unwrap();
 
         // A new file, and an existing file rewritten under the same key.
-        write_fake_tag(&root.join("saved/b.shader"), b"shdr");
-        write_fake_tag_with_padding(&root.join("objects/a.model"), b"hlmt", 16);
+        write_fake_tag(&root.join("saved/b.shader"), *b"shdr");
+        write_fake_tag_with_padding(&root.join("objects/a.model"), *b"hlmt", 16);
         let after = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
         for entry in &after {
             assert!(upsert_entry_index_row(&game, &root, entry).unwrap());
@@ -1552,7 +1552,7 @@ mod tests {
         for rel in ["a/first.model", "b/nested/second.model", "b/nested/third.model", "unopened/last.model"] {
             let path = root.join(rel);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            write_fake_tag(&path, b"hlmt");
+            write_fake_tag(&path, *b"hlmt");
         }
         let mut source = loose_source(&root, None, Vec::new(), Vec::new());
         source.tree = build_folder_directory_tree(&root).unwrap();
@@ -1593,7 +1593,7 @@ mod tests {
         let check = unique_game("upsert_entry_check");
         fs::create_dir_all(root.join("objects")).unwrap();
         for name in ["a.model", "c.model"] {
-            write_fake_tag(&root.join("objects").join(name), b"hlmt");
+            write_fake_tag(&root.join("objects").join(name), *b"hlmt");
         }
         let names = TagNameIndex::default();
         let scanned = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
@@ -1607,8 +1607,8 @@ mod tests {
 
         // A new tag (sorted into the middle of the full list), a rewritten one
         // (replaced in place), and a deleted one.
-        write_fake_tag(&root.join("objects/B.model"), b"hlmt");
-        write_fake_tag_with_padding(&root.join("objects/c.model"), b"hlmt", 8);
+        write_fake_tag(&root.join("objects/B.model"), *b"hlmt");
+        write_fake_tag_with_padding(&root.join("objects/c.model"), *b"hlmt", 8);
         fs::remove_file(root.join("objects/a.model")).unwrap();
         let entry = |name: &str| {
             loose_file_entry(&root, &root.join("objects").join(name), &names)
@@ -1662,8 +1662,8 @@ mod tests {
     fn re_expanding_a_folder_does_not_duplicate_its_entries() {
         let root = temp_dir("reexpand");
         fs::create_dir_all(root.join("objects")).unwrap();
-        write_fake_tag(&root.join("objects/a.model"), b"hlmt");
-        write_fake_tag(&root.join("objects/b.model"), b"hlmt");
+        write_fake_tag(&root.join("objects/a.model"), *b"hlmt");
+        write_fake_tag(&root.join("objects/b.model"), *b"hlmt");
         let names = TagNameIndex::default();
         let mut entries = Vec::new();
         for _ in 0..2 {
@@ -1722,14 +1722,14 @@ mod tests {
         let root = temp_dir("unreadable_tag");
         let game = unique_game("unreadable_tag");
         fs::create_dir_all(root.join("objects")).unwrap();
-        write_fake_tag(&root.join("objects/a.model"), b"hlmt");
-        write_fake_tag(&root.join("objects/b.model"), b"hlmt");
+        write_fake_tag(&root.join("objects/a.model"), *b"hlmt");
+        write_fake_tag(&root.join("objects/b.model"), *b"hlmt");
         let names = TagNameIndex::default();
         let before = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
         save_entry_index(&game, &root, &before).unwrap();
         let locked = root.join("objects/b.model");
         // Rewritten, so the refresh has to read it, then made unreadable.
-        write_fake_tag_with_padding(&locked, b"hlmt", 4);
+        write_fake_tag_with_padding(&locked, *b"hlmt", 4);
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
 
         let scanned = scan_folder_subtree_entries(&root, Path::new(""), &names);
@@ -1754,7 +1754,7 @@ mod tests {
         let check = unique_game("refresh_changes_check");
         fs::create_dir_all(root.join("objects")).unwrap();
         for name in ["a.model", "b.model", "c.model"] {
-            write_fake_tag(&root.join("objects").join(name), b"hlmt");
+            write_fake_tag(&root.join("objects").join(name), *b"hlmt");
         }
         let names = TagNameIndex::default();
         let before = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
@@ -1768,9 +1768,9 @@ mod tests {
                 .clone()
         };
 
-        write_fake_tag_with_padding(&root.join("objects/b.model"), b"hlmt", 8);
+        write_fake_tag_with_padding(&root.join("objects/b.model"), *b"hlmt", 8);
         fs::remove_file(root.join("objects/c.model")).unwrap();
-        write_fake_tag(&root.join("objects/d.model"), b"hlmt");
+        write_fake_tag(&root.join("objects/d.model"), *b"hlmt");
         let refresh = refresh_entry_index(&game, &root, &names).unwrap();
         let mut touched: Vec<String> = refresh
             .touched
@@ -1814,7 +1814,7 @@ mod tests {
         let root = temp_dir("index_bad_row");
         let game = unique_game("index_bad_row");
         fs::create_dir_all(root.join("objects")).unwrap();
-        write_fake_tag(&root.join("objects/a.model"), b"hlmt");
+        write_fake_tag(&root.join("objects/a.model"), *b"hlmt");
         let names = TagNameIndex::default();
         let entries = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
         save_entry_index(&game, &root, &entries).unwrap();
@@ -1840,7 +1840,7 @@ mod tests {
         let root = temp_dir("index_upsert_absent");
         let game = unique_game("index_upsert_absent");
         fs::create_dir_all(root.join("objects")).unwrap();
-        write_fake_tag(&root.join("objects/a.model"), b"hlmt");
+        write_fake_tag(&root.join("objects/a.model"), *b"hlmt");
         let names = TagNameIndex::default();
         let entries = scan_folder_subtree_entries(&root, Path::new(""), &names).unwrap();
 
@@ -1862,8 +1862,8 @@ mod tests {
         let game = unique_game("sqlite_multi_root");
         fs::create_dir_all(root_a.join("objects")).unwrap();
         fs::create_dir_all(root_b.join("levels")).unwrap();
-        write_fake_tag(&root_a.join("objects/a.model"), b"hlmt");
-        write_fake_tag(&root_b.join("levels/b.scenario"), b"scnr");
+        write_fake_tag(&root_a.join("objects/a.model"), *b"hlmt");
+        write_fake_tag(&root_b.join("levels/b.scenario"), *b"scnr");
         let names = TagNameIndex::default();
         let entries_a = scan_folder_subtree_entries(&root_a, Path::new(""), &names).unwrap();
         let entries_b = scan_folder_subtree_entries(&root_b, Path::new(""), &names).unwrap();
@@ -1976,7 +1976,7 @@ mod tests {
     fn a_folder_of_other_tags_keeps_the_shared_names() {
         let root = temp_dir("not_halo5_folder");
         fs::create_dir_all(&root).unwrap();
-        write_fake_tag(&root.join("grunt.biped"), b"bipd");
+        write_fake_tag(&root.join("grunt.biped"), *b"bipd");
         let shared = TagNameIndex::load_from_definitions(&locate_definitions_root());
 
         let loaded = load_folder(root.clone(), &shared, &locate_definitions_root(), &[]).unwrap();
@@ -2029,15 +2029,15 @@ mod tests {
         fs::create_dir_all(ek_root.join("data/objects/vehicles")).unwrap();
         write_fake_tag(
             &ek_root.join("tags/objects/vehicles/warthog.model"),
-            b"hlmt",
+            *b"hlmt",
         );
         write_fake_tag(
             &ek_root.join("data/objects/vehicles/not_in_tags.model"),
-            b"hlmt",
+            *b"hlmt",
         );
 
         let loaded = load_folder(
-            ek_root.clone(),
+            ek_root,
             &TagNameIndex::default(),
             &root.join("definitions"),
             &[],
@@ -2062,8 +2062,8 @@ mod tests {
     fn lazy_folder_node_loads_only_direct_tag_files() {
         let root = temp_dir("lazy_node");
         fs::create_dir_all(root.join("objects/vehicles/child")).unwrap();
-        write_fake_tag(&root.join("objects/vehicles/warthog.model"), b"hlmt");
-        write_fake_tag(&root.join("objects/vehicles/child/child.model"), b"hlmt");
+        write_fake_tag(&root.join("objects/vehicles/warthog.model"), *b"hlmt");
+        write_fake_tag(&root.join("objects/vehicles/child/child.model"), *b"hlmt");
 
         let mut tree = build_folder_directory_tree(&root).unwrap();
         let mut entries = Vec::new();
@@ -2083,9 +2083,9 @@ mod tests {
         let root = temp_dir("subtree_export");
         fs::create_dir_all(root.join("objects/vehicles/child")).unwrap();
         fs::create_dir_all(root.join("objects/characters")).unwrap();
-        write_fake_tag(&root.join("objects/vehicles/warthog.model"), b"hlmt");
-        write_fake_tag(&root.join("objects/vehicles/child/child.model"), b"hlmt");
-        write_fake_tag(&root.join("objects/characters/spartan.model"), b"hlmt");
+        write_fake_tag(&root.join("objects/vehicles/warthog.model"), *b"hlmt");
+        write_fake_tag(&root.join("objects/vehicles/child/child.model"), *b"hlmt");
+        write_fake_tag(&root.join("objects/characters/spartan.model"), *b"hlmt");
 
         let entries = scan_folder_subtree_entries(
             &root,

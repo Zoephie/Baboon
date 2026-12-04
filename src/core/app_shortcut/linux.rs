@@ -18,7 +18,7 @@ fn groups(text: &str) -> Groups {
             .strip_prefix('[')
             .and_then(|name| name.strip_suffix(']'))
         {
-            section = name.to_owned();
+            name.clone_into(&mut section);
         } else if let Some((key, value)) = line.split_once('=') {
             result
                 .entry(section.clone())

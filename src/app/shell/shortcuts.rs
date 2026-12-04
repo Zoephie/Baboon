@@ -322,7 +322,7 @@ fn save_shortcut(
                 let local_key = local.key();
                 for entry in &mut order {
                     if entry == key {
-                        *entry = local_key.clone();
+                        entry.clone_from(&local_key);
                     }
                 }
                 copies.push((existing, local, order));
@@ -355,7 +355,7 @@ fn share_matching_shortcuts(prefs: &mut GuiPrefs, editing: Option<&str>, mut app
         })
         .or_else(|| prefs.app_shortcuts.iter().find(|existing| same_recent_path(&existing.path, &app.path)));
     if let Some(existing) = canonical {
-        app.id = existing.id.clone();
+        app.id.clone_from(&existing.id);
     }
     app.kit = None;
     let key = app.key();
@@ -367,7 +367,7 @@ fn share_matching_shortcuts(prefs: &mut GuiPrefs, editing: Option<&str>, mut app
         let mut seen = HashSet::new();
         for entry in order.iter_mut() {
             if merged.contains(entry) {
-                *entry = key.clone();
+                entry.clone_from(&key);
             }
         }
         order.retain(|entry| seen.insert(entry.clone()));
@@ -2025,7 +2025,7 @@ mod tests {
             path: PathBuf::from("app.exe"),
         };
         let key = app.key();
-        prefs.app_shortcuts.push(app.clone());
+        prefs.app_shortcuts.push(app);
         reorder_shortcut(&mut prefs, "kit-one", &key, "builtin:tag_test", false);
         remove_shortcut(&mut prefs, "kit-one", "builtin:sapien");
         assert!(!shortcut_keys(&prefs, "kit-one").contains(&"builtin:sapien".to_owned()));

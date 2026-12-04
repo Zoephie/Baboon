@@ -1705,7 +1705,7 @@ mod tests {
         let mut prefs = prefs_from_value(&json!({"blender_path": "C:/Tools/blender.exe"}));
         assert_eq!(prefs.app_shortcuts.len(), 1);
         let key = prefs.app_shortcuts[0].key();
-        prefs.shortcut_order = vec![key.clone(), "builtin:tag_test".to_owned()];
+        prefs.shortcut_order = vec![key, "builtin:tag_test".to_owned()];
         prefs.hidden_shortcuts.insert("builtin:sapien".to_owned());
         assert_eq!(stored(&prefs).shortcut_order, prefs.shortcut_order);
         assert_eq!(stored(&prefs).hidden_shortcuts, prefs.hidden_shortcuts);

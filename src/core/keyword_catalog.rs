@@ -319,7 +319,7 @@ impl KeywordCatalog {
                     if old_key != keyword_key(new) {
                         self.removed.push(old_key);
                     }
-                    self.entries[from].name = new.to_owned();
+                    new.clone_into(&mut self.entries[from].name);
                     self.dirty = true;
                 }
                 false

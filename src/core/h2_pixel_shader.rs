@@ -10,6 +10,7 @@
 //! `ALPHA_TEST` comes from the pass's alpha-test state.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 
 /// How a pass's alpha test compares, as the game's shader defines name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,16 +103,14 @@ float hlsl_pow(float a, float b) { return pow(a, b); }
 pub(crate) fn promoting_helpers() -> String {
     let mut out = String::new();
     for ty in ["vec2", "vec3", "vec4"] {
-        out.push_str(&format!(
-            "float hlsl_dot({ty} a, {ty} b) {{ return dot(a, b); }}\n\
+        let _ = write!(out, "float hlsl_dot({ty} a, {ty} b) {{ return dot(a, b); }}\n\
              float hlsl_dot({ty} a, float b) {{ return dot(a, {ty}(b)); }}\n\
              float hlsl_dot(float a, {ty} b) {{ return dot({ty}(a), b); }}\n\
              {ty} hlsl_max({ty} a, {ty} b) {{ return max(a, b); }}\n\
              {ty} hlsl_max({ty} a, float b) {{ return max(a, {ty}(b)); }}\n\
              {ty} hlsl_max(float a, {ty} b) {{ return max({ty}(a), b); }}\n\
              {ty} hlsl_pow({ty} a, float b) {{ return pow(a, {ty}(b)); }}\n\
-             {ty} hlsl_pow({ty} a, {ty} b) {{ return pow(a, b); }}\n"
-        ));
+             {ty} hlsl_pow({ty} a, {ty} b) {{ return pow(a, b); }}\n");
         for (a, b, t) in [
             (ty, ty, ty),
             (ty, ty, "float"),
@@ -121,9 +120,7 @@ pub(crate) fn promoting_helpers() -> String {
             ("float", ty, "float"),
             ("float", "float", ty),
         ] {
-            out.push_str(&format!(
-                "{ty} hlsl_lerp({a} a, {b} b, {t} t) {{ return mix({ty}(a), {ty}(b), {ty}(t)); }}\n"
-            ));
+            let _ = writeln!(out, "{ty} hlsl_lerp({a} a, {b} b, {t} t) {{ return mix({ty}(a), {ty}(b), {ty}(t)); }}");
         }
     }
     out
@@ -209,7 +206,7 @@ pub(crate) fn translate(
 
     let mut glsl = version_declaration.to_owned();
     for input in INPUTS {
-        glsl.push_str(&format!("in vec4 v_{input};\n"));
+        let _ = writeln!(glsl, "in vec4 v_{input};");
     }
     glsl.push_str("in float v_fog;\nout vec4 out_color;\n");
     glsl.push_str(&uniforms);
@@ -217,7 +214,7 @@ pub(crate) fn translate(
     glsl.push_str(&promoting_helpers());
     glsl.push_str("vec4 pixel_main() {\n");
     for input in INPUTS {
-        glsl.push_str(&format!("    vec4 {input} = v_{input};\n"));
+        let _ = writeln!(glsl, "    vec4 {input} = v_{input};");
     }
     glsl.push_str(
         "    vec4 tc[8] = vec4[8](tc0, tc1, tc2, tc3, tc4, tc5, tc6, tc7);\n\

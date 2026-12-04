@@ -1259,8 +1259,8 @@ mod tests {
         serde_json::from_str(&text).unwrap_or_else(|error| panic!("{rel}: {error}"))
     }
 
-    fn group(fourcc: &[u8; 4]) -> u32 {
-        u32::from_be_bytes(*fourcc)
+    fn group(fourcc: [u8; 4]) -> u32 {
+        u32::from_be_bytes(fourcc)
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -1331,17 +1331,17 @@ mod tests {
         // The group with its trailing spaces trimmed, the name as the cache has it.
         assert_eq!(
             cache_entry_key(
-                group(b"bitm"),
+                group(*b"bitm"),
                 r"objects\weapons\rifle\assault_rifle\bitmaps\assault_rifle_diffuse"
             ),
             key("cache_bitm")
         );
         assert_eq!(
-            cache_entry_key(group(b"rm  "), r"shaders\default"),
+            cache_entry_key(group(*b"rm  "), r"shaders\default"),
             key("cache_rm")
         );
         assert_eq!(
-            cache_entry_key(group(b"snd!"), r"sound\weapons\assault_rifle\fire"),
+            cache_entry_key(group(*b"snd!"), r"sound\weapons\assault_rifle\fire"),
             key("cache_snd")
         );
 

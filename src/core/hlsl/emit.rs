@@ -12,6 +12,7 @@ use super::parse::{
     Direction, Expression, Function, Program, Scalar, Statement, TextureKind, Type, Variable,
 };
 use super::pre::number_value;
+use std::fmt::Write as _;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -464,7 +465,7 @@ impl Emitter<'_> {
         for field in fields {
             let ty = self.resolved(field)?;
             self.use_type(&ty)?;
-            text.push_str(&format!("    {};\n", declaration(&ty, &field_name(&field.name))));
+            let _ = writeln!(text, "    {};", declaration(&ty, &field_name(&field.name)));
         }
         text.push_str("};\n");
         self.structs.push(name.clone());
@@ -584,7 +585,7 @@ impl Emitter<'_> {
         for hoisted in std::mem::take(&mut self.before) {
             line.push_str(&hoisted);
         }
-        line.push_str(&format!("    {glsl} = {};\n", value.text));
+        let _ = writeln!(line, "    {glsl} = {};", value.text);
         (self.before, self.after) = saved;
         self.global_inits.push((index, line));
         Ok(code)
@@ -936,7 +937,7 @@ impl Emitter<'_> {
             Statement::If(condition, then, otherwise) => {
                 let condition = self.truth(condition)?;
                 let condition = self.settled(condition, text);
-                text.push_str(&format!("if ({condition})\n"));
+                let _ = writeln!(text, "if ({condition})");
                 self.scoped_statement(then, text)?;
                 if let Some(otherwise) = otherwise {
                     text.push_str("else\n");
@@ -965,16 +966,16 @@ impl Emitter<'_> {
                     && step_hoists.1.is_empty()
                 {
                     let condition = condition.as_ref().map_or("", |condition| condition.text.as_str());
-                    text.push_str(&format!("for (; {condition}; {step})\n"));
+                    let _ = writeln!(text, "for (; {condition}; {step})");
                 } else {
                     // A hoist in the header would run once, before the loop,
                     // and a write-back after it would become the loop's body.
                     // The step goes at the top, skipped on the first pass, so
                     // `continue` still reaches it; the test follows it.
                     let first = self.temporary();
-                    text.push_str(&format!("for (bool {first} = true; ; {first} = false) {{\n"));
+                    let _ = writeln!(text, "for (bool {first} = true; ; {first} = false) {{");
                     if !step.is_empty() {
-                        text.push_str(&format!("if (!{first}) {{\n"));
+                        let _ = writeln!(text, "if (!{first}) {{");
                         (self.before, self.after) = step_hoists;
                         self.flushed(format!("{step};\n"), text);
                         text.push_str("}\n");
@@ -982,7 +983,7 @@ impl Emitter<'_> {
                     if let Some(condition) = condition {
                         (self.before, self.after) = condition_hoists;
                         let condition = self.settled(condition, text);
-                        text.push_str(&format!("if (!({condition})) break;\n"));
+                        let _ = writeln!(text, "if (!({condition})) break;");
                     }
                     self.scoped_statement(body, text)?;
                     text.push_str("}\n");
@@ -997,14 +998,14 @@ impl Emitter<'_> {
             Statement::While(condition, body) => {
                 let condition = self.truth(condition)?;
                 if self.before.is_empty() && self.after.is_empty() {
-                    text.push_str(&format!("while ({})\n", condition.text));
+                    let _ = writeln!(text, "while ({})", condition.text);
                     self.scoped_statement(body, text)?;
                 } else {
                     // The test's hoists run on every pass, not once before
                     // the loop, and its write-back cannot become the body.
                     text.push_str("for (;;) {\n");
                     let condition = self.settled(condition, text);
-                    text.push_str(&format!("if (!({condition})) break;\n"));
+                    let _ = writeln!(text, "if (!({condition})) break;");
                     self.scoped_statement(body, text)?;
                     text.push_str("}\n");
                 }
@@ -1016,16 +1017,16 @@ impl Emitter<'_> {
                 if self.before.is_empty() && self.after.is_empty() {
                     text.push_str("do\n");
                     text.push_str(&body_text);
-                    text.push_str(&format!("while ({});\n", condition.text));
+                    let _ = writeln!(text, "while ({});", condition.text);
                 } else {
                     // Nothing may stand between a `do` body and its `while`.
                     // The test runs at the top of every pass after the first,
                     // which is also where `continue` lands.
                     let first = self.temporary();
-                    text.push_str(&format!("for (bool {first} = true; ; {first} = false) {{\n"));
-                    text.push_str(&format!("if (!{first}) {{\n"));
+                    let _ = writeln!(text, "for (bool {first} = true; ; {first} = false) {{");
+                    let _ = writeln!(text, "if (!{first}) {{");
                     let condition = self.settled(condition, text);
-                    text.push_str(&format!("if (!({condition})) break;\n"));
+                    let _ = writeln!(text, "if (!({condition})) break;");
                     text.push_str("}\n");
                     text.push_str(&body_text);
                     text.push_str("}\n");
@@ -1035,13 +1036,13 @@ impl Emitter<'_> {
                 let value = self.expression(value)?;
                 let value = self.convert(value, &Type::Scalar(Scalar::Int))?;
                 let value = self.settled(value, text);
-                text.push_str(&format!("switch ({value}) {{\n"));
+                let _ = writeln!(text, "switch ({value}) {{");
                 self.scopes.push(HashMap::new());
                 for (label, statements) in cases {
                     match label {
                         Some(label) => {
                             let label = self.expression(label)?;
-                            text.push_str(&format!("case {}:\n", label.text));
+                            let _ = writeln!(text, "case {}:", label.text);
                         }
                         None => text.push_str("default:\n"),
                     }
@@ -1455,7 +1456,7 @@ impl Emitter<'_> {
                 let mut line = format!("{};\n", declaration(&ty, &temporary));
                 if parameter.direction == Direction::InOut {
                     let held = self.convert(value.clone(), &ty)?;
-                    line.push_str(&format!("{temporary} = {};\n", held.text));
+                    let _ = writeln!(line, "{temporary} = {};", held.text);
                 }
                 self.before.push(line);
                 let back = self.convert(Code::new(temporary.clone(), ty.clone()), &value.ty)?;
@@ -1743,7 +1744,7 @@ impl Emitter<'_> {
                     Scalar::Uint => raw,
                     Scalar::Int | Scalar::Bool => format!("{}({raw})", glsl_base(ty)),
                 };
-                body.push_str(&format!("    {place} = {value};\n"));
+                let _ = writeln!(body, "    {place} = {value};");
                 Ok(())
             }
             other => Err(format!("a structured buffer of {other:?}")),
@@ -1840,7 +1841,7 @@ impl Emitter<'_> {
                 let location = self.convert(location, &whole)?;
                 let swizzle = swizzle(0..position)?;
                 let offset_type = if position == 1 { Type::Scalar(Scalar::Int) } else { Type::Vector(Scalar::Int, position) };
-                let (held, lod) = (location.text.clone(), self::swizzle(level..level + 1)?);
+                let (held, lod) = (location.text, self::swizzle(level..level + 1)?);
                 let mut text = format!("{held}.{swizzle}");
                 if let Some(offset) = offset {
                     let offset = self.convert(offset, &offset_type)?;
@@ -1925,12 +1926,12 @@ impl Emitter<'_> {
         for (at, parameter) in function.parameters.iter().enumerate() {
             let ty = self.resolved(&parameter.variable)?;
             let local = format!("hlsl_p{at}");
-            body.push_str(&format!("    {};\n", declaration(&ty, &local)));
+            let _ = writeln!(body, "    {};", declaration(&ty, &local));
             call.push(local.clone());
             if binds && parameter.uniform {
                 let argument = arguments.next().ok_or_else(|| format!("{symbol}: no argument for {}", parameter.variable.name))?;
                 let value = self.convert_init(argument, &ty)?;
-                body.push_str(&format!("    {local} = {};\n", value.text));
+                let _ = writeln!(body, "    {local} = {};", value.text);
                 continue;
             }
             if parameter.direction != Direction::In {
@@ -1958,9 +1959,9 @@ impl Emitter<'_> {
         }
         let call = format!("{symbol}({})", call.join(", "));
         if function.returns == Type::Void {
-            body.push_str(&format!("    {call};\n"));
+            let _ = writeln!(body, "    {call};");
         } else {
-            body.push_str(&format!("    {} = {call};\n", declaration(&function.returns, "hlsl_result")));
+            let _ = writeln!(body, "    {} = {call};", declaration(&function.returns, "hlsl_result"));
             self.wire_output(&function.returns, function.semantic.as_deref(), "hlsl_result", &mut header, &mut after)?;
         }
         body.push_str(&after);
@@ -2002,7 +2003,7 @@ impl Emitter<'_> {
                 let integer = matches!(scalar_of(ty), Some(Scalar::Int | Scalar::Uint))
                     && self.integer_inputs.contains(&upper.as_str());
                 let attribute = if integer { ty.clone() } else { with_scalar(ty, Scalar::Float) };
-                header.push_str(&format!("in {} {glsl};\n", glsl_base(&attribute)));
+                let _ = writeln!(header, "in {} {glsl};", glsl_base(&attribute));
                 attributes.push(Interface { semantic: upper.clone(), glsl: glsl.clone(), ty: attribute });
                 if integer || attribute_is_float(ty) { glsl } else { format!("{}({glsl})", glsl_base(ty)) }
             }
@@ -2023,7 +2024,7 @@ impl Emitter<'_> {
             _ => ty.clone(),
         };
         let value = self.convert(Code::new(source, source_type), ty)?;
-        body.push_str(&format!("    {target} = {};\n", value.text));
+        let _ = writeln!(body, "    {target} = {};", value.text);
         Ok(())
     }
 
@@ -2050,21 +2051,21 @@ impl Emitter<'_> {
         let upper = system_semantic(&semantic.to_ascii_uppercase());
         match (self.stage, upper.as_str()) {
             (Stage::Vertex, "SV_POSITION" | "POSITION" | "POSITION0") => {
-                after.push_str(&format!("    gl_Position = {source};\n"));
+                let _ = writeln!(after, "    gl_Position = {source};");
             }
             (_, "SV_CLIPDISTANCE") => {}
             (Stage::Pixel, "SV_DEPTH" | "DEPTH") => {
-                after.push_str(&format!("    gl_FragDepth = {source};\n"));
+                let _ = writeln!(after, "    gl_FragDepth = {source};");
             }
             (Stage::Vertex, _) => {
                 let glsl = varying_name(&upper);
                 let flat = if matches!(scalar_of(ty), Some(Scalar::Float)) { "" } else { "flat " };
-                header.push_str(&format!("{flat}out {} {glsl};\n", glsl_base(ty)));
-                after.push_str(&format!("    {glsl} = {source};\n"));
+                let _ = writeln!(header, "{flat}out {} {glsl};", glsl_base(ty));
+                let _ = writeln!(after, "    {glsl} = {source};");
             }
             (Stage::Pixel, _) => {
                 let index = target_index(&upper).ok_or_else(|| format!("output {semantic}"))?;
-                header.push_str(&format!("layout(location = {index}) out vec4 o_target{index};\n"));
+                let _ = writeln!(header, "layout(location = {index}) out vec4 o_target{index};");
                 let wide = Type::Vector(Scalar::Float, 4);
                 let value = match ty {
                     Type::Vector(_, 4) => Code::new(source, ty.clone()),
@@ -2076,7 +2077,7 @@ impl Emitter<'_> {
                     other => return Err(format!("output of {other:?}")),
                 };
                 let value = self.convert(value, &wide)?;
-                after.push_str(&format!("    o_target{index} = {};\n", value.text));
+                let _ = writeln!(after, "    o_target{index} = {};", value.text);
             }
         }
         Ok(())

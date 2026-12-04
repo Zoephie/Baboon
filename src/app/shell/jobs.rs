@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::app::search::FindWithin;
+use std::fmt::Write as _;
 
 impl Baboon {
     pub(in crate::app) fn process_worker_messages(&mut self, ctx: &egui::Context) {
@@ -76,7 +77,7 @@ impl Baboon {
                         let matches = open_hits + closed_hits;
                         self.model.status = format!("Find: {matches} {}", if matches == 1 { "match" } else { "matches" });
                         if unreadable > 0 {
-                            self.model.status.push_str(&format!("; {unreadable} {} could not be read", if unreadable == 1 { "tag" } else { "tags" }));
+                            let _ = write!(self.model.status, "; {unreadable} {} could not be read", if unreadable == 1 { "tag" } else { "tags" });
                         }
                         self.search.find.all_closed_occurrences = occurrences;
                         self.search.find.unreadable = unreadable;
@@ -403,7 +404,7 @@ mod tests {
         let file = folder.join("rifle.weapon");
         type Begin = fn(&mut Baboon, PathBuf, egui::Context);
         let loaders: [(&str, Begin, PathBuf); 5] = [
-            ("single tag", Baboon::begin_load_single_path, file.clone()),
+            ("single tag", Baboon::begin_load_single_path, file),
             ("folder", Baboon::begin_load_folder_path, folder.clone()),
             ("monolithic cache", Baboon::begin_load_monolithic_path, folder.join("blob_index.dat")),
             ("container", Baboon::begin_load_iostore_container_path, folder.join("a.utoc")),

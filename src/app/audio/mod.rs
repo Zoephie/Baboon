@@ -1151,7 +1151,7 @@ impl AudioState {
             self.preview_spawned = true;
         } else {
             self.play_request += 1;
-            self.decode_owner = owner.clone();
+            self.decode_owner.clone_from(&owner);
             self.status = Some(format!("decoding {label}\u{2026}"));
         }
         let request = self.play_request;

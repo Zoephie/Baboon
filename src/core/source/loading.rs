@@ -499,7 +499,7 @@ fn layer_entry(entries: &mut Vec<TagEntry>, entry: &TagEntry) {
     match superseded {
         Some(position) => {
             entries[position].location = entry.location.clone();
-            entries[position].group_name = entry.group_name.clone();
+            entries[position].group_name.clone_from(&entry.group_name);
         }
         None => {
             insert_entry_sorted(entries, entry.clone());
@@ -1738,7 +1738,7 @@ mod tests {
             })
             .expect("a readable container tag");
 
-        let mut edited = original.clone();
+        let mut edited = original;
         let last = edited.len() - 1;
         edited[last] ^= 0xFF;
 
@@ -1820,7 +1820,7 @@ mod tests {
             })
             .expect("a readable container tag");
 
-        let mut edited = original.clone();
+        let mut edited = original;
         let last = edited.len() - 1;
         edited[last] ^= 0xFF;
 
@@ -1937,7 +1937,7 @@ mod tests {
             })
             .expect("a readable container tag");
 
-        let mut exported = original.clone();
+        let mut exported = original;
         let last = exported.len() - 1;
         exported[last] ^= 0xFF;
 
@@ -2139,7 +2139,7 @@ mod halo5_tests {
         let folder = TagSource::LooseFolder {
             root: path.parent().unwrap().to_path_buf(),
             game: None,
-            definitions_root: definitions.clone(),
+            definitions_root: definitions,
         };
         let discovered = super::super::loose_file_entry(path.parent().unwrap(), &path, &names)
             .unwrap()

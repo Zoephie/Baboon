@@ -202,10 +202,10 @@ mod tests {
         ))
     }
 
-    fn write_classic_tag(path: &Path, group: &[u8; 4]) {
+    fn write_classic_tag(path: &Path, group: [u8; 4]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut bytes = [0u8; 64];
-        bytes[36..40].copy_from_slice(group);
+        bytes[36..40].copy_from_slice(&group);
         bytes[60..64].copy_from_slice(b"blam");
         fs::write(path, bytes).unwrap();
     }
@@ -285,9 +285,9 @@ mod tests {
         let resolved = resolve_launch_tag_paths(
             &tags,
             &[
-                relative.clone(),
+                relative,
                 inside.clone(),
-                outside.clone(),
+                outside,
                 PathBuf::from("../outside.weapon"),
                 PathBuf::from("missing.weapon"),
             ],
@@ -333,8 +333,8 @@ mod tests {
         let first = tags.join("objects").join("first.weapon");
         let second = tags.join("objects").join("second.weapon");
         let unsupported = tags.join("objects").join("notes.txt");
-        write_classic_tag(&first, b"weap");
-        write_classic_tag(&second, b"weap");
+        write_classic_tag(&first, *b"weap");
+        write_classic_tag(&second, *b"weap");
         fs::write(&unsupported, b"not a tag").unwrap();
 
         let resolved = resolve_launch_tag_entries(
@@ -360,7 +360,7 @@ mod tests {
         // Spelled on the root the kit holds, as the folder scan spells them.
         // This used to expect canonical paths, which is what gave launched
         // tags keys the browser never uses.
-        assert_eq!(entry_paths, [first.clone(), second.clone()]);
+        assert_eq!(entry_paths, [first, second]);
         assert_eq!(resolved.errors.len(), 1);
         assert!(resolved.errors[0].contains("not a supported tag"));
         let _ = fs::remove_dir_all(base);

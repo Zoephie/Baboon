@@ -65,7 +65,7 @@ pub(in crate::app) fn parse_theme(
         match key.as_str() {
             "name" => match value.as_str() {
                 Some(name) if !name.trim().is_empty() => {
-                    file.name = name.trim().to_owned();
+                    name.trim().clone_into(&mut file.name);
                     named = true;
                 }
                 _ => reports.push(Report::new(
@@ -156,7 +156,7 @@ pub(in crate::app) fn parse_theme(
                 "has no name; the file name is used",
             ));
         }
-        file.name = id.to_owned();
+        id.clone_into(&mut file.name);
     }
     Ok((file, reports))
 }

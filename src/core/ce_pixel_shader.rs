@@ -12,6 +12,7 @@ use super::h2_pixel_shader::{
     HELPERS, SamplerBinding, SamplerKind, convert_assignments, promoting_helpers,
     strip_block_comments, translate_statement,
 };
+use std::fmt::Write as _;
 
 /// `Texture0`, or any other name ending in its register.
 const MAX_TEXTURES: u32 = 8;
@@ -371,7 +372,7 @@ fn rewrite_registers(code: &str, constants: &[RegisterConstant]) -> String {
         };
         let base = constant.base;
         if !constant.array {
-            out.push_str(&format!("{REGISTER_ARRAY}[{base}]"));
+            let _ = write!(out, "{REGISTER_ARRAY}[{base}]");
             at = end;
             continue;
         }
@@ -387,7 +388,7 @@ fn rewrite_registers(code: &str, constants: &[RegisterConstant]) -> String {
             // The component read after the `]`, if any: `flags[0].y`. The
             // `]` may be the last byte (`table[flags[0]]` recursing).
             let component = if bytes.get(at) == Some(&b'.') { word_at(bytes, at + 1) } else { at };
-            out.push_str(&format!("({register}{} != 0.0)", &code[at..component]));
+            let _ = write!(out, "({register}{} != 0.0)", &code[at..component]);
             at = component;
         } else {
             out.push_str(&register);
@@ -577,11 +578,11 @@ pub(crate) fn translate_fx(
         if let Some((rest, kind, name)) = texture {
             let slot = register_of(rest, 't').ok_or_else(|| format!("Unreadable texture: {line}"))?;
             samplers.push(SamplerBinding { slot, kind });
-            uniforms.push_str(&format!("uniform {name} s{slot};\n"));
+            let _ = writeln!(uniforms, "uniform {name} s{slot};");
             continue;
         }
         if let Some(rest) = line.strip_prefix("static const int ") {
-            code.push_str(&format!("const int {rest}\n"));
+            let _ = writeln!(code, "const int {rest}");
             continue;
         }
         if line.starts_with("cbuffer ") {
@@ -592,9 +593,7 @@ pub(crate) fn translate_fx(
                 };
                 let register = constants.len();
                 let swizzle = if matches!(kind, "float" | "half") { ".x" } else { "" };
-                uniforms.push_str(&format!(
-                    "uniform vec4 c{register};\n#define {name} c{register}{swizzle}\n"
-                ));
+                let _ = write!(uniforms, "uniform vec4 c{register};\n#define {name} c{register}{swizzle}\n");
                 constants.push(name.to_owned());
             }
             continue;
@@ -608,13 +607,13 @@ pub(crate) fn translate_fx(
                     continue;
                 };
                 let member = declaration.split_whitespace().last().unwrap_or("");
-                fields.push_str(&format!("    vec4 {member};\n"));
+                let _ = writeln!(fields, "    vec4 {member};");
                 values.push(
                     semantic_value(semantic.trim())
                         .ok_or_else(|| format!("Unknown semantic: {semantic}"))?,
                 );
             }
-            code.push_str(&format!("struct {name} {{\n{fields}}};\n"));
+            let _ = write!(code, "struct {name} {{\n{fields}}};\n");
             input = Some(format!("{name}({})", values.join(", ")));
             continue;
         }
@@ -651,11 +650,11 @@ pub(crate) fn translate_fx(
 
     let mut glsl = version_declaration.to_owned();
     for varying in ["color0", "color1", "tc0", "tc1", "tc2", "tc3", "tc4"] {
-        glsl.push_str(&format!("in vec4 v_{varying};\n"));
+        let _ = writeln!(glsl, "in vec4 v_{varying};");
     }
     glsl.push_str("out vec4 out_color;\n");
     if !registers.is_empty() {
-        glsl.push_str(&format!("uniform vec4 {REGISTER_ARRAY}[{REGISTER_COUNT}];\n"));
+        let _ = writeln!(glsl, "uniform vec4 {REGISTER_ARRAY}[{REGISTER_COUNT}];");
     }
     glsl.push_str(&uniforms);
     glsl.push_str(HELPERS);

@@ -486,7 +486,7 @@ impl Baboon {
                     }
                 }
                 if errors.is_empty() {
-                    let action = prompt.pending_action.clone();
+                    let action = prompt.pending_action;
                     self.model.status = if saved.is_empty() {
                         "No files selected to save".to_owned()
                     } else {
@@ -1288,7 +1288,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.tag_id.clone())
                 .collect::<Vec<_>>(),
-            vec![key.clone()],
+            vec![key],
             "the clean tab is not listed"
         );
         PromptDriver::new().click(&mut app, "Don't Save");
@@ -1314,7 +1314,7 @@ mod tests {
 
         // Keeping the clean one instead lists the dirty one.
         let (_kit, mut app, key, other) = edited("close-all-but-other");
-        app.request_close_action(PendingCloseAction::TabGroup {kit:app.model.active_kit_id(),keys:app.model.kits[app.model.active].open_tabs.iter().filter(|open|*open!=&other).cloned().collect(),keep:Some(other.clone())}, &ctx());
+        app.request_close_action(PendingCloseAction::TabGroup {kit:app.model.active_kit_id(),keys:app.model.kits[app.model.active].open_tabs.iter().filter(|open|*open!=&other).cloned().collect(),keep:Some(other)}, &ctx());
         assert!(app.dialogs.get::<SaveChangesPrompt>().is_some());
         assert_eq!(
             app.dialogs.get::<SaveChangesPrompt>().unwrap().dirty_tags[0].tag_id,

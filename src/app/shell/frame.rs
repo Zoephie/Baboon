@@ -874,7 +874,7 @@ pub(in crate::app) fn path_rows_at_separators(
         } else {
             rows.push_str(&row);
             rows.push('\n');
-            row = segment.to_owned();
+            segment.clone_into(&mut row);
         }
     }
     rows.push_str(&row);
@@ -1296,7 +1296,7 @@ fn draw_keyword_suggestions(
         }
         if tab {
             // Fill in the highlighted one, or the best match.
-            *draft = suggestions[highlight.unwrap_or(0)].0.clone();
+            draft.clone_from(&suggestions[highlight.unwrap_or(0)].0);
             highlight = None;
             if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field.id) {
                 let end = egui::text::CCursor::new(draft.chars().count());
@@ -1430,6 +1430,7 @@ pub(in crate::app) fn draw_scenario_launcher_buttons(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
     use crate::app::browser::{
         ContainerFolderDialog, ContentExplorer, ExtractKind, ExtractTargetPrompt,
         LooseFolderRenameState, RenameTagState, TagNameOperation,
@@ -1530,7 +1531,7 @@ mod tests {
             id: "welcome-h3".to_owned(),
             name: "Halo 3".to_owned(),
             game: "halo3_mcc".to_owned(),
-            root: kit.clone(),
+            root: kit,
             icon: None,
             tags_folder: None,
             data_folder: None,
@@ -3861,8 +3862,7 @@ mod tests {
                 setup.as_secs_f64(),
             );
             eprintln!("{line}");
-            csv.push_str(&format!(
-                "{label},{profile},{ppp},{name},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.2},{:.2},{:.2},{:.2},{:.3}\n",
+            let _ = writeln!(csv, "{label},{profile},{ppp},{name},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.2},{:.2},{:.2},{:.2},{:.3}",
                 measured.samples.len(),
                 mean(&total),
                 percentile(&total, 50.0),
@@ -3874,8 +3874,7 @@ mod tests {
                 measured.mean_counter(|c| c.function_previews),
                 measured.mean_counter(|c| c.dropdown_labels),
                 measured.mean_counter(|c| c.terminal_lines),
-                measured.mean_counter(|c| c.shader_models),
-            ));
+                measured.mean_counter(|c| c.shader_models),);
         }
         eprintln!(
             "(ms per frame; run = ctx.run around Baboon::run_frame, tess = ctx.tessellate; counters are per-frame means)"
@@ -6680,7 +6679,7 @@ mod tests {
             &[(b"rmsh", "shaders\\smoke")],
         );
         state.material_editor = Some(Default::default());
-        h.app.views[id].caches.model_previews.insert(model.clone(), state);
+        h.app.views[id].caches.model_previews.insert(model, state);
         idle(&mut h);
         let header = h.painted_rects.iter().find(|(text, _)| text.trim() == "Materials").map(|(_, rect)| *rect).unwrap();
         let count = h
@@ -8213,7 +8212,7 @@ mod tests {
         }
         let after = &h.app.model.prefs;
         assert_eq!(after.double_click_to_open_tags, !before.double_click_to_open_tags);
-        let mut expected = before.clone();
+        let mut expected = before;
         expected.double_click_to_open_tags = after.double_click_to_open_tags;
         assert!(*after == expected, "nothing else changed");
     }
@@ -8278,7 +8277,7 @@ mod tests {
             after.double_click_to_open_tags, !before.double_click_to_open_tags,
             "the tick did not reach the live preferences"
         );
-        let mut expected = before.clone();
+        let mut expected = before;
         expected.double_click_to_open_tags = after.double_click_to_open_tags;
         assert!(*after == expected, "something else changed with it");
     }
@@ -11975,7 +11974,7 @@ mod tests {
                 .expect("the tag")
                 .key
                 .clone();
-            h.app.select_entry(key.clone(), h.ctx.clone());
+            h.app.select_entry(key, h.ctx.clone());
             for _ in 0..120 {
                 h.frame(Vec::new());
                 std::thread::sleep(Duration::from_millis(10));
@@ -12144,7 +12143,7 @@ mod tests {
         let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("docs")
             .join("theme-examples");
-        themes::state::use_folder(folder.clone());
+        themes::state::use_folder(folder);
         let mut h = Harness::new();
         h.app.model.prefs.follow_system_theme = false;
         h.app.model.prefs.dark_mode = false;

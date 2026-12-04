@@ -3806,8 +3806,8 @@ mod tests {
         "effects[0]/sounds[1]/tag (effect or sound)",
     ];
 
-    fn group(fourcc: &[u8; 4]) -> u32 {
-        u32::from_be_bytes(*fourcc)
+    fn group(fourcc: [u8; 4]) -> u32 {
+        u32::from_be_bytes(fourcc)
     }
 
     /// Three loaded tags (two effects, one sound) and their live entries.
@@ -3815,7 +3815,7 @@ mod tests {
         vec![
             RuntimeTag {
                 path: "effects\\a".to_owned(),
-                group_tag: group(b"effe"),
+                group_tag: group(*b"effe"),
                 handle: 0x1111_0001,
                 entry_address: 0x800,
                 name_pointer: 0x9000,
@@ -3823,7 +3823,7 @@ mod tests {
             },
             RuntimeTag {
                 path: "sound\\b".to_owned(),
-                group_tag: group(b"snd!"),
+                group_tag: group(*b"snd!"),
                 handle: 0x2222_0002,
                 entry_address: 0x840,
                 name_pointer: 0x9100,
@@ -3831,7 +3831,7 @@ mod tests {
             },
             RuntimeTag {
                 path: "effects\\c".to_owned(),
-                group_tag: group(b"effe"),
+                group_tag: group(*b"effe"),
                 handle: 0x3333_0003,
                 entry_address: 0x880,
                 name_pointer: 0x9200,
@@ -3939,7 +3939,7 @@ mod tests {
             [Some("effects\\a.effect"), None],
             [Some("effects\\a.effect"), Some("sound\\b.sound")],
         );
-        let memory = reference_memory([(group(b"effe"), 0x1111_0001), (0, NULL_TAG_INDEX)]);
+        let memory = reference_memory([(group(*b"effe"), 0x1111_0001), (0, NULL_TAG_INDEX)]);
         let patches = plan_references(&memory, &baseline, &edited).unwrap();
 
         let blank = REFERENCE_SOUNDS + REFERENCE_SOUND_STRIDE;
@@ -3949,7 +3949,7 @@ mod tests {
         assert_eq!(index.edited, 0x2222_0002u32.to_le_bytes());
         let group_patch = patch_at(&patches, blank + TAG_REFERENCE_GROUP_OFFSET).unwrap();
         assert_eq!(group_patch.expected, 0u32.to_le_bytes());
-        assert_eq!(group_patch.edited, group(b"snd!").to_le_bytes());
+        assert_eq!(group_patch.edited, group(*b"snd!").to_le_bytes());
     }
 
     #[test]
@@ -3960,7 +3960,7 @@ mod tests {
         );
         // The populated reference does not hold its target's handle at +0xc,
         // so nothing in the tag vouches for the layout.
-        let memory = reference_memory([(group(b"effe"), 0), (0, NULL_TAG_INDEX)]);
+        let memory = reference_memory([(group(*b"effe"), 0), (0, NULL_TAG_INDEX)]);
         let error = plan_references(&memory, &baseline, &edited).unwrap_err();
         assert!(error.starts_with(UNCORROBORATED_REFERENCE_LAYOUT), "{error}");
     }
@@ -3971,7 +3971,7 @@ mod tests {
             [Some("effects\\a.effect"), None],
             [Some("sound\\b.sound"), None],
         );
-        let memory = reference_memory([(group(b"effe"), 0x1111_0001), (0, NULL_TAG_INDEX)]);
+        let memory = reference_memory([(group(*b"effe"), 0x1111_0001), (0, NULL_TAG_INDEX)]);
         let patches = plan_references(&memory, &baseline, &edited).unwrap();
 
         assert_eq!(patches.len(), 2, "{patches:?}");
@@ -3979,8 +3979,8 @@ mod tests {
         assert_eq!(index.expected, 0x1111_0001u32.to_le_bytes());
         assert_eq!(index.edited, 0x2222_0002u32.to_le_bytes());
         let group_patch = patch_at(&patches, REFERENCE_SOUNDS + TAG_REFERENCE_GROUP_OFFSET).unwrap();
-        assert_eq!(group_patch.expected, group(b"effe").to_le_bytes());
-        assert_eq!(group_patch.edited, group(b"snd!").to_le_bytes());
+        assert_eq!(group_patch.expected, group(*b"effe").to_le_bytes());
+        assert_eq!(group_patch.edited, group(*b"snd!").to_le_bytes());
     }
 
     #[test]
@@ -4330,7 +4330,7 @@ mod tests {
         validate_plan_targets(&memory, &plan, Some(&registry)).unwrap();
 
         // The registry was rebuilt (or cannot be read at all).
-        let grown = StringIdRegistry { count: 5, ..registry.clone() };
+        let grown = StringIdRegistry { count: 5, ..registry };
         assert!(validate_plan_targets(&memory, &plan, Some(&grown)).unwrap_err().contains("string ids"));
         assert!(validate_plan_targets(&memory, &plan, None).is_err());
 
@@ -4734,7 +4734,7 @@ mod tests {
         ));
 
         app.dialogs.get_mut::<PokeDialog>().unwrap().state = PokeDialogState::Writing;
-        app.handle_poke_preflight(kit, key.clone(), 7, Ok(plan.clone()));
+        app.handle_poke_preflight(kit, key, 7, Ok(plan));
         assert!(matches!(
             app.dialogs.get::<PokeDialog>().map(|dialog| &dialog.state),
             Some(PokeDialogState::Writing)
@@ -4766,7 +4766,7 @@ mod tests {
         app.dialogs.open(PokeDialog {
             kit,
             key: key.clone(),
-            state: PokeDialogState::Ready(Box::new(plan.clone())),
+            state: PokeDialogState::Ready(Box::new(plan)),
             dont_ask: false,
             preflight: 0,
         });

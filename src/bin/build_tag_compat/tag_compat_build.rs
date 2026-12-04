@@ -367,7 +367,7 @@ fn hex(guid: [u8; 16]) -> String {
 /// arbitrary one.
 fn first_paths(comparison: &GroupComparison) -> Vec<String> {
     let mut paths = vec![String::new(); comparison.structs.len()];
-    paths[0] = comparison.root().source_name.clone();
+    paths[0].clone_from(&comparison.root().source_name);
     let mut queue = std::collections::VecDeque::from([0usize]);
     let mut seen = vec![false; comparison.structs.len()];
     seen[0] = true;

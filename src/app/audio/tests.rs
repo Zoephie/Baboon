@@ -406,7 +406,7 @@ fn transport_from_another_tab_does_not_move_this_tab_s_sound() {
 
     // A Stop from the other tab neither stops nor rewinds this tab's sound.
     audio.pending.push_back(SoundRequest {
-        owner: Some(b.clone()),
+        owner: Some(b),
         clip: None,
         preview: false,
         action: SoundAction::Stop,
@@ -482,7 +482,7 @@ fn another_tab_taking_focus_leaves_the_sound_playing() {
 
         // Another tab's controls do not reach it.
         audio.pending.push_back(SoundRequest {
-            owner: Some(b.clone()),
+            owner: Some(b),
             clip: None,
             preview: false,
             action: SoundAction::TogglePause,
@@ -650,7 +650,7 @@ fn a_preview_decodes_without_disturbing_playback() {
     );
     assert_eq!(
         audio.voice.as_ref().and_then(|voice| voice.owner.clone()),
-        Some(a.clone())
+        Some(a)
     );
 
     // Playing the previewed clip uses the preview: no decode starts.
@@ -759,7 +759,7 @@ fn a_region_set_before_loading_holds_for_its_clip() {
             "play did not start at the region"
         );
 
-        audio.play_decoded(wave(1000), "d", Some(a.clone()), Some("d".to_owned()));
+        audio.play_decoded(wave(1000), "d", Some(a), Some("d".to_owned()));
         assert_eq!(
             audio.voice.as_ref().unwrap().region(),
             None,

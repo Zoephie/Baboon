@@ -1334,7 +1334,7 @@ mod tests {
         app.model
             .prefs
             .editing_kit_paths
-            .insert("haloce_mcc".to_owned(), root.clone());
+            .insert("haloce_mcc".to_owned(), root);
         app.begin_command_line_launch(launch(), ctx.clone());
         assert!(built_in_listed(&app));
         app.menu_state(&ctx);

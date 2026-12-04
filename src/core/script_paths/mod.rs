@@ -36,6 +36,7 @@ use crate::core::tag_path;
 
 use hs::Place;
 use types::{Expected, Signatures, TagKind};
+use std::fmt::Write as _;
 
 /// Whether Baboon checks a game's scripts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -236,10 +237,8 @@ impl ScriptFixSummary {
             self.fixed, self.scripts
         );
         if self.cant_fix > 0 {
-            line.push_str(&format!(
-                "; {} script path(s) could mean more than one tag and were left unchanged",
-                self.cant_fix
-            ));
+            let _ = write!(line, "; {} script path(s) could mean more than one tag and were left unchanged",
+                self.cant_fix);
         }
         Some(line)
     }
@@ -517,8 +516,8 @@ fn collect(
         {
             let name = format!("{}.hsc", tag_path::name(stem));
             let location = Location::Tag {
-                entry: current.clone(),
-                path: path.clone(),
+                entry: current,
+                path,
                 element: None,
             };
             scan(name, parent.to_owned(), location, text);

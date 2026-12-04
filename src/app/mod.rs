@@ -550,7 +550,7 @@ impl Baboon {
             )),
             model: Model {
                 default_names: names.clone(),
-                kits: vec![Kit::empty(KitId(0), names.clone())],
+                kits: vec![Kit::empty(KitId(0), names)],
                 active: 0,
                 next_kit_id: 1,
                 prefs: live_prefs,
