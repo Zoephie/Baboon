@@ -699,8 +699,6 @@ pub(super) fn clean_recent_path(path: PathBuf) -> PathBuf {
     } else {
         text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
     };
-    #[cfg(not(windows))]
-    let text = text;
     PathBuf::from(text)
 }
 
@@ -1689,11 +1687,13 @@ mod tests {
     #[test]
     fn app_shortcuts_survive_preferences_round_trip() {
         use crate::app::shell::shortcuts::AppShortcut;
-        let mut prefs = GuiPrefs::default();
-        prefs.app_shortcuts = vec![
-            AppShortcut { kit: None, id: uuid::Uuid::new_v4().to_string(), name: "Blender 4.3 (custom)".to_owned(), path: PathBuf::from("C:/Program Files/Blender/blender.exe") },
-            AppShortcut { kit: None, id: uuid::Uuid::new_v4().to_string(), name: "Font Packager".to_owned(), path: PathBuf::from("C:/Tools/font.exe") },
-        ];
+        let prefs = GuiPrefs {
+            app_shortcuts: vec![
+                AppShortcut { kit: None, id: uuid::Uuid::new_v4().to_string(), name: "Blender 4.3 (custom)".to_owned(), path: PathBuf::from("C:/Program Files/Blender/blender.exe") },
+                AppShortcut { kit: None, id: uuid::Uuid::new_v4().to_string(), name: "Font Packager".to_owned(), path: PathBuf::from("C:/Tools/font.exe") },
+            ],
+            ..Default::default()
+        };
         assert_eq!(stored(&prefs).app_shortcuts, prefs.app_shortcuts);
         assert!(prefs_from_value(&json!({})).app_shortcuts.is_empty());
         let loaded = prefs_from_value(&json!({"app_shortcuts": [null, {"name":"Valid", "path":"app.exe"}]}));
@@ -1742,8 +1742,7 @@ mod tests {
         use crate::app::shell::shortcuts::{AppShortcut, ShortcutLayout, shortcut_keys};
         let global = AppShortcut { id: "shared".to_owned(), kit: None, name: "Blender 4.3".to_owned(), path: PathBuf::from("blender43.exe") };
         let local = AppShortcut { id: "copy".to_owned(), kit: Some("kit-one".to_owned()), name: "Blender 5.1".to_owned(), path: PathBuf::from("blender51.exe") };
-        let mut prefs = GuiPrefs::default();
-        prefs.app_shortcuts = vec![global.clone(), local.clone()];
+        let mut prefs = GuiPrefs { app_shortcuts: vec![global.clone(), local.clone()], ..Default::default() };
         prefs.kit_shortcut_layouts.insert("kit-one".to_owned(), ShortcutLayout {
             order: vec![local.key()], hidden: HashSet::from([global.key()]), ..Default::default()
         });
@@ -1880,9 +1879,11 @@ mod tests {
 
     #[test]
     fn the_chosen_channel_survives_a_save_and_load() {
-        let mut prefs = GuiPrefs::default();
-        prefs.update_channel = UpdateChannel::Development;
-        prefs.check_updates_on_startup = false;
+        let mut prefs = GuiPrefs {
+            update_channel: UpdateChannel::Development,
+            check_updates_on_startup: false,
+            ..Default::default()
+        };
 
         let reloaded = stored(&prefs);
         assert_eq!(reloaded.update_channel, UpdateChannel::Development);
@@ -1912,8 +1913,7 @@ mod tests {
 
     #[test]
     fn bitmap_view_choices_survive_a_save_and_load() {
-        let mut prefs = GuiPrefs::default();
-        prefs.bitmap_preview_view = BitmapPreviewViewSettings {
+        let prefs = GuiPrefs { bitmap_preview_view: BitmapPreviewViewSettings {
             bg: BitmapPreviewBg::Magenta,
             show_checkerboard: false,
             show_border: false,
@@ -1926,7 +1926,7 @@ mod tests {
                 pin_registration: false,
                 playback_fps: 24,
             },
-        };
+        }, ..Default::default() };
 
         assert_eq!(
             stored(&prefs).bitmap_preview_view,

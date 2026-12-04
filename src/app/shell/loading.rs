@@ -79,8 +79,10 @@ fn recoloured_loading_svg(source: &str, colors: &LoadingColors) -> String {
 
 /// `source` in the installed theme, made once per theme and part.
 fn themed_svg(source: &'static str, colors: &LoadingColors) -> std::sync::Arc<[u8]> {
+    // By source and theme colours, the SVG made from them.
+    type Made = std::collections::HashMap<(usize, String), std::sync::Arc<[u8]>>;
     std::thread_local! {
-        static MADE: std::cell::RefCell<std::collections::HashMap<(usize, String), std::sync::Arc<[u8]>>> =
+        static MADE: std::cell::RefCell<Made> =
             std::cell::RefCell::new(std::collections::HashMap::new());
     }
     let key = (source.as_ptr() as usize, colors.key());

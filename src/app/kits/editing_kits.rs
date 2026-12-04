@@ -268,22 +268,15 @@ fn finish_layout_candidates(
             selected.display()
         )),
         _ => {
-            let tags = find_first_named_directory(selected, "tags");
-            if tags.is_none() {
-                Err(format!(
-                    "Required tags directory was not found under {}",
-                    selected.display()
-                ))
-            } else if require_data {
-                Err(format!(
+            match find_first_named_directory(selected, "tags") {
+                Some(tags) if require_data => Err(format!(
                     "Required data directory was not found beside {}",
-                    tags.unwrap().display()
-                ))
-            } else {
-                Err(format!(
+                    tags.display()
+                )),
+                _ => Err(format!(
                     "Required tags directory was not found under {}",
                     selected.display()
-                ))
+                )),
             }
         }
     }

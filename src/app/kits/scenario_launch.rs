@@ -215,8 +215,7 @@ fn edit_startup_file_bytes(existing: &[u8], command: Option<&str>) -> Result<Vec
     for line in text.lines() {
         if is_active_scenario_command(line) {
             let comment = inline_comment(line);
-            if !replaced && command.is_some() {
-                let command = command.expect("command checked above");
+            if !replaced && let Some(command) = command {
                 let replacement = comment
                     .map(|comment| format!("{command} {}", comment.trim_start()))
                     .unwrap_or_else(|| command.to_owned());

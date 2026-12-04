@@ -69,8 +69,11 @@ pub(in crate::app) fn tiny_game_icon(
     Some(egui::Image::from_bytes(uri, bytes).fit_to_exact_size(egui::vec2(size, size)))
 }
 
+/// By icon, tint and state, the tiny icon's SVG bytes.
+type TinyIconSvgs = std::collections::HashMap<(usize, [u8; 3], bool), std::sync::Arc<[u8]>>;
+
 std::thread_local! {
-    static TINY_ICON_SVGS: std::cell::RefCell<std::collections::HashMap<(usize, [u8; 3], bool), std::sync::Arc<[u8]>>> =
+    static TINY_ICON_SVGS: std::cell::RefCell<TinyIconSvgs> =
         Default::default();
 }
 

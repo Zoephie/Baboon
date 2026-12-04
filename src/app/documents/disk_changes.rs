@@ -347,7 +347,7 @@ impl Baboon {
             // The banner stays until the tab is gone: the save-changes
             // prompt this may raise can be cancelled.
             self.focus_kit(index);
-            self.request_close_action(PendingCloseAction::CloseTab(key), ctx);
+            self.request_close_action(PendingCloseAction::Tab(key), ctx);
             return;
         }
         let kit = &mut self.model.kits[index];

@@ -61,6 +61,10 @@ pub(in crate::app) struct ContainerRenameResult {
     pub(in crate::app) carried_stamp: Option<(u64, u64)>,
 }
 
+/// How a container rename ended. Both sides are boxed: each is hundreds of bytes,
+/// and the worker message would otherwise be as large as the larger.
+pub(in crate::app) type ContainerRenameOutcome = Result<Box<ContainerRenameResult>, Box<ContainerRenameFailure>>;
+
 /// A container rename that did not finish.
 pub(in crate::app) struct ContainerRenameFailure {
     pub(in crate::app) message: String,
@@ -116,11 +120,11 @@ pub(in crate::app) struct ContainerDeleteResult {
 /// the result if the kit has closed or its source was replaced, while
 /// preserving receive order for current work.
 pub(in crate::app) enum WorkerMessage {
-    BrowserBulkFinished { stamp: KitStamp, result: Result<crate::app::browser::bulk::BulkOutcome,String> },
+    BrowserBulkFinished { stamp: KitStamp, result: Result<Box<crate::app::browser::bulk::BulkOutcome>, String> },
     SourceLoaded {
         /// Which kit this load was started for.
         kit: KitId,
-        result: Result<LoadedSourceData, String>,
+        result: Result<Box<LoadedSourceData>, String>,
         recent_path: Option<PathBuf>,
     },
     /// A game's scenario palette table, read from the definitions for a drag
@@ -178,7 +182,7 @@ pub(in crate::app) enum WorkerMessage {
         stamp: KitStamp,
         mount: Option<u64>,
         package: String,
-        result: Result<(ChimpDocument, ChimpDocumentUi), String>,
+        result: Result<Box<(ChimpDocument, ChimpDocumentUi)>, String>,
     },
     /// A sweep for the packages that import `package`. There is no reverse
     /// index in the paks, so this reads every mounted header and cannot run on
@@ -194,7 +198,7 @@ pub(in crate::app) enum WorkerMessage {
         epoch: u64,
         key: String,
         /// The tag, and its loose file as it was read.
-        result: Result<(TagFile, Option<DiskStamp>), String>,
+        result: Result<Box<(TagFile, Option<DiskStamp>)>, String>,
     },
     /// Open loose tags checked against their files on disk.
     OpenTagsChecked {
@@ -227,7 +231,7 @@ pub(in crate::app) enum WorkerMessage {
         stamp: KitStamp,
         key: String,
         request_id: u64,
-        result: Result<ModelPreviewData, String>,
+        result: Result<Box<ModelPreviewData>, String>,
     },
     /// A `.model`'s animation-graph listing, read off the UI thread.
     ModelAnimationsListed {
@@ -257,14 +261,14 @@ pub(in crate::app) enum WorkerMessage {
         /// The base preview the overlays were built against; a reload in the
         /// meantime orphans the build.
         geometry_id: u64,
-        collision: Option<RenderModelPreview>,
-        physics: Option<RenderModelPreview>,
+        collision: Option<Box<RenderModelPreview>>,
+        physics: Option<Box<RenderModelPreview>>,
         /// What would not build, for the preview to say.
         notes: Vec<String>,
         /// The preview with the overlays already merged, by the worker, and
         /// the preview it merged them into: the UI swaps it in only while
         /// that is still the one it shows. `None` leaves the merge to the UI.
-        merged: Option<crate::app::model_preview::MergedOverlays>,
+        merged: Option<Box<crate::app::model_preview::MergedOverlays>>,
     },
     /// A unit's weapons, listed once its picker asked; `None` when the
     /// listing crashed.
@@ -304,7 +308,7 @@ pub(in crate::app) enum WorkerMessage {
     BitmapReimportFinished {
         kit: KitId,
         key: String,
-        result: Result<TagFile, String>,
+        result: Result<Box<TagFile>, String>,
     },
     /// A progress line from a running Blam! import: appended to the pane's
     /// log window, and (for Info lines) shown in its status bar as the
@@ -329,7 +333,7 @@ pub(in crate::app) enum WorkerMessage {
         /// and put back everything it took, on the failure path as well as the
         /// success one.
         lease: ContainerLeaseId,
-        result: Result<ContainerDuplicateResult, String>,
+        result: Result<Box<ContainerDuplicateResult>, String>,
     },
     ContainerRenameFinished {
         stamp: KitStamp,
@@ -337,7 +341,7 @@ pub(in crate::app) enum WorkerMessage {
         /// the completion handler can put back everything the lease took on the
         /// failure path as well as the success one.
         lease: ContainerLeaseId,
-        result: Result<ContainerRenameResult, ContainerRenameFailure>,
+        result: ContainerRenameOutcome,
     },
     /// A reviewed tag's field differences, computed on a worker.
     ModReviewDiffed {

@@ -465,7 +465,7 @@ fn draw_file_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
         // editor renders, so an edit committed by the menu
         // taking focus is applied before the dirty check.
         if let Some(key) = cx.model.kits[cx.model.active].selected_key.clone() {
-            cx.send(AppAction::Defer(DeferredFileAction::Close(PendingCloseAction::CloseTab(key))));
+            cx.send(AppAction::Defer(DeferredFileAction::Close(PendingCloseAction::Tab(key))));
         }
         close_menu(ui);
     }
@@ -476,7 +476,7 @@ fn draw_file_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
         )
         .clicked()
     {
-        cx.send(AppAction::Defer(DeferredFileAction::Close(PendingCloseAction::CloseAllTabs)));
+        cx.send(AppAction::Defer(DeferredFileAction::Close(PendingCloseAction::AllTabs)));
         close_menu(ui);
     }
     ui.separator();
@@ -484,7 +484,7 @@ fn draw_file_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
     // button, so unsaved tags are still offered for saving first.
     if ui.button("Exit").clicked() {
         close_menu(ui);
-        cx.send(AppAction::Defer(DeferredFileAction::Close(PendingCloseAction::CloseApp)));
+        cx.send(AppAction::Defer(DeferredFileAction::Close(PendingCloseAction::App)));
     }
 }
 

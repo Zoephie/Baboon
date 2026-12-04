@@ -1623,7 +1623,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.key.clone())
                 .collect::<Vec<_>>(),
-            [right.clone()]
+            std::slice::from_ref(&right)
         );
         assert_eq!(
             refreshed

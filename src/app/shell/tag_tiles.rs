@@ -820,9 +820,9 @@ pub(in crate::app) fn draw_tag_tiles(
         parts.views[kit].pending_expand.insert(key, open);
     }
     if let Some((keys,keep))=close_group {
-        cx.send(AppAction::Close(PendingCloseAction::CloseTabGroup {kit,keys,keep}));
+        cx.send(AppAction::Close(PendingCloseAction::TabGroup {kit,keys,keep}));
     }
     for key in close_requests {
-        cx.send(AppAction::Close(PendingCloseAction::CloseTab(key)));
+        cx.send(AppAction::Close(PendingCloseAction::Tab(key)));
     }
 }

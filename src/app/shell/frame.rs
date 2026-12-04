@@ -2671,10 +2671,9 @@ mod tests {
             let ctx = egui::Context::default();
             Baboon::configure_context(&ctx);
             let names = TagNameIndex::load_from_definitions(&locate_definitions_root());
-            let mut prefs = GuiPrefs::default();
             // A wheel over a dropdown would otherwise cycle it, editing the tag
             // under a scroll scenario.
-            prefs.scroll_to_cycle_dropdowns = false;
+            let prefs = GuiPrefs { scroll_to_cycle_dropdowns: false, ..Default::default() };
             let app = Baboon::assemble(
                 &ctx,
                 crate::app::shell::window_state::WindowStateTracker::for_test(),
@@ -5047,7 +5046,7 @@ mod tests {
                             tag_id: biped_key(),
                             checked: true,
                         }],
-                        pending_action: PendingCloseAction::CloseApp,
+                        pending_action: PendingCloseAction::App,
                         error: None,
                         stash_file: None,
                         stashed: 0,

@@ -1021,8 +1021,7 @@ mod tests {
         let path = dir.join("halo3_mcc_keywords.json");
         std::fs::create_dir_all(&path).unwrap();
 
-        let mut store = KeywordStore::default();
-        store.path = Some(path.clone());
+        let mut store = KeywordStore { path: Some(path.clone()), ..Default::default() };
         store.add("file:c", "new");
         store.save_if_dirty();
         assert!(store.take_notice().is_some_and(|notice| notice.contains("could not read")));
@@ -1049,8 +1048,7 @@ mod tests {
         // write cannot create its temporary file beside it.
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-        let mut store = KeywordStore::default();
-        store.path = Some(path.clone());
+        let mut store = KeywordStore { path: Some(path.clone()), ..Default::default() };
         store.add("file:c", "new");
         store.save_if_dirty();
         let failed = store.take_notice().is_some_and(|notice| notice.contains("not saved"));

@@ -840,7 +840,7 @@ mod tests {
     /// must not raise the close prompt.
     ///
     /// The prompt's only outcomes are Save and Discard. Save on a monolithic
-    /// build fails by construction, and `CloseApp` re-checks for dirty
+    /// build fails by construction, and `PendingCloseAction::App` re-checks for dirty
     /// documents after the prompt closes — so counting these would put a quit
     /// behind a dialog whose Save button can never clear it.
     #[test]

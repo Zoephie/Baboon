@@ -347,7 +347,7 @@ fn next_poke_preflight() -> u64 {
 
 pub(in crate::app) enum PokeDialogState {
     Scanning,
-    Ready(PokePlan),
+    Ready(Box<PokePlan>),
     Writing,
     Error(String),
 }
@@ -1542,15 +1542,15 @@ impl Planner<'_> {
         let length =
             u32::try_from(before.len()).map_err(|_| format!("data is too large at {path}"))?;
         if !descriptor
-            .chunks_exact(4)
-            .any(|chunk| u32::from_le_bytes(chunk.try_into().unwrap()) == length)
+            .as_chunks::<4>().0.iter()
+            .any(|chunk| u32::from_le_bytes(*chunk) == length)
         {
             return Err(format!("live data length was not found at {path}"));
         }
         let mut descriptor_addresses = Vec::new();
         let mut candidates = Vec::new();
-        for chunk in descriptor.chunks_exact(4) {
-            let encoded = u32::from_le_bytes(chunk.try_into().unwrap());
+        for chunk in descriptor.as_chunks::<4>().0.iter() {
+            let encoded = u32::from_le_bytes(*chunk);
             let Ok(address) = self.memory.resolve_offset(encoded) else {
                 continue;
             };
@@ -3127,7 +3127,7 @@ impl Baboon {
             move || WorkerMessage::PokeWriteFinished {
                 kit,
                 key,
-                result: platform::execute(plan),
+                result: platform::execute(*plan),
             },
             move |error| WorkerMessage::PokeWriteFinished {
                 kit,
@@ -3205,7 +3205,7 @@ impl Baboon {
                         plan.byte_count()
                     )
                 };
-                (PokeDialogState::Ready(plan), status)
+                (PokeDialogState::Ready(Box::new(plan)), status)
             }
             Err(error) => {
                 let status = format!("Poke failed: {error}");
@@ -4764,7 +4764,7 @@ mod tests {
         app.dialogs.open(PokeDialog {
             kit,
             key: key.clone(),
-            state: PokeDialogState::Ready(plan.clone()),
+            state: PokeDialogState::Ready(Box::new(plan.clone())),
             dont_ask: false,
             preflight: 0,
         });
@@ -4825,7 +4825,7 @@ mod tests {
         app.dialogs.open(PokeDialog {
             kit: app.model.kits[0].id,
             key: "file:objects/test".to_owned(),
-            state: PokeDialogState::Ready(plan),
+            state: PokeDialogState::Ready(Box::new(plan)),
             dont_ask: false,
             preflight: 0,
         });

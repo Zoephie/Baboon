@@ -225,7 +225,7 @@ impl Baboon {
             &ctx,
             move || {
                 let result = read_entry_stamped(&source_kind, &entry).map_err(|error| format!("{error:#}"));
-                WorkerMessage::TagLoaded { kit, epoch, key, result }
+                WorkerMessage::TagLoaded { kit, epoch, key, result: result.map(Box::new) }
             },
             move |error| WorkerMessage::TagLoaded {
                 kit,
@@ -616,7 +616,7 @@ mod tests {
         assert_ne!(held.id, replaced_id, "the document was not replaced at all");
         assert_ne!(held.disk, stale, "the old stamp was carried over");
         assert!(
-            app.model.kits[0].disk.notices.get(&key).is_none(),
+            !app.model.kits[0].disk.notices.contains_key(&key),
             "the banner is still asking about a change that was already taken",
         );
     }

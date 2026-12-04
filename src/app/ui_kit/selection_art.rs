@@ -231,8 +231,11 @@ mod tests {
     }
 }
 
+/// By palette, the selection art's SVG and its bytes.
+type SelectionSvgs = HashMap<Palette, (String, Arc<[u8]>)>;
+
 std::thread_local! {
-    static SELECTION_SVGS: RefCell<HashMap<Palette, (String, Arc<[u8]>)>> = RefCell::new(HashMap::new());
+    static SELECTION_SVGS: RefCell<SelectionSvgs> = RefCell::new(HashMap::new());
 }
 
 /// Empties the recoloured-icon cache, for a theme that changed colours,

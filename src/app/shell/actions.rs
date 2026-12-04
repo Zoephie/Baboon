@@ -9,13 +9,16 @@
 use super::*;
 use super::recents::RecentAction;
 
+/// A shortcut's modifiers and key, and the action it makes.
+pub(in crate::app) type AppShortcutKey = (egui::Modifiers, egui::Key, fn() -> AppAction);
+
 /// The keyboard shortcuts: each sends the action its menu item sends, so a
 /// key does exactly what the menu does. `COMMAND` is Ctrl on Windows and Linux
 /// and Cmd on macOS, where Ctrl alone used to be all that worked. Checked in order, the first match
 /// consuming the key. egui matches modifiers logically — Ctrl+Shift+Z matches
 /// a plain Ctrl+Z pattern — so Ctrl+Shift+Z has to come first; checked the
 /// other way round it was an undo.
-pub(in crate::app) const SHORTCUTS: &[(egui::Modifiers, egui::Key, fn() -> AppAction)] = &[
+pub(in crate::app) const SHORTCUTS: &[AppShortcutKey] = &[
     (egui::Modifiers::COMMAND, egui::Key::N, || AppAction::NewTag),
     (egui::Modifiers::COMMAND, egui::Key::F, || AppAction::OpenFind),
     (egui::Modifiers::COMMAND, egui::Key::H, || AppAction::OpenReplace),

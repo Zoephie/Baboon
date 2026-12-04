@@ -92,8 +92,11 @@ mod tests {
     }
 }
 
+/// By colour and state, the close button's SVG and its bytes.
+type CloseSvgs = HashMap<(Color32, bool), (String, Arc<[u8]>)>;
+
 std::thread_local! {
-    static CLOSE_SVGS: RefCell<HashMap<(Color32, bool), (String, Arc<[u8]>)>> = RefCell::new(HashMap::new());
+    static CLOSE_SVGS: RefCell<CloseSvgs> = RefCell::new(HashMap::new());
 }
 
 /// Empties the recoloured-icon cache, for a theme that changed colours,

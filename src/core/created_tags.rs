@@ -444,8 +444,8 @@ fn chunk_ids_are_prefix(backup: &[u8], live: &[u8]) -> bool {
         return false;
     }
     backup
-        .chunks_exact(TOC_CHUNK_ID_SIZE)
-        .zip(live.chunks_exact(TOC_CHUNK_ID_SIZE))
+        .as_chunks::<TOC_CHUNK_ID_SIZE>().0.iter()
+        .zip(live.as_chunks::<TOC_CHUNK_ID_SIZE>().0.iter())
         .all(|(then, now)| {
             then == now
                 || (now[11] == RETIRED_CHUNK_TYPE

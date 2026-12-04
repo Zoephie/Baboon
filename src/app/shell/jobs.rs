@@ -16,7 +16,9 @@ impl Baboon {
     pub(in crate::app) fn apply_worker_message(&mut self, message: WorkerMessage, ctx: &egui::Context) {
         {
             let _stale = match message {
-                WorkerMessage::BrowserBulkFinished { stamp, result } => self.handle_browser_bulk_finished(stamp,result,ctx),
+                WorkerMessage::BrowserBulkFinished { stamp, result } => {
+                    self.handle_browser_bulk_finished(stamp, result.map(|outcome| *outcome), ctx)
+                }
                 WorkerMessage::TerminalLine(line) => self.handle_terminal_line(line),
                 WorkerMessage::TerminalLogError(error) => self.handle_terminal_log_error(error),
                 WorkerMessage::TerminalDone { run_id } => self.handle_terminal_done(run_id),
@@ -108,7 +110,7 @@ impl Baboon {
                     kit,
                     result,
                     recent_path,
-                } => self.handle_source_loaded(kit, result, recent_path, ctx),
+                } => self.handle_source_loaded(kit, result.map(|data| *data), recent_path, ctx),
                 WorkerMessage::ChimpMounted { stamp, mount, result } => {
                     self.handle_chimp_mounted(stamp, mount, result, ctx.clone())
                 }
@@ -149,10 +151,10 @@ impl Baboon {
                     mount,
                     package,
                     result,
-                } => self.handle_chimp_package_loaded(stamp, mount, package, result),
+                } => self.handle_chimp_package_loaded(stamp, mount, package, result.map(|loaded| *loaded)),
                 WorkerMessage::TagLoaded { kit, epoch, key, result } => {
                     if self.model.resolve_kit(kit).is_some_and(|index| self.model.kits[index].tag_load_epoch == epoch) {
-                        self.handle_tag_loaded(kit, key, result)
+                        self.handle_tag_loaded(kit, key, result.map(|loaded| *loaded))
                     } else { true }
                 }
                 WorkerMessage::OpenTagsChecked { kit, checks } => {
@@ -166,7 +168,7 @@ impl Baboon {
                     result,
                 } => self.handle_ref_jump_occurrences(kit, index, key, target, result),
                 WorkerMessage::BitmapReimportFinished { kit, key, result } => {
-                    self.handle_bitmap_reimport_finished(kit, key, result)
+                    self.handle_bitmap_reimport_finished(kit, key, result.map(|tag| *tag))
                 }
                 WorkerMessage::BlamImportProgress {
                     stamp,
@@ -182,7 +184,7 @@ impl Baboon {
                     stamp,
                     lease,
                     result,
-                } => self.handle_container_duplicate_finished(stamp, lease, result, ctx),
+                } => self.handle_container_duplicate_finished(stamp, lease, result.map(|done| *done), ctx),
                 WorkerMessage::ContainerRenameFinished {
                     stamp,
                     lease,
@@ -324,7 +326,7 @@ impl Baboon {
                     key,
                     request_id,
                     result,
-                } => self.handle_model_preview_loaded(stamp, key, request_id, result),
+                } => self.handle_model_preview_loaded(stamp, key, request_id, result.map(|data| *data)),
                 WorkerMessage::ModelOverlaysBuilt {
                     stamp,
                     key,
@@ -333,7 +335,15 @@ impl Baboon {
                     physics,
                     notes,
                     merged,
-                } => self.handle_model_overlays_built(stamp, key, geometry_id, collision, physics, notes, merged),
+                } => self.handle_model_overlays_built(
+                    stamp,
+                    key,
+                    geometry_id,
+                    collision.map(|preview| *preview),
+                    physics.map(|preview| *preview),
+                    notes,
+                    merged.map(|merged| *merged),
+                ),
                 WorkerMessage::ModelAnimationsListed { stamp, key, geometry_id, result } => {
                     self.handle_model_animations_listed(stamp, key, geometry_id, result)
                 }

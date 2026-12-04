@@ -635,9 +635,6 @@ pub fn loose_file_entry(
 
 // ── Index persistence ─────────────────────────────────────────────────────────
 
-/// Legacy JSON index path. New saves use [`index_db_path`], but this remains
-/// readable so existing AppData caches can be migrated.
-
 #[cfg(test)]
 fn scan_folder_entries(root: &Path, names: &TagNameIndex) -> Result<Vec<TagEntry>> {
     let mut entries = Vec::new();
@@ -665,10 +662,7 @@ fn scan_folder_entries(root: &Path, names: &TagNameIndex) -> Result<Vec<TagEntry
 }
 
 pub(crate) fn build_folder_directory_tree(root: &Path) -> Result<TagTree> {
-    let mut tree = TagTree::default();
-    tree.entries = Vec::new();
-    tree.children = list_direct_child_nodes(root, Path::new(""))?;
-    Ok(tree)
+    Ok(TagTree { children: list_direct_child_nodes(root, Path::new(""))?, ..Default::default() })
 }
 
 /// Remove a tag without unloading folders, remapping every positional entry

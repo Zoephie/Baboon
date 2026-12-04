@@ -437,7 +437,7 @@ impl Baboon {
                 let result = recovered
                     .and_then(|_| run_terminal_command_for_reimport(&command, &work_dir, &tx, &worker_ctx, log_file))
                     .and_then(|_| read_entry(&source, &entry).map_err(|error| error.to_string()));
-                WorkerMessage::BitmapReimportFinished { kit, key, result }
+                WorkerMessage::BitmapReimportFinished { kit, key, result: result.map(Box::new) }
             },
             move |error| WorkerMessage::BitmapReimportFinished {
                 kit,

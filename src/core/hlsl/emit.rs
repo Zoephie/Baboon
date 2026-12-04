@@ -1357,7 +1357,7 @@ impl Emitter<'_> {
                 return Err(format!("matrix swizzle .{name}"));
             }
             let parts = digits
-                .chunks_exact(2)
+                .as_chunks::<2>().0.iter()
                 .map(|pair| {
                     let row = pair[0].checked_sub(base);
                     let column = pair[1].checked_sub(base);

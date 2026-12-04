@@ -515,7 +515,7 @@ impl Baboon {
                 let result = load_single_file(path, &names).map_err(|e| e.to_string());
                 WorkerMessage::SourceLoaded {
                     kit,
-                    result,
+                    result: result.map(Box::new),
                     recent_path: None,
                 }
             },
@@ -588,7 +588,7 @@ impl Baboon {
                     .map_err(|e| e.to_string());
                 WorkerMessage::SourceLoaded {
                     kit,
-                    result,
+                    result: result.map(Box::new),
                     recent_path: Some(recent_path),
                 }
             },
@@ -648,7 +648,7 @@ impl Baboon {
                 let result = load_monolithic_blob_index(path, &names).map_err(|e| e.to_string());
                 WorkerMessage::SourceLoaded {
                     kit,
-                    result,
+                    result: result.map(Box::new),
                     recent_path: Some(recent_path),
                 }
             },
@@ -698,7 +698,7 @@ impl Baboon {
                     .map_err(|e| e.to_string());
                 WorkerMessage::SourceLoaded {
                     kit,
-                    result,
+                    result: result.map(Box::new),
                     recent_path: Some(recent_path),
                 }
             },
@@ -741,7 +741,7 @@ impl Baboon {
                     .map_err(|e| e.to_string());
                 WorkerMessage::SourceLoaded {
                     kit,
-                    result,
+                    result: result.map(Box::new),
                     recent_path: Some(recent_path),
                 }
             },

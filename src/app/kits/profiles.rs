@@ -307,7 +307,7 @@ impl Baboon {
                     .map_err(|error| error.to_string());
                 WorkerMessage::SourceLoaded {
                     kit,
-                    result,
+                    result: result.map(Box::new),
                     recent_path: Some(recent_path),
                 }
             },

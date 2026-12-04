@@ -219,7 +219,7 @@ impl Baboon {
             }
             Some(DeferredFileAction::CloseCurrentTab) => {
                 if let Some(key) = self.model.kits[self.model.active].selected_key.clone() {
-                    self.request_close_action(PendingCloseAction::CloseTab(key), ctx);
+                    self.request_close_action(PendingCloseAction::Tab(key), ctx);
                 }
             }
             None => {}
