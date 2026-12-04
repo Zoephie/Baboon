@@ -671,6 +671,9 @@ fn backup_sibling_path(utoc: &Path, suffix: &str) -> Result<PathBuf, String> {
 
 fn reset_readonly_and_remove(path: &Path) {
     if let Ok(mut permissions) = fs::metadata(path).map(|metadata| metadata.permissions()) {
+        // Windows refuses to delete a read-only file. The file goes on the next line,
+        // so the wider Unix permissions this also grants never outlive it.
+        #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         let _ = fs::set_permissions(path, permissions);
     }
@@ -1117,7 +1120,7 @@ impl Baboon {
             move || WorkerMessage::ContainerDuplicateFinished {
                 stamp,
                 lease: lease_id,
-                result: run_container_duplicate(input),
+                result: run_container_duplicate(input).map(Box::new),
             },
             move |error| WorkerMessage::ContainerDuplicateFinished {
                 stamp,

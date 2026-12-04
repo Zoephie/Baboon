@@ -56,12 +56,9 @@ impl Baboon {
         // The origin rides along because the two ways a tag gets here want
         // opposite treatment of the wrapper: a copy keeps the bindings of what
         // it was copied from, an authored tag must not inherit its donor's.
-        let mut new_pkgs: Vec<(
-            Vec<u8>,
-            std::sync::Arc<Vec<u8>>,
-            String,
-            blam_tags::iostore::writer::WrapperOrigin,
-        )> = Vec::new();
+        // Each new package's wrapper template, tag bytes, package path and origin.
+        type NewPackage = (Vec<u8>, std::sync::Arc<Vec<u8>>, String, blam_tags::iostore::writer::WrapperOrigin);
+        let mut new_pkgs: Vec<NewPackage> = Vec::new();
         let mut skipped = 0usize;
         for overlay in snapshot.overlays.values() {
             if !included.contains(&overlay.identity) {

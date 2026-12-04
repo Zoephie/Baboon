@@ -395,7 +395,8 @@ impl Baboon {
                     context,
                     covered.filter(|_| copying),
                     &tx,
-                ),
+                )
+                .map(Box::new),
             },
             move |_| WorkerMessage::BrowserBulkFinished {
                 stamp,

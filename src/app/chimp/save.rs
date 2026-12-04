@@ -1207,11 +1207,11 @@ mod tests {
         let kit = app.model.kits[0].id;
         app.chimp.chimp_writes.insert(kit, None);
         let ctx = egui::Context::default();
-        app.request_close_action(PendingCloseAction::CloseKit(kit), &ctx);
+        app.request_close_action(PendingCloseAction::Kit(kit), &ctx);
         assert!(app.model.kit_index(kit).is_some(), "the close waits for the save");
         assert!(matches!(
             app.chimp.chimp_writes.get(&kit),
-            Some(Some(PendingCloseAction::CloseKit(_)))
+            Some(Some(PendingCloseAction::Kit(_)))
         ));
 
         let output = std::env::temp_dir().join("baboon-chimp-close-test/Mod_P.utoc");
@@ -1624,13 +1624,13 @@ mod tests {
         let (_install, mut app, staging) = edited();
         let kit = app.model.kits[0].id;
         let ctx = egui::Context::default();
-        app.request_close_action(PendingCloseAction::CloseKit(kit), &ctx);
+        app.request_close_action(PendingCloseAction::Kit(kit), &ctx);
         let prompt = app
             .dialogs
             .get::<ChimpDiscardPrompt>()
             .expect("the prompt opened");
         assert_eq!(prompt.packages, [THING]);
-        assert!(matches!(prompt.pending_action, Some(PendingCloseAction::CloseKit(_))));
+        assert!(matches!(prompt.pending_action, Some(PendingCloseAction::Kit(_))));
 
         let mut frames = Frames::new();
         frames.frame(Vec::new(), &mut draw_discard(&mut app));
@@ -1647,7 +1647,7 @@ mod tests {
             .expect("the save dialog");
         assert!(matches!(
             dialog.pending_close_action,
-            Some(PendingCloseAction::CloseKit(_))
+            Some(PendingCloseAction::Kit(_))
         ));
         dialog.folder = staging.clone();
 
@@ -1666,7 +1666,7 @@ mod tests {
         let (install, mut app, _staging) = edited();
         let kit = app.model.kits[0].id;
         let recovery = install.recovery_dir();
-        app.request_close_action(PendingCloseAction::CloseKit(kit), &egui::Context::default());
+        app.request_close_action(PendingCloseAction::Kit(kit), &egui::Context::default());
         let mut frames = Frames::new();
         frames.click("Discard Changes", &mut draw_discard(&mut app));
         assert!(app.dialogs.get::<ChimpDiscardPrompt>().is_none());

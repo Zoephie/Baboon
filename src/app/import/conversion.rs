@@ -347,13 +347,16 @@ fn send_folder_conversion_progress(
 
 /// Read the tags a run starts from.
 ///
+/// The seed entries, the files that were not tags, and the unidentified files' rows.
+type ConversionScan = (Vec<TagEntry>, Vec<String>, Vec<FolderConversionFileResult>);
+
 /// Returns the seed entries, the files that were not tags, and a row for each
 /// one that could not be identified — those are reported rather than fatal,
 /// because one unreadable file in a kit should not cost the other 96,000.
 fn scan_folder_conversion_source(
     job: &FolderConversionJob,
     tx: &Sender<WorkerMessage>,
-) -> Result<(Vec<TagEntry>, Vec<String>, Vec<FolderConversionFileResult>), String> {
+) -> Result<ConversionScan, String> {
     let mut entries = Vec::new();
     let mut ignored_files = Vec::new();
     let mut scan_failures = Vec::new();
@@ -655,7 +658,7 @@ pub(in crate::app) fn run_folder_conversion_job(
                 &kit_roots,
                 &mut templates,
             ) {
-                ConversionOutcome::Clean(draft) => draft,
+                ConversionOutcome::Clean(draft) => *draft,
                 // Converts, but gives up audited data. Nothing is written until
                 // somebody has seen what goes and said to go ahead.
                 ConversionOutcome::Lossy { draft, .. } if !job.accept_loss => {

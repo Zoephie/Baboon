@@ -1700,7 +1700,7 @@ mod tests {
         let mut signed = 0.0;
         let mut absolute = 0.0;
         let mut count = 0usize;
-        for triangle in preview.preview.indices.chunks_exact(3) {
+        for triangle in preview.preview.indices.as_chunks::<3>().0.iter() {
             let Some(a) = preview.preview.vertices.get(triangle[0] as usize) else {
                 continue;
             };
@@ -2398,7 +2398,7 @@ mod tests {
         let mut long_uv_edge_triangles = 0usize;
         let mut negative_wrap_span_triangles = 0usize;
         let mut maximum_uv_edge = 0.0f32;
-        for triangle in converted.indices.chunks_exact(3) {
+        for triangle in converted.indices.as_chunks::<3>().0.iter() {
             let a = converted.vertices[triangle[0] as usize].position;
             let b = converted.vertices[triangle[1] as usize].position;
             let c = converted.vertices[triangle[2] as usize].position;
@@ -2442,9 +2442,9 @@ mod tests {
             }
             severe_uv_stretch_triangles += usize::from(severe_uv_stretch);
             long_uv_edge_triangles += usize::from(long_uv_edge);
+            let corners = [triangle[0], triangle[1], triangle[2]].map(|index| converted.vertices[index as usize].uv);
             for axis in 0..2 {
-                let coordinates = [triangle[0], triangle[1], triangle[2]]
-                    .map(|index| converted.vertices[index as usize].uv[axis]);
+                let coordinates = corners.map(|uv| uv[axis]);
                 let minimum = coordinates.iter().copied().fold(f32::INFINITY, f32::min);
                 let maximum = coordinates
                     .iter()
@@ -2469,7 +2469,7 @@ mod tests {
             canonical_vertices.push(*position_ids.entry(key).or_insert(next));
         }
         let mut edges = Vec::with_capacity(converted.indices.len());
-        for triangle in converted.indices.chunks_exact(3) {
+        for triangle in converted.indices.as_chunks::<3>().0.iter() {
             let ids = [
                 canonical_vertices[triangle[0] as usize],
                 canonical_vertices[triangle[1] as usize],
@@ -2539,7 +2539,7 @@ mod tests {
         }
         let mut paired_degenerate_triangles = 0usize;
         let mut paired_zero_area_holes = std::collections::HashSet::<[u32; 3]>::new();
-        for triangle in converted.indices.chunks_exact(3) {
+        for triangle in converted.indices.as_chunks::<3>().0.iter() {
             let ids = [
                 canonical_vertices[triangle[0] as usize],
                 canonical_vertices[triangle[1] as usize],
@@ -2642,7 +2642,7 @@ mod tests {
 
         let expected_faces = converted
             .indices
-            .chunks_exact(3)
+            .as_chunks::<3>().0.iter()
             .filter(|triangle| {
                 triangle[0] != triangle[1]
                     && triangle[1] != triangle[2]

@@ -16,6 +16,7 @@ impl Baboon {
     /// - `Some((new_rel, redirect))`: a new tag at `/Game/Tags/<new_rel>-<group>`
     ///   (Rename); `redirect` adds an old→new package redirect so
     ///   existing references resolve to the renamed tag.
+    ///
     /// Returns the output path, or `None` if the save dialog was cancelled.
     pub(in crate::app) fn export_container_override(
         &mut self,

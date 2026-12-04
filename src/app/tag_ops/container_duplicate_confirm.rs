@@ -20,7 +20,6 @@ impl Dialog for ContainerDuplicateConfirm {
                 let (stem, extension) = entry
                     .display_path
                     .rsplit_once('.')
-                    .map(|(stem, extension)| (stem, extension))
                     .unwrap_or((&entry.display_path, ""));
                 let parent = tag_path::parent(stem).unwrap_or("");
                 let destination_display = if extension.is_empty() {

@@ -27,7 +27,7 @@ pub(in crate::app) enum ImportMode {
     /// one exists; `None` means it has not been run, or cannot be.
     Convert {
         source_game: String,
-        draft: Option<TagConversionDraft>,
+        draft: Option<Box<TagConversionDraft>>,
     },
 }
 

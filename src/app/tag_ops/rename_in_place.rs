@@ -137,9 +137,7 @@ fn predicted_container_paths(
     ))
 }
 
-fn run_container_rename(
-    input: ContainerRenameWorkerInput,
-) -> Result<ContainerRenameResult, ContainerRenameFailure> {
+fn run_container_rename(input: ContainerRenameWorkerInput) -> ContainerRenameOutcome {
     let target = input
         .containers
         .get(input.target_container)
@@ -164,12 +162,12 @@ fn run_container_rename(
     if let Err(error) =
         blam_tags::iostore::writer::rename_tag_in_place_with(&archive, &target.utoc_path, &request)
     {
-        return Err(ContainerRenameFailure::unwritten(format!(
+        return Err(Box::new(ContainerRenameFailure::unwritten(format!(
             "Renaming {} in {} failed: {error}. Backup kept at {}",
             input.old_display,
             input.target_label,
             backup_paths_text(&backup)
-        )));
+        ))));
     }
 
     // Everything from here on runs after the container was rewritten, so a
@@ -252,7 +250,7 @@ fn run_container_rename(
     };
     let record = rename_record(&input, target, &new_uasset, &new_ubulk);
 
-    Ok(ContainerRenameResult {
+    Ok(Box::new(ContainerRenameResult {
         old_key: input.key,
         target_container: input.target_container,
         target_utoc: target.utoc_path.clone(),
@@ -270,7 +268,7 @@ fn run_container_rename(
         backup,
         record,
         carried_stamp: input.carried_stamp,
-    })
+    }))
 }
 
 /// Mark the renamed document saved when the rename wrote its edits into the
@@ -759,7 +757,7 @@ impl Baboon {
             move |error| WorkerMessage::ContainerRenameFinished {
                 stamp,
                 lease: lease_id,
-                result: Err(ContainerRenameFailure::unwritten(error)),
+                result: Err(Box::new(ContainerRenameFailure::unwritten(error))),
             },
         );
     }
@@ -833,7 +831,7 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         lease: ContainerLeaseId,
-        result: Result<ContainerRenameResult, ContainerRenameFailure>,
+        result: ContainerRenameOutcome,
         ctx: &egui::Context,
     ) -> bool {
         // Settled first, and on both paths: a write that landed changed the
@@ -1515,7 +1513,7 @@ mod tests {
             record: moved,
             carried_stamp: None,
         };
-        app.handle_container_rename_finished(stamp, lease, Ok(result), &crate::app::loose_fixture::ctx());
+        app.handle_container_rename_finished(stamp, lease, Ok(Box::new(result)), &crate::app::loose_fixture::ctx());
 
         let ledger = &app.tag_ops.created_tags;
         assert!(ledger.find(Path::new(UTOC), NEW).is_some(), "the row did not follow the tag");
@@ -1536,7 +1534,7 @@ mod tests {
         app.handle_container_rename_finished(
             stamp,
             lease,
-            Err(ContainerRenameFailure::after_write("Renamed a in b, but reopening failed: gone.")),
+            Err(Box::new(ContainerRenameFailure::after_write("Renamed a in b, but reopening failed: gone."))),
             &crate::app::loose_fixture::ctx(),
         );
         assert!(app.mods.container_write_leases.is_empty());
@@ -1897,7 +1895,7 @@ mod tests {
         apply(&mut source, false);
         let index = source.reverse_dependencies.as_ref().expect("the index is kept");
         assert!(!index.contains_tag(OLD_KEY));
-        assert_eq!(index.dependencies_of(NEW_KEY), [target.clone()]);
+        assert_eq!(index.dependencies_of(NEW_KEY), std::slice::from_ref(&target));
         assert_eq!(
             index.dependents_for(target.group_tag, &target.rel_path),
             [NEW_KEY.to_owned()]

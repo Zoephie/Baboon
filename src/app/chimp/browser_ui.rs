@@ -1258,7 +1258,7 @@ mod tests {
             assert!(
                 decoded
                     .rgba
-                    .chunks_exact(4)
+                    .as_chunks::<4>().0.iter()
                     .any(|pixel| pixel[0] != pixel[1] || pixel[1] != pixel[2]),
                 "target virtual texture should contain decoded colour data"
             );

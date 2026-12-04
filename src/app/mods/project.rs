@@ -1799,7 +1799,7 @@ impl Baboon {
                 }
             };
             let key = entry.key.clone();
-            self.stash_in_memory_tag(entry, tag);
+            self.stash_in_memory_tag(entry, *tag);
             // The document was parsed from the overlay's own bytes, so the
             // project already holds its serialization -- recording that spares
             // the next autosave from writing every adopted tag out again.
@@ -2782,7 +2782,7 @@ impl Baboon {
                 continue;
             };
             let key = entry.key.clone();
-            self.register_in_memory_tag(entry, tag);
+            self.register_in_memory_tag(entry, *tag);
             identity_to_key.insert(overlay.identity.clone(), key);
         }
 
@@ -2998,7 +2998,7 @@ impl Model {
 
 /// What adopting one stashed new tag came to.
 enum OverlayAdoption {
-    Ready(TagEntry, TagFile),
+    Ready(TagEntry, Box<TagFile>),
     /// The source it is read against has not loaded yet.
     NotYet,
     /// It cannot be placed, and trying again will not change that.
@@ -3209,7 +3209,7 @@ impl Model {
                     group_tag: overlay.group_tag,
                 },
             },
-            tag,
+            Box::new(tag),
         )
     }
 }
@@ -5060,7 +5060,7 @@ mod tests {
             ids
         };
         assert_eq!(overlays_in(&kit.recovery()), [rock.clone(), stone.clone()]);
-        assert_eq!(overlays_in(&user), [stone.clone()]);
+        assert_eq!(overlays_in(&user), std::slice::from_ref(&stone));
 
         let opening = || {
             let mut app = kit.app(&["objects/rock", "objects/stone"]);
@@ -5112,7 +5112,7 @@ mod tests {
             })
             .expect("the stash kept aside");
         assert!(fs::read(&kept_file).unwrap() == stashed_bytes, "the kept stash is not the stash");
-        assert_eq!(overlays_in(&kit.recovery()), [stone.clone()]);
+        assert_eq!(overlays_in(&kit.recovery()), std::slice::from_ref(&stone));
         let _ = fs::remove_file(&kept_file);
 
         // Don't Open: the workspace adopts its own stash, and the project is not
@@ -5424,7 +5424,7 @@ mod tests {
         save_user_project(&mut app, &user);
         let user_bytes = fs::read(&user).unwrap();
 
-        app.request_close_action(PendingCloseAction::CloseTab(rock.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab(rock.clone()), &ctx());
         let prompt = app
             .dialogs
             .get::<SaveChangesPrompt>()
@@ -5468,7 +5468,7 @@ mod tests {
         let user_bytes = fs::read(&user).unwrap();
         edit_field(&mut app, &rock, FRICTION, "0.75");
 
-        app.request_close_action(PendingCloseAction::CloseTab(rock.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab(rock.clone()), &ctx());
         PromptDriver::new().click(&mut app, "Stash for Mod");
 
         assert_eq!(
@@ -5504,7 +5504,7 @@ mod tests {
         let mut app = kit.app(&["objects/rock"]);
         let rock = key("objects/rock");
         edit_field(&mut app, &rock, FRICTION, "0.5");
-        app.request_close_action(PendingCloseAction::CloseTab(rock.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab(rock.clone()), &ctx());
 
         PromptDriver::new().click(&mut app, "Save");
 

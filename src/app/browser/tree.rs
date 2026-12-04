@@ -1947,6 +1947,10 @@ impl ExtractKind {
     }
 }
 
+/// Container, bitmap, sound, material shader and HLSL include keys, in that order.
+#[cfg(test)]
+type ExtractKeyLists = (Vec<String>, Vec<String>, Vec<String>, Vec<String>, Vec<String>);
+
 /// Every Extract item's keys for a loose source in one call, as they used to arrive from a
 /// single collector. Production code never wants all five: the submenu shows counts and a
 /// click ships one kind, so `ExtractScan::keys` answers that alone and `ExtractScan::counts`
@@ -1956,7 +1960,7 @@ fn collect_loaded_extractable_keys(
     entries: &[TagEntry],
     folder: &Path,
     include_container_tags: bool,
-) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+) -> ExtractKeyLists {
     let keys = ExtractScan {
         entries,
         folder,
@@ -4476,7 +4480,7 @@ mod tests {
         complete: bool,
         scanning: bool,
         entries: &[TagEntry],
-        keys: (Vec<String>, Vec<String>, Vec<String>, Vec<String>, Vec<String>),
+        keys: ExtractKeyLists,
     ) -> Vec<String> {
         let keys = ExtractableKeys {
             container: keys.0,

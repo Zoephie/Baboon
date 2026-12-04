@@ -1607,7 +1607,7 @@ impl Baboon {
                         context,
                         &tx,
                     )
-                    .map(|done| bulk::BulkOutcome {
+                    .map(|done| Box::new(bulk::BulkOutcome {
                         note: None,
                         done,
                         pane,
@@ -1615,7 +1615,7 @@ impl Baboon {
                         deleted: Vec::new(),
                         deleted_folders: Vec::new(),
                         renamed: true,
-                    }),
+                    })),
                 },
                 move |_| WorkerMessage::BrowserBulkFinished {
                     stamp,
@@ -1816,7 +1816,6 @@ mod tests {
             &RenameOptions {
                 find: "old".into(),
                 replacement: "new".into(),
-                ..Default::default()
             },
             &HashSet::new(),
         );

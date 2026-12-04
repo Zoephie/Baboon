@@ -261,6 +261,9 @@ fn timed(summary: String, started: std::time::Instant) -> String {
     format!("{summary} ({:.1}s)", started.elapsed().as_secs_f32())
 }
 
+/// Each pipeline's label and outcome, and the tags the import created.
+type BlamImportResults = (Vec<(String, Result<String, String>)>, Vec<(TagEntry, TagFile)>);
+
 /// Run every ticked pipeline in kit order. One pipeline failing does not stop
 /// the others: each reports its own outcome.
 fn run_blam_import(
@@ -268,10 +271,7 @@ fn run_blam_import(
     tx: &Sender<WorkerMessage>,
     stamp: KitStamp,
     ctx: &egui::Context,
-) -> (
-    Vec<(String, Result<String, String>)>,
-    Vec<(TagEntry, TagFile)>,
-) {
+) -> BlamImportResults {
     let mut outcomes = Vec::new();
     let mut created = Vec::new();
 
@@ -638,10 +638,7 @@ mod tests {
 
     fn run_job(
         job: &BlamImportJob,
-    ) -> (
-        Vec<(String, Result<String, String>)>,
-        Vec<(TagEntry, TagFile)>,
-    ) {
+    ) -> BlamImportResults {
         let (tx, _rx) = std::sync::mpsc::channel();
         let stamp = KitStamp {
             kit: KitId(0),

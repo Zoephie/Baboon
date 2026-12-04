@@ -270,7 +270,7 @@ impl Baboon {
         edit.definitions_root = definitions_root;
         edit.names = Some(names);
         edit.field_filter = Some(&filter_action);
-        draw_struct_fields_inline(ui, target, names, 0, expert_mode, path, &mut edit);
+        draw_struct_fields_inline(ui, target, crate::app::editor::FieldScope { names, depth: 0, expert_mode, path_prefix: path }, &mut edit);
     }
 
     /// One tag's differences, each shown through the real field editor with
@@ -1058,7 +1058,7 @@ impl Dialog for ModExportDialog {
             cx.send(ModsCommand::WriteReviewedMod {
                 kit,
                 name: self.name.clone(),
-                snapshot: self.snapshot.clone(),
+                snapshot: Box::new(self.snapshot.clone()),
                 included,
                 output,
             });

@@ -1530,9 +1530,12 @@ fn draw_chimp_hand_written(
                         &mut value.payloads,
                         Some([0; 2]),
                         |ui, _, values| {
-                            values.iter_mut().fold(false, |changed, value| {
-                                ui.add(egui::DragValue::new(value)).changed() || changed
-                            })
+                            // Every box is drawn: no short-circuit.
+                            let mut changed = false;
+                            for value in values.iter_mut() {
+                                changed |= ui.add(egui::DragValue::new(value)).changed();
+                            }
+                            changed
                         },
                     );
                     inner |= ui

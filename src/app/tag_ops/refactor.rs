@@ -576,14 +576,13 @@ pub(in crate::app) fn rewrite_failure_lines(failed: &[(String, String)]) -> Vec<
     lines
 }
 
-#[allow(clippy::too_many_arguments)]
 /// Rename/move a SINGLE tag and rewrite every reference to it, mirroring
 /// [`run_folder_refactor_job`] for one file with an explicit new relative path
 /// (no extension). Reuses the same reference-rewrite + key-remap machinery and
 /// returns a [`FolderRefactorFinished`] so the existing finish handler applies
 /// the in-memory update.
-#[allow(clippy::too_many_arguments)]
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn run_tag_rename_job(
     root: PathBuf,
     entry: TagEntry,

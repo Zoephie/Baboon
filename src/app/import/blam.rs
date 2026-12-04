@@ -173,9 +173,11 @@ mod tests {
         let root = unique_temp_dir("blam-rescan");
         std::fs::create_dir_all(root.join("collision")).unwrap();
 
-        let mut state = BlamUiState::default();
-        state.import_render = true;
-        state.asset_path = "objects\\test".to_owned();
+        let mut state = BlamUiState {
+            import_render: true,
+            asset_path: "objects\\test".to_owned(),
+            ..Default::default()
+        };
         state.rescan(&root);
 
         assert!(!state.import_render, "missing render folder must untick");

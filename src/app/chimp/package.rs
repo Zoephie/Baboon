@@ -147,12 +147,15 @@ pub(super) fn chimp_mesh_kind(exports: &[ChimpExport]) -> Option<ChimpMeshKind> 
     }
 }
 
+/// A package's header, export payloads and exports.
+pub(super) type DecodedPackage = (FZenPackageHeader, Vec<Vec<u8>>, Vec<ChimpExport>);
+
 /// The shared front half of loading a package: header, payloads, exports.
 pub(super) fn decode_chimp_exports(
     world: &World,
     provider: &PackageProvider,
     bytes: &[u8],
-) -> Result<(FZenPackageHeader, Vec<Vec<u8>>, Vec<ChimpExport>), String> {
+) -> Result<DecodedPackage, String> {
     let header = FZenPackageHeader::deserialize(
         &mut Cursor::new(&bytes),
         None,

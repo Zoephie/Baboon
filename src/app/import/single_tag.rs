@@ -100,7 +100,7 @@ impl Baboon {
             None,
         ) {
             Ok(analyzed) => {
-                *draft = Some(analyzed);
+                *draft = Some(Box::new(analyzed));
                 dialog.error = None;
             }
             Err(error) => {

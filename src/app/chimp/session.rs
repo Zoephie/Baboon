@@ -729,7 +729,7 @@ impl Baboon {
             move || WorkerMessage::ChimpPackageLoaded {
                 stamp,
                 mount,
-                result: load_chimp_document_with_pane(&world, &package),
+                result: load_chimp_document_with_pane(&world, &package).map(Box::new),
                 package,
             },
             move |error| WorkerMessage::ChimpPackageLoaded {

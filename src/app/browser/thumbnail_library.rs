@@ -188,13 +188,6 @@ pub(in crate::app) struct ThumbnailImage {
 pub(in crate::app) fn grid_columns(usable: f32, cell: f32) -> usize {
     (((usable + CELL_GAP) / (cell + CELL_GAP)).floor() as usize).max(1)
 }
-/// How many decoded thumbnails are held at once.
-
-/// Decode jobs allowed to run at once.
-
-/// A bounded, least-recently-drawn thumbnail cache.
-
-/// How many `cell`-wide thumbnails fit across `usable` points.
 
 /// One kind of tag a thumbnail library lists, and how it draws them.
 pub(in crate::app) trait ThumbnailSource: Sized + 'static {

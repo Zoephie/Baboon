@@ -824,7 +824,6 @@ fn run_batch(
         }
         let mut all_entries: Vec<_> = all.into_values().collect();
         all_entries.sort_by_cached_key(|e| crate::core::source::natural_key(&e.display_path));
-        let mut index = index;
         refresh_reverse_dependency_index_after_refactor(
             &mut index,
             &source_kind,

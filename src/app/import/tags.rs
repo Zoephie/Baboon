@@ -117,7 +117,7 @@ impl TemplateSource for NativeTemplateCache {
 /// has to decide what to do about it.
 pub(in crate::app) enum ConversionOutcome {
     /// Converted with nothing the audit objects to. Write it.
-    Clean(TagConversionDraft),
+    Clean(Box<TagConversionDraft>),
     /// Refused by default because it loses audited data, and this is the tag
     /// that accepting the loss produces. Nothing is written until somebody says
     /// so; `refusal` is the sentence explaining what the default objected to.
@@ -169,7 +169,7 @@ pub(in crate::app) fn convert_tag_outcome(
         cache,
         LossPolicy::FailClosed,
     ) {
-        Ok(draft) => return ConversionOutcome::Clean(draft),
+        Ok(draft) => return ConversionOutcome::Clean(Box::new(draft)),
         Err(refusal) => refusal,
     };
     match convert_tag_routed(

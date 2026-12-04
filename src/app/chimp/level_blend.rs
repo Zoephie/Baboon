@@ -134,7 +134,7 @@ impl BlendWriter {
         self.out.write_all(&buffer)?;
 
         buffer.clear();
-        for triangle in mesh.indices.chunks_exact(3) {
+        for triangle in mesh.indices.as_chunks::<3>().0.iter() {
             for index in [triangle[0], triangle[2], triangle[1]] {
                 buffer.extend_from_slice(&index.to_le_bytes());
             }

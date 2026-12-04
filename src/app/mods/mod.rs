@@ -81,7 +81,7 @@ pub(in crate::app) enum ModsCommand {
         kit: KitId,
         /// The name the mod was given, offered again by the next export.
         name: String,
-        snapshot: CampaignProjectSnapshot,
+        snapshot: Box<CampaignProjectSnapshot>,
         included: HashSet<String>,
         output: PathBuf,
     },

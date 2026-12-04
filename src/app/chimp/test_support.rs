@@ -685,8 +685,10 @@ impl Frames {
         let mut previous = located(&self.labels);
         for _ in 0..5 {
             let current = located(self.frame(Vec::new(), draw));
-            if current.is_some() && current == previous {
-                return current.unwrap();
+            if let Some(found) = current
+                && current == previous
+            {
+                return found;
             }
             previous = current;
         }

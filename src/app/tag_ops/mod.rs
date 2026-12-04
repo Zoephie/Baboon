@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::app::shell::{
-    ContainerDeleteResult, ContainerDuplicateResult, ContainerRenameFailure, ContainerRenameResult,
+    ContainerDeleteResult, ContainerDuplicateResult, ContainerRenameFailure, ContainerRenameOutcome, ContainerRenameResult,
     FolderRefactorFinished,
     FolderRefactorProgress, FolderRefactorUiState, OperationNotice, WorkerMessage, spawn_worker,
 };

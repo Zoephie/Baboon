@@ -129,7 +129,7 @@ pub(in crate::app) fn rasterize_model_thumbnail(
         if start >= end {
             continue;
         }
-        for triangle in preview.indices[start..end].chunks_exact(3) {
+        for triangle in preview.indices[start..end].as_chunks::<3>().0.iter() {
             let corners = [
                 rotated.get(triangle[0] as usize),
                 rotated.get(triangle[1] as usize),
@@ -516,8 +516,8 @@ mod tests {
 
         assert_eq!((image.width, image.height), (EDGE, EDGE));
         assert_eq!(image.rgba.len(), EDGE * EDGE * 4);
-        let opaque = image.rgba.chunks_exact(4).filter(|px| px[3] == 255).count();
-        let transparent = image.rgba.chunks_exact(4).filter(|px| px[3] == 0).count();
+        let opaque = image.rgba.as_chunks::<4>().0.iter().filter(|px| px[3] == 255).count();
+        let transparent = image.rgba.as_chunks::<4>().0.iter().filter(|px| px[3] == 0).count();
         assert!(opaque > 0, "the triangle covered no pixel at all");
         assert!(
             transparent > 0,
@@ -629,7 +629,7 @@ mod tests {
                 path.display()
             );
             assert!(
-                image.rgba.chunks_exact(4).any(|px| px[3] == 255),
+                image.rgba.as_chunks::<4>().0.iter().any(|px| px[3] == 255),
                 "{} rasterized to a fully transparent image",
                 path.display()
             );
