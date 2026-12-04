@@ -1395,19 +1395,31 @@ fn extract_data_language(is_h2: bool, language: Option<&str>) -> Option<&str> {
 /// forces the language away for those; the referenced paths did not, so they looked
 /// for the event in `sfx_japanese.fsb` and named the output folder after a language
 /// the sound does not have (the audit's WP07c-01).
+///
+/// A Halo 2 sound plays the chosen language only when it has it, else English
+/// (`language_for`), and its files follow what plays: before, playback fell back
+/// to English while the extract went to `data_<language>`.
 fn referenced_sound_languages<'a>(
     sound: &TagFile,
     game: Option<GameId>,
     sound_rel: Option<&str>,
     language: Option<&'a str>,
 ) -> (Option<&'a str>, Option<&'a str>) {
-    let shared_fmod_audio = is_fmod_language_game(game)
-        && sound_rel.is_some_and(|path| !sound_path_may_have_languages(path));
-    let language = (!shared_fmod_audio).then_some(language).flatten();
-    (
-        language,
-        extract_data_language(h2_sound_for_game(sound, game).is_some(), language),
-    )
+    let h2 = h2_sound_for_game(sound, game);
+    let language = if sound_audio_is_shared(game, sound_rel) {
+        None
+    } else {
+        language_for(h2.as_ref(), language)
+    };
+    (language, extract_data_language(h2.is_some(), language))
+}
+
+/// Whether every permutation of the sound at `sound_rel` comes from the game's
+/// shared, unlocalized FMOD bank (`sfx.fsb`): then no language applies to its
+/// streams or its files. The main player and the referenced-sound paths both
+/// ask this one question.
+fn sound_audio_is_shared(game: Option<GameId>, sound_rel: Option<&str>) -> bool {
+    is_fmod_language_game(game) && sound_rel.is_some_and(|path| !sound_path_may_have_languages(path))
 }
 
 /// Per-game one-line note on the format `tool.exe` requires when reimporting the
@@ -1953,10 +1965,7 @@ pub(in crate::app) fn draw_sound_player(
         .as_deref()
         .zip(edit.tags_root)
         .and_then(|(abs, root)| sound_tag_rel(abs, root));
-    let shared_fmod_audio = is_fmod_language_game(edit.game)
-        && sound_rel
-            .as_deref()
-            .is_some_and(|path| !sound_path_may_have_languages(path));
+    let shared_fmod_audio = sound_audio_is_shared(edit.game, sound_rel.as_deref());
     if shared_fmod_audio {
         language = None;
     }
@@ -3221,6 +3230,31 @@ mod tests {
             (None, None),
             "the main player forces the language away for shared-bank audio, and the \
              referenced paths did not"
+        );
+
+        // A Halo 2 sound plays the chosen language only when it has it, else
+        // English -- and its files follow what plays. The shared picker can hold
+        // another game's language; a Halo 2 sound without it used to play English
+        // and extract into that language's folder.
+        let rel = "sound/dialog/combat/elite_dogmatic/01_alert/seefoe.sound";
+        let path = crate::core::test_kits::h2ek_tags().join(rel);
+        if !path.exists() {
+            eprintln!("skip the Halo 2 half: set BLAM_TEST_H2EK to a Halo 2 kit's tags ({})", path.display());
+            return;
+        }
+        let halo2 = crate::core::source::read_tag_at_path(
+            &path,
+            Some(GameId::Halo2),
+            Some(crate::core::test_kits::definitions()),
+            u32::from_be_bytes(*b"snd!"),
+        )
+        .expect("the Halo 2 sound");
+        let h2 = h2_sound_for_game(&halo2, Some(GameId::Halo2)).expect("a Halo 2 sound reads as one");
+        assert!(!h2.has_language("polish"), "the sound has Polish, so this tests nothing");
+        assert_eq!(
+            referenced_sound_languages(&halo2, Some(GameId::Halo2), Some(rel), Some("polish")),
+            (None, None),
+            "a Halo 2 sound without Polish is extracted into Polish's folder"
         );
     }
 
