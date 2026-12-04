@@ -11645,6 +11645,37 @@ mod tests {
         assert_eq!(find.active, Some(1), "still on the match stepped to");
     }
 
+    /// Stepping back from the first of the matches typing kept lands on the last
+    /// of all the matches, once they are known -- not on the last one typing kept.
+    #[test]
+    fn stepping_back_from_the_first_capped_match_lands_on_the_last_of_all() {
+        let mut h = Harness::new();
+        let tag = fixture::new_tag("scenario");
+        pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
+        fixture::open_document(&mut h.app, SCENARIO, tag);
+        settle(&mut h, 3);
+        h.app.search.find.typing_limit = Some(3);
+        h.app.open_find();
+        settle(&mut h, 2);
+        h.frame(vec![egui::Event::Text("0".to_owned())]);
+        frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
+        assert!(h.app.search.find.capped && h.app.search.find.active == Some(0));
+
+        let ctx = h.ctx.clone();
+        h.app.step_find(&ctx, -1);
+        h.frame(Vec::new());
+        frames_until(&mut h, "every match", |h| !h.app.search.find.busy());
+        let find = &h.app.search.find;
+        assert!(!find.capped && find.occurrences.len() > 3, "{} {}", find.capped, find.occurrences.len());
+        assert_eq!(
+            find.active,
+            Some(find.occurrences.len() - 1),
+            "Shift+Enter from the first match landed on match {:?} of {}",
+            find.active.map(|at| at + 1),
+            find.occurrences.len()
+        );
+    }
+
     /// The first matches typing kept are not every match, so they never become
     /// what Replace acts on: entering Replace drops a capped list and waits for
     /// Replace's own Find, which walks them all. Carrying it made Replace All

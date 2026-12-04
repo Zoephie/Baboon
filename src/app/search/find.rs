@@ -1036,6 +1036,17 @@ impl Baboon {
         self.search.find.active = old_active
             .and_then(|active| self.search.find.occurrences.iter().position(|hit| *hit == active))
             .or_else(|| (!self.search.find.occurrences.is_empty()).then_some(0));
+        // A step that waited for every match takes them now, and shows where it
+        // lands as the refresh's jump does.
+        let len = self.search.find.occurrences.len() as isize;
+        if !self.search.find.capped
+            && len > 0
+            && let Some(delta) = self.search.find.step_when_complete.take()
+        {
+            let current = self.search.find.active.unwrap_or(0) as isize;
+            self.search.find.active = Some((current + delta).rem_euclid(len) as usize);
+            self.search.find.jump_on_results = true;
+        }
         let parsed_tags = &self.model.kits[self.model.active].parsed_tags;
         // A field's matches come together: copy its names once, not per match.
         let mut last: Option<&FindOccurrence> = None;
@@ -1329,6 +1340,14 @@ impl Baboon {
             return;
         }
         let current = self.search.find.active.unwrap_or(0) as isize;
+        // Past either end of a capped list is not the end of the matches:
+        // wrapping there put Shift+Enter from the first match on the
+        // 10,000th, and Enter from the 10,000th on the first. The step waits
+        // for every match instead (`finish_find_refresh` takes it).
+        if self.search.find.capped && !(0..len as isize).contains(&(current + delta)) {
+            self.search.find.step_when_complete = Some(delta);
+            return;
+        }
         self.search.find.active = Some((current + delta).rem_euclid(len as isize) as usize);
         let Some(hit) = self.search.find.active_occurrence().cloned() else {
             return;

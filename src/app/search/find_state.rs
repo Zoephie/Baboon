@@ -240,6 +240,10 @@ pub(in crate::app) struct FindDialogState {
     /// Search for every match even while typing: set by stepping through
     /// capped results, until the query changes.
     pub(in crate::app) full_results: bool,
+    /// A step through capped results that would wrap past either end, waiting
+    /// for every match: only then is the last match (or the one after the
+    /// cap) known.
+    pub(in crate::app) step_when_complete: Option<isize>,
     /// The typing limit, when not [`super::FIND_TYPING_LIMIT`] (tests).
     pub(in crate::app) typing_limit: Option<usize>,
 }
@@ -386,6 +390,7 @@ impl FindDialogState {
         self.recent.clear();
         self.capped = false;
         self.full_results = false;
+        self.step_when_complete = None;
         self.jump_on_results = false;
     }
 }
