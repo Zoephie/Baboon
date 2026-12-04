@@ -505,7 +505,12 @@ impl<'n> Builder<'n> {
         if let Some(data) = field.as_data() {
             return Some(DiffValue::Text(data_text(data)));
         }
-        Some(match field.value()? {
+        Some(self.value_of(field.value()?))
+    }
+
+    /// A decoded value as the diff shows it.
+    fn value_of(&self, value: TagFieldData) -> DiffValue {
+        match value {
             // The path as the field editor writes it, with the tag type's
             // extension, empty for none.
             TagFieldData::TagReference(reference) => DiffValue::Reference {
@@ -518,7 +523,7 @@ impl<'n> Builder<'n> {
             value => DiffValue::Text(
                 crate::app::editor::fields::format_foundation_scalar_value(self.names, &value),
             ),
-        })
+        }
     }
 
     fn entry_side(&self, element: Option<TagStruct<'_>>, index: usize) -> EntrySide {
@@ -542,7 +547,9 @@ impl<'n> Builder<'n> {
             if !self.room() {
                 break;
             }
-            let label = display_field_name(fa.name());
+            // Named only for a row that is pushed: most fields of two similar
+            // tags are the same, and naming each parsed its name for nothing.
+            let label = || display_field_name(fa.name());
             if let (Some(ba), Some(bb)) = (fa.as_block(), fb.as_block()) {
                 let pairs = pair_block_elements(&ba, &bb, self.names);
                 // Looked up once per entry: a re-sorted block moves most.
@@ -607,7 +614,7 @@ impl<'n> Builder<'n> {
                 if !children.is_empty() || counts.is_some() {
                     self.nodes += 1;
                     out.push(DiffNode::Group(DiffGroup {
-                        label,
+                        label: label(),
                         counts,
                         children,
                     }));
@@ -635,14 +642,14 @@ impl<'n> Builder<'n> {
                 if !children.is_empty() {
                     self.nodes += 1;
                     out.push(DiffNode::Group(DiffGroup {
-                        label,
+                        label: label(),
                         counts: None,
                         children,
                     }));
                 }
             } else if let (Some(sa), Some(sb)) = (fa.as_struct(), fb.as_struct()) {
                 let children = self.diff_struct(&sa, &sb);
-                push_struct_group(&mut out, label, children);
+                push_struct_group(&mut out, label(), children);
                 self.nodes += 1;
             } else if let (Some(da), Some(db)) = (fa.as_data(), fb.as_data()) {
                 // Raw data -- function curves, shader source, import info --
@@ -655,41 +662,47 @@ impl<'n> Builder<'n> {
                         data_text(db)
                     };
                     out.push(DiffNode::Field(DiffField {
-                        label,
+                        label: label(),
                         before: Some(DiffValue::Text(data_text(da))),
                         after: Some(DiffValue::Text(after)),
                         flags: Vec::new(),
                     }));
                 }
-            } else if let (Some((ra, names)), Some((rb, _))) = (flag_bits(&fa), flag_bits(&fb)) {
-                // Flags list only the ones that flipped.
-                if ra != rb {
-                    self.change();
-                    let flags = (0..64)
-                        .filter(|bit| (ra ^ rb) >> bit & 1 == 1)
-                        .map(|bit| FlagChange {
-                            name: flag_name(&names, bit),
-                            before: Some(ra >> bit & 1 == 1),
-                            after: Some(rb >> bit & 1 == 1),
-                        })
-                        .collect();
-                    out.push(DiffNode::Field(DiffField {
-                        label,
-                        before: self.value(&fa),
-                        after: self.value(&fb),
-                        flags,
-                    }));
+            } else if let (Some(va), Some(vb)) = (fa.value(), fb.value()) {
+                // Each side decoded once. Flags compare their bits, and are
+                // named only when some flipped; anything else compares as the
+                // editor shows it.
+                if let (Some(ra), Some(rb)) = (flag_raw(&va), flag_raw(&vb)) {
+                    if ra != rb {
+                        self.change();
+                        let names = flag_names(&fa, &va);
+                        let flags = (0..64)
+                            .filter(|bit| (ra ^ rb) >> bit & 1 == 1)
+                            .map(|bit| FlagChange {
+                                name: flag_name(&names, bit),
+                                before: Some(ra >> bit & 1 == 1),
+                                after: Some(rb >> bit & 1 == 1),
+                            })
+                            .collect();
+                        out.push(DiffNode::Field(DiffField {
+                            label: label(),
+                            before: Some(self.value_of(va)),
+                            after: Some(self.value_of(vb)),
+                            flags,
+                        }));
+                    }
+                } else {
+                    let (va, vb) = (self.value_of(va), self.value_of(vb));
+                    if va != vb {
+                        self.change();
+                        out.push(DiffNode::Field(DiffField {
+                            label: label(),
+                            before: Some(va),
+                            after: Some(vb),
+                            flags: Vec::new(),
+                        }));
+                    }
                 }
-            } else if let (Some(va), Some(vb)) = (self.value(&fa), self.value(&fb))
-                && va != vb
-            {
-                self.change();
-                out.push(DiffNode::Field(DiffField {
-                    label,
-                    before: Some(va),
-                    after: Some(vb),
-                    flags: Vec::new(),
-                }));
             }
         }
         out
@@ -840,20 +853,41 @@ fn place_ids(nodes: &mut [DiffNode], parent: u64) {
     }
 }
 
+/// A flags value's bits, or `None` for any other value. Reads the bits alone:
+/// the names are wanted only for a flags field that changed.
+fn flag_raw(value: &TagFieldData) -> Option<u64> {
+    Some(match value {
+        TagFieldData::ByteFlags { value, .. } => *value as u64,
+        TagFieldData::WordFlags { value, .. } => *value as u64,
+        TagFieldData::LongFlags { value, .. } => *value as u32 as u64,
+        TagFieldData::ByteBlockFlags(value) => *value as u64,
+        TagFieldData::WordBlockFlags(value) => *value as u64,
+        TagFieldData::LongBlockFlags(value) => *value as u32 as u64,
+        _ => return None,
+    })
+}
+
 /// A flags field's bits and its flags' names, as the editor names them.
 fn flag_bits(field: &TagField<'_>) -> Option<(u64, Vec<(u32, String)>)> {
-    let (raw, names) = crate::app::editor::fields::flag_value_parts(&field.value()?)?;
-    let names = match field.options() {
+    let value = field.value()?;
+    let raw = flag_raw(&value)?;
+    Some((raw, flag_names(field, &value)))
+}
+
+/// A flags field's names, as the editor names them: the schema's options, or
+/// the names the decoded value carries.
+fn flag_names(field: &TagField<'_>, value: &TagFieldData) -> Vec<(u32, String)> {
+    let names = || crate::app::editor::fields::flag_value_parts(value).map(|(_, names)| names).unwrap_or_default();
+    match field.options() {
         Some(blam_tags::TagOptions::Flags(options)) if !options.is_empty() => options
             .iter()
             .map(|option| (option.bit, display_field_name(option.name)))
             .collect(),
-        _ => names
+        _ => names()
             .into_iter()
             .map(|(bit, name)| (bit, display_field_name(&name)))
             .collect(),
-    };
-    Some((raw, names))
+    }
 }
 
 fn flag_name(names: &[(u32, String)], bit: u32) -> String {
