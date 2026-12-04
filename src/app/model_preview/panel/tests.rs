@@ -2325,8 +2325,7 @@ fn a_joints_name_waits_for_the_camera_to_settle() {
         ..Default::default()
     };
     let data = model_preview_data("test".into(), "test".into(), preview, vec![]);
-    let mut state = ModelPreviewState::default();
-    state.show_armature = true;
+    let mut state = ModelPreviewState { show_armature: true, ..Default::default() };
     let context = egui::Context::default();
     let time = std::cell::Cell::new(0.0_f64);
     let mut rect = egui::Rect::NOTHING;

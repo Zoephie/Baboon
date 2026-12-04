@@ -333,7 +333,7 @@ fn append_sbsp_mesh(
         let Some(indices) = render_indices.get_mut(slot) else {
             continue;
         };
-        for triangle in mesh.indices[start..end].chunks_exact(3) {
+        for triangle in mesh.indices[start..end].as_chunks::<3>().0.iter() {
             if triangle.iter().any(|&i| i as usize >= mesh.vertices.len()) {
                 continue;
             }

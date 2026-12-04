@@ -132,8 +132,8 @@ impl PointPhysics {
         } else {
             0.0
         };
-        for axis in 0..3 {
-            velocity[axis] -= velocity[axis] * slowing;
+        for component in velocity.iter_mut() {
+            *component -= *component * slowing;
         }
         let mut left = dt;
         let mut touched = false;

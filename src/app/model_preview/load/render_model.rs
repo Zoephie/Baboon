@@ -395,8 +395,8 @@ fn append_instances_to_preview(
         let origin = point3_to_array(placement.position);
         // A triangle naming a vertex the mesh lacks is dropped whole, so the
         // triangles after it keep their corners.
-        let triangles: Vec<&[u32]> = source
-            .chunks_exact(3)
+        let triangles: Vec<&[u32; 3]> = source
+            .as_chunks::<3>().0.iter()
             .filter(|corners| {
                 corners
                     .iter()
@@ -445,7 +445,7 @@ fn append_instances_to_preview(
         }
         if scale < 0.0 {
             indices
-                .chunks_exact_mut(3)
+                .as_chunks_mut::<3>().0.iter_mut()
                 .for_each(|triangle| triangle.swap(1, 2));
         }
         let index_start = preview.indices.len() as u32;
@@ -535,7 +535,7 @@ fn append_render_mesh_to_preview(
         let Ok(index_start) = u32::try_from(preview.indices.len()) else {
             continue;
         };
-        for triangle in source_indices.chunks_exact(3) {
+        for triangle in source_indices.as_chunks::<3>().0.iter() {
             let convert = |index: u32| {
                 ((index as usize) < mesh.vertices.len())
                     .then(|| vertex_base.checked_offset(index))

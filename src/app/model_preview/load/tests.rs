@@ -81,7 +81,7 @@ fn read(path: &std::path::Path, game: &str) -> TagFile {
 fn face_normal_agreement(preview: &RenderModelPreview) -> Option<f32> {
     let mut total = 0.0f64;
     let mut n = 0usize;
-    for tri in preview.indices.chunks_exact(3) {
+    for tri in preview.indices.as_chunks::<3>().0.iter() {
         let v: Vec<_> = tri
             .iter()
             .filter_map(|&i| preview.vertices.get(i as usize))

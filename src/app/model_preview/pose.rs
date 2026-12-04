@@ -2046,8 +2046,8 @@ mod tests {
         };
         let mut posed = base.clone();
         apply(&nodes, &mut posed, &edit);
-        for index in 0..3 {
-            assert!(near(posed[index].translation(), [index as f32, 0.0, 0.5]));
+        for (index, node) in posed.iter().take(3).enumerate() {
+            assert!(near(node.translation(), [index as f32, 0.0, 0.5]));
         }
     }
 

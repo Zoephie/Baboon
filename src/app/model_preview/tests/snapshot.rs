@@ -97,8 +97,8 @@ fn every_games_frame_is_linear_in_its_background() {
             // Covered: some of the background hidden, white showing less than
             // black plus the whole background.
             let covered = black
-                .chunks_exact(4)
-                .zip(white.chunks_exact(4))
+                .as_chunks::<4>().0.iter()
+                .zip(white.as_chunks::<4>().0.iter())
                 .filter(|(b, w)| (0..3).any(|c| w[c] - b[c] < 0.99))
                 .count();
             let (worst, at) = worst_nonlinearity(&black, &grey, &white);
@@ -508,7 +508,7 @@ fn a_snapshot_drawn_in_tiles_is_the_snapshot_drawn_whole() {
                 })
             };
             let (mut big, mut big_on_seams) = (0, 0);
-            for (at, chunk) in differences.chunks_exact(4).enumerate() {
+            for (at, chunk) in differences.as_chunks::<4>().0.iter().enumerate() {
                 if chunk.iter().any(|&d| d > 8) {
                     big += 1;
                     let (x, y) = ((at % size[0] as usize) as i32, size[1] - 1 - (at / size[0] as usize) as i32);

@@ -67,7 +67,7 @@ fn gen3_stored_mips(tag: &TagFile, index: usize, image: &Image) -> Option<Vec<Im
 /// one, and two_change_color reads its red and green.
 fn alpha_only(image: &mut Image) {
     let blacken = |rgba: &mut Vec<u8>| {
-        rgba.chunks_exact_mut(4)
+        rgba.as_chunks_mut::<4>().0.iter_mut()
             .for_each(|texel| texel[..3].fill(0))
     };
     match image {
@@ -80,7 +80,7 @@ fn alpha_only(image: &mut Image) {
 /// What an R8_UNORM texel samples as: (r, 0, 0, 1).
 fn red_only(image: &mut Image) {
     let keep_red = |rgba: &mut Vec<u8>| {
-        rgba.chunks_exact_mut(4).for_each(|texel| {
+        rgba.as_chunks_mut::<4>().0.iter_mut().for_each(|texel| {
             texel[1] = 0;
             texel[2] = 0;
             texel[3] = 255;

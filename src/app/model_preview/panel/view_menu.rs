@@ -251,6 +251,9 @@ pub(in crate::app::model_preview) fn object_bounding_sphere(
     })
 }
 
+/// Draws the model toggles folded into a menu; returns whether one changed.
+pub(in crate::app::model_preview) type FoldedToggles<'a> = &'a mut dyn FnMut(&mut Ui, &mut ModelPreviewState) -> bool;
+
 /// The Other menu, beside the header's model toggles: the markers, with
 /// their filter, the error reports and, for an object, its bounding sphere.
 /// In a header too narrow for the model toggles, `folded` draws them in a
@@ -259,7 +262,7 @@ pub(in crate::app::model_preview) fn draw_model_other_menu(
     ui: &mut Ui,
     data: &ModelPreviewData,
     state: &mut ModelPreviewState,
-    folded: Option<&mut dyn FnMut(&mut Ui, &mut ModelPreviewState) -> bool>,
+    folded: Option<FoldedToggles<'_>>,
 ) {
     icon_menu_button(ui, ButtonIcon::Other, "Other: markers, errors and level of detail", |ui| {
         // Fix both bounds: a menu's sizing pass can otherwise let the

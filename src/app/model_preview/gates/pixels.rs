@@ -3,6 +3,10 @@
 
 use super::*;
 
+/// A kit's environment variable, its game, and its objects by path and look.
+#[cfg(target_os = "macos")]
+type PixelGate = (&'static str, GameId, &'static [(&'static str, &'static str)]);
+
 /// What G-px shoots of each game: a biped, a vehicle, and something that
 /// moves at rest (the phantom does for Halo 3 and ODST), each in every
 /// [`LOOKS`]. Reach and Halo 4 each have a Warthog for their screen lights,
@@ -10,7 +14,7 @@ use super::*;
 /// its contrail, Halo 4 a plasma turret and a power core for its effects'
 /// volumes and tracers, and Halo CE a flag for its flag widget.
 #[cfg(target_os = "macos")]
-const PIXEL_SET: &[(&str, GameId, &[(&str, &str)])] = &[
+const PIXEL_SET: &[PixelGate] = &[
     (
         "BLAM_TEST_HCEEK",
         GameId::HaloCe,

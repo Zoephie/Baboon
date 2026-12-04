@@ -388,7 +388,7 @@ impl ParticleSystem {
                             (0..3).map(|at| vector[at] * plane[at][axis]).sum()
                         })
                     };
-                    for triangle in mesh.chunks_exact(3) {
+                    for triangle in mesh.as_chunks::<3>().0.iter() {
                         // Backfaces cull among the transparents.
                         let turned_away = triangle.iter().all(|vertex| {
                             let normal = along([vertex.normal.i, vertex.normal.j, vertex.normal.k]);

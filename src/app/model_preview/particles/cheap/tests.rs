@@ -974,10 +974,10 @@ fn kit_halo_4s_type_table_matches_the_shipped_type_texture() {
     let half = |at: usize| half_to_f32(u16::from_le_bytes([pixels[at], pixels[at + 1]]));
     let mut checked = 0;
     for (index, found) in library.types.iter().enumerate() {
-        for row in 0..5 {
+        for (row, wanted) in found.rows.iter().enumerate() {
             let texel: [f32; 4] =
                 std::array::from_fn(|channel| half(((row * 256 + index) * 4 + channel) * 2));
-            for (got, want) in texel.iter().zip(found.rows[row]) {
+            for (got, want) in texel.iter().zip(*wanted) {
                 assert!(
                     (got - want).abs() <= (0.01 * want.abs()).max(2e-3),
                     "type {index} row {row}: {texel:?} against {:?}",
@@ -1017,10 +1017,10 @@ fn kit_the_type_table_matches_the_shipped_type_texture() {
     let half = |at: usize| half_to_f32(u16::from_le_bytes([pixels[at], pixels[at + 1]]));
     let mut checked = 0;
     for (index, found) in library.types.iter().enumerate() {
-        for row in 0..5 {
+        for (row, wanted) in found.rows.iter().enumerate() {
             let texel: [f32; 4] =
                 std::array::from_fn(|channel| half(((row * 256 + index) * 4 + channel) * 2));
-            for (got, want) in texel.iter().zip(found.rows[row]) {
+            for (got, want) in texel.iter().zip(*wanted) {
                 assert!(
                     (got - want).abs() <= (0.01 * want.abs()).max(2e-3),
                     "type {index} row {row}: {texel:?} against {:?}",

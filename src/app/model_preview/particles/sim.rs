@@ -144,6 +144,13 @@ pub(super) fn later_axis_scale(raw: [f32; 3]) -> [f32; 3] {
     if raw == [0.0; 3] { [1.0; 3] } else { raw }
 }
 
+/// Particles that ended: each one's id, position and velocity.
+pub(super) type ParticleEnds = Vec<(u64, [f32; 3], [f32; 3])>;
+
+/// The ground a step collides with: its plane (normal and offset), whether a particle
+/// dies on it, and where the hits go.
+pub(super) type Ground<'a> = (([f32; 3], f32), bool, &'a mut ParticleEnds);
+
 #[derive(Debug, Clone)]
 pub(super) struct Particle {
     /// Unique among its emitter's, for what follows it.
@@ -617,8 +624,8 @@ impl Emitter {
         particles: &mut Vec<Particle>,
         dt: f32,
         home: [f32; 3],
-        ended: &mut Vec<(u64, [f32; 3], [f32; 3])>,
-        ground: Option<(([f32; 3], f32), bool, &mut Vec<(u64, [f32; 3], [f32; 3])>)>,
+        ended: &mut ParticleEnds,
+        ground: Option<Ground<'_>>,
         dies_at_rest: bool,
     ) {
         if self.update == ParticleUpdate::Gpu {

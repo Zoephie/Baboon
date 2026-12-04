@@ -52,7 +52,7 @@ impl CheapTexels {
             }
         };
         let texels = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|texel| std::array::from_fn(|channel| value(texel[channel])))
             .collect();
         Self {

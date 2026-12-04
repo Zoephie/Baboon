@@ -208,7 +208,7 @@ impl RunningCloth {
         } else {
             vec![[0.0; 3]; self.places.len()]
         };
-        for triangle in cloth.indices.chunks_exact(3) {
+        for triangle in cloth.indices.as_chunks::<3>().0.iter() {
             let [a, b, c] = [triangle[0], triangle[1], triangle[2]];
             let normal = unit_or_unchanged(cross(
                 minus(self.places[b], self.places[a]),

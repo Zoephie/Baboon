@@ -170,7 +170,7 @@ fn a_bind_pose_animation_skins_every_node_to_identity() {
         [0.0, 1.0, 0.0, 0.0],
         [0.0, 0.0, 1.0, 0.0],
     ];
-    for (node, chunk) in rows.chunks_exact(3).enumerate() {
+    for (node, chunk) in rows.as_chunks::<3>().0.iter().enumerate() {
         for (row, expected) in chunk.iter().zip(identity) {
             for (value, want) in row.iter().zip(expected) {
                 assert!(

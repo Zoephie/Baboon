@@ -407,6 +407,30 @@ fn cev_merge_regions(dst: &mut MeshSyncRegions, src: MeshSyncRegions) {
     }
 }
 
+/// A skinned mesh of a variant: `(region, perm, asset name, mesh, material names)`.
+pub(super) type SkeletalPart = (String, String, String, std::sync::Arc<SkeletalMesh>, Vec<String>);
+
+/// A rigid mesh of a variant: `(region, perm, asset name, mesh, parent bone, material
+/// names, xform, world_anchor)`.
+pub(super) type StaticPart = (
+    String,
+    String,
+    String,
+    std::sync::Arc<StaticMesh>,
+    String,
+    Vec<String>,
+    blam_tags::iostore::unversioned::MeshTransform,
+    Option<[f32; 3]>,
+);
+
+/// A mesh on a foreign rig: `(region, perm, asset name, mesh, target node, material
+/// names, head_anchor)`.
+pub(super) type WorldPart = (String, String, String, std::sync::Arc<SkeletalMesh>, String, Vec<String>, [f32; 3]);
+
+/// Loaded meshes by package, with their material names; `None` for a package that
+/// would not load.
+type MeshCache<M> = std::collections::HashMap<String, Option<(std::sync::Arc<M>, Vec<String>)>>;
+
 /// A model's resolved UE geometry: skinned skeletal meshes + rigid static
 /// pieces (each attached to a bone), tagged with their authoritative
 /// `(region, permutation)`.
@@ -415,41 +439,18 @@ pub(super) struct CevMeshes {
     /// `(region, perm, asset name, mesh, material names)`. Meshes are shared
     /// (`Arc`) because color variants reference the same geometry — loading and
     /// (Nanite-)decoding each package once, not once per variant.
-    pub(super) skeletal: Vec<(
-        String,
-        String,
-        String,
-        std::sync::Arc<SkeletalMesh>,
-        Vec<String>,
-    )>,
+    pub(super) skeletal: Vec<SkeletalPart>,
     /// `(region, perm, asset name, mesh, parent bone, material names, xform,
     /// world_anchor)`. `world_anchor = Some(pos)` marks a MetaHuman hat baked
     /// world-aligned at the face rig's head-bone position `pos` (UE cm), vs.
     /// `None` for a mesh-sync vehicle part in its bone's local frame.
-    pub(super) statics: Vec<(
-        String,
-        String,
-        String,
-        std::sync::Arc<StaticMesh>,
-        String,
-        Vec<String>,
-        blam_tags::iostore::unversioned::MeshTransform,
-        Option<[f32; 3]>,
-    )>,
+    pub(super) statics: Vec<StaticPart>,
     /// `(region, perm, asset name, mesh, target node, material names,
     /// head_anchor)` — MetaHuman `Face`/hair meshes on a foreign rig, placed with
     /// their `head` bone (`head_anchor`, UE cm) at `node`'s classic position (see
     /// [`UeWorldPart`]). Sourced from `DT_MetaHumanHeads`, not the mesh-sync
     /// `RuntimeRegions`.
-    pub(super) world: Vec<(
-        String,
-        String,
-        String,
-        std::sync::Arc<SkeletalMesh>,
-        String,
-        Vec<String>,
-        [f32; 3],
-    )>,
+    pub(super) world: Vec<WorldPart>,
     /// The meshes that would not read or decode, each as `<package>: <why>`:
     /// absent from the preview and the export, so both say so.
     pub(super) skipped: Vec<String>,
@@ -541,14 +542,8 @@ fn cev_collect_parts_from_regions(
     // color-variant permutations is read and (Nanite-)decoded exactly once.
     // `None` marks a package that failed to load (don't retry it per variant);
     // why is noted once, in `out.skipped`.
-    let mut sk_cache: std::collections::HashMap<
-        String,
-        Option<(std::sync::Arc<SkeletalMesh>, Vec<String>)>,
-    > = std::collections::HashMap::new();
-    let mut sm_cache: std::collections::HashMap<
-        String,
-        Option<(std::sync::Arc<StaticMesh>, Vec<String>)>,
-    > = std::collections::HashMap::new();
+    let mut sk_cache: MeshCache<SkeletalMesh> = std::collections::HashMap::new();
+    let mut sm_cache: MeshCache<StaticMesh> = std::collections::HashMap::new();
     for (region, perm) in needed {
         for mref in regions.skeletal_meshes(region, perm) {
             let entry = sk_cache.entry(mref.package.clone()).or_insert_with(|| {

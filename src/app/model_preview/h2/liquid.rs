@@ -279,10 +279,10 @@ impl LiquidArc {
                     let before = if knot >= half { knot - half } else { knot };
                     let after = (knot + half).min(count);
                     let (start, handle, end) = (layer[before], layer[knot], layer[after]);
-                    for at in (before + 1)..after {
+                    for (at, point) in layer.iter_mut().enumerate().take(after).skip(before + 1) {
                         let s = (at + half - knot) as f32 / step as f32;
                         let r = 1.0 - s;
-                        layer[at] = std::array::from_fn(|axis| {
+                        *point = std::array::from_fn(|axis| {
                             r * r * start[axis] + 2.0 * s * r * handle[axis] + s * s * end[axis]
                         });
                     }

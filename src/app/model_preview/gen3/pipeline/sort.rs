@@ -9,12 +9,15 @@ use super::camera_view_frame;
 /// Each batch's middle in bind space, worked out the first time the batch
 /// sorts and kept while its preview lives: the middle never moves, and
 /// averaging every vertex of a large glass or decal batch each frame would.
+/// Each batch's middle, by batch, once known.
+type BatchMiddles = Vec<Option<[f32; 3]>>;
+
 #[derive(Default)]
 pub(in crate::app::model_preview) struct BatchCentroids {
     /// By preview, each batch's middle once known. A preview's entry goes once
     /// nothing else holds the preview, so a new one at the same address never
     /// finds the old one's.
-    held: Vec<(Weak<RenderModelPreview>, Vec<Option<[f32; 3]>>)>,
+    held: Vec<(Weak<RenderModelPreview>, BatchMiddles)>,
 }
 
 impl BatchCentroids {

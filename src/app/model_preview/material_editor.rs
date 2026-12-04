@@ -108,6 +108,10 @@ pub(in crate::app) struct EditorRenderModel {
     pub(in crate::app) drawn: Option<Option<(u64, u64)>>,
 }
 
+/// A material's shader slots by index and reference, and the reference the first of
+/// them writes.
+pub(in crate::app) type ShaderSlots = (Vec<(u16, String)>, Option<(u32, String)>);
+
 /// The slots of a render model's material block that name the shader `key`:
 /// each one's index and field path, as the preview reads them (a Halo CE
 /// `gbxmodel`'s `shaders[].shader`, Halo 2's `materials[].shader`, the
@@ -116,7 +120,7 @@ pub(in crate::app) struct EditorRenderModel {
 pub(in crate::app) fn shader_slots(
     tag: &blam_tags::TagFile,
     key: &MaterialKey,
-) -> (Vec<(u16, String)>, Option<(u32, String)>) {
+) -> ShaderSlots {
     let root = tag.root();
     let mut slots = Vec::new();
     let mut reference = None;

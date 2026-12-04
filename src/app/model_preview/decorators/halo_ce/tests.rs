@@ -28,8 +28,8 @@ fn a_halo_ce_collection_stands_its_sprites_on_the_lattice() {
     let collection = set.halo_ce.as_ref().expect("a Halo CE collection");
     assert!(!collection.types.is_empty() && !collection.instances.is_empty());
     for instance in &collection.instances {
-        for axis in 0..2 {
-            let steps = instance.position[axis] / LATTICE;
+        for coordinate in &instance.position[..2] {
+            let steps = coordinate / LATTICE;
             assert!((steps - steps.round()).abs() < 1e-3, "{steps}");
         }
         assert_eq!(instance.position[2], collection.z_offset);

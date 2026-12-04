@@ -280,7 +280,7 @@ fn append_mesh(
         let end = start
             .saturating_add(part.index_count as usize)
             .min(mesh.indices.len());
-        for triangle in mesh.indices.get(start..end).unwrap_or_default().chunks_exact(3) {
+        for triangle in mesh.indices.get(start..end).unwrap_or_default().as_chunks::<3>().0.iter() {
             let corners = [triangle[0], triangle[1], triangle[2]];
             let offsets = corners.map(|index| {
                 ((index as usize) < mesh.vertices.len())

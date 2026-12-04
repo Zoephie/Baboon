@@ -471,6 +471,9 @@ fn read_contrail(element: TagStruct<'_>) -> Option<ContrailDefinition> {
 }
 
 #[derive(Debug)]
+// Both kinds are thousands of bytes (3,272 and 2,720); boxing one would save little,
+// and one is built per strip definition at load, not per frame.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum StripKind {
     Beam(BeamDefinition),
     Contrail(ContrailDefinition),

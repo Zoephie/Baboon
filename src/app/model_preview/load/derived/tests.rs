@@ -451,7 +451,7 @@ fn a_convex_hull_winds_every_face_outward() {
     let mut triples = Vec::new();
     push_convex(&mut triples, &convex);
     assert!(!triples.is_empty(), "a cube's corners must produce a hull");
-    for face in triples.chunks_exact(3) {
+    for face in triples.as_chunks::<3>().0.iter() {
         let (a, b, c) = (face[0].0, face[1].0, face[2].0);
         let normal = face[0].1;
         let center = [
@@ -1099,7 +1099,7 @@ fn a_box_outlines_its_edges_alone() {
     let lines = crease_lines(&triples);
     assert_eq!(lines.len(), 24, "12 edges × 2 points");
     // Each edge runs along one axis: its ends differ in one coordinate.
-    for pair in lines.chunks_exact(2) {
+    for pair in lines.as_chunks::<2>().0.iter() {
         let differing = (0..3)
             .filter(|&axis| (pair[0].0[axis] - pair[1].0[axis]).abs() > 1e-4)
             .count();

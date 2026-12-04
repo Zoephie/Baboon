@@ -150,7 +150,7 @@ impl Baboon {
                     collision: None,
                     physics: None,
                     notes,
-                    merged,
+                    merged: merged.map(Box::new),
                 }
             },
             move |_| WorkerMessage::ModelOverlaysBuilt {
@@ -487,7 +487,9 @@ impl Baboon {
         unsaved.extend(held_tag_edits(kit, key));
         // Which the load draws as they are now, and which the preview keeps
         // up to date itself from then on.
-        let held: Vec<(String, Option<(u64, u64)>, Option<std::path::PathBuf>)> = kit
+        // Each held document's key, content stamp, and loose file.
+        type HeldDocument = (String, Option<(u64, u64)>, Option<std::path::PathBuf>);
+        let held: Vec<HeldDocument> = kit
             .held_documents
             .iter()
             .filter(|(_, holders)| holders.contains(key))
@@ -602,7 +604,7 @@ impl Baboon {
                 stamp,
                 key: worker_key,
                 request_id,
-                result: load(),
+                result: load().map(Box::new),
             },
             move |_| WorkerMessage::ModelPreviewLoaded {
                 stamp,

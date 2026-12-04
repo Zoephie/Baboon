@@ -331,15 +331,15 @@ fn choose_halo_4(levels: &DetailLevels, block: &Block, distance: f32, fov: f32) 
         keep: [1.0; 2],
         skippable: false,
     };
-    for slot in 0..4 {
-        let end = levels.slots[slot].end * scale;
+    for (slot, level) in levels.slots.iter().enumerate().take(4) {
+        let end = level.end * scale;
         if end == 0.0 && slot == 0 {
             return vec![whole(0)];
         }
         if end <= distance {
             continue;
         }
-        let start = levels.slots[slot].start * scale;
+        let start = level.start * scale;
         let fade = 1.0 - ((distance - start) / (end - start)).clamp(0.0, 1.0);
         let mut draws = vec![LevelDraw {
             fade,

@@ -44,6 +44,10 @@ const HEADER_SHIMS: [(RenderMethodDialect, &str, &str); 1] = [(
     "#define k_decorator_alpha_test_threshold 0.5f\n",
 )];
 
+/// A pass's template, its options in both entry points, its entry point, and whether
+/// it is the shield's.
+type PassKey = (String, [Vec<Option<usize>>; 2], String, bool);
+
 /// A kit's sources, read once.
 pub(crate) struct Gen3Sources {
     /// Its own reader: the definitions and files below keep what it reads.
@@ -55,7 +59,7 @@ pub(crate) struct Gen3Sources {
     /// Each pass asked for, or why it could not be made: a template that
     /// fails to preprocess or translate fails the same way for every
     /// material that asks, so the failure is kept too.
-    passes: HashMap<(String, [Vec<Option<usize>>; 2], String, bool), Result<Arc<Gen3Pass>, Arc<str>>>,
+    passes: HashMap<PassKey, Result<Arc<Gen3Pass>, Arc<str>>>,
 }
 
 impl Gen3Sources {

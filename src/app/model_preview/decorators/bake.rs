@@ -80,7 +80,7 @@ pub(in crate::app::model_preview) fn bake_placements(
                         ..Default::default()
                     });
                 }
-                for triangle in mesh.indices.chunks_exact(3) {
+                for triangle in mesh.indices.as_chunks::<3>().0.iter() {
                     let corners = triangle.iter().map(|&index| base.offset(first + index));
                     if *facing > 0.0 {
                         preview.indices.extend(corners);

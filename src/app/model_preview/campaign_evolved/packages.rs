@@ -106,13 +106,7 @@ pub(super) fn cev_load_variant_meshes(
     char_root: &str,
     needed: &std::collections::BTreeSet<(String, String)>,
     skipped: &mut Vec<String>,
-) -> Vec<(
-    String,
-    String,
-    String,
-    std::sync::Arc<SkeletalMesh>,
-    Vec<String>,
-)> {
+) -> Vec<super::meshes::SkeletalPart> {
     use std::collections::BTreeMap;
     let root_slash = format!("{char_root}/");
     let char_name = char_root.rsplit('/').next().unwrap_or("").to_string();

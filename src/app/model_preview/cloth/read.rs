@@ -64,13 +64,17 @@ fn cloth_tags(object: &TagFile) -> Vec<String> {
     paths
 }
 
+/// A cloth tag read: where it hangs, its vertices' texture coordinates, and its
+/// shader's reference.
+type ClothRead = (ClothAt, Vec<[f32; 2]>, Option<(String, String)>);
+
 pub(super) fn read_cloth_tag(
     root: TagStruct<'_>,
     markers: &[RenderModelPreviewMarker],
     frame: &impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
     game: ClothGame,
     center: [f32; 3],
-) -> Option<(ClothAt, Vec<[f32; 2]>, Option<(String, String)>)> {
+) -> Option<ClothRead> {
     let clamps = game.rules().clamps_properties;
     // The ranges are `tool.exe`'s postprocess, which tags on disk have not been through.
     let int = |name: &str| root.read_int_any(name).unwrap_or(0).clamp(2, 32) as usize;
@@ -249,7 +253,7 @@ pub(in crate::app::model_preview) fn read_cloth<
             .extend(cloth.indices.iter().map(|index| base.offset(*index as u32)));
         preview
             .indices
-            .extend(cloth.indices.chunks_exact(3).rev().flat_map(|triangle| {
+            .extend(cloth.indices.as_chunks::<3>().0.iter().rev().flat_map(|triangle| {
                 [triangle[2], triangle[1], triangle[0]]
                     .map(|index| base.offset(index as u32) + count)
             }));

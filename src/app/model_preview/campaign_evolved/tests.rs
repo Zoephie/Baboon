@@ -187,7 +187,7 @@ fn cev_model_real_path() {
             let pos = vertex.position;
             writeln!(f, "v {} {} {}", pos[0], pos[1], pos[2]).unwrap();
         }
-        for triangle in data.preview.indices.chunks_exact(3) {
+        for triangle in data.preview.indices.as_chunks::<3>().0.iter() {
             writeln!(
                 f,
                 "f {} {} {}",

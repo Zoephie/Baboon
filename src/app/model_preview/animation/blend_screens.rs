@@ -216,7 +216,9 @@ impl BlendScreenData {
         }
         let ray = direction(yaw, pitch);
         let mut pitch_only: Option<usize> = None;
-        let mut best: Option<(f32, [f32; 3], [usize; 3], [[f32; 3]; 3])> = None;
+        // The closest hit so far: its distance, weights, corners and corner directions.
+        type Hit = (f32, [f32; 3], [usize; 3], [[f32; 3]; 3]);
+        let mut best: Option<Hit> = None;
         let mut breaks = None;
         for triangle in &self.elements {
             breaks = None;

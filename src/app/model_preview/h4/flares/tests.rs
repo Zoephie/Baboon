@@ -44,7 +44,7 @@ fn project(eye: [f32; 3]) -> impl Fn([f32; 3]) -> Option<([f32; 2], [f32; 2])> {
 fn view<'a>(
     eye: [f32; 3],
     forward: [f32; 3],
-    project: &'a dyn Fn([f32; 3]) -> Option<([f32; 2], [f32; 2])>,
+    project: Projection<'a>,
 ) -> H4FlareView<'a> {
     H4FlareView {
         eye,

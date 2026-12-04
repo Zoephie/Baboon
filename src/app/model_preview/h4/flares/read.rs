@@ -291,6 +291,10 @@ pub(crate) struct H4FlareAt {
     pub(crate) flare: Arc<H4LensFlare>,
 }
 
+/// A point's normalized device x and y and the projection's scale there, or none
+/// behind the eye.
+pub(crate) type Projection<'a> = &'a dyn Fn([f32; 3]) -> Option<([f32; 2], [f32; 2])>;
+
 /// The camera, as the flares read it.
 pub(crate) struct H4FlareView<'a> {
     pub(crate) eye: [f32; 3],
@@ -301,7 +305,7 @@ pub(crate) struct H4FlareView<'a> {
     /// A point's normalized device x and y, and the projection's x and y
     /// scale there (`P[0][0]`, `P[1][1]` for a point at its depth), or none
     /// behind the eye.
-    pub(crate) project: &'a dyn Fn([f32; 3]) -> Option<([f32; 2], [f32; 2])>,
+    pub(crate) project: Projection<'a>,
 }
 
 /// `lens_flare_render_occlusion`'s world quad, and how many samples it would

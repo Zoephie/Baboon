@@ -98,13 +98,17 @@ pub(in crate::app::model_preview) fn light_can_shine(root: TagStruct<'_>) -> boo
             .is_some_and(|field| field.enum_is("lightmaps only"))
 }
 
+/// A light read: the light, whether it lights the model on the sphere path, its
+/// frustum and its flare.
+type H2LightRead = (H2Light, bool, Option<H2Frustum>, Option<Arc<H2Flare>>);
+
 /// `sub_8EB720`, and what tool's postprocess gives a tag for the game: the
 /// light, whether it lights the model on the sphere path, and its flare. `None`
 /// for a light the game makes nothing of in a third person view.
 pub(super) fn read_h2_light(
     reader: &TagReader,
     path: &str,
-) -> Option<(H2Light, bool, Option<H2Frustum>, Option<Arc<H2Flare>>)> {
+) -> Option<H2LightRead> {
     let tag = reader.load(path, "light", b"ligh").ok()?;
     let root = tag.root();
     let flag = |option: &str| has_flag(root, "flags", option);

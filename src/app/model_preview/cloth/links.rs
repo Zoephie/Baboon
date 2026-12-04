@@ -139,7 +139,7 @@ pub(super) fn generate_links(
     longest: f32,
 ) -> Vec<ClothLink> {
     let mut links = Vec::new();
-    for triangle in indices.chunks_exact(3) {
+    for triangle in indices.as_chunks::<3>().0.iter() {
         for edge in 0..3 {
             let (a, b) = (triangle[edge], triangle[(edge + 1) % 3]);
             let Some(found) = find_link(&links, a, b) else {
@@ -151,7 +151,7 @@ pub(super) fn generate_links(
                 ends: [first, second],
                 length,
             } = links[found];
-            let other = indices.chunks_exact(3).find_map(|triangle| {
+            let other = indices.as_chunks::<3>().0.iter().find_map(|triangle| {
                 (0..3).find_map(|at| {
                     let (near, far) = (triangle[at], triangle[(at + 1) % 3]);
                     let opposite = triangle[(at + 2) % 3];
@@ -170,7 +170,7 @@ pub(super) fn generate_links(
             length,
         } = links[at];
         for (from, not) in [(a, b), (b, a)] {
-            for triangle in indices.chunks_exact(3) {
+            for triangle in indices.as_chunks::<3>().0.iter() {
                 if triangle.contains(&from) && !triangle.contains(&not) {
                     for corner in triangle {
                         add_short_link(&mut links, places, longest, from, *corner, length.recip());

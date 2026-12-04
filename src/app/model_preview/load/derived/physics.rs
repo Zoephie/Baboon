@@ -239,9 +239,11 @@ pub(super) fn crease_lines(triples: &[([f32; 3], [f32; 3])]) -> Vec<([f32; 3], [
     use std::collections::HashMap;
     // Positions to a micrometre, so shared corners meet as one key.
     let key = |p: [f32; 3]| p.map(|v| (v * 1.0e6).round() as i64);
-    let mut faces: HashMap<([i64; 3], [i64; 3]), Vec<[f32; 3]>> = HashMap::new();
+    // By edge (its two keyed ends), the far corner of each face beside it.
+    type FacesByEdge = HashMap<([i64; 3], [i64; 3]), Vec<[f32; 3]>>;
+    let mut faces: FacesByEdge = HashMap::new();
     let mut order = Vec::new();
-    for triangle in triples.chunks_exact(3) {
+    for triangle in triples.as_chunks::<3>().0.iter() {
         let normal = triangle[0].1;
         for (from, to) in [(0, 1), (1, 2), (2, 0)] {
             let (a, b) = (triangle[from].0, triangle[to].0);

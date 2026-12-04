@@ -304,7 +304,7 @@ fn model(
     let turn = |[x, y, z]: [f32; 3]| -> [f32; 3] {
         std::array::from_fn(|axis| forward[axis] * x + left[axis] * y + up[axis] * z)
     };
-    for triangle in indices.chunks_exact(3) {
+    for triangle in indices.as_chunks::<3>().0.iter() {
         if triangle
             .iter()
             .any(|&index| index as usize >= set.vertices.len())

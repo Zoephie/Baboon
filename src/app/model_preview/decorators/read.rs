@@ -193,7 +193,7 @@ fn read_stipple(reader: &TagReader) -> Option<Stipple> {
         bitmap.p8_palette(),
     )
     .ok()?;
-    let values: Vec<u8> = rgba.chunks_exact(4).map(|texel| texel[0]).collect();
+    let values: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|texel| texel[0]).collect();
     (width > 0 && height > 0 && values.len() == (width * height) as usize).then_some(Stipple {
         size: [width as usize, height as usize],
         values,

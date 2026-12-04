@@ -21,7 +21,7 @@ const MODELS: &[(&str, GameId, &str, &str, &str)] = &[
 
 /// Pixels that differ between two shots, as a mask.
 fn differs(a: &[u8], b: &[u8]) -> Vec<bool> {
-    a.chunks_exact(4).zip(b.chunks_exact(4)).map(|(a, b)| a[..3] != b[..3]).collect()
+    a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()).map(|(a, b)| a[..3] != b[..3]).collect()
 }
 
 /// `mask` grown by two pixels each way: the highlight's edges are lines,
@@ -104,7 +104,7 @@ fn the_highlight_lights_its_material_and_nothing_else() {
                 // Where it draws alone: what differs from the empty backdrop,
                 // as its corner shows it.
                 let backdrop = alone[..4].to_vec();
-                let footprint = grown(&alone.chunks_exact(4).map(|pixel| pixel[..3] != backdrop[..3]).collect::<Vec<_>>());
+                let footprint = grown(&alone.as_chunks::<4>().0.iter().map(|pixel| pixel[..3] != backdrop[..3]).collect::<Vec<_>>());
                 let changed = lit_changed.iter().filter(|&&changed| changed).count();
                 let outside = lit_changed.iter().zip(&footprint).filter(|(lit, inside)| **lit && !**inside).count();
                 let label = format!("{game:?} {model} shaders {shaders} light {light_theme}");
@@ -116,7 +116,7 @@ fn the_highlight_lights_its_material_and_nothing_else() {
                 assert!(changed > 200, "{label}: the highlight changed {changed} pixels");
                 assert!(outside * 50 < changed, "{label}: {outside} of {changed} lit pixels are not its material's");
                 let amber = lit
-                    .chunks_exact(4)
+                    .as_chunks::<4>().0.iter()
                     .zip(&lit_changed)
                     .filter(|(pixel, changed)| **changed && (pixel[0] > pixel[2] || pixel[..3].iter().all(|&channel| channel >= 240)))
                     .count();
@@ -124,7 +124,7 @@ fn the_highlight_lights_its_material_and_nothing_else() {
                 assert!(amber * 10 > changed * 9, "{label}: {amber} of {changed} lit pixels are amber or its edges");
                 // The fill, not only edges: some of what it lights is amber.
                 let fill = lit
-                    .chunks_exact(4)
+                    .as_chunks::<4>().0.iter()
                     .zip(&lit_changed)
                     .filter(|(pixel, changed)| **changed && pixel[0] > pixel[2] && pixel[..3].iter().any(|&channel| channel < 240))
                     .count();

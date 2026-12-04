@@ -20,13 +20,16 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Uploaded textures of a geometry, by material then name.
+/// What a material texture is made from: the image, its mips, its texels and its sampler.
+type TextureKey = (usize, Option<usize>, ImageTexels, Option<crate::app::model_preview::common::image::Sampler>);
+
 #[derive(Default)]
 pub(in crate::app::model_preview) struct Gen3SlotTextures {
     id: Option<u64>,
     pub(super) materials: Vec<HashMap<String, glow::NativeTexture>>,
     /// The textures `materials` bind, by the image, mips, texels and sampler
     /// each was made from, kept across uploads (see `TexturePool`).
-    pool: crate::app::model_preview::renderer::TexturePool<(usize, Option<usize>, ImageTexels, Option<crate::app::model_preview::common::image::Sampler>), Arc<Image>>,
+    pool: crate::app::model_preview::renderer::TexturePool<TextureKey, Arc<Image>>,
     /// The shield's noise, by uniform.
     pub(super) shield: HashMap<String, glow::NativeTexture>,
     /// Each of the game's own object lights' gels, of `id`.

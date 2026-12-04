@@ -2,9 +2,12 @@
 
 use super::*;
 
+/// A kit's environment variable, its game, and its objects by path, group and tag.
+pub(in crate::app::model_preview) type LoadGate = (&'static str, GameId, &'static [(&'static str, &'static str, &'static [u8; 4])]);
+
 /// The objects each game loads: a biped, weapons and vehicles, chosen to reach
 /// as many of the preview's features as one load can.
-pub(in crate::app::model_preview) const LOAD_SET: &[(&str, GameId, &[(&str, &str, &[u8; 4])])] = &[
+pub(in crate::app::model_preview) const LOAD_SET: &[LoadGate] = &[
     (
         "BLAM_TEST_HCEEK",
         GameId::HaloCe,
