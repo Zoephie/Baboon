@@ -2920,7 +2920,20 @@ pub(in crate::app) fn combo_box_with_scroll<R>(
     combo: ValueComboBox,
     add_contents: impl FnOnce(&mut ValueComboUi<'_>) -> R,
 ) -> (egui::InnerResponse<Option<R>>, Option<i32>) {
-    let response = ui
+    let response = combo_box_sized(ui, combo, add_contents);
+    let popup_open = response.inner.is_some();
+    let delta = dropdown_wheel_delta(ui, &response.response, popup_open);
+    (response, delta)
+}
+
+/// [`combo_box_with_scroll`] without the wheel: the same box, for a dropdown a
+/// turn of the wheel must not change (one showing a default it does not hold).
+pub(in crate::app) fn combo_box_sized<R>(
+    ui: &mut Ui,
+    combo: ValueComboBox,
+    add_contents: impl FnOnce(&mut ValueComboUi<'_>) -> R,
+) -> egui::InnerResponse<Option<R>> {
+    ui
         .scope(|ui| {
             ui.spacing_mut().interact_size.y = BUTTON_HEIGHT;
             ui.spacing_mut().button_padding.y = 2.0;
@@ -2933,10 +2946,7 @@ pub(in crate::app) fn combo_box_with_scroll<R>(
             ui.spacing_mut().combo_height = COMBO_POPUP_MAX_HEIGHT;
             combo.height(COMBO_POPUP_MAX_HEIGHT).show_ui(ui, add_contents)
         })
-        .inner;
-    let popup_open = response.inner.is_some();
-    let delta = dropdown_wheel_delta(ui, &response.response, popup_open);
-    (response, delta)
+        .inner
 }
 
 pub(in crate::app) fn combo_scroll_next_index(

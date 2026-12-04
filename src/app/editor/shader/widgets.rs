@@ -438,17 +438,15 @@ pub(in crate::app) fn draw_shader_category_row(
                 ui.multiply_opacity(SHADER_DEFAULT_OPACITY);
             }
             ui.add_enabled_ui(editable, |ui| {
-                let (_, wheel_delta) = combo_box_with_scroll(
-                    ui,
-                    crate::app::ui_kit::ValueComboBox::from_id_salt((
-                        edit.view_scope,
-                        edit.tag_key,
-                        "shader_category",
-                        category.index,
-                    ))
-                    .selected_text(selected_text)
-                    .width(combo_width),
-                    |ui| {
+                let combo = crate::app::ui_kit::ValueComboBox::from_id_salt((
+                    edit.view_scope,
+                    edit.tag_key,
+                    "shader_category",
+                    category.index,
+                ))
+                .selected_text(selected_text)
+                .width(combo_width);
+                let options = |ui: &mut crate::app::ui_kit::ValueComboUi<'_>| {
                         for (index, option) in category.options.iter().enumerate() {
                             let selected = index == selected_index;
                             if ui.selectable_label(selected, option).clicked() {
@@ -460,8 +458,16 @@ pub(in crate::app) fn draw_shader_category_row(
                                 }
                             }
                         }
-                    },
-                );
+                };
+                // An unset category shows the option it builds with, dimmed:
+                // picking from its list gives the shader its own, but a turn of
+                // the wheel over it -- the page being scrolled past -- must not.
+                let wheel_delta = if unset {
+                    combo_box_sized(ui, combo, options);
+                    None
+                } else {
+                    combo_box_with_scroll(ui, combo, options).1
+                };
                 if let Some(delta) = wheel_delta
                     && let Some(next) =
                         combo_scroll_next_index(selected_index, category.options.len(), delta)
@@ -1302,5 +1308,79 @@ mod shader_section_tests {
         assert!(visible.get());
         frame(Vec::new(), "shader-a");
         assert!(!visible.get());
+    }
+
+    /// An unset category in Simplified is a live dropdown, dimmed, showing the
+    /// option it builds with. A turn of the wheel over it must not give the
+    /// shader an option of its own -- scrolling the page past it after a pause
+    /// did -- while a category the shader sets still cycles as every dropdown
+    /// does.
+    #[test]
+    fn the_wheel_never_sets_an_unset_category() {
+        let wheeled = |selected: i16| -> usize {
+            let ctx = egui::Context::default();
+            Baboon::configure_context(&ctx);
+            crate::app::editor::set_combo_scroll_cycle_enabled(&ctx, true);
+            set_shader_grid_simplified(&ctx, true);
+            let category = ShaderEditorCategory {
+                index: 0,
+                name: "albedo".to_owned(),
+                options: vec!["default".to_owned(), "detail".to_owned(), "constant".to_owned()],
+                selected,
+                default_option: 1,
+                can_unset: true,
+                edit_path: Some("options[0]/short".to_owned()),
+                template: None,
+            };
+            let written = std::cell::Cell::new(0usize);
+            let combo = std::cell::Cell::new(egui::Rect::NOTHING);
+            let mut time = 0.0;
+            let mut frame = |events: Vec<egui::Event>| {
+                time += 0.5;
+                let output = crate::app::run_ui_test(
+                    &ctx,
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(900.0, 200.0))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        crate::app::editor::begin_wheel_gesture(ui.ctx());
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            with_test_edit_context(|edit| {
+                                draw_shader_category_row(ui, &category, edit);
+                                written.set(written.get() + edit.pending.len());
+                            });
+                        });
+                        crate::app::editor::end_wheel_gesture(ui.ctx());
+                    },
+                );
+                if let Some(rect) = output.shapes.iter().find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "detail" => Some(text.visual_bounding_rect()),
+                    _ => None,
+                }) {
+                    combo.set(rect);
+                }
+            };
+            frame(Vec::new());
+            let at = combo.get();
+            assert!(at.is_positive(), "the dropdown showing `detail` was not drawn");
+            // Point first, then turn the wheel: the dropdown's own gesture.
+            frame(vec![egui::Event::PointerMoved(at.center())]);
+            frame(vec![
+                egui::Event::PointerMoved(at.center()),
+                egui::Event::MouseWheel {
+                    source: egui::MouseWheelSource::Unknown,
+                    phase: egui::TouchPhase::Move,
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: Vec2::new(0.0, -1.0),
+                    modifiers: Default::default(),
+                },
+            ]);
+            written.get()
+        };
+        assert_eq!(wheeled(-1), 0, "the wheel gave an unset category an option of its own");
+        assert_eq!(wheeled(1), 1, "a set category no longer cycles, so the check above proves nothing");
     }
 }
