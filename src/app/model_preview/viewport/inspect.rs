@@ -66,19 +66,23 @@ pub(in crate::app::model_preview) fn face_under(
     pointer: Pos2,
     cull_backs: bool,
 ) -> Option<InspectedFace> {
-    // Each vertex placed once, the first time a face needs it: its spot on
-    // screen, and its depth and 1/w to find how near a point of a face is.
-    let mut placed: Vec<Option<Option<(Pos2, f32, f32)>>> = vec![None; preview.vertices.len()];
-    let mut place = |index: u32| -> Option<(Pos2, f32, f32)> {
+    // A ray from the pointer into the view, tested against each face in view
+    // space. Projecting the corners and testing on screen dropped every face
+    // with a corner behind the eye -- the big floors and walls under the pointer
+    // in a close-up -- where the GPU clips and draws them; a ray hit is clipped
+    // at the near plane the same way.
+    let (origin, direction, near) = camera.pointer_ray(pointer);
+    // Each vertex placed in view space once, the first time a face needs it.
+    let mut placed: Vec<Option<[f32; 3]>> = vec![None; preview.vertices.len()];
+    let mut place = |index: u32| -> Option<[f32; 3]> {
         let slot = placed.get_mut(index as usize)?;
-        *slot.get_or_insert_with(|| {
+        Some(*slot.get_or_insert_with(|| {
             let vertex = &preview.vertices[index as usize];
             let point = skinned_position(vertex.position, vertex.node_indices, vertex.node_weights, rows);
-            let (projected, depth, w) = camera.project_with_depth(point);
-            projected.in_front.then_some((projected.pos, depth, 1.0 / w))
-        })
+            camera.to_view(point)
+        }))
     };
-    let mut nearest: Option<(f32, InspectedFace)> = None;
+    let mut nearest: Option<(f32, usize, [u32; 3])> = None;
     for &batch_index in batches {
         let Some(batch) = preview.batches.get(batch_index) else {
             continue;
@@ -96,24 +100,56 @@ pub(in crate::app::model_preview) fn face_under(
             let (Some(a), Some(b), Some(c)) = (place(face[0]), place(face[1]), place(face[2])) else {
                 continue;
             };
-            // Twice the signed area on screen, y down: the picture's front
-            // faces wind counterclockwise with y up, so negative here.
-            let area = (b.0.x - a.0.x) * (c.0.y - a.0.y) - (c.0.x - a.0.x) * (b.0.y - a.0.y);
-            if area.abs() <= f32::EPSILON || (cull && area > 0.0) {
-                continue;
-            }
-            let Some([wa, wb, wc]) = barycentric(pointer, a.0, b.0, c.0, area) else {
+            let Some((depth, front)) = ray_hit(origin, direction, a, b, c) else {
                 continue;
             };
-            // Depth over w is even across the screen, as is 1/w.
-            let inverse_w = wa * a.2 + wb * b.2 + wc * c.2;
-            let depth = (wa * a.1 * a.2 + wb * b.1 * b.2 + wc * c.1 * c.2) / inverse_w;
-            if nearest.is_none_or(|(closest, _)| depth < closest) {
-                nearest = Some((depth, InspectedFace { batch: batch_index, corners: [a.0, b.0, c.0] }));
+            if depth < near || (cull && !front) {
+                continue;
+            }
+            if nearest.is_none_or(|(closest, ..)| depth < closest) {
+                nearest = Some((depth, batch_index, *face));
             }
         }
     }
-    nearest.map(|(_, face)| face)
+    // The outline joins the corners on screen. A corner behind the eye lands
+    // where `project` clamps it: the outline is then approximate, the pick is not.
+    nearest.map(|(_, batch, face)| {
+        let corner = |index: u32| {
+            let vertex = &preview.vertices[index as usize];
+            camera.project(skinned_position(vertex.position, vertex.node_indices, vertex.node_weights, rows)).pos
+        };
+        InspectedFace { batch, corners: [corner(face[0]), corner(face[1]), corner(face[2])] }
+    })
+}
+
+/// Where the line `origin + direction * t` meets the triangle `a b c`, as
+/// `(t, front)`, or `None` if it misses (Möller–Trumbore). `front` is whether
+/// the triangle faces the eye as the picture's front faces do: counter-clockwise
+/// on screen with y up, which is a positive determinant here.
+fn ray_hit(origin: [f32; 3], direction: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Option<(f32, bool)> {
+    let sub = |p: [f32; 3], q: [f32; 3]| [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+    let dot = |p: [f32; 3], q: [f32; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+    let cross = |p: [f32; 3], q: [f32; 3]| {
+        [p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2], p[0] * q[1] - p[1] * q[0]]
+    };
+    let (e1, e2) = (sub(b, a), sub(c, a));
+    let p = cross(direction, e2);
+    let determinant = dot(e1, p);
+    if determinant.abs() <= f32::EPSILON {
+        return None;
+    }
+    let inverse = 1.0 / determinant;
+    let s = sub(origin, a);
+    let u = dot(s, p) * inverse;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross(s, e1);
+    let v = dot(direction, q) * inverse;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    Some((dot(e2, q) * inverse, determinant > 0.0))
 }
 
 /// What a pick was made against: the mesh, the batches drawn, the view,
@@ -187,16 +223,6 @@ pub(in crate::app::model_preview) fn face_under_cached(
     let face = face_under(preview, batches, camera, rows, pointer, cull_backs);
     ui.data_mut(|data| data.insert_temp(id, LastPick { key, face, at: now }));
     face
-}
-
-/// `point`'s weights over the corners of the triangle `a b c`, twice whose
-/// signed area is `area`, or `None` outside it.
-fn barycentric(point: Pos2, a: Pos2, b: Pos2, c: Pos2, area: f32) -> Option<[f32; 3]> {
-    let edge = |from: Pos2, to: Pos2| (to.x - from.x) * (point.y - from.y) - (point.x - from.x) * (to.y - from.y);
-    let wa = edge(b, c) / area;
-    let wb = edge(c, a) / area;
-    let wc = edge(a, b) / area;
-    (wa >= 0.0 && wb >= 0.0 && wc >= 0.0).then_some([wa, wb, wc])
 }
 
 /// The hovered face's outline in its layer's colour (the render model's
@@ -337,15 +363,6 @@ mod tests {
         assert_eq!(skinned_position([3.0; 3], [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], None), [3.0; 3]);
     }
 
-    #[test]
-    fn barycentric_weights_inside_and_out() {
-        let (a, b, c) = (egui::pos2(0.0, 0.0), egui::pos2(10.0, 0.0), egui::pos2(0.0, 10.0));
-        let area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
-        let inside = barycentric(egui::pos2(2.0, 2.0), a, b, c, area).expect("inside");
-        assert!((inside.iter().sum::<f32>() - 1.0).abs() < 1e-5);
-        assert!(barycentric(egui::pos2(8.0, 8.0), a, b, c, area).is_none());
-    }
-
     /// Two squares facing the camera, one behind the other, each its own
     /// batch: the pointer over both finds the nearer.
     fn two_squares() -> RenderModelPreview {
@@ -448,16 +465,51 @@ mod tests {
         assert_eq!(pick(1.22, &empty, &moved, middle), None);
     }
 
+    /// Culling passes over the render model's faces turned away, as the picture
+    /// leaves them out, and keeps those facing the camera; without it both are
+    /// candidates. The near square faces the camera; wound the other way it
+    /// faces away. (The test this replaces compared culling with itself and
+    /// could not fail.)
     #[test]
     fn culled_faces_are_passed_over() {
-        let preview = two_squares();
-        let camera = camera(false);
+        let facing = two_squares();
+        let mut away = two_squares();
+        for face in away.indices.as_chunks_mut::<3>().0 {
+            face.swap(1, 2);
+        }
         let pointer = egui::pos2(100.0, 100.0);
-        let shown = face_under(&preview, &[1], &camera, None, pointer, false).expect("the near square");
-        let area = |[a, b, c]: [Pos2; 3]| (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
-        // Whichever way the square winds, culling keeps it only facing us.
-        let culled = face_under(&preview, &[1], &camera, None, pointer, true);
-        assert_eq!(culled.is_some(), area(shown.corners) < 0.0);
+        for perspective in [false, true] {
+            let camera = camera(perspective);
+            let pick = |preview: &RenderModelPreview, cull| face_under(preview, &[1], &camera, None, pointer, cull);
+            assert!(pick(&facing, true).is_some(), "a face towards the camera was culled ({perspective})");
+            assert!(pick(&away, true).is_none(), "a face turned away was picked with culling on ({perspective})");
+            assert!(pick(&away, false).is_some(), "a face turned away was missed with culling off ({perspective})");
+        }
+    }
+
+    /// A face reaching behind the eye -- a floor under the pointer in a close-up
+    /// -- is clipped at the near plane, as the GPU clips it, and picked where it
+    /// shows. Projecting its corners first threw the whole face away.
+    #[test]
+    fn a_face_reaching_behind_the_eye_is_picked_where_it_shows() {
+        let camera = camera(true);
+        let behind = -camera.eye_distance() * 4.0;
+        let preview = RenderModelPreview {
+            vertices: vec![vertex([-5.0, 2.0, -0.5]), vertex([5.0, 2.0, -0.5]), vertex([0.0, behind, -0.5])],
+            indices: vec![0, 1, 2],
+            batches: vec![RenderModelPreviewBatch { index_count: 3, ..Default::default() }],
+            materials: vec![RenderModelPreviewMaterial::default()],
+            bounds_min: [-1.0; 3],
+            bounds_max: [1.0; 3],
+            ..Default::default()
+        };
+        assert!(
+            !camera.project_with_depth(preview.vertices[2].position).0.in_front,
+            "the third corner is not behind the eye, so this tests nothing"
+        );
+        // Below the middle of the view, on the floor in front of the camera.
+        let face = face_under(&preview, &[0], &camera, None, egui::pos2(100.0, 140.0), false);
+        assert_eq!(face.map(|face| face.batch), Some(0), "the floor under the pointer was not picked");
     }
 
     #[test]

@@ -243,11 +243,8 @@ impl PreviewCamera {
     /// [`Self::project`], with how deep the point lies (smaller nearer) and
     /// the perspective divide `w` it was drawn with.
     pub(in crate::app::model_preview) fn project_with_depth(&self, point: [f32; 3]) -> (ProjectedPoint, f32, f32) {
-        let x = (point[0] - self.center[0]) * self.scale;
-        let y = (point[1] - self.center[1]) * self.scale;
-        let z = (point[2] - self.center[2]) * self.scale;
-        let rotated = self.rotate_vector([x, y, z]);
-        let fit = self.rect.width().min(self.rect.height()) / (self.radius * 2.2).max(0.001);
+        let rotated = self.to_view(point);
+        let fit = self.screen_fit();
         // The same divide the vertex shader applies, so markers stay glued to
         // their geometry in either projection.
         let w = 1.0 + rotated[1] * self.inverse_eye();
@@ -264,6 +261,36 @@ impl PreviewCamera {
             rotated[1],
             w,
         )
+    }
+
+    /// `point` in view space, before the perspective divide: centred, scaled
+    /// and rotated, x to the right, y into the screen (the depth, smaller
+    /// nearer) and z up.
+    pub(in crate::app::model_preview) fn to_view(&self, point: [f32; 3]) -> [f32; 3] {
+        self.rotate_vector([
+            (point[0] - self.center[0]) * self.scale,
+            (point[1] - self.center[1]) * self.scale,
+            (point[2] - self.center[2]) * self.scale,
+        ])
+    }
+
+    /// Screen points per view-space unit at depth 0.
+    fn screen_fit(&self) -> f32 {
+        self.rect.width().min(self.rect.height()) / (self.radius * 2.2).max(0.001)
+    }
+
+    /// The view-space line under `pos`: every point `origin + direction * t`
+    /// projects to `pos`, `t` being its depth. Also the nearest depth the GPU
+    /// draws (its near plane): a hit nearer than that is not on screen.
+    pub(in crate::app::model_preview) fn pointer_ray(&self, pos: egui::Pos2) -> ([f32; 3], [f32; 3], f32) {
+        let fit = self.screen_fit();
+        let across = (pos.x - self.rect.center().x) / fit;
+        let up = -(pos.y - self.rect.center().y) / fit;
+        // `project_with_depth` divides by `w = 1 + y·e`, so a point projects to
+        // `pos` when x and z are `pos`'s offsets times that same `w`.
+        let eye = self.inverse_eye();
+        let near = if eye > 0.0 { (PERSPECTIVE_NEAR_FRACTION - 1.0) / eye } else { f32::NEG_INFINITY };
+        ([across, 0.0, up], [across * eye, 1.0, up * eye], near)
     }
 
     /// The point under `pos` on screen at the same depth as `beside`: on
