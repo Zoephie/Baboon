@@ -649,6 +649,14 @@ pub(in crate::app) fn foundation_section_bar() -> Color32 {
     themes::color(themes::Token::SectionHeaderBackground)
 }
 
+pub(in crate::app) fn foundation_section_bar_green() -> Color32 {
+    themes::color(themes::Token::SectionHeaderGreen)
+}
+
+pub(in crate::app) fn foundation_section_bar_blue() -> Color32 {
+    themes::color(themes::Token::SectionHeaderBlue)
+}
+
 pub(in crate::app) fn foundation_block_bar() -> Color32 {
     themes::color(themes::Token::BlockHeaderBackground)
 }
@@ -1168,6 +1176,12 @@ pub(in crate::app) fn graph_curve_fill(graph: usize) -> Color32 {
     } else {
         themes::Token::GraphCurveSecondaryFill
     })
+}
+
+/// A property's Output panel, a neutral partner to the curve fills its
+/// Input and Range panels use.
+pub(in crate::app) fn graph_output_fill() -> Color32 {
+    themes::color(themes::Token::GraphOutputFill)
 }
 
 /// The box a function graph sits in.

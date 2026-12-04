@@ -156,13 +156,27 @@ fn foundation_master_type_combo(
                     .selectable_label(master == current, master_label(master))
                     .clicked()
                     && master != current
-                    && editor.set_master_type(master).is_ok()
+                    && set_master_type_keeping_range(editor, master)
                 {
                     changed = true;
                 }
             }
         });
     changed
+}
+
+/// Retype the function, keeping Range on. The engine drops the range on the
+/// way to Basic, but a ranged constant is valid: two values, with the range
+/// variable picking between them, as shipped particle properties use it.
+fn set_master_type_keeping_range(editor: &mut TagFunctionEditor, master: EngineMasterType) -> bool {
+    let ranged = editor.is_ranged();
+    if editor.set_master_type(master).is_err() {
+        return false;
+    }
+    if ranged && !editor.is_ranged() {
+        let _ = editor.set_ranged(true);
+    }
+    true
 }
 
 /// Which color graph types a field offers. Guerilla restricts them per field:
@@ -174,6 +188,11 @@ pub(in crate::app) enum ColorTypeChoices {
     All,
     ScalarOnly,
     MultiColorOnly,
+    /// A colour property on a curve: 1 to 4 colours, never scalar.
+    ColorsOnly,
+    /// Fixed by the property: a scalar property, or a basic colour one (which
+    /// shows at most two of its colours, in the Input and Range panels).
+    Locked,
 }
 
 impl ColorTypeChoices {
@@ -182,6 +201,8 @@ impl ColorTypeChoices {
             Self::All => true,
             Self::ScalarOnly => kind == ColorGraphType::Scalar,
             Self::MultiColorOnly => is_multi_color(kind),
+            Self::ColorsOnly => kind != ColorGraphType::Scalar,
+            Self::Locked => false,
         }
     }
 }
@@ -212,6 +233,11 @@ fn color_type_combo(
     editable: bool,
 ) -> bool {
     let current = editor.color_graph_type();
+    if choices == ColorTypeChoices::Locked {
+        let label = if current == ColorGraphType::Scalar { "scalar" } else { "color" };
+        foundation_input_cell(ui, label, ui.available_width());
+        return false;
+    }
     if !editable {
         foundation_input_cell(ui, color_type_label(editor, current), ui.available_width());
         return false;
@@ -317,6 +343,7 @@ fn draw_function_type_row(
     selected_graph: &mut usize,
     selected_point: &mut usize,
     graph_view: &mut FunctionGraphView,
+    rail_width: f32,
 ) -> bool {
     let mut changed = false;
     ui.horizontal_top(|ui| {
@@ -327,7 +354,11 @@ fn draw_function_type_row(
             ui.horizontal(|ui| {
                 let has_options = editor.function().as_blob().is_some()
                     && editor.master_type() == EngineMasterType::Curve;
-                let width = FUNCTION_GRAPH_SIZE.x - 32.0 - if has_options { 32.0 } else { 0.0 };
+                // Basic has no zoom button, so its type picker takes the room.
+                let zoom = editor.master_type() != EngineMasterType::Basic;
+                let width = FUNCTION_GRAPH_SIZE.x
+                    - if zoom { 32.0 } else { 0.0 }
+                    - if has_options { 32.0 } else { 0.0 };
                 let retyped = ui
                     .scope(|ui| {
                         ui.set_width(width);
@@ -346,7 +377,7 @@ fn draw_function_type_row(
                 }
                 // Basic/constant functions render their output controls without
                 // a graph, so its view settings do not apply to this type.
-                ui.add_enabled_ui(editor.master_type() != EngineMasterType::Basic, |ui| {
+                if editor.master_type() != EngineMasterType::Basic {
                     icon_menu_button(ui, ButtonIcon::Find, "Zoom and grid", |ui| {
                         plain_railed_slider(
                             ui,
@@ -375,7 +406,7 @@ fn draw_function_type_row(
                             });
                         }
                     });
-                });
+                }
                 if has_options {
                     icon_menu_button(ui, ButtonIcon::Other, "Curve options", |ui| {
                         changed |=
@@ -385,7 +416,7 @@ fn draw_function_type_row(
             });
         });
         ui.vertical(|ui| {
-            ui.set_width(150.0);
+            ui.set_width(rail_width);
             ui.label(RichText::new("Output Type").strong().color(text_dark()));
             changed |= color_type_combo(ui, editor, color_types, editable);
         });
@@ -424,19 +455,24 @@ fn draw_function_editor_contents(
             .edit
             .as_ref()
             .is_some_and(|paths| !paths.time_period.is_empty());
+    // Most functions (particle properties, beams, lights, GUI animations...)
+    // take their input and range from elsewhere and have no name or time
+    // period fields of their own; only show the ones the tag has.
+    let (has_input, has_range, has_time) = function_wrapper_fields(view);
 
-    if !show_wrapper {
-        changed |= draw_function_type_row(
-            ui,
-            &mut editor,
-            editable,
-            view.color_types,
-            selected_graph,
-            selected_point,
-            &mut graph_view,
-        );
-    }
+    // The type decides what the panels and graph below show, so it leads.
+    changed |= draw_function_type_row(
+        ui,
+        &mut editor,
+        editable,
+        view.color_types,
+        selected_graph,
+        selected_point,
+        &mut graph_view,
+        FUNCTION_RAIL_WIDTH,
+    );
     if show_wrapper {
+        ui.add_space(4.0);
         egui::Frame::new()
             .inner_margin(4.0)
             .corner_radius(4.0)
@@ -455,6 +491,8 @@ fn draw_function_editor_contents(
                             .corner_radius(4.0)
                             .inner_margin(8.0)
                             .show(&mut columns[slot], |ui| {
+                                // Fill the column even with no name box to widen it.
+                                ui.set_min_width(ui.available_width());
                                 if slot == 1 {
                                     ui.set_min_height(input_height);
                                 }
@@ -465,15 +503,17 @@ fn draw_function_editor_contents(
                                             RichText::new("Input").strong().color(text_dark()),
                                         );
                                     });
-                                    ui.horizontal(|ui| {
-                                        changed |= function_name_input(
-                                            ui,
-                                            "foundation_fn_input",
-                                            &mut view.input_name,
-                                            input_editable,
-                                            view.function_inputs.as_deref(),
-                                        );
-                                    });
+                                    if has_input {
+                                        ui.horizontal(|ui| {
+                                            changed |= function_name_input(
+                                                ui,
+                                                "foundation_fn_input",
+                                                &mut view.input_name,
+                                                input_editable,
+                                                view.function_inputs.as_deref(),
+                                            );
+                                        });
+                                    }
                                 } else {
                                     let mut ranged = editor.is_ranged();
                                     ui.horizontal(|ui| {
@@ -494,25 +534,17 @@ fn draw_function_editor_contents(
                                             RichText::new("Range").strong().color(text_dark()),
                                         );
                                     });
-                                    ui.horizontal(|ui| {
-                                        if ranged {
+                                    if has_range {
+                                        ui.horizontal(|ui| {
                                             changed |= function_name_input(
                                                 ui,
                                                 "foundation_fn_range",
                                                 &mut view.range_name,
-                                                range_editable,
+                                                ranged && range_editable,
                                                 view.function_inputs.as_deref(),
                                             );
-                                        } else {
-                                            changed |= function_name_input(
-                                                ui,
-                                                "foundation_fn_range",
-                                                &mut view.range_name,
-                                                false,
-                                                view.function_inputs.as_deref(),
-                                            );
-                                        }
-                                    });
+                                        });
+                                    }
                                 }
                                 if slot < editor.graph_count() {
                                     changed |= draw_function_slot(ui, &mut editor, editable, slot);
@@ -535,27 +567,18 @@ fn draw_function_editor_contents(
             }
         });
     }
-    if show_wrapper {
-        ui.add_space(4.0);
-        changed |= draw_function_type_row(
-            ui,
-            &mut editor,
-            editable,
-            view.color_types,
-            selected_graph,
-            selected_point,
-            &mut graph_view,
-        );
-    }
-
     ui.data_mut(|data| data.insert_temp(graph_view_id, graph_view));
     let master = editor.master_type();
     if master == EngineMasterType::Basic {
         // A constant's value is its output range (min, and max when ranged).
+        // As wide as the rail beside a graph, not the whole editor.
         ui.add_space(8.0);
-        changed |= draw_foundation_right_rail(ui, &mut editor, editable, color_popup, None);
+        ui.vertical(|ui| {
+            ui.set_width(FUNCTION_RAIL_WIDTH);
+            changed |= draw_foundation_right_rail(ui, &mut editor, editable, color_popup, None);
+        });
         ui.add_space(6.0);
-        if show_wrapper {
+        if show_wrapper && has_time {
             changed |=
                 draw_function_time_period(ui, &mut view.time_period_in_seconds, time_editable);
         }
@@ -565,6 +588,47 @@ fn draw_function_editor_contents(
         return changed;
     }
 
+    let mut time = (show_wrapper && has_time)
+        .then_some((&mut view.time_period_in_seconds, time_editable));
+    changed |= draw_function_graph_section(
+        ui,
+        &mut editor,
+        editable,
+        selected_graph,
+        selected_point,
+        &mut graph_view,
+        color_popup,
+        show_wrapper,
+        &mut time,
+        FUNCTION_RAIL_WIDTH,
+    );
+    ui.add_space(8.0);
+    draw_function_shortcuts(ui, &editor, editable);
+
+    ui.data_mut(|data| data.insert_temp(graph_view_id, graph_view));
+    if changed {
+        view.function = editor.into_function();
+    }
+    changed
+}
+
+/// The graph, its Max/Min (or colour) rail and the selected-point box, with
+/// the preview strip under an inline graph and the shortcut hints below.
+#[allow(clippy::too_many_arguments)]
+fn draw_function_graph_section(
+    ui: &mut Ui,
+    editor: &mut TagFunctionEditor,
+    editable: bool,
+    selected_graph: &mut usize,
+    selected_point: &mut usize,
+    graph_view: &mut FunctionGraphView,
+    color_popup: &mut Option<MaterialColorPopup>,
+    show_wrapper: bool,
+    time: &mut Option<(&mut f32, bool)>,
+    rail_width: f32,
+) -> bool {
+    let mut changed = false;
+    let master = editor.master_type();
     ui.add_space(4.0);
     let mut preview_rect = None;
     let mut selection_rect = None;
@@ -578,11 +642,11 @@ fn draw_function_editor_contents(
             ui.set_width(FUNCTION_GRAPH_SIZE.x);
             changed |= draw_foundation_graph_with_preview(
                 ui,
-                &mut editor,
+                editor,
                 editable,
                 selected_graph,
                 selected_point,
-                &mut graph_view,
+                graph_view,
                 show_wrapper,
             );
             if !show_wrapper {
@@ -592,10 +656,9 @@ fn draw_function_editor_contents(
                         .0,
                 );
             }
-            if show_wrapper {
+            if let Some((value, time_editable)) = time.as_mut() {
                 ui.add_space(8.0);
-                changed |=
-                    draw_function_time_period(ui, &mut view.time_period_in_seconds, time_editable);
+                changed |= draw_function_time_period(ui, value, *time_editable);
             }
             left_bottom = ui.min_rect().bottom();
         });
@@ -605,10 +668,10 @@ fn draw_function_editor_contents(
         );
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.set_width(150.0);
+            ui.set_width(rail_width);
             changed |= draw_foundation_right_rail(
                 ui,
-                &mut editor,
+                editor,
                 editable,
                 color_popup,
                 Some((plot.top(), plot.bottom())),
@@ -620,18 +683,18 @@ fn draw_function_editor_contents(
                 .corner_radius(4.0)
                 .stroke(Stroke::new(1.0, foundation_input_edge()))
                 .show(ui, |ui| {
-                    ui.set_width(136.0);
+                    ui.set_width(rail_width - 14.0);
                     ui.set_min_height((left_bottom - selection_top - 14.0).max(0.0));
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.spacing_mut().interact_size.y = 20.0;
                     if master == EngineMasterType::Curve {
                         changed |= draw_curve_selection_with_view(
                             ui,
-                            &mut editor,
+                            editor,
                             editable,
                             selected_graph,
                             selected_point,
-                            graph_view,
+                            *graph_view,
                         );
                     } else {
                         ui.label(RichText::new("Selected Point").color(text_dark()));
@@ -653,13 +716,6 @@ fn draw_function_editor_contents(
         draw_function_preview_container(ui.painter(), rect, width, editor.function());
     }
 
-    ui.add_space(8.0);
-    draw_function_shortcuts(ui, &editor, editable);
-
-    ui.data_mut(|data| data.insert_temp(graph_view_id, graph_view));
-    if changed {
-        view.function = editor.into_function();
-    }
     changed
 }
 
@@ -734,6 +790,24 @@ fn function_shortcut_hint(ui: &mut Ui, keys: &str, action: &str) {
     );
     ui.add(egui::Label::new(text).wrap_mode(egui::TextWrapMode::Extend));
 }
+/// Whether the function has an input name, a range name and a time period of
+/// its own to show. With write paths, a field shows when the tag has it; a
+/// read-only view (no paths) shows whatever it carries a value for.
+fn function_wrapper_fields(view: &FunctionView) -> (bool, bool, bool) {
+    match &view.edit {
+        Some(paths) => (
+            !paths.input_name.is_empty(),
+            !paths.range_name.is_empty(),
+            !paths.time_period.is_empty(),
+        ),
+        None => (
+            !view.input_name.is_empty(),
+            !view.range_name.is_empty(),
+            view.time_period_in_seconds != 0.0,
+        ),
+    }
+}
+
 fn draw_function_time_period(ui: &mut Ui, value: &mut f32, editable: bool) -> bool {
     // Include the frame's horizontal padding and 1pt border in the graph width.
     let content_width = FUNCTION_GRAPH_SIZE.x - 22.0;
@@ -1322,6 +1396,332 @@ fn transition_function_combo(
     changed
 }
 
+/// One of a property's variable dropdowns (Input, Range, Output Modifier and
+/// its input): the option names its tag's definition gives, borrowed for
+/// the frame, and the chosen index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct FunctionVariable<'a> {
+    pub(in crate::app) options: Vec<&'a str>,
+    pub(in crate::app) current: i64,
+}
+
+impl FunctionVariable<'_> {
+    fn label(&self, index: i64) -> String {
+        let name = usize::try_from(index)
+            .ok()
+            .and_then(|index| self.options.get(index))
+            .map(|name| crate::app::editor::field_display_meta(name).label)
+            .unwrap_or_default();
+        if name.trim().is_empty() { "None".to_owned() } else { name }
+    }
+}
+
+/// The four variables stored beside a particle, beam, contrail, light volume
+/// or tracer property's function. The function maps the Input variable; with
+/// Range on, the Range variable picks a point between its two curves (or
+/// values); the Output Modifier then adds or multiplies its own input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::app) struct FunctionVariables<'a> {
+    pub(in crate::app) input: FunctionVariable<'a>,
+    pub(in crate::app) range: FunctionVariable<'a>,
+    pub(in crate::app) modifier: FunctionVariable<'a>,
+    pub(in crate::app) modifier_input: FunctionVariable<'a>,
+}
+
+impl FunctionVariables<'_> {
+    /// The chosen index of input, range, modifier and modifier input.
+    pub(in crate::app) fn choices(&self) -> [i64; 4] {
+        [self.input.current, self.range.current, self.modifier.current, self.modifier_input.current]
+    }
+
+    /// Whether the Output Modifier is Plus or Times (a blank one is None).
+    pub(in crate::app) fn modifies_output(&self) -> bool {
+        self.modifier.label(self.modifier.current) != "None"
+    }
+}
+
+/// The Max/Min rail beside a function graph, and the Output Type above it.
+const FUNCTION_RAIL_WIDTH: f32 = 150.0;
+/// A property box is three equal columns: Input, Range and Output, with the
+/// graph and Function Type spanning the first two and the rail and Output
+/// Type the third.
+const VARIABLE_PANEL_WIDTH: f32 = (FUNCTION_GRAPH_SIZE.x - 8.0) / 2.0;
+/// The whole width of a property box's function.
+pub(in crate::app) const VARIABLE_FUNCTION_WIDTH: f32 = VARIABLE_PANEL_WIDTH * 3.0 + 16.0;
+/// The widest a basic value or swatch grows inside its panel.
+const VARIABLE_VALUE_WIDTH: f32 = 150.0;
+
+fn variable_combo(
+    ui: &mut Ui,
+    id: &str,
+    variable: &mut FunctionVariable<'_>,
+    editable: bool,
+    muted: Option<&str>,
+) -> bool {
+    let label = variable.label(variable.current);
+    let color = if muted.is_some() { subtle_dark() } else { text_dark() };
+    if !editable {
+        foundation_input_cell_colored(ui, &label, ui.available_width(), color, muted);
+        return false;
+    }
+    let text = RichText::new(label).color(color);
+    let mut selected = variable.current;
+    let response = crate::app::ui_kit::ValueComboBox::from_id_salt(("function_variable", id))
+        .selected_text(text)
+        .width(ui.available_width())
+        .truncate()
+        .show_ui(ui, |ui| {
+            for index in 0..variable.options.len() as i64 {
+                let option = &variable.options[index as usize];
+                if crate::app::editor::field_display_meta(option).advanced && index != selected {
+                    continue;
+                }
+                ui.selectable_value(&mut selected, index, variable.label(index));
+            }
+        })
+        .response;
+    if let Some(why) = muted {
+        response.on_hover_text(why);
+    }
+    if selected != variable.current {
+        variable.current = selected;
+        return true;
+    }
+    false
+}
+
+fn variable_panel(
+    ui: &mut Ui,
+    slot: usize,
+    min_height: f32,
+    contents: impl FnOnce(&mut Ui),
+) -> f32 {
+    egui::Frame::new()
+        .fill(if slot == 2 { graph_output_fill() } else { graph_curve_fill(slot) })
+        .corner_radius(4.0)
+        .inner_margin(8.0)
+        .show(ui, |ui| {
+            ui.set_width(VARIABLE_PANEL_WIDTH - 16.0);
+            ui.set_min_height(min_height);
+            // A frame inherits the row's layout; the panel stacks.
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                contents(ui);
+            })
+            .response
+            .rect
+            .height()
+        })
+        .inner
+}
+
+fn panel_heading(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(24.0);
+        ui.label(RichText::new(text).strong().color(text_dark()));
+    });
+}
+
+/// A basic function's value (`max` picks the second, ranged one): a number
+/// box for a scalar property, a swatch for a colour one.
+fn basic_value(
+    ui: &mut Ui,
+    editor: &mut TagFunctionEditor,
+    editable: bool,
+    max: bool,
+    color_popup: &mut Option<MaterialColorPopup>,
+) -> bool {
+    let mut changed = false;
+    // Input's and Range's Value boxes are the same widget twice over: each
+    // needs ids of its own.
+    ui.push_id(("basic value", max), |ui| {
+        ui.set_max_width(VARIABLE_VALUE_WIDTH);
+        if let Some((mut min, mut max_value)) = editor.clamp_range() {
+            let value = if max { &mut max_value } else { &mut min };
+            if labeled_function_bound(ui, "Value", value, editable) {
+                changed |= editor.set_clamp_range(min, max_value).is_ok();
+            }
+            return;
+        }
+        let count = editor.color_count();
+        let index = if max { count.saturating_sub(1) } else { 0 };
+        let Some(argb) = editor.get_color(index) else {
+            return;
+        };
+        let color = color32_from_argb(argb);
+        let (rect, response) = ui.allocate_exact_size(
+            Vec2::new(VARIABLE_VALUE_WIDTH, 24.0),
+            if editable { Sense::click() } else { Sense::hover() },
+        );
+        paint_color_preview(ui, rect, color);
+        if response.clicked() {
+            *color_popup = Some(
+                MaterialColorPopup::new(
+                    &format!("Function color {}", index + 1),
+                    color.r() as f32 / 255.0,
+                    color.g() as f32 / 255.0,
+                    color.b() as f32 / 255.0,
+                    1.0,
+                )
+                .with_function_draft_color(FunctionDraftColorTarget::Logical(index), (argb >> 24) as u8),
+            );
+        }
+    });
+    changed
+}
+
+/// Range on a basic colour needs two colours to pick between: a ranged
+/// 1-colour constant always gives its first.
+fn set_variable_function_ranged(editor: &mut TagFunctionEditor, ranged: bool) -> bool {
+    if !set_function_ranged(editor, ranged) {
+        return false;
+    }
+    if ranged
+        && editor.master_type() == EngineMasterType::Basic
+        && editor.color_graph_type() == ColorGraphType::OneColor
+    {
+        remap_editor_color_count(editor, ColorGraphType::TwoColor);
+    }
+    true
+}
+
+/// A property's function with the variables that feed it, laid out as one
+/// group: the type row, then Input | Range | Output panels holding the
+/// variables (and a basic function's values), then the graph for any other
+/// type. Returns whether the function and whether the variables changed.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn draw_variable_function_editor(
+    ui: &mut Ui,
+    view: &mut FunctionView,
+    variables: &mut FunctionVariables<'_>,
+    color_property: bool,
+    editable: bool,
+    selected_graph: &mut usize,
+    selected_point: &mut usize,
+    color_popup: &mut Option<MaterialColorPopup>,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut variables_changed = false;
+    let mut editor = TagFunctionEditor::from_function(view.function.clone());
+    let graph_view_id = ui.scope_id().with("function_graph_view");
+    let mut graph_view = ui
+        .data(|data| data.get_temp::<FunctionGraphView>(graph_view_id))
+        .unwrap_or_default();
+    ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+    let basic = editor.master_type() == EngineMasterType::Basic;
+    let color_types = if color_property && !basic && editor.function().as_blob().is_some() {
+        ColorTypeChoices::ColorsOnly
+    } else {
+        ColorTypeChoices::Locked
+    };
+    changed |= draw_function_type_row(
+        ui,
+        &mut editor,
+        editable,
+        color_types,
+        selected_graph,
+        selected_point,
+        &mut graph_view,
+        VARIABLE_PANEL_WIDTH,
+    );
+    let basic = editor.master_type() == EngineMasterType::Basic;
+    ui.add_space(4.0);
+    // The panels share the tallest one's height, measured last frame.
+    let height_id = ui.scope_id().with("variable_panel_height");
+    let min_height = ui.data(|data| data.get_temp::<f32>(height_id)).unwrap_or(0.0);
+    let mut tallest = 0.0_f32;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let mut measure = |height: f32| tallest = tallest.max(height);
+        measure(variable_panel(ui, 0, min_height, |ui| {
+            panel_heading(ui, "Input");
+            variables_changed |=
+                variable_combo(ui, "input", &mut variables.input, editable, None);
+            if basic {
+                changed |= basic_value(ui, &mut editor, editable, false, color_popup);
+            }
+        }));
+        measure(variable_panel(ui, 1, min_height, |ui| {
+            let mut ranged = editor.is_ranged();
+            ui.horizontal(|ui| {
+                ui.set_min_height(24.0);
+                if ui
+                    .add_enabled(editable, ThemedCheckbox::without_text(&mut ranged))
+                    .changed()
+                    && set_variable_function_ranged(&mut editor, ranged)
+                {
+                    *selected_graph =
+                        (*selected_graph).min(editor.graph_count().saturating_sub(1));
+                    changed = true;
+                }
+                ui.label(RichText::new("Range").strong().color(text_dark()));
+            });
+            let ranged = editor.is_ranged();
+            variables_changed |= variable_combo(
+                ui,
+                "range",
+                &mut variables.range,
+                editable,
+                (!ranged).then_some("Only used with Range on"),
+            );
+            if basic && ranged {
+                changed |= basic_value(ui, &mut editor, editable, true, color_popup);
+            }
+        }));
+        measure(variable_panel(ui, 2, min_height, |ui| {
+            panel_heading(ui, "Output");
+            variables_changed |=
+                variable_combo(ui, "modifier", &mut variables.modifier, editable, None);
+            let modifies = variables.modifies_output();
+            variables_changed |= variable_combo(
+                ui,
+                "modifier_input",
+                &mut variables.modifier_input,
+                editable,
+                (!modifies).then_some("Only used with Plus or Times"),
+            );
+        }));
+    });
+    if (tallest - min_height).abs() > 0.5 {
+        ui.data_mut(|data| data.insert_temp(height_id, tallest));
+        ui.ctx().request_repaint();
+    }
+    if !basic {
+        if matches!(
+            editor.master_type(),
+            EngineMasterType::Periodic | EngineMasterType::Exponent | EngineMasterType::Transition
+        ) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for slot in 0..editor.graph_count() {
+                    ui.vertical(|ui| {
+                        ui.set_width(VARIABLE_PANEL_WIDTH);
+                        changed |= draw_function_slot(ui, &mut editor, editable, slot);
+                    });
+                }
+            });
+        }
+        ui.add_space(4.0);
+        changed |= draw_function_graph_section(
+            ui,
+            &mut editor,
+            editable,
+            selected_graph,
+            selected_point,
+            &mut graph_view,
+            color_popup,
+            false,
+            &mut None,
+            VARIABLE_PANEL_WIDTH,
+        );
+    }
+    ui.data_mut(|data| data.insert_temp(graph_view_id, graph_view));
+    if changed {
+        view.function = editor.into_function();
+    }
+    (changed, variables_changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1522,6 +1922,139 @@ mod tests {
         bytes[0] = FunctionType::Constant as u8;
         bytes[8..12].copy_from_slice(&1.0f32.to_le_bytes());
         TagFunctionEditor::parse(&bytes).expect("constant function")
+    }
+
+    fn variable<'a>(options: &[&'a str], current: i64) -> FunctionVariable<'a> {
+        FunctionVariable { options: options.to_vec(), current }
+    }
+
+    fn particle_variables() -> FunctionVariables<'static> {
+        let states = ["particle age", "system age", "particle random"];
+        FunctionVariables {
+            input: variable(&states, 0),
+            range: variable(&states, 2),
+            modifier: variable(&[" ", "Plus", "Times"], 0),
+            modifier_input: variable(&states, 1),
+        }
+    }
+
+    fn property_texts(view: &mut FunctionView, color: bool) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let mut variables = particle_variables();
+        let mut frame = || crate::app::run_ui_test(&ctx, egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 1000.0))),
+            ..Default::default()
+        }, |ui| {
+            draw_variable_function_editor(ui, view, &mut variables, color, true, &mut 0, &mut 0, &mut None);
+        });
+        frame();
+        frame().shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+            _ => None,
+        }).collect()
+    }
+
+    #[test]
+    fn a_basic_property_is_its_panels_with_its_values_and_no_graph() {
+        let mut view = FunctionView::from_function(constant_editor().into_function());
+        let texts = property_texts(&mut view, false);
+        let count = |label: &str| texts.iter().filter(|text| *text == label).count();
+        for label in ["Function Type", "Output Type", "Input", "Range", "Output", "particle age", "None"] {
+            assert!(count(label) > 0, "{label} missing: {texts:?}");
+        }
+        assert_eq!(count("Value:"), 1, "one value unranged: {texts:?}");
+        assert_eq!(count("scalar"), 1, "the output type is fixed: {texts:?}");
+        assert_eq!(count("Max:") + count("Selected Point"), 0, "no rail or graph: {texts:?}");
+
+        let mut editor = constant_editor();
+        editor.set_ranged(true).unwrap();
+        let mut view = FunctionView::from_function(editor.into_function());
+        let texts = property_texts(&mut view, false);
+        assert_eq!(texts.iter().filter(|text| *text == "Value:").count(), 2, "{texts:?}");
+    }
+
+    #[test]
+    fn a_curve_property_keeps_its_variables_above_the_graph() {
+        let mut editor = constant_editor();
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
+        let mut view = FunctionView::from_function(editor.into_function());
+        let texts = property_texts(&mut view, false);
+        let has = |label: &str| texts.iter().any(|text| text == label);
+        assert!(has("Selected Point") && has("Max:"), "{texts:?}");
+        assert!(!has("Value:"), "{texts:?}");
+        assert!(has("Output") && has("None"), "{texts:?}");
+    }
+
+    #[test]
+    fn switching_to_basic_and_back_keeps_range() {
+        let mut editor = constant_editor();
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
+        editor.set_ranged(true).unwrap();
+        assert!(set_master_type_keeping_range(&mut editor, EngineMasterType::Basic));
+        assert_eq!(editor.master_type(), EngineMasterType::Basic);
+        assert!(editor.is_ranged());
+        assert!(set_master_type_keeping_range(&mut editor, EngineMasterType::Curve));
+        assert!(editor.is_ranged());
+        assert_eq!(editor.graph_count(), 2);
+    }
+
+    #[test]
+    fn range_on_a_basic_colour_gives_it_two_colours() {
+        let mut bytes = vec![0u8; 32];
+        bytes[0] = FunctionType::Constant as u8;
+        bytes[2] = ColorGraphType::OneColor as u8;
+        let mut editor = TagFunctionEditor::parse(&bytes).unwrap();
+        assert!(set_variable_function_ranged(&mut editor, true));
+        assert!(editor.is_ranged());
+        assert_eq!(editor.color_graph_type(), ColorGraphType::TwoColor);
+    }
+
+    #[test]
+    fn modifier_variable_counts_only_for_plus_or_times() {
+        let mut variables = particle_variables();
+        assert!(!variables.modifies_output());
+        variables.modifier.current = 2;
+        assert!(variables.modifies_output());
+    }
+
+    #[test]
+    fn name_and_time_period_fields_show_only_when_the_tag_has_them() {
+        let painted = |paths: FunctionEditPaths| {
+            let mut view = FunctionView::from_function(constant_editor().into_function()).with_edit(paths);
+            let ctx = egui::Context::default();
+            let mut frame = || crate::app::run_ui_test(&ctx, egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 1000.0))),
+                ..Default::default()
+            }, |ui| {
+                draw_function_editor(ui, &mut view, true, &mut 0, &mut 0, &mut None);
+            });
+            frame();
+            frame().shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let has = |texts: &[String], label: &str| texts.iter().any(|text| text == label);
+
+        // A particle property's mapping: its input and range come from the
+        // property's own dropdowns, and it has no time period.
+        let bare = painted(crate::app::editor::fields::foundation_function_edit_paths(
+            "mapping", FunctionEncoding::Blob,
+        ));
+        assert!(!has(&bare, "none"), "no name boxes: {bare:?}");
+        assert!(!has(&bare, "Time Period"), "no time period: {bare:?}");
+        assert!(has(&bare, "Range"), "the ranged toggle stays: {bare:?}");
+
+        // A shader's animated parameter has all three.
+        let mut paths = crate::app::editor::fields::foundation_function_edit_paths(
+            "function", FunctionEncoding::Blob,
+        );
+        paths.input_name = "input name".to_owned();
+        paths.range_name = "range name".to_owned();
+        paths.time_period = "time period".to_owned();
+        let shader = painted(paths);
+        assert_eq!(shader.iter().filter(|text| *text == "none").count(), 2, "{shader:?}");
+        assert!(has(&shader, "Time Period"), "{shader:?}");
     }
 
     #[test]
@@ -1783,7 +2316,8 @@ mod tests {
         let frequency = label_pos("Frequency");
         assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape,
             egui::Shape::Text(text) if text.galley.text() == "Output:")));
-        assert!(label_pos("Input").y < label_pos("Function Type").y);
+        // The type leads: it decides what the panels and graph below show.
+        assert!(label_pos("Function Type").y < label_pos("Input").y);
         let plot = output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Rect(rect) if (rect.rect.width() - FUNCTION_GRAPH_SIZE.x).abs() < 1.0 && (rect.rect.height() - FUNCTION_GRAPH_SIZE.y).abs() < 1.0 => Some(rect.rect.shrink2(FUNCTION_PLOT_INSET)), _ => None,
         }).unwrap();

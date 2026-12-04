@@ -162,6 +162,162 @@ pub(super) fn draw_selected_fields(
     draw_fields_with_docs_inner(ui, tag_struct, names, depth, expert_mode, path_prefix, edit, None, Some(ordinals));
 }
 
+/// One row of a struct's fields in drawing order: a field with the metadata
+/// its definition gives it, an explanation, or a section holding rows.
+enum PlannedRow<'t> {
+    Field(TagField<'t>, Option<FieldDisplayMeta>),
+    /// The index of a [`DefEntry::Explanation`].
+    Explanation(usize),
+    /// The index of a [`DefEntry::SectionStart`], and what it holds.
+    Section(usize, Vec<PlannedRow<'t>>),
+}
+
+/// Lay a struct's fields out against its definition entries: each field
+/// takes its entry's help, units and flags, and the explanations and
+/// sections the definition puts between fields go where it puts them.
+fn plan_rows<'t>(
+    tag_struct: &TagStruct<'t>, entries: &[DefEntry], skip_field: Option<&str>,
+    selected: Option<&[usize]>,
+) -> Vec<PlannedRow<'t>> {
+    // A custom presentation (`selected`) owns its section documentation.
+    let documented = selected.is_none();
+    let mut top = Vec::new();
+    // Sections still open, innermost last: each start entry and its rows.
+    let mut open: Vec<(usize, Vec<PlannedRow<'t>>)> = Vec::new();
+    fn push<'t>(top: &mut Vec<PlannedRow<'t>>, open: &mut [(usize, Vec<PlannedRow<'t>>)], row: PlannedRow<'t>) {
+        match open.last_mut() {
+            Some((_, rows)) => rows.push(row),
+            None => top.push(row),
+        }
+    }
+    let take_entries = |top: &mut Vec<PlannedRow<'t>>,
+                            open: &mut Vec<(usize, Vec<PlannedRow<'t>>)>,
+                            range: std::ops::Range<usize>| {
+        if !documented {
+            return;
+        }
+        for index in range {
+            match &entries[index] {
+                DefEntry::Explanation { .. } => push(top, open, PlannedRow::Explanation(index)),
+                DefEntry::SectionStart { .. } => open.push((index, Vec::new())),
+                // An end with no start is a definition's slip, and ignored.
+                DefEntry::SectionEnd => {
+                    if let Some((start, rows)) = open.pop() {
+                        push(top, open, PlannedRow::Section(start, rows));
+                    }
+                }
+                DefEntry::Field { .. } => {}
+            }
+        }
+    };
+    let mut cursor = 0usize;
+    for field in tag_struct.fields_all() {
+        if skip_field == Some(field.name()) {
+            continue;
+        }
+        // Find this field's matching definition entry (clean names line up with
+        // the engine-stripped tag name); take the entries that precede it.
+        let mut meta_override = None;
+        let name = field.name();
+        if let Some(match_idx) = (cursor..entries.len()).find(|&i| {
+            matches!(&entries[i], DefEntry::Field { clean_name, .. } if clean_name == name)
+        }) {
+            take_entries(&mut top, &mut open, cursor..match_idx);
+            if let DefEntry::Field {
+                help,
+                unit,
+                range,
+                tag_reference_allowed,
+                read_only,
+                hidden,
+                slider,
+                ..
+            } = &entries[match_idx]
+            {
+                // The engine strips everything after `:` and the trailing
+                // `*`/`!` markers from the field name, so unit/range/help and
+                // the read-only and hidden flags are recovered from the
+                // definition here.
+                let mut meta = field_display_meta(name);
+                meta.help = help.clone();
+                meta.unit = unit.clone();
+                meta.range = range.clone();
+                meta.tag_reference_allowed = tag_reference_allowed.clone();
+                meta.read_only |= *read_only;
+                meta.advanced |= *hidden;
+                meta.slider = *slider;
+                meta_override = Some(meta);
+            }
+            cursor = match_idx + 1;
+        }
+        if selected.is_some_and(|ordinals| !ordinals.contains(&field.ordinal())) {
+            continue;
+        }
+        push(&mut top, &mut open, PlannedRow::Field(field, meta_override));
+    }
+    // Any entries after the last matched field, then any section left open.
+    take_entries(&mut top, &mut open, cursor..entries.len());
+    while let Some((start, rows)) = open.pop() {
+        push(&mut top, &mut open, PlannedRow::Section(start, rows));
+    }
+    // A section holding everything its struct shows (an object tag's
+    // `$$$ WEAPON $$$`) would only repeat the struct's own header.
+    let sections = top.iter().filter(|row| matches!(row, PlannedRow::Section(..))).count();
+    let lone_section = sections == 1
+        && top.iter().all(|row| match row {
+            PlannedRow::Section(..) => true,
+            PlannedRow::Field(field, _) => !shows_as_a_row(field),
+            PlannedRow::Explanation(_) => false,
+        });
+    if lone_section {
+        let mut flattened = Vec::new();
+        for row in top {
+            match row {
+                PlannedRow::Section(_, rows) => flattened.extend(rows),
+                row => flattened.push(row),
+            }
+        }
+        return flattened;
+    }
+    top
+}
+
+/// The function a struct holds when that is all it shows: one nested struct
+/// that is a function, beside nothing but markers and padding.
+fn lone_wrapped_function(tag_struct: TagStruct<'_>, struct_path: &str) -> Option<(FunctionView, String)> {
+    let mut rows = tag_struct.fields_all().filter(shows_as_a_row);
+    let field = rows.next()?;
+    if rows.next().is_some() {
+        return None;
+    }
+    inline_mapping_function_from_struct(field.as_struct()?, &append_field_path_for(struct_path, &field))
+}
+
+/// Whether a field draws a row of its own: not a marker, padding, or the
+/// inherited parent an object tag's struct opens with.
+fn shows_as_a_row(field: &TagField<'_>) -> bool {
+    !matches!(
+        field.field_type(),
+        TagFieldType::Terminator
+            | TagFieldType::Pad
+            | TagFieldType::UselessPad
+            | TagFieldType::Skip
+            | TagFieldType::Unknown
+            | TagFieldType::Custom
+    ) && !(field.as_struct().is_some() && is_inherited_parent_name(field.name()))
+}
+
+/// The paths of every field a section holds, nested sections' included.
+fn section_field_paths(rows: &[PlannedRow<'_>], path_prefix: &str, out: &mut Vec<String>) {
+    for row in rows {
+        match row {
+            PlannedRow::Field(field, _) => out.push(append_field_path_for(path_prefix, field)),
+            PlannedRow::Section(_, rows) => section_field_paths(rows, path_prefix, out),
+            PlannedRow::Explanation(_) => {}
+        }
+    }
+}
+
 fn draw_fields_with_docs_inner(
     ui: &mut Ui, tag_struct: &TagStruct<'_>, names: &TagNameIndex, depth: usize,
     expert_mode: bool, path_prefix: &str, edit: &mut FieldEditContext<'_>,
@@ -173,132 +329,126 @@ fn draw_fields_with_docs_inner(
         .docs
         .map(|docs| docs.entries_for_struct(tag_struct))
         .unwrap_or(&[]);
+    let rows = plan_rows(tag_struct, entries, skip_field, selected);
+    draw_planned_rows(ui, rows, tag_struct, entries, names, depth, expert_mode, path_prefix, edit);
+    ui.spacing_mut().item_spacing.y = previous_row_gap;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_planned_rows(
+    ui: &mut Ui, rows: Vec<PlannedRow<'_>>, tag_struct: &TagStruct<'_>, entries: &[DefEntry],
+    names: &TagNameIndex, depth: usize, expert_mode: bool, path_prefix: &str,
+    edit: &mut FieldEditContext<'_>,
+) {
     let parent_raw = tag_struct.raw();
     let reference_value_width = shared_tag_reference_value_width(ui, depth);
-    let mut cursor = 0usize;
-    for field in tag_struct.fields_all() {
-        if skip_field == Some(field.name()) {
-            continue;
-        }
-        // Find this field's matching definition entry (clean names line up with
-        // the engine-stripped tag name); emit any explanations that precede it.
-
-        let mut meta_override = None;
-        if !entries.is_empty() {
-            let name = field.name();
-            if let Some(match_idx) = (cursor..entries.len()).find(|&i| {
-                matches!(&entries[i], DefEntry::Field { clean_name, .. } if clean_name == name)
-            }) {
-                for (offset, entry) in entries[cursor..match_idx].iter().enumerate() {
-                    if selected.is_none() && let DefEntry::Explanation { title, body } = entry {
-                        draw_injected_explanation_row(
-                            ui,
-                            title,
-                            body,
-                            depth,
-                            path_prefix,
-                            cursor + offset,
-                            edit,
+    for row in rows {
+        match row {
+            PlannedRow::Explanation(index) => {
+                if let DefEntry::Explanation { title, body } = &entries[index] {
+                    draw_injected_explanation_row(ui, title, body, depth, path_prefix, index, edit);
+                }
+            }
+            PlannedRow::Section(index, rows) => {
+                let DefEntry::SectionStart { title, tint } = &entries[index] else {
+                    continue;
+                };
+                // Only Find and a field link ask what a section holds.
+                let mut field_paths = Vec::new();
+                if edit.is_active_filter() || edit.field_nav.is_some() {
+                    section_field_paths(&rows, path_prefix, &mut field_paths);
+                }
+                // While Find filters, a section with no match inside is gone,
+                // header and all, as an empty container is.
+                if edit.is_active_filter() && !field_paths.iter().any(|path| edit.field_visible(path)) {
+                    continue;
+                }
+                let default_open = edit.default_open(true);
+                let open_override = edit.section_open(&field_paths, default_open);
+                let bar_fill = match tint {
+                    SectionTint::Green => foundation_section_bar_green(),
+                    SectionTint::Blue => foundation_section_bar_blue(),
+                };
+                draw_foundation_group_with_bar(
+                    ui,
+                    title.clone(),
+                    ("section", strip_node_indices(path_prefix), index),
+                    depth,
+                    default_open,
+                    open_override,
+                    bar_fill,
+                    |ui| {
+                        draw_planned_rows(
+                            ui, rows, tag_struct, entries, names, depth, expert_mode, path_prefix, edit,
                         );
-                    }
-                }
-                if let DefEntry::Field {
-                    help,
-                    unit,
-                    range,
-                    tag_reference_allowed,
-                    read_only,
-                    hidden,
-                    slider,
-                    ..
-                } = &entries[match_idx]
-                {
-                    // The engine strips everything after `:` and the trailing
-                    // `*`/`!` markers from the field name, so unit/range/help and
-                    // the read-only and hidden flags are recovered from the
-                    // definition here.
-                    let mut meta = field_display_meta(name);
-                    meta.help = help.clone();
-                    meta.unit = unit.clone();
-                    meta.range = range.clone();
-                    meta.tag_reference_allowed = tag_reference_allowed.clone();
-                    meta.read_only |= *read_only;
-                    meta.advanced |= *hidden;
-                    meta.slider = *slider;
-                    meta_override = Some(meta);
-                }
-                cursor = match_idx + 1;
+                    },
+                );
             }
-        }
-        if selected.is_some_and(|ordinals| !ordinals.contains(&field.ordinal())) {
-            continue;
-        }
-        let field_path = append_field_path_for(path_prefix, &field);
-        // A row wholly out of view stands in as the space it took last time.
-        if let Some((height, trailing_gap)) = edit
-            .row_heights
-            .as_deref_mut()
-            .and_then(|heights| heights.skip(ui, &field_path))
-        {
-            // Allocated like a row, so the spacing after it lies outside what
-            // the enclosing section measures, just as after a drawn row.
-            let previous_gap = ui.spacing().item_spacing.y;
-            ui.spacing_mut().item_spacing.y = trailing_gap;
-            ui.allocate_space(egui::vec2(0.0, height - trailing_gap));
-            ui.spacing_mut().item_spacing.y = previous_gap;
-            continue;
-        }
-        let top = ui.cursor().min.y;
-        if let Some(heights) = edit.row_heights.as_deref_mut() {
-            heights.enter(&field_path, top);
-        }
-        // Resolve a block-index field's target block (sibling or ancestor) for
-        // the element dropdown; `None` falls back to the numeric editor.
-        let root = edit.root;
-        let block_index = match edit.index_targets.as_ref() {
-            Some(Ok(targets)) => block_index_target_options(tag_struct, &field, root, path_prefix, targets),
-            Some(Err(error)) => {
-                if let Some(status) = edit.status.as_deref_mut() { *status = error.clone(); }
-                edit.structure_locked = true;
-                None
-            }
-            None => None,
-        };
-        draw_field(
-            ui,
-            field,
-            field_path.clone(),
-            parent_raw,
-            names,
-            depth,
-            expert_mode,
-            path_prefix,
-            edit,
-            meta_override,
-            block_index,
-            reference_value_width,
-        );
-        let height = ui.cursor().min.y - top;
-        let trailing_gap = (ui.cursor().top() - ui.min_rect().bottom()).max(0.0);
-        if let Some(heights) = edit.row_heights.as_deref_mut() {
-            heights.record(&field_path, height, trailing_gap);
+            PlannedRow::Field(field, meta_override) => draw_planned_field(
+                ui, field, meta_override, tag_struct, parent_raw, names, depth,
+                expert_mode, path_prefix, edit, reference_value_width,
+            ),
         }
     }
-    // Any explanations after the last matched field.
-    for (offset, entry) in entries[cursor..].iter().enumerate() {
-        if selected.is_none() && let DefEntry::Explanation { title, body } = entry {
-            draw_injected_explanation_row(
-                ui,
-                title,
-                body,
-                depth,
-                path_prefix,
-                cursor + offset,
-                edit,
-            );
-        }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_planned_field(
+    ui: &mut Ui, field: TagField<'_>, meta_override: Option<FieldDisplayMeta>,
+    tag_struct: &TagStruct<'_>, parent_raw: &[u8], names: &TagNameIndex, depth: usize,
+    expert_mode: bool, path_prefix: &str, edit: &mut FieldEditContext<'_>,
+    reference_value_width: f32,
+) {
+    let field_path = append_field_path_for(path_prefix, &field);
+    // A row wholly out of view stands in as the space it took last time.
+    if let Some((height, trailing_gap)) = edit
+        .row_heights
+        .as_deref_mut()
+        .and_then(|heights| heights.skip(ui, &field_path))
+    {
+        // Allocated like a row, so the spacing after it lies outside what
+        // the enclosing section measures, just as after a drawn row.
+        let previous_gap = ui.spacing().item_spacing.y;
+        ui.spacing_mut().item_spacing.y = trailing_gap;
+        ui.allocate_space(egui::vec2(0.0, height - trailing_gap));
+        ui.spacing_mut().item_spacing.y = previous_gap;
+        return;
     }
-    ui.spacing_mut().item_spacing.y = previous_row_gap;
+    let top = ui.cursor().min.y;
+    if let Some(heights) = edit.row_heights.as_deref_mut() {
+        heights.enter(&field_path, top);
+    }
+    // Resolve a block-index field's target block (sibling or ancestor) for
+    // the element dropdown; `None` falls back to the numeric editor.
+    let root = edit.root;
+    let block_index = match edit.index_targets.as_ref() {
+        Some(Ok(targets)) => block_index_target_options(tag_struct, &field, root, path_prefix, targets),
+        Some(Err(error)) => {
+            if let Some(status) = edit.status.as_deref_mut() { *status = error.clone(); }
+            edit.structure_locked = true;
+            None
+        }
+        None => None,
+    };
+    draw_field(
+        ui,
+        field,
+        field_path.clone(),
+        parent_raw,
+        names,
+        depth,
+        expert_mode,
+        path_prefix,
+        edit,
+        meta_override,
+        block_index,
+        reference_value_width,
+    );
+    let height = ui.cursor().min.y - top;
+    let trailing_gap = (ui.cursor().top() - ui.min_rect().bottom()).max(0.0);
+    if let Some(heights) = edit.row_heights.as_deref_mut() {
+        heights.record(&field_path, height, trailing_gap);
+    }
 }
 
 /// The value rows a structure-locked tag can't change. Blocks are held back at
@@ -475,6 +625,24 @@ pub(in crate::app) fn draw_field(
         if let Some((function_view, data_path)) =
             inline_mapping_function_from_struct(nested, &field_path)
         {
+            // A function in a struct of its own (an object's default
+            // function, a HUD animation's, a sound effect's) gets a group
+            // titled with its field and edits in place, as a particle
+            // property does.
+            if edits_inline(edit) {
+                let nested_default_open = edit.default_open(true);
+                let open_override = edit.resolve_open(&field_path, nested_default_open);
+                draw_foundation_group(
+                    ui,
+                    visible_container_title(field.name(), path_prefix),
+                    ("field_struct", strip_node_indices(&field_path)),
+                    depth + 1,
+                    nested_default_open,
+                    open_override,
+                    |ui| draw_inline_function_box(ui, function_view, &data_path, depth + 1, edit),
+                );
+                return;
+            }
             draw_foundation_inline_function_row(
                 ui,
                 inline_function_label(field.name(), path_prefix),
@@ -482,6 +650,49 @@ pub(in crate::app) fn draw_field(
                 depth,
                 &data_path,
                 edit,
+            );
+            return;
+        }
+        // A struct that only wraps a function (a screen effect's distance
+        // falloff around its Mapping) is one group, under the outer name.
+        if edits_inline(edit)
+            && let Some((function_view, data_path)) = lone_wrapped_function(nested, &field_path)
+        {
+            let nested_default_open = edit.default_open(true);
+            let open_override = edit.resolve_open(&field_path, nested_default_open);
+            draw_foundation_group(
+                ui,
+                visible_container_title(field.name(), path_prefix),
+                ("field_struct", strip_node_indices(&field_path)),
+                depth + 1,
+                nested_default_open,
+                open_override,
+                |ui| draw_inline_function_box(ui, function_view, &data_path, depth + 1, edit),
+            );
+            return;
+        }
+        if let Some(property) = variable_function_property(nested, &field_path) {
+            let nested_default_open = edit.default_open(true);
+            let open_override = edit.resolve_open(&field_path, nested_default_open);
+            draw_foundation_group(
+                ui,
+                visible_container_title(field.name(), path_prefix),
+                ("field_struct", strip_node_indices(&field_path)),
+                depth + 1,
+                nested_default_open,
+                open_override,
+                |ui| {
+                    draw_variable_function_property(
+                        ui,
+                        property,
+                        nested,
+                        names,
+                        depth + 1,
+                        expert_mode,
+                        &field_path,
+                        edit,
+                    )
+                },
             );
             return;
         }
@@ -840,6 +1051,23 @@ pub(in crate::app) fn draw_foundation_group(
     open_override: Option<bool>,
     add_contents: impl FnOnce(&mut Ui),
 ) {
+    draw_foundation_group_with_bar(ui, title, id_salt, depth, default_open, open_override,
+        foundation_section_bar(), add_contents);
+}
+
+/// A [`draw_foundation_group`] whose header bar is `bar_fill`: a section of
+/// fields the game's own editor colours.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn draw_foundation_group_with_bar(
+    ui: &mut Ui,
+    title: String,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    depth: usize,
+    default_open: bool,
+    open_override: Option<bool>,
+    bar_fill: Color32,
+    add_contents: impl FnOnce(&mut Ui),
+) {
     draw_foundation_collapsing_header(
             ui,
             title,
@@ -847,7 +1075,7 @@ pub(in crate::app) fn draw_foundation_group(
             depth,
             default_open,
             open_override,
-            foundation_section_bar(),
+            bar_fill,
             FindTargetKind::Label,
             true,
             None,
@@ -882,6 +1110,10 @@ fn finish_foundation_container_spacing(ui: &mut Ui, rect: egui::Rect) {
 }
 
 pub(in crate::app) const FOUNDATION_CONTAINER_RADIUS: f32 = 5.0;
+
+/// The gap between a container header's chevron and its title: the same
+/// as between the chevron and the header's left edge.
+pub(in crate::app) const HEADER_TITLE_GAP: f32 = 8.0;
 
 fn foundation_header_rounding(joined_to_body: bool) -> egui::CornerRadius {
     if joined_to_body {
@@ -1055,7 +1287,7 @@ fn draw_foundation_collapsing_header_inner(
     let sizes_id = id.with("header_control_sizes");
     let (trailing_width, controls_width, wrapped_height) =
         ui.data(|data| data.get_temp::<(f32, f32, f32)>(sizes_id)).unwrap_or_default();
-    let title_width = ICON_BUTTON_SIZE.x + 4.0
+    let title_width = ICON_BUTTON_SIZE.x + HEADER_TITLE_GAP
         + ui.painter().layout_no_wrap(title.clone(), bold_font(12.5), foundation_block_text()).size().x;
     let inner_width = row_width - 2.0 * header_inset.x;
     let wrapped = header_controls.is_some() && controls_width > 0.0
@@ -1131,20 +1363,19 @@ fn draw_foundation_collapsing_header_inner(
             if toggle.clicked() {
                 state.toggle(ui);
             }
+            ui.add_space(HEADER_TITLE_GAP - ui.spacing().item_spacing.x);
         }
         if let Some(icon) = leading_icon {
             let (icon_rect, _) =
                 ui.allocate_exact_size(Vec2::splat(BUTTON_ICON_SIZE), Sense::hover());
             paint_button_icon_at(ui, icon, icon_rect, foundation_block_text());
         }
-        let label = if findable_text_has_match(ui, &title, find_kind) {
-            let (label_rect, label) = ui.allocate_exact_size(
+        // The title is a label only: the chevron opens and closes the
+        // container, and the text can't be selected.
+        if findable_text_has_match(ui, &title, find_kind) {
+            let (label_rect, _) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width().max(80.0), 20.0),
-                if collapsible {
-                    Sense::click()
-                } else {
-                    Sense::hover()
-                },
+                Sense::hover(),
             );
             paint_findable_text(
                 ui,
@@ -1155,7 +1386,6 @@ fn draw_foundation_collapsing_header_inner(
                 foundation_block_text(),
                 find_kind,
             );
-            label
         } else {
             ui.add(
                 egui::Label::new(
@@ -1163,15 +1393,9 @@ fn draw_foundation_collapsing_header_inner(
                         .color(foundation_block_text())
                         .font(bold_font(12.5)),
                 )
-                .sense(if collapsible {
-                    Sense::click()
-                } else {
-                    Sense::hover()
-                }),
-            )
-        };
-        if collapsible && label.clicked() {
-            state.toggle(ui);
+                .selectable(false)
+                .sense(Sense::hover()),
+            );
         }
     });
     state.store(ui.ctx());
@@ -2236,6 +2460,7 @@ pub(in crate::app) fn draw_foundation_block_control(
         if toggle.clicked() && count > 0 {
             state.toggle(ui);
         }
+        ui.add_space(HEADER_TITLE_GAP - ui.spacing().item_spacing.x);
         let block_title = foundation_block_title(name);
         let (name_rect, name_label) =
             ui.allocate_exact_size(Vec2::new(if narrow { (ui.available_width() - if show_search_jump { ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x } else { 0.0 } - if size_label_width > 0.0 { size_label_width + ui.spacing().item_spacing.x } else { 0.0 }).max(1.0) } else { 190.0 }, 24.0), Sense::click());
@@ -5961,5 +6186,85 @@ mod tests {
         let settled = heights[heights.len() - 1];
         assert_eq!(heights[heights.len() - 2], settled, "{heights:?}");
         assert!(settled < 200.0, "{heights:?}");
+    }
+
+    /// A struct's planned rows in brief: `name` for a field, and
+    /// `[title: rows]` for a section, padding and markers left out.
+    fn planned(rows: &[PlannedRow<'_>], entries: &[DefEntry]) -> Vec<String> {
+        rows.iter()
+            .filter_map(|row| match row {
+                PlannedRow::Field(field, _) => shows_as_a_row(field).then(|| field.name().to_owned()),
+                PlannedRow::Explanation(_) => None,
+                PlannedRow::Section(index, rows) => {
+                    let DefEntry::SectionStart { title, tint } = &entries[*index] else {
+                        panic!("a section starts at a section entry");
+                    };
+                    Some(format!("[{title} {tint:?}: {}]", planned(rows, entries).join(", ")))
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_struct_that_only_wraps_a_function_is_one_function_group() {
+        let defs = locate_definitions_root();
+        let mut tag = TagFile::new(defs.join("halo3_mcc/area_screen_effect.json")).unwrap();
+        tag.root_mut().field_path_mut("screen effects").unwrap().as_block_mut().unwrap().add_element();
+        let effect = tag.root().field_path("screen effects").unwrap().as_block().unwrap().element(0).unwrap();
+        // The falloff struct holds only its Mapping: its function is lifted out.
+        let falloff = effect.field_path("distance falloff").unwrap().as_struct().unwrap();
+        let (_, data_path) = lone_wrapped_function(falloff, "screen effects[0]/distance falloff").unwrap();
+        assert!(data_path.starts_with("screen effects[0]/distance falloff/") && data_path.ends_with("/data"), "{data_path}");
+        // A struct with fields of its own beside a function is not.
+        assert!(lone_wrapped_function(effect, "screen effects[0]").is_none());
+    }
+
+    #[test]
+    fn definition_sections_hold_their_fields_and_a_whole_struct_section_folds_away() {
+        let defs = locate_definitions_root();
+        // An emitter: its name, then the four green sections Guerilla shows.
+        let mut tag = TagFile::new(defs.join("halo3_mcc/effect.json")).unwrap();
+        for path in ["events", "events[0]/particle systems", "events[0]/particle systems[0]/emitters"] {
+            tag.root_mut().field_path_mut(path).unwrap().as_block_mut().unwrap().add_element();
+        }
+        let docs = crate::app::help::build_def_docs(&defs, GameId::Halo3, "effect");
+        let emitters = tag.root().field_path("events[0]/particle systems[0]/emitters").unwrap();
+        let emitter = emitters.as_block().unwrap().element(0).unwrap();
+        let entries = docs.entries_for_struct(&emitter);
+        let rows = planned(&plan_rows(&emitter, entries, None, None), entries);
+        assert_eq!(rows[0], "emitter name", "{rows:#?}");
+        let sections: Vec<&str> = rows[1..]
+            .iter()
+            .filter_map(|row| row.strip_prefix('[')?.split(':').next())
+            .collect();
+        assert_eq!(
+            sections,
+            ["EMITTER SETTINGS Green", "EMISSION SETTINGS Green", "PARTICLE MOTION Green", "PARTICLE APPEARANCE Green"],
+            "{rows:#?}"
+        );
+        assert!(
+            rows[2].contains("particle starting count") && rows[2].contains("particle lifespan"),
+            "{rows:#?}"
+        );
+        // A custom presentation's fields take no sections.
+        let ordinals: Vec<usize> = emitter.fields_all().map(|field| field.ordinal()).collect();
+        let selected = plan_rows(&emitter, entries, None, Some(&ordinals));
+        assert!(selected.iter().all(|row| matches!(row, PlannedRow::Field(..))));
+
+        // A unit: `$$$ UNIT $$$` holds everything, so it folds away, and the
+        // uncoloured sections inside it are blue.
+        let tag = TagFile::new(defs.join("halo3_mcc/biped.json")).unwrap();
+        let docs = crate::app::help::build_def_docs(&defs, GameId::Halo3, "biped");
+        let (unit, _) = inherited_struct_chain(tag.root())
+            .into_iter()
+            .find(|(st, _)| st.definition().name() == "unit_struct_definition")
+            .expect("a biped inherits a unit");
+        let entries = docs.entries_for_struct(&unit);
+        let parent = inherited_parent_field_name(unit);
+        let rows = planned(&plan_rows(&unit, entries, parent, None), entries);
+        assert!(rows.iter().all(|row| !row.contains("UNIT")), "{rows:#?}");
+        assert!(rows.iter().any(|row| row.starts_with("[pings Blue: ")), "{rows:#?}");
+        assert!(rows.iter().any(|row| row.starts_with("[melee damage Blue: ")), "{rows:#?}");
+        assert!(rows.iter().any(|row| !row.starts_with('[')), "fields outside sections stay plain: {rows:#?}");
     }
 }

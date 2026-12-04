@@ -2569,6 +2569,19 @@ mod tests {
             }
             commands
         }
+
+        /// Click the chevron of the container titled `title`: its title is a
+        /// label, and only the chevron opens and closes it.
+        pub(super) fn toggle(&mut self, title: &str) -> Vec<egui::OutputCommand> {
+            let rect = self
+                .painted_rects
+                .iter()
+                .find(|(painted, _)| painted.trim() == title)
+                .map(|(_, rect)| *rect)
+                .unwrap_or_else(|| panic!("{title:?} is not painted: {:?}", self.painted));
+            let chevron = crate::app::editor::HEADER_TITLE_GAP + crate::app::ui_kit::ICON_BUTTON_SIZE.x / 2.0;
+            self.click_at(egui::pos2(rect.left() - chevron, rect.center().y))
+        }
     }
 
     fn pointer_at(point: egui::Pos2) -> egui::Event {
@@ -6295,7 +6308,7 @@ mod tests {
             ),
         );
         idle(&mut h);
-        h.click("Materials", 0);
+        h.toggle("Materials");
         idle(&mut h);
         h.click("None", 0);
         idle(&mut h);
@@ -6341,7 +6354,7 @@ mod tests {
         assert!(!h.painted_contains("Material Editor"), "no header button");
         assert!(h.app.views[id].caches.model_previews[&model].material_editor.is_none(), "closed at first");
 
-        h.click("Materials", 0);
+        h.toggle("Materials");
         idle(&mut h);
         assert!(h.app.views[id].caches.model_previews[&model].material_editor.is_some(), "opened");
         assert!(h.painted.iter().any(|text| text.trim() == "None"), "on None: {:?}", h.painted);
@@ -6375,13 +6388,13 @@ mod tests {
         assert_eq!(hovered(&h), None, "unlit away from it");
 
         // Closed from its header, its clean shader goes.
-        h.click("Materials", 0);
+        h.toggle("Materials");
         idle(&mut h);
         assert!(!h.app.model.kits[0].parsed_tags.contains_key(&shader), "let go");
         assert!(h.app.model.kits[0].held_documents.is_empty());
 
         // Opened again, it shows the shader it showed, not None.
-        h.click("Materials", 0);
+        h.toggle("Materials");
         frames_until(&mut h, "the shader to open again", |h| h.app.model.kits[0].parsed_tags.contains_key(&shader));
         idle(&mut h);
         let selected = h.app.views[id].caches.model_previews[&model].material_editor.as_ref().and_then(|editor| editor.selected.clone());
@@ -7384,19 +7397,19 @@ mod tests {
         drag(&mut h, title.center(), egui::vec2(-100.0, 0.0));
         assert_eq!(h.app.model.prefs.model_setup_width, DEFAULT_MODEL_SETUP_WIDTH);
         // The gap left of the card (the title sits past 8 points of header
-        // padding and a 24-point toggle with its 4-point gap; then the
+        // padding and a 24-point toggle with its 8-point gap; then the
         // 8-point gap): wider by what it moved.
-        let edge = egui::pos2(title.left() - 40.0, title.center().y + 100.0);
+        let edge = egui::pos2(title.left() - 44.0, title.center().y + 100.0);
         drag(&mut h, edge, egui::vec2(-100.0, 0.0));
         let widened = h.app.model.prefs.model_setup_width;
         assert!((widened - (DEFAULT_MODEL_SETUP_WIDTH + 100.0)).abs() < 1.0, "{widened}");
         assert!((setup_title(&h).left() - (title.left() - 100.0)).abs() < 1.0);
         // Far to the right: no narrower than its least.
-        let edge = egui::pos2(setup_title(&h).left() - 40.0, edge.y);
+        let edge = egui::pos2(setup_title(&h).left() - 44.0, edge.y);
         drag(&mut h, edge, egui::vec2(2_000.0, 0.0));
         assert_eq!(h.app.model.prefs.model_setup_width, MIN_MODEL_SETUP_WIDTH);
         // Far to the left: the viewport keeps its least width.
-        let edge = egui::pos2(setup_title(&h).left() - 40.0, edge.y);
+        let edge = egui::pos2(setup_title(&h).left() - 44.0, edge.y);
         drag(&mut h, edge, egui::vec2(-3_000.0, 0.0));
         let widest = h.app.model.prefs.model_setup_width;
         assert!(widest > DEFAULT_MODEL_SETUP_WIDTH + 400.0, "{widest}");
@@ -9467,8 +9480,7 @@ mod tests {
     #[test]
     fn collapsing_the_section_of_a_typed_field_commits_it() {
         let mut edit = TypedEdit::new("edit-collapse");
-        let header = painted_at(&edit.h, "OBJECT_BLOCK_STRUCT");
-        click_point(&mut edit.h, header);
+        edit.h.toggle("OBJECT_BLOCK_STRUCT");
         settle(&mut edit.h, 3);
         assert!(!edit.h.painted.iter().any(|text| text == "bounding radius"), "the section is collapsed");
         assert_eq!(edit.radius(), Some(5.0));
