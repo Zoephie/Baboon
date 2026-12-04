@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// One entry in a struct's documentation sequence, in schema order.
+#[derive(Clone)]
 pub(in crate::app) enum DefEntry {
     /// A real field. `clean_name` matches the engine's stripped field name (so
     /// it lines up with the tag's fields); `help`/`unit` come from the full

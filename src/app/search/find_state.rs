@@ -154,8 +154,17 @@ pub(in crate::app) struct FindOccurrence {
 /// not on change, means no write can forget to.
 #[derive(Default)]
 pub(in crate::app) struct FindHits {
-    list: Vec<FindOccurrence>,
+    /// Shared with the recent-results cache: a finished search and its recall
+    /// hand the list over rather than copying it (up to 100,000 matches of two
+    /// strings each). Written through [`Self::set`], or copied on a write while
+    /// shared.
+    list: std::sync::Arc<Vec<FindOccurrence>>,
     generation: u64,
+}
+
+fn next_find_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl FindHits {
@@ -163,6 +172,17 @@ impl FindHits {
     /// holding one cannot match a later list by chance.
     pub(in crate::app) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The matches, replaced wholesale: no copy of the old list is made.
+    pub(in crate::app) fn set(&mut self, list: impl Into<std::sync::Arc<Vec<FindOccurrence>>>) {
+        self.list = list.into();
+        self.generation = next_find_generation();
+    }
+
+    /// No matches; the old list is dropped, not copied to be emptied.
+    pub(in crate::app) fn clear(&mut self) {
+        self.set(Vec::new());
     }
 }
 
@@ -175,9 +195,8 @@ impl std::ops::Deref for FindHits {
 
 impl std::ops::DerefMut for FindHits {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        self.generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        &mut self.list
+        self.generation = next_find_generation();
+        std::sync::Arc::make_mut(&mut self.list)
     }
 }
 
@@ -251,7 +270,8 @@ pub(in crate::app) struct FindDialogState {
 /// One remembered set of Find results and the results key they are for.
 pub(in crate::app) struct FindRecent {
     pub(in crate::app) key: String,
-    pub(in crate::app) occurrences: Vec<FindOccurrence>,
+    /// Shared with the results shown, when they are these.
+    pub(in crate::app) occurrences: std::sync::Arc<Vec<FindOccurrence>>,
     /// Every match, not just the first [`super::FIND_TYPING_LIMIT`].
     pub(in crate::app) complete: bool,
 }
@@ -269,6 +289,9 @@ pub(in crate::app) struct FindRun {
     pub(in crate::app) tags: Vec<String>,
     pub(in crate::app) tag: usize,
     pub(in crate::app) cursor: super::FindCursor,
+    /// The struct plans the tag under way has needed so far, kept between
+    /// slices so each definition is planned once a run, not once a slice.
+    pub(in crate::app) plans: super::find::FindPlanCache,
     /// Frames it has walked in.
     pub(in crate::app) slices: usize,
     pub(in crate::app) occurrences: Vec<FindOccurrence>,
