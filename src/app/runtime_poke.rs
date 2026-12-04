@@ -2024,10 +2024,12 @@ mod platform {
     static VERIFIED_PROCESS_CACHE: OnceLock<Mutex<Option<VerifiedProcess>>> = OnceLock::new();
     /// The last string-id index read, with the process it was read from; see
     /// [`runtime_string_id_index`].
-    static STRING_ID_INDEX_CACHE: OnceLock<Mutex<Option<(RuntimeIdentity, Arc<RuntimeStringIdIndex>)>>> =
-        OnceLock::new();
+    static STRING_ID_INDEX_CACHE: OnceLock<Mutex<Option<StringIdCacheEntry>>> = OnceLock::new();
 
-    fn string_id_cache() -> &'static Mutex<Option<(RuntimeIdentity, Arc<RuntimeStringIdIndex>)>> {
+    /// A string-id index, and the process it was read from.
+    type StringIdCacheEntry = (RuntimeIdentity, Arc<RuntimeStringIdIndex>);
+
+    fn string_id_cache() -> &'static Mutex<Option<StringIdCacheEntry>> {
         STRING_ID_INDEX_CACHE.get_or_init(|| Mutex::new(None))
     }
 
@@ -2615,7 +2617,7 @@ mod platform {
         if storage_used == 0 || storage_used > STRING_ID_STORAGE_CAPACITY {
             return Err("runtime string id name storage has an invalid size".to_owned());
         }
-        if count < STRING_ID_BUILTIN_COUNT || count > STRING_ID_MAX_ENTRIES {
+        if !(STRING_ID_BUILTIN_COUNT..=STRING_ID_MAX_ENTRIES).contains(&count) {
             return Err(
                 "runtime string id registry count is outside the supported range".to_owned(),
             );
@@ -4540,7 +4542,7 @@ mod tests {
         let edited_bytes = edited.write_to_bytes().expect("snapshot edited tag");
         let first_plan = platform::prepare(
             loaded.source.clone(),
-            loaded.entries.clone(),
+            loaded.entries.to_vec(),
             entry.clone(),
             edited_bytes,
             None,
@@ -4569,7 +4571,7 @@ mod tests {
         let second_bytes = edited.write_to_bytes().expect("snapshot second edit");
         let second_plan = match platform::prepare(
             loaded.source.clone(),
-            loaded.entries.clone(),
+            loaded.entries.to_vec(),
             entry,
             second_bytes,
             Some(first_last.clone()),
@@ -4619,7 +4621,7 @@ mod tests {
         let started = Instant::now();
         let plan = platform::prepare(
             loaded.source.clone(),
-            loaded.entries.clone(),
+            loaded.entries.to_vec(),
             entry.clone(),
             edited.write_to_bytes().expect("snapshot warthog tag"),
             None,
@@ -4635,7 +4637,7 @@ mod tests {
             platform::execute(plan).expect("poke warthog driver seat label");
         let revert = platform::prepare(
             loaded.source.clone(),
-            loaded.entries.clone(),
+            loaded.entries.to_vec(),
             entry,
             original_bytes,
             Some(first_last),

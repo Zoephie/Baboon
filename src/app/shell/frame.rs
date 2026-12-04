@@ -545,7 +545,8 @@ fn visible_builtin_editing_kit_shortcuts(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) enum EditingKitMenuEntry {
-    Custom(CustomEditingKitProfile),
+    // Boxed: a profile is hundreds of bytes (more on Windows), a built-in a few.
+    Custom(Box<CustomEditingKitProfile>),
     BuiltIn(EditingKitShortcut),
 }
 
@@ -556,7 +557,7 @@ pub(in crate::app) fn visible_editing_kit_menu_entries(
     profiles
         .iter()
         .cloned()
-        .map(EditingKitMenuEntry::Custom)
+        .map(|profile| EditingKitMenuEntry::Custom(Box::new(profile)))
         .chain(
             visible_builtin_editing_kit_shortcuts(validation)
                 .into_iter()

@@ -40,7 +40,7 @@ impl ReachShield {
     }
 
     /// 61, then 119 if it translated.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn passes(&self) -> impl Iterator<Item = &Arc<Gen3Pass>> {
         std::iter::once(&self.pass).chain(&self.procedural)
     }

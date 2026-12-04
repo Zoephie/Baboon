@@ -940,7 +940,8 @@ fn windows_app_name(path: &Path) -> Option<String> {
         };
         let (translations, bytes) = query("\\VarFileInfo\\Translation")?;
         for pair in std::slice::from_raw_parts(translations.cast::<u16>(), bytes as usize / 2)
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
         {
             for field in ["FileDescription", "ProductName"] {
                 if let Some((value, len)) = query(&format!(
@@ -1057,14 +1058,16 @@ fn native_icon(path: &Path) -> Option<egui::ColorImage> {
                 if width <= 0 || height <= 0 || width > 1024 || height > 1024 {
                     return None;
                 }
-                let mut header = BITMAPINFO::default();
-                header.bmiHeader = BITMAPINFOHEADER {
-                    biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: width,
-                    biHeight: -height,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
+                let mut header = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: width,
+                        biHeight: -height,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB.0,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 };
                 let dc = GetDC(None);
@@ -1082,7 +1085,7 @@ fn native_icon(path: &Path) -> Option<egui::ColorImage> {
                     DIB_RGB_COLORS,
                 );
                 // Older icons carry transparency in their AND mask rather than an alpha channel.
-                if pixels.chunks_exact(4).all(|p| p[3] == 0) {
+                if pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
                     let mut mask = vec![0u8; pixels.len()];
                     if GetDIBits(
                         dc,
@@ -1094,7 +1097,7 @@ fn native_icon(path: &Path) -> Option<egui::ColorImage> {
                         DIB_RGB_COLORS,
                     ) == height
                     {
-                        for (pixel, mask) in pixels.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+                        for (pixel, mask) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(mask.as_chunks::<4>().0) {
                             pixel[3] = if mask[0] == 0 { 255 } else { 0 };
                         }
                     }
@@ -1103,7 +1106,7 @@ fn native_icon(path: &Path) -> Option<egui::ColorImage> {
                 if lines != height {
                     return None;
                 }
-                for pixel in pixels.chunks_exact_mut(4) {
+                for pixel in pixels.as_chunks_mut::<4>().0 {
                     pixel.swap(0, 2);
                 }
                 Some(egui::ColorImage::from_rgba_premultiplied(

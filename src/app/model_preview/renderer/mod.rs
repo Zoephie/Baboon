@@ -21,7 +21,8 @@ mod grid;
 pub(in crate::app::model_preview) use grid::*;
 mod snapshot;
 pub(in crate::app::model_preview) use snapshot::{paint_snapshot, snapshot_size_limit};
-#[cfg(test)]
+// Only the snapshot tests use these, and they run on macOS (`tests/mod.rs`).
+#[cfg(all(test, target_os = "macos"))]
 pub(in crate::app::model_preview) use snapshot::{draw_floats, draw_snapshot, draw_snapshot_in_tiles, snapshot_tiles};
 
 thread_local! {

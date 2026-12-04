@@ -853,7 +853,7 @@ fn draw_editing_kits_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
         if response.clicked() {
             close_menu(ui);
             cx.send(match &row.kit {
-                EditingKitMenuEntry::Custom(profile) => AppAction::LoadEditingKit(profile.clone()),
+                EditingKitMenuEntry::Custom(profile) => AppAction::LoadEditingKit((**profile).clone()),
                 EditingKitMenuEntry::BuiltIn(shortcut) => AppAction::LoadBuiltInEditingKit(*shortcut),
             });
         }

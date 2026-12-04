@@ -93,10 +93,10 @@ fn github_desktop_launcher() -> Option<GitHubDesktopLauncher> {
         let executable = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
             .join("GitHubDesktop")
             .join("GitHubDesktop.exe");
-        return executable.is_file().then_some(GitHubDesktopLauncher {
+        executable.is_file().then_some(GitHubDesktopLauncher {
             program: executable,
             arguments: vec!["--cli-open"],
-        });
+        })
     }
     #[cfg(target_os = "macos")]
     {

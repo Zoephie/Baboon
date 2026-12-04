@@ -222,7 +222,7 @@ impl Gen3Sources {
     }
 
     /// An entry point's pass, as the draw would link it.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn translate_entry(
         &mut self,
         definition: &Gen3Definition,

@@ -455,7 +455,7 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
 /// The frame drawn as a snapshot draws it, on `background`, read back as
 /// floats (RGBA, bottom row first), for a test of the matte's premise; with
 /// `held_bloom`, adding the bloom the draw before built.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(in crate::app::model_preview) unsafe fn draw_floats(
     gl: &glow::Context,
     renderer: &mut ModelGlRenderer,
@@ -486,7 +486,7 @@ pub(in crate::app::model_preview) unsafe fn draw_floats(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 fn bytemuck_floats(floats: &mut [f32]) -> &mut [u8] {
     // SAFETY: f32 has no invalid bit patterns, and u8 no alignment.
     unsafe { std::slice::from_raw_parts_mut(floats.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(floats)) }

@@ -689,7 +689,9 @@ unsafe fn shot_framebuffer(gl: &glow::Context, width: i32, height: i32) -> ShotT
 }
 
 /// `frame` painted as the viewport paints it, into a byte framebuffer of
-/// `size` cleared to its background: RGBA, bottom row first.
+/// `size` cleared to its background: RGBA, bottom row first. Only the snapshot tests,
+/// which run on macOS, use it.
+#[cfg(target_os = "macos")]
 pub(in crate::app::model_preview) unsafe fn paint_frame(
     gl: &glow::Context,
     renderer: &mut ModelGlRenderer,

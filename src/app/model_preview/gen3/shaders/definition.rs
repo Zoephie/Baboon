@@ -8,7 +8,7 @@ use blam_tags::TagStruct;
 use blam_tags::render_method::{BLEND_MODES, REACH_BLEND_MODES};
 
 /// Indices into [`VERTEX_TYPES`].
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) const VERTEX_RIGID: usize = 1;
 
 pub(crate) const VERTEX_SKINNED: usize = 2;
