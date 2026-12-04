@@ -1201,7 +1201,7 @@ mod tests {
         let data_path = append_field_path(mapping_path, "data");
         replace_halo2_function_byte_block(&mut tag, &data_path, &function.into_function().to_bytes()).unwrap();
         let (view, _) = inline_mapping_function_from_struct(tag.root().descend(mapping_path).unwrap(), mapping_path).unwrap();
-        let initial = TagFunctionEditor::from_function(view.function.clone()).curve_control_point(0, 0).unwrap();
+        let initial = TagFunctionEditor::from_function(view.function).curve_control_point(0, 0).unwrap();
         let ctx = egui::Context::default();
         ctx.set_fonts(crate::app::foundation_fonts());
         let mut pending = Vec::new();

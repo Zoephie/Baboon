@@ -1,5 +1,6 @@
 //! Document-aware clipboard commands and linked history for cross-tag moves.
 use super::*;
+use std::fmt::Write as _;
 
 #[derive(Clone)]
 pub(in crate::app) struct RowCommand {
@@ -109,7 +110,7 @@ impl Baboon {
                     let source_doc = &self.model.kits[source_index].parsed_tags[&active.source.key];
                     let source_list = strings::read_string_list(&source_doc.tag).ok_or("The cut source is not a readable string list.")?;
                     if source_list.storage != list.storage { return Err("Cut cannot move between CE and multilingual lists. Copy the rows instead.".to_owned()); }
-                    if active.source == command.document { local_cut = active.indices.clone(); }
+                    if active.source == command.document { local_cut.clone_from(&active.indices); }
                     else { source = Some((active.source.clone(), source_index, source_list)); }
                 }
                 let (unsupported, missing) = language_difference(&data, &list);
@@ -155,7 +156,9 @@ impl Baboon {
                     && self.search.find.string_context.as_ref().is_some_and(|context| context.kit == command.document.kit && context.tag_key == command.document.key) { self.search.find.filter_results = false; }
                 self.model.status = if unsupported.is_empty() && missing.is_empty() { "Pasted string rows.".to_owned() }
                     else { format!("Pasted string rows. Unsupported source languages: {}. Destination languages absent from source: {}.", unsupported.join(", "), missing.join(", ")) };
-                if let Some(error) = clipboard_error { self.model.status.push_str(&format!(" {error}")); }
+                if let Some(error) = clipboard_error {
+            let _ = write!(self.model.status, " {error}");
+        }
             }
         }
         Ok(())

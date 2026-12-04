@@ -120,7 +120,7 @@ impl H2TemplateCache {
         {
             self.loads += 1;
         }
-        let tag = load_referenced_tag_from_source(source, reference, extension, &group)
+        let tag = load_referenced_tag_from_source(source, reference, extension, group)
             .ok()
             .map(Arc::new);
         self.entries.insert(
@@ -279,7 +279,7 @@ fn h2_push_direct_field_row(
     };
     if let Some(mut row) = h2_shader_row_from_field(tag_struct, field, &path, "", names) {
         if path_prefix.is_empty() {
-            row.label = h2_standard_field_label(field_name).to_owned();
+            h2_standard_field_label(field_name).clone_into(&mut row.label);
             h2_apply_standard_field_widget(&field, &mut row);
         }
         rows.push(row);
@@ -320,7 +320,7 @@ fn schema_flag_labels(options: &[blam_tags::TagFlagOption<'_>]) -> Vec<String> {
     let count = options.iter().map(|option| option.bit as usize + 1).max().unwrap_or(0);
     let mut labels = vec![String::new(); count];
     for option in options {
-        labels[option.bit as usize] = option.name.to_owned();
+        option.name.clone_into(&mut labels[option.bit as usize]);
     }
     labels
 }

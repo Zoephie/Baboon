@@ -14,6 +14,7 @@ use crate::app::browser::{
     is_material_shader_group, native_display_path, tag_display_parent, tag_file_name,
     tag_file_stem, tag_json_relative_path,
 };
+use std::fmt::Write as _;
 
 pub(super) mod bitmap;
 pub(super) mod container_dump;
@@ -111,7 +112,7 @@ fn failure_summary(failures: &[String]) -> String {
         failures[..failures.len().min(SHOWN)].join("; ")
     );
     if failures.len() > SHOWN {
-        summary.push_str(&format!("; and {} more", failures.len() - SHOWN));
+        let _ = write!(summary, "; and {} more", failures.len() - SHOWN);
     }
     summary
 }

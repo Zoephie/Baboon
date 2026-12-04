@@ -766,7 +766,7 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
                 parameter.default_address_mode_index,
                 shader_sampler_raw_index(tag, edit_prefix, param_index, "bitmap address mode y")
                     .unwrap_or(instance.bitmap_address_mode_y as i16),
-                addr_opts.clone(),
+                addr_opts,
                 edit_prefix,
                 param_index,
                 "bitmap address mode y",
@@ -837,7 +837,7 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
                     "value: 0.00"
                 };
                 rows.push(ShaderGridRow {
-                    label: label.clone(),
+                    label,
                     default_cell: Some(shader_default_value_cell(default_val.to_owned())),
                     value_cell: shader_value_cell(format!(
                         "value: {}",
@@ -1005,7 +1005,7 @@ pub(in crate::app) fn shader_scalar_row(
     };
     ShaderGridRow {
         label: parameter.parameter_name.clone(),
-        default_cell: Some(shader_default_value_cell(default_val.clone())),
+        default_cell: Some(shader_default_value_cell(default_val)),
         value_cell: shader_value_cell(format!("value: {current}")),
         parameter_type: Some("real".to_owned()),
         is_overridden: false,

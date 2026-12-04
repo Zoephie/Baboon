@@ -16,6 +16,7 @@ use std::sync::Arc;
 use crate::app::ui_kit::dock::{
     SidebarLimits, draw_sidebar_resize_handle, in_rect, sidebar_scroll_gutter, split_sidebar,
 };
+use std::fmt::Write as _;
 
 /// More sequences than this, and the Sequences card offers a filter.
 const FILTER_FROM: usize = 32;
@@ -709,14 +710,14 @@ fn draw_sequence_row(
     };
     let mut label = format!("{index}");
     if let Some(name) = sequence.display_name() {
-        label.push_str(&format!("  {name}"));
+        let _ = write!(label, "  {name}");
     }
-    label.push_str(&format!("  ·  {frames} {noun}{}", if frames == 1 { "" } else { "s" }));
+    let _ = write!(label, "  ·  {frames} {noun}{}", if frames == 1 { "" } else { "s" });
     if block == SequenceBlock::Processed
         && definition.images.len() > 1
         && let Some(pages) = sequence_pages(sequence)
     {
-        label.push_str(&format!("  ·  {pages}"));
+        let _ = write!(label, "  ·  {pages}");
     }
     let whole = is_selected && selection.is_some_and(|selection| selection.frame.is_none());
     let row = ui.add_enabled(
@@ -1261,7 +1262,7 @@ mod tests {
             display_path: "ui\\hud\\bitmaps\\combined\\hud_msg_icons".to_owned(),
             group_tag: u32::from_be_bytes(*b"bitm"),
             group_name: None,
-            location: crate::core::source::TagEntryLocation::LooseFile(path.clone()),
+            location: crate::core::source::TagEntryLocation::LooseFile(path),
         };
         let mut preview = BitmapPreviewState::default();
         let first = tag_sequences(&mut preview, &tag, (1, 0)).expect("a sprite sheet");

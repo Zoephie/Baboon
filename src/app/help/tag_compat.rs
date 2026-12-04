@@ -251,7 +251,7 @@ impl TagCompatUiState {
             .position(|pair| pair.source_game == source_game && pair.target_game == target_game)
         else {
             self.unavailable_pair = Some((source_game.to_owned(), target_game.to_owned()));
-            self.search = group.to_owned();
+            group.clone_into(&mut self.search);
             self.selected_group = None;
             self.groups.clear();
             self.fields.clear();
@@ -264,7 +264,7 @@ impl TagCompatUiState {
         // A focused group is one the caller already knows is interesting, so
         // show all of it rather than only its losses.
         self.losses_only = false;
-        self.search = group.to_owned();
+        group.clone_into(&mut self.search);
         self.selected_group = Some(group.to_owned());
         self.last_query = None;
         self.last_group = None;

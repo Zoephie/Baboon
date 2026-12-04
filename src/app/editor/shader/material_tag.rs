@@ -304,8 +304,8 @@ fn function_view(
     paths: FunctionEditPaths,
 ) -> FunctionView {
     let mut view = FunctionView::from_function(curve);
-    view.input_name = function.input_name.clone();
-    view.range_name = function.range_name.clone();
+    view.input_name.clone_from(&function.input_name);
+    view.range_name.clone_from(&function.range_name);
     view.output_index = Some(function_type_index(function.kind));
     view.time_period_in_seconds = function.time_period;
     view.with_edit(paths)

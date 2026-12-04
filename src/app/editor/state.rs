@@ -107,14 +107,14 @@ impl EditDraft {
         if self.changed {
             let holds = if exact { self.text == value } else { self.text.trim() == value.trim() };
             if holds {
-                self.text = value.to_owned();
-                self.baseline = value.to_owned();
+                value.clone_into(&mut self.text);
+                value.clone_into(&mut self.baseline);
                 self.changed = false;
                 self.commit = None;
             }
         } else if self.baseline != value {
-            self.text = value.to_owned();
-            self.baseline = value.to_owned();
+            value.clone_into(&mut self.text);
+            value.clone_into(&mut self.baseline);
         }
     }
 

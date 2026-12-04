@@ -2,6 +2,7 @@
 //! It owns material-specific presentation and color workflows; generic field editing and document persistence belong elsewhere.
 
 use super::*;
+use std::fmt::Write as _;
 
 #[derive(Clone)]
 pub(in crate::app) struct MaterialColorPopup {
@@ -231,7 +232,7 @@ impl MaterialColorPopup {
     pub(in crate::app) fn with_inline_function_target(
         mut self, tag_key: &str, storage: FunctionDataStorage, function: TagFunction,
     ) -> Self {
-        self.tag_key = tag_key.to_owned();
+        tag_key.clone_into(&mut self.tag_key);
         if let Some(target) = self.function_draft_color.as_mut() {
             target.inline = Some(InlineFunctionColorWrite { storage, function });
         }
@@ -1401,7 +1402,7 @@ pub(in crate::app) fn encode_baboon_palette(
         match swatches.get(index).and_then(Option::as_ref) {
             Some(swatch) => {
                 let [r, g, b, a] = swatch.rgba;
-                out.push_str(&format!("#{r:02X}{g:02X}{b:02X}{a:02X}"));
+                let _ = write!(out, "#{r:02X}{g:02X}{b:02X}{a:02X}");
                 if let Some(name) = swatch.name.as_deref() {
                     out.push('\t');
                     out.push_str(&name.replace(['\r', '\n', '\t'], " "));
@@ -1428,7 +1429,7 @@ pub(in crate::app) fn encode_halo3_color_preferences(
             .as_deref()
             .unwrap_or("")
             .replace(['\r', '\n'], " ");
-        out.push_str(&format!("{slot},{red},{green},{blue},{name}\r\n"));
+        let _ = write!(out, "{slot},{red},{green},{blue},{name}\r\n");
     }
     out
 }

@@ -1,6 +1,7 @@
 //! Staged, validated replacement and coordinated undo for open documents.
 use super::*;
 use blam_tags::string_list::{self as strings, StringListEdit};
+use std::fmt::Write as _;
 
 #[derive(PartialEq)]
 struct ReplaceApproval {
@@ -106,7 +107,7 @@ impl ReplaceDraft {
         use crate::core::document::{apply::DeferredOps, ops::StringListOp};
         let FindTargetKind::StringText { index, language } = self.kind else { return; };
         let draft = buffers.draft_mut_exact(&self.key, &self.original);
-        draft.text = self.input.clone();
+        draft.text.clone_from(&self.input);
         draft.changed = true;
         let (tag_key, key, syntax, game) = (self.tag_key.clone(), self.key.clone(), self.syntax.clone(), self.game);
         draft.keep_commit(|| DraftCommit::new(&tag_key, vec![key], move |texts| {
@@ -779,7 +780,7 @@ impl Baboon {
             if hits.len() == 1 { "" } else { "s" }
         );
         if !drafts.is_empty() {
-            status.push_str(&format!(" {} cell(s) contain invalid text marked in red; correct them before committing.", drafts.len()));
+            let _ = write!(status, " {} cell(s) contain invalid text marked in red; correct them before committing.", drafts.len());
         }
         self.model.status = status;
         self.search.find.replace_status = None;

@@ -172,7 +172,7 @@ fn plan_rows(list: &StringList, rows: Vec<ImportRow>, mut languages: BTreeSet<us
         for &language in &languages {
             if row.texts[language].is_some() || mode == ImportMode::Replace {
                 if entry.texts[language].is_some() && row.texts[language].is_none() { cleared += 1; }
-                entry.texts[language] = row.texts[language].clone();
+                entry.texts[language].clone_from(&row.texts[language]);
             }
         }
         if let Some(index) = old {

@@ -360,7 +360,7 @@ pub(in crate::app) fn draw_string_editor_row(
         if !suffix.is_empty() { ui.label(RichText::new(suffix).color(subtle_dark()).small()); }
     });
     if let Some(text) = picked {
-        draft.text = text.clone();
+        draft.text.clone_from(&text);
         edit.pending.extend(field_edit_ops(path, &text).pending);
     }
     ui.data_mut(|data| {

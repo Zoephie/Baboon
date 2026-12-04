@@ -1319,7 +1319,7 @@ fn draw_shader_grid_row_body(
         } else if ui.interact(preview_rect, edit.widget_id(("shader_color_preview", &row.label)), Sense::click())
             .on_hover_text("View color").clicked()
         {
-            *color_popup = row.value_cell.color.clone();
+            color_popup.clone_from(&row.value_cell.color);
         }
         if !editable && let Some([r, g, b, _]) = parse_shader_rgba(&row_edit.current) {
             paint_color_preview(ui, preview_rect, Color32::from_rgb(
@@ -1754,7 +1754,7 @@ fn shader_function_create_action(
         Some((ShaderRangeOwner::Halo2(H2RangeControl::Create { op, data }), _)) => {
             let mut op = op.clone();
             if let H2ShaderParamOp::EnsureAnimationProperty { initial_function_data, .. } = &mut op {
-                *initial_function_data = data.clone();
+                initial_function_data.clone_from(data);
             }
             Some(ShaderContextAction::H2ParameterOp(op))
         }
@@ -4756,11 +4756,11 @@ mod tests {
         committed
     }
 
-    fn entry(path: &str, group: &[u8; 4]) -> TagEntry {
+    fn entry(path: &str, group: [u8; 4]) -> TagEntry {
         TagEntry {
             key: format!("file:{path}"),
             display_path: path.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
+            group_tag: u32::from_be_bytes(group),
             group_name: None,
             location: TagEntryLocation::LooseFile(std::path::PathBuf::from(path)),
         }
@@ -4770,7 +4770,7 @@ mod tests {
     /// its own committed form, through the one shared cell.
     #[test]
     fn each_reference_cell_takes_a_dropped_tag() {
-        let bitmap = entry("objects/rifle/rifle.bitmap", b"bitm");
+        let bitmap = entry("objects/rifle/rifle.bitmap", *b"bitm");
         assert_eq!(
             drop_onto(
                 ShaderRowEditKind::BitmapRef {
@@ -4782,12 +4782,12 @@ mod tests {
             ),
             ["objects/rifle/rifle.bitmap"],
         );
-        let template = entry("shaders/opaque.shader_template", b"stem");
+        let template = entry("shaders/opaque.shader_template", *b"stem");
         assert_eq!(
             drop_onto(ShaderRowEditKind::ShaderTemplateRef, &template, true),
             ["stem:shaders\\opaque"],
         );
-        let definition = entry("shaders/shader.render_method_definition", b"rmdf");
+        let definition = entry("shaders/shader.render_method_definition", *b"rmdf");
         let structural = || ShaderRowEditKind::StructuralRef {
             group_tag: u32::from_be_bytes(*b"rmdf"),
             extension: "render_method_definition",

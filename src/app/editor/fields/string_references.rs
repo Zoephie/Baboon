@@ -66,7 +66,7 @@ impl blam_tags::string_editor::TagSource for SavedTags<'_> {
             &self.source.source,
             path,
             extension,
-            &group.to_be_bytes(),
+            group.to_be_bytes(),
         )
         .ok()
         .map(Arc::new)
@@ -492,7 +492,7 @@ pub(super) fn draw_row(
         }
     });
     if let Some(id) = picked {
-        edit.buffers.draft_mut(&buffer_key, value).text = id.clone();
+        edit.buffers.draft_mut(&buffer_key, value).text.clone_from(&id);
         edit.pending.extend(field_edit_ops(path, &id).pending);
     }
     if let Some(source) = open_source.as_ref().or_else(|| open.then_some(list.source.as_ref()).flatten()) {
@@ -549,12 +549,12 @@ mod tests {
         )
         .unwrap()
     }
-    fn set_ref(tag: &mut TagFile, path: &str, group: &[u8; 4], target: &str) {
+    fn set_ref(tag: &mut TagFile, path: &str, group: [u8; 4], target: &str) {
         tag.root_mut()
             .field_path_mut(path)
             .unwrap()
             .set(TagFieldData::TagReference(TagReferenceData {
-                group_tag_and_name: Some((u32::from_be_bytes(*group), target.into())),
+                group_tag_and_name: Some((u32::from_be_bytes(group), target.into())),
             }))
             .unwrap();
     }
@@ -631,12 +631,12 @@ mod tests {
             set_ref(
                 &mut globals,
                 "interface tags[0]/hud globals",
-                b"hudg",
+                *b"hudg",
                 "ui\\custom",
             );
             write(&kit, "globals/globals.globals", &globals);
             let mut hud = native("hud_globals");
-            set_ref(&mut hud, "new globals/hud text", b"unic", "ui\\messages");
+            set_ref(&mut hud, "new globals/hud text", *b"unic", "ui\\messages");
             write(&kit, "ui/custom.hud_globals", &hud);
             if let Some(rows) = rows {
                 write(
@@ -889,7 +889,7 @@ mod tests {
             set_ref(
                 &mut globals,
                 "interface tags[0]/chud globals",
-                b"chgd",
+                *b"chgd",
                 "ui\\custom",
             );
             write(&kit, "globals/globals.globals", &globals);
@@ -900,7 +900,7 @@ mod tests {
                 .as_block_mut()
                 .unwrap()
                 .add_element();
-            set_ref(&mut chud, "skins[0]/chud text", b"unic", "ui\\messages");
+            set_ref(&mut chud, "skins[0]/chud text", *b"unic", "ui\\messages");
             write(&kit, "ui/custom.chud_globals_definition", &chud);
             let mut tag = new_tag("multilingual_unicode_string_list");
             let list = strings::read_string_list(&tag).unwrap();
@@ -1406,7 +1406,7 @@ mod tests {
             &string_tag(&[("other", None)]),
         );
         let mut hud = native("hud_globals");
-        set_ref(&mut hud, "new globals/hud text", b"unic", "ui\\other");
+        set_ref(&mut hud, "new globals/hud text", *b"unic", "ui\\other");
         write(&panel.kit, "ui/custom.hud_globals", &hud);
         assert_eq!(
             panel.resolve(false).source.as_ref().unwrap().path,
@@ -1432,16 +1432,16 @@ mod tests {
             let new=|group:&str| TagFile::new(locate_definitions_root().join(game.as_str()).join(format!("{group}.json"))).unwrap();
             let add=|tag:&mut TagFile,path:&str| {tag.root_mut().field_path_mut(path).unwrap().as_block_mut().unwrap().add_element();};
             let mut globals=new("globals");add(&mut globals,"interface tags");
-            set_ref(&mut globals,"interface tags[0]/multiplayer ui globals",b"wgtz","ui\\multiplayer");
+            set_ref(&mut globals,"interface tags[0]/multiplayer ui globals",*b"wgtz","ui\\multiplayer");
             write(&kit,"globals/globals.globals",&globals);
-            let mut ui=new("user_interface_globals_definition");set_ref(&mut ui,"HUD globals",b"uihg","ui\\hud");
+            let mut ui=new("user_interface_globals_definition");set_ref(&mut ui,"HUD globals",*b"uihg","ui\\hud");
             write(&kit,"ui/multiplayer.user_interface_globals_definition",&ui);
             let mut hud=new("user_interface_hud_globals_definition");
             for(index,name,rows)in [
                 (0,"ingame",vec![("vehicle_enter","Enter vehicle"),("vehicle_flip","Flip vehicle"),("shared","First shared prompt")]),
                 (1,"ingame_interact",vec![("device_use","Use device"),("shared","Second shared prompt")]),
             ]{
-                add(&mut hud,"string references");set_ref(&mut hud,&format!("string references[{index}]/string list"),b"unic",&format!("ui\\strings\\{name}"));
+                add(&mut hud,"string references");set_ref(&mut hud,&format!("string references[{index}]/string list"),*b"unic",&format!("ui\\strings\\{name}"));
                 let mut tag=new("multilingual_unicode_string_list");let list=strings::read_string_list(&tag).unwrap();
                 let entries=rows.into_iter().map(|(id,text)|{let mut row=list.new_entry();row.id=Some(id.into());row.texts[0]=Some(text.into());row}).collect();
                 strings::apply_string_list_edits(&mut tag,Some(game),&[StringListEdit::Insert{at:0,entries}]).unwrap();

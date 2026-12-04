@@ -73,7 +73,7 @@ pub(in crate::app) fn cached_render_method_definition(
         return cached.clone();
     }
     let parsed =
-        load_referenced_tag_from_source(source, reference, "render_method_definition", b"rmdf")
+        load_referenced_tag_from_source(source, reference, "render_method_definition", *b"rmdf")
             .ok()
             // A definition that cannot be read degrades to `None`, which is the
             // raw-field fallback. It no longer needs a panic to get there: an
@@ -99,7 +99,7 @@ pub(in crate::app) fn cached_render_method_option(
         return cached.clone();
     }
     let parsed =
-        load_referenced_tag_from_source(source, reference, "render_method_option", b"rmop")
+        load_referenced_tag_from_source(source, reference, "render_method_option", *b"rmop")
             .ok()
             // As for the definition above: an rmop naming an option this build has
             // no variant for reads with that field defaulted, so "section omitted"
@@ -125,7 +125,7 @@ pub(in crate::app) fn shader_editor_model_failure(tag: &TagFile, source: Option<
     if path.is_empty() {
         return "the shader names no render method definition".to_owned();
     }
-    match load_referenced_tag_from_source(source, path, "render_method_definition", b"rmdf") {
+    match load_referenced_tag_from_source(source, path, "render_method_definition", *b"rmdf") {
         Err(error) => format!("its render method definition {path} did not load ({error})"),
         Ok(definition) => match RenderMethodDefinition::from_tag(&definition) {
             Err(error) => format!("its render method definition {path} did not parse ({error})"),
@@ -445,7 +445,7 @@ mod tests {
                 .and_then(|field| field.value())
                 .and_then(|value| match value {
                     blam_tags::TagFieldData::StringId(s)
-                    | blam_tags::TagFieldData::OldStringId(s) => Some(s.string.clone()),
+                    | blam_tags::TagFieldData::OldStringId(s) => Some(s.string),
                     _ => None,
                 })
                 .unwrap_or_default();

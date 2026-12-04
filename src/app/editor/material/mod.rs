@@ -298,11 +298,11 @@ mod tests {
     use crate::app::editor::material::clean_field_key;
     use crate::app::editor::{H2TemplateCache, canonical_field_path, clean_field_name, format_rgb_hex, parse_rgb_hex, strip_node_indices};
 
-    fn entry(fourcc: &[u8; 4], group_name: &str) -> TagEntry {
+    fn entry(fourcc: [u8; 4], group_name: &str) -> TagEntry {
         TagEntry {
             key: format!("file:a.{group_name}"),
             display_path: format!("a.{group_name}"),
-            group_tag: u32::from_be_bytes(*fourcc),
+            group_tag: u32::from_be_bytes(fourcc),
             group_name: Some(group_name.to_owned()),
             location: TagEntryLocation::LooseFile(format!("a.{group_name}").into()),
         }
@@ -331,7 +331,7 @@ mod tests {
         ] {
             let groups = bundled_group_hierarchy(Some(game));
             assert!(
-                is_shader_tag(&entry(fourcc, name), &groups),
+                is_shader_tag(&entry(*fourcc, name), &groups),
                 "{game:?} {name}"
             );
         }
@@ -349,7 +349,7 @@ mod tests {
             (GameId::HaloReach, b"rmt2", "render_method_template"),
         ] {
             let groups = bundled_group_hierarchy(Some(game));
-            let entry = entry(fourcc, name);
+            let entry = entry(*fourcc, name);
             assert!(!is_shader_tag(&entry, &groups), "{game:?} {name}");
             assert!(supports_field_search(&entry, &groups), "{game:?} {name}");
         }

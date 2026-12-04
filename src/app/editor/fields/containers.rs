@@ -444,9 +444,9 @@ fn field_meta_for_entry(name: &str, entry: &DefEntry) -> Option<FieldDisplayMeta
         return None;
     };
     let mut meta = field_display_meta(name);
-    meta.help = help.clone();
-    meta.unit = unit.clone();
-    meta.range = range.clone();
+    meta.help.clone_from(help);
+    meta.unit.clone_from(unit);
+    meta.range.clone_from(range);
     meta.tag_reference_allowed = tag_reference_allowed.clone();
     meta.read_only |= *read_only;
     meta.advanced |= *hidden;
@@ -1903,8 +1903,8 @@ impl<'a> BlockLabeler<'a> {
         };
         let ctx = blam_tags::element_label::Context { group: Some(self.group) };
         self.root
-            .and_then(|root| rules.label_at_in(&ctx, root, block_path, index as i64))
-            .unwrap_or_else(|| rules.label_in(&ctx, &[], block, index as i64))
+            .and_then(|root| rules.label_at_in(ctx, root, block_path, index as i64))
+            .unwrap_or_else(|| rules.label_in(ctx, &[], block, index as i64))
     }
 
     pub(in crate::app) fn label(&self, block_path: &str, block: TagBlock<'_>, index: usize) -> String {
@@ -1916,8 +1916,8 @@ impl<'a> BlockLabeler<'a> {
         let ctx = blam_tags::element_label::Context { group: Some(self.group) };
         let label = self
             .root
-            .and_then(|root| rules.label_at_in(&ctx, root, block_path, index as i64))
-            .unwrap_or_else(|| rules.label_in(&ctx, &[], block, index as i64));
+            .and_then(|root| rules.label_at_in(ctx, root, block_path, index as i64))
+            .unwrap_or_else(|| rules.label_in(ctx, &[], block, index as i64));
         let prefix = format!("{index}. ");
         if label.starts_with(&prefix) { label } else { prefix + &label }
     }
@@ -6339,7 +6339,7 @@ mod tests {
             let base = if chain_prefix.is_empty() {
                 prefix.to_string()
             } else if prefix.is_empty() {
-                chain_prefix.clone()
+                chain_prefix
             } else {
                 format!("{prefix}/{chain_prefix}")
             };

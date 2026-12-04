@@ -393,9 +393,9 @@ mod tests {
     }
 
     /// A 64-byte header the folder probe recognises as a tag, and nothing after it.
-    fn write_header_only_tag(path: &Path, group: &[u8; 4]) {
+    fn write_header_only_tag(path: &Path, group: [u8; 4]) {
         let mut bytes = [0u8; 64];
-        bytes[48..52].copy_from_slice(&u32::from_be_bytes(*group).to_le_bytes());
+        bytes[48..52].copy_from_slice(&u32::from_be_bytes(group).to_le_bytes());
         bytes[60..64].copy_from_slice(b"MALB");
         std::fs::write(path, bytes).unwrap();
     }
@@ -412,7 +412,7 @@ mod tests {
         let root = scratch_root("reference-case");
         let folder = root.join("Levels").join("A10").join("Bitmaps");
         std::fs::create_dir_all(&folder).unwrap();
-        write_header_only_tag(&folder.join("Armor.bitmap"), b"bitm");
+        write_header_only_tag(&folder.join("Armor.bitmap"), *b"bitm");
         if !root.join("levels").join("a10").join("bitmaps").join("armor.bitmap").exists() {
             let _ = std::fs::remove_dir_all(&root);
             return;
@@ -480,7 +480,7 @@ mod tests {
             .insert(key.clone(), TagDocument::clean(TagFile::new(definition).unwrap()));
         app.kit_and_view(1).open_tag_pane(&key);
         let hit = crate::app::search::FindOccurrence {
-            tag_key: key.clone(),
+            tag_key: key,
             field_path: "model".to_owned(),
             kind: crate::app::search::FindTargetKind::Label,
             text: "model".into(),
@@ -503,7 +503,7 @@ mod tests {
     fn referrer_in_open_results(name: &str) -> (Baboon, PathBuf) {
         let root = scratch_root(name);
         let path = root.join("objects/referrer.model");
-        write_header_only_tag(&path, b"hlmt");
+        write_header_only_tag(&path, *b"hlmt");
         let names = TagNameIndex::default();
         let entry = loose_file_entry(&root, &path, &names).unwrap().unwrap();
 

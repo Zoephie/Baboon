@@ -95,7 +95,7 @@ fn cached_shader_template(
     }
     let template = blam_tags::paths::group_tag_to_extension(group_tag)
         .and_then(|extension| {
-            load_referenced_tag_from_source(source, path, extension, &group_tag.to_be_bytes()).ok()
+            load_referenced_tag_from_source(source, path, extension, group_tag.to_be_bytes()).ok()
         })
         .and_then(|tag| {
             let method = read_render_method(&tag)?;

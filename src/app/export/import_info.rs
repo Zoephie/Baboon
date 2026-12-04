@@ -52,7 +52,7 @@ pub(in crate::app) fn extract_import_info_for_model_entry(
             continue;
         };
         let target_output = output.join(folder);
-        match load_referenced_tag_from_source(source, &reference, extension, &group_tag).and_then(
+        match load_referenced_tag_from_source(source, &reference, extension, group_tag).and_then(
             |tag| {
                 extract_import_info_from_tag(
                     &tag,
@@ -77,7 +77,7 @@ pub(in crate::app) fn extract_import_info_for_model_entry(
         output.display()
     );
     if !failures.is_empty() {
-        message.push_str(&format!("; skipped {}", failures.join("; ")));
+        let _ = write!(message, "; skipped {}", failures.join("; "));
     }
     Ok(message)
 }
@@ -160,7 +160,7 @@ fn extract_import_info_from_tag(
         total_decompressed
     );
     if !failures.is_empty() {
-        message.push_str(&format!("; {} failed", failures.len()));
+        let _ = write!(message, "; {} failed", failures.len());
     }
     Ok(message)
 }

@@ -1033,7 +1033,8 @@ fn slider_value_text(value: f32, step: Option<f32>) -> String {
     let decimals = (1.0 / step).log10().ceil().max(0.0) as usize;
     let mut text = format!("{snapped:.decimals$}");
     if text.contains('.') {
-        text = text.trim_end_matches('0').trim_end_matches('.').to_owned();
+        let kept = text.trim_end_matches('0').trim_end_matches('.').len();
+        text.truncate(kept);
     }
     if text == "-0" { "0".to_owned() } else { text }
 }

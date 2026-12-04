@@ -795,7 +795,7 @@ fn draw_tutorials_tab(
                                 )
                                 .clicked()
                             {
-                                *selected_game = shortcut.game.as_str().to_owned();
+                                shortcut.game.as_str().clone_into(selected_game);
                             }
                         }
                     });

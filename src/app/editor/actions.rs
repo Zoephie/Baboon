@@ -3,6 +3,7 @@
 //! block edits.
 
 use super::*;
+use std::fmt::Write as _;
 
 impl Baboon {
     /// Resolve (and cache) the Wwise media a Campaign Evolved `sound` tag binds
@@ -606,17 +607,13 @@ pub(in crate::app) fn tsv_paste_summary(
             .err()
             .map(String::as_str)
             .unwrap_or("");
-        summary.push_str(&format!(
-            " — {} failed; first: {} = \"{}\": {error}",
+        let _ = write!(summary, " — {} failed; first: {} = \"{}\": {error}",
             failed.len(),
             first.path,
-            first.input
-        ));
+            first.input);
     }
     if skipped_rows > 0 {
-        summary.push_str(&format!(
-            " — {skipped_rows} extra row(s) ignored (block has {element_count} elements; add more first)"
-        ));
+        let _ = write!(summary, " — {skipped_rows} extra row(s) ignored (block has {element_count} elements; add more first)");
     }
     summary
 }

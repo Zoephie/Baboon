@@ -193,7 +193,7 @@ pub(in crate::app) fn first_field_value_match(
     for field in element.fields() {
         let clean = clean_field_name(field.name());
         let field_path = if path.is_empty() {
-            clean.clone()
+            clean
         } else {
             format!("{path}/{clean}")
         };

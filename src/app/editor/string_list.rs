@@ -1067,7 +1067,7 @@ fn draw_table_contents(
                                     view.selected = layout.group_drag_indices(group_index,&view.selected);
                                     view.anchor = group.members.first().copied();
                                 }
-                                handle.clone().on_hover_cursor(egui::CursorIcon::Grab)
+                                handle.on_hover_cursor(egui::CursorIcon::Grab)
                                     .on_hover_text("Drag to reorder selected whole groups in every language; hold Ctrl to duplicate them")
                                     .dnd_set_drag_payload(StringRowDrag { table: table_id,
                                         indices: view.selected.clone(), whole_group: true });
@@ -1781,7 +1781,9 @@ fn draw_group_menu(ui: &mut Ui, cache: &ListCache, target: &GroupMenuTarget, _sy
         ui.close();
     }
     if icon_text_button(ui,ButtonIcon::Garbage,"Delete Group",change).clicked() {
-        view.selected=target.indices.clone(); actions.remove=true; ui.close();
+        view.selected.clone_from(&target.indices);
+        actions.remove = true;
+        ui.close();
     }
 }
 
@@ -2319,7 +2321,7 @@ fn text_cell(
                     if reopened {
                         completion.filter.clear();
                     }
-                    completion.cell = key.clone();
+                    completion.cell.clone_from(&key);
                     let choices = filtered_choices(syntax, open.kind, &completion.filter);
                     completion.highlighted =
                         strings::best_match(choices.iter().map(|choice| choice.name.as_str()), &open.typed).unwrap_or(0);
@@ -2454,7 +2456,7 @@ fn open_completion(
     if cursor < found.replace.end && matches!(found.kind, strings::CompletionKind::Hud | strings::CompletionKind::Glyph | strings::CompletionKind::Keyword) {
         let name = &shown[found.replace.start + 1..found.replace.end];
         if choices.iter().any(|choice| choice.name.eq_ignore_ascii_case(name)) {
-            found.typed = name.to_owned();
+            name.clone_into(&mut found.typed);
             return Some(found);
         }
     }

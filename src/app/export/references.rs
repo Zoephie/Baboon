@@ -5,7 +5,6 @@
 use super::*;
 use crate::core::source::{DependencyRef, ReverseDependencyIndex, dependency_key};
 use std::collections::HashSet;
-use std::fmt::Write as _;
 
 /// Marks a tag whose own references were already listed further up the file.
 ///
@@ -131,20 +130,20 @@ mod tests {
 
     use super::*;
 
-    fn entry(path: &str, group: &[u8; 4]) -> TagEntry {
-        let group_tag = u32::from_be_bytes(*group);
+    fn entry(path: &str, group: [u8; 4]) -> TagEntry {
+        let group_tag = u32::from_be_bytes(group);
         TagEntry {
             key: format!("file:{path}"),
-            display_path: format!("{path}.{}", std::str::from_utf8(group).unwrap()),
+            display_path: format!("{path}.{}", std::str::from_utf8(&group).unwrap()),
             group_tag,
             group_name: None,
             location: TagEntryLocation::LooseFile(PathBuf::from(path)),
         }
     }
 
-    fn dep(path: &str, group: &[u8; 4]) -> DependencyRef {
+    fn dep(path: &str, group: [u8; 4]) -> DependencyRef {
         DependencyRef {
-            group_tag: u32::from_be_bytes(*group),
+            group_tag: u32::from_be_bytes(group),
             rel_path: path.to_owned(),
         }
     }
@@ -181,17 +180,17 @@ mod tests {
     fn a_reference_cycle_terminates_and_marks_the_repeat() {
         // shader → bitmap → shader. A walk with no visited set never returns.
         let entries = vec![
-            entry("shaders/wall", b"shad"),
-            entry("bitmaps/wall", b"bitm"),
+            entry("shaders/wall", *b"shad"),
+            entry("bitmaps/wall", *b"bitm"),
         ];
         let mut index = ReverseDependencyIndex::default();
         index.set_tag_dependencies(
             "file:shaders/wall".to_owned(),
-            [dep("bitmaps/wall", b"bitm")],
+            [dep("bitmaps/wall", *b"bitm")],
         );
         index.set_tag_dependencies(
             "file:bitmaps/wall".to_owned(),
-            [dep("shaders/wall", b"shad")],
+            [dep("shaders/wall", *b"shad")],
         );
 
         let report = tag_reference_tree_text(&index, &lookup(&entries), &entries[0]);
@@ -211,23 +210,23 @@ mod tests {
     fn a_shared_leaf_is_expanded_once_not_once_per_parent() {
         // Two shaders on one bitmap: the second must point back, not re-expand.
         let entries = vec![
-            entry("objects/crate", b"mode"),
-            entry("shaders/a", b"shad"),
-            entry("shaders/b", b"shad"),
-            entry("bitmaps/shared", b"bitm"),
+            entry("objects/crate", *b"mode"),
+            entry("shaders/a", *b"shad"),
+            entry("shaders/b", *b"shad"),
+            entry("bitmaps/shared", *b"bitm"),
         ];
         let mut index = ReverseDependencyIndex::default();
         index.set_tag_dependencies(
             "file:objects/crate".to_owned(),
-            [dep("shaders/a", b"shad"), dep("shaders/b", b"shad")],
+            [dep("shaders/a", *b"shad"), dep("shaders/b", *b"shad")],
         );
         index.set_tag_dependencies(
             "file:shaders/a".to_owned(),
-            [dep("bitmaps/shared", b"bitm")],
+            [dep("bitmaps/shared", *b"bitm")],
         );
         index.set_tag_dependencies(
             "file:shaders/b".to_owned(),
-            [dep("bitmaps/shared", b"bitm")],
+            [dep("bitmaps/shared", *b"bitm")],
         );
 
         let report = tag_reference_tree_text(&index, &lookup(&entries), &entries[0]);
@@ -246,11 +245,11 @@ mod tests {
 
     #[test]
     fn a_dependency_with_no_loaded_tag_is_named_and_marked_missing() {
-        let entries = vec![entry("objects/crate", b"mode")];
+        let entries = vec![entry("objects/crate", *b"mode")];
         let mut index = ReverseDependencyIndex::default();
         index.set_tag_dependencies(
             "file:objects/crate".to_owned(),
-            [dep("shaders/gone", b"shad")],
+            [dep("shaders/gone", *b"shad")],
         );
 
         let report = tag_reference_tree_text(&index, &lookup(&entries), &entries[0]);
@@ -263,7 +262,7 @@ mod tests {
 
     #[test]
     fn a_tag_that_references_nothing_still_reports_itself() {
-        let entries = vec![entry("bitmaps/lone", b"bitm")];
+        let entries = vec![entry("bitmaps/lone", *b"bitm")];
         let index = ReverseDependencyIndex::default();
 
         let report = tag_reference_tree_text(&index, &lookup(&entries), &entries[0]);
@@ -278,13 +277,13 @@ mod tests {
     #[test]
     fn depth_is_two_spaces_per_level() {
         let entries = vec![
-            entry("objects/crate", b"mode"),
-            entry("shaders/a", b"shad"),
-            entry("bitmaps/b", b"bitm"),
+            entry("objects/crate", *b"mode"),
+            entry("shaders/a", *b"shad"),
+            entry("bitmaps/b", *b"bitm"),
         ];
         let mut index = ReverseDependencyIndex::default();
-        index.set_tag_dependencies("file:objects/crate".to_owned(), [dep("shaders/a", b"shad")]);
-        index.set_tag_dependencies("file:shaders/a".to_owned(), [dep("bitmaps/b", b"bitm")]);
+        index.set_tag_dependencies("file:objects/crate".to_owned(), [dep("shaders/a", *b"shad")]);
+        index.set_tag_dependencies("file:shaders/a".to_owned(), [dep("bitmaps/b", *b"bitm")]);
 
         let report = tag_reference_tree_text(&index, &lookup(&entries), &entries[0]);
 

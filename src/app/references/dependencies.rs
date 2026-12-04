@@ -1099,7 +1099,7 @@ mod tests {
             }],
         );
         reverse.set_tag_dependencies(
-            old_shader.key.clone(),
+            old_shader.key,
             vec![DependencyRef {
                 group_tag: shader,
                 rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
@@ -1289,10 +1289,10 @@ mod tests {
 
     fn find_entry<'a>(
         loaded: &'a crate::core::source::LoadedSourceData,
-        group: &[u8; 4],
+        group: [u8; 4],
         path: &str,
     ) -> &'a TagEntry {
-        let group_tag = u32::from_be_bytes(*group);
+        let group_tag = u32::from_be_bytes(group);
         loaded
             .entries
             .iter()
@@ -1334,7 +1334,7 @@ mod tests {
             loaded.full_entry_set().len()
         );
 
-        let biped = find_entry(&loaded, b"bipd", "objects/characters/elite/elite.biped").clone();
+        let biped = find_entry(&loaded, *b"bipd", "objects/characters/elite/elite.biped").clone();
         let deps = read_entry_dependencies(&loaded.source, &biped).expect("read biped deps");
         assert!(
             !deps.is_empty(),
@@ -1342,7 +1342,7 @@ mod tests {
         );
 
         // The model reference must land on the entry the browser shows.
-        let model = find_entry(&loaded, b"hlmt", "objects/characters/elite/elite.model").clone();
+        let model = find_entry(&loaded, *b"hlmt", "objects/characters/elite/elite.model").clone();
         let model_ref =
             dependency_entry_reference_path(&model, &names).expect("model reference path");
         let mut index = ReverseDependencyIndex::default();
@@ -1393,7 +1393,7 @@ mod tests {
 
         // A shared tag must come back with many referrers, and the elite biped
         // must be among the referrers of its own model.
-        let model = find_entry(&loaded, b"hlmt", "objects/characters/elite/elite.model").clone();
+        let model = find_entry(&loaded, *b"hlmt", "objects/characters/elite/elite.model").clone();
         let model_ref =
             dependency_entry_reference_path(&model, &names).expect("model reference path");
         let referrers = index.dependents_for(model.group_tag, &model_ref);

@@ -382,7 +382,7 @@ impl BlockTableState {
     /// selected they go to the end.
     fn move_cut(&mut self, cut: &std::collections::BTreeSet<u64>, names: &TagNameIndex) -> Result<(), String> {
         if !self.selected.is_empty() && self.selected.is_subset(cut) {
-            self.selected = cut.clone();
+            self.selected.clone_from(cut);
             self.anchor = self.selected.first().copied();
             return Ok(());
         }
@@ -401,7 +401,7 @@ impl BlockTableState {
         if order.iter().copied().ne(0..self.rows.len()) {
             self.stage_all(vec![BlockOpKind::Reorder { order }], names)?;
         }
-        self.selected = cut.clone();
+        self.selected.clone_from(cut);
         self.anchor = self.selected.first().copied();
         Ok(())
     }

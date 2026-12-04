@@ -58,7 +58,7 @@ fn write_source_files(tag: &TagFile, output: &Path, label: &str) -> anyhow::Resu
 
     let mut message = format!("Extracted {written} script file(s) to {}", output.display());
     if empty > 0 {
-        message.push_str(&format!("; skipped {empty} empty"));
+        let _ = write!(message, "; skipped {empty} empty");
     }
     Ok(message)
 }

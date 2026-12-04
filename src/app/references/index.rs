@@ -309,7 +309,7 @@ pub(in crate::app) fn occurrence_label(field_path: &str) -> String {
             Some((name, rest)) => {
                 format!("{}[{rest}", clean_field_name(strip_ordinal_token(name)))
             }
-            None => clean_field_name(strip_ordinal_token(segment)).to_string(),
+            None => clean_field_name(strip_ordinal_token(segment)),
         })
         .collect::<Vec<_>>()
         .join(" › ")

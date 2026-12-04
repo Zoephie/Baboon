@@ -649,7 +649,7 @@ impl GitReviewView {
         match files {
             Ok(files) => {
                 if local_selected {
-                    self.local_files = files.clone();
+                    self.local_files.clone_from(&files);
                 }
                 self.files = files;
                 self.error = None;
@@ -974,7 +974,7 @@ impl Baboon {
             // case-insensitive disk). Open that key, not the one built from
             // Git's text, or the tab opens on a key with no entry; and if the
             // kit already has the disk-spelled entry, add no second one.
-            key = entry.key.clone();
+            key.clone_from(&entry.key);
             if self.model.kits[kit].entry_for_key(&key).is_none() {
                 let folder_seeds = self.model.kits[kit].folder_seeds();
                 if let Some(source) = self.model.kits[kit].source.as_mut() {
@@ -1438,7 +1438,7 @@ R100	tags/c.weapon	tags/d.weapon
         app.model.kits[0].source = Some(LoadedSourceData {
             label: "test".to_owned(),
             source: TagSource::LooseFolder {
-                root: tags.clone(),
+                root: tags,
                 game: None,
                 definitions_root: PathBuf::new(),
             },
@@ -1478,7 +1478,7 @@ R100	tags/c.weapon	tags/d.weapon
         let mut app = test_app();
         kit.install(&mut app);
         let root = kit.root.parent().expect("the kit folder").to_path_buf();
-        app.views[app.model.kits[0].id].git_review.repo_root = Some(root.clone());
+        app.views[app.model.kits[0].id].git_review.repo_root = Some(root);
         app.views[app.model.kits[0].id].git_review.tags_prefix = "tags/".to_owned();
 
         app.open_git_review_file(0, "tags/OBJECTS/RIFLE.weapon", &egui::Context::default());

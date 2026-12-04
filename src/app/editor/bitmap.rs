@@ -8,6 +8,7 @@ use super::bitmap_sprites::{
     selection_rect, selection_summary, split_bitmap_page, tag_sequences,
 };
 use blam_tags::bitmap::BitmapDefinition;
+use std::fmt::Write as _;
 
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_bitmap_tag(
@@ -1060,7 +1061,7 @@ fn draw_bitmap_canvas_and_footer(
                 let (r, g, b, a) = (rgba[0], rgba[1], rgba[2], rgba[3]);
                 let mut text = format!("({px}, {py})  R{r} G{g} B{b} A{a}");
                 if let Some((sequence, sprite)) = hovered {
-                    text.push_str(&format!("  ·  sequence {sequence}, sprite {sprite}"));
+                    let _ = write!(text, "  ·  sequence {sequence}, sprite {sprite}");
                 }
                 let font = egui::FontId::monospace(12.0);
                 let galley = painter.layout_no_wrap(text.clone(), font.clone(), text_dark());
@@ -1535,7 +1536,7 @@ mod tests {
             display_path: BUMP_TAG.to_owned(),
             group_tag: u32::from_be_bytes(*b"bitm"),
             group_name: None,
-            location: crate::core::source::TagEntryLocation::LooseFile(path.clone()),
+            location: crate::core::source::TagEntryLocation::LooseFile(path),
         };
         let mut preview = crate::app::BitmapPreviewState::default();
         let ctx = egui::Context::default();

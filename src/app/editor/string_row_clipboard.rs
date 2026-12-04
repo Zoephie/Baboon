@@ -259,7 +259,9 @@ pub(in crate::app) fn encode(data: &RowData, syntax: &TextSyntax) -> Result<(Str
         text.push_str(&cells.iter().map(|cell| field(cell)).collect::<Vec<_>>().join("\t"));
         text.push_str("\r\n");
         table.push_str("<tr>");
-        for cell in cells { table.push_str(&format!("<td>{}</td>", html_escape(&cell))); }
+        for cell in cells {
+            let _ = write!(table, "<td>{}</td>", html_escape(&cell));
+        }
         table.push_str("</tr>");
     }
     table.push_str("</table>");

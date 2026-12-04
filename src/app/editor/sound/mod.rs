@@ -14,6 +14,7 @@ pub(in crate::app) use mini_player::{draw_sound_mini_player, sound_player_drawin
 pub(super) use player::clip_selection_id;
 pub(in crate::app) use player::forget_closed_players;
 use player::*;
+use std::fmt::Write as _;
 
 /// The `sound_classes` (`sncl`) tag group.
 pub(in crate::app) fn is_sound_classes_group(group_tag: u32) -> bool {
@@ -2228,12 +2229,10 @@ pub(in crate::app) fn draw_sound_player(
                     None => "Choose a folder and extract every permutation".to_owned(),
                 };
                 if missing_count > 0 {
-                    extract_hover.push_str(&format!(
-                        "\n{missing_count} permutation(s) have no {language_name} audio and are skipped"
-                    ));
+                    let _ = write!(extract_hover, "\n{missing_count} permutation(s) have no {language_name} audio and are skipped");
                 }
                 if !format_note.is_empty() {
-                    extract_hover.push_str(&format!("\nFor tool.exe reimport: {format_note}"));
+                    let _ = write!(extract_hover, "\nFor tool.exe reimport: {format_note}");
                 }
                 let extract_label = if localized {
                     format!("Extract All ({language_name})")
@@ -4999,7 +4998,7 @@ mod tests {
             panic!("not an inline permutation");
         };
         let whole = super::audio::decode_inline_chunked(codec, &bytes, &offsets, channels, sample_rate).unwrap();
-        let mut ends = offsets.clone();
+        let mut ends = offsets;
         ends.push(bytes.len());
         let pieces: usize = ends
             .windows(2)

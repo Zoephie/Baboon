@@ -2810,7 +2810,7 @@ mod tests {
         let mut view = sound(1, 2000, |_, _| 1000);
         view.playing = true;
         view.position = 1.6;
-        h.playback = Some(view.clone());
+        h.playback = Some(view);
         h.ctx.data_mut(|data| {
             data.insert_temp(
                 clip_view_id("test"),

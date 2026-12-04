@@ -2,6 +2,7 @@
 //! Keep authoring in Markdown; string examples share the editor's highlighter.
 use super::*;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::fmt::Write as _;
 
 pub(super) fn draw(ui: &mut Ui, source: &str) {
     let mut job = egui::text::LayoutJob::default();
@@ -32,7 +33,10 @@ pub(super) fn draw(ui: &mut Ui, source: &str) {
                 flush(ui, &mut job);
                 let mut prefix = "    ".repeat(lists.len().saturating_sub(1));
                 match lists.last_mut() {
-                    Some(Some(number)) => { prefix.push_str(&format!("{number}. ")); *number += 1; }
+                    Some(Some(number)) => {
+                        let _ = write!(prefix, "{number}. ");
+                        *number += 1;
+                    }
                     _ => prefix.push_str("• "),
                 }
                 append(ui, &mut job, RichText::new(prefix).color(subtle_dark()));

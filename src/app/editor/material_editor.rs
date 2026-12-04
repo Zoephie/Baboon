@@ -695,7 +695,7 @@ fn draw_shader_reference_row(
                         },
                     );
                     // Unlabelled, the row sizes its box to what it has.
-                    draw_foundation_tag_reference_row(ui, &meta, &value, reference.clone(), None, 0, &target.paths[0], &mut edit, 0.0);
+                    draw_foundation_tag_reference_row(ui, &meta, &value, reference, None, 0, &target.paths[0], &mut edit, 0.0);
                     #[cfg(test)]
                     {
                         let right = ui.min_rect().right();

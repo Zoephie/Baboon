@@ -117,7 +117,7 @@ fn ass_version_for(source: Game, target: Game, notes: &mut Vec<String>) -> u32 {
 /// `message`, with `notes` after it.
 fn with_notes(mut message: String, notes: &[String]) -> String {
     if !notes.is_empty() {
-        message.push_str(&format!(" — {}", notes.join("; ")));
+        let _ = write!(message, " — {}", notes.join("; "));
     }
     message
 }
@@ -301,15 +301,15 @@ pub(in crate::app) fn owning_model_skeleton(
     entry: &TagEntry,
 ) -> Option<ModelSkeleton> {
     let reference = entry_reference_path(source, entry)?;
-    if let Ok(model) = load_referenced_tag_from_source(source, &reference, "model", b"hlmt")
+    if let Ok(model) = load_referenced_tag_from_source(source, &reference, "model", *b"hlmt")
         && let Some(skeleton) = model_skeleton(source, &model) {
             return Some(skeleton);
         }
     // No `.model` beside the tag (or it named no usable skeleton) — a render
     // tag at the same path is the next-best owner. Halo CE has no hlmt wrapper
     // and calls that tag `gbxmodel`; later engines call it `render_model`.
-    let render = load_referenced_tag_from_source(source, &reference, "render_model", b"mode")
-        .or_else(|_| load_referenced_tag_from_source(source, &reference, "gbxmodel", b"mod2"))
+    let render = load_referenced_tag_from_source(source, &reference, "render_model", *b"mode")
+        .or_else(|_| load_referenced_tag_from_source(source, &reference, "gbxmodel", *b"mod2"))
         .ok()?;
     Some(ModelSkeleton {
         nodes: render_model_skeleton(&render).ok()?,
@@ -324,7 +324,7 @@ pub(in crate::app) fn model_skeleton(source: &TagSource, model: &TagFile) -> Opt
     let root = model.root();
     if let Some(reference) = tag_ref_path(&root, "render model")
         && let Ok(render) =
-            load_referenced_tag_from_source(source, &reference, "render_model", b"mode")
+            load_referenced_tag_from_source(source, &reference, "render_model", *b"mode")
             && let Ok(nodes) = render_model_skeleton(&render) {
                 return Some(ModelSkeleton {
                     nodes,
@@ -333,7 +333,7 @@ pub(in crate::app) fn model_skeleton(source: &TagSource, model: &TagFile) -> Opt
             }
     let reference = tag_ref_path(&root, "skeleton model")?;
     let skeleton =
-        load_referenced_tag_from_source(source, &reference, "skeleton_model", b"skel").ok()?;
+        load_referenced_tag_from_source(source, &reference, "skeleton_model", *b"skel").ok()?;
     // Deliberately the raw rest pose — see the note in `extract_model_geometry`
     // on why the reorientation is applied after the geometry is placed.
     let nodes = JmsFile::skeleton_rest_pose(&skeleton).ok()?;
@@ -754,7 +754,7 @@ pub(in crate::app) fn extract_model_geometry(
 
     let render_tag = match render_ref.as_deref() {
         Some(reference) => {
-            match load_referenced_tag_from_source(source, reference, "render_model", b"mode") {
+            match load_referenced_tag_from_source(source, reference, "render_model", *b"mode") {
                 Ok(tag) => Some(tag),
                 Err(error) => {
                     skipped.push(format!("render: {error}"));
@@ -816,7 +816,7 @@ pub(in crate::app) fn extract_model_geometry(
     // `skeleton model` holds the same rest pose the render path uses.
     let campaign_evolved_skeleton = match (render_tag.as_ref(), skeleton_ref.as_deref()) {
         (None, Some(reference)) => {
-            match load_referenced_tag_from_source(source, reference, "skeleton_model", b"skel") {
+            match load_referenced_tag_from_source(source, reference, "skeleton_model", *b"skel") {
                 Ok(tag) => Some(tag),
                 Err(error) => {
                     skipped.push(format!("skeleton: {error}"));
@@ -866,7 +866,7 @@ pub(in crate::app) fn extract_model_geometry(
 
     match collision_ref.as_deref() {
         Some(reference) => {
-            match load_referenced_tag_from_source(source, reference, "collision_model", b"coll") {
+            match load_referenced_tag_from_source(source, reference, "collision_model", *b"coll") {
                 Ok(tag) => {
                     let mut jms = collision_jms_for_game(&tag, skeleton)?;
                     if let Some(skel) = campaign_evolved_skeleton.as_ref() {
@@ -891,7 +891,7 @@ pub(in crate::app) fn extract_model_geometry(
 
     match physics_ref.as_deref() {
         Some(reference) => {
-            match load_referenced_tag_from_source(source, reference, "physics_model", b"phmo") {
+            match load_referenced_tag_from_source(source, reference, "physics_model", *b"phmo") {
                 Ok(_) if target == Game::Halo1 => {
                     skipped.push("physics: Halo CE has no physics model".to_owned());
                 }
@@ -925,7 +925,7 @@ pub(in crate::app) fn extract_model_geometry(
         output.display()
     );
     if !skipped.is_empty() {
-        message.push_str(&format!("; skipped {}", skipped.join("; ")));
+        let _ = write!(message, "; skipped {}", skipped.join("; "));
     }
     Ok(with_notes(message, &notes))
 }
@@ -934,9 +934,9 @@ pub(in crate::app) fn load_referenced_tag_from_source(
     source: &TagSource,
     reference: &str,
     extension: &str,
-    group_tag: &[u8; 4],
+    group_tag: [u8; 4],
 ) -> anyhow::Result<TagFile> {
-    let group_tag = u32::from_be_bytes(*group_tag);
+    let group_tag = u32::from_be_bytes(group_tag);
     match source {
         TagSource::LooseFolder { root, .. } => {
             let path = resolve_tag_path(root, reference, extension);
@@ -1013,7 +1013,7 @@ impl blam_tags::extract::TagResolver for SourceResolver<'_> {
         group_ext: &str,
         group_tag: u32,
     ) -> Result<TagFile, blam_tags::extract::ExtractError> {
-        load_referenced_tag_from_source(self.source, reference, group_ext, &group_tag.to_be_bytes())
+        load_referenced_tag_from_source(self.source, reference, group_ext, group_tag.to_be_bytes())
             .map_err(|error| blam_tags::extract::ExtractError::resolve(error.to_string()))
     }
 }
@@ -1050,7 +1050,7 @@ fn animation_graph_owner(source: &TagSource, entry: &TagEntry, jmad: &TagFile) -
         return None;
     }
     let reference = entry_reference_path(source, entry)?;
-    let model = load_referenced_tag_from_source(source, &reference, "model", b"hlmt").ok()?;
+    let model = load_referenced_tag_from_source(source, &reference, "model", *b"hlmt").ok()?;
     let names_this_graph = tag_ref_path(&model.root(), "animation")
         .is_some_and(|r| r.eq_ignore_ascii_case(&reference));
     names_this_graph.then_some(model)
@@ -1112,7 +1112,7 @@ pub(in crate::app) fn extract_animations_for_entry(
         target.jma_version(),
     );
     if summary.skipped > 0 {
-        message.push_str(&format!(" ({} skipped)", summary.skipped));
+        let _ = write!(message, " ({} skipped)", summary.skipped);
     }
     Ok(message)
 }
@@ -1179,7 +1179,7 @@ pub(in crate::app) fn extract_scenario_geometry(
         output.display(),
     );
     if !summary.warnings.is_empty() {
-        message.push_str(&format!(" ({} warning(s))", summary.warnings.len()));
+        let _ = write!(message, " ({} warning(s))", summary.warnings.len());
     }
     if target != Game::of(&tag) {
         message.push_str(" — level geometry is written in this game's own form");
@@ -1754,14 +1754,14 @@ mod tests {
         }
     }
 
-    fn entry_for(root: &Path, rel: &str, group: &[u8; 4]) -> TagEntry {
+    fn entry_for(root: &Path, rel: &str, group: [u8; 4]) -> TagEntry {
         let path = root.join(rel);
         TagEntry {
             key: file_entry_key(&path),
             display_path: rel.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
+            group_tag: u32::from_be_bytes(group),
             group_name: Some(
-                match group {
+                match &group {
                     b"mod2" => "gbxmodel",
                     b"mode" => "render_model",
                     b"vehi" => "vehicle",
@@ -1868,7 +1868,7 @@ mod tests {
         let out = fresh_dir("baboon_extract_target_ce_ce");
         let message = extract_geometry_for_entry(
             &loose_source(&root, "haloce_mcc"),
-            &entry_for(&root, CE_WARTHOG, b"mod2"),
+            &entry_for(&root, CE_WARTHOG, *b"mod2"),
             &out,
             Game::Halo1,
         )
@@ -1890,7 +1890,7 @@ mod tests {
             return;
         };
         let source = loose_source(&root, "haloce_mcc");
-        let entry = entry_for(&root, CE_WARTHOG, b"mod2");
+        let entry = entry_for(&root, CE_WARTHOG, *b"mod2");
         let halo1 = fresh_dir("baboon_extract_target_ce_ce_count");
         extract_geometry_for_entry(&source, &entry, &halo1, Game::Halo1).expect("extract for CE");
         let per_permutation: Vec<(String, Halo1Jms)> =
@@ -1936,7 +1936,7 @@ mod tests {
             return;
         };
         let source = loose_source(&root, "halo2_mcc");
-        let entry = entry_for(&root, H2_ELITE, b"mode");
+        let entry = entry_for(&root, H2_ELITE, *b"mode");
         let own = fresh_dir("baboon_extract_target_h2_h2");
         extract_geometry_for_entry(&source, &entry, &own, Game::Halo2).expect("extract for H2");
         let (modern, version) =
@@ -1995,7 +1995,7 @@ mod tests {
                 let out = fresh_dir(&format!("baboon_extract_target_anim_{game}_{version}"));
                 extract_animations_for_entry(
                     &loose_source(&root, game),
-                    &entry_for(&root, rel, group),
+                    &entry_for(&root, rel, *group),
                     &out,
                     target,
                 )
@@ -2032,7 +2032,7 @@ mod tests {
         let out = fresh_dir("baboon_extract_jmrx");
         extract_animations_for_entry(
             &loose_source(&root, "halo3_mcc"),
-            &entry_for(&root, rel, b"jmad"),
+            &entry_for(&root, rel, *b"jmad"),
             &out,
             Game::Halo3,
         )
@@ -2068,12 +2068,12 @@ mod tests {
     // Skips, saying so, when the tag set is absent: set `BLAM_TEST_HREK` and
     // `BLAM_TEST_H2EK` (see `crate::core::test_kits`).
 
-    fn particle_model_entry(root: &Path, rel: &str, group: &[u8; 4]) -> TagEntry {
+    fn particle_model_entry(root: &Path, rel: &str, group: [u8; 4]) -> TagEntry {
         let path = root.join(rel);
         TagEntry {
             key: file_entry_key(&path),
             display_path: rel.to_owned(),
-            group_tag: u32::from_be_bytes(*group),
+            group_tag: u32::from_be_bytes(group),
             group_name: Some("particle_model".to_owned()),
             location: TagEntryLocation::LooseFile(path),
         }
@@ -2084,7 +2084,7 @@ mod tests {
     #[test]
     fn extracting_a_gen3_particle_model_writes_a_resolvable_jmi() {
         assert!(
-            supports_tag_extract_menu(&crate::app::browser::unnamed_entry_of(b"pmdf")),
+            supports_tag_extract_menu(&crate::app::browser::unnamed_entry_of(*b"pmdf")),
             "the menu item that reaches this action is not drawn",
         );
         let rel = "fx/particles/models/debris/generic_shards/generic_shards.particle_model";
@@ -2097,7 +2097,7 @@ mod tests {
 
         let summary = extract_geometry_for_entry(
             &loose_source(&root, "haloreach_mcc"),
-            &particle_model_entry(&root, rel, b"pmdf"),
+            &particle_model_entry(&root, rel, *b"pmdf"),
             &out,
             blam_tags::game::Game::Halo3,
         )
@@ -2152,7 +2152,7 @@ mod tests {
     #[test]
     fn extracting_a_halo2_particle_model_keeps_its_object_names() {
         assert!(
-            supports_tag_extract_menu(&crate::app::browser::unnamed_entry_of(b"PRTM")),
+            supports_tag_extract_menu(&crate::app::browser::unnamed_entry_of(*b"PRTM")),
             "the menu item that reaches this action is not drawn",
         );
         let rel = "effects/particle_models/urban_debris/urban_debris.particle_model";
@@ -2165,7 +2165,7 @@ mod tests {
 
         let summary = extract_geometry_for_entry(
             &loose_source(&root, "halo2_mcc"),
-            &particle_model_entry(&root, rel, b"PRTM"),
+            &particle_model_entry(&root, rel, *b"PRTM"),
             &out,
             blam_tags::game::Game::Halo2,
         )

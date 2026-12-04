@@ -1256,7 +1256,7 @@ impl Dialog for TagDiffState {
                 state.results = Some(comparison_results(b, &a.tag, &cx.model.kits[diff_kit].names));
                 state.error = None;
             } else if state.source == TagCompareSource::GitHead {
-                if let (Some(_), Some(path), Some(group)) = (a, current_path.clone(), group) {
+                if let (Some(_), Some(path), Some(group)) = (a, current_path, group) {
                     let tags_root = tags_root.to_path_buf();
                     let definitions_root = definitions_root.map(Path::to_path_buf);
                     run_tag_compare_git(cx, state, TagCompareGitSlot::Compare, move || {
@@ -1278,7 +1278,7 @@ impl Dialog for TagDiffState {
                 }
             } else if state.source == TagCompareSource::GitHistory {
                 if let (Some(path), Some(group), Some(revision)) = (
-                    current_path.clone(),
+                    current_path,
                     group,
                     state.git_history.selected.clone(),
                 ) {

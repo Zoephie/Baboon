@@ -94,8 +94,8 @@ fn paste_onto_function(copied: &CopiedFunction, target: &FunctionView) -> Result
     let (function, keeps) = function_for_row(&copied.function, &target.function, target.color_types)?;
     let mut view = target.clone();
     view.function = function;
-    view.input_name = copied.input_name.clone();
-    view.range_name = copied.range_name.clone();
+    view.input_name.clone_from(&copied.input_name);
+    view.range_name.clone_from(&copied.range_name);
     view.time_period_in_seconds = copied.time_period;
     let batch = push_function_edit(paths, &FunctionSnapshot::from_view(target), &view);
     let ops = DeferredOps {
