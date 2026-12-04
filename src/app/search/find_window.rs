@@ -467,13 +467,13 @@ pub(in crate::app) fn draw_tabbed_window_header(
     let mut help_clicked = false;
     if let Some((tooltip, id)) = help {
         let help_rect = egui::Rect::from_center_size(egui::pos2(close_rect.left() - 14.0, background.center().y), Vec2::splat(20.0));
-        let response = ui.interact(help_rect, id, Sense::click()).on_hover_text(tooltip);
+        let response = ui.interact(help_rect, id, Sense::click_and_drag()).on_hover_text(tooltip);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
         paint_button_icon_at(ui, ButtonIcon::About, help_rect.shrink(2.0),
             if response.hovered() { text_dark() } else { subtle_dark() });
         help_clicked = response.clicked();
     }
-    let close = ui.interact(close_rect, ui.scope_id().with("window_header_close"), Sense::click()).on_hover_text("Close window");
+    let close = ui.interact(close_rect, ui.scope_id().with("window_header_close"), Sense::click_and_drag()).on_hover_text("Close window");
     let cross = close_rect.shrink(5.0);
     let stroke = Stroke::new(1.5_f32, ui.style().interact(&close).fg_stroke.color);
     painter.line_segment([cross.left_top(), cross.right_bottom()], stroke);
@@ -642,6 +642,11 @@ fn draw_icon_window_header_impl(
         text_dark(),
     );
 
+    // The header's buttons sense drags as well as clicks. The whole band is the
+    // window's move handle, and egui hands a drag to the drag-sensing widget
+    // under the press: a button that only clicked gave a press-and-drag on Close
+    // to the window, which moved, and the click was lost. (The same in
+    // `draw_tabbed_window_header`; its tabs stay part of the handle.)
     if let Some(open) = open {
         let close_rect = egui::Rect::from_center_size(
             egui::pos2(rect.right() - 10.0, background.center().y),
@@ -651,7 +656,7 @@ fn draw_icon_window_header_impl(
             .interact(
                 close_rect,
                 ui.scope_id().with("window_header_close"),
-                Sense::click(),
+                Sense::click_and_drag(),
             )
             .on_hover_text(format!("Close {title}"));
         let cross = close_rect.shrink(5.0);
@@ -668,7 +673,7 @@ fn draw_icon_window_header_impl(
             Vec2::splat(22.0),
         );
         let response = ui
-            .interact(toggle_rect, ui.scope_id().with("window_header_toggle"), Sense::click())
+            .interact(toggle_rect, ui.scope_id().with("window_header_toggle"), Sense::click_and_drag())
             .on_hover_text(tooltip);
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, *on, tooltip));
         if *on {
@@ -687,7 +692,7 @@ fn draw_icon_window_header_impl(
         egui::pos2(help_x, background.center().y),
         Vec2::splat(20.0),
     );
-    let response = ui.interact(help_rect, id, Sense::click()).on_hover_text(tooltip);
+    let response = ui.interact(help_rect, id, Sense::click_and_drag()).on_hover_text(tooltip);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
     paint_button_icon_at(ui, ButtonIcon::About, help_rect.shrink(2.0),
         if response.hovered() { text_dark() } else { subtle_dark() });
@@ -769,6 +774,18 @@ mod tests {
 
         let header = drag(&mut frame, start.left_top() + Vec2::new(40.0, 12.0));
         assert_eq!(header.min, start.min + Vec2::new(150.0, 80.0), "a drag on the header moves it");
+
+        // A press on the header's Close button belongs to the button: dragging
+        // off it leaves the window where it is, rather than moving it and losing
+        // the click. The button sits 10 points in from the header's right edge,
+        // inside the window's margin, on the band's centre line.
+        let margin = ctx.global_style().spacing.window_margin;
+        let close = egui::pos2(
+            header.right() - f32::from(margin.right) - 10.0,
+            header.top() + f32::from(margin.top) + 10.0,
+        );
+        let off_close = drag(&mut frame, close);
+        assert_eq!(off_close.min, header.min, "a drag that started on Close moved the window");
     }
 
     #[test]
