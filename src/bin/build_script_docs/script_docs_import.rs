@@ -256,24 +256,31 @@ fn c_style_calls(text: &str) -> Vec<(usize, usize, &str)> {
                 index += 1;
             }
             let name = &text[start..index];
-            // The parenthesis has to follow the name immediately. That is not
-            // stylistic nitpicking: it is the difference between a C call and a
-            // Lisp form head, and these files hold both by game — Campaign
-            // Evolved, Halo 2, Halo 3, ODST and Reach scripts are Lisp, where
-            // `(if (= x 0))` puts a space between the head and its argument
-            // list. Walking that whitespace made every Lisp head taking a
-            // compound first argument look like a call: `if`, `and`, `begin`.
-            // `matching_paren` then closed on the first argument, so the row
-            // stored `if (= mission_start 0)` and discarded the rest of the
-            // form — 606 of the shipped database's 5,375 examples.
+            // A C call and a Lisp form head look alike once a space is allowed
+            // before the parenthesis, and these files hold both by game:
+            // Campaign Evolved, Halo 2, Halo 3, ODST and Reach scripts are Lisp,
+            // where `(if (= x 0))` puts a space between the head and its first
+            // argument; Halo 4 and Halo 2 Anniversary scripts are C-style, and
+            // write `sleep (1);` and `ai_disregard (players(), TRUE)` as often as
+            // `name(`. What tells them apart is the head's own parenthesis: a Lisp
+            // head is the first thing inside one, a C call never is.
             //
-            // The genuine C-style calls in Halo 4 and Halo 2 Anniversary are
-            // written `name(`, which is why this rule keeps those 743 real
-            // examples and drops all 606 false ones, including the ones nested
-            // inside a Lisp form — which a rule keyed on what *precedes* the
-            // name would have thrown out with the rest.
-            if index < bytes.len() && bytes[index] == b'(' {
-                calls.push((start, index, name));
+            // So `name(` is a call wherever it is -- which keeps the C calls
+            // nested inside a Lisp form, `(if (IsMultiplayer()) ...)`, that a rule
+            // keyed on the preceding `(` alone would drop -- and `name (` is a call
+            // unless the name opens a form. Walking whitespace unconditionally
+            // stored every Lisp head with a compound first argument as a truncated
+            // "example" (606 shipped rows); refusing all whitespace dropped the
+            // genuine spaced C calls (at least 115 shipped rows: the ones with a
+            // comma, which no Lisp form has).
+            let mut paren = index;
+            while paren < bytes.len() && matches!(bytes[paren], b' ' | b'\t') {
+                paren += 1;
+            }
+            let spaced = paren > index;
+            let opens_form = text[..start].trim_end().ends_with('(');
+            if paren < bytes.len() && bytes[paren] == b'(' && (!spaced || !opens_form) {
+                calls.push((start, paren, name));
             }
         } else {
             index += 1;
@@ -556,7 +563,25 @@ mod tests {
         assert!(names(r#"(if (= mission_start 0) (print "go"))"#).is_empty());
         assert!(names(r#"(begin (vehicle_unload squad))"#).is_empty());
         assert!(names(r#"(and (vehicle_test_seat_list v) (> x 0))"#).is_empty());
-        assert!(names("sleep (1);").is_empty());
+    }
+
+    /// A C call written with a space before its parenthesis is still a call --
+    /// Halo 4 and Halo 2 Anniversary scripts do it all the time -- unless the name
+    /// is the head of a Lisp form.
+    #[test]
+    fn a_c_call_with_a_space_is_still_a_call() {
+        let names = |text: &str| {
+            c_style_calls(text)
+                .into_iter()
+                .map(|(_, _, name)| name.to_owned())
+                .collect::<Vec<String>>()
+        };
+        assert_eq!(names("sleep (1);"), ["sleep"]);
+        assert_eq!(names("\tai_disregard (players() , TRUE);"), ["ai_disregard", "players"]);
+        assert_eq!(names("x = f (a, b);"), ["f"]);
+        // The same spelling at the head of a form is Lisp.
+        assert!(names("(ai_disregard (ai_actors squad/marines) true)").is_empty());
+        assert!(names("(sleep (random_range 30 60))").is_empty());
     }
 
     /// A real call inside a Lisp form is still found. The rule keys on the
