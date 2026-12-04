@@ -113,9 +113,11 @@ fn is_find_word_char(ch: char) -> bool {
 /// those matches the query. None of it depends on the element being visited,
 /// and a scenario repeats a few thousand definitions across millions of
 /// fields, so a walk builds each plan once and reuses it for every instance.
-pub(in crate::app) struct FindStructPlan<'a> {
+pub(in crate::app) struct FindStructPlan {
     pub(in crate::app) fields: Vec<FindFieldPlan>,
-    pub(in crate::app) entries: &'a [DefEntry],
+    /// The struct's documentation entries, copied once when the plan is made,
+    /// so a plan outlives the walk that made it (a sliced Find keeps them).
+    pub(in crate::app) entries: std::rc::Rc<[DefEntry]>,
     /// Documentation entries rendered after the last field.
     pub(in crate::app) trailing_docs: std::ops::Range<usize>,
     /// Per documentation entry: whether its cleaned title / body match.
@@ -199,8 +201,11 @@ pub(in crate::app) struct FindPlans<'a> {
     query: &'a str,
     match_case: bool,
     whole_word: bool,
-    by_definition: HashMap<usize, std::rc::Rc<FindStructPlan<'a>>>,
+    by_definition: FindPlanCache,
 }
+
+/// Struct plans by definition index, for one tag and one query.
+pub(in crate::app) type FindPlanCache = HashMap<usize, std::rc::Rc<FindStructPlan>>;
 
 impl<'a> FindPlans<'a> {
     pub(in crate::app) fn new(
@@ -222,7 +227,18 @@ impl<'a> FindPlans<'a> {
         find_text_has_match(text, self.query, self.match_case, self.whole_word)
     }
 
-    pub(in crate::app) fn plan(&mut self, tag_struct: &TagStruct<'_>) -> std::rc::Rc<FindStructPlan<'a>> {
+    /// Start from plans an earlier walk of the same tag and query made.
+    pub(in crate::app) fn with_cache(mut self, cache: FindPlanCache) -> Self {
+        self.by_definition = cache;
+        self
+    }
+
+    /// The plans made, for a later walk of the same tag and query.
+    pub(in crate::app) fn into_cache(self) -> FindPlanCache {
+        self.by_definition
+    }
+
+    pub(in crate::app) fn plan(&mut self, tag_struct: &TagStruct<'_>) -> std::rc::Rc<FindStructPlan> {
         let index = tag_struct.definition().index();
         if let Some(plan) = self.by_definition.get(&index) {
             return plan.clone();
@@ -232,14 +248,15 @@ impl<'a> FindPlans<'a> {
         plan
     }
 
-    fn build(&self, tag_struct: &TagStruct<'_>) -> FindStructPlan<'a> {
-        let entries: &'a [DefEntry] = self
+    fn build(&self, tag_struct: &TagStruct<'_>) -> FindStructPlan {
+        let entries: std::rc::Rc<[DefEntry]> = self
             .docs
             .map(|docs| docs.entries_for_struct(tag_struct))
-            .unwrap_or(&[]);
+            .unwrap_or(&[])
+            .into();
         let mut doc_title_matches = Vec::with_capacity(entries.len());
         let mut doc_body_matches = Vec::with_capacity(entries.len());
-        for entry in entries {
+        for entry in entries.iter() {
             let (title, body) = match entry {
                 DefEntry::Explanation { title, body } => (
                     self.matches(&clean_field_name(title)),
@@ -300,8 +317,8 @@ impl<'a> FindPlans<'a> {
             .collect();
         FindStructPlan {
             fields,
-            entries,
             trailing_docs: doc_cursor..entries.len(),
+            entries,
             doc_title_matches,
             doc_body_matches,
         }
@@ -322,7 +339,7 @@ pub(in crate::app) fn collect_find_occurrences(
 ) -> Vec<FindOccurrence> {
     let mut out = Vec::new();
     let search = FindSearch { query, look_in, match_case, whole_word, expert_mode, limit: None };
-    collect_find_occurrences_slice(tag, tag_key, names, docs, &search, &mut FindCursor::default(), None, &mut out);
+    collect_find_occurrences_slice(tag, tag_key, names, docs, &search, &mut FindCursor::default(), &mut FindPlanCache::new(), None, &mut out);
     out
 }
 
@@ -357,13 +374,18 @@ pub(in crate::app) fn collect_find_occurrences_slice(
     docs: Option<&DefDocs>,
     search: &FindSearch<'_>,
     cursor: &mut FindCursor,
+    plans: &mut FindPlanCache,
     deadline: Option<std::time::Instant>,
     out: &mut Vec<FindOccurrence>,
 ) -> bool {
+    // The struct plans an earlier slice of this tag made: each is a name parse
+    // and three matcher runs per field, made once per definition per run
+    // rather than again every slice.
     let mut walk = FindWalk {
         tag_key,
         names,
-        plans: FindPlans::new(docs, search.query, search.match_case, search.whole_word),
+        plans: FindPlans::new(docs, search.query, search.match_case, search.whole_word)
+            .with_cache(std::mem::take(plans)),
         query: search.query,
         look_in: search.look_in,
         match_case: search.match_case,
@@ -375,13 +397,15 @@ pub(in crate::app) fn collect_find_occurrences_slice(
         limit: search.limit,
     };
     walk.deadline = deadline;
-    match walk.collect_struct_from(tag.root(), true, &cursor.0) {
+    let finished = match walk.collect_struct_from(tag.root(), true, &cursor.0) {
         Some(stop) => {
             cursor.0 = stop;
             false
         }
         None => true,
-    }
+    };
+    *plans = walk.plans.into_cache();
+    finished
 }
 
 /// One occurrence walk. `path` is the renderer path of the node being
@@ -452,7 +476,7 @@ impl FindWalk<'_> {
     /// cursor inside it.
     fn collect_field(
         &mut self,
-        plan: &FindStructPlan<'_>,
+        plan: &FindStructPlan,
         field_plan: &FindFieldPlan,
         field: TagField<'_>,
         following_inherited_chain: bool,
@@ -550,7 +574,7 @@ impl FindWalk<'_> {
     }
 
     /// Injected documentation rows, addressed like `documentation_path`.
-    fn documentation(&mut self, plan: &FindStructPlan<'_>, range: std::ops::Range<usize>) {
+    fn documentation(&mut self, plan: &FindStructPlan, range: std::ops::Range<usize>) {
         if !self.look_in.includes_blocks() {
             return;
         }
@@ -600,6 +624,9 @@ const FIND_KEY_QUERY: char = '\u{1e}';
 /// it keeps for one: enough to go back over a few typed letters.
 const FIND_RECENT_SEARCHES: usize = 8;
 const FIND_RECENT_MATCHES: usize = 100_000;
+/// The most matches the recent searches hold between them; the oldest go first.
+/// Eight full searches were up to 800,000 matches held while Find was open.
+const FIND_RECENT_TOTAL_MATCHES: usize = 200_000;
 
 /// The most matches a search while typing keeps. A letter or two in a large
 /// tag matches hundreds of thousands of fields; stepping through the
@@ -619,7 +646,7 @@ fn recall_find_results(
     find: &mut FindDialogState,
     key: &str,
     limit: Option<usize>,
-) -> Option<(Vec<FindOccurrence>, bool)> {
+) -> Option<(std::sync::Arc<Vec<FindOccurrence>>, bool)> {
     let (base, query) = key.split_once(FIND_KEY_QUERY)?;
     if let Some(index) = find
         .recent
@@ -654,6 +681,7 @@ fn recall_find_results(
     if let Some(limit) = limit.filter(|_| capped) {
         occurrences.truncate(limit);
     }
+    let occurrences = std::sync::Arc::new(occurrences);
     remember_find_results(find, key, &occurrences, !capped);
     Some((occurrences, capped))
 }
@@ -661,7 +689,7 @@ fn recall_find_results(
 fn remember_find_results(
     find: &mut FindDialogState,
     key: &str,
-    occurrences: &[FindOccurrence],
+    occurrences: &std::sync::Arc<Vec<FindOccurrence>>,
     complete: bool,
 ) {
     find.recent.retain(|recent| recent.key != key);
@@ -671,7 +699,12 @@ fn remember_find_results(
     if find.recent.len() >= FIND_RECENT_SEARCHES {
         find.recent.remove(0);
     }
-    find.recent.push(FindRecent { key: key.to_owned(), occurrences: occurrences.to_vec(), complete });
+    // Held, not copied: the results shown share this list.
+    find.recent.push(FindRecent { key: key.to_owned(), occurrences: occurrences.clone(), complete });
+    let mut held: usize = find.recent.iter().map(|recent| recent.occurrences.len()).sum();
+    while held > FIND_RECENT_TOTAL_MATCHES && find.recent.len() > 1 {
+        held -= find.recent.remove(0).occurrences.len();
+    }
 }
 
 /// The matches of `query` within the texts `wider` matched, in order. One
@@ -840,7 +873,7 @@ impl Baboon {
             // found: no walk needed.
             if let Some((occurrences, capped)) = recall_find_results(&mut self.search.find, &key, limit) {
                 self.search.find.run = None;
-                *self.search.find.occurrences = occurrences;
+                self.search.find.occurrences.set(occurrences);
                 self.search.find.capped = capped;
                 return true;
             }
@@ -861,6 +894,7 @@ impl Baboon {
                 tags,
                 tag: 0,
                 cursor: FindCursor::default(),
+                plans: FindPlanCache::new(),
                 slices: 0,
                 occurrences: Vec::new(),
             });
@@ -900,6 +934,7 @@ impl Baboon {
                     docs.as_deref(),
                     &search,
                     &mut run.cursor,
+                    &mut run.plans,
                     Some(deadline),
                     &mut run.occurrences,
                 ),
@@ -918,10 +953,13 @@ impl Baboon {
             }
             run.tag += 1;
             run.cursor = FindCursor::default();
+            // A plan is for one tag's definitions.
+            run.plans.clear();
         }
         self.search.find.slow_search = run.slices > 1;
-        remember_find_results(&mut self.search.find, &run.key, &run.occurrences, !capped);
-        *self.search.find.occurrences = run.occurrences;
+        let occurrences = std::sync::Arc::new(run.occurrences);
+        remember_find_results(&mut self.search.find, &run.key, &occurrences, !capped);
+        self.search.find.occurrences.set(occurrences);
         self.search.find.capped = capped;
         true
     }
@@ -1886,12 +1924,14 @@ mod tests {
             assert!(whole.len() > 100, "{query}: the fixture has matches to find ({})", whole.len());
             let search = FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None };
             let mut cursor = FindCursor::default();
+            let mut plans = FindPlanCache::new();
             let mut sliced = Vec::new();
             let mut slices = 0;
             while !collect_find_occurrences_slice(
-                &tag, "k", &names, Some(&docs), &search, &mut cursor,
+                &tag, "k", &names, Some(&docs), &search, &mut cursor, &mut plans,
                 Some(std::time::Instant::now()), &mut sliced,
             ) {
+                assert!(!plans.is_empty() || slices == 0, "a slice kept the plans it made");
                 slices += 1;
                 assert!(slices < 1_000_000, "the walk moves forward");
             }
@@ -2047,10 +2087,10 @@ mod tests {
         let key = |base: &str, query: &str| format!("{base}{FIND_KEY_QUERY}{query}");
         let mut find = FindDialogState::default();
         let recall = |find: &mut FindDialogState, base: &str, query: &str, limit: Option<usize>| {
-            recall_find_results(find, &key(base, query), limit)
+            recall_find_results(find, &key(base, query), limit).map(|(hits, capped)| (hits.to_vec(), capped))
         };
         assert_eq!(recall(&mut find, "a", "ri", None), None);
-        remember_find_results(&mut find, &key("a", "ri"), &[hit("rifle rig", 0, 2), hit("rifle rig", 6, 8)], true);
+        remember_find_results(&mut find, &key("a", "ri"), &std::sync::Arc::new(vec![hit("rifle rig", 0, 2), hit("rifle rig", 6, 8)]), true);
         assert_eq!(recall(&mut find, "a", "ri", None).map(|(hits, capped)| (hits.len(), capped)), Some((2, false)));
         assert_eq!(recall(&mut find, "a", "RIF", None), Some((vec![hit("rifle rig", 0, 3)], false)));
         assert_eq!(recall(&mut find, "b", "rif", None), None, "another tag");
@@ -2058,7 +2098,7 @@ mod tests {
         // Every match answers a search with a limit too.
         assert_eq!(recall(&mut find, "a", "ri", Some(1)).map(|(hits, capped)| (hits.len(), capped)), Some((2, false)));
         let mut find = FindDialogState::default();
-        remember_find_results(&mut find, &key("a", "i"), &[hit("rifle rig", 1, 2), hit("rifle rig", 7, 8)], true);
+        remember_find_results(&mut find, &key("a", "i"), &std::sync::Arc::new(vec![hit("rifle rig", 1, 2), hit("rifle rig", 7, 8)]), true);
         assert_eq!(recall(&mut find, "a", "ri", Some(1)), Some((vec![hit("rifle rig", 0, 2)], true)));
         // Results cut short answer only another search with a limit, and
         // aren't narrowed: matches past the limit are missing from them.
@@ -2070,19 +2110,46 @@ mod tests {
         );
         assert_eq!(recall(&mut find, "a", "rif", Some(1)), Some((vec![hit("rifle rig", 0, 3)], false)), "from the whole \"i\"");
         let mut find = FindDialogState::default();
-        remember_find_results(&mut find, &key("a", "i"), &[hit("rifle rig", 1, 2)], false);
+        remember_find_results(&mut find, &key("a", "i"), &std::sync::Arc::new(vec![hit("rifle rig", 1, 2)]), false);
         assert_eq!(recall(&mut find, "a", "rig", Some(5)), None);
         find.match_case = true;
-        remember_find_results(&mut find, &key("a", "RI"), &[], true);
+        remember_find_results(&mut find, &key("a", "RI"), &std::sync::Arc::new(vec![]), true);
         assert_eq!(recall(&mut find, "a", "RIFL", None), Some((Vec::new(), false)));
         assert_eq!(recall(&mut find, "a", "rif", None), None, "Match Case: \"rif\" doesn't hold \"RI\"");
         find.whole_word = true;
         assert_eq!(recall(&mut find, "a", "rifle", None), None);
         for index in 0..FIND_RECENT_SEARCHES {
-            remember_find_results(&mut find, &key("c", &index.to_string()), &[], true);
+            remember_find_results(&mut find, &key("c", &index.to_string()), &std::sync::Arc::new(Vec::new()), true);
         }
         assert_eq!(find.recent.len(), FIND_RECENT_SEARCHES);
         assert!(find.recent.iter().all(|recent| recent.key.starts_with('c')), "the oldest go first");
+    }
+
+    /// A remembered search holds the list it was given, not a copy, and its
+    /// recall hands that same list back; the searches held keep to a total.
+    #[test]
+    fn remembered_results_are_shared_and_kept_to_a_total() {
+        let hit = FindOccurrence {
+            tag_key: "t".to_owned(),
+            field_path: "f".to_owned(),
+            kind: FindTargetKind::Value,
+            text: "rifle".into(),
+            range: 0..1,
+        };
+        let key = |name: &str| format!("a{FIND_KEY_QUERY}{name}");
+        let mut find = FindDialogState::default();
+        let found = std::sync::Arc::new(vec![hit.clone(); 3]);
+        remember_find_results(&mut find, &key("r"), &found, true);
+        let (recalled, _) = recall_find_results(&mut find, &key("r"), None).expect("recalled");
+        assert!(std::sync::Arc::ptr_eq(&found, &recalled), "the recall copied the list");
+
+        let many = FIND_RECENT_TOTAL_MATCHES / 2 - 1;
+        for name in ["x", "y", "z"] {
+            remember_find_results(&mut find, &key(name), &std::sync::Arc::new(vec![hit.clone(); many]), true);
+        }
+        let held: usize = find.recent.iter().map(|recent| recent.occurrences.len()).sum();
+        assert!(held <= FIND_RECENT_TOTAL_MATCHES, "{held} matches held");
+        assert!(find.recent.iter().all(|recent| recent.key != key("r") && recent.key != key("x")), "the oldest go first");
     }
 
     #[test]
