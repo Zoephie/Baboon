@@ -27,7 +27,7 @@ enum Row<'a> {
     /// (`variants › permutations`).
     Group {
         group: &'a DiffGroup,
-        label: String,
+        label: &'a str,
     },
     Entry {
         entry: &'a DiffEntry,
@@ -63,30 +63,69 @@ fn field_height(field: &DiffField) -> f32 {
     }
 }
 
-/// Hand each row shown, in order, to `visit`, until it returns false (then
-/// false). `trail` is the heading the nodes sit under, for naming the
-/// headings inside their entries.
-fn flatten<'a>(
-    nodes: &'a [DiffNode],
+/// One shown row, as the layout keeps it: where its node sits in the tree (a
+/// child index per level) and what the walk decided about it. A group's label
+/// (`variants › permutations`) is built here, once, not on every frame.
+#[derive(Clone)]
+struct RowRef {
+    path: Box<[u32]>,
+    side: Option<DiffSide>,
+    toggle: Option<bool>,
+    lone: bool,
+    label: Option<std::sync::Arc<str>>,
+}
+
+/// The node `path` leads to from `nodes`.
+fn node_at<'a>(nodes: &'a [DiffNode], path: &[u32]) -> Option<&'a DiffNode> {
+    let (&first, rest) = path.split_first()?;
+    let node = nodes.get(first as usize)?;
+    if rest.is_empty() {
+        return Some(node);
+    }
+    match node {
+        DiffNode::Group(group) => node_at(&group.children, rest),
+        DiffNode::Entry(entry) => node_at(&entry.children, rest),
+        DiffNode::Field(_) => None,
+    }
+}
+
+impl RowRef {
+    /// The row this names in `tree`.
+    fn row<'a>(&'a self, tree: &'a DiffTree) -> Option<Row<'a>> {
+        Some(match node_at(&tree.nodes, &self.path)? {
+            DiffNode::Group(group) => Row::Group { group, label: self.label.as_deref().unwrap_or(&group.label) },
+            DiffNode::Entry(entry) => Row::Entry { entry, side: self.side, toggle: self.toggle, lone: self.lone },
+            DiffNode::Field(field) => Row::Field { field },
+        })
+    }
+}
+
+/// Every row shown, in order. `trail` is the heading the nodes sit under, for
+/// naming the headings inside their entries; `path` is where `nodes` sit.
+fn flatten(
+    nodes: &[DiffNode],
     side: Option<DiffSide>,
     trail: &str,
     view: &DiffViewState,
-    visit: &mut dyn FnMut(Row<'a>) -> bool,
-) -> bool {
+    path: &mut Vec<u32>,
+    rows: &mut Vec<(RowRef, f32)>,
+) {
     let lone = super::is_lone(nodes);
-    for node in nodes {
+    for (index, node) in nodes.iter().enumerate() {
+        path.push(index as u32);
+        let mut push = |row: Row<'_>, side, toggle, lone, label| {
+            let height = row.height();
+            rows.push((RowRef { path: path.as_slice().into(), side, toggle, lone, label }, height));
+        };
         match node {
             DiffNode::Group(group) => {
-                let label = if trail.is_empty() {
-                    group.label.clone()
+                let label: std::sync::Arc<str> = if trail.is_empty() {
+                    group.label.as_str().into()
                 } else {
-                    format!("{trail} › {}", group.label)
+                    format!("{trail} › {}", group.label).into()
                 };
-                if !visit(Row::Group { group, label: label.clone() })
-                    || !flatten(&group.children, side, &label, view, visit)
-                {
-                    return false;
-                }
+                push(Row::Group { group, label: &label }, None, None, false, Some(label.clone()));
+                flatten(&group.children, side, &label, view, path, rows);
             }
             DiffNode::Entry(entry) => match (side, entry.only_side()) {
                 // An added or removed entry, or one in the blocks of an
@@ -96,44 +135,31 @@ fn flatten<'a>(
                     let only = side.or(entry.only_side());
                     let lone = side.is_some() && lone;
                     let open = view.is_open(entry.id, lone);
-                    if !visit(Row::Entry {
-                        entry,
-                        side: only,
-                        toggle: Some(open),
-                        lone,
-                    }) || (open && !flatten(&entry.children, only, trail, view, visit))
-                    {
-                        return false;
+                    push(Row::Entry { entry, side: only, toggle: Some(open), lone }, only, Some(open), lone, None);
+                    if open {
+                        flatten(&entry.children, only, trail, view, path, rows);
                     }
                 }
                 (None, None) => {
-                    if !visit(Row::Entry {
-                        entry,
-                        side: None,
-                        toggle: None,
-                        lone: false,
-                    }) || !flatten(&entry.children, None, trail, view, visit)
-                    {
-                        return false;
-                    }
+                    push(Row::Entry { entry, side: None, toggle: None, lone: false }, None, None, false, None);
+                    flatten(&entry.children, None, trail, view, path, rows);
                 }
             },
-            DiffNode::Field(field) => {
-                if !visit(Row::Field { field }) {
-                    return false;
-                }
-            }
+            DiffNode::Field(field) => push(Row::Field { field }, None, None, false, None),
         }
+        path.pop();
     }
-    true
 }
 
-/// Where each shown row ends, from the top: worked out again only when the
-/// comparison, its way round or its open entries change, not every frame.
+/// The shown rows and where each ends, from the top: worked out again only
+/// when the comparison, its way round or its open entries change, not every
+/// frame. The draw then indexes the rows in view and stops at the bottom,
+/// rather than walking the tree from the top.
 #[derive(Clone, Default)]
 struct RowLayout {
     key: (u64, bool, usize, usize, u64, u64),
     bottoms: std::sync::Arc<Vec<f32>>,
+    rows: std::sync::Arc<Vec<RowRef>>,
 }
 
 /// What the rows' layout depends on: the comparison, which way round, and
@@ -150,22 +176,25 @@ fn row_layout_key(tree: &DiffTree, view: &DiffViewState) -> (u64, bool, usize, u
     )
 }
 
-fn row_bottoms(tree: &DiffTree, view: &DiffViewState, id: egui::Id, ctx: &egui::Context) -> std::sync::Arc<Vec<f32>> {
+fn row_layout(tree: &DiffTree, view: &DiffViewState, id: egui::Id, ctx: &egui::Context) -> RowLayout {
     let key = row_layout_key(tree, view);
     let cached = ctx.data(|data| data.get_temp::<RowLayout>(id));
     if let Some(layout) = cached.filter(|layout| layout.key == key) {
-        return layout.bottoms;
+        return layout;
     }
-    let mut bottoms = Vec::new();
+    let mut found = Vec::new();
+    flatten(&tree.nodes, None, "", view, &mut Vec::new(), &mut found);
     let mut total = 0.0;
-    flatten(&tree.nodes, None, "", view, &mut |row| {
-        total += row.height() + 1.0;
+    let mut bottoms = Vec::with_capacity(found.len());
+    let mut rows = Vec::with_capacity(found.len());
+    for (row, height) in found {
+        total += height + 1.0;
         bottoms.push(total);
-        true
-    });
-    let bottoms = std::sync::Arc::new(bottoms);
-    ctx.data_mut(|data| data.insert_temp(id, RowLayout { key, bottoms: bottoms.clone() }));
-    bottoms
+        rows.push(row);
+    }
+    let layout = RowLayout { key, bottoms: std::sync::Arc::new(bottoms), rows: std::sync::Arc::new(rows) };
+    ctx.data_mut(|data| data.insert_temp(id, layout.clone()));
+    layout
 }
 
 /// Where the three columns sit across a row.
@@ -844,7 +873,8 @@ pub(in crate::app) fn draw_diff(
     let (header, _) = claim(ui, HEADER_HEIGHT);
     Painting { ui, game, id }.header(header, left, right);
 
-    let bottoms = row_bottoms(tree, view, id.with("row_layout"), ui.ctx());
+    let layout = row_layout(tree, view, id.with("row_layout"), ui.ctx());
+    let bottoms = &layout.bottoms;
     let total = bottoms.last().copied().unwrap_or(0.0);
     let notice = tree.whole_tag.map(|side| match side {
         DiffSide::After => format!("A new tag, only in {right}: everything in it is listed."),
@@ -881,23 +911,20 @@ pub(in crate::app) fn draw_diff(
         // starting in it: rows' bottoms only grow. Only those are drawn,
         // and the walk stops after the last.
         let first = bottoms.partition_point(|bottom| area.top() + bottom - 1.0 < visible.top());
-        let mut index = 0;
-        flatten(&tree.nodes, None, "", view, &mut |row| {
-            let at = index;
-            index += 1;
-            if at < first {
-                return true;
-            }
+        for (at, cached) in layout.rows.iter().enumerate().skip(first) {
             let top = area.top() + if at == 0 { 0.0 } else { bottoms[at - 1] };
             if top > visible.bottom() {
-                return false;
+                break;
             }
+            let Some(row) = cached.row(tree) else {
+                continue;
+            };
             let rect = egui::Rect::from_min_size(
                 egui::pos2(area.left(), top),
                 Vec2::new(width, row.height()),
             );
             match row {
-                Row::Group { group, label } => painting.group(rect, group, &label, at),
+                Row::Group { group, label } => painting.group(rect, group, label, at),
                 Row::Entry {
                     entry,
                     side,
@@ -910,10 +937,59 @@ pub(in crate::app) fn draw_diff(
                 }
                 Row::Field { field } => painting.field(rect, field, at),
             }
-            true
-        });
+        }
     });
     if let Some((id, lone)) = toggled {
         view.toggle(id, lone);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(label: &str) -> DiffNode {
+        DiffNode::Field(DiffField {
+            label: label.to_owned(),
+            before: Some(DiffValue::Text("1".to_owned())),
+            after: Some(DiffValue::Text("2".to_owned())),
+            flags: Vec::new(),
+        })
+    }
+
+    fn group(label: &str, children: Vec<DiffNode>) -> DiffNode {
+        DiffNode::Group(DiffGroup { label: label.to_owned(), counts: None, children })
+    }
+
+    /// The layout keeps the rows themselves, not only their heights: each
+    /// resolves to its node, a heading inside another is named after both,
+    /// and the same comparison and view hand back the same rows, so a frame
+    /// indexes them rather than walking the tree again.
+    #[test]
+    fn the_row_layout_keeps_each_row_and_reuses_them() {
+        let tree = DiffTree {
+            nodes: vec![
+                group("variants", vec![field("name"), group("permutations", vec![field("scale")])]),
+                field("flags"),
+            ],
+            ..Default::default()
+        };
+        let view = DiffViewState::default();
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("layout");
+        let layout = row_layout(&tree, &view, id, &ctx);
+        let shown: Vec<String> = layout
+            .rows
+            .iter()
+            .map(|cached| match cached.row(&tree).expect("each row resolves") {
+                Row::Group { label, .. } => format!("# {label}"),
+                Row::Field { field } => field.label.clone(),
+                Row::Entry { .. } => "entry".to_owned(),
+            })
+            .collect();
+        assert_eq!(shown, ["# variants", "name", "# variants › permutations", "scale", "flags"]);
+        assert_eq!(layout.bottoms.len(), layout.rows.len());
+        let again = row_layout(&tree, &view, id, &ctx);
+        assert!(std::sync::Arc::ptr_eq(&layout.rows, &again.rows), "the rows were walked again");
     }
 }
