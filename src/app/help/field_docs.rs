@@ -55,12 +55,11 @@ pub(in crate::app) enum SectionTint {
 /// A section marker's title and tint from its schema name: the colour after
 /// `|`, and the `$$$` that object tags put around their titles, come off.
 fn section_title_and_tint(name: &str) -> (String, SectionTint) {
-    let (title, colour) = match name.rsplit_once('|') {
-        Some((title, colour)) if colour.len() == 6 && u32::from_str_radix(colour, 16).is_ok() => {
-            (title, u32::from_str_radix(colour, 16).ok())
-        }
-        _ => (name, None),
-    };
+    let colour = name.rsplit_once('|').and_then(|(title, colour)| {
+        let rgb = u32::from_str_radix(colour, 16).ok().filter(|_| colour.len() == 6)?;
+        Some((title, rgb))
+    });
+    let (title, colour) = colour.map_or((name, None), |(title, rgb)| (title, Some(rgb)));
     let green = colour.is_some_and(|rgb| {
         let (r, g, b) = ((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
         g > r + 8 && g > b + 8
@@ -634,7 +633,10 @@ mod tests {
         ]}}}"#;
         let docs = parse_def_docs(json);
         let entries = docs.entries_for(parse_guid_hex("4015cede9c496f80bcd3fc8804062596").unwrap(), "s");
-        assert!(matches!(&entries[0], DefEntry::SectionStart { title, tint: SectionTint::Green } if title == "SETTINGS"));
+        assert!(matches!(
+            &entries[0],
+            DefEntry::SectionStart { title, tint: SectionTint::Green } if title == "SETTINGS"
+        ));
         assert!(matches!(&entries[1], DefEntry::Field { clean_name, .. } if clean_name == "speed"));
         assert!(matches!(entries[2], DefEntry::SectionEnd));
     }
