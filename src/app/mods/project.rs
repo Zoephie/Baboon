@@ -2697,6 +2697,22 @@ impl Baboon {
             ActiveCampaignProject::imported(recovery_path, project_path, &snapshot, now);
         project.captured_revisions = restored_revisions;
         project.recovery_writable = recovery_writable;
+        // Trails were staged and applied above, before this project existed, so
+        // `apply_pending_history` could not retire the ones a restored document
+        // took: the project would go on carrying them as awaiting, re-stage them,
+        // and capture them back into the file. Retire those now, and give the
+        // ones still staged their identities so their later application does.
+        let restore = &mut self.model.kits[kit].restore;
+        for (identity, key) in &identity_to_key {
+            if !snapshot.history.contains_key(identity) {
+                continue;
+            }
+            if restore.pending_history.contains_key(key) {
+                restore.pending_history_identity.insert(key.clone(), identity.clone());
+            } else {
+                project.awaiting_restore_history.remove(identity);
+            }
+        }
         let tabs = snapshot.tabs.len();
         let stashed = snapshot.overlays.len();
         self.model.kits[kit].project.active = Some(project);
@@ -4712,6 +4728,43 @@ mod tests {
         assert_eq!(ids, [&rock, &stone]);
         assert!(project(&cancelled).project_path.is_none());
         assert!(fs::read(kit.recovery()).unwrap() == stashed_bytes);
+    }
+
+    /// Opening a project hands each restored document its undo trail, and the
+    /// project then stops carrying that trail. The trails were applied before the
+    /// project was installed, so the installed project kept them as awaiting,
+    /// re-staged them and wrote them back.
+    #[test]
+    fn an_opened_project_stops_carrying_the_trails_its_documents_took() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-open-trails");
+        let rock = kit.identity("objects/rock");
+        let user = kit.root.join("rock.baboon");
+        {
+            let mut app = kit.app(&["objects/rock"]);
+            edit_field(&mut app, &key("objects/rock"), FRICTION, "0.5");
+            edit_field(&mut app, &key("objects/rock"), FRICTION, "0.75");
+            save_user_project(&mut app, &user);
+        }
+        assert!(load_campaign_project(&user).unwrap().history.contains_key(&rock), "the project carries rock's trail");
+        let _ = fs::remove_file(kit.recovery());
+
+        let mut app = kit.app(&["objects/rock"]);
+        app.model.kits[0].parsed_tags.clear();
+        app.model.kits[0].project.active = None;
+        app.model.kits[0].project.pending = Some(PendingCampaignProject {
+            path: user.clone(),
+            snapshot: Some(load_campaign_project(&user).unwrap()),
+        });
+        app.apply_pending_campaign_project(0, 2.0, &ctx());
+
+        let (undo, _) = app.model.kits[0].parsed_tags[&key("objects/rock")].journal.stacks();
+        assert!(!undo.is_empty(), "the restored document did not get its trail");
+        assert!(
+            !project(&app).awaiting_restore_history.contains_key(&rock),
+            "the project still carries a trail its document took"
+        );
+        assert!(!app.model.kits[0].restore.pending_history.contains_key(&key("objects/rock")));
     }
 
     /// A checkpoint that overtakes a background write replaces the file instead
