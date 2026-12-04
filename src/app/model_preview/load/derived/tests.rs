@@ -996,9 +996,9 @@ fn an_overlay_merge_keeps_the_texture_resolve_in_flight() {
     };
     app.handle_model_overlays_built(
         stamp,
-        key.clone(),
+        &key,
         geometry_id,
-        Some(overlay),
+        Some(&overlay),
         None,
         Vec::new(),
         None,
@@ -1017,7 +1017,7 @@ fn an_overlay_merge_keeps_the_texture_resolve_in_flight() {
         "the effects and inputs keep theirs"
     );
 
-    app.handle_model_textures_resolved(stamp, key.clone(), textures_id, false, vec![Default::default()]);
+    app.handle_model_textures_resolved(stamp, &key.clone(), textures_id, false, vec![Default::default()]);
     let Some(Ok(data)) = app.views[app.model.kits[0].id].caches.model_previews[&key]
         .data
         .as_ref()
@@ -1066,14 +1066,14 @@ fn listed_weapons_land_in_the_load_that_asked_for_them() {
     pending(&mut app);
     app.handle_unit_weapons_listed(
         stamp,
-        key.clone(),
+        &key.clone(),
         geometry_id + 1,
         Some(ListedWeapons::Unit(Vec::new())),
     );
     assert_eq!(listed(&app), (false, None), "another load's list is dropped");
 
     pending(&mut app);
-    app.handle_unit_weapons_listed(stamp, key.clone(), geometry_id, Some(ListedWeapons::Unit(Vec::new())));
+    app.handle_unit_weapons_listed(stamp, &key.clone(), geometry_id, Some(ListedWeapons::Unit(Vec::new())));
     assert_eq!(listed(&app), (false, Some(0)), "its own lands");
 }
 

@@ -96,8 +96,8 @@ pub(in crate::app::model_preview) fn parse_pixels(text: &str) -> Option<u32> {
 /// click elsewhere commits it, if it was changed (a box left as it was
 /// commits nothing, so a rounded width doesn't nudge the scale). Shows what
 /// it was given again after.
-fn committed_text(ui: &mut Ui, id: egui::Id, shown: String, width: f32) -> Option<String> {
-    let mut text = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| shown.clone());
+fn committed_text(ui: &mut Ui, id: egui::Id, shown: &str, width: f32) -> Option<String> {
+    let mut text = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_else(|| shown.to_owned());
     let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).align(egui::Align2::LEFT_CENTER));
     if response.lost_focus() {
         ui.data_mut(|data| data.remove::<String>(id));
@@ -133,7 +133,7 @@ fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
     ui.horizontal(|ui| {
         label(ui, "Scale");
         let shown = scale_label(state.snapshot_scale);
-        if let Some(scale) = committed_text(ui, id.with("snapshot_scale_box"), shown, 80.0).as_deref().and_then(parse_scale) {
+        if let Some(scale) = committed_text(ui, id.with("snapshot_scale_box"), &shown, 80.0).as_deref().and_then(parse_scale) {
             state.snapshot_scale = scale;
         }
     });
@@ -145,9 +145,9 @@ fn draw_scale_menu(ui: &mut Ui, state: &mut ModelPreviewState) {
     let [width, height] = snapshot_size(source.points, source.pixels_per_point, state.snapshot_scale);
     ui.horizontal(|ui| {
         label(ui, "Size");
-        let typed_width = committed_text(ui, id.with("snapshot_width_box"), width.to_string(), 60.0);
+        let typed_width = committed_text(ui, id.with("snapshot_width_box"), &width.to_string(), 60.0);
         ui.label("×");
-        let typed_height = committed_text(ui, id.with("snapshot_height_box"), height.to_string(), 60.0);
+        let typed_height = committed_text(ui, id.with("snapshot_height_box"), &height.to_string(), 60.0);
         // Either side sets the scale; the other follows at the viewport's ratio.
         if let Some(pixels) = typed_width.as_deref().and_then(parse_pixels) {
             state.snapshot_scale = pixels as f32 / viewport[0].max(1.0);

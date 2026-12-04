@@ -264,7 +264,7 @@ impl ReachBloom {
             );
             self.blur(gl, small2, small, ones);
 
-            self.chain.end(gl, run, scene);
+            self.chain.end(gl, &run, scene);
             Some(small2.texture)
         }
     }

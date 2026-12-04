@@ -267,7 +267,7 @@ fn setup_card_header_wraps_its_controls_under_the_title_when_narrow() {
                         .frame(egui::Frame::NONE)
                         .show(context, |ui| {
                             let top = ui.cursor().top();
-                            draw_foundation_box(ui, "Permutations".into(), "card", |ui, part| {
+                            draw_foundation_box(ui, "Permutations", "card", |ui, part| {
                                 match part {
                                     BoxPart::Controls => {
                                         // A picker between arrows, as a

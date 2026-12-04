@@ -39,7 +39,7 @@ pub(in crate::app::model_preview) struct H4EmitterDraw {
 impl H4EmitterDraw {
     /// An emitter's live particles, each packed as `pack_particle_state`
     /// writes it.
-    pub(in crate::app::model_preview) fn packed(live: LiveEmitter) -> Self {
+    pub(in crate::app::model_preview) fn packed(live: &LiveEmitter) -> Self {
         Self {
             to_world: live.to_world,
             states: live.particles.iter().map(pack_particle_state).collect(),

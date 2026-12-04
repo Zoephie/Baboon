@@ -155,7 +155,7 @@ fn draw_materials_card(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPr
     let mut slot = None;
     let open = super::super::super::editor::fields::draw_foundation_box_opened(
         ui,
-        "Materials".to_owned(),
+        "Materials",
         ("model_setup_section", "Materials"),
         Some(state.material_editor.is_some()),
         |ui, part| {

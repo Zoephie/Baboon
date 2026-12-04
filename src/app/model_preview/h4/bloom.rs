@@ -361,7 +361,7 @@ impl H4Bloom {
             PassState::new()
                 .texture_on(glow::TEXTURE2, glow::TEXTURE_3D, None)
                 .apply(gl);
-            self.chain.end(gl, run, scene);
+            self.chain.end(gl, &run, scene);
             // `small` holds `blur_11_horizontal` of the result.
             Some(if settings.hologram {
                 small.texture

@@ -301,6 +301,8 @@ pub(in crate::app::model_preview) struct ParticleTargets<'a> {
 
 /// System `index` through the particle program, from its simulation: Halo
 /// 2's, Halo 3's and Reach's.
+// `ParticleTargets` is a bundle of `&mut` borrows, moved in for the call.
+#[allow(clippy::needless_pass_by_value)]
 pub(in crate::app::model_preview) unsafe fn draw_particle_system(
     gl: &glow::Context,
     particles: &ParticleGl,

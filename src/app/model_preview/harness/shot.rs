@@ -274,7 +274,7 @@ pub(super) fn render(
 ) -> Rendered {
     let ShotFrame { data, mut state, mut frame, rect } = shot_frame(source, shot, options);
     let (width, height) = (rect.width() as i32, rect.height() as i32);
-    paint_shot(gl, renderer, options, data, &mut state, &mut frame, rect, width, height)
+    paint_shot(gl, renderer, options, &data, &mut state, &mut frame, rect, width, height)
 }
 
 /// `shot`'s model loaded, posed and set as `options` say, and its frame.
@@ -524,7 +524,7 @@ fn paint_shot(
     gl: &Arc<glow::Context>,
     renderer: &mut ModelGlRenderer,
     options: &ShotOptions,
-    data: ModelPreviewData,
+    data: &ModelPreviewData,
     state: &mut ModelPreviewState,
     frame: &mut ModelGpuFrame,
     rect: egui::Rect,
@@ -602,7 +602,7 @@ fn paint_shot(
                 at = (at + 1.0 / 60.0).min(end);
                 frame.time = at;
                 frame.ce.objects =
-                    object_states(&data, &state.ce.function_inputs, &state.ce.shots, at);
+                    object_states(data, &state.ce.function_inputs, &state.ce.shots, at);
                 frame.ce.points = frame.ce_point_lights();
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
                 renderer.paint(gl, frame);
@@ -635,7 +635,7 @@ fn paint_shot(
         );
         target.delete(gl);
         if options.markers.is_some() {
-            draw_markers(&mut pixels, &data, state, rect, frame.bones.as_deref());
+            draw_markers(&mut pixels, data, state, rect, frame.bones.as_deref());
         }
         Rendered {
             pixels,

@@ -177,7 +177,7 @@ impl Baboon {
     pub(in crate::app) fn handle_model_animations_listed(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         geometry_id: u64,
         result: Result<Vec<PreviewAnimationEntry>, String>,
     ) -> bool {
@@ -188,7 +188,7 @@ impl Baboon {
         let Some(state) = self.views[self.model.kits[kit_index].id]
             .caches
             .model_previews
-            .get_mut(&key)
+            .get_mut(key)
         else {
             return true;
         };
@@ -255,7 +255,7 @@ impl Baboon {
     pub(in crate::app) fn handle_model_animation_decoded(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         geometry_id: u64,
         animation_index: usize,
         result: Result<DecodedAnimationPose, String>,
@@ -267,7 +267,7 @@ impl Baboon {
         let Some(state) = self.views[self.model.kits[kit_index].id]
             .caches
             .model_previews
-            .get_mut(&key)
+            .get_mut(key)
         else {
             return true;
         };

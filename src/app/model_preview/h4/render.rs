@@ -421,7 +421,7 @@ impl Gen3Game for H4Game {
                     let draws: Vec<_> = cx
                         .particles
                         .live_emitters(index, system, values, bones, view, frame.time, onset)
-                        .into_iter()
+                        .iter()
                         .map(super::effects::particle_pass::H4EmitterDraw::packed)
                         .collect();
                     if draws.is_empty() {

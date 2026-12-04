@@ -164,7 +164,7 @@ impl ScreenChain {
     pub(in crate::app::model_preview) unsafe fn end(
         &self,
         gl: &glow::Context,
-        run: ChainRun,
+        run: &ChainRun,
         scene: glow::NativeFramebuffer,
     ) {
         unsafe {
@@ -233,7 +233,7 @@ mod gl_tests {
             let run = chain.begin(&gl, vertex_array, input.texture);
             assert!(!gl.is_enabled(glow::SCISSOR_TEST));
             chain.pass(&gl, &target, input.texture, Some(scene.texture), |_| {});
-            chain.end(&gl, run, scene.framebuffer);
+            chain.end(&gl, &run, scene.framebuffer);
             let mut viewport = [0; 4];
             gl.get_parameter_i32_slice(glow::VIEWPORT, &mut viewport);
             assert_eq!(viewport, [1, 1, 2, 2]);

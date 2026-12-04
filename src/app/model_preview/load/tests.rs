@@ -804,9 +804,9 @@ fn overlays_landing_keep_the_variant_chosen() {
     let key = fixture.key.clone();
     fixture.app.handle_model_overlays_built(
         stamp,
-        key,
+        &key,
         geometry_id,
-        Some(collision),
+        Some(&collision),
         None,
         Vec::new(),
         None,

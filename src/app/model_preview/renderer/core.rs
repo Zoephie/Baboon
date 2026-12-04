@@ -613,7 +613,7 @@ impl RenderCore {
             // restoration and would otherwise turn subsequent UI meshes into wireframes.
             gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
             if let Some(scene) = scene {
-                self.finish_scene(gl, scene);
+                self.finish_scene(gl, &scene);
             }
             gl.bind_vertex_array(None);
             gl.bind_buffer(glow::ARRAY_BUFFER, None);
@@ -697,7 +697,7 @@ impl RenderCore {
                 if let Some(old) = self.scene.take()
                     && let Some(evicted) = keep_sized(&mut self.spare_scenes, old)
                 {
-                    self.delete_scene(gl, evicted);
+                    self.delete_scene(gl, &evicted);
                 }
                 match take_sized(&mut self.spare_scenes, fits) {
                     Some(scene) => self.scene = Some(scene),
@@ -726,7 +726,7 @@ impl RenderCore {
     /// its depth: GL may hand that renderbuffer's name to a new scene, and
     /// targets still holding it would then match a scene they are not
     /// attached to.
-    unsafe fn delete_scene(&mut self, gl: &glow::Context, scene: SceneTarget) {
+    unsafe fn delete_scene(&mut self, gl: &glow::Context, scene: &SceneTarget) {
         let (stale, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.gen3_targets)
             .into_iter()
             .partition(|targets| targets.depth == scene.depth);
@@ -741,7 +741,7 @@ impl RenderCore {
 
     /// Copy the scene target to where the frame belonged, and put everything
     /// back.
-    pub(super) unsafe fn finish_scene(&self, gl: &glow::Context, state: PostScope) {
+    pub(super) unsafe fn finish_scene(&self, gl: &glow::Context, state: &PostScope) {
         let Some(scene) = &self.scene else {
             return;
         };

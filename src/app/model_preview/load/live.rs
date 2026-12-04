@@ -144,7 +144,7 @@ impl Baboon {
                     &preview.materials,
                     &textures,
                     &indices,
-                    shader,
+                    shader.as_ref(),
                     game_shaders,
                     &mut caches,
                 );
@@ -219,7 +219,7 @@ impl Baboon {
     pub(in crate::app) fn handle_materials_resolved(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         textures_id: u64,
         document: String,
         drawn: DrawnFrom,
@@ -229,7 +229,7 @@ impl Baboon {
             return true;
         };
         let stale = self.model.resolve_stamp(stamp).is_none();
-        let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get_mut(&key) else {
+        let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get_mut(key) else {
             return true;
         };
         state.material_live.in_flight = false;

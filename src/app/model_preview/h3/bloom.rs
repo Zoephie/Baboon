@@ -171,7 +171,7 @@ impl H3Bloom {
             self.step(gl, small, 2, (small_sum.texture, small_sum.size), None, 1.0);
             self.step(gl, small_sum, 3, (small.texture, small.size), None, 1.0);
 
-            self.chain.end(gl, run, scene);
+            self.chain.end(gl, &run, scene);
             Some(small_sum.texture)
         }
     }

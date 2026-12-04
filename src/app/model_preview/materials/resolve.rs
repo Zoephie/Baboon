@@ -114,7 +114,7 @@ pub(in crate::app::model_preview) fn resolve_model_materials(
     materials: &[RenderModelPreviewMaterial],
     previous: &[MaterialTextures],
     indices: &[u16],
-    shader: Option<Arc<blam_tags::TagFile>>,
+    shader: Option<&Arc<blam_tags::TagFile>>,
     game_shaders: bool,
     caches: &mut ResolveCaches,
 ) -> Vec<MaterialTextures> {

@@ -525,7 +525,7 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_group(
                     .get_or_insert_with(|| ce_effect_gl(gl, main))
                     .as_ref()
                 {
-                    draw_ce_sprites(gl, effect_gl, ce, camera, sprites);
+                    draw_ce_sprites(gl, effect_gl, ce, camera, &sprites);
                 }
             }
             CeGroupDraw::Plain {
@@ -579,7 +579,7 @@ unsafe fn draw_ce_sprites(
     effect_gl: &CeEffectGl,
     ce: &mut ce::slot::CeSlot,
     camera: &ModelGpuCamera,
-    sprites: Vec<CeSprite>,
+    sprites: &[CeSprite],
 ) {
     unsafe {
         gl.use_program(Some(effect_gl.program));

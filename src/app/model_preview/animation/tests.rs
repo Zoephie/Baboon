@@ -668,8 +668,8 @@ fn rotation_angle(a: [f32; 4], b: [f32; 4]) -> f32 {
 /// preview node, and an idle's first frame sits closer to the bind pose in the
 /// rotation convention the decode picked than in the opposite one. That last
 /// check is the one a wrong conjugation fails.
-fn plays_a_classic_idle(source: TagSource, entry: TagEntry, game: &str, idle: &str) {
-    let tag = crate::core::source::read_entry(&source, &entry).expect("tag reads");
+fn plays_a_classic_idle(source: &TagSource, entry: &TagEntry, game: &str, idle: &str) {
+    let tag = crate::core::source::read_entry(source, entry).expect("tag reads");
     let names = TagNameIndex::load_game(
         crate::core::test_kits::definitions(),
         GameId::from_id(game).unwrap(),
@@ -677,9 +677,9 @@ fn plays_a_classic_idle(source: TagSource, entry: TagEntry, game: &str, idle: &s
     .expect("tag names");
     let data = crate::app::model_preview::load::load_model_preview(
         &tag,
-        &entry,
+        entry,
         &names,
-        Some(&source),
+        Some(source),
         &Default::default(),
     )
     .expect("preview loads");
@@ -706,7 +706,7 @@ fn plays_a_classic_idle(source: TagSource, entry: TagEntry, game: &str, idle: &s
         nodes.len()
     );
 
-    let list = list_model_animations(&source, &entry).expect("animation list");
+    let list = list_model_animations(source, entry).expect("animation list");
     let index = list
         .iter()
         .position(|animation| animation.name == idle)
@@ -718,7 +718,7 @@ fn plays_a_classic_idle(source: TagSource, entry: TagEntry, game: &str, idle: &s
             )
         });
     assert!(list[index].playable);
-    let decoded = decode_model_animation(&source, &entry, index).expect("decode");
+    let decoded = decode_model_animation(source, entry, index).expect("decode");
     assert_eq!(decoded.frames.len(), list[index].frame_count as usize);
 
     let by_name: HashMap<&str, &RenderModelPreviewNode> = nodes
@@ -774,7 +774,7 @@ fn a_halo_ce_biped_plays_its_idle() {
         group_name: Some("biped".to_owned()),
         location: TagEntryLocation::LooseFile(tags.join(rel)),
     };
-    plays_a_classic_idle(source, entry, "haloce_mcc", "stand rifle idle");
+    plays_a_classic_idle(&source, &entry, "haloce_mcc", "stand rifle idle");
 }
 
 /// A Halo CE graph that lists no nodes of its own animates its gbxmodel's,
@@ -912,7 +912,7 @@ fn a_halo_2_model_plays_its_idle() {
         group_name: Some("model".to_owned()),
         location: TagEntryLocation::LooseFile(tags.join(rel)),
     };
-    plays_a_classic_idle(source, entry, "halo2_mcc", "combat:rifle:idle");
+    plays_a_classic_idle(&source, &entry, "halo2_mcc", "combat:rifle:idle");
 }
 
 /// `BLAM_TEST_H2EK`: Miranda's own graph holds four animations, and

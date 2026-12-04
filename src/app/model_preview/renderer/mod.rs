@@ -78,7 +78,7 @@ unsafe fn drain_gl_errors(gl: &glow::Context) -> Vec<String> {
 }
 
 pub(in crate::app::model_preview) fn paint_model_gl(
-    info: egui::PaintCallbackInfo,
+    info: &egui::PaintCallbackInfo,
     painter: &eframe::egui_glow::Painter,
     frame: &ModelGpuFrame,
 ) {

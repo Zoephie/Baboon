@@ -153,7 +153,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
             if let Some(request) = &snapshot {
                 super::renderer::paint_snapshot(painter, request);
             }
-            paint_model_gl(info, painter, &frame);
+            paint_model_gl(&info, painter, &frame);
         })),
     });
     painter.rect_stroke(

@@ -292,10 +292,10 @@ impl Baboon {
     pub(in crate::app) fn handle_model_overlays_built(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         geometry_id: u64,
-        collision: Option<RenderModelPreview>,
-        physics: Option<RenderModelPreview>,
+        collision: Option<&RenderModelPreview>,
+        physics: Option<&RenderModelPreview>,
         notes: Vec<String>,
         merged: Option<MergedOverlays>,
     ) -> bool {
@@ -306,7 +306,7 @@ impl Baboon {
         let Some(state) = self.views[self.model.kits[kit_index].id]
             .caches
             .model_previews
-            .get_mut(&key)
+            .get_mut(key)
         else {
             return true;
         };
@@ -347,7 +347,7 @@ impl Baboon {
             let merged = match merged {
                 Some(merged) => merged.merged,
                 None if collision.is_none() && physics.is_none() => return false,
-                None => Arc::new(merge_overlays(&data.preview, collision.as_ref(), physics.as_ref())),
+                None => Arc::new(merge_overlays(&data.preview, collision, physics)),
             };
             data.preview = merged;
             data.mesh_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
@@ -619,7 +619,7 @@ impl Baboon {
     pub(in crate::app) fn handle_model_preview_loaded(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         request_id: u64,
         result: Result<ModelPreviewData, String>,
     ) -> bool {
@@ -630,7 +630,7 @@ impl Baboon {
         let Some(state) = self.views[self.model.kits[kit_index].id]
             .caches
             .model_previews
-            .get_mut(&key)
+            .get_mut(key)
         else {
             return true;
         };
@@ -769,7 +769,7 @@ impl Baboon {
     pub(in crate::app) fn handle_unit_weapons_listed(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         geometry_id: u64,
         listed: Option<super::super::weapons::ListedWeapons>,
     ) -> bool {
@@ -780,7 +780,7 @@ impl Baboon {
         let Some(state) = self.views[self.model.kits[kit_index].id]
             .caches
             .model_previews
-            .get_mut(&key)
+            .get_mut(key)
         else {
             return true;
         };
@@ -958,7 +958,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        app.handle_model_overlays_built(stamp, key.clone(), current.wrapping_add(1_000_000), Some(overlay()), None, Vec::new(), None);
+        app.handle_model_overlays_built(stamp, &key, current.wrapping_add(1_000_000), Some(&overlay()), None, Vec::new(), None);
         let state = &app.views[id].caches.model_previews[&key];
         assert_eq!(state.overlays_pending, Some(current), "the old reply leaves the new request");
         let batches = |app: &Baboon| {
@@ -967,9 +967,9 @@ mod tests {
             data.preview.batches.len()
         };
         let before = batches(&app);
-        app.handle_model_overlays_built(stamp, key.clone(), current, Some(overlay()), None, Vec::new(), None);
+        app.handle_model_overlays_built(stamp, &key.clone(), current, Some(&overlay()), None, Vec::new(), None);
         assert_eq!(batches(&app), before + 1);
-        app.handle_model_overlays_built(stamp, key.clone(), current, Some(overlay()), None, Vec::new(), None);
+        app.handle_model_overlays_built(stamp, &key.clone(), current, Some(&overlay()), None, Vec::new(), None);
         assert_eq!(batches(&app), before + 1, "merged once");
     }
 
@@ -1005,14 +1005,14 @@ mod tests {
         // Built against a preview that has since been replaced: left alone.
         let elsewhere = Arc::new((*shown).clone());
         let stale = MergedOverlays { base: elsewhere, merged: Arc::clone(&merged) };
-        app.handle_model_overlays_built(stamp, key.clone(), current, None, None, Vec::new(), Some(stale));
+        app.handle_model_overlays_built(stamp, &key, current, None, None, Vec::new(), Some(stale));
         let state = &app.views[id].caches.model_previews[&key];
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
         assert!(Arc::ptr_eq(&data.preview, &shown), "merged over a preview it was not built from");
         assert!(!state.overlays_loaded, "the overlays would never be asked for again");
         // Built against the preview shown: swapped in as it came.
         let fresh = MergedOverlays { base: shown, merged: Arc::clone(&merged) };
-        app.handle_model_overlays_built(stamp, key.clone(), current, None, None, Vec::new(), Some(fresh));
+        app.handle_model_overlays_built(stamp, &key.clone(), current, None, None, Vec::new(), Some(fresh));
         let state = &app.views[id].caches.model_previews[&key];
         let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
         assert!(Arc::ptr_eq(&data.preview, &merged), "the worker's merge was not swapped in");
