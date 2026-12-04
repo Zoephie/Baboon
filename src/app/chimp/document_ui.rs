@@ -464,7 +464,12 @@ fn draw_chimp_document_pane(
             });
             egui::CentralPanel::default()
                 .show(ui, |ui| {
-                    draw_chimp_export_editor(ui, document, pane, world.usmap())
+                    // The package's own resolver, for the user-defined structs it
+                    // declares: the same one the save validates against.
+                    let names = document.header.name_map.copy_raw_names();
+                    let resolver = world.resolver(&document.header, &document.original, &names);
+                    let types = super::property_editor::ChimpTypes { usmap: world.usmap(), resolver: Some(&resolver) };
+                    draw_chimp_export_editor(ui, document, pane, types)
                 })
                 .inner
         }

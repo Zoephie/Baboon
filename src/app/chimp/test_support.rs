@@ -834,3 +834,34 @@ fn the_synthetic_install_mounts_and_decodes_every_property() {
     );
     assert!(install.document(OTHER).exports[0].decoded.is_ok());
 }
+
+/// The package that defines a Blueprint `UUserDefinedStruct`: in no `.usmap`
+/// under any name, layout recovered from the package — the same arrangement the
+/// reader and writer already use.
+pub(super) struct UdsPackage;
+
+impl blam_tags::iostore::object::archive::PackageResolver for UdsPackage {
+    fn struct_name(&self, _package_index: i32) -> Option<String> {
+        Some("ChimpTestVector2D".to_owned())
+    }
+
+    fn struct_layout(&self, name: &str) -> Option<Vec<blam_tags::iostore::object::usmap::UsmapProperty>> {
+        (name == "ChimpTestVector2D").then(|| {
+            use blam_tags::iostore::object::usmap::{PropertyType, UsmapProperty};
+            vec![
+                UsmapProperty {
+                    schema_index: 0,
+                    array_dim: 1,
+                    name: "X".into(),
+                    ty: PropertyType::Float,
+                },
+                UsmapProperty {
+                    schema_index: 1,
+                    array_dim: 1,
+                    name: "Y".into(),
+                    ty: PropertyType::Float,
+                },
+            ]
+        })
+    }
+}

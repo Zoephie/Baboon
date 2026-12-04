@@ -3,13 +3,23 @@
 
 use super::*;
 
+/// What the editor resolves property types against: the mapping file, and the
+/// package's own resolver for the user-defined structs it declares. Without the
+/// resolver, adding or defaulting a value of such a struct had no layout to size
+/// it from, so the editor refused what a save would have accepted.
+#[derive(Clone, Copy)]
+pub(super) struct ChimpTypes<'a> {
+    pub(super) usmap: &'a Usmap,
+    pub(super) resolver: Option<&'a dyn blam_tags::iostore::object::archive::PackageResolver>,
+}
+
 /// Draw the selected export's editor. It edits the pane's draft, and returns
 /// the draft as the edit to send whenever a value in it changed.
 pub(super) fn draw_chimp_export_editor(
     ui: &mut Ui,
     document: &ChimpDocument,
     pane: &mut ChimpDocumentUi,
-    usmap: &Usmap,
+    types: ChimpTypes<'_>,
 ) -> Option<ChimpEdit> {
     let Some(export) = document.exports.get(pane.selected_export) else {
         ui.label("This package has no exports.");
@@ -44,7 +54,7 @@ pub(super) fn draw_chimp_export_editor(
                             block,
                             &class,
                             &mut draft.name_map,
-                            usmap,
+                            types,
                             0,
                         )
                     })
@@ -104,9 +114,10 @@ fn draw_chimp_property_block(
     block: &mut PropertyBlock,
     class: &str,
     names: &mut blam_tags::iostore::package::name_map::FNameMap,
-    usmap: &Usmap,
+    types: ChimpTypes<'_>,
     depth: usize,
 ) -> bool {
+    let usmap = types.usmap;
     let mut changed = false;
     let existing: std::collections::BTreeSet<u32> = block
         .entries
@@ -124,7 +135,7 @@ fn draw_chimp_property_block(
             .enumerate()
             .filter(|(index, (property, _, _))| {
                 !existing.contains(&(*index as u32))
-                    && default_value_for_type(&property.ty, usmap).is_ok()
+                    && default_value_for_type_in_with(&property.ty, usmap, false, types.resolver).is_ok()
             })
             .map(|(_, (property, array_index, _))| {
                 (property.name.as_str(), *array_index, &property.ty)
@@ -147,8 +158,8 @@ fn draw_chimp_property_block(
                                 format!("{name}[{array_index}]")
                             };
                             if ui.button(label).on_hover_text(format!("{ty:?}")).clicked()
-                                && let Ok(value) = default_value_for_type(ty, usmap)
-                                && set_property_slot(block, class, name, array_index, value, usmap)
+                                && let Ok(value) = default_value_for_type_in_with(ty, usmap, false, types.resolver)
+                                && set_property_slot_with(block, class, name, array_index, value, usmap, types.resolver)
                                     .is_ok()
                             {
                                 changed = true;
@@ -186,7 +197,7 @@ fn draw_chimp_property_block(
                     .unwrap_or_else(|| "Native field without a USMAP slot".to_owned()),
             );
             changed |= chimp_property_value_cell(ui, |ui| {
-                draw_chimp_value(ui, id, &mut entry.value, declared, names, usmap, depth)
+                draw_chimp_value(ui, id, &mut entry.value, declared, names, types, depth)
             })
             .inner;
         });
@@ -257,9 +268,10 @@ fn draw_chimp_value(
     value: &mut PropValue,
     declared: Option<&PropertyType>,
     names: &mut blam_tags::iostore::package::name_map::FNameMap,
-    usmap: &Usmap,
+    types: ChimpTypes<'_>,
     depth: usize,
 ) -> bool {
+    let usmap = types.usmap;
     if let Some(PropertyType::Optional(inner)) = declared
         && !matches!(value, PropValue::Unset)
     {
@@ -275,7 +287,7 @@ fn draw_chimp_value(
                     value,
                     Some(inner),
                     names,
-                    usmap,
+                    types,
                     depth,
                 );
             }
@@ -284,7 +296,7 @@ fn draw_chimp_value(
     }
     match value {
         PropValue::Bool(value) => ui.baboon_checkbox(value, "").changed(),
-        PropValue::Int(value) => draw_chimp_integer(ui, value, declared, usmap),
+        PropValue::Int(value) => draw_chimp_integer(ui, value, declared, types),
         PropValue::Float(value) => ui.add(egui::DragValue::new(value).speed(0.01)).changed(),
         PropValue::Str(value) => {
             let mut text = value.to_string();
@@ -327,7 +339,7 @@ fn draw_chimp_value(
             egui::CollapsingHeader::new(format!("Struct ({} properties)", block.len()))
                 .id_salt(id)
                 .show(ui, |ui| {
-                    draw_chimp_property_block(ui, block, nested_class, names, usmap, depth + 1)
+                    draw_chimp_property_block(ui, block, nested_class, names, types, depth + 1)
                 })
                 .body_returned
                 .unwrap_or(false)
@@ -342,7 +354,7 @@ fn draw_chimp_value(
                 _ => None,
             }),
             names,
-            usmap,
+            types,
             depth,
             true,
         ),
@@ -356,11 +368,11 @@ fn draw_chimp_value(
                 _ => None,
             }),
             names,
-            usmap,
+            types,
             depth,
             false,
         ),
-        PropValue::Map(values) => draw_chimp_map(ui, id, values, declared, names, usmap, depth),
+        PropValue::Map(values) => draw_chimp_map(ui, id, values, declared, names, types, depth),
         PropValue::WithRemovals { removals, inner } => {
             let removal_type = match declared {
                 Some(PropertyType::Map(key, _)) | Some(PropertyType::Set(key)) => {
@@ -388,7 +400,7 @@ fn draw_chimp_value(
                             removals,
                             removal_type,
                             names,
-                            usmap,
+                            types,
                             depth + 1,
                             true,
                         );
@@ -399,7 +411,7 @@ fn draw_chimp_value(
                         inner,
                         declared,
                         names,
-                        usmap,
+                        types,
                         depth + 1,
                     );
                 });
@@ -407,7 +419,7 @@ fn draw_chimp_value(
         }
         PropValue::Native(value) => draw_chimp_native(ui, id, value),
         PropValue::HandWritten(value) => {
-            draw_chimp_hand_written(ui, id, value, names, usmap, depth)
+            draw_chimp_hand_written(ui, id, value, names, types, depth)
         }
         PropValue::Delegate { object, function } => {
             let mut changed = false;
@@ -455,7 +467,7 @@ fn draw_chimp_value(
             if let Some(PropertyType::Optional(inner)) = declared
                 && ui.button("Set value").clicked()
             {
-                match default_value_for_type(inner, usmap) {
+                match default_value_for_type_in_with(inner, usmap, false, types.resolver) {
                     Ok(default) => {
                         *value = default;
                         return true;
@@ -546,8 +558,9 @@ fn draw_chimp_integer(
     ui: &mut Ui,
     value: &mut i64,
     declared: Option<&PropertyType>,
-    usmap: &Usmap,
+    types: ChimpTypes<'_>,
 ) -> bool {
+    let usmap = types.usmap;
     let ty = match declared {
         Some(PropertyType::Enum { inner, enum_name }) => {
             if let Some(definition) = usmap_enum(usmap, enum_name) {
@@ -735,11 +748,15 @@ fn draw_chimp_sequence(
     values: &mut Vec<PropValue>,
     inner_type: Option<&PropertyType>,
     names: &mut blam_tags::iostore::package::name_map::FNameMap,
-    usmap: &Usmap,
+    types: ChimpTypes<'_>,
     depth: usize,
     allow_duplicates: bool,
 ) -> bool {
-    let default = inner_type.and_then(|ty| default_value_for_type(ty, usmap).ok());
+    let usmap = types.usmap;
+    // An element is inside a container: an enum there is an FName, not the raw
+    // integer it is at the top of a block, and a default built for the top was
+    // one the writer refuses.
+    let default = inner_type.and_then(|ty| default_value_for_type_in_with(ty, usmap, true, types.resolver).ok());
     let before = values.clone();
     let mut changed = draw_chimp_list(ui, id, label, values, default, |ui, index, value| {
         draw_chimp_value(
@@ -748,7 +765,7 @@ fn draw_chimp_sequence(
             value,
             inner_type,
             names,
-            usmap,
+            types,
             depth + 1,
         )
     });
@@ -779,16 +796,17 @@ fn draw_chimp_map(
     values: &mut Vec<(PropValue, PropValue)>,
     declared: Option<&PropertyType>,
     names: &mut blam_tags::iostore::package::name_map::FNameMap,
-    usmap: &Usmap,
+    types: ChimpTypes<'_>,
     depth: usize,
 ) -> bool {
+    let usmap = types.usmap;
     let (key_type, value_type) = match declared {
         Some(PropertyType::Map(key, value)) => (Some(key.as_ref()), Some(value.as_ref())),
         _ => (None, None),
     };
     let default = key_type
-        .and_then(|key| default_value_for_type(key, usmap).ok())
-        .zip(value_type.and_then(|value| default_value_for_type(value, usmap).ok()));
+        .and_then(|key| default_value_for_type_in_with(key, usmap, true, types.resolver).ok())
+        .zip(value_type.and_then(|value| default_value_for_type_in_with(value, usmap, true, types.resolver).ok()));
     let before = values.clone();
     let mut changed = draw_chimp_list(ui, id, "Map", values, default, |ui, index, pair| {
         let mut changed = false;
@@ -799,7 +817,7 @@ fn draw_chimp_map(
             &mut pair.0,
             key_type,
             names,
-            usmap,
+            types,
             depth + 1,
         );
         ui.label(RichText::new("Value").strong());
@@ -809,7 +827,7 @@ fn draw_chimp_map(
             &mut pair.1,
             value_type,
             names,
-            usmap,
+            types,
             depth + 1,
         );
         changed
@@ -1475,7 +1493,7 @@ fn draw_chimp_hand_written(
     id: egui::Id,
     value: &mut chimp_hw::HandWritten,
     names: &mut blam_tags::iostore::package::name_map::FNameMap,
-    usmap: &Usmap,
+    types: ChimpTypes<'_>,
     depth: usize,
 ) -> bool {
     let mut changed = false;
@@ -1520,7 +1538,7 @@ fn draw_chimp_hand_written(
                     if let Some(payload) = &mut value.payload {
                         let class = value.type_name.to_string();
                         inner |=
-                            draw_chimp_property_block(ui, payload, &class, names, usmap, depth + 1);
+                            draw_chimp_property_block(ui, payload, &class, names, types, depth + 1);
                     }
                     inner
                 }
@@ -1645,7 +1663,7 @@ fn draw_chimp_hand_written(
                         &mut value.properties,
                         "MaterialOverrideNanite",
                         names,
-                        usmap,
+                        types,
                         depth + 1,
                     );
                     inner
@@ -1665,7 +1683,7 @@ fn draw_chimp_hand_written(
                         inner |= draw_chimp_optional_i32(ui, "Object", object);
                         if let Some(payload) = payload {
                             inner |=
-                                draw_chimp_property_block(ui, payload, "", names, usmap, depth + 1);
+                                draw_chimp_property_block(ui, payload, "", names, types, depth + 1);
                         }
                         inner
                     }
@@ -1676,7 +1694,7 @@ fn draw_chimp_hand_written(
                     if let Some(payload) = &mut value.payload {
                         let class = value.fragment_type.to_string();
                         inner |=
-                            draw_chimp_property_block(ui, payload, &class, names, usmap, depth + 1);
+                            draw_chimp_property_block(ui, payload, &class, names, types, depth + 1);
                     }
                     inner
                 }
@@ -1792,7 +1810,7 @@ fn draw_chimp_hand_written(
                         &mut value.type_def,
                         "NiagaraTypeDefinition",
                         names,
-                        usmap,
+                        types,
                         depth + 1,
                     );
                     match &mut value.payload {
@@ -1936,7 +1954,7 @@ fn draw_chimp_hand_written(
                         );
                     }
                     if let Some(values) = &mut value.values {
-                        inner |= draw_chimp_property_block(ui, values, "", names, usmap, depth + 1);
+                        inner |= draw_chimp_property_block(ui, values, "", names, types, depth + 1);
                     }
                     inner
                 }
@@ -2239,7 +2257,8 @@ mod tests {
             let world = install.world.clone();
             let mut draw = |ui: &mut egui::Ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    if let Some(edit) = draw_chimp_export_editor(ui, document, pane, usmap) {
+                    let types = ChimpTypes { usmap, resolver: None };
+                    if let Some(edit) = draw_chimp_export_editor(ui, document, pane, types) {
                         *changed |= apply_chimp_edit(&world, document, pane, edit, 0.0);
                     }
                 });
@@ -2547,6 +2566,63 @@ mod tests {
         assert!(editor.shows("This package has no exports."));
     }
 
+    /// An element added to an array of a user-defined struct gets its layout from
+    /// the package that declares it: the editor now hands the package's resolver to
+    /// the default, as the save path does. Without it there is no layout to size
+    /// the element from, and nothing is added.
+    #[test]
+    fn an_element_added_to_an_array_of_a_user_defined_struct_takes_its_layout_from_the_package() {
+        let usmap = synthetic_usmap();
+        let element = PropertyType::Struct("ChimpTestVector2D".to_owned());
+        let added = |resolver: Option<&dyn blam_tags::iostore::object::archive::PackageResolver>| {
+            let mut values: Vec<PropValue> = Vec::new();
+            let mut names = FNameMap::create_from_names(EMappedNameType::Package, vec!["None".to_owned()]);
+            let mut frames = Frames::new();
+            let mut draw = |ui: &mut egui::Ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let types = ChimpTypes { usmap: &usmap, resolver };
+                    draw_chimp_sequence(ui, egui::Id::new("structs"), "Array", &mut values, Some(&element), &mut names, types, 0, true);
+                });
+            };
+            frames.frame(Vec::new(), &mut draw);
+            frames.click("Array (0)", &mut draw);
+            let offered = frames.labels.iter().any(|(text, _)| text == "+ Add");
+            if offered {
+                frames.click("+ Add", &mut draw);
+            }
+            drop(draw);
+            values.len()
+        };
+        assert_eq!(added(Some(&super::super::test_support::UdsPackage)), 1, "with the package's resolver the element was not added");
+        assert_eq!(added(None), 0, "without a resolver an element was added anyway, so the check above proves nothing");
+    }
+
+    /// An element added to an array of enums is an FName, as the reader reads one
+    /// inside a container and the writer wants one there. The editor defaulted
+    /// every element as if it sat at the top of a block -- a raw integer -- so the
+    /// add went through and the save then refused it.
+    #[test]
+    fn an_element_added_to_an_array_of_enums_is_a_name() {
+        let usmap = synthetic_usmap();
+        let (enum_name, _) = synthetic_enum(&usmap);
+        let element = PropertyType::Enum { inner: Box::new(PropertyType::Byte { enum_name: None }), enum_name };
+        let mut values: Vec<PropValue> = Vec::new();
+        let mut names = FNameMap::create_from_names(EMappedNameType::Package, vec!["None".to_owned()]);
+        let mut frames = Frames::new();
+        let mut draw = |ui: &mut egui::Ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let types = ChimpTypes { usmap: &usmap, resolver: None };
+                draw_chimp_sequence(ui, egui::Id::new("enums"), "Array", &mut values, Some(&element), &mut names, types, 0, true);
+            });
+        };
+        frames.frame(Vec::new(), &mut draw);
+        frames.click("Array (0)", &mut draw);
+        frames.click("+ Add", &mut draw);
+        drop(draw);
+        assert_eq!(values.len(), 1, "nothing was added");
+        assert!(matches!(values[0], PropValue::Name(_)), "the added enum element is {:?}, not a name", values[0]);
+    }
+
     /// One value drawn alone, as its row would draw it with no declared type.
     struct Lone {
         value: PropValue,
@@ -2583,7 +2659,7 @@ mod tests {
             let mut draw = |ui: &mut egui::Ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     changed |=
-                        draw_chimp_value(ui, egui::Id::unique("lone"), value, None, names, usmap, 0);
+                        draw_chimp_value(ui, egui::Id::unique("lone"), value, None, names, ChimpTypes { usmap, resolver: None }, 0);
                 });
             };
             act(frames, &mut draw);
