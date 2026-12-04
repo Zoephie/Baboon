@@ -35,6 +35,22 @@ pub(crate) fn away_from_pole(pole: [f32; 3], angle: f32, vector: [f32; 3]) -> [f
     unit_or_unchanged(turned_about(toward, axis, angle - between)).map(|axis| axis * length)
 }
 
+/// The grid [`flag_grid`] builds from a tag's: the longer side gives way to
+/// the game's vertex limit. Everything addressing the sheet's vertices by row
+/// and column (the pins) has to use this, not the tag's own size.
+pub(super) fn grid_size(size: [usize; 2], game: ClothGame) -> [usize; 2] {
+    let most = game.rules().most_vertices;
+    let [mut wide, mut high] = size;
+    if wide * high > most {
+        if high > wide {
+            high = most / wide;
+        } else {
+            wide = most / high;
+        }
+    }
+    [wide, high]
+}
+
 /// `cloth_generate_flag_grid`: rows hang down from the top, and a square of
 /// texture spans the longer side. Reach's `create_cloth_grid_data` (the 360's
 /// 0x82C916E8, MCC's 0x140D994E0) spans the texture across each side by its
@@ -45,15 +61,7 @@ pub(super) fn flag_grid(
     game: ClothGame,
 ) -> (Vec<[f32; 3]>, Vec<[f32; 2]>, Vec<usize>) {
     let rules = game.rules();
-    let most = rules.most_vertices;
-    let [mut wide, mut high] = size;
-    if wide * high > most {
-        if high > wide {
-            high = most / wide;
-        } else {
-            wide = most / high;
-        }
-    }
+    let [wide, high] = grid_size(size, game);
     let (mut places, mut uvs, mut indices) = (Vec::new(), Vec::new(), Vec::new());
     if wide < 2 || high < 2 {
         return (places, uvs, indices);
@@ -221,7 +229,10 @@ pub(super) fn cloth_pins(
             } else if at == count - 1 {
                 (high - 1) * wide
             } else {
-                (increment * at as f32).ceil() as usize * wide
+                // With fewer rows than half the markers, the step rounds up to
+                // the row past the last, which the game would read beyond its
+                // vertices. Held to the last row instead. [inferred]
+                ((increment * at as f32).ceil() as usize).min(high.saturating_sub(1)) * wide
             };
             ClothPin {
                 vertex,

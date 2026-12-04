@@ -583,3 +583,59 @@ fn a_reach_sheet_turns_its_binormal_with_its_normal() {
             .all(|(_, _, binormal)| binormal.is_none())
     );
 }
+
+/// A tag grid past the vertex limit is cut on its longer side, and the pins
+/// address the cut sheet: every pin on its first column, inside it. The pins
+/// used to take the tag's own width (20) as the row stride over a sheet cut to
+/// 6 wide, pinning vertices in the middle of rows.
+#[test]
+fn a_sheet_cut_to_the_vertex_limit_pins_its_own_first_column() {
+    use blam_tags::{StringIdData, TagFieldData, TagFile};
+    let mut tag = TagFile::new(crate::app::loose_fixture::definition("halo3_mcc", "cloth")).unwrap();
+    {
+        let mut root = tag.root_mut();
+        for (path, data) in [
+            ("grid x dimension", TagFieldData::ShortInteger(20)),
+            ("grid y dimension", TagFieldData::ShortInteger(20)),
+            ("grid spacing x", TagFieldData::Real(0.1)),
+            ("grid spacing y", TagFieldData::Real(0.1)),
+            ("marker attachment name", TagFieldData::StringId(StringIdData { string: "attach".to_owned() })),
+        ] {
+            root.field_path_mut(path).unwrap_or_else(|| panic!("{path}")).set(data).unwrap();
+        }
+    }
+    let markers: Vec<_> = (0..3)
+        .map(|at| crate::app::model_preview::data::RenderModelPreviewMarker {
+            name: "attach".to_owned(),
+            position: [0.0, 0.0, at as f32],
+            scale: 1.0,
+            ..Default::default()
+        })
+        .collect();
+    let frame = |marker: &crate::app::model_preview::data::RenderModelPreviewMarker| {
+        (MarkerFrame { position: marker.position, ..MarkerFrame::ORIGIN }, 0)
+    };
+    let (cloth, ..) = super::read::read_cloth_tag(tag.root(), &markers, &frame, ClothGame::Halo3, [0.0; 3])
+        .expect("the sheet reads");
+    let [wide, _] = grid_size([20, 20], ClothGame::Halo3);
+    assert_eq!(cloth.places.len(), 120);
+    for pin in &cloth.pins {
+        assert!(pin.vertex < cloth.places.len(), "pin {} past the sheet", pin.vertex);
+        assert_eq!(pin.vertex % wide, 0, "pin {} is not on the first column of a {wide}-wide sheet", pin.vertex);
+    }
+}
+
+/// With fewer rows than half the markers, a middle pin's step rounds up past
+/// the last row; it is held to the last row instead of indexing off the sheet.
+#[test]
+fn a_middle_pin_on_a_short_sheet_stays_on_the_sheet() {
+    for (game, count) in [(ClothGame::Halo3, 6), (ClothGame::Reach, 10)] {
+        for high in 2..=4 {
+            let markers = (0..count).map(|at| (0, [0.0, 0.0, at as f32])).collect();
+            let pins = cloth_pins(markers, None, [5, high], 5 * high, false, game);
+            for pin in &pins {
+                assert!(pin.vertex < 5 * high, "{game:?}, {high} rows: pin {}", pin.vertex);
+            }
+        }
+    }
+}

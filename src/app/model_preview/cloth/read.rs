@@ -4,7 +4,7 @@ use super::super::{
     ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMarker,
     RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex,
 };
-use super::links::{ClothLink, ClothPin, ClothSphere, cloth_pins, flag_grid, generate_links};
+use super::links::{ClothLink, ClothPin, ClothSphere, cloth_pins, flag_grid, generate_links, grid_size};
 use super::rules::{ClothGame, ClothSheetBasis, MOST_SPHERES, gravity_per_tick, tick_rate};
 use super::{
     MarkerFrame, Overflow, VertexBase, cross, elements, has_flag, marker_name, object_block,
@@ -64,7 +64,7 @@ fn cloth_tags(object: &TagFile) -> Vec<String> {
     paths
 }
 
-fn read_cloth_tag(
+pub(super) fn read_cloth_tag(
     root: TagStruct<'_>,
     markers: &[RenderModelPreviewMarker],
     frame: &impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
@@ -125,7 +125,6 @@ fn read_cloth_tag(
     let secondary = placed(&marker_name(root, "secondary axis attachment name"))
         .first()
         .copied();
-    let high = places.len() / size[0].max(1);
     let spheres = elements(root, "collision spheres")
         .into_iter()
         .take(MOST_SPHERES)
@@ -140,7 +139,7 @@ fn read_cloth_tag(
         .collect();
     let links = generate_links(&places, &indices, real("longest_rod", 1.0, 10.0));
     let top = has_flag(root, "flags", "Uses grid attach top");
-    let pins = cloth_pins(attach, secondary, [size[0], high], places.len(), top, game);
+    let pins = cloth_pins(attach, secondary, grid_size(size, game), places.len(), top, game);
     let cloth = ClothAt {
         places,
         indices,
