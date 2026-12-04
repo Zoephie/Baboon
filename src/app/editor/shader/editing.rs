@@ -1170,8 +1170,9 @@ fn draw_shader_grid_row_body(
             }
         });
     } else if simplified && let Some(row_edit) = row.edit.as_ref() {
+        let resets = function_reset.is_some() || reset.is_some();
         let cleared = draw_simplified_value(
-            ui, value_rect, row, row_edit, at_default, editable, edit, color_popup, color_preview,
+            ui, value_rect, row, row_edit, at_default, resets, editable, edit, color_popup, color_preview,
         );
         if cleared {
             apply_shader_clear(ui, edit, restored_default_id, function_reset.as_ref(), reset.as_ref());
@@ -2152,6 +2153,7 @@ fn draw_simplified_value(
     row: &ShaderGridRow,
     row_edit: &ShaderRowEdit,
     at_default: bool,
+    resets: bool,
     editable: bool,
     edit: &mut FieldEditContext<'_>,
     color_popup: &mut Option<MaterialColorPopup>,
@@ -2209,7 +2211,7 @@ fn draw_simplified_value(
     ui.data_mut(|data| {
         data.insert_temp(
             shader_value_hint_id(),
-            ShaderValueHint { text: hinted.then(|| row_edit.current.clone()), cleared: false },
+            ShaderValueHint { text: hinted.then(|| row_edit.current.clone()), resets, cleared: false },
         )
     });
     draw_shader_editable_value_with_color_preview(
@@ -2226,6 +2228,8 @@ struct ShaderValueHint {
     /// The default, shown as hint text in a box at its default; `None` when
     /// the row holds a value of its own.
     text: Option<String>,
+    /// The row has a default to go back to (a reset or a function reset).
+    resets: bool,
     /// A box holding the row's own value was emptied and left: the row goes
     /// back to its default.
     cleared: bool,
@@ -2247,11 +2251,17 @@ fn shader_value_hint_text(ui: &Ui) -> RichText {
 }
 
 /// [`EditDraft::should_commit`] for a shader value box. In a Simplified
-/// grid an emptied box commits nothing: it shows its default again, and if
-/// the row held a value of its own, the row is reset to its default.
+/// grid an emptied box at its default commits nothing (it shows its default
+/// again), and one holding the row's own value resets the row to its default --
+/// when there is a default to go back to. A row the shader always has (its
+/// definition, its template, Halo 2's standard parameters) has none, so its
+/// emptied box commits as Classic's does: an empty reference is none.
 fn shader_should_commit(ui: &Ui, draft: &mut EditDraft, response: &egui::Response) -> bool {
     let hint = shader_value_hint(ui);
-    let emptied = hint.is_some() && draft.text.trim().is_empty();
+    let emptied = hint
+        .as_ref()
+        .is_some_and(|hint| hint.text.is_some() || hint.resets)
+        && draft.text.trim().is_empty();
     if !draft.should_commit(ui, response) {
         return false;
     }
@@ -3843,6 +3853,7 @@ mod tests {
                         for id in [
                             edit.widget_id(("shader_text", &format!("test|{path}"))),
                             edit.widget_id(("shader_create_scalar", &row.label)),
+                            edit.widget_id(("structural_ref", "text", &format!("test|{path}"))),
                         ] {
                             if let Some(response) = ui.ctx().read_response(id) {
                                 text_box.set(response.rect);
@@ -3958,6 +3969,38 @@ mod tests {
         view.key(&row, egui::Key::Backspace);
         view.key(&row, egui::Key::Enter);
         assert!(view.created.is_empty() && view.resets == 0, "{:?} {}", view.created, view.resets);
+    }
+
+    /// A row the shader always has -- here its definition reference -- has no
+    /// default to go back to, so emptying its box writes the empty value (none,
+    /// for a reference) as Classic does. Simplified used to treat every emptied
+    /// box as a reset, and on these rows Enter then did nothing at all.
+    #[test]
+    fn emptying_a_row_with_no_default_writes_none() {
+        let mut row = empty_shader_grid_row();
+        row.label = "definition".to_owned();
+        row.value_cell = shader_value_cell("shaders\\shader".to_owned());
+        row.edit = Some(ShaderRowEdit {
+            path: "definition".to_owned(),
+            current: "shaders\\shader".to_owned(),
+            kind: ShaderRowEditKind::StructuralRef {
+                group_tag: u32::from_be_bytes(*b"rmdf"),
+                extension: "render_method_definition",
+            },
+        });
+        let mut view = SimplifiedRow::new();
+        view.frame(&row, Vec::new());
+        // The box's left end: a reference row's Browse and Open sit at its right.
+        view.click(&row, view.text_box.left_center() + Vec2::new(8.0, 0.0));
+        view.frame(&row, vec![egui::Event::Key {
+            key: egui::Key::A, physical_key: None, pressed: true, repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        }]);
+        view.key(&row, egui::Key::Backspace);
+        view.key(&row, egui::Key::Enter);
+        assert_eq!(view.resets, 0, "there is no default to reset to");
+        assert!(view.text_box.is_positive(), "the reference box was not found, so nothing was typed in it");
+        assert_eq!(view.pending, [("definition".to_owned(), String::new())], "the emptied reference was not written");
     }
 
     /// A field the shader always has (Halo 2's standard parameters) is its
