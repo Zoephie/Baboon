@@ -236,7 +236,7 @@ impl Baboon {
             QueryResultAction::Jump { key, field_path } => {
                 // The referrer is already loaded (it was walked for its
                 // occurrences), so focus it and go straight to the field.
-                self.select_entry(key.clone(), ctx.clone());
+                self.select_entry(key.clone(), &ctx.clone());
                 self.navigate_to_field(ctx, &key, &field_path);
             }
             QueryResultAction::Open { key, ref_target } => {
@@ -251,7 +251,7 @@ impl Baboon {
                         rel_path,
                     });
                 }
-                self.select_entry(key, ctx.clone());
+                self.select_entry(key, &ctx.clone());
             }
             QueryResultAction::Reveal(key) => self.reveal_in_browser(&key),
         }

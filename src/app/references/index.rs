@@ -120,7 +120,7 @@ impl Baboon {
     /// Applies `WorkerMessage::FolderRefactorProgress` to the visible refactor state.
     pub(in crate::app) fn handle_folder_refactor_progress(
         &mut self,
-        progress: FolderRefactorProgress,
+        progress: &FolderRefactorProgress,
     ) -> bool {
         self.tag_ops.folder_refactor = Some(FolderRefactorUiState {
             label: progress.label.clone(),
@@ -233,7 +233,7 @@ impl Baboon {
             pane.date_cache = FolderDateCache::default();
         }
         let open_tags: Vec<_> = kit.open_tabs.iter().filter(|key| kit.source.as_ref().is_some_and(|source| source.entry_for_key(key).is_some())).cloned().collect();
-        for key in open_tags { self.load_tag_in(kit_index, key, ctx.clone(), true); }
+        for key in open_tags { self.load_tag_in(kit_index, key, &ctx.clone(), true); }
         self.kit_tools.terminal
             .lines
             .extend(done.lines.into_iter().map(TerminalLineEntry::new));

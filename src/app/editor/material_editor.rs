@@ -66,7 +66,7 @@ impl Baboon {
                 let keep: Vec<&str> = std::iter::once(key.as_str()).chain(render_model.as_deref()).collect();
                 self.kit_and_view(index).release_clean_documents_held_by(&preview, &keep);
                     self.model.kits[index].hold_document(key, &preview);
-                    self.load_tag_in(index, key.clone(), ctx.clone(), false);
+                    self.load_tag_in(index, key.clone(), &ctx.clone(), false);
                 }
                 let file = result.as_ref().ok().and_then(|key| match &self.model.entry_for_key_in(index, key)?.location {
                     TagEntryLocation::LooseFile(path) => Some(path.clone()),
@@ -90,7 +90,7 @@ impl Baboon {
                     if *key != preview {
                         self.model.kits[index].hold_document(key, &preview);
                         if !self.model.kits[index].parsed_tags.contains_key(key) {
-                            self.load_tag_in(index, key.clone(), ctx.clone(), false);
+                            self.load_tag_in(index, key.clone(), &ctx.clone(), false);
                         }
                     }
                     let field = if group == u32::from_be_bytes(*b"mod2") { "shader" } else { "render method" };
@@ -224,7 +224,7 @@ impl Baboon {
     pub(in crate::app) fn apply_draft_preview(
         &mut self,
         kit: KitId,
-        preview: String,
+        preview: &str,
         draft_id: u64,
         tag_key: String,
         opened_at: Option<(u64, u64)>,
@@ -232,7 +232,7 @@ impl Baboon {
     ) {
         let Some(index) = self.model.kit_index(kit) else { return };
         let layout = self.model.kits[index].parsed_tags.get(&tag_key).map(TagDocument::layout_stamp);
-        let Some(state) = self.views[kit].caches.model_previews.get_mut(&preview) else { return };
+        let Some(state) = self.views[kit].caches.model_previews.get_mut(preview) else { return };
         let live = &mut state.material_live;
         let seq = live.draft.as_ref().map_or(0, |draft| draft.seq) + 1;
         live.draft = match ops {
@@ -695,7 +695,7 @@ fn draw_shader_reference_row(
                         },
                     );
                     // Unlabelled, the row sizes its box to what it has.
-                    draw_foundation_tag_reference_row(ui, &meta, &value, reference, None, 0, &target.paths[0], &mut edit, 0.0);
+                    draw_foundation_tag_reference_row(ui, &meta, &value, reference.as_ref(), None, 0, &target.paths[0], &mut edit, 0.0);
                     #[cfg(test)]
                     {
                         let right = ui.min_rect().right();

@@ -115,7 +115,7 @@ impl Baboon {
     /// future launches load it instantly.
     /// Starts source-scoped indexing or search work without blocking the UI thread.
     /// Generation-tagged completion is ignored if the active source changes first.
-    pub(in crate::app) fn begin_build_reverse_dependencies(&mut self, ctx: egui::Context, force: bool) {
+    pub(in crate::app) fn begin_build_reverse_dependencies(&mut self, ctx: &egui::Context, force: bool) {
         self.begin_build_reverse_dependencies_in(self.model.active, ctx, force, false);
     }
 
@@ -125,7 +125,7 @@ impl Baboon {
     pub(in crate::app) fn begin_build_reverse_dependencies_for_entry_index(
         &mut self,
         kit_index: usize,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         self.begin_build_reverse_dependencies_in(kit_index, ctx, false, true);
     }
@@ -133,7 +133,7 @@ impl Baboon {
     pub(in crate::app) fn begin_build_reverse_dependencies_in(
         &mut self,
         kit_index: usize,
-        ctx: egui::Context,
+        ctx: &egui::Context,
         force: bool,
         paired_entry_index_build: bool,
     ) {
@@ -219,7 +219,7 @@ impl Baboon {
         // "building" for the session; it reports every tag missing instead.
         let entry_total = entries.len();
         let (worker_tx, worker_ctx) = (tx.clone(), ctx.clone());
-        spawn_worker(&tx, &ctx, move || {
+        spawn_worker(&tx, ctx, move || {
             let (tx, ctx) = (worker_tx, worker_ctx);
             let total = entries.len();
             let _ = tx.send(WorkerMessage::ReferenceIndexProgress {
@@ -1238,7 +1238,7 @@ mod tests {
                 touched_dependencies: vec![("file:new".to_owned(), vec![target.clone()])],
                 errors: Vec::new(),
             },
-            egui::Context::default(),
+            &egui::Context::default(),
         );
 
         let index = app.model.kits[0]
@@ -1285,7 +1285,7 @@ mod tests {
     }
 
     static CE_PAKS: std::sync::LazyLock<&'static str> =
-        std::sync::LazyLock::new(|| crate::core::test_kits::leak(crate::core::test_kits::ce_paks()));
+        std::sync::LazyLock::new(|| crate::core::test_kits::leak(&crate::core::test_kits::ce_paks()));
 
     fn find_entry<'a>(
         loaded: &'a crate::core::source::LoadedSourceData,

@@ -123,7 +123,7 @@ fn commit_text(commit: &GitHistoryCommit) -> String {
     )
 }
 
-fn path_text(ui: &Ui, path: &str, width: f32, font: egui::FontId) -> String {
+fn path_text(ui: &Ui, path: &str, width: f32, font: &egui::FontId) -> String {
     truncate_start(path, width, |text| {
         ui.painter()
             .layout_no_wrap(text.to_owned(), font.clone(), text_dark())
@@ -134,7 +134,7 @@ fn path_text(ui: &Ui, path: &str, width: f32, font: egui::FontId) -> String {
 
 fn path_label(ui: &mut Ui, full: &str, width: f32) {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let short = path_text(ui, full, width - 4.0, font.clone());
+    let short = path_text(ui, full, width - 4.0, &font);
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, BUTTON_HEIGHT), egui::Sense::hover());
     ui.painter().text(
@@ -909,7 +909,7 @@ impl Dialog for TagDiffState {
                                                             label,
                                                             (field_width - 40.0 - prefix_width)
                                                                 .max(20.0),
-                                                            font,
+                                                            &font,
                                                         );
                                                         format!("{prefix}{path}")
                                                     },
@@ -934,7 +934,7 @@ impl Dialog for TagDiffState {
                                                 ui,
                                                 &group.location,
                                                 menu_path_width,
-                                                egui::TextStyle::Small.resolve(ui.style()),
+                                                &egui::TextStyle::Small.resolve(ui.style()),
                                             );
                                             ui.label(
                                                 RichText::new(location)
@@ -949,7 +949,7 @@ impl Dialog for TagDiffState {
                                                     ui,
                                                     label,
                                                     menu_path_width,
-                                                    egui::TextStyle::Body.resolve(ui.style()),
+                                                    &egui::TextStyle::Body.resolve(ui.style()),
                                                 );
                                                 if ui
                                                     .selectable_label_with_search(selected, shown, label)

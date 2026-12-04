@@ -449,7 +449,7 @@ impl Baboon {
             EditorCommand::ReimportBitmap { kit, key } => {
                 if let Some(index) = self.model.kit_index(kit) {
                     self.focus_kit(index);
-                    self.begin_reimport_bitmap(key, ctx.clone());
+                    self.begin_reimport_bitmap(key, &ctx.clone());
                 }
             }
             EditorCommand::ConfirmBitmapReimport => self.confirm_reimport_bitmap(ctx),
@@ -460,7 +460,7 @@ impl Baboon {
                     if self.model.kits[index].parsed_tags.get(&key).is_some_and(|doc| doc.dirty.is_set()) {
                         self.model.status = "Save or undo the bitmap's edits before refreshing it".to_owned();
                     } else {
-                        self.load_tag_in(index, key, ctx.clone(), true);
+                        self.load_tag_in(index, key, &ctx.clone(), true);
                         // Said now: the read landing leaves the status alone,
                         // and one that fails says so instead.
                         self.model.status = "Bitmap refreshed from disk".to_owned();
@@ -531,7 +531,7 @@ impl Baboon {
                 }
             }
             EditorCommand::DraftPreview { kit, preview, draft_id, tag_key, opened_at, ops } => {
-                self.apply_draft_preview(kit, preview, draft_id, tag_key, opened_at, ops);
+                self.apply_draft_preview(kit, &preview, draft_id, tag_key, opened_at, ops);
             }
             EditorCommand::FunctionDraftColor { target, argb } => {
                 if let Some(popup) = self

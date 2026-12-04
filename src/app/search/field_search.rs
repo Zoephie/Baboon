@@ -8,7 +8,7 @@ impl Baboon {
     pub(in crate::app) fn handle_field_value_search_finished(
         &mut self,
         stamp: KitStamp,
-        query: String,
+        query: &str,
         result: Result<Vec<FieldValueMatch>, String>,
     ) -> bool {
         self.search.field_value_searching = false;
@@ -256,7 +256,7 @@ impl Baboon {
         &mut self,
         query: &str,
         group: &str,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         let display = query.trim().to_owned();
         if display.is_empty() {
@@ -335,7 +335,7 @@ impl Baboon {
         let panic_query = display.clone();
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::FieldValueSearchFinished {
                 stamp,
                 query: display,
@@ -355,7 +355,7 @@ impl Baboon {
     /// skips if already ready for this generation or already building).
     /// Starts source-scoped indexing or search work without blocking the UI thread.
     /// Generation-tagged completion is ignored if the active source changes first.
-    pub(in crate::app) fn begin_build_field_index(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn begin_build_field_index(&mut self, ctx: &egui::Context) {
         let stamp = self.model.kit_stamp();
         if self.model.kits[self.model.active]
             .field_index
@@ -378,7 +378,7 @@ impl Baboon {
         // a building index is never started again.
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::FieldIndexBuilt {
                 stamp,
                 blobs: Ok(build_field_value_index(&tag_source, &entries)),
@@ -427,7 +427,7 @@ mod tests {
         app.push_kit(Kit::empty(other, TagNameIndex::default()));
         app.model.active = 1;
 
-        app.handle_field_value_search_finished(stamp, "grass".to_owned(), Ok(Vec::new()));
+        app.handle_field_value_search_finished(stamp, "grass", Ok(Vec::new()));
 
         let results = app
             .dialogs

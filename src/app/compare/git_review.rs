@@ -984,7 +984,7 @@ impl Baboon {
             }
         }
         self.focus_kit(kit);
-        self.select_entry(key, ctx.clone());
+        self.select_entry(key, &ctx.clone());
     }
 }
 

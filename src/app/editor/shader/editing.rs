@@ -1843,12 +1843,12 @@ fn shader_range_control(row: &ShaderGridRow) -> Option<ShaderRangeControl> {
 fn push_shader_range_edit(
     edit: &mut FieldEditContext<'_>,
     control: &ShaderRangeControl,
-    editor: TagFunctionEditor,
+    editor: &TagFunctionEditor,
 ) {
     edit.push_ops(shader_range_ops(control, editor));
 }
 
-fn shader_range_ops(control: &ShaderRangeControl, editor: TagFunctionEditor) -> DeferredOps {
+fn shader_range_ops(control: &ShaderRangeControl, editor: &TagFunctionEditor) -> DeferredOps {
     let data = editor.to_bytes();
     match &control.owner {
         ShaderRangeOwner::Halo2(owner) => h2_range_data_ops(owner, data),
@@ -1868,7 +1868,7 @@ fn shader_range_values_ops(
     editor
         .set_clamp_range(parse_shader_number(start)?, parse_shader_number(end)?)
         .map_err(|error| error.to_string())?;
-    Ok(shader_range_ops(control, editor))
+    Ok(shader_range_ops(control, &editor))
 }
 
 fn draw_shader_range_checkbox(
@@ -1884,7 +1884,7 @@ fn draw_shader_range_checkbox(
     })
     .inner;
     if response.changed() && set_function_ranged(&mut editor, ranged) {
-        push_shader_range_edit(edit, control, editor);
+        push_shader_range_edit(edit, control, &editor);
     }
 }
 
@@ -2025,7 +2025,7 @@ fn draw_shader_range_values(
         });
     }
     if changed && editor.set_clamp_range(start, end).is_ok() {
-        push_shader_range_edit(edit, control, editor);
+        push_shader_range_edit(edit, control, &editor);
     }
 }
 
@@ -2568,7 +2568,7 @@ fn draw_shader_editable_value_with_color_preview(
                 &cell,
                 &commit_ops,
             ) {
-                push_h2_template_reference_edit(edit, row_edit, input);
+                push_h2_template_reference_edit(edit, row_edit, &input);
             }
         }
 
@@ -3618,11 +3618,11 @@ fn shader_value_edit_ops(
 fn push_h2_template_reference_edit(
     edit: &mut FieldEditContext<'_>,
     row_edit: &ShaderRowEdit,
-    input: String,
+    input: &str,
 ) {
     let ops = h2_template_reference_ops(
         &row_edit.path,
-        &input,
+        input,
         edit.tags_root,
         edit.game,
         edit.definitions_root,
@@ -4328,7 +4328,7 @@ mod tests {
         editor.set_ranged(true).unwrap();
         editor.set_clamp_range(1.0, 3.5).unwrap();
         with_test_edit_context(|edit| {
-            push_shader_range_edit(edit, &control, editor);
+            push_shader_range_edit(edit, &control, &editor);
             let H2ShaderParamOp::EnsureAnimationProperty {
                 initial_function_data,
                 ..
@@ -4360,7 +4360,7 @@ mod tests {
         for enabled in [true, false] {
             editor.set_ranged(enabled).unwrap();
             with_test_edit_context(|edit| {
-                push_shader_range_edit(edit, &control, editor.clone());
+                push_shader_range_edit(edit, &control, &editor.clone());
                 let H2ShaderParamOp::EditFunctionData { data, .. } = &edit.h2_shader_param_ops[0]
                 else {
                     panic!("expected H2 function data edit");
@@ -4917,7 +4917,7 @@ mod tests {
             push_h2_template_reference_edit(
                 edit,
                 &row_edit,
-                "shaders/other.shader_template".to_owned(),
+                "shaders/other.shader_template",
             );
             assert_eq!(edit.pending.len(), 1);
             assert!(edit.h2_shader_param_ops.is_empty());

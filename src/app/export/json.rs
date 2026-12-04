@@ -80,7 +80,7 @@ pub(in crate::app) fn field_to_json(field: TagField<'_>) -> Value {
         return json!({
             "name": clean_field_name(field.name()),
             "type": field.type_name(),
-            "value": field_value_to_json(value),
+            "value": field_value_to_json(&value),
         });
     }
     if let Some(block) = field.as_block() {
@@ -127,7 +127,7 @@ pub(in crate::app) fn field_to_json(field: TagField<'_>) -> Value {
 
 /// A field's value as JSON, by the engine's one rendering of every value
 /// kind: reals as numbers, vectors, colors and bounds as objects.
-pub(in crate::app) fn field_value_to_json(value: TagFieldData) -> Value {
+pub(in crate::app) fn field_value_to_json(value: &TagFieldData) -> Value {
     value.to_json()
 }
 
@@ -155,9 +155,9 @@ mod tests {
     /// objects, not as the Debug text of the value.
     #[test]
     fn reals_and_vectors_dump_as_numbers_not_debug_text() {
-        assert_eq!(field_value_to_json(TagFieldData::Real(0.5)), json!(0.5));
+        assert_eq!(field_value_to_json(&TagFieldData::Real(0.5)), json!(0.5));
         assert_eq!(
-            field_value_to_json(TagFieldData::RealVector3d(blam_tags::math::RealVector3d {
+            field_value_to_json(&TagFieldData::RealVector3d(blam_tags::math::RealVector3d {
                 i: 0.0,
                 j: 1.0,
                 k: 0.0,

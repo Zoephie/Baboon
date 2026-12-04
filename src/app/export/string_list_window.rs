@@ -214,7 +214,7 @@ impl Baboon {
             // Bring the workspace's tab forward with it, as every other
             // kit-stamped command does.
             self.focus_kit(index);
-            self.submit_terminal_command(command, ctx.clone());
+            self.submit_terminal_command(&command, &ctx.clone());
             if !self.kit_tools.terminal.running { return Err(self.model.status.clone()); }
             if import {
                 self.export.pending_string_tool_reload = Some(StringToolReload {

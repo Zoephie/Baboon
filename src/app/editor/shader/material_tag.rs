@@ -473,7 +473,7 @@ fn value_row(
             own.parsed.functions.iter().enumerate().find(|(_, function)| function.kind == kind)
         && let Some(curve) = function.function.clone()
     {
-        return function_value_row(label, default, own.index, index, function, curve);
+        return function_value_row(label, default, own.index, index, function, &curve);
     }
     match default.kind {
         MaterialParameterType::Real => {
@@ -652,14 +652,14 @@ fn function_value_row(
     index: usize,
     function_index: usize,
     function: &blam_tags::material::MaterialFunctionParameter,
-    curve: TagFunction,
+    curve: &TagFunction,
 ) -> ShaderGridRow {
     let paths = function_paths(index, function_index);
     let data_path = format!("{}[{function_index}]/function/data", paths.block_path);
     let block_path = paths.block_path.clone();
     let view = function_view(function, curve.clone(), paths);
     let is_color = function.kind == MaterialFunctionType::Color;
-    if is_color && let Some(rgba) = extract_constant_color(&curve) {
+    if is_color && let Some(rgba) = extract_constant_color(curve) {
         let swatch = |rgba: [f32; 4]| {
             MaterialColorPopup::new(&default.name, rgba[0], rgba[1], rgba[2], rgba[3]).with_alpha_available(true)
         };

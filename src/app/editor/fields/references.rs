@@ -293,7 +293,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
     ui: &mut Ui,
     meta: &FieldDisplayMeta,
     value: &str,
-    target: Option<(u32, String)>,
+    target: Option<&(u32, String)>,
     // `Some(verb)` for references to a geometry tag (render/collision/physics
     // model or animation graph): shows an Import button that runs `tool <verb>`.
     import_verb: Option<&'static str>,
@@ -368,7 +368,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             let editable = droppable;
             let has_ref = target.is_some();
             let icon_group =
-                tag_reference_value_icon_group(meta, target.as_ref(), &draft.text, edit.game);
+                tag_reference_value_icon_group(meta, target, &draft.text, edit.game);
             // A non-empty reference whose target file is absent on disk.
             let missing = target.as_ref().is_some_and(|(group, rel)| {
                 reference_target_missing_cached(ui, edit.names, edit.tags_root, *group, rel)
@@ -399,7 +399,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                             edit.pending,
                             edit.status.as_deref_mut(),
                             path,
-                            format_tag_reference_input(group_tag, &tag),
+                            &format_tag_reference_input(group_tag, &tag),
                             accepted.as_deref(),
                             edit.names,
                             edit.game,
@@ -416,7 +416,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                         edit.pending,
                         edit.status.as_deref_mut(),
                         path,
-                        input,
+                        &input,
                         accepted.as_deref(),
                         edit.names,
                         edit.game,
@@ -473,7 +473,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     edit.tags_root,
                     edit.names,
                     &draft.text,
-                    if draft.changed { None } else { target.as_ref() },
+                    if draft.changed { None } else { target },
                 )
                 && let Some(Some(texture)) = bitmap_hover_texture(ui, &entry)
             {
@@ -500,13 +500,13 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             // Open: load the referenced tag through the active source (loose
             // folder or mounted Campaign Evolved catalog).
             if foundation_header_button_clicked(ui, "Open", target.is_some())
-                && let Some((group_tag, rel_path)) = target.clone() {
+                && let Some(&(group_tag, ref rel_path)) = target {
                     // Alt-click opens the referenced tag in a floating window.
 
                     let float = ui.input(|i| i.modifiers.alt);
                     *edit.open_request = Some(OpenTagRequest {
                         group_tag,
-                        rel_path,
+                        rel_path: rel_path.clone(),
                         float,
                     });
                 }
@@ -658,12 +658,12 @@ pub(super) fn commit_tag_reference_input(
     pending: &mut Vec<PendingFieldEdit>,
     status: Option<&mut String>,
     path: &str,
-    input: String,
+    input: &str,
     accepted: Option<&[u32]>,
     names: Option<&TagNameIndex>,
     game: Option<GameId>,
 ) {
-    match tag_reference_input_ops(path, &input, accepted, names, game) {
+    match tag_reference_input_ops(path, input, accepted, names, game) {
         Ok(ops) => pending.extend(ops.pending),
         Err(error) => {
             if let Some(status) = status {
@@ -1608,7 +1608,7 @@ mod tests {
                 }, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         draw_foundation_tag_reference_row(ui, &field_display_meta("bitmap"),
-                            &format!("objects\\{name}.bitmap"), Some((u32::from_be_bytes(*b"bitm"), format!("objects\\{name}"))),
+                            &format!("objects\\{name}.bitmap"), Some(&(u32::from_be_bytes(*b"bitm"), format!("objects\\{name}"))),
                             None, 0, "bitmap", &mut edit, 320.0);
                     });
                 });
@@ -1875,7 +1875,7 @@ mod tests {
                         egui::CentralPanel::default().show(ui, |ui| {
                             draw_foundation_tag_reference_row(
                                 ui, &field_display_meta(path), value,
-                                has_reference.then(|| (u32::from_be_bytes(*b"mode"), "objects/test".to_owned())),
+                                has_reference.then(|| (u32::from_be_bytes(*b"mode"), "objects/test".to_owned())).as_ref(),
                                 None, 0, path, edit, 300.0,
                             );
                         });
@@ -2183,7 +2183,7 @@ mod tests {
             &mut pending,
             None,
             "object types[0]/object",
-            "weap:objects\\weapons\\rifle\\assault_rifle\\assault_rifle".to_owned(),
+            "weap:objects\\weapons\\rifle\\assault_rifle\\assault_rifle",
             Some(&accepted),
             Some(&names),
             Some(GameId::HaloReach),

@@ -1611,7 +1611,7 @@ pub(in crate::app) fn draw_map_names_tab(ui: &mut Ui, active_tab: &mut MapNamesG
                             }
                             crate::app::editor::fields::draw_foundation_box(
                                 ui,
-                                (*title).to_owned(),
+                                title,
                                 ("map_names_section", *active_tab, *kind),
                                 |ui, part| {
                                     if part == crate::app::editor::fields::BoxPart::Body {

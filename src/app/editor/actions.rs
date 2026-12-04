@@ -284,7 +284,7 @@ impl Baboon {
     pub(in crate::app) fn handle_model_textures_resolved(
         &mut self,
         stamp: KitStamp,
-        key: String,
+        key: &str,
         textures_id: u64,
         game_shaders: bool,
         textures: Vec<MaterialTextures>,
@@ -293,7 +293,7 @@ impl Baboon {
             return true;
         };
         let stale = self.model.resolve_stamp(stamp).is_none();
-        let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get_mut(&key) else {
+        let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get_mut(key) else {
             return true;
         };
         // The in-flight marker is cleared before the staleness check: a result

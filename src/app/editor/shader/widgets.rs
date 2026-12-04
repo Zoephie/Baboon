@@ -12,7 +12,7 @@ fn draw_shader_section(
 ) {
     draw_foundation_clipped_shader_header(
         ui,
-        title.to_owned(),
+        title,
         ("shader_section", edit.view_scope, edit.tag_key, key),
         |ui| contents(ui, edit),
     );
@@ -643,7 +643,7 @@ pub(in crate::app) fn draw_shader_grid_row_readonly(
 pub(in crate::app) fn draw_shader_grid_section_header(ui: &mut Ui, title: &str) {
     draw_foundation_collapsing_header(
         ui,
-        title.to_owned(),
+        title,
         ("shader_static_section", title),
         0,
         false,

@@ -225,8 +225,8 @@ impl Baboon {
         &mut self,
         kit: KitId,
         index: usize,
-        key: String,
-        target: (u32, String),
+        key: &str,
+        target: &(u32, String),
         result: Result<Vec<RefOccurrence>, String>,
     ) -> bool {
         let Some(window) = self.dialogs.get_mut::<QueryResultsWindow>() else {
@@ -234,7 +234,7 @@ impl Baboon {
         };
         window.loading.remove(&index);
         let current = kit == window.results.kit
-            && window.results.ref_target.as_ref() == Some(&target)
+            && window.results.ref_target.as_ref() == Some(target)
             && window
                 .results
                 .entries
@@ -269,7 +269,7 @@ impl Baboon {
                 return;
             }
         };
-        self.select_entry(key.clone(), ctx.clone());
+        self.select_entry(key.clone(), &ctx.clone());
         // Alt-click asks for the tag beside the current one rather than as
         // another tab in the same group.
         if req.float {
@@ -454,7 +454,7 @@ mod tests {
                 touched_dependencies: Vec::new(),
                 errors: Vec::new(),
             },
-            egui::Context::default(),
+            &egui::Context::default(),
         );
         let _ = std::fs::remove_dir_all(&root);
 

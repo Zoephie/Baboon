@@ -31,7 +31,7 @@ pub(in crate::app) fn draw_struct_fields(
     let open_override = edit.resolve_open(path_prefix, group_default_open);
     draw_foundation_group(
         ui,
-        title,
+        &title,
         // Index-stripped so the struct's open state survives paging through a
         // parent block/array's element indices (see `strip_node_indices`).
         ("struct", strip_node_indices(path_prefix), depth),
@@ -69,7 +69,7 @@ pub(in crate::app) fn draw_inherited_object_fields(
         let open_override = edit.resolve_open(path_prefix, inherited_default_open);
         draw_foundation_group(
             ui,
-            title,
+            &title,
             ("inherited_struct", strip_node_indices(path_prefix)),
             0,
             true,
@@ -347,7 +347,7 @@ fn draw_planned_rows(
                 };
                 draw_foundation_group_with_bar(
                     ui,
-                    title.clone(),
+                    &title.clone(),
                     ("section", strip_node_indices(path_prefix), index),
                     depth,
                     default_open,
@@ -639,7 +639,7 @@ pub(in crate::app) fn draw_field(
             if let Some((function_view, data_path)) = inline_mapping_function_from_struct(nested, field_path) {
                 draw_foundation_inline_function_row(
                     ui,
-                    inline_function_label(field.name(), path_prefix),
+                    &inline_function_label(field.name(), path_prefix),
                     function_view,
                     depth,
                     &data_path,
@@ -758,7 +758,7 @@ pub(in crate::app) fn draw_foundation_explanation_row(
     };
     draw_foundation_collapsing_header(
             ui,
-            header,
+            &header,
             ("foundation_explanation", id_salt),
             depth,
             true,
@@ -936,7 +936,7 @@ fn draw_field_struct_group<'e>(
     let open_override = edit.resolve_open(field_path, default_open);
     draw_foundation_group(
         ui,
-        visible_container_title(field.name(), path_prefix),
+        &visible_container_title(field.name(), path_prefix),
         ("field_struct", strip_node_indices(field_path)),
         depth + 1,
         default_open,
@@ -1015,7 +1015,7 @@ pub(super) fn inline_mapping_function_from_struct(
 
 pub(in crate::app) fn draw_foundation_group(
     ui: &mut Ui,
-    title: String,
+    title: &str,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     depth: usize,
     default_open: bool,
@@ -1033,7 +1033,7 @@ pub(in crate::app) fn draw_foundation_group(
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_foundation_group_with_bar(
     ui: &mut Ui,
-    title: String,
+    title: &str,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     depth: usize,
     default_open: bool,
@@ -1124,7 +1124,7 @@ fn foundation_body_margin() -> egui::Margin {
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_foundation_collapsing_header(
     ui: &mut Ui,
-    title: String,
+    title: &str,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     depth: usize,
     default_open: bool,
@@ -1147,7 +1147,7 @@ pub(in crate::app) fn draw_foundation_collapsing_header(
 }
 
 pub(in crate::app) fn draw_foundation_clipped_shader_header(
-    ui: &mut Ui, title: String, id_salt: impl std::hash::Hash + std::fmt::Debug,
+    ui: &mut Ui, title: &str, id_salt: impl std::hash::Hash + std::fmt::Debug,
     contents: impl FnOnce(&mut Ui),
 ) -> bool {
     add_foundation_header_spacing(ui);
@@ -1171,7 +1171,7 @@ pub(in crate::app) enum BoxPart {
 /// controls beside its title. Whether it is open.
 pub(in crate::app) fn draw_foundation_box(
     ui: &mut Ui,
-    title: String,
+    title: &str,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     contents: impl FnMut(&mut Ui, BoxPart),
 ) -> bool {
@@ -1183,7 +1183,7 @@ pub(in crate::app) fn draw_foundation_box(
 /// own. Returns whether it is open after this pass's clicks.
 pub(in crate::app) fn draw_foundation_box_opened(
     ui: &mut Ui,
-    title: String,
+    title: &str,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     open: Option<bool>,
     contents: impl FnMut(&mut Ui, BoxPart),
@@ -1218,7 +1218,7 @@ pub(in crate::app) fn draw_resettable_box(
 ) -> bool {
     let mut reset = false;
     let tooltip = format!("Reset {title}");
-    draw_foundation_box(ui, title.to_owned(), id_salt, |ui, part| {
+    draw_foundation_box(ui, title, id_salt, |ui, part| {
         if part == BoxPart::Trailing {
             reset = icon_button(ui, ButtonIcon::Reset, &tooltip, changed, foundation_block_text())
                 .clicked();
@@ -1235,7 +1235,7 @@ type HeaderControls<'a> = &'a mut dyn FnMut(&mut Ui, BoxPart);
 #[allow(clippy::too_many_arguments)]
 fn draw_foundation_collapsing_header_inner(
     ui: &mut Ui,
-    title: String,
+    title: &str,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     _depth: usize,
     default_open: bool,
@@ -1271,7 +1271,7 @@ fn draw_foundation_collapsing_header_inner(
     let (trailing_width, controls_width, wrapped_height) =
         ui.data(|data| data.get_temp::<(f32, f32, f32)>(sizes_id)).unwrap_or_default();
     let title_width = ICON_BUTTON_SIZE.x + HEADER_TITLE_GAP
-        + ui.painter().layout_no_wrap(title.clone(), bold_font(12.5), foundation_block_text()).size().x;
+        + ui.painter().layout_no_wrap(title.to_owned(), bold_font(12.5), foundation_block_text()).size().x;
     let inner_width = row_width - 2.0 * header_inset.x;
     let wrapped = header_controls.is_some() && controls_width > 0.0
         && title_width + 16.0 + controls_width + 8.0 + trailing_width > inner_width;
@@ -1355,7 +1355,7 @@ fn draw_foundation_collapsing_header_inner(
         }
         // The title is a label only: the chevron opens and closes the
         // container, and the text can't be selected.
-        if findable_text_has_match(ui, &title, find_kind) {
+        if findable_text_has_match(ui, title, find_kind) {
             let (label_rect, _) = ui.allocate_exact_size(
                 Vec2::new(ui.available_width().max(80.0), 20.0),
                 Sense::hover(),
@@ -1364,7 +1364,7 @@ fn draw_foundation_collapsing_header_inner(
                 ui,
                 label_rect.left_center(),
                 Align2::LEFT_CENTER,
-                &title,
+                title,
                 bold_font(12.5),
                 foundation_block_text(),
                 find_kind,
@@ -1372,7 +1372,7 @@ fn draw_foundation_collapsing_header_inner(
         } else {
             ui.add(
                 egui::Label::new(
-                    RichText::new(&title)
+                    RichText::new(title)
                         .color(foundation_block_text())
                         .font(bold_font(12.5)),
                 )
@@ -3589,7 +3589,7 @@ pub(in crate::app) fn draw_foundation_bar(
 ) {
     draw_foundation_collapsing_header(
             ui,
-            title.clone(),
+            &title.clone(),
             ("foundation_bar", title, depth),
             depth,
             default_open,
@@ -3922,7 +3922,7 @@ mod tests {
                                     ui.label("Field");
                                 });
                         } else {
-                            draw_foundation_group(ui, "Group".to_owned(), index, 0, open, Some(open), |ui| {
+                            draw_foundation_group(ui, "Group", index, 0, open, Some(open), |ui| {
                                 ui.label("Field");
                             });
                         }
@@ -4001,7 +4001,7 @@ mod tests {
                 }, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         let group_left = ui.cursor().left();
-                        draw_foundation_group(ui, "Overall group".to_owned(), "overall_padding", 0, true, Some(true), |ui| {
+                        draw_foundation_group(ui, "Overall group", "overall_padding", 0, true, Some(true), |ui| {
                             group_inset = ui.max_rect().left() - group_left;
                             nested(ui, 0, flags, &mut positions);
                         });
@@ -6327,7 +6327,7 @@ mod tests {
     }
 
     static PAKS: std::sync::LazyLock<&'static str> =
-        std::sync::LazyLock::new(|| crate::core::test_kits::leak(crate::core::test_kits::ce_paks()));
+        std::sync::LazyLock::new(|| crate::core::test_kits::leak(&crate::core::test_kits::ce_paks()));
 
     /// Mirrors how the editor builds paths: the inherited-parent chain
     /// contributes a name-only prefix, leaves add `name#ordinal`.

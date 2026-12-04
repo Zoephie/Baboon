@@ -69,7 +69,7 @@ fn section(
     };
     draw_foundation_group(
         ui,
-        title.to_owned(),
+        title,
         ("hud_section", strip_element_indices(path), title),
         depth,
         default_open,

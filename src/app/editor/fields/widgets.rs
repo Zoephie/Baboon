@@ -123,12 +123,12 @@ pub(in crate::app) fn findable_text_has_match(ui: &Ui, text: &str, kind: FindTar
 pub(in crate::app) fn highlighted_widget_text(
     ui: &Ui,
     text: &str,
-    text_style: TextStyle,
+    text_style: &TextStyle,
     color: Color32,
     kind: FindTargetKind,
 ) -> Option<egui::WidgetText> {
     findable_text_has_match(ui, text, kind).then(|| {
-        let font_id = ui.style().text_styles[&text_style].clone();
+        let font_id = ui.style().text_styles[text_style].clone();
         findable_layout_job(ui, text, font_id, color, kind).into()
     })
 }

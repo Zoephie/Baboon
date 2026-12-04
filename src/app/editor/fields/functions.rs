@@ -169,7 +169,7 @@ fn draw_foundation_function_row_contents(
 
 pub(in crate::app) fn draw_foundation_inline_function_row(
     ui: &mut Ui,
-    label: String,
+    label: &str,
     mut view: FunctionView,
     depth: usize,
     data_path: &str,
@@ -255,7 +255,7 @@ fn draw_function_under_labels(
 
 fn draw_foundation_wrapped_function_row(
     ui: &mut Ui,
-    label: String,
+    label: &str,
     view: FunctionView,
     depth: usize,
     edit: &mut FieldEditContext<'_>,
@@ -263,7 +263,7 @@ fn draw_foundation_wrapped_function_row(
     let key = function_bytes_key(
         ui,
         &view.function.to_bytes(),
-        &label,
+        label,
         depth,
         edit.editable,
     );
@@ -276,7 +276,7 @@ fn draw_foundation_wrapped_function_row(
 
 fn draw_foundation_wrapped_function_row_contents(
     ui: &mut Ui,
-    label: String,
+    label: &str,
     view: FunctionView,
     depth: usize,
     edit: &mut FieldEditContext<'_>,
@@ -287,7 +287,7 @@ fn draw_foundation_wrapped_function_row_contents(
         draw_function_under_labels(ui, id, view, edit.editable, edit);
         return;
     }
-    let meta = field_display_meta(&label);
+    let meta = field_display_meta(label);
     foundation_function_row(ui, &meta, depth, |ui| {
         crate::app::ScrollArea::horizontal().id_salt(("wrapped_function_surface", data_path_id(&view)))
             .auto_shrink([false, true]).show(ui, |ui| {
@@ -314,7 +314,7 @@ fn draw_foundation_wrapped_function_row_contents(
                         if function_button {
                             *edit.function_request = Some(FunctionPopup::new(
                                 edit.tag_key.to_owned(),
-                                label.clone(),
+                                label.to_owned(),
                                 view.clone(),
                                 true,
                             ));
@@ -749,7 +749,7 @@ impl EnumCombo<'_> {
         let selected_text = highlighted_widget_text(
             ui,
             self.selected_label,
-            TextStyle::Button,
+            &TextStyle::Button,
             self.color,
             FindTargetKind::Value,
         )
@@ -941,7 +941,7 @@ mod tests {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1800.0, 1000.0))),
                 ..Default::default()
             }, |ui| with_test_edit_context(|edit| {
-                draw_foundation_wrapped_function_row_contents(ui, "default function".to_owned(), view.clone(), 0, edit);
+                draw_foundation_wrapped_function_row_contents(ui, "default function", view.clone(), 0, edit);
             }));
             assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == summary)));
             let plot = output.shapes.iter().find_map(|shape| match &shape.shape {
@@ -1019,7 +1019,7 @@ mod tests {
                     events, screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1100.0, 1000.0))), ..Default::default()
                 }, |ui| with_test_edit_context(|edit| {
                     edit.game = Some(game);
-                    draw_foundation_wrapped_function_row_contents(ui, "default function".to_owned(), view.clone(), 0, edit);
+                    draw_foundation_wrapped_function_row_contents(ui, "default function", view.clone(), 0, edit);
                     assert!(edit.function_request.is_none());
                     assert!(edit.h2_shader_param_ops.is_empty());
                     pending.extend(edit.pending.iter().cloned());

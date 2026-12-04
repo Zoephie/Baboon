@@ -126,7 +126,7 @@ mod tests {
         Baboon::assemble(
             &egui::Context::default(),
             crate::app::shell::window_state::WindowStateTracker::for_test(),
-            GuiPrefs::default(),
+            &GuiPrefs::default(),
             HashSet::new(),
             None,
             TagNameIndex::default(),

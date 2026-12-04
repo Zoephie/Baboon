@@ -163,7 +163,7 @@ impl Baboon {
             ExplorerAct::Navigate(entry) => self.content_explorer_navigate(entry),
             ExplorerAct::Back => self.content_explorer_back(),
             ExplorerAct::Forward => self.content_explorer_forward(),
-            ExplorerAct::Open(key) => self.select_entry(key, ctx.clone()),
+            ExplorerAct::Open(key) => self.select_entry(key, &ctx.clone()),
             ExplorerAct::Reveal(key) => self.reveal_in_browser(&key),
         }
     }

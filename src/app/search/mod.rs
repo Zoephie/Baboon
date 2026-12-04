@@ -174,9 +174,9 @@ impl Baboon {
             SearchCommand::FindStep(delta) => self.step_find(ctx, delta),
             SearchCommand::QueryResult { kit, action } => self.apply_query_result_action(kit, action, ctx),
             SearchCommand::RunFieldValueSearch { query, group } => {
-                self.begin_field_value_search(&query, &group, ctx.clone())
+                self.begin_field_value_search(&query, &group, &ctx.clone())
             }
-            SearchCommand::BuildFieldIndex => self.begin_build_field_index(ctx.clone()),
+            SearchCommand::BuildFieldIndex => self.begin_build_field_index(&ctx.clone()),
             SearchCommand::FindInTag { kit, key } => {
                 if let Some(index) = self.model.kit_index(kit) {
                     self.focus_kit(index);

@@ -191,7 +191,7 @@ pub(in crate::app) fn draw_foundation_value_row(
             ui,
             meta,
             &formatted,
-            target,
+            target.as_ref(),
             import_verb,
             depth,
             path,

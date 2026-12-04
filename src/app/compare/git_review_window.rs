@@ -944,7 +944,7 @@ impl Baboon {
         match action {
             GitReviewAction::OpenRepositoryFolder => {
                 if let Some(repo) = repo {
-                    self.open_folder_in_explorer(repo, "Repository");
+                    self.open_folder_in_explorer(&repo, "Repository");
                 }
             }
             GitReviewAction::OpenGitHubDesktop => {

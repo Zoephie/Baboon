@@ -1141,7 +1141,7 @@ impl Baboon {
         });
         if needs_full_scan {
             if !self.model.kits[self.model.active].scanning_entries {
-                self.begin_scan_all_entries_with_label(ctx.clone(), "Indexing tags for Find...");
+                self.begin_scan_all_entries_with_label(&ctx.clone(), "Indexing tags for Find...");
             }
             self.search.find.searching = true;
             self.search.find.progress = self.model.kits[self.model.active]
@@ -1372,7 +1372,7 @@ impl Baboon {
             if let Some(context) = self.search.find.string_context.clone()
                 && context.kit == self.model.active_kit_id() {
                     if self.model.kits[self.model.active].selected_key.as_deref() != Some(hit.tag_key.as_str()) {
-                        self.select_entry(hit.tag_key.clone(), ctx.clone());
+                        self.select_entry(hit.tag_key.clone(), &ctx.clone());
                     }
                     ctx.data_mut(|data| data.insert_temp(string_find_jump_id(&context.scope, &hit.tag_key), hit));
                     self.publish_find_snapshot(ctx);
@@ -1380,7 +1380,7 @@ impl Baboon {
             return;
         }
         if self.model.kits[self.model.active].selected_key.as_deref() != Some(hit.tag_key.as_str()) {
-            self.select_entry(hit.tag_key.clone(), ctx.clone());
+            self.select_entry(hit.tag_key.clone(), &ctx.clone());
         }
         if !self.model.kits[self.model.active]
             .parsed_tags

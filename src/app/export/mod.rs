@@ -204,7 +204,7 @@ impl Baboon {
             }
             ExportCommand::StartContainerDump { kit, output, scope } => {
                 if self.focus_navigation_kit(kit) {
-                    self.start_container_dump(kit, output, scope, ctx.clone());
+                    self.start_container_dump(kit, output, &scope, &ctx.clone());
                 }
             }
             ExportCommand::Extract { kit, kind, key, target } => {
@@ -216,8 +216,8 @@ impl Baboon {
                     return;
                 }
                 match kind {
-                    ExtractKind::Geometry => self.begin_extract_geometry(key, target, ctx.clone()),
-                    ExtractKind::Animation => self.begin_extract_animation(key, target, ctx.clone()),
+                    ExtractKind::Geometry => self.begin_extract_geometry(&key, target, &ctx.clone()),
+                    ExtractKind::Animation => self.begin_extract_animation(&key, target, &ctx.clone()),
                 }
             }
             ExportCommand::QueueSoundExtract(request) => self.export.pending_sound_extract = Some(request),

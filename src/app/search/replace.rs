@@ -1420,7 +1420,7 @@ mod tests {
         app.apply_entry_index_refresh(0, crate::core::source::EntryIndexRefresh {
             entries, changed: true, added: 1, updated: 0, removed: 0,
             touched: Vec::new(), removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new(),
-        }, ctx.clone());
+        }, &ctx.clone());
         assert_eq!(app.model.kits[0].parsed_tags[&key].id, document_id, "the searched document is unchanged");
         app.refresh_find(&ctx);
         assert_eq!(*app.search.find.occurrences, hits, "index refresh must not clear captured matches");
@@ -1460,7 +1460,7 @@ mod tests {
         app.apply_entry_index_refresh(0, crate::core::source::EntryIndexRefresh {
             entries, changed: true, added: 1, updated: 0, removed: 0,
             touched: Vec::new(), removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new(),
-        }, ctx.clone());
+        }, &ctx.clone());
         app.refresh_find(&ctx);
         assert_eq!(*app.search.find.occurrences, hits);
         assert_eq!(app.search.find.active, Some(1));
