@@ -337,7 +337,7 @@ impl Baboon {
     /// `only` names the tags to convert instead of the folder — the second run,
     /// after the user has seen what the folder reached for and ticked which of
     /// it to bring.
-    pub(in crate::app) fn start_cache_import(&mut self, ctx: egui::Context, only: Option<HashSet<String>>) {
+    pub(in crate::app) fn start_cache_import(&mut self, ctx: &egui::Context, only: Option<HashSet<String>>) {
         // The kit the tags are written into is the one that has to be
         // writable. This used to check the cache they are read from, so a
         // read-only destination was written to anyway.
@@ -470,8 +470,8 @@ impl Baboon {
         let tx = self.tx.clone();
         spawn_worker(
             &self.tx,
-            &ctx,
-            move || WorkerMessage::CacheImportFinished { stamp, result: run_folder_conversion_job(job, &tx) },
+            ctx,
+            move || WorkerMessage::CacheImportFinished { stamp, result: run_folder_conversion_job(&job, &tx) },
             move |_| WorkerMessage::CacheImportFinished {
                 stamp,
                 result: Err("The cache import worker crashed".to_owned()),
@@ -500,7 +500,7 @@ impl Baboon {
     /// the run errs towards keeping: [`ReplacePolicy::Chosen`] is keyed by the
     /// source tag, so a tag whose extension turned out to differ is one that
     /// was not at the path the scan checked, and so was never at risk.
-    pub(in crate::app) fn scan_cache_import_conflicts(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn scan_cache_import_conflicts(&mut self, ctx: &egui::Context) {
         let Some(dialog) = self.dialogs.get::<CacheImportDialog>() else {
             return;
         };
@@ -550,7 +550,7 @@ impl Baboon {
         // which also refuses the import itself.
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || {
                 let mut conflicts = Vec::new();
                 for entry in &entries {
@@ -784,7 +784,7 @@ mod tests {
         }];
         assert!(app.model.editing_kit_is_read_only(1));
 
-        app.start_cache_import(egui::Context::default(), None);
+        app.start_cache_import(&egui::Context::default(), None);
 
         assert!(app.model.status.contains("read-only"), "{}", app.model.status);
         assert!(!app.dialogs.get::<CacheImportDialog>().unwrap().running);
@@ -797,7 +797,7 @@ mod tests {
         let target = app.model.kits[1].id;
         app.remove_kit(target);
 
-        app.start_cache_import(egui::Context::default(), None);
+        app.start_cache_import(&egui::Context::default(), None);
 
         assert_eq!(app.model.status, "The kit this import was going into has closed");
         assert!(!app.dialogs.get::<CacheImportDialog>().unwrap().running);

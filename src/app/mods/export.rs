@@ -23,11 +23,11 @@ impl Baboon {
         &mut self,
         snapshot: &CampaignProjectSnapshot,
         included: &HashSet<String>,
-        output: PathBuf,
+        output: &Path,
         ctx: &egui::Context,
     ) {
         let exporting = self.model.active;
-        if let Err(error) = ensure_export_directory(&output) {
+        if let Err(error) = ensure_export_directory(output) {
             self.model.status = error;
             return;
         }
@@ -175,7 +175,7 @@ impl Baboon {
         // archive is gone when it returns, before the unmap: one surviving
         // clone is the difference between replacing the mod and being told
         // the workspace is reading it.
-        let replaced = self.write_replacing_container(&output, move |staging| {
+        let replaced = self.write_replacing_container(output, move |staging| {
             let override_refs: Vec<(&blam_tags::iostore::IoStoreArchive, &str, &[u8])> = overrides
                 .iter()
                 .map(|(a, p, b)| (a.as_ref(), p.as_str(), b.as_slice()))
@@ -246,7 +246,7 @@ impl Baboon {
                         "Exported {count} tag(s) as {stem}, but {} — reload the source",
                         ContainerWriteFailure::at(
                             LeasePhase::Remount,
-                            &output,
+                            output,
                             reopen_failures.join("; ")
                         )
                     )
@@ -269,7 +269,7 @@ impl Baboon {
                 if in_place && !replaced_a_mount {
                     let folder_seeds = self.model.kits[exporting].folder_seeds();
                     let mounted = self.model.kits[exporting].source.as_mut().map(|source| {
-                        crate::core::source::mount_additional_container(source, &output, &folder_seeds)
+                        crate::core::source::mount_additional_container(source, output, &folder_seeds)
                     });
                     match mounted {
                         Some(Ok(count)) if count > 0 => {
@@ -282,7 +282,7 @@ impl Baboon {
                             let _ = write!(
                                 self.model.status,
                                 " — but {}; reload the source to see it",
-                                ContainerWriteFailure::at(LeasePhase::Remount, &output, error)
+                                ContainerWriteFailure::at(LeasePhase::Remount, output, error)
                             );
                         }
                         _ => {}
@@ -637,7 +637,7 @@ mod tests {
     // of itself.
 
     static PAKS: std::sync::LazyLock<&'static str> =
-        std::sync::LazyLock::new(|| crate::core::test_kits::leak(crate::core::test_kits::ce_paks()));
+        std::sync::LazyLock::new(|| crate::core::test_kits::leak(&crate::core::test_kits::ce_paks()));
 
     /// The install these fixtures run against, or `None` when there isn't one.
     ///

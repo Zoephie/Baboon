@@ -230,7 +230,7 @@ impl Baboon {
                         );
                     }
                 } else {
-                    self.select_entry(key.clone(), ctx.clone());
+                    self.select_entry(key.clone(), &ctx.clone());
                 }
             }
             return;
@@ -384,15 +384,15 @@ impl Baboon {
             move || WorkerMessage::BrowserBulkFinished {
                 stamp,
                 result: run_files(
-                    root,
-                    paths,
-                    destination,
+                    &root,
+                    &paths,
+                    destination.as_deref(),
                     request,
-                    names,
+                    &names,
                     game,
                     previous,
                     index,
-                    context,
+                    &context,
                     covered.filter(|_| copying),
                     &tx,
                 )
@@ -515,15 +515,15 @@ struct KnownEntries {
 
 #[allow(clippy::too_many_arguments)]
 fn run_files(
-    root: PathBuf,
-    paths: Vec<(String, PathBuf)>,
-    destination: Option<PathBuf>,
+    root: &Path,
+    paths: &[(String, PathBuf)],
+    destination: Option<&Path>,
     request: BulkRequest,
-    names: TagNameIndex,
+    names: &TagNameIndex,
     game: Option<GameId>,
     known: KnownEntries,
     mut index: Option<ReverseDependencyIndex>,
-    context: folder_merge_ops::MergeContext,
+    context: &folder_merge_ops::MergeContext,
     note: Option<String>,
     tx: &Sender<WorkerMessage>,
 ) -> Result<BulkOutcome, String> {
@@ -532,9 +532,9 @@ fn run_files(
     let mut roots = Vec::new();
     let mut names_seen = HashSet::new();
     let mut reserved = HashSet::new();
-    for (_, path) in &paths {
+    for (_, path) in paths {
         let resolved = resolved_item(path)?;
-        if !resolved.starts_with(recovery::resolved_path(&root)?) {
+        if !resolved.starts_with(recovery::resolved_path(root)?) {
             return Err("Selected links cannot escape the tags folder".into());
         }
         if request.action != BulkAction::Delete
@@ -576,7 +576,7 @@ fn run_files(
         Vec::new()
     };
     let done = if request.action == BulkAction::Delete {
-        delete_files(&root, &paths, &names, game, previous, index, &context, tx)?
+        delete_files(root, paths, names, game, previous, index, context, tx)?
     } else if roots.is_empty() {
         return Err("All selected items are already at the destination; no files changed".into());
     // The quick copy installs what it was given, plus the copies, as the kit's
@@ -586,13 +586,13 @@ fn run_files(
     } else if let Some(done) = (request.action == BulkAction::Copy && complete)
         .then(|| {
             crate::app::tag_ops::refactor::copy_items_to_free_targets(
-                &root,
+                root,
                 &roots,
-                &names,
+                names,
                 game,
                 &mut previous,
                 &mut index,
-                &context,
+                context,
                 "Copying Items",
                 tx,
             )
@@ -603,15 +603,14 @@ fn run_files(
         done
     } else {
         folder_merge_ops::run_many(
-            root.clone(),
-            roots.clone(),
+            root,
+            &roots.clone(),
             moving,
             if moving {
                 "Moving Items"
             } else {
                 "Copying Items"
-            }
-            .into(),
+            },
             names,
             game,
             previous,
@@ -641,7 +640,7 @@ fn run_files(
         deleted_folders: if request.action == BulkAction::Delete {
             folder_roots
                 .iter()
-                .map(|path| path.strip_prefix(&root).unwrap().to_owned())
+                .map(|path| path.strip_prefix(root).unwrap().to_owned())
                 .collect()
         } else {
             Vec::new()
@@ -987,7 +986,7 @@ fn delete_files(
         })();
         let tree = match result {
             Ok(tree) => tree,
-            Err(error) => return Err(transaction.rollback(error)),
+            Err(error) => return Err(transaction.rollback(&error)),
         };
         transaction.commit();
         for key in &deleting {
@@ -1035,11 +1034,11 @@ mod tests {
     }
     fn run(
         kit: &LooseKit,
-        paths: Vec<(String, PathBuf)>,
+        paths: &[(String, PathBuf)],
         action: BulkAction,
         answer: bool,
     ) -> Result<BulkOutcome, String> {
-        run_to(kit, paths, action, answer, kit.path("dest"))
+        run_to(kit, paths, action, answer, &kit.path("dest"))
     }
     impl KnownEntries {
         fn scanned(entries: Vec<TagEntry>) -> Self {
@@ -1049,20 +1048,20 @@ mod tests {
 
     fn run_to(
         kit: &LooseKit,
-        paths: Vec<(String, PathBuf)>,
+        paths: &[(String, PathBuf)],
         action: BulkAction,
         answer: bool,
-        destination: PathBuf,
+        destination: &Path,
     ) -> Result<BulkOutcome, String> {
         run_to_knowing(kit, paths, action, answer, destination, KnownEntries::scanned(kit.entries()))
     }
 
     fn run_to_knowing(
         kit: &LooseKit,
-        paths: Vec<(String, PathBuf)>,
+        paths: &[(String, PathBuf)],
         action: BulkAction,
         answer: bool,
-        destination: PathBuf,
+        destination: &Path,
         known: KnownEntries,
     ) -> Result<BulkOutcome, String> {
         let (tx, rx) = mpsc::channel();
@@ -1089,15 +1088,15 @@ mod tests {
             action,
         };
         let result = run_files(
-            kit.root.clone(),
+            &kit.root.clone(),
             paths,
             (action != BulkAction::Delete).then_some(destination),
             req,
-            kit.names(),
+            &kit.names(),
             GameId::from_id(kit.game),
             known,
             Some(kit.index()),
-            context(kit),
+            &context(kit),
             None,
             &tx,
         );
@@ -1134,7 +1133,7 @@ mod tests {
                 kit.path("from/group"),
             ),
         ];
-        let outcome = run(&kit, paths, BulkAction::Move, true).unwrap();
+        let outcome = run(&kit, &paths, BulkAction::Move, true).unwrap();
         assert_eq!(outcome.completed.len(), 2);
         assert_eq!(
             outcome.done.moved_folders,
@@ -1169,16 +1168,14 @@ mod tests {
         let kit = mixed_kit();
         let outcome = run(
             &kit,
-            vec![
-                (
+            &[(
                     kit.key("from/a.render_model"),
                     kit.path("from/a.render_model"),
                 ),
                 (
                     folder_pane_key(Path::new("from/group")),
                     kit.path("from/group"),
-                ),
-            ],
+                )],
             BulkAction::Copy,
             true,
         )
@@ -1230,15 +1227,15 @@ mod tests {
             action: BulkAction::Copy,
         };
         let outcome = run_files(
-            kit.root.clone(),
-            paths,
-            Some(kit.path("dest")),
+            &kit.root.clone(),
+            &paths,
+            Some(&kit.path("dest")),
             request,
-            kit.names(),
+            &kit.names(),
             GameId::from_id(kit.game),
             KnownEntries::scanned(kit.entries()),
             Some(kit.index()),
-            context(&kit),
+            &context(&kit),
             None,
             &tx,
         )
@@ -1267,16 +1264,14 @@ mod tests {
         kit.write_mcc("other/a", "render_model", |_| {});
         let error = run(
             &kit,
-            vec![
-                (
+            &[(
                     kit.key("from/a.render_model"),
                     kit.path("from/a.render_model"),
                 ),
                 (
                     kit.key("other/a.render_model"),
                     kit.path("other/a.render_model"),
-                ),
-            ],
+                )],
             BulkAction::Move,
             true,
         )
@@ -1298,7 +1293,7 @@ mod tests {
             (kit.key("b/shared.model"), kit.path("b/shared.model")),
             (folder_pane_key(Path::new("empty")), kit.path("empty")),
         ];
-        let outcome = run(&kit, paths, BulkAction::Delete, true).unwrap();
+        let outcome = run(&kit, &paths, BulkAction::Delete, true).unwrap();
         assert_eq!(outcome.deleted.len(), 2);
         assert_eq!(outcome.completed.len(), 3);
         let batches: Vec<_> = std::fs::read_dir(kit.base.join("recovery"))
@@ -1383,15 +1378,15 @@ mod tests {
             action: BulkAction::Delete,
         };
         let result = run_files(
-            kit.root.clone(),
-            paths,
+            &kit.root.clone(),
+            &paths,
             None,
             req,
-            kit.names(),
+            &kit.names(),
             GameId::from_id(kit.game),
             KnownEntries::scanned(kit.entries()),
             Some(kit.index()),
-            context(&kit),
+            &context(&kit),
             None,
             &tx,
         );
@@ -1476,15 +1471,15 @@ mod tests {
             action: BulkAction::Move,
         };
         let result = run_files(
-            kit.root.clone(),
-            paths,
-            Some(kit.path("dest")),
+            &kit.root.clone(),
+            &paths,
+            Some(&kit.path("dest")),
             req,
-            kit.names(),
+            &kit.names(),
             GameId::from_id(kit.game),
             KnownEntries::scanned(kit.entries()),
             Some(kit.index()),
-            context(&kit),
+            &context(&kit),
             None,
             &tx,
         );
@@ -1517,7 +1512,7 @@ mod tests {
         assert!(
             run(
                 &kit,
-                vec![(kit.key("from/a.render_model"), path.clone())],
+                &[(kit.key("from/a.render_model"), path.clone())],
                 BulkAction::Delete,
                 false
             )
@@ -1532,13 +1527,13 @@ mod tests {
         let path = kit.path("from/a.render_model");
         let paths = || vec![(kit.key("from/a.render_model"), path.clone())];
         let before = std::fs::read(&path).unwrap();
-        let outcome = run_to(&kit, paths(), BulkAction::Copy, true, kit.path("from")).unwrap();
+        let outcome = run_to(&kit, &paths(), BulkAction::Copy, true, &kit.path("from")).unwrap();
         assert!(outcome.completed.is_empty());
         assert_eq!(
             std::fs::read(kit.path("from/a (1).render_model")).unwrap(),
             before
         );
-        let error = run_to(&kit, paths(), BulkAction::Move, true, kit.path("from"))
+        let error = run_to(&kit, &paths(), BulkAction::Move, true, &kit.path("from"))
             .err()
             .unwrap();
         assert!(error.contains("already at the destination"));
@@ -1556,10 +1551,10 @@ mod tests {
         std::fs::create_dir_all(&destination).unwrap();
         let outcome = run_to(
             &kit,
-            vec![(kit.key("from/a.render_model"), path.clone())],
+            &[(kit.key("from/a.render_model"), path.clone())],
             BulkAction::Copy,
             false,
-            destination.clone(),
+            &destination,
         )
         .unwrap();
         assert!(outcome.completed.is_empty());
@@ -1587,10 +1582,10 @@ mod tests {
         assert_eq!(open_folder.len(), 1, "the fixture's partial catalogue");
         let outcome = run_to_knowing(
             &kit,
-            vec![(kit.key("from/a.render_model"), path)],
+            &[(kit.key("from/a.render_model"), path)],
             BulkAction::Copy,
             false,
-            destination,
+            &destination,
             KnownEntries { entries: open_folder, complete: false },
         )
         .unwrap();
@@ -1708,15 +1703,15 @@ mod tests {
             },
         };
         let result = run_files(
-            kit.root.clone(),
-            paths,
-            destination.map(|folder| kit.path(folder)),
+            &kit.root.clone(),
+            &paths,
+            destination.map(|folder| kit.path(folder)).as_deref(),
             req,
-            kit.names(),
+            &kit.names(),
             GameId::from_id(kit.game),
             KnownEntries::scanned(kit.entries()),
             Some(kit.index()),
-            context(kit),
+            &context(kit),
             None,
             &tx,
         );

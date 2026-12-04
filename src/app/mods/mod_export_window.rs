@@ -403,7 +403,7 @@ impl Baboon {
             };
             draw_foundation_group(
                 ui,
-                title,
+                &title,
                 ("diff_node", scope, child.title.as_str()),
                 depth,
                 true,
@@ -1144,7 +1144,7 @@ impl Baboon {
         else {
             return;
         };
-        self.model.status = match self.save_review_diagnostic(folder.clone()) {
+        self.model.status = match self.save_review_diagnostic(&folder.clone()) {
             Ok(count) => format!("Wrote a diagnostic for {count} tag(s) to {}", folder.display()),
             Err(error) => error,
         };

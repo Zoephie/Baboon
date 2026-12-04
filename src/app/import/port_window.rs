@@ -157,7 +157,7 @@ pub(super) fn show_port(dialog: &mut TagImportDialog, cx: &Ctx) -> bool {
         action = None;
     }
     if let Some(action) = action {
-        dispatch_import_action(dialog, action, cx);
+        dispatch_import_action(dialog, &action, cx);
     }
     if std::mem::take(&mut dialog.copy.undo_requested) {
         cx.send(ImportCommand::UndoImport);
@@ -1088,7 +1088,7 @@ fn draw_review(
                             .as_ref()
                             .map_or(&no_lookups, |review| &review.lookups().ported);
                         let rows = ported_losses(staged, copy.include_missing, ported);
-                        losses_box(ui, &mut header, rows, &target_game, source_id);
+                        losses_box(ui, &mut header, &rows, &target_game, source_id);
                     }
                 }
                 _ => {}
@@ -1981,7 +1981,7 @@ fn loss_split(rect: egui::Rect) -> f32 {
 fn losses_box(
     ui: &mut Ui,
     header: &mut dyn FnMut(&mut Ui) -> egui::Rect,
-    rows: Vec<&FieldLoss>,
+    rows: &[&FieldLoss],
     target_game: &str,
     game: Option<GameId>,
 ) {

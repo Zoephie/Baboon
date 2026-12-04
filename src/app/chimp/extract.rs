@@ -591,7 +591,7 @@ impl Baboon {
     pub(in crate::app) fn start_chimp_texture_export(
         &mut self,
         prompt: ChimpTextureExportPrompt,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         let ChimpTextureExportPrompt {
             kit,
@@ -619,7 +619,7 @@ impl Baboon {
         let world = world.clone();
         let tx = self.tx.clone();
         self.model.status = format!("Extracting {package}…");
-        spawn_export(&tx, &ctx, move || {
+        spawn_export(&tx, ctx, move || {
             write_chimp_texture(&world, &package, &path, export, export_index)
         });
     }
@@ -830,7 +830,7 @@ impl Baboon {
         &mut self,
         prompt: ChimpMeshTexturePrompt,
         textures: ChimpTextureScope,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         let Some(kit_index) = self.model.kit_index(prompt.kit) else {
             self.model.status = "The workspace this export came from is closed".to_owned();
@@ -849,7 +849,7 @@ impl Baboon {
         } = prompt;
         let tx = self.tx.clone();
         self.model.status = format!("Extracting {package} as {}…", format.label());
-        spawn_export(&tx, &ctx, move || {
+        spawn_export(&tx, ctx, move || {
             write_chimp_mesh(&world, &package, &path, format, textures, texture_export)
         });
     }

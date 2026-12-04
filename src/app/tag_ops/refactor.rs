@@ -114,13 +114,13 @@ impl Baboon {
             move || WorkerMessage::FolderRefactorFinished {
                 stamp,
                 result: run_folder_refactor_job_inner(
-                    root,
-                    rel_path,
-                    destination_parent,
-                    new_name,
+                    &root,
+                    &rel_path,
+                    &destination_parent,
+                    new_name.as_deref(),
                     move_folder,
-                    job_label,
-                    names,
+                    &job_label,
+                    &names,
                     game,
                     existing_all_entries,
                     existing_reverse_dependencies,
@@ -369,7 +369,7 @@ impl Baboon {
         // route, which copies rather than moves and so breaks nothing.
         if in_place_pak.is_some() {
             self.dialogs.close::<RenameTagState>();
-            self.begin_container_rename_in_place(&key, &new_rel, ctx.clone());
+            self.begin_container_rename_in_place(&key, &new_rel, &ctx.clone());
             return;
         }
 
@@ -529,12 +529,12 @@ impl Baboon {
             move || WorkerMessage::FolderRefactorFinished {
                 stamp,
                 result: run_tag_rename_job_in(
-                    root,
+                    &root,
                     data,
-                    entry,
-                    new_rel,
+                    &entry,
+                    &new_rel,
                     job_label,
-                    names,
+                    &names,
                     game,
                     all_entries,
                     reverse_dependencies,
@@ -585,11 +585,11 @@ pub(in crate::app) fn rewrite_failure_lines(failed: &[(String, String)]) -> Vec<
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn run_tag_rename_job(
-    root: PathBuf,
-    entry: TagEntry,
-    new_rel: String,
+    root: &Path,
+    entry: &TagEntry,
+    new_rel: &str,
     job_label: String,
-    names: TagNameIndex,
+    names: &TagNameIndex,
     game: Option<GameId>,
     all_entries_before: Vec<TagEntry>,
     existing_reverse_dependencies: Option<ReverseDependencyIndex>,
@@ -613,12 +613,12 @@ pub(in crate::app) fn run_tag_rename_job(
 /// `data`, as its layout chooses; `None` is the one beside the tags folder.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn run_tag_rename_job_in(
-    root: PathBuf,
+    root: &Path,
     data: Option<PathBuf>,
-    entry: TagEntry,
-    new_rel: String,
+    entry: &TagEntry,
+    new_rel: &str,
     job_label: String,
-    names: TagNameIndex,
+    names: &TagNameIndex,
     game: Option<GameId>,
     all_entries_before: Vec<TagEntry>,
     existing_reverse_dependencies: Option<ReverseDependencyIndex>,
@@ -626,7 +626,7 @@ pub(in crate::app) fn run_tag_rename_job_in(
 ) -> Result<FolderRefactorFinished, String> {
     let label = job_label;
     send_folder_refactor_progress(tx, &label, "Preparing", None);
-    let root = lexical_normalize_path(&root);
+    let root = lexical_normalize_path(root);
 
     let TagEntryLocation::LooseFile(old_path) = &entry.location else {
         return Err("Only loose-folder tags can be renamed".to_owned());
@@ -648,7 +648,7 @@ pub(in crate::app) fn run_tag_rename_job_in(
     {
         return Err("Destination path is not a valid relative path".to_owned());
     }
-    let new_path = lexical_normalize_path(&tag_path::resolve_tag_path(&root, &new_rel, &extension));
+    let new_path = lexical_normalize_path(&tag_path::resolve_tag_path(&root, new_rel, &extension));
     if !new_path.starts_with(&root) {
         return Err("Destination escapes the tags folder".to_owned());
     }
@@ -683,15 +683,15 @@ pub(in crate::app) fn run_tag_rename_job_in(
     // Journalled like every bulk operation: a referrer or script that can't
     // be rewritten undoes the move.
     super::folder_merge_ops::run_reviewed_move(
-        root,
+        &root,
         old_path,
         new_path,
-        label,
+        &label,
         names,
         game,
         all_entries_before,
         existing_reverse_dependencies,
-        super::folder_merge_ops::MergeContext::unreviewed().with_data(data),
+        &super::folder_merge_ops::MergeContext::unreviewed().with_data(data),
         tx,
     )
 }
@@ -885,13 +885,13 @@ pub(in crate::app) fn persist_refactor_indexes(
 
 #[cfg(test)]
 pub(in crate::app) fn run_folder_refactor_job(
-    root: PathBuf,
-    rel_path: PathBuf,
-    destination_parent: PathBuf,
-    new_name: Option<String>,
+    root: &Path,
+    rel_path: &Path,
+    destination_parent: &Path,
+    new_name: Option<&str>,
     move_folder: bool,
-    label: String,
-    names: TagNameIndex,
+    label: &str,
+    names: &TagNameIndex,
     game: Option<GameId>,
     existing_all_entries: Vec<TagEntry>,
     existing_reverse_dependencies: Option<ReverseDependencyIndex>,
@@ -901,34 +901,34 @@ pub(in crate::app) fn run_folder_refactor_job(
 }
 
 pub(in crate::app) fn run_folder_refactor_job_inner(
-    root: PathBuf,
-    rel_path: PathBuf,
-    destination_parent: PathBuf,
-    new_name: Option<String>,
+    root: &Path,
+    rel_path: &Path,
+    destination_parent: &Path,
+    new_name: Option<&str>,
     move_folder: bool,
-    label: String,
-    names: TagNameIndex,
+    label: &str,
+    names: &TagNameIndex,
     game: Option<GameId>,
     existing_all_entries: Vec<TagEntry>,
     existing_reverse_dependencies: Option<ReverseDependencyIndex>,
     merge_context: Option<super::folder_merge_ops::MergeContext>,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
-    send_folder_refactor_progress(tx, &label, "Preparing", None);
-    let root = lexical_normalize_path(&root);
-    let source_rel = validate_relative_folder_path(&rel_path)?;
+    send_folder_refactor_progress(tx, label, "Preparing", None);
+    let root = lexical_normalize_path(root);
+    let source_rel = validate_relative_folder_path(rel_path)?;
     let source = lexical_normalize_path(&root.join(&source_rel));
     if !source.is_dir() {
         return Err(format!("Folder not found: {}", source.display()));
     }
-    let destination_parent = lexical_normalize_path(&destination_parent);
+    let destination_parent = lexical_normalize_path(destination_parent);
     if !destination_parent.starts_with(&root) {
         return Err("Choose a destination inside the loaded tags folder".to_owned());
     }
     let folder_name = source
         .file_name()
         .ok_or_else(|| "Cannot move/copy the tags root itself".to_owned())?;
-    let folder_name = match new_name.as_deref() {
+    let folder_name = match new_name {
         Some(name) => std::ffi::OsStr::new(name),
         None => folder_name,
     };
@@ -966,7 +966,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
             }
             let context = merge_context.ok_or("Folder merging requires an interactive review")?;
             return super::folder_merge_ops::run(
-                root,
+                &root,
                 source,
                 actual_destination,
                 move_folder,
@@ -975,7 +975,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
                 game,
                 existing_all_entries,
                 existing_reverse_dependencies,
-                context,
+                &context,
                 tx,
             );
         }
@@ -990,7 +990,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
             ));
         }
         if new_name.is_some()
-            && scan_folder_subtree_entries(&root, &source_rel, &names)
+            && scan_folder_subtree_entries(&root, &source_rel, names)
                 .map_err(|e| e.to_string())?
                 .is_empty()
         {
@@ -1001,7 +1001,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
         let context =
             merge_context.unwrap_or_else(super::folder_merge_ops::MergeContext::unreviewed);
         return super::folder_merge_ops::run_reviewed_move(
-            root,
+            &root,
             source,
             destination,
             label,
@@ -1009,7 +1009,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
             game,
             existing_all_entries,
             existing_reverse_dependencies,
-            context,
+            &context,
             tx,
         );
     }
@@ -1029,11 +1029,11 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
 
     // A copy leaves the originals alone: a reference left unrewritten in a
     // copied tag still names the original, which still exists.
-    send_folder_refactor_progress(tx, &label, "Scanning selected folder", None);
+    send_folder_refactor_progress(tx, label, "Scanning selected folder", None);
     let old_entries =
-        scan_folder_subtree_entries(&root, &source_rel, &names).map_err(|e| e.to_string())?;
+        scan_folder_subtree_entries(&root, &source_rel, names).map_err(|e| e.to_string())?;
     let rewrites =
-        build_folder_reference_rewrites(&root, &source, &destination, &old_entries, &names);
+        build_folder_reference_rewrites(&root, &source, &destination, &old_entries, names);
     let mut reverse_dependencies = existing_reverse_dependencies.or_else(|| {
         game.and_then(|game| {
             crate::core::source::load_reverse_dependency_index(game.as_str(), &root)
@@ -1057,13 +1057,13 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
             .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
     }
     let new_entries = transform_folder_entries(&root, &source, &old_entries, &destination);
-    copy_new_folder_progress(&source, &destination, &label, tx)?;
-    send_folder_refactor_progress(tx, &label, "Rewriting copied references", None);
+    copy_new_folder_progress(&source, &destination, label, tx)?;
+    send_folder_refactor_progress(tx, label, "Rewriting copied references", None);
     let rewrite_result = rewrite_references_in_entries(
         &rewrite_source,
         &new_entries,
         &rewrites,
-        &label,
+        label,
         tx,
         dependency_schema_path.as_deref(),
     )?;
@@ -1071,7 +1071,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
     let tags_changed = rewrite_result.tags_changed;
     let failed = rewrite_result.failed.clone();
 
-    send_folder_refactor_progress(tx, &label, "Refreshing browser", None);
+    send_folder_refactor_progress(tx, label, "Refreshing browser", None);
     let tree =
         crate::core::source::build_folder_directory_tree(&root).map_err(|e| e.to_string())?;
     let all_entries = if existing_all_entries.is_empty() {
@@ -2014,12 +2014,12 @@ mod tests {
             progress: None,
         });
         app.model.kits[0].index_jobs.next_refresh_at = 0.0;
-        app.maybe_refresh_entry_index(ctx());
+        app.maybe_refresh_entry_index(&ctx());
         assert!(
             !app.model.kits[0].index_jobs.refreshing,
             "periodic refresh must wait for the move"
         );
-        app.begin_refresh_entry_index(ctx());
+        app.begin_refresh_entry_index(&ctx());
         assert!(
             !app.model.kits[0].index_jobs.refreshing,
             "a queued manual refresh must wait too"
@@ -2051,11 +2051,11 @@ mod tests {
         });
         let (tx, _rx) = mpsc::channel();
         let done = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "testing\\example".into(),
+            &kit.root.clone(),
+            &entry,
+            "testing\\example",
             "Moving tag".into(),
-            kit.names(),
+            &kit.names(),
             Some(GameId::Halo2),
             kit.entries(),
             Some(kit.index()),
@@ -2311,8 +2311,8 @@ mod tests {
         crate::app::references::DEPENDENCY_READS.with(|reads| *reads.borrow_mut() = Some(Vec::new()));
         crate::core::source::ENTRY_INDEX_WRITES.with(|writes| *writes.borrow_mut() = Some(Vec::new()));
         let start = std::time::Instant::now();
-        let result = run_tag_rename_job(kit.root.clone(), entry, "objects\\props\\renamed".into(),
-            "Renaming tag".into(), kit.source().names, GameId::from_id(kit.game), entries, Some(index), &tx);
+        let result = run_tag_rename_job(&kit.root.clone(), &entry, "objects\\props\\renamed",
+            "Renaming tag".into(), &kit.source().names, GameId::from_id(kit.game), entries, Some(index), &tx);
         let done = result.unwrap();
         assert_eq!(done.status, "Renamed tag, updated 2 reference(s) in 2 tag(s)");
         let mut app = app();
@@ -2359,8 +2359,8 @@ mod tests {
                     let (tx, _rx) = std::sync::mpsc::channel();
                     crate::app::references::DEPENDENCY_READS.with(|reads| *reads.borrow_mut() = Some(Vec::new()));
                     crate::core::source::ENTRY_INDEX_WRITES.with(|writes| *writes.borrow_mut() = Some(Vec::new()));
-                    let done = run_tag_rename_job(kit.root.clone(), entry, new_rel.clone(),
-                        if moving { "Moving tag" } else { "Renaming tag" }.into(), kit.names(), Some(GameId::Halo3), entries, Some(index), &tx).unwrap();
+                    let done = run_tag_rename_job(&kit.root.clone(), &entry, &new_rel,
+                        if moving { "Moving tag" } else { "Renaming tag" }.into(), &kit.names(), Some(GameId::Halo3), entries, Some(index), &tx).unwrap();
                     let reads = crate::app::references::DEPENDENCY_READS.with(|reads| reads.borrow_mut().take().unwrap());
                     let writes = crate::core::source::ENTRY_INDEX_WRITES.with(|writes| writes.borrow_mut().take().unwrap());
                     assert_eq!(reads.len(), referrers + 1, "only moved and rewritten tags are reread");
@@ -2403,7 +2403,7 @@ mod tests {
         fs::remove_file(kit.path(USER)).unwrap();
         let entry = entries.iter().find(|entry| entry.key == kit.key(RENDER)).unwrap().clone();
         let (tx, _rx) = std::sync::mpsc::channel();
-        let done = run_tag_rename_job(kit.root.clone(), entry, "moved\\crate".into(), "Moving tag".into(), kit.names(), Some(GameId::Halo3), entries, Some(index), &tx).unwrap();
+        let done = run_tag_rename_job(&kit.root.clone(), &entry, "moved\\crate", "Moving tag".into(), &kit.names(), Some(GameId::Halo3), entries, Some(index), &tx).unwrap();
         assert_eq!(done.status, "Moved tag, updated 3 reference(s) in 3 tag(s)");
         for rel in [MODEL, BARREL, "external\\new_parent.model"] {
             assert_eq!(render_reference(&kit, rel).as_deref(), Some("moved\\crate"));
@@ -2553,11 +2553,11 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
 
         let done = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "objects\\moved\\crate".to_owned(),
+            &kit.root.clone(),
+            &entry,
+            "objects\\moved\\crate",
             "Moving tag".to_owned(),
-            kit.names(),
+            &kit.names(),
             Some(GameId::Halo3),
             entries.clone(),
             Some(kit.index()),
@@ -2601,11 +2601,11 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
 
         let result = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "objects\\props\\Crate".to_owned(),
+            &kit.root.clone(),
+            &entry,
+            "objects\\props\\Crate",
             "Renaming tag".to_owned(),
-            kit.names(),
+            &kit.names(),
             Some(GameId::Halo3),
             entries,
             Some(kit.index()),
@@ -2652,11 +2652,11 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
 
         let result = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "objects\\props\\crate2".to_owned(),
+            &kit.root.clone(),
+            &entry,
+            "objects\\props\\crate2",
             "Renaming tag".to_owned(),
-            kit.names(),
+            &kit.names(),
             Some(GameId::Halo3),
             entries,
             Some(index),
@@ -2700,11 +2700,11 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
 
         let error = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "objects\\props\\crate2".to_owned(),
+            &kit.root.clone(),
+            &entry,
+            "objects\\props\\crate2",
             "Renaming tag".to_owned(),
-            kit.names(),
+            &kit.names(),
             Some(GameId::Halo3),
             entries,
             Some(index),
@@ -2745,11 +2745,11 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
 
         let error = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "objects\\props\\crate2".to_owned(),
+            &kit.root.clone(),
+            &entry,
+            "objects\\props\\crate2",
             "Renaming tag".to_owned(),
-            kit.names(),
+            &kit.names(),
             Some(GameId::Halo3),
             entries,
             Some(index),
@@ -2795,11 +2795,11 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
 
         let result = run_tag_rename_job(
-            kit.root.clone(),
-            entry,
-            "objects\\props\\crate2".to_owned(),
+            &kit.root.clone(),
+            &entry,
+            "objects\\props\\crate2",
             "Renaming tag".to_owned(),
-            kit.names(),
+            &kit.names(),
             Some(GameId::Halo3),
             entries,
             Some(index),
@@ -2909,13 +2909,13 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
 
         let done = run_folder_refactor_job(
-            kit.root.clone(),
-            PathBuf::from("objects/props"),
-            kit.path("levels"),
+            &kit.root.clone(),
+            &PathBuf::from("objects/props"),
+            &kit.path("levels"),
             None,
             true,
-            "Moving props".to_owned(),
-            kit.names(),
+            "Moving props",
+            &kit.names(),
             Some(GameId::Halo3),
             kit.entries(),
             Some(kit.index()),
@@ -2961,8 +2961,8 @@ mod tests {
         crate::core::source::save_reverse_dependency_index(kit.game, &kit.root, &index).unwrap();
         crate::app::references::DEPENDENCY_READS.with(|reads| *reads.borrow_mut() = Some(Vec::new()));
         let (tx, _rx) = mpsc::channel();
-        let done = run_folder_refactor_job(kit.root.clone(), PathBuf::from("objects/props"),
-            kit.path("levels"), None, true, "Moving props".into(), kit.names(),
+        let done = run_folder_refactor_job(&kit.root.clone(), &PathBuf::from("objects/props"),
+            &kit.path("levels"), None, true, "Moving props", &kit.names(),
             Some(GameId::Halo3), entries, Some(index), &tx).unwrap();
         let reads = crate::app::references::DEPENDENCY_READS.with(|reads| reads.borrow_mut().take().unwrap());
         assert_eq!(reads.len(), 5, "one missing dependency read plus four moved/rewritten tags: {reads:?}");
@@ -2979,13 +2979,13 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
 
         let done = run_folder_refactor_job(
-            kit.root.clone(),
-            PathBuf::from("objects/props"),
-            kit.path("levels"),
+            &kit.root.clone(),
+            &PathBuf::from("objects/props"),
+            &kit.path("levels"),
             None,
             false,
-            "Copying props".to_owned(),
-            kit.names(),
+            "Copying props",
+            &kit.names(),
             Some(GameId::Halo3),
             kit.entries(),
             Some(kit.index()),
@@ -3103,7 +3103,7 @@ mod tests {
 
         app.handle_browser_action(BrowserAction::DeleteTag(key.clone()), ctx());
         assert!(app.dialogs.get::<DeleteConfirm>().is_some());
-        app.begin_delete_tag(ctx());
+        app.begin_delete_tag(&ctx());
 
         assert!(!kit.path(doomed).exists());
         let destination = app

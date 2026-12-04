@@ -544,7 +544,7 @@ impl Baboon {
                 // Scanned in place: a pane asking for its kit's index must
                 // not take the focus from the kit the user is working in.
                 if let Some(index) = self.model.kit_index(kit) {
-                    self.begin_scan_all_entries_in(index, ctx.clone(), "Indexing tags...");
+                    self.begin_scan_all_entries_in(index, &ctx.clone(), "Indexing tags...");
                 }
             }
             BrowserCommand::LibraryCell { kit, library, action } => {
@@ -555,20 +555,20 @@ impl Baboon {
                 self.focus_kit(index);
                 match (library, action) {
                     (_, CellAction::BrowserAction(action)) => self.handle_browser_action(action, ctx.clone()),
-                    (Library::Bitmaps, CellAction::Open(key)) => self.select_entry(key, ctx.clone()),
+                    (Library::Bitmaps, CellAction::Open(key)) => self.select_entry(key, &ctx.clone()),
                     // Opens a native folder picker, which blocks until it is
                     // answered: not something to do part-way through a draw.
                     (Library::Bitmaps, CellAction::MenuAction(key)) => {
-                        self.begin_extract_bitmap(key, ctx.clone())
+                        self.begin_extract_bitmap(&key, &ctx.clone())
                     }
                     // A model opens the `.model` that owns it, or the render
                     // model itself when the kit has none; the right-click item
                     // opens the clicked tag with no resolution.
                     (Library::Models, CellAction::Open(key)) => {
                         let open = self.model.resolve_model_browser_open(index, &key);
-                        self.select_entry(open, ctx.clone());
+                        self.select_entry(open, &ctx.clone());
                     }
-                    (Library::Models, CellAction::MenuAction(key)) => self.select_entry(key, ctx.clone()),
+                    (Library::Models, CellAction::MenuAction(key)) => self.select_entry(key, &ctx.clone()),
                 }
             }
             BrowserCommand::RemoveKeyword { kit, key, keyword } => {

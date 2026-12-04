@@ -124,11 +124,11 @@ impl Baboon {
             ImportCommand::AnalyzeTag => self.analyze_import_conversion(),
             ImportCommand::ConfirmTag => self.confirm_import_tag(),
             ImportCommand::Discard => self.apply_import_discard(),
-            ImportCommand::StartCacheImport { only } => self.start_cache_import(ctx.clone(), only),
-            ImportCommand::ScanCacheConflicts => self.scan_cache_import_conflicts(ctx.clone()),
+            ImportCommand::StartCacheImport { only } => self.start_cache_import(&ctx.clone(), only),
+            ImportCommand::ScanCacheConflicts => self.scan_cache_import_conflicts(&ctx.clone()),
             ImportCommand::BlamImport { kit } => {
                 if let Some(index) = self.model.kit_index(kit) {
-                    self.begin_blam_import(index, ctx.clone());
+                    self.begin_blam_import(index, &ctx.clone());
                 }
             }
         }

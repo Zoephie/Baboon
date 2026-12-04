@@ -1836,11 +1836,11 @@ fn folder_extract_menu_button(
             group: groups_mode.then_some(node.label.as_str()),
             include_container_tags,
         };
-        folder_extract_menu(ui, label, include_container_tags, false, || {
+        folder_extract_menu(ui, &label, include_container_tags, false, || {
             Extractables::Scan(scan)
         })
     } else {
-        folder_extract_menu(ui, label, include_container_tags, false, || {
+        folder_extract_menu(ui, &label, include_container_tags, false, || {
             Extractables::Collected {
                 entries,
                 keys: collect_node_extractable_keys(node, entries, include_container_tags),
@@ -1856,8 +1856,8 @@ pub(in crate::app) fn folder_tree_extract_menu_button(
     ui: &mut Ui,
     tree: &TagTree,
     entries: &[TagEntry],
-    label: String,
-    rel_path: PathBuf,
+    label: &str,
+    rel_path: &Path,
     include_container_tags: bool,
     open_left: bool,
 ) -> Option<BrowserAction> {
@@ -1870,7 +1870,7 @@ pub(in crate::app) fn folder_tree_extract_menu_button(
     if browser_loose_source(ui) {
         let scan = ExtractScan {
             entries,
-            folder: rel_path.as_path(),
+            folder: rel_path,
             group: None,
             include_container_tags,
         };
@@ -2195,7 +2195,7 @@ impl<'a> Extractables<'a> {
 /// ran on every frame the *folder's* menu was open, whether or not Extract was ever reached.
 fn folder_extract_menu<'a>(
     ui: &mut Ui,
-    label: String,
+    label: &str,
     include_container_tags: bool,
     open_left: bool,
     source: impl FnOnce() -> Extractables<'a>,
@@ -2203,7 +2203,7 @@ fn folder_extract_menu<'a>(
     let contents = |ui: &mut Ui| {
         let mut source = source();
         let counts = source.counts();
-        folder_extract_contents(ui, &mut source, &counts, &label, include_container_tags)
+        folder_extract_contents(ui, &mut source, &counts, label, include_container_tags)
     };
     if open_left {
         left_opening_context_menu_submenu_button(ui, "Extract", ButtonIcon::Export, contents)
@@ -2215,7 +2215,7 @@ fn folder_extract_menu<'a>(
 pub(super) fn folder_extract_menu_from_keys(
     ui: &mut Ui,
     entries: &[TagEntry],
-    label: String,
+    label: &str,
     container_keys: Vec<String>,
     bitmap_keys: Vec<String>,
     sound_keys: Vec<String>,

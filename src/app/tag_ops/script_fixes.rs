@@ -315,13 +315,13 @@ mod tests {
     fn rename_folder(kit: &LooseKit) -> Result<crate::app::shell::FolderRefactorFinished, String> {
         let (tx, _rx) = mpsc::channel();
         run_folder_refactor_job(
-            kit.root.clone(),
-            PathBuf::from("objects/characters/grunt"),
-            kit.path("objects/characters"),
-            Some("grunt_v2".into()),
+            &kit.root.clone(),
+            &PathBuf::from("objects/characters/grunt"),
+            &kit.path("objects/characters"),
+            Some("grunt_v2"),
             true,
-            "Renaming folder".into(),
-            kit.names(),
+            "Renaming folder",
+            &kit.names(),
             Some(GameId::Halo2),
             kit.entries(),
             Some(kit.index()),
@@ -334,11 +334,11 @@ mod tests {
         let kit = kit("script-fixes-move-tag");
         let (tx, _rx) = mpsc::channel();
         let done = run_tag_rename_job(
-            kit.root.clone(),
-            entry(&kit, "objects/characters/grunt/grunt.biped"),
-            COVENANT.into(),
+            &kit.root.clone(),
+            &entry(&kit, "objects/characters/grunt/grunt.biped"),
+            COVENANT,
             "Moving tag".into(),
-            kit.names(),
+            &kit.names(),
             Some(GameId::Halo2),
             kit.entries(),
             Some(kit.index()),
@@ -419,16 +419,16 @@ mod tests {
             data: None,
         };
         let done = folder_merge_ops::run_renames(
-            kit.root.clone(),
-            vec![(
+            &kit.root.clone(),
+            &[(
                 kit.path("objects/characters/grunt"),
                 kit.path("objects/characters/grunt_v2"),
             )],
-            kit.names(),
+            &kit.names(),
             Some(GameId::Halo2),
             kit.entries(),
             Some(kit.index()),
-            context,
+            &context,
             &tx,
         )
         .unwrap();

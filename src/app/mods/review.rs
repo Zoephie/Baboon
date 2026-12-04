@@ -225,7 +225,7 @@ impl Baboon {
     /// Writes the computed rows as JSON, and for every tag both sides as raw
     /// bytes: the tag as the game ships it and the tag as this workspace has
     /// it. Those two files are enough to re-run the comparison exactly.
-    pub(in crate::app) fn save_review_diagnostic(&mut self, folder: PathBuf) -> Result<usize, String> {
+    pub(in crate::app) fn save_review_diagnostic(&mut self, folder: &Path) -> Result<usize, String> {
         let Some(kit) = self
             .dialogs
             .get::<ModExportDialog>()

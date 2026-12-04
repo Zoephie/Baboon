@@ -406,13 +406,13 @@ impl Baboon {
     pub(in crate::app) fn handle_chimp_mod_built(
         &mut self,
         kit: KitId,
-        output: PathBuf,
-        temporary: PathBuf,
-        written: Vec<ChimpWritten>,
+        output: &Path,
+        temporary: &Path,
+        written: &[ChimpWritten],
         result: Result<(), String>,
         ctx: &egui::Context,
     ) -> bool {
-        self.install_chimp_mod(kit, &output, &temporary, &written, result, ctx);
+        self.install_chimp_mod(kit, output, temporary, written, result, ctx);
         self.finish_chimp_write(kit, ctx);
         false
     }
@@ -500,7 +500,7 @@ impl Baboon {
         leases: Vec<ContainerLeaseId>,
         containers: usize,
         touched: bool,
-        written: Vec<ChimpWritten>,
+        written: &[ChimpWritten],
         result: Result<(), String>,
         ctx: &egui::Context,
     ) -> bool {
@@ -523,7 +523,7 @@ impl Baboon {
             (Err(error), _) => self.model.status = error,
             (Ok(()), None) => {}
             (Ok(()), Some(kit_index)) => {
-                self.model.status = match self.settle_chimp_written(kit_index, &written, true) {
+                self.model.status = match self.settle_chimp_written(kit_index, written, true) {
                     Ok(()) => format!(
                         "Overwrote {} modified Unreal package(s) across {containers} source \
                          container(s)",
@@ -1214,9 +1214,9 @@ mod tests {
         let output = std::env::temp_dir().join("baboon-chimp-close-test/Mod_P.utoc");
         app.handle_chimp_mod_built(
             kit,
-            output.clone(),
-            staging_utoc_for(&output),
-            Vec::new(),
+            &output.clone(),
+            &staging_utoc_for(&output),
+            &Vec::new(),
             Err("stopped".to_owned()),
             &ctx,
         );
@@ -1248,9 +1248,9 @@ mod tests {
         app.chimp.chimp_writes.insert(kit, None);
         app.handle_chimp_mod_built(
             kit,
-            output,
-            staging,
-            Vec::new(),
+            &output,
+            &staging,
+            &Vec::new(),
             Err("stopped".to_owned()),
             &ctx,
         );
@@ -1275,7 +1275,7 @@ mod tests {
             vec![id],
             1,
             false,
-            Vec::new(),
+            &Vec::new(),
             Err("could not overwrite".to_owned()),
             &egui::Context::default(),
         );

@@ -595,7 +595,7 @@ impl Baboon {
         spawn_worker(
             &self.tx,
             ctx,
-            move || WorkerMessage::ConversionIncluded { result: include_job(job), key },
+            move || WorkerMessage::ConversionIncluded { result: include_job(&job), key },
             move |error| WorkerMessage::ConversionIncluded {
                 key: failed_key,
                 result: Err(format!("Converting the referenced tags failed: {error}")),
@@ -605,21 +605,21 @@ impl Baboon {
 
     pub(in crate::app) fn handle_conversion_included(
         &mut self,
-        key: StageKey,
+        key: &StageKey,
         result: Result<Included, String>,
     ) -> bool {
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
             return false;
         };
         // A run for a source the window has moved on from is dropped.
-        if dialog.copy.including.as_ref() != Some(&key) {
+        if dialog.copy.including.as_ref() != Some(key) {
             return true;
         }
         dialog.copy.including = None;
         dialog.progress = None;
         match result {
             Ok(included) => {
-                if let Some(staged) = dialog.copy.staged.as_mut().filter(|staged| staged.key == key) {
+                if let Some(staged) = dialog.copy.staged.as_mut().filter(|staged| staged.key == *key) {
                     staged.included = Some(included);
                 }
             }
@@ -702,7 +702,7 @@ fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
     let above = tag_path::parent(&picked_rel).unwrap_or("").to_owned();
     let definitions_root = locate_definitions_root();
     let report = run_folder_conversion_job(
-        FolderConversionJob {
+        &FolderConversionJob {
             source: TagSource::LooseFolder {
                 root: plan.source_root,
                 game: GameId::from_id(&job.source_game),
@@ -960,9 +960,9 @@ fn referenced_from_source(job: &IncludeJob, staged_tags: &Path) -> Vec<String> {
 /// Convert the referenced tags into the staging folder, at their own
 /// paths: copied into a `tags` folder of their own first, so one run over
 /// it converts them all, then gone.
-fn include_job(job: IncludeJob) -> Result<Included, String> {
+fn include_job(job: &IncludeJob) -> Result<Included, String> {
     let staged_tags = job.dir.join("tags");
-    let wanted = referenced_from_source(&job, &staged_tags);
+    let wanted = referenced_from_source(job, &staged_tags);
     let mut included = Included::default();
     if wanted.is_empty() {
         return Ok(included);
@@ -988,7 +988,7 @@ fn include_job(job: IncludeJob) -> Result<Included, String> {
         .map_err(|error| format!("Could not gather the referenced tags: {error}"))
         .and_then(|()| {
             run_folder_conversion_job(
-                FolderConversionJob {
+                &FolderConversionJob {
                     source: TagSource::LooseFolder {
                         root: from.clone(),
                         game: GameId::from_id(&job.source_game),
@@ -1395,7 +1395,7 @@ mod tests {
         let state = &mut app.dialogs.get_mut::<TagImportDialog>().unwrap().copy;
         state.including = Some(now.clone());
         state.staged = Some(Staged::for_test(now.clone(), None, Vec::new(), Vec::new()));
-        app.handle_conversion_included(key, Ok(Included::default()));
+        app.handle_conversion_included(&key, Ok(Included::default()));
         let copy = &dialog(&app).copy;
         assert!(copy.staged.as_ref().unwrap().included.is_none(), "dropped");
         assert_eq!(copy.including, Some(now), "left to the run it belongs to");

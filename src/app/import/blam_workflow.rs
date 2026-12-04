@@ -31,7 +31,7 @@ struct BlamImportJob {
 impl Baboon {
     /// Start the Blam! import for one kit's ticked pipelines. Runs on a worker
     /// thread; progress and the result come back through [`WorkerMessage`].
-    pub(in crate::app) fn begin_blam_import(&mut self, kit_index: usize, ctx: egui::Context) {
+    pub(in crate::app) fn begin_blam_import(&mut self, kit_index: usize, ctx: &egui::Context) {
         if self.refuse_read_only_edit(kit_index) {
             return;
         }
@@ -123,7 +123,7 @@ impl Baboon {
         let progress_tx = tx.clone();
         spawn_worker(
             &tx,
-            &ctx,
+            ctx,
             move || {
                 let (outcomes, created) = run_blam_import(&job, &progress_tx, stamp, &progress_ctx);
                 WorkerMessage::BlamImportFinished {
@@ -170,7 +170,7 @@ impl Baboon {
     pub(in crate::app) fn handle_blam_import_finished(
         &mut self,
         stamp: KitStamp,
-        outcomes: Vec<(String, Result<String, String>)>,
+        outcomes: &[(String, Result<String, String>)],
         created: Vec<(TagEntry, TagFile)>,
     ) -> bool {
         // The run is over whatever became of the kit's source; cleared only
@@ -213,7 +213,7 @@ impl Baboon {
             );
         }
         let mut failures = 0usize;
-        for (label, result) in &outcomes {
+        for (label, result) in outcomes {
             let blam = &mut self.views[self.model.kits[kit_index].id].blam;
             match result {
                 Ok(summary) => blam.push_log(BlamLogKind::Good, format!("{label}: {summary}")),
@@ -257,7 +257,7 @@ fn progress(tx: &Sender<WorkerMessage>, stamp: KitStamp, ctx: &egui::Context, me
 }
 
 /// Append `({seconds}s)` so every finished pipeline says what it cost.
-fn timed(summary: String, started: std::time::Instant) -> String {
+fn timed(summary: &str, started: std::time::Instant) -> String {
     format!("{summary} ({:.1}s)", started.elapsed().as_secs_f32())
 }
 
@@ -306,7 +306,7 @@ fn run_blam_import(
         })
         .map(|(summary, entry, tag)| {
             created.push((entry, tag));
-            timed(summary, started)
+            timed(&summary, started)
         });
         outcomes.push((label.to_owned(), result));
     }
@@ -343,7 +343,7 @@ fn run_blam_import(
         )
         .map(|(summary, entry, tag)| {
             created.push((entry, tag));
-            timed(summary, started)
+            timed(&summary, started)
         });
         outcomes.push(("collision".to_owned(), result));
     }
@@ -380,14 +380,14 @@ fn run_blam_import(
         )
         .map(|(summary, entry, tag)| {
             created.push((entry, tag));
-            timed(summary, started)
+            timed(&summary, started)
         });
         outcomes.push(("physics".to_owned(), result));
     }
     if job.structure {
         let started = std::time::Instant::now();
         let result = import_structures(job, tx, stamp, ctx, &mut created)
-            .map(|summary| timed(summary, started));
+            .map(|summary| timed(&summary, started));
         outcomes.push(("structure".to_owned(), result));
     }
     (outcomes, created)
@@ -483,7 +483,7 @@ fn import_jms_pipeline(
             job.asset_rel, job.asset_name
         ),
     );
-    let (entry, tag) = file_tag(job, tag, &job.asset_name, group)?;
+    let (entry, tag) = file_tag(job, &tag, &job.asset_name, group)?;
     Ok((summary, entry, tag))
 }
 
@@ -546,7 +546,7 @@ fn import_structures(
                 job.asset_rel
             ),
         );
-        let (entry, tag) = file_tag(job, tag, &stem, "scenario_structure_bsp")?;
+        let (entry, tag) = file_tag(job, &tag, &stem, "scenario_structure_bsp")?;
         summaries.push(format!(
             "{stem}: {} vertices, {} triangles, {} portals",
             report.vertices, report.triangles, report.portals_written
@@ -569,7 +569,7 @@ fn schema_path(schema_dir: &Path, group: &str) -> Result<PathBuf, String> {
 /// the editor is exactly what is on disk.
 fn file_tag(
     job: &BlamImportJob,
-    tag: TagFile,
+    tag: &TagFile,
     stem: &str,
     group: &str,
 ) -> Result<(TagEntry, TagFile), String> {
@@ -620,7 +620,7 @@ mod tests {
         let mut app = Baboon::for_test();
         let id = app.model.kits[0].id;
         app.views[id].blam.asset_path = "..\\..\\outside".to_owned();
-        app.begin_blam_import(0, egui::Context::default());
+        app.begin_blam_import(0, &egui::Context::default());
         assert!(!app.views[id].blam.running);
         assert!(app.views[id].blam.status.contains("leaves the kit's data folder"), "{}", app.views[id].blam.status);
     }
@@ -774,7 +774,7 @@ mod tests {
         };
         let tag = TagFile::new(schema_path(&schema_dir, "render_model").unwrap()).unwrap();
 
-        let (entry, _) = file_tag(&job, tag, "test", "render_model").unwrap();
+        let (entry, _) = file_tag(&job, &tag, "test", "render_model").unwrap();
         let scanned = crate::core::source::scan_folder_subtree_entries(
             &tags_root,
             Path::new(""),

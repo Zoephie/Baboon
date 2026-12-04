@@ -952,7 +952,7 @@ impl Baboon {
             && !S::library(&self.views[self.model.kits[kit_index].id]).requested_scan;
         if needs_scan {
             S::library_mut(&mut self.views[self.model.kits[kit_index].id]).requested_scan = true;
-            self.begin_scan_all_entries_in(kit_index, ctx.clone(), "Indexing tags...");
+            self.begin_scan_all_entries_in(kit_index, &ctx.clone(), "Indexing tags...");
         }
 
         let library = S::library_mut(&mut self.views[self.model.kits[kit_index].id]);

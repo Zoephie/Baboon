@@ -1598,13 +1598,13 @@ impl Baboon {
                 move || WorkerMessage::BrowserBulkFinished {
                     stamp,
                     result: folder_merge_ops::run_renames(
-                        root,
-                        roots,
-                        names,
+                        &root,
+                        &roots,
+                        &names,
                         game,
                         entries,
                         dependencies,
-                        context,
+                        &context,
                         &tx,
                     )
                     .map(|done| Box::new(bulk::BulkOutcome {
@@ -1995,7 +1995,7 @@ mod tests {
 
     fn run(
         kit: &LooseKit,
-        roots: Vec<(PathBuf, PathBuf)>,
+        roots: &[(PathBuf, PathBuf)],
     ) -> Result<crate::app::shell::FolderRefactorFinished, String> {
         let (tx, _rx) = mpsc::channel();
         let context = folder_merge_ops::MergeContext {
@@ -2004,13 +2004,13 @@ mod tests {
             data: None,
         };
         folder_merge_ops::run_renames(
-            kit.root.clone(),
+            &kit.root.clone(),
             roots,
-            kit.names(),
+            &kit.names(),
             GameId::from_id(kit.game),
             kit.entries(),
             Some(kit.index()),
-            context,
+            &context,
             &tx,
         )
     }
@@ -2035,7 +2035,7 @@ mod tests {
                 kit.path("objects/new_crate.render_model"),
             ),
         ];
-        let done = run(&kit, roots).unwrap();
+        let done = run(&kit, &roots).unwrap();
         assert_eq!(done.old_to_new_keys.len(), 2);
         assert!(done.status.starts_with("Renamed"));
         assert!(!kit.path("objects/crate.model").exists());
@@ -2052,7 +2052,7 @@ mod tests {
         kit.write_mcc("original/a", "model", |_| {});
         kit.write_mcc("existing/b", "model", |_| {});
         let before = std::fs::read(kit.path("original/a.model")).unwrap();
-        let error = run(&kit, vec![(kit.path("original"), kit.path("existing"))])
+        let error = run(&kit, &[(kit.path("original"), kit.path("existing"))])
             .err()
             .unwrap();
         assert!(error.contains("already exists"));
@@ -2351,13 +2351,11 @@ mod tests {
         fs::write(kit.path("group/note.txt"), "note").unwrap();
         let done = run(
             &kit,
-            vec![
-                (kit.path("group"), kit.path("new_group")),
+            &[(kit.path("group"), kit.path("new_group")),
                 (
                     kit.path("loose.render_model"),
                     kit.path("new_loose.render_model"),
-                ),
-            ],
+                )],
         )
         .unwrap();
         assert_eq!(
@@ -2418,7 +2416,7 @@ mod tests {
         let stamp = app.model.kit_stamp();
         let done = run(
             &kit,
-            vec![(kit.path("crate.model"), kit.path("new_crate.model"))],
+            &[(kit.path("crate.model"), kit.path("new_crate.model"))],
         )
         .unwrap();
         app.handle_browser_bulk_finished(

@@ -58,6 +58,8 @@ pub(in crate::app) struct SingleRenameResponse {
 }
 
 /// Draw a Rename window's contents, header to footer.
+// `SingleRename` is a bundle of `&mut` borrows, moved in for the call.
+#[allow(clippy::needless_pass_by_value)]
 pub(in crate::app) fn draw_single_rename(
     cx: &Ctx,
     ui: &mut Ui,

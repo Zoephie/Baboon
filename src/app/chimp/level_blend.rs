@@ -100,7 +100,7 @@ impl BlendWriter {
     /// clockwise. Blender treats counter-clockwise as front-facing, and a mesh
     /// handed over the other way imports with every surface inside out — which
     /// reads as broken normals rather than as a winding problem.
-    pub(in crate::app) fn write_mesh(&mut self, mesh: BlendMesh<'_>) -> std::io::Result<()> {
+    pub(in crate::app) fn write_mesh(&mut self, mesh: &BlendMesh<'_>) -> std::io::Result<()> {
         let BlendMesh { name, mesh } = mesh;
         let vertices = mesh.vertices.len();
         let triangles = mesh.indices.len() / 3;
@@ -289,7 +289,7 @@ mod tests {
         let mesh = one_triangle();
         let mut writer = BlendWriter::create(path, 1, 1).unwrap();
         writer
-            .write_mesh(BlendMesh {
+            .write_mesh(&BlendMesh {
                 name: "SM_Rock",
                 mesh: &mesh,
             })
@@ -338,7 +338,7 @@ mod tests {
         let mesh = one_triangle();
         let mut writer = BlendWriter::create(&path, 2, 2).unwrap();
         writer
-            .write_mesh(BlendMesh {
+            .write_mesh(&BlendMesh {
                 name: "SM_Written",
                 mesh: &mesh,
             })
@@ -412,7 +412,7 @@ mod tests {
         let mesh = one_triangle();
         let mut writer = BlendWriter::create(&path, 1, 2).unwrap();
         writer
-            .write_mesh(BlendMesh {
+            .write_mesh(&BlendMesh {
                 name: "M",
                 mesh: &mesh,
             })

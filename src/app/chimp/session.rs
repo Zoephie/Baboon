@@ -38,7 +38,7 @@ impl Baboon {
     pub(in crate::app) fn apply_chimp_usmap_path(
         &mut self,
         path: Option<PathBuf>,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         if let Err(error) = load_chimp_usmap(path.as_deref()) {
             self.model.status = error;
@@ -78,7 +78,7 @@ impl Baboon {
             .collect();
         for &index in &remount {
             self.reset_chimp(index);
-            self.begin_chimp_mount(index, ctx.clone());
+            self.begin_chimp_mount(index, &ctx.clone());
         }
         self.model.status = match &self.model.prefs.chimp_usmap_path {
             Some(path) if remount.is_empty() => {
@@ -95,14 +95,14 @@ impl Baboon {
     pub(in crate::app) fn commit_chimp_usmap_path_input(
         &mut self,
         input: &str,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         let trimmed = input.trim();
         let path = (!trimmed.is_empty()).then(|| PathBuf::from(trimmed));
         self.apply_chimp_usmap_path(path, ctx);
     }
 
-    pub(in crate::app) fn choose_chimp_usmap_path(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn choose_chimp_usmap_path(&mut self, ctx: &egui::Context) {
         let mut dialog = rfd::FileDialog::new()
             .set_title("Select Chimp USMAP")
             .add_filter("Unreal mappings", &["usmap"]);
@@ -143,7 +143,7 @@ impl Baboon {
         "mounted".to_owned()
     }
 
-    pub(in crate::app) fn begin_chimp_mount(&mut self, kit_index: usize, ctx: egui::Context) {
+    pub(in crate::app) fn begin_chimp_mount(&mut self, kit_index: usize, ctx: &egui::Context) {
         if !self.model.prefs.enable_chimp {
             return;
         }
@@ -174,7 +174,7 @@ impl Baboon {
         let wake = ctx.clone();
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || {
                 let result = (|| {
                     let usmap = load_chimp_usmap(usmap_path.as_deref())?;
@@ -251,7 +251,7 @@ impl Baboon {
         stamp: KitStamp,
         mount: u64,
         result: Result<Arc<World>, String>,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) -> bool {
         let Some(index) = self.chimp_mount_answered(stamp, mount) else {
             return true;
@@ -327,7 +327,7 @@ impl Baboon {
         }
     }
 
-    fn finish_pending_chimp_session_restore(&mut self, kit_index: usize, ctx: egui::Context) {
+    fn finish_pending_chimp_session_restore(&mut self, kit_index: usize, ctx: &egui::Context) {
         let packages = std::mem::take(&mut self.model.kits[kit_index].restore.pending_restore_chimp_packages);
         if packages.is_empty() {
             self.model.kits[kit_index].restore.pending_restore_active_chimp_package = None;
@@ -347,7 +347,7 @@ impl Baboon {
             if self.model.kits[kit_index].documents_contains_chimp(&package) {
                 self.open_chimp_document_pane(kit_index, &package);
             } else {
-                self.begin_chimp_open_package(kit_index, package, ctx.clone());
+                self.begin_chimp_open_package(kit_index, package, &ctx.clone());
             }
             queued += 1;
         }
@@ -699,7 +699,7 @@ impl Baboon {
         &mut self,
         kit_index: usize,
         package: String,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         if self.model.kits[kit_index].documents_contains_chimp(&package) {
             self.open_chimp_document_pane(kit_index, &package);
@@ -725,7 +725,7 @@ impl Baboon {
         let panic_package = package.clone();
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::ChimpPackageLoaded {
                 stamp,
                 mount,
@@ -750,7 +750,7 @@ impl Baboon {
         &mut self,
         kit_index: usize,
         package: String,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
             return;
@@ -773,7 +773,7 @@ impl Baboon {
         let panic_package = package.clone();
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::ChimpReferrersScanned {
                 stamp,
                 mount,
@@ -793,14 +793,14 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         mount: Option<u64>,
-        package: String,
+        package: &str,
         scan: Result<ChimpReferrerScan, String>,
     ) -> bool {
         let Some(index) = self.chimp_mount_current(stamp, mount) else {
             // The scan is over; left "scanning", its spinner ran for good and
             // a new scan was refused.
             if let Some(index) = self.model.resolve_kit(stamp.kit)
-                && let Some(pane) = self.views[self.model.kits[index].id].chimp.documents.get_mut(&package)
+                && let Some(pane) = self.views[self.model.kits[index].id].chimp.documents.get_mut(package)
                 && matches!(pane.referrers, ChimpReferrerState::Scanning)
             {
                 pane.referrers = ChimpReferrerState::Idle;
@@ -814,7 +814,7 @@ impl Baboon {
                 ChimpReferrerState::Idle
             }
         };
-        if let Some(pane) = self.views[self.model.kits[index].id].chimp.documents.get_mut(&package) {
+        if let Some(pane) = self.views[self.model.kits[index].id].chimp.documents.get_mut(package) {
             pane.referrers = state;
         }
         false
@@ -824,13 +824,13 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         mount: Option<u64>,
-        package: String,
+        package: &str,
         result: Result<(ChimpDocument, ChimpDocumentUi), String>,
     ) -> bool {
         // No longer loading, current or not: left marked, the package could
         // never be opened again.
         if let Some(index) = self.model.resolve_kit(stamp.kit) {
-            self.model.kits[index].chimp.loading_packages.remove(&package);
+            self.model.kits[index].chimp.loading_packages.remove(package);
         }
         let Some(index) = self.chimp_mount_current(stamp, mount) else {
             self.model.status = format!("{package} finished loading after the workspace changed; open it again.");
@@ -838,8 +838,8 @@ impl Baboon {
         };
         match result {
             Ok((document, pane)) => {
-                self.insert_chimp_document(index, package.clone(), document, pane);
-                self.open_chimp_document_pane(index, &package);
+                self.insert_chimp_document(index, package.to_owned(), document, pane);
+                self.open_chimp_document_pane(index, package);
             }
             Err(error) => self.model.status = error,
         }
@@ -1143,7 +1143,7 @@ mod tests {
         let install = SyntheticInstall::new();
         let mut app = install.app_with_open(&[]);
         let ctx = egui::Context::default();
-        app.begin_chimp_open_package(0, THING.to_owned(), ctx.clone());
+        app.begin_chimp_open_package(0, THING.to_owned(), &ctx.clone());
         assert!(app.model.kits[0].chimp.loading_packages.contains(THING));
         assert_eq!(app.model.kits[0].chimp.selected_package.as_deref(), Some(THING));
         assert_eq!(app.chimp_activity(0), "loading a package");
@@ -1170,7 +1170,7 @@ mod tests {
         assert_eq!(int(document, "Count"), 7);
         assert_eq!(app.chimp_activity(0), "mounted");
 
-        app.begin_chimp_open_package(0, THING.to_owned(), ctx);
+        app.begin_chimp_open_package(0, THING.to_owned(), &ctx);
         assert!(app.model.kits[0].chimp.loading_packages.is_empty());
         assert!(app.rx.try_recv().is_err(), "nothing was read again");
     }
@@ -1181,7 +1181,7 @@ mod tests {
     fn opening_a_missing_package_reports_it_and_stops_loading() {
         let install = SyntheticInstall::new();
         let mut app = install.app_with_open(&[]);
-        app.begin_chimp_open_package(0, "/Game/Test/Missing".to_owned(), egui::Context::default());
+        app.begin_chimp_open_package(0, "/Game/Test/Missing".to_owned(), &egui::Context::default());
         assert!(apply_next_worker_message(&mut app));
         assert!(app.model.kits[0].chimp.loading_packages.is_empty());
         assert!(app.model.kits[0].chimp.documents.is_empty());
@@ -1268,7 +1268,7 @@ mod tests {
         app.model.kits[0].source = Some(install.source());
         let ctx = egui::Context::default();
         app.model.kits[0].chimp.mount_request = Some(1);
-        app.handle_chimp_mounted(stamp(&app), 1, Ok(install.world.clone()), ctx.clone());
+        app.handle_chimp_mounted(stamp(&app), 1, Ok(install.world.clone()), &ctx.clone());
         assert!(matches!(app.model.kits[0].chimp.mount, ChimpMount::Ready(_)));
         assert!(app.views[app.model.kits[0].id].chimp.type_indexing);
         assert_eq!(app.chimp_activity(0), "indexing package types");
@@ -1292,7 +1292,7 @@ mod tests {
             .unwrap()
             .checkpoint_due = None;
         app.model.kits[0].chimp.mount_request = Some(1);
-        app.handle_chimp_mounted(stamp(&app), 1, Ok(install.world.clone()), ctx);
+        app.handle_chimp_mounted(stamp(&app), 1, Ok(install.world.clone()), &ctx);
         assert_eq!(int(&app.model.kits[0].chimp.documents[THING], "Count"), 43);
         assert_eq!(
             app.model.status, "Chimp indexed 2 Unreal packages and 0 pak files",
@@ -1330,7 +1330,7 @@ mod tests {
             stamp(&app),
             1,
             Ok(install.world.clone()),
-            egui::Context::default(),
+            &egui::Context::default(),
         );
         assert!(app.model.kits[0].chimp.documents.is_empty());
         assert_eq!(
@@ -1354,7 +1354,7 @@ mod tests {
             stamp(&app),
             1,
             Err("no containers".to_owned()),
-            egui::Context::default(),
+            &egui::Context::default(),
         );
         assert!(matches!(&app.model.kits[0].chimp.mount, ChimpMount::Failed(error) if error == "no containers"));
         assert_eq!(app.model.status, "Chimp could not open: no containers");
@@ -1386,7 +1386,7 @@ mod tests {
             stamp(&app),
             1,
             Ok(install.world.clone()),
-            egui::Context::default(),
+            &egui::Context::default(),
         );
         let documents = &app.model.kits[0].chimp.documents;
         assert!(!documents[THING].orphaned);
@@ -1417,7 +1417,7 @@ mod tests {
             stamp(&app),
             1,
             Ok(install.world.clone()),
-            egui::Context::default(),
+            &egui::Context::default(),
         );
         assert_eq!(
             app.model.status,
@@ -1446,7 +1446,7 @@ mod tests {
         app.model.prefs.enable_chimp = true;
         let ctx = egui::Context::default();
         edit_count(&mut app, THING, 42);
-        app.apply_chimp_usmap_path(None, ctx.clone());
+        app.apply_chimp_usmap_path(None, &ctx.clone());
         assert_eq!(
             app.model.status,
             "Build or discard modified Chimp packages before changing the USMAP."
@@ -1455,7 +1455,7 @@ mod tests {
         assert!(matches!(app.model.kits[0].chimp.mount, ChimpMount::Ready(_)));
 
         app.model.kits[0].chimp.documents.get_mut(THING).unwrap().dirty = false;
-        app.apply_chimp_usmap_path(None, ctx);
+        app.apply_chimp_usmap_path(None, &ctx);
         assert_eq!(
             app.model.status,
             "Using the bundled Campaign Evolved USMAP; remounting Chimp"
@@ -1608,7 +1608,7 @@ mod tests {
     fn a_referrer_scan_finds_the_packages_that_import_the_target() {
         let install = SyntheticInstall::new();
         let mut app = install.app_with_open(&[THING, OTHER]);
-        app.begin_chimp_referrer_scan(0, OTHER.to_owned(), egui::Context::default());
+        app.begin_chimp_referrer_scan(0, OTHER.to_owned(), &egui::Context::default());
         assert!(matches!(
             app.chimp_pane(0, OTHER).referrers,
             ChimpReferrerState::Scanning
@@ -1620,7 +1620,7 @@ mod tests {
         assert_eq!(scan.referrers, [THING]);
         assert_eq!((scan.scanned, scan.unreadable), (1, 0));
 
-        app.begin_chimp_referrer_scan(0, THING.to_owned(), egui::Context::default());
+        app.begin_chimp_referrer_scan(0, THING.to_owned(), &egui::Context::default());
         assert!(apply_next_worker_message(&mut app));
         let ChimpReferrerState::Done(scan) = &app.chimp_pane(0, THING).referrers else {
             panic!("the scan settled");
@@ -1640,7 +1640,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.model.prefs.enable_chimp = true;
         app.model.kits[0].chimp.mount = ChimpMount::Idle;
-        app.begin_chimp_mount(0, ctx);
+        app.begin_chimp_mount(0, &ctx);
         app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
         apply_until(&mut app, |app| {
             matches!(app.model.kits[0].chimp.mount, ChimpMount::Ready(_))
@@ -1661,7 +1661,7 @@ mod tests {
         app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
         let document = install.document(OTHER);
         let pane = install.pane(&document);
-        assert!(!app.handle_chimp_package_loaded(stamp, mount, OTHER.to_owned(), Ok((document, pane))));
+        assert!(!app.handle_chimp_package_loaded(stamp, mount, OTHER, Ok((document, pane))));
         assert!(app.model.kits[0].chimp.documents.contains_key(OTHER));
     }
 

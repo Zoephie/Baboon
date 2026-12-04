@@ -66,7 +66,7 @@ impl Baboon {
                 path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
             });
         if let Some(name) = edited {
-            self.refuse_import_undo(format!(
+            self.refuse_import_undo(&format!(
                 "{name} has unsaved changes. Save or discard them, then try again."
             ));
             self.import.undo = Some(undo);
@@ -129,7 +129,7 @@ impl Baboon {
                 let back = back.filter(|_| !self.import.undo_lost);
                 let can_undo = back.is_some();
                 self.import.undo = back.map(|back| *back);
-                self.refuse_import_undo(error);
+                self.refuse_import_undo(&error);
                 if !can_undo && let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
                     dialog.copy.can_undo = false;
                 }
@@ -139,7 +139,7 @@ impl Baboon {
 
     /// Say why the import can't be undone, in the status bar and in Import
     /// Tags if it is open.
-    fn refuse_import_undo(&mut self, why: String) {
+    fn refuse_import_undo(&mut self, why: &str) {
         let message = format!("Can't undo the port: {why}");
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.error = Some(message.clone());

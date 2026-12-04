@@ -748,7 +748,7 @@ impl Baboon {
 
     pub(in crate::app) fn handle_copy_import_checked(
         &mut self,
-        key: CopyKey,
+        key: &CopyKey,
         result: Result<CopyCheck, String>,
     ) -> bool {
         let unsaved_keys: HashSet<String> = self
@@ -762,13 +762,13 @@ impl Baboon {
         };
         // The check that was running has answered, whether or not its answer
         // is still wanted.
-        if dialog.copy.checking_key.as_ref() == Some(&key) {
+        if dialog.copy.checking_key.as_ref() == Some(key) {
             dialog.copy.checking = false;
             dialog.copy.checking_key = None;
         }
         // A check for a source or destination the user has since changed is
         // dropped: the window starts the one they want.
-        if dialog.copy.checked_for.as_ref() != Some(&key) {
+        if dialog.copy.checked_for.as_ref() != Some(key) {
             return true;
         }
         dialog.copy.checking = false;
@@ -922,7 +922,7 @@ impl Baboon {
                     &reviewed,
                     &groups,
                     game,
-                    recovery,
+                    &recovery,
                     &|| job_cancel.cancelled(),
                     &|phase, progress| {
                         let _ = progress_tx.send(WorkerMessage::FolderRefactorProgress(
@@ -1779,7 +1779,7 @@ fn apply_copy_import(
     reviewed: &[(PathBuf, disk::Fingerprint)],
     groups: &HashMap<PathBuf, u32>,
     game: Option<GameId>,
-    recovery: Result<(PathBuf, RecoveryOrigin), String>,
+    recovery: &Result<(PathBuf, RecoveryOrigin), String>,
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(String, f32),
 ) -> Result<CopyImportDone, String> {
@@ -1917,9 +1917,9 @@ fn apply_copy_import(
     if let Err(error) = applied {
         let cancelled_by_user = cancelled();
         let message = transaction.rollback(if cancelled_by_user {
-            "Port cancelled".to_owned()
+            "Port cancelled"
         } else {
-            error
+            error.as_str()
         });
         let (message, restored) = port_rollback_message(&message, cancelled_by_user);
         // A rolled-back import replaced nothing for good, so there is nothing
@@ -1998,7 +1998,7 @@ mod tests {
         app: &mut Baboon,
         source: &LooseKit,
         destination: &LooseKit,
-        picked: PathBuf,
+        picked: &Path,
         to: Option<&str>,
     ) {
         // Installed once: installing again would drop its open documents.
@@ -2043,7 +2043,7 @@ mod tests {
     fn a_same_game_folder_lands_where_its_own_kit_has_it() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         assert_eq!(dialog(&app).destination_rel, "objects\\props");
         assert_eq!(dialog(&app).copy.review.as_ref().unwrap().new_tags(), 3);
         import(&mut app);
@@ -2063,7 +2063,7 @@ mod tests {
     fn a_port_locks_the_app_until_its_tags_land() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         app.begin_tag_import();
         assert!(
             app.tag_ops.folder_refactor.as_ref().is_some_and(|lock| lock.label == PORT_LOCK_TITLE),
@@ -2106,7 +2106,7 @@ mod tests {
     fn cancelling_from_the_lock_unlocks_with_nothing_ported() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         let hold = Arc::new(std::sync::Barrier::new(2));
         app.dialogs.get_mut::<TagImportDialog>().unwrap().copy.hold = Some(hold.clone());
         app.begin_tag_import();
@@ -2203,7 +2203,7 @@ mod tests {
             &[],
             &groups,
             Some(GameId::Halo3),
-            Err("no recovery needed".into()),
+            &Err("no recovery needed".into()),
             &|| false,
             &|phase, progress| heard.borrow_mut().push((phase, progress)),
         )
@@ -2219,7 +2219,7 @@ mod tests {
     fn landing_elsewhere_points_the_set_at_its_new_home_and_leaves_stock_references() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), Some("mods\\props"));
+        review(&mut app, &source, &destination, &source.path("objects\\props"), Some("mods\\props"));
         import(&mut app);
         assert_eq!(dialog(&app).error, None);
         assert_eq!(
@@ -2240,7 +2240,7 @@ mod tests {
         fs::create_dir_all(destination.path("objects\\props")).unwrap();
         fs::write(destination.path(RENDER), b"the kit's own crate").unwrap();
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         {
             let review = dialog(&app).copy.review.as_ref().unwrap();
             assert_eq!((review.clashes(), review.unanswered()), (1, 1));
@@ -2278,7 +2278,7 @@ mod tests {
             .unwrap()
             .dirty
             .touch();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         let flagged = {
             let review = dialog(&app).copy.review.as_ref().unwrap();
             review
@@ -2322,7 +2322,7 @@ mod tests {
         let mut app = app();
         destination.install(&mut app);
         let key = destination.open(&mut app, MODEL);
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         assert!(dialog(&app).copy.review.as_ref().unwrap().unsaved.iter().all(|unsaved| !unsaved));
         choose_all(&mut app, Choice::Replace);
         // Edited after the review saw it clean.
@@ -2340,7 +2340,7 @@ mod tests {
     fn a_check_whose_key_was_reset_while_running_does_not_leave_the_window_checking() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         dialog_mut(&mut app).copy.checked_for = None;
         app.check_copy_import();
         assert!(dialog(&app).copy.checking);
@@ -2355,9 +2355,9 @@ mod tests {
     fn a_failed_recheck_leaves_no_review_to_port() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         let key = dialog(&app).copy_key();
-        app.handle_copy_import_checked(key, Err("the source could not be read".to_owned()));
+        app.handle_copy_import_checked(&key, Err("the source could not be read".to_owned()));
         assert!(dialog(&app).copy.review.is_none());
         assert!(!dialog(&app).copy_review_is_current());
         assert_eq!(dialog(&app).error.as_deref(), Some("the source could not be read"));
@@ -2429,7 +2429,7 @@ mod tests {
             &[],
             &groups,
             Some(GameId::Halo3),
-            Err("no recovery needed".into()),
+            &Err("no recovery needed".into()),
             // Let the first tag through, then cancel.
             &|| {
                 calls.set(calls.get() + 1);
@@ -2456,7 +2456,7 @@ mod tests {
             set_reference(tag, "render model", mode, "objects\\nowhere\\nowhere");
         });
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         let missing = dialog(&app).copy.review.as_ref().unwrap().references.missing.clone();
         assert_eq!(
             missing,
@@ -2542,7 +2542,7 @@ mod tests {
     fn afterwards_a_folder_tab_opens_at_the_destination_to_select_the_imports() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects"), Some("mods"));
+        review(&mut app, &source, &destination, &source.path("objects"), Some("mods"));
         import(&mut app);
         assert_eq!(dialog(&app).error, None);
         let kit = app.model.active_kit_id();
@@ -2570,7 +2570,7 @@ mod tests {
         destination.write_mcc("objects\\props\\crate", "model", |_| {});
         destination.write_mcc("objects\\props\\crate", "render_model", |_| {});
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects"), None);
+        review(&mut app, &source, &destination, &source.path("objects"), None);
         let review = dialog_mut(&mut app).copy.review.as_mut().unwrap();
         assert_eq!(review.clashes(), 2);
         review.apply_policy(ConflictPolicy::KeepBoth);
@@ -2626,7 +2626,7 @@ mod tests {
         source.write_mcc("c\\three", "bitmap", |_| {});
         let mut app = app();
         let destination = destination_kit();
-        review(&mut app, &source, &destination, source.path("a"), Some("a"));
+        review(&mut app, &source, &destination, &source.path("a"), Some("a"));
         let rows = |app: &Baboon| {
             dialog(app)
                 .copy
@@ -2687,7 +2687,7 @@ mod tests {
         let shared = "c\\three.bitmap";
         let mut app = app();
         let destination = destination_kit();
-        review(&mut app, &source, &destination, source.path("a"), Some("a"));
+        review(&mut app, &source, &destination, &source.path("a"), Some("a"));
         dialog_mut(&mut app).copy.include_missing = true;
         recheck(&mut app);
         dialog_mut(&mut app).tick_missing(shared, false);
@@ -2721,7 +2721,7 @@ mod tests {
     fn an_unticked_tag_is_left_out_and_shows_as_missing_where_it_is_needed() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         dialog_mut(&mut app).tick_port_tags([RENDER], false);
         assert!(!dialog(&app).port_tag_ticked(RENDER));
         recheck(&mut app);
@@ -2744,7 +2744,7 @@ mod tests {
     fn a_tag_unticked_on_all_tags_stays_out_under_include_until_ticked_again() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         dialog_mut(&mut app).tick_port_tags([RENDER], false);
         dialog_mut(&mut app).copy.include_missing = true;
         recheck(&mut app);
@@ -2773,7 +2773,7 @@ mod tests {
         });
         let shared = "objects\\shared\\shared.render_model";
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         dialog_mut(&mut app).copy.include_missing = true;
         recheck(&mut app);
         assert_eq!(dialog(&app).copy.review.as_ref().unwrap().included.len(), 1);
@@ -2794,7 +2794,7 @@ mod tests {
     fn unticking_every_tag_leaves_nothing_to_port() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         let all: Vec<String> =
             dialog(&app).copy.review.as_ref().unwrap().all.iter().map(|tag| tag.rel.clone()).collect();
         dialog_mut(&mut app).tick_port_tags(all.iter().map(String::as_str), false);
@@ -2816,7 +2816,7 @@ mod tests {
         });
         let mut app = app();
         let destination = destination_kit();
-        review(&mut app, &source, &destination, source.path("a"), Some("a"));
+        review(&mut app, &source, &destination, &source.path("a"), Some("a"));
         {
             let review = dialog(&app).copy.review.as_ref().unwrap();
             assert_eq!(review.references.missing.len(), 1);
@@ -2848,7 +2848,7 @@ mod tests {
         source.write_mcc("b\\two", "render_model", |_| {});
         let mut app = app();
         let destination = destination_kit();
-        review(&mut app, &source, &destination, source.path("a"), Some("ported\\a"));
+        review(&mut app, &source, &destination, &source.path("a"), Some("ported\\a"));
         {
             let dialog = dialog_mut(&mut app);
             dialog.copy.include_missing = true;
@@ -2941,7 +2941,7 @@ mod tests {
         let destination = destination_kit();
         destination.write_mcc("levels\\other\\two", "render_model", |_| {});
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("a"), Some("a"));
+        review(&mut app, &source, &destination, &source.path("a"), Some("a"));
         import(&mut app);
         assert_eq!(dialog(&app).error, None);
         assert_eq!(dialog(&app).copy.missing_after, 1);
@@ -2972,7 +2972,7 @@ mod tests {
     fn the_destination_picker_takes_folders_in_this_kit_only() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects"), None);
+        review(&mut app, &source, &destination, &source.path("objects"), None);
         let elsewhere = std::env::temp_dir().join("baboon-port-nowhere");
         app.set_port_destination(&elsewhere);
         assert!(
@@ -2990,7 +2990,7 @@ mod tests {
     fn undo_is_refused_once_an_imported_tag_has_changed_or_another_operation_starts() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         import(&mut app);
         assert!(dialog(&app).copy.can_undo);
 
@@ -3014,13 +3014,13 @@ mod tests {
     fn a_port_refused_before_it_writes_keeps_the_last_ones_undo() {
         let (source, destination) = (source_kit(), destination_kit());
         let mut app = app();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         import(&mut app);
         assert!(app.import.undo.is_some());
 
         // Port the folder again over a crate that has changed, which clashes.
         fs::write(destination.path(RENDER), b"changed in the kit").unwrap();
-        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        review(&mut app, &source, &destination, &source.path("objects\\props"), None);
         assert_eq!(dialog(&app).copy.review.as_ref().unwrap().clashes(), 1);
         choose_all(&mut app, Choice::Replace);
         fs::write(destination.path(RENDER), b"edited after the review").unwrap();

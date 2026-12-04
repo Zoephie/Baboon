@@ -552,7 +552,7 @@ impl Baboon {
             .filter_map(|kit| self.model.kit_index(kit))
             .collect();
         for &kit_index in &remount {
-            self.begin_chimp_mount(kit_index, ctx.clone());
+            self.begin_chimp_mount(kit_index, &ctx.clone());
         }
         remount.len()
     }

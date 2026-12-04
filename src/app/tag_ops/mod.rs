@@ -100,8 +100,8 @@ impl Baboon {
         match command {
             TagOpsCommand::SaveBeforeFolderOperation => self.save_before_folder_operation(),
             TagOpsCommand::CancelFolderOperationSave => { self.dialogs.close::<folder_merge_review::SaveBeforeFolderOperation>(); },
-            TagOpsCommand::Delete => self.begin_delete_tag(ctx.clone()),
-            TagOpsCommand::DeleteFolder => self.begin_delete_folder(ctx.clone()),
+            TagOpsCommand::Delete => self.begin_delete_tag(&ctx.clone()),
+            TagOpsCommand::DeleteFolder => self.begin_delete_folder(&ctx.clone()),
             TagOpsCommand::ApplyContainerFolder => {
                 if self.apply_container_folder_dialog() {
                     self.dialogs.close::<ContainerFolderDialog>();
@@ -118,7 +118,7 @@ impl Baboon {
                 kit,
                 key,
                 destination_leaf,
-            } => self.start_container_duplicate(kit, key, destination_leaf, ctx.clone()),
+            } => self.start_container_duplicate(kit, key, &destination_leaf, &ctx.clone()),
         }
     }
 }
@@ -130,7 +130,7 @@ impl Baboon {
 /// recovery resolves to the user's own application-support folder, and a test
 /// would leave batches of deleted tags there.
 #[cfg(test)]
-pub(in crate::app) fn scope_recovery_to(app: &mut Baboon, kit: usize, root: PathBuf) -> PathBuf {
+pub(in crate::app) fn scope_recovery_to(app: &mut Baboon, kit: usize, root: &Path) -> PathBuf {
     use crate::app::prefs::{CustomEditingKitProfile, EditingKitProfileIdentity};
     let id = uuid::Uuid::new_v4().to_string();
     let game = app.model.kits[kit]
@@ -147,7 +147,7 @@ pub(in crate::app) fn scope_recovery_to(app: &mut Baboon, kit: usize, root: Path
         id: id.clone(),
         name: "Test Kit".into(),
         game,
-        root: root.clone(),
+        root: root.to_path_buf(),
         read_only: false,
         git_tracked: false,
         icon: None,

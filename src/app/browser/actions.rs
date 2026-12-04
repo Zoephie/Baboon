@@ -37,7 +37,7 @@ impl Baboon {
             && ctx.memory(|memory| memory.top_modal_layer().is_none());
         if allowed && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F5))
         {
-            self.refresh_tag_browser(ctx.clone());
+            self.refresh_tag_browser(&ctx.clone());
         }
         let popup = ctx
             .data(|data| data.get_temp::<egui::Id>(browser_selection_owner_id().with("popup")))
@@ -419,7 +419,7 @@ impl Baboon {
         };
         let index = self.model.favorite_kit_index(&root).unwrap_or_else(|| {
             self.model.prefs.editing_kit_favorites.push(EditingKitFavorites {
-                tags_root: clean_recent_path(root.clone()),
+                tags_root: clean_recent_path(&root.clone()),
                 tags: Vec::new(),
                 folders: Vec::new(),
             });
@@ -496,7 +496,7 @@ impl Baboon {
         }
         let index = self.model.favorite_kit_index(&root).unwrap_or_else(|| {
             self.model.prefs.editing_kit_favorites.push(EditingKitFavorites {
-                tags_root: clean_recent_path(root.clone()),
+                tags_root: clean_recent_path(&root.clone()),
                 tags: Vec::new(),
                 folders: Vec::new(),
             });
@@ -605,7 +605,7 @@ impl Baboon {
         self.refresh_favorite_entries_for(kit);
     }
 
-    pub(in crate::app) fn refresh_tag_browser(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn refresh_tag_browser(&mut self, ctx: &egui::Context) {
         if !self.model.source().is_some_and(|source| matches!(source.source, TagSource::LooseFolder { .. })) {
             self.model.status = "No loose tag folder is loaded".to_owned();
             return;
@@ -693,20 +693,20 @@ impl Baboon {
             }
             BrowserAction::ToggleFolderFavorite(rel_path) => self.toggle_folder_favorite(&rel_path),
             BrowserAction::OpenTagFolder(key) => self.open_tag_folder(&key, ctx),
-            BrowserAction::Select(key) => self.select_entry(key, ctx),
+            BrowserAction::Select(key) => self.select_entry(key, &ctx),
             BrowserAction::ToggleFavorite(key) => self.toggle_favorite(&key),
             BrowserAction::CopyTagName(key) => self.copy_tag_name(&key, &ctx),
             BrowserAction::CopyFolderPath(path) => self.copy_folder_path(&path, &ctx),
-            BrowserAction::DumpJson(key) => self.begin_export_json(key, ctx),
+            BrowserAction::DumpJson(key) => self.begin_export_json(&key, &ctx),
             BrowserAction::OpenInExplorer(key) => self.open_entry_in_explorer(&key),
             BrowserAction::DumpLoadedFolderJson(keys) => {
-                self.begin_export_loaded_folder_json(keys, ctx)
+                self.begin_export_loaded_folder_json(&keys, &ctx)
             }
             BrowserAction::DumpLooseFolderJson { rel_path, label } => {
-                self.begin_export_loose_folder_json(rel_path, label, ctx)
+                self.begin_export_loose_folder_json(rel_path, &label, &ctx)
             }
             BrowserAction::RenameLooseFolder { rel_path, label } => {
-                self.open_loose_folder_rename(rel_path, label)
+                self.open_loose_folder_rename(&rel_path, &label)
             }
             BrowserAction::MoveLooseFolder { rel_path, label } => {
                 self.begin_refactor_loose_folder(rel_path, label, true)
@@ -732,54 +732,54 @@ impl Baboon {
             BrowserAction::ImportCacheTagIntoKit { key } => {
                 self.open_cache_import_dialog_for_tag(key)
             }
-            BrowserAction::ExtractRaw(key) => self.begin_extract_raw(key, ctx),
-            BrowserAction::ExtractBitmap(key) => self.begin_extract_bitmap(key, ctx),
-            BrowserAction::ExtractBitmapFolder(keys) => self.begin_extract_bitmap_folder(keys, ctx),
+            BrowserAction::ExtractRaw(key) => self.begin_extract_raw(&key, &ctx),
+            BrowserAction::ExtractBitmap(key) => self.begin_extract_bitmap(&key, &ctx),
+            BrowserAction::ExtractBitmapFolder(keys) => self.begin_extract_bitmap_folder(&keys, &ctx),
             BrowserAction::ExtractBitmapSource(key) => {
-                self.begin_extract_bitmap_sources(vec![key], false, ctx)
+                self.begin_extract_bitmap_sources(&[key], false, &ctx)
             }
             BrowserAction::ExtractBitmapSourceFolder(keys) => {
-                self.begin_extract_bitmap_sources(keys, true, ctx)
+                self.begin_extract_bitmap_sources(&keys, true, &ctx)
             }
             BrowserAction::ExtractSound {
                 keys,
                 all_languages,
-            } => self.begin_extract_sounds(keys, all_languages),
+            } => self.begin_extract_sounds(&keys, all_languages),
             BrowserAction::LoadFolderExtractables { rel_path, label } => {
-                self.begin_load_folder_extractables(rel_path, label, ctx)
+                self.begin_load_folder_extractables(rel_path, label, &ctx)
             }
             BrowserAction::ExtractGeometry(key) => {
                 self.prompt_extract_target(key, ExtractKind::Geometry)
             }
-            BrowserAction::ExtractImportInfo(key) => self.begin_extract_import_info(key, ctx),
+            BrowserAction::ExtractImportInfo(key) => self.begin_extract_import_info(&key, &ctx),
             BrowserAction::ExtractAnimation(key) => {
                 self.prompt_extract_target(key, ExtractKind::Animation)
             }
             BrowserAction::ExtractMaterialShaderSources(key) => {
-                self.begin_extract_material_shader_sources(key, ctx)
+                self.begin_extract_material_shader_sources(&key, &ctx)
             }
             BrowserAction::ExtractMaterialShaderSourceFolder(keys) => {
-                self.begin_extract_material_shader_source_folder(keys, ctx)
+                self.begin_extract_material_shader_source_folder(&keys, &ctx)
             }
             BrowserAction::ExtractHlslIncludeSource(key) => {
-                self.begin_extract_hlsl_include_source(key, ctx)
+                self.begin_extract_hlsl_include_source(&key, &ctx)
             }
             BrowserAction::ExtractHlslIncludeFolder(keys) => {
-                self.begin_extract_hlsl_include_folder(keys, ctx)
+                self.begin_extract_hlsl_include_folder(&keys, &ctx)
             }
             BrowserAction::ReimportGeometry(key) => self.begin_reimport_geometry(&key),
             BrowserAction::ExtractContainerFolderTags { label, keys } => {
                 self.begin_extract_container_folder_tags(label, keys)
             }
             BrowserAction::ExtractScenarioScripts(key) => {
-                self.begin_extract_scenario_scripts(key, ctx)
+                self.begin_extract_scenario_scripts(&key, &ctx)
             }
             BrowserAction::ImportScenarioScripts(key) => self.import_scenario_scripts(&key),
             BrowserAction::StringTransfer { key, import } => self.open_string_transfer(&key, import, &ctx),
             BrowserAction::RenameTag(key) => self.open_rename_tag(&key),
             BrowserAction::DuplicateTag(key) => self.open_duplicate_tag(&key),
             BrowserAction::DeleteTag(key) => self.open_delete_tag(&key),
-            BrowserAction::DeleteLooseFolder { rel_path } => self.open_delete_folder(rel_path, ctx),
+            BrowserAction::DeleteLooseFolder { rel_path } => self.open_delete_folder(rel_path, &ctx),
             BrowserAction::FindReferences(key) => self.show_references_for(&key),
             BrowserAction::ExploreReferences(key) => self.open_content_explorer(&key),
             BrowserAction::DumpReferences(key) => self.begin_dump_tag_references(&key, ctx),
@@ -790,13 +790,13 @@ impl Baboon {
             BrowserAction::MoveTag(key) => self.begin_move_tag(&key),
             BrowserAction::ImportTagInFolder { folder_rel } => self.begin_import_tag(folder_rel),
             BrowserAction::NewTagInFolder { folder_rel } => {
-                self.open_new_tag_dialog_in_folder(folder_rel)
+                self.open_new_tag_dialog_in_folder(folder_rel.as_deref())
             }
             BrowserAction::NewContainerFolder { parent_rel } => {
                 self.open_new_container_folder(parent_rel)
             }
-            BrowserAction::RenameContainerFolder { rel } => self.open_rename_container_folder(rel),
-            BrowserAction::DeleteContainerFolder { rel } => self.delete_container_folder(rel),
+            BrowserAction::RenameContainerFolder { rel } => self.open_rename_container_folder(&rel),
+            BrowserAction::DeleteContainerFolder { rel } => self.delete_container_folder(&rel),
         }
     }
 
@@ -844,12 +844,12 @@ impl Baboon {
                 return;
             }
         };
-        self.open_file_with(path, |mut command| command.spawn().map(drop));
+        self.open_file_with(&path, |mut command| command.spawn().map(drop));
     }
 
     fn open_file_with(
         &mut self,
-        path: PathBuf,
+        path: &Path,
         spawn: impl FnOnce(Command) -> std::io::Result<()>,
     ) {
         if !path.is_file() {
@@ -860,7 +860,7 @@ impl Baboon {
             );
             return;
         }
-        self.model.status = match spawn(file_revealer(&path)) {
+        self.model.status = match spawn(file_revealer(path)) {
             Ok(()) => format!("Opened {}", path.display()),
             Err(error) => format!("Could not open {}: {error}", file_manager_name()),
         };
@@ -871,7 +871,7 @@ impl Baboon {
             self.model.status = "Open Tags Folder requires a loaded editing-kit tags folder".to_owned();
             return;
         };
-        self.open_folder_in_explorer(path, "tags");
+        self.open_folder_in_explorer(&path, "tags");
     }
 
     pub(in crate::app) fn open_loaded_data_folder(&mut self) {
@@ -879,7 +879,7 @@ impl Baboon {
             self.model.status = "Open Data Folder requires a loaded editing-kit tags folder".to_owned();
             return;
         };
-        self.open_folder_in_explorer(path, "data");
+        self.open_folder_in_explorer(&path, "data");
     }
 
     /// Show a browser folder in File Explorer.
@@ -894,7 +894,7 @@ impl Baboon {
             return;
         };
         let path = loose_folder_explorer_path(&root, rel_path);
-        self.open_folder_in_explorer(path, "Tag");
+        self.open_folder_in_explorer(&path, "Tag");
     }
 
     /// Show `path` in the system's file manager: File Explorer, Finder, or
@@ -903,7 +903,7 @@ impl Baboon {
     /// Only Windows used to do anything here; everywhere else the user was
     /// told the action was Windows-only, though the git review panel already
     /// opened folders on macOS and Linux its own way.
-    pub(in crate::app) fn open_folder_in_explorer(&mut self, path: PathBuf, label: &str) {
+    pub(in crate::app) fn open_folder_in_explorer(&mut self, path: &Path, label: &str) {
         self.open_folder_with(path, label, |mut command| command.spawn().map(drop));
     }
 
@@ -911,7 +911,7 @@ impl Baboon {
     /// command can be checked without opening a window.
     pub(in crate::app) fn open_folder_with(
         &mut self,
-        path: PathBuf,
+        path: &Path,
         label: &str,
         spawn: impl FnOnce(Command) -> std::io::Result<()>,
     ) {
@@ -919,7 +919,7 @@ impl Baboon {
             self.model.status = format!("{label} folder not found: {}", path.display());
             return;
         }
-        self.model.status = match spawn(folder_opener(&path)) {
+        self.model.status = match spawn(folder_opener(path)) {
             Ok(()) => format!("Opened {} folder: {}", label, path.display()),
             Err(error) => format!("Could not open the {label} folder: {error}"),
         };
@@ -2352,7 +2352,7 @@ mod tests {
         let folder = std::env::temp_dir();
         let mut app = Baboon::for_test();
         let mut launched = None;
-        app.open_folder_with(folder.clone(), "Tag", |command| {
+        app.open_folder_with(&folder, "Tag", |command| {
             launched = Some((
                 command.get_program().to_owned(),
                 command.get_args().map(ToOwned::to_owned).collect::<Vec<_>>(),
@@ -2374,7 +2374,7 @@ mod tests {
 
         // A folder that is not there launches nothing.
         let mut launched = false;
-        app.open_folder_with(folder.join("baboon-no-such-folder"), "Tag", |_| {
+        app.open_folder_with(&folder.join("baboon-no-such-folder"), "Tag", |_| {
             launched = true;
             Ok(())
         });
@@ -2387,7 +2387,7 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let mut app = Baboon::for_test();
         let mut launched = None;
-        app.open_file_with(path.clone(), |command| {
+        app.open_file_with(&path.clone(), |command| {
             launched = Some((
                 command.get_program().to_owned(),
                 command
@@ -2422,13 +2422,13 @@ mod tests {
         assert_eq!(launched, Some((expected.0.into(), expected.1)));
         assert!(app.model.status.starts_with("Opened "));
         let mut launched = false;
-        app.open_file_with(path.join("missing"), |_| {
+        app.open_file_with(&path.join("missing"), |_| {
             launched = true;
             Ok(())
         });
         assert!(!launched);
         assert!(app.model.status.contains("file no longer exists"));
-        app.open_file_with(path, |_| {
+        app.open_file_with(&path, |_| {
             Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "launch denied",

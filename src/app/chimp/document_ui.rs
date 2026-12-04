@@ -629,7 +629,7 @@ fn draw_chimp_texture_preview(
     *view_settings = preview.preview.view_settings();
 }
 
-fn chimp_json_layout_job(text: &str, font_id: egui::FontId) -> egui::text::LayoutJob {
+fn chimp_json_layout_job(text: &str, font_id: &egui::FontId) -> egui::text::LayoutJob {
     let palette = json_syntax_colors();
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
@@ -745,7 +745,7 @@ impl ChimpJsonLines {
     pub(super) fn lines(&mut self, text: &str, font_id: &egui::FontId) -> &[egui::text::LayoutJob] {
         let key = (crate::app::ui_kit::themes::generation(), font_id.clone());
         if self.key.as_ref() != Some(&key) {
-            self.lines = split_layout_job_lines(&chimp_json_layout_job(text, font_id.clone()));
+            self.lines = split_layout_job_lines(&chimp_json_layout_job(text, &font_id.clone()));
             self.key = Some(key);
         }
         &self.lines
@@ -1161,7 +1161,7 @@ mod tests {
     #[test]
     fn json_documents_have_line_numbers_and_semantic_colours() {
         let text = "{\n  \"Name\": \"Probe\",\n  \"ObjectPath\": \"/Game/Probe.0\",\n  \"Count\": 3,\n  \"Enabled\": true,\n  \"Missing\": null\n}";
-        let job = chimp_json_layout_job(text, egui::FontId::monospace(12.0));
+        let job = chimp_json_layout_job(text, &egui::FontId::monospace(12.0));
         let lines = split_layout_job_lines(&job);
         assert_eq!(lines.len(), 7);
         for (line, expected) in lines.iter().zip(text.lines()) {

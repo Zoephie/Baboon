@@ -2175,7 +2175,7 @@ impl Baboon {
             return;
         }
         for key in open {
-            self.select_entry(key, ctx.clone());
+            self.select_entry(key, &ctx.clone());
         }
         self.model.status = match stashed {
             0 => "Cleared this workspace's unsaved modifications".to_owned(),
@@ -2369,7 +2369,7 @@ impl Baboon {
     pub(in crate::app) fn handle_campaign_project_saved(
         &mut self,
         revision: u64,
-        path: PathBuf,
+        path: &Path,
         fingerprint: Vec<u8>,
         result: Result<(), String>,
     ) -> bool {
@@ -2454,7 +2454,7 @@ impl Baboon {
             self.save_campaign_project_file_as(kit, now);
             return;
         };
-        self.write_campaign_project_file(kit, path, now);
+        self.write_campaign_project_file(kit, &path, now);
     }
 
     pub(in crate::app) fn save_campaign_project_file_as(&mut self, kit: usize, now: f64) {
@@ -2499,10 +2499,10 @@ impl Baboon {
             Some(_) => path,
             None => path.with_extension("baboon"),
         };
-        self.write_campaign_project_file(kit, path, now);
+        self.write_campaign_project_file(kit, &path, now);
     }
 
-    fn write_campaign_project_file(&mut self, kit: usize, path: PathBuf, now: f64) {
+    fn write_campaign_project_file(&mut self, kit: usize, path: &Path, now: f64) {
         let snapshot = match self.capture_campaign_project(kit, now) {
             Ok(Some(snapshot)) => snapshot,
             Ok(None) => {
@@ -2517,13 +2517,13 @@ impl Baboon {
         };
         // Nothing here knows what is in a file the user named, and it may be an
         // older project entirely, so it is replaced rather than merged into.
-        if let Err(error) = save_campaign_project(&path, &snapshot, None, ProjectScope::Session) {
+        if let Err(error) = save_campaign_project(path, &snapshot, None, ProjectScope::Session) {
             self.model.status = error;
             return;
         }
         let count = snapshot.overlays.len();
         if let Some(project) = self.model.kits[kit].project.active.as_mut() {
-            project.project_path = Some(path.clone());
+            project.project_path = Some(path.to_path_buf());
         }
         // The recovery file stays the live copy, so it is brought level with what
         // was just written out.
@@ -2840,7 +2840,7 @@ impl Baboon {
                     continue;
                 }
             } else {
-                self.ensure_tag_loading(key.clone(), ctx.clone());
+                self.ensure_tag_loading(key.clone(), &ctx.clone());
             }
             self.kit_and_view(kit).open_tag_pane(&key);
         }
@@ -3992,7 +3992,7 @@ mod tests {
     #[test]
     fn container_tag_identities_are_unique() {
         static PAKS: std::sync::LazyLock<&'static str> =
-            std::sync::LazyLock::new(|| crate::core::test_kits::leak(crate::core::test_kits::ce_paks()));
+            std::sync::LazyLock::new(|| crate::core::test_kits::leak(&crate::core::test_kits::ce_paks()));
         if !std::path::Path::new(*PAKS).exists() {
             eprintln!("skipping: Campaign Evolved not present");
             return;
@@ -5574,7 +5574,7 @@ mod tests {
         let output = kit.root.join("~mods/mymod_P.utoc");
         let write = |app: &mut Baboon, included: &[&str], output: &Path| {
             let included = included.iter().map(|id| (*id).to_owned()).collect();
-            app.write_reviewed_mod(&snapshot, &included, output.to_path_buf(), &ctx());
+            app.write_reviewed_mod(&snapshot, &included, output, &ctx());
             app.model.status.clone()
         };
         assert_eq!(write(&mut app, &[], &output), "Nothing selected to export");

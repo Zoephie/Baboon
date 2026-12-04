@@ -138,8 +138,8 @@ impl Baboon {
     }
 
     /// Raise the Rename Folder dialog for a pending folder.
-    pub(in crate::app) fn open_rename_container_folder(&mut self, rel: String) {
-        let rel = normalize_folder_rel(&rel);
+    pub(in crate::app) fn open_rename_container_folder(&mut self, rel: &str) {
+        let rel = normalize_folder_rel(rel);
         let parent_rel = tag_path::parent(&rel).map(str::to_owned);
         let leaf = tag_path::name(&rel).to_owned();
         let kit = self.model.kits[self.model.active].id;
@@ -259,8 +259,8 @@ impl Baboon {
 
     /// Retire a pending folder. Only ever called for one the browser drew as
     /// empty, so nothing beneath it can be stranded.
-    pub(in crate::app) fn delete_container_folder(&mut self, rel: String) {
-        let rel = normalize_folder_rel(&rel);
+    pub(in crate::app) fn delete_container_folder(&mut self, rel: &str) {
+        let rel = normalize_folder_rel(rel);
         let kit_index = self.model.active;
         let key = folder_key(&rel);
         let folders = &mut self.model.kits[kit_index].pending_container_folders;

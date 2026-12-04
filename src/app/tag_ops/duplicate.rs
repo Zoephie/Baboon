@@ -905,8 +905,8 @@ impl Baboon {
         &mut self,
         kit: KitId,
         key: String,
-        destination_leaf: String,
-        ctx: egui::Context,
+        destination_leaf: &str,
+        ctx: &egui::Context,
     ) {
         if !self.focus_navigation_kit(kit) {
             self.model.status = "The workspace this duplicate came from is closed".to_owned();
@@ -936,7 +936,7 @@ impl Baboon {
         let paths = match container_duplicate_paths(
             &source_rel_path,
             &entry.display_path,
-            &destination_leaf,
+            destination_leaf,
         ) {
             Ok(paths) => paths,
             Err(error) => {
@@ -949,7 +949,7 @@ impl Baboon {
             .map(source_entries_display_paths)
             .unwrap_or_default();
         if let Err(error) =
-            validate_duplicate_leaf_name(&destination_leaf, &paths.display, &existing)
+            validate_duplicate_leaf_name(destination_leaf, &paths.display, &existing)
         {
             self.model.status = error;
             return;
@@ -1116,7 +1116,7 @@ impl Baboon {
         // write used to send nothing, leaving the container leased for good.
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::ContainerDuplicateFinished {
                 stamp,
                 lease: lease_id,

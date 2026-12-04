@@ -400,7 +400,7 @@ impl Baboon {
 
     /// Apply the confirmed deletion. Loose tags are moved on the spot; container
     /// tags go to a worker, because rewriting a pak's TOC is not a UI-thread job.
-    pub(in crate::app) fn begin_delete_tag(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn begin_delete_tag(&mut self, ctx: &egui::Context) {
         let Some(confirm) = self.dialogs.close::<DeleteConfirm>() else {
             return;
         };
@@ -444,7 +444,7 @@ impl Baboon {
             TagEntryLocation::Container {
                 container,
                 rel_path,
-            } => self.start_container_delete(&entry, *container, rel_path.clone(), ctx),
+            } => self.start_container_delete(&entry, *container, &rel_path.clone(), ctx),
             _ => self.model.status = "This tag cannot be deleted".to_owned(),
         }
     }
@@ -469,8 +469,8 @@ impl Baboon {
         &mut self,
         entry: &TagEntry,
         target_container: usize,
-        rel_path: String,
-        ctx: egui::Context,
+        rel_path: &str,
+        ctx: &egui::Context,
     ) {
         let kit = self.model.active_kit_id();
         let (root, containers, target_label, is_mod) = {
@@ -501,7 +501,7 @@ impl Baboon {
             &containers,
             &thresholds,
             target_container,
-            &rel_path,
+            rel_path,
             &self.tag_ops.created_tags,
         ) {
             Ok(target) => target,
@@ -549,7 +549,7 @@ impl Baboon {
         };
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::ContainerDeleteFinished {
                 stamp,
                 lease: lease_id,
@@ -784,7 +784,7 @@ mod tests {
         assert!(entry.display_path.ends_with(".model"));
         app.model.kits[0].source = Some(source);
         // Recovered inside the fixture rather than the user's own data folder.
-        let recovery = crate::app::tag_ops::scope_recovery_to(&mut app, 0, kit.base.clone());
+        let recovery = crate::app::tag_ops::scope_recovery_to(&mut app, 0, &kit.base.clone());
         let destination = app.delete_loose_tag(&entry, &raw).unwrap();
         assert!(destination.starts_with(recovery.canonicalize().unwrap()));
         assert!(!raw.exists());

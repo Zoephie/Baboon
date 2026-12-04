@@ -525,7 +525,7 @@ impl Baboon {
                 dialog.source_kit = Some(kit.tags.clone());
             }
         }
-        self.set_import_source(source, ctx);
+        self.set_import_source(&source, ctx);
     }
 }
 

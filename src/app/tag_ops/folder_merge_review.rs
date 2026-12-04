@@ -220,7 +220,7 @@ fn draw_items_review(
     ctx: &egui::Context,
     action: &ItemsAction,
     selected: &[(String, crate::app::browser::bulk_rename::RenameIcon)],
-    check: Option<ItemsCheck>,
+    check: Option<&ItemsCheck>,
     game: Option<GameId>,
     phase: Option<&str>,
     notice: Option<&str>,
@@ -485,7 +485,7 @@ pub(in crate::app) fn draw(ctx: &egui::Context, state: &mut MergeUi, phase: Opti
             };
             if let Some((action, selected, game, check)) = items {
                 ui.set_width(items_review_width(ctx, &action, selected));
-                response = draw_items_review(ui, ctx, &action, selected, Some(check), game, None, review.notice.as_deref(), covered.as_deref())
+                response = draw_items_review(ui, ctx, &action, selected, Some(&check), game, None, review.notice.as_deref(), covered.as_deref())
                     .map(|go| go.then_some(MergeAnswer { choice: None, apply_remaining: false }));
                 return;
             }

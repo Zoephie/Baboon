@@ -127,7 +127,7 @@ impl Dialog for DeleteFolderConfirm {
 }
 
 impl Baboon {
-    pub(in crate::app) fn open_delete_folder(&mut self, relative: PathBuf, ctx: egui::Context) {
+    pub(in crate::app) fn open_delete_folder(&mut self, relative: PathBuf, ctx: &egui::Context) {
         if self.refuse_read_only_edit(self.model.active) { return; }
         let result = (|| {
             if self.tag_ops.folder_refactor.is_some() { return Err("A folder operation is already running".to_owned()); }
@@ -152,7 +152,7 @@ impl Baboon {
         }
     }
 
-    pub(in crate::app) fn begin_delete_folder(&mut self, ctx: egui::Context) {
+    pub(in crate::app) fn begin_delete_folder(&mut self, ctx: &egui::Context) {
         let Some(confirm) = self.dialogs.close::<DeleteFolderConfirm>() else { return; };
         if !self.focus_navigation_kit(confirm.kit) || self.refuse_read_only_edit(self.model.active) { return; }
         if self.model.loaded_tags_root().as_ref() != Some(&confirm.root) {
@@ -178,7 +178,7 @@ impl Baboon {
             phase: "Moving folder to deleted-tags".into(), progress: None,
         });
         self.spawn_job(move || WorkerMessage::FolderDeleteFinished { stamp,
-            result: delete_folder(confirm, game, names, recovery_target, &tx),
+            result: delete_folder(confirm, game, &names, &recovery_target, &tx),
         }, move |_| WorkerMessage::FolderDeleteFinished { stamp, result: Err("Folder deletion worker crashed".into()) });
         ctx.request_repaint();
     }
@@ -247,11 +247,11 @@ fn prune_folder(children: &mut Vec<crate::core::source::TagTreeNode>, relative: 
     for node in children { prune_folder(&mut node.children, relative); }
 }
 
-fn delete_folder(confirm: DeleteFolderConfirm, game: Option<GameId>, names: TagNameIndex,
-    recovery_target: (PathBuf, crate::core::recovery::RecoveryOrigin),
+fn delete_folder(confirm: DeleteFolderConfirm, game: Option<GameId>, names: &TagNameIndex,
+    recovery_target: &(PathBuf, crate::core::recovery::RecoveryOrigin),
     tx: &Sender<WorkerMessage>) -> Result<DeletedFolder, String> {
     checked_folder(&confirm.root, &confirm.relative)?;
-    let current = scan_folder_subtree_entries(&confirm.root, &confirm.relative, &names).map_err(|error| error.to_string())?;
+    let current = scan_folder_subtree_entries(&confirm.root, &confirm.relative, names).map_err(|error| error.to_string())?;
     let keys: HashSet<_> = current.into_iter().map(|entry| entry.key).collect();
     if keys != confirm.entries.iter().map(|entry| entry.key.clone()).collect() {
         return Err("Folder contents changed. Open Delete Folder again to review the new tag count.".into());
@@ -316,7 +316,7 @@ fn move_folder_to_trash(root: &Path, relative: &Path, destination: &Path,
             journal.commit();
             Ok(())
         }
-        Err(error) => Err(journal.rollback(format!("Could not delete {}: {error}", folder.display()))),
+        Err(error) => Err(journal.rollback(&format!("Could not delete {}: {error}", folder.display()))),
     }
 }
 
@@ -345,7 +345,7 @@ mod tests {
         let kit = fixture();
         let mut app = app();
         kit.install_indexed(&mut app);
-        app.open_delete_folder("doomed".into(), ctx());
+        app.open_delete_folder("doomed".into(), &ctx());
         let confirm = app.dialogs.get::<DeleteFolderConfirm>().unwrap();
         assert_eq!(confirm.entries.len(), 3);
         assert_eq!(referrers(&app.model, confirm).unwrap(), ["outside\\user.model"]);
@@ -353,7 +353,7 @@ mod tests {
         assert!(kit.path("doomed/render.render_model").exists());
         assert!(kit.path("doomed/internal.model").exists());
         for invalid in ["", ".", "..", "doomed/../outside"] {
-            app.open_delete_folder(invalid.into(), ctx());
+            app.open_delete_folder(invalid.into(), &ctx());
             assert!(app.dialogs.get::<DeleteFolderConfirm>().is_none(), "{invalid}");
         }
     }
@@ -367,7 +367,7 @@ mod tests {
         let internal = kit.open(&mut app, "doomed/internal.model");
         let outside = kit.open(&mut app, "outside/user.model");
         let outside_bytes = fs::read(kit.path("outside/user.model")).unwrap();
-        app.open_delete_folder("doomed".into(), ctx());
+        app.open_delete_folder("doomed".into(), &ctx());
         let confirm = app.dialogs.close::<DeleteFolderConfirm>().unwrap();
         let keys = confirm.entries.iter().map(|entry| entry.key.clone()).collect();
         let stamp = app.model.kit_stamp();
@@ -400,7 +400,7 @@ mod tests {
             let mut app = app();
             kit.install_indexed(&mut app);
             let internal = kit.open(&mut app, "doomed/internal.model");
-            app.open_delete_folder("doomed".into(), ctx());
+            app.open_delete_folder("doomed".into(), &ctx());
             let confirm = app.dialogs.close::<DeleteFolderConfirm>().unwrap();
             let keys = confirm.entries.iter().map(|entry| entry.key.clone()).collect();
             let stamp = app.model.kit_stamp();
@@ -426,12 +426,12 @@ mod tests {
         let kit = fixture();
         let mut app = app();
         kit.install_indexed(&mut app);
-        app.open_delete_folder("doomed".into(), ctx());
+        app.open_delete_folder("doomed".into(), &ctx());
         let confirm = app.dialogs.close::<DeleteFolderConfirm>().unwrap();
         kit.write_mcc("doomed/new", "model", |_| {});
         let (tx, _rx) = mpsc::channel();
         let target = app.loose_recovery_context(0).unwrap();
-        assert!(delete_folder(confirm, Some(GameId::from_id("halo3_mcc").unwrap()), kit.names(), target, &tx).is_err());
+        assert!(delete_folder(confirm, Some(GameId::from_id("halo3_mcc").unwrap()), &kit.names(), &target, &tx).is_err());
         assert!(kit.root.join("doomed").exists());
         let occupied = kit.root.parent().unwrap().join("occupied");
         fs::create_dir_all(&occupied).unwrap();
@@ -491,8 +491,8 @@ mod tests {
         });
         fs::write(kit.root.join("doomed/readme.txt"), b"non-tag content").unwrap();
         fs::create_dir_all(kit.root.join("doomed/empty")).unwrap();
-        app.open_delete_folder("doomed".into(), ctx());
-        app.begin_delete_folder(ctx());
+        app.open_delete_folder("doomed".into(), &ctx());
+        app.begin_delete_folder(&ctx());
         crate::app::loose_fixture::pump_until(&mut app, "custom folder recovery", |app| {
             app.tag_ops.folder_refactor.is_none()
         });
@@ -525,10 +525,10 @@ mod tests {
         let recovery = crate::app::tag_ops::scope_recovery_to(
             &mut app,
             0,
-            kit.root.parent().unwrap().to_path_buf(),
+            kit.root.parent().unwrap(),
         );
-        app.open_delete_folder("doomed".into(), ctx());
-        app.begin_delete_folder(ctx());
+        app.open_delete_folder("doomed".into(), &ctx());
+        app.begin_delete_folder(&ctx());
         crate::app::loose_fixture::pump_until(&mut app, "folder delete", |app| app.tag_ops.folder_refactor.is_none());
         assert!(!kit.root.join("doomed").exists(), "{}", app.model.status);
         assert_eq!(app.model.source().unwrap().full_entry_set().len(), 1);
@@ -543,9 +543,9 @@ mod tests {
         let kit = fixture();
         let mut app = app();
         kit.install(&mut app);
-        app.open_delete_folder("doomed".into(), ctx());
+        app.open_delete_folder("doomed".into(), &ctx());
         assert!(referrers(&app.model, app.dialogs.get::<DeleteFolderConfirm>().unwrap()).is_none());
-        app.begin_delete_folder(ctx());
+        app.begin_delete_folder(&ctx());
         assert!(app.tag_ops.folder_refactor.is_none());
         assert!(kit.root.join("doomed").is_dir());
         crate::app::loose_fixture::pump_until(&mut app, "reference check", |app| !app.model.kits[0].index_jobs.building_references);

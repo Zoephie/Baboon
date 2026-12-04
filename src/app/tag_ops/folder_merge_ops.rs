@@ -115,21 +115,21 @@ fn references(
 /// Kept separate from the legacy rename path: renaming into an existing folder
 /// still reports a name error, while Move and Copy explicitly merge.
 pub(in crate::app) fn run(
-    root: PathBuf,
+    root: &Path,
     source: PathBuf,
     destination: PathBuf,
     moving: bool,
-    label: String,
-    names: TagNameIndex,
+    label: &str,
+    names: &TagNameIndex,
     game: Option<GameId>,
     previous_entries: Vec<TagEntry>,
     previous_index: Option<ReverseDependencyIndex>,
-    context: MergeContext,
+    context: &MergeContext,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
     run_many(
         root,
-        vec![(source, destination)],
+        &[(source, destination)],
         moving,
         label,
         names,
@@ -143,15 +143,15 @@ pub(in crate::app) fn run(
 }
 
 pub(in crate::app) fn run_many(
-    root: PathBuf,
-    roots: Vec<(PathBuf, PathBuf)>,
+    root: &Path,
+    roots: &[(PathBuf, PathBuf)],
     moving: bool,
-    label: String,
-    names: TagNameIndex,
+    label: &str,
+    names: &TagNameIndex,
     game: Option<GameId>,
     previous_entries: Vec<TagEntry>,
     previous_index: Option<ReverseDependencyIndex>,
-    context: MergeContext,
+    context: &MergeContext,
     tx: &Sender<WorkerMessage>,
     // Items picked in the browser: a move is reviewed in the Move Selected
     // Items? window, with the references it fixes; a copy asks only about
@@ -197,20 +197,20 @@ enum BatchMode {
 /// Rename is collision-strict: a reviewed name is never silently merged,
 /// overwritten or suffixed by a conflict choice.
 pub(in crate::app) fn run_renames(
-    root: PathBuf,
-    roots: Vec<(PathBuf, PathBuf)>,
-    names: TagNameIndex,
+    root: &Path,
+    roots: &[(PathBuf, PathBuf)],
+    names: &TagNameIndex,
     game: Option<GameId>,
     previous_entries: Vec<TagEntry>,
     previous_index: Option<ReverseDependencyIndex>,
-    context: MergeContext,
+    context: &MergeContext,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
     run_batch(
         root,
         roots,
         true,
-        "Renaming Items".into(),
+        "Renaming Items",
         names,
         game,
         previous_entries,
@@ -226,21 +226,21 @@ pub(in crate::app) fn run_renames(
 /// failed reference or script rewrite undoes the whole move.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn run_reviewed_move(
-    root: PathBuf,
+    root: &Path,
     source: PathBuf,
     destination: PathBuf,
-    label: String,
-    names: TagNameIndex,
+    label: &str,
+    names: &TagNameIndex,
     game: Option<GameId>,
     previous_entries: Vec<TagEntry>,
     previous_index: Option<ReverseDependencyIndex>,
-    context: MergeContext,
+    context: &MergeContext,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderRefactorFinished, String> {
     let same_folder = source.parent() == destination.parent();
     run_batch(
         root,
-        vec![(source, destination)],
+        &[(source, destination)],
         true,
         label,
         names,
@@ -351,15 +351,15 @@ fn move_review(
 }
 
 fn run_batch(
-    root: PathBuf,
-    roots: Vec<(PathBuf, PathBuf)>,
+    root: &Path,
+    roots: &[(PathBuf, PathBuf)],
     moving: bool,
-    label: String,
-    names: TagNameIndex,
+    label: &str,
+    names: &TagNameIndex,
     game: Option<GameId>,
     mut previous_entries: Vec<TagEntry>,
     previous_index: Option<ReverseDependencyIndex>,
-    context: MergeContext,
+    context: &MergeContext,
     tx: &Sender<WorkerMessage>,
     mode: BatchMode,
 ) -> Result<FolderRefactorFinished, String> {
@@ -369,7 +369,7 @@ fn run_batch(
     let single_folder = roots.len() == 1 && source.is_dir();
     let cancelled = || context.control.cancelled();
     let source_kind = TagSource::LooseFolder {
-        root: root.clone(),
+        root: root.to_path_buf(),
         game,
         definitions_root: locate_definitions_root(),
     };
@@ -383,19 +383,19 @@ fn run_batch(
             return Err("Folder operation cancelled; no files changed".into());
         }
         if renaming {
-            validate_rename_roots(&root, &roots, same_folder)?;
+            validate_rename_roots(root, roots, same_folder)?;
         }
-        send_folder_refactor_progress(tx, &label, "Scanning folders and checking references", None);
-        let inventory = Inventory::scan_many(&roots, &cancelled)?;
+        send_folder_refactor_progress(tx, label, "Scanning folders and checking references", None);
+        let inventory = Inventory::scan_many(roots, &cancelled)?;
         let (all_before, mut index, mut index_changes) =
             refactor::prepare_tag_refactor_index_cancellable(
-                &root,
+                root,
                 &source_kind,
                 game,
-                &names,
+                names,
                 &previous_entries,
                 previous_index.take(),
-                &label,
+                label,
                 tx,
                 &cancelled,
             )?;
@@ -411,7 +411,7 @@ fn run_batch(
             .collect();
         if moving && !unread.is_empty() {
             let needles =
-                ReferenceNeedles::new(&moving_reference_needles(&all_before, &roots, &names));
+                ReferenceNeedles::new(&moving_reference_needles(&all_before, roots, names));
             if let Some(entry) = unread.iter().find(|entry| {
                 matches!(&entry.location, TagEntryLocation::LooseFile(path)
                     if fs::read(path).map_or(true, |bytes| needles.found_in(&bytes)))
@@ -437,7 +437,7 @@ fn run_batch(
         if moving {
             for entry in &all_before {
                 if matches!(&entry.location, TagEntryLocation::LooseFile(path) if roots.iter().any(|(source,_)| path.starts_with(source)))
-                    && let Some(path) = dependency_entry_reference_path(entry, &names) {
+                    && let Some(path) = dependency_entry_reference_path(entry, names) {
                         referrers
                             .extend(index.dependents_for(entry.group_tag, &path).iter().cloned());
                     }
@@ -449,7 +449,7 @@ fn run_batch(
         // their destinations, and the whole-kit fingerprints and rescan would
         // only cost a stat or an open of every tag in the kit per rename.
         if !renaming {
-            send_folder_refactor_progress(tx, &label, "Checking files before review", None);
+            send_folder_refactor_progress(tx, label, "Checking files before review", None);
         }
         let reference_files = all_before
             .iter()
@@ -462,7 +462,7 @@ fn run_batch(
                     if number % 100 == 0 {
                         send_folder_refactor_progress(
                             tx,
-                            &label,
+                            label,
                             &format!(
                                 "Checking files before review: {}/{}",
                                 number,
@@ -487,9 +487,9 @@ fn run_batch(
                 tx,
                 &context.control,
                 move_review(
-                    &root,
+                    root,
                     context.data.as_deref(),
-                    &roots,
+                    roots,
                     &all_before,
                     &referrers,
                     game,
@@ -533,9 +533,9 @@ fn run_batch(
                     return Ok(choice);
                 }
                 let incoming_references =
-                    references(&conflict.incoming, &all_before, &index, &names);
+                    references(&conflict.incoming, &all_before, &index, names);
                 let existing_references =
-                    references(&conflict.existing, &all_before, &index, &names);
+                    references(&conflict.existing, &all_before, &index, names);
                 let answer = review::ask(
                     tx,
                     &context.control,
@@ -553,12 +553,12 @@ fn run_batch(
             },
             &cancelled,
         )?;
-        send_folder_refactor_progress(tx, &label, "Verifying reviewed files", None);
+        send_folder_refactor_progress(tx, label, "Verifying reviewed files", None);
         // Without a review there is no "meanwhile" to rescan for (see above).
         let current_entries = if renaming {
             all_before.clone()
         } else {
-            scan_folder_subtree_entries(&root, Path::new(""), &names).map_err(|e| e.to_string())?
+            scan_folder_subtree_entries(root, Path::new(""), names).map_err(|e| e.to_string())?
         };
         // Compared as files: letter case and separators aside, which is how
         // Windows tells them apart too.
@@ -588,7 +588,7 @@ fn run_batch(
         let shown = |key: &str| {
             let path = key.strip_prefix("file:").unwrap_or(key);
             Path::new(path)
-                .strip_prefix(&root)
+                .strip_prefix(root)
                 .map(tag_path::relative_tag_path)
                 .unwrap_or_else(|_| path.to_owned())
         };
@@ -633,7 +633,7 @@ fn run_batch(
             )));
             send_folder_refactor_progress(
                 tx,
-                &label,
+                label,
                 &format!("Files changed during review; rebuilding review: {reason}"),
                 None,
             );
@@ -669,7 +669,7 @@ fn run_batch(
                 let target = &targets[path];
                 TagEntry {
                     key: file_entry_key(target),
-                    display_path: tag_path::relative_tag_path(target.strip_prefix(&root).unwrap()),
+                    display_path: tag_path::relative_tag_path(target.strip_prefix(root).unwrap()),
                     location: TagEntryLocation::LooseFile(target.clone()),
                     ..old.clone()
                 }
@@ -678,8 +678,8 @@ fn run_batch(
         let mut rewrites = HashMap::new();
         for (old, new) in old_entries.iter().zip(&new_entries) {
             if let (Some(from), Some(to)) = (
-                dependency_entry_reference_path(old, &names),
-                dependency_entry_reference_path(new, &names),
+                dependency_entry_reference_path(old, names),
+                dependency_entry_reference_path(new, names),
             ) {
                 rewrites.insert((old.group_tag, from.to_ascii_lowercase()), to);
             }
@@ -705,7 +705,7 @@ fn run_batch(
         context.control.begin_apply()?;
         send_folder_refactor_progress(
             tx,
-            &label,
+            label,
             if same_folder {
                 "Applying rename (Cancel unavailable)"
             } else if renaming {
@@ -715,7 +715,7 @@ fn run_batch(
             },
             None,
         );
-        let mut transaction = Transaction::for_kit(&root)?;
+        let mut transaction = Transaction::for_kit(root)?;
         let mut recovery_paths = Vec::new();
         let mut recovery_tree = None;
         let applied = (|| {
@@ -737,7 +737,7 @@ fn run_batch(
                     let relative = roots
                         .iter()
                         .map(|(_, destination)| {
-                            destination.strip_prefix(&root).map(Path::to_path_buf)
+                            destination.strip_prefix(root).map(Path::to_path_buf)
                         })
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(|e| e.to_string())?;
@@ -749,7 +749,7 @@ fn run_batch(
                         recovery::now_secs(),
                     )?);
                 }
-                let relative = path.strip_prefix(&root).map_err(|e| e.to_string())?;
+                let relative = path.strip_prefix(root).map_err(|e| e.to_string())?;
                 let saved = recovery_tree.as_ref().unwrap().join(relative);
                 fs::create_dir_all(saved.parent().ok_or("Invalid recovery path")?)
                     .map_err(|e| format!("Could not create recovery subfolder: {e}"))?;
@@ -768,16 +768,16 @@ fn run_batch(
                 &rewrites,
                 schema.as_deref(),
                 tx,
-                &label,
+                label,
                 &mut transaction,
             )?;
             // Script paths, in the same transaction: a script that can't be
             // written undoes the whole batch. Scenarios that moved are
             // edited where the plan put them.
             let scripts = if moving {
-                send_folder_refactor_progress(tx, &label, "Updating script paths", None);
+                send_folder_refactor_progress(tx, label, "Updating script paths", None);
                 super::script_fixes::fix(
-                    &root,
+                    root,
                     context.data.as_deref(),
                     game,
                     &all_before,
@@ -796,14 +796,14 @@ fn run_batch(
             if moving {
                 transaction.remove_sources(&plan)?;
             }
-            let tree = crate::core::source::build_folder_directory_tree(&root)
+            let tree = crate::core::source::build_folder_directory_tree(root)
                 .map_err(|e| e.to_string())?;
             Ok::<_, String>((rewritten, scripts, tree))
         })();
         let (rewritten, scripts, tree) = match applied {
             Ok(done) => done,
             Err(error) => {
-                let error = transaction.rollback(error);
+                let error = transaction.rollback(&error);
                 let _ = tx.send(WorkerMessage::TerminalLine(error.clone()));
                 return Err(error);
             }
@@ -840,7 +840,7 @@ fn run_batch(
             .touched
             .extend(rewritten.changed_keys.iter().cloned());
         refactor::persist_refactor_indexes(
-            &root,
+            root,
             game,
             &all_entries,
             Some(&index),
@@ -878,7 +878,7 @@ fn run_batch(
         let mut lines = vec![
             {
                 let shown = |path: &Path| {
-                    path.strip_prefix(&root)
+                    path.strip_prefix(root)
                         .map(tag_path::relative_tag_path)
                         .unwrap_or_else(|_| path.display().to_string())
                 };
@@ -924,8 +924,8 @@ fn run_batch(
                     })
                     .map(|(source, target)| {
                         (
-                            source.strip_prefix(&root).unwrap().to_owned(),
-                            target.strip_prefix(&root).unwrap().to_owned(),
+                            source.strip_prefix(root).unwrap().to_owned(),
+                            target.strip_prefix(root).unwrap().to_owned(),
                         )
                     })
                     .collect()
@@ -934,11 +934,11 @@ fn run_batch(
             },
             moved_folder: (single_folder && moving && !source.exists()).then(|| {
                 (
-                    source.strip_prefix(&root).unwrap().to_owned(),
+                    source.strip_prefix(root).unwrap().to_owned(),
                     plan.directories
                         .first()
                         .unwrap_or(&destination)
-                        .strip_prefix(&root)
+                        .strip_prefix(root)
                         .unwrap()
                         .to_owned(),
                 )
@@ -981,16 +981,16 @@ mod tests {
             }
         });
         let result = run(
-            kit.root.clone(),
+            &kit.root.clone(),
             kit.path("objects/props"),
             kit.path("levels/props"),
             moving,
-            "Merging props".into(),
-            kit.names(),
+            "Merging props",
+            &kit.names(),
             Some(GameId::Halo3),
             kit.entries(),
             Some(kit.index()),
-            MergeContext {
+            &MergeContext {
                 recovery: Ok((
                     kit.base.join("recovery"),
                     RecoveryOrigin {
@@ -1179,15 +1179,15 @@ mod tests {
             }
         });
         let result = run_many(
-            kit.root.clone(),
-            vec![(kit.path("objects/props"), kit.path("moved/props"))],
+            &kit.root.clone(),
+            &[(kit.path("objects/props"), kit.path("moved/props"))],
             true,
-            "Moving Items".into(),
-            kit.names(),
+            "Moving Items",
+            &kit.names(),
             Some(GameId::Halo3),
             entries,
             Some(kit.index()),
-            MergeContext {
+            &MergeContext {
                 recovery: Ok((
                     kit.base.join("recovery"),
                     RecoveryOrigin {

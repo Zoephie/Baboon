@@ -237,12 +237,12 @@ impl Baboon {
             }
             ChimpCommand::ExportMesh { with_textures } => {
                 if let Some(prompt) = self.dialogs.close::<ChimpMeshTexturePrompt>() {
-                    self.start_chimp_mesh_export(prompt, with_textures, ctx.clone());
+                    self.start_chimp_mesh_export(prompt, with_textures, &ctx.clone());
                 }
             }
             ChimpCommand::ExportTexture => {
                 if let Some(prompt) = self.dialogs.close::<ChimpTextureExportPrompt>() {
-                    self.start_chimp_texture_export(prompt, ctx.clone());
+                    self.start_chimp_texture_export(prompt, &ctx.clone());
                 }
             }
             ChimpCommand::ExportLevel => {
@@ -291,7 +291,7 @@ impl Baboon {
             }
             ChimpCommand::ScanReferrers { kit, package } => {
                 if let Some(kit_index) = self.model.kit_index(kit) {
-                    self.begin_chimp_referrer_scan(kit_index, package, ctx.clone());
+                    self.begin_chimp_referrer_scan(kit_index, package, &ctx.clone());
                 }
             }
             ChimpCommand::Focus { kit, package } => {
@@ -306,12 +306,12 @@ impl Baboon {
             }
             ChimpCommand::Mount { kit } => {
                 if let Some(kit_index) = self.model.kit_index(kit) {
-                    self.begin_chimp_mount(kit_index, ctx.clone());
+                    self.begin_chimp_mount(kit_index, &ctx.clone());
                 }
             }
             ChimpCommand::Open { kit, package } => {
                 if let Some(kit_index) = self.model.kit_index(kit) {
-                    self.begin_chimp_open_package(kit_index, package, ctx.clone());
+                    self.begin_chimp_open_package(kit_index, package, &ctx.clone());
                 }
             }
             ChimpCommand::ExtractPakFile { kit, path } => {

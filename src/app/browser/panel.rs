@@ -451,7 +451,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
                         &mut pane,
                         pane_key,
                         source,
-                        FolderPaneTree {
+                        &FolderPaneTree {
                             generation,
                             is_loose,
                             is_container,
@@ -703,7 +703,7 @@ fn draw_folder_pane_tree(
     pane: &mut FolderBrowserState,
     pane_key: &str,
     source: &LoadedSourceData,
-    reads: FolderPaneTree<'_>,
+    reads: &FolderPaneTree<'_>,
     need_scan: &mut bool,
     load_requests: &mut Vec<PathBuf>,
     action: &mut Option<BrowserAction>,
@@ -856,7 +856,7 @@ pub(in crate::app) fn draw_kit_browser(
     kit_index: usize,
     view: &mut KitView,
     browser: &mut BrowserFeature,
-    banner: Option<egui::TextureHandle>,
+    banner: Option<&egui::TextureHandle>,
     blender_icon: Option<&egui::TextureHandle>,
     sound_language: Option<&str>,
 ) {
@@ -896,7 +896,7 @@ fn draw_kit_browser_inner(
     kit_index: usize,
     view: &mut KitView,
     browser: &mut BrowserFeature,
-    banner: Option<egui::TextureHandle>,
+    banner: Option<&egui::TextureHandle>,
     _blender_icon: Option<&egui::TextureHandle>,
     sound_language: Option<&str>,
 ) {
@@ -919,7 +919,7 @@ fn draw_kit_browser_inner(
         )
     });
     if let Some((Some(game), _origin, path_label, profile_id)) = sidebar_header.as_ref() {
-        draw_game_banner_header(ui, cx.model, banner.as_ref(), *game, path_label, profile_id.as_deref());
+        draw_game_banner_header(ui, cx.model, banner, *game, path_label, profile_id.as_deref());
     } else {
         ui.heading(RichText::new("Tags").color(text_dark()));
         if let Some((_, origin, _, _)) = sidebar_header.as_ref() {
@@ -1774,8 +1774,8 @@ fn draw_folder_header_common_actions(
                                 ui,
                                 &pane.tree,
                                 entries,
-                                extract_label.clone(),
-                                pane.rel_path.clone(),
+                                &extract_label.clone(),
+                                &pane.rel_path.clone(),
                                 is_container,
                                 true,
                             )
@@ -1793,8 +1793,8 @@ fn draw_folder_header_common_actions(
                         ui,
                         &pane.tree,
                         entries,
-                        extract_label,
-                        pane.rel_path.clone(),
+                        &extract_label,
+                        &pane.rel_path.clone(),
                         is_container,
                         true,
                     )

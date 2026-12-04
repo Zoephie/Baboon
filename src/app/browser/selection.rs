@@ -393,7 +393,7 @@ pub(super) fn draw_multi_menu(ui: &mut Ui) -> Option<BrowserAction> {
     if let Some(action) = folder_extract_menu_from_keys(
         ui,
         &snapshot,
-        "Selected Items".into(),
+        "Selected Items",
         export_keys(BulkAction::Raw, &entries),
         export_keys(BulkAction::Bitmaps, &entries),
         export_keys(BulkAction::Sounds, &entries),

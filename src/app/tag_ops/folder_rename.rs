@@ -80,7 +80,7 @@ pub(in crate::app) fn outside_referrer_keys(
 impl Baboon {
     /// Open Rename Folder for a loose folder, with what it would change
     /// counted up front.
-    pub(in crate::app) fn open_loose_folder_rename(&mut self, rel_path: PathBuf, label: String) {
+    pub(in crate::app) fn open_loose_folder_rename(&mut self, rel_path: &Path, label: &str) {
         if self.refuse_read_only_edit(self.model.active) {
             return;
         }
@@ -92,7 +92,7 @@ impl Baboon {
             self.model.status = "Rename requires a loaded tags folder".to_owned();
             return;
         };
-        let rel_path = match validate_relative_folder_path(&rel_path) {
+        let rel_path = match validate_relative_folder_path(rel_path) {
             Ok(rel_path) => rel_path,
             Err(_) => {
                 self.model.status = "The tags root itself cannot be renamed".to_owned();
@@ -240,13 +240,13 @@ mod tests {
         fs::create_dir_all(root.join("old/nested")).unwrap();
         let (tx, _rx) = mpsc::channel();
         let result = run_folder_refactor_job(
-            root.clone(),
-            "old".into(),
-            root.clone(),
-            Some("new".into()),
+            &root.clone(),
+            std::path::Path::new("old"),
+            &root,
+            Some("new"),
             true,
-            "Renaming".into(),
-            TagNameIndex::default(),
+            "Renaming",
+            &TagNameIndex::default(),
             None,
             Vec::new(),
             None,
@@ -402,13 +402,13 @@ mod tests {
         let (tx, _rx) = mpsc::channel();
         let rel = PathBuf::from(vehicle).join(folder);
         let done = run_folder_refactor_job(
-            root.clone(),
-            rel.clone(),
-            root.join(vehicle),
-            Some(format!("{folder}_renamed")),
+            &root.clone(),
+            &rel,
+            &root.join(vehicle),
+            Some(&format!("{folder}_renamed")),
             true,
-            "Renaming".to_owned(),
-            names,
+            "Renaming",
+            &names,
             GameId::from_id(game),
             Vec::new(),
             None,

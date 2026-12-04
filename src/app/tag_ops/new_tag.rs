@@ -49,9 +49,9 @@ impl Baboon {
 
     /// Open the New Tag dialog pre-filled with a container folder (from a
     /// right-clicked folder node), leaving the leaf name for the user to type.
-    pub(in crate::app) fn open_new_tag_dialog_in_folder(&mut self, folder_rel: Option<String>) {
+    pub(in crate::app) fn open_new_tag_dialog_in_folder(&mut self, folder_rel: Option<&str>) {
         let mut dialog = self.new_tag_dialog();
-        dialog.set_folder(folder_rel.as_deref().unwrap_or_default());
+        dialog.set_folder(folder_rel.unwrap_or_default());
         self.dialogs.open(dialog);
     }
 
@@ -1611,7 +1611,7 @@ mod tests {
     #[test]
     fn a_typed_tag_path_creates_the_selected_group_and_requires_a_name() {
         let (mut app, root) = loose_app();
-        app.open_new_tag_dialog_in_folder(Some("objects/new".to_owned()));
+        app.open_new_tag_dialog_in_folder(Some("objects/new"));
         app.create_new_tag();
         assert_eq!(app.dialogs.get::<NewTagDialog>().unwrap().error.as_deref(),
             Some("Enter a name for the new tag"));

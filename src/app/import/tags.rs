@@ -503,7 +503,7 @@ impl Baboon {
         let Some(picked) = picker.pick_file() else {
             return;
         };
-        self.set_import_source(picked, ctx);
+        self.set_import_source(&picked, ctx);
     }
 
     pub(in crate::app) fn choose_import_source_folder(&mut self, ctx: &egui::Context) {
@@ -515,7 +515,7 @@ impl Baboon {
         let Some(picked) = picker.pick_folder() else {
             return;
         };
-        self.set_import_source(picked, ctx);
+        self.set_import_source(&picked, ctx);
     }
 
     /// Where a picker should open.
@@ -555,7 +555,7 @@ impl Baboon {
             .find(|root| root.is_dir())
     }
 
-    pub(in crate::app) fn set_import_source(&mut self, path: PathBuf, ctx: &egui::Context) {
+    pub(in crate::app) fn set_import_source(&mut self, path: &Path, ctx: &egui::Context) {
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
             dialog.source_input = path.display().to_string();
             dialog.facts = None;
@@ -737,7 +737,7 @@ impl Baboon {
             return;
         }
         if self.model.can_import_tags() && !self.model.kits[self.model.active].scanning_entries {
-            self.refresh_tag_browser(ctx.clone());
+            self.refresh_tag_browser(&ctx.clone());
         }
     }
 }
@@ -1464,7 +1464,7 @@ mod tests {
             .expect("a plain destination inside the kit");
         let (tx, _rx) = mpsc::channel();
         let report = run_folder_conversion_job(
-            FolderConversionJob {
+            &FolderConversionJob {
                 source: TagSource::LooseFolder {
                     root: plan.source_root,
                     game: Some(GameId::Halo3),

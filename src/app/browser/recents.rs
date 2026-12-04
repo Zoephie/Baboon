@@ -3,8 +3,8 @@ use super::*;
 use crate::app::prefs::EditingKitRecents;
 
 pub(in crate::app) fn recent_relative_path(root: &Path, path: &Path) -> Option<PathBuf> {
-    let root = clean_recent_path(fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
-    let path = clean_recent_path(fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
+    let root = clean_recent_path(&fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
+    let path = clean_recent_path(&fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
     path.strip_prefix(root).ok().map(Path::to_path_buf).and_then(clean_favorite_relative_path)
 }
 
@@ -105,7 +105,7 @@ mod tests {
         let id = app.model.kits[0].id;
         assert_eq!(app.views[id].browser.recent_entries.len(), 1);
         app.open_delete_tag(&key);
-        app.begin_delete_tag(ctx());
+        app.begin_delete_tag(&ctx());
         assert!(!kit.path("objects/tag0.model").exists());
         assert!(app.views[id].browser.recent_entries.is_empty());
         assert!(app.model.prefs.editing_kit_recents[0].tags.is_empty());

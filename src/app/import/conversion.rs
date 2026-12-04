@@ -461,7 +461,7 @@ pub(in crate::app) fn cache_entry_is_under(entry: &TagEntry, prefix: &str) -> bo
 }
 
 pub(in crate::app) fn run_folder_conversion_job(
-    job: FolderConversionJob,
+    job: &FolderConversionJob,
     tx: &Sender<WorkerMessage>,
 ) -> Result<FolderConversionReport, String> {
     let target_tags_root = normalize_conversion_path(&job.target_tags_root);
@@ -490,7 +490,7 @@ pub(in crate::app) fn run_folder_conversion_job(
         return Err("Folder conversion destination escapes the target tags folder".to_owned());
     }
 
-    let (entries, ignored_files, scan_failures) = scan_folder_conversion_source(&job, tx)?;
+    let (entries, ignored_files, scan_failures) = scan_folder_conversion_source(job, tx)?;
 
     let definitions_root = locate_definitions_root();
     let source_groups = GameTagIndex::load(&definitions_root, &job.source_game)?;
@@ -542,7 +542,7 @@ pub(in crate::app) fn run_folder_conversion_job(
             let landed = landing_group_for(
                 entry,
                 &source_groups,
-                &job,
+                job,
                 &definitions_root,
                 &mut landing_groups,
             );
@@ -624,7 +624,7 @@ pub(in crate::app) fn run_folder_conversion_job(
         let landed = landing_group_for(
             &entry,
             &source_groups,
-            &job,
+            job,
             &definitions_root,
             &mut landing_groups,
         );
@@ -881,7 +881,7 @@ pub(in crate::app) fn run_folder_conversion_job(
     }
     if wants_outside_report && !report.cancelled {
         let (outside, unresolved) = discover_outside_references(
-            &job,
+            job,
             &by_key,
             &converting,
             std::mem::take(&mut reached),
@@ -1434,7 +1434,7 @@ mod tests {
         let run = |replace: ReplacePolicy| {
             let (tx, _rx) = mpsc::channel();
             run_folder_conversion_job(
-                FolderConversionJob {
+                &FolderConversionJob {
                     source: TagSource::LooseFolder {
                         root: source_root.clone(),
                         game: Some(GameId::Halo3),
@@ -1539,7 +1539,7 @@ mod tests {
         let names = TagNameIndex::load_from_definitions(&definitions);
         let (tx, _rx) = mpsc::channel();
         let report = run_folder_conversion_job(
-            FolderConversionJob {
+            &FolderConversionJob {
                 source,
                 names,
                 scope: FolderConversionScope::LooseSubtree {
@@ -1632,7 +1632,7 @@ mod tests {
         let names = TagNameIndex::load_from_definitions(&definitions);
         let (tx, _rx) = mpsc::channel();
         let report = run_folder_conversion_job(
-            FolderConversionJob {
+            &FolderConversionJob {
                 source,
                 names,
                 scope: FolderConversionScope::LooseSubtree {
@@ -1835,7 +1835,7 @@ mod tests {
         };
         let names = TagNameIndex::load_from_definitions(&definitions);
         let loaded = match crate::core::source::load_monolithic_blob_index(
-            cache_root.join("blob_index.dat"),
+            &cache_root.join("blob_index.dat"),
             &names,
         ) {
             Ok(loaded) => loaded,
@@ -1881,7 +1881,7 @@ mod tests {
         let run = |seed: CacheSeed| {
             let (tx, _rx) = mpsc::channel();
             run_folder_conversion_job(
-                FolderConversionJob {
+                &FolderConversionJob {
                     source: loaded.source.clone(),
                     names: names.clone(),
                     scope: FolderConversionScope::CacheSubtree {

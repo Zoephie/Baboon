@@ -33,7 +33,7 @@ impl Dialog for TagImportDialog {
 }
 
 /// Act on what Port Tags asked for this frame.
-pub(super) fn dispatch_import_action(dialog: &mut TagImportDialog, action: ImportDialogAction, cx: &Ctx) {
+pub(super) fn dispatch_import_action(dialog: &mut TagImportDialog, action: &ImportDialogAction, cx: &Ctx) {
     match action {
         ImportDialogAction::Resolve => cx.send(ImportCommand::ResolveSource),
         ImportDialogAction::BrowseFile => cx.send(ImportCommand::BrowseSourceFile),

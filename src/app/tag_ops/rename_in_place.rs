@@ -610,7 +610,7 @@ impl Baboon {
         &mut self,
         key: &str,
         new_rel: &str,
-        ctx: egui::Context,
+        ctx: &egui::Context,
     ) {
         let kit = self.model.active_kit_id();
         // All three in-place writers are mutually exclusive per workspace: two
@@ -748,7 +748,7 @@ impl Baboon {
         // Through spawn_worker so the lease always comes back, as for Duplicate.
         spawn_worker(
             &self.tx,
-            &ctx,
+            ctx,
             move || WorkerMessage::ContainerRenameFinished {
                 stamp,
                 lease: lease_id,

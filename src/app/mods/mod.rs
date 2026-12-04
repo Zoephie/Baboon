@@ -136,7 +136,7 @@ impl Baboon {
                 // mod's files does not mean typing its name again.
                 self.mods.last_mod_export_name = Some(name);
                 if self.focus_navigation_kit(kit) {
-                    self.write_reviewed_mod(&snapshot, &included, output, ctx);
+                    self.write_reviewed_mod(&snapshot, &included, &output, ctx);
                 }
             }
             ModsCommand::SaveReviewDiagnostic => self.save_review_diagnostic_to_picked_folder(),

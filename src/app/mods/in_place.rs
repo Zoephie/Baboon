@@ -160,7 +160,7 @@ impl Baboon {
         };
         let written = run_in_place_overwrite(&job);
         self.release_in_place_lease(lease, written.outcome());
-        self.finish_in_place_overwrite(job, written);
+        self.finish_in_place_overwrite(&job, written);
     }
 
     /// The same, with the write and the pak reopen on a worker. Only reached
@@ -200,7 +200,7 @@ impl Baboon {
     /// Applies `WorkerMessage::InPlaceOverwriteFinished`.
     pub(in crate::app) fn handle_in_place_overwrite_finished(
         &mut self,
-        job: InPlaceOverwriteJob,
+        job: &InPlaceOverwriteJob,
         lease: ContainerLeaseId,
         written: InPlaceOverwrite,
     ) -> bool {
@@ -296,7 +296,7 @@ impl Baboon {
     /// Install the reopened pak and report. The document is marked clean only
     /// if it was not edited while the write ran: the bytes on disk are the
     /// ones serialized before it started.
-    pub(in crate::app) fn finish_in_place_overwrite(&mut self, job: InPlaceOverwriteJob, written: InPlaceOverwrite) {
+    pub(in crate::app) fn finish_in_place_overwrite(&mut self, job: &InPlaceOverwriteJob, written: InPlaceOverwrite) {
         if let Err(e) = written.write {
             // A mod exported by an older build carries the tag alone, so there
             // is no `.uasset` chunk to rewrite the declared length into and
@@ -607,14 +607,14 @@ mod tests {
             .unwrap()
             .dirty
             .touch();
-        app.finish_in_place_overwrite(job(&app, at_save), saved());
+        app.finish_in_place_overwrite(&job(&app, at_save), saved());
         assert!(
             app.model.kits[0].parsed_tags["tag"].dirty.is_set(),
             "edited mid-save"
         );
 
         let now = app.model.kits[0].parsed_tags["tag"].dirty.revision();
-        app.finish_in_place_overwrite(job(&app, now), saved());
+        app.finish_in_place_overwrite(&job(&app, now), saved());
         assert!(
             !app.model.kits[0].parsed_tags["tag"].dirty.is_set(),
             "saved as it stands"
@@ -637,7 +637,7 @@ mod tests {
             touched: false,
         };
         let utoc = job.utoc_path.clone();
-        app.handle_in_place_overwrite_finished(job, lease, failed);
+        app.handle_in_place_overwrite_finished(&job, lease, failed);
         assert!(
             app.model.status.contains("export this mod again"),
             "{}",

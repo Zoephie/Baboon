@@ -512,7 +512,7 @@ pub(in crate::app) fn write_blend_export(
         progress,
         |package| load_prototype(world, package, detail, &mut taken),
         |prototype| {
-            writer.write_mesh(BlendMesh {
+            writer.write_mesh(&BlendMesh {
                 name: &prototype.prim,
                 mesh: &prototype.mesh,
             })?;
