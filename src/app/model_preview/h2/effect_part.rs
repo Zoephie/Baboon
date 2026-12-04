@@ -86,6 +86,19 @@ impl H2EffectPart {
         }
     }
 
+    /// The effect's B scale, a name the frame's values must answer for.
+    pub(crate) fn secondary_name(&self) -> &str {
+        &self.secondary_by
+    }
+
+    /// On a held object, an event function its B scale names is the owner's,
+    /// under the held object's name, as its A scale is (`adopt_event_function`).
+    pub(in crate::app::model_preview) fn on_attached(&mut self, name: &str) {
+        if crate::app::model_preview::effects::is_event_function(&self.secondary_by) {
+            self.secondary_by = format!("{name}: {}", self.secondary_by);
+        }
+    }
+
     /// How it is lit at `time`, with its effect's A scale `primary` names; none
     /// while the effect is off or another of its events runs.
     pub(crate) fn light(
@@ -120,6 +133,24 @@ impl H2EffectPart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The B scale is an input of the part, and on a held object its event
+    /// function is renamed after the object, as the A scale is.
+    #[test]
+    fn an_effect_parts_b_scale_is_named_and_adopted_with_its_object() {
+        let mut part = H2EffectPart {
+            times: Arc::new(EffectTimes::read_nothing()),
+            event: 0,
+            scaled: [false, true],
+            secondary_by: "primary effect: fire".to_owned(),
+        };
+        assert_eq!(part.secondary_name(), "primary effect: fire");
+        part.on_attached("rifle");
+        assert_eq!(part.secondary_name(), "rifle: primary effect: fire");
+        let mut plain = H2EffectPart { secondary_by: "power".to_owned(), ..part };
+        plain.on_attached("rifle");
+        assert_eq!(plain.secondary_name(), "power", "only event functions move");
+    }
 
     /// `sub_515280`: a part fades out over its event, and takes the A and B
     /// scales only where its flags ask; with its effect off it is not drawn.

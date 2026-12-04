@@ -120,13 +120,18 @@ fn verdict_of(field: &FieldVerdict) -> CompatVerdict {
     }
 }
 
-fn severity_verdict(severity: CompatSeverity) -> CompatVerdict {
-    match severity {
-        CompatSeverity::Identical => CompatVerdict::Identical,
-        CompatSeverity::Lossless => CompatVerdict::TypeChangedSafe,
-        CompatSeverity::Lossy => CompatVerdict::SourceOnly,
-        CompatSeverity::Blocked => CompatVerdict::HardBlocked,
+/// A group's verdict: the worst of its fields', after the reviewed renames.
+///
+/// The engine's own severity is on a different scale (option loss and a
+/// narrowing re-encode are `Lossy`, target-only fields and renames are
+/// `Lossless`), so mixing it in labelled a group with only option losses
+/// `source_only` and one with only renames `type_changed_safe`. It is kept for
+/// one thing only: a comparison the engine blocked outright.
+fn group_verdict(severity: CompatSeverity, fields: &[FieldRow]) -> CompatVerdict {
+    if severity == CompatSeverity::Blocked {
+        return CompatVerdict::HardBlocked;
     }
+    fields.iter().map(|f| f.verdict).min().unwrap_or(CompatVerdict::Identical)
 }
 
 fn block_reason(reason: &BlockReason) -> String {
@@ -183,8 +188,35 @@ struct FieldAlias {
     source_games: Vec<String>,
     #[serde(default)]
     target_games: Vec<String>,
+    /// The struct the rule is scoped to on each side. The converter applies a
+    /// rule only inside the struct it names, so this has to as well, or a
+    /// same-named field in another struct is reported as renamed.
+    #[serde(default)]
+    source_struct_guid: Option<String>,
+    #[serde(default)]
+    target_struct_guid: Option<String>,
     source: String,
     target: String,
+}
+
+/// One reviewed rename, already turned to face the direction being built.
+#[derive(Debug, Clone)]
+struct Rename {
+    source: String,
+    target: String,
+    source_struct_guid: Option<String>,
+    target_struct_guid: Option<String>,
+}
+
+impl Rename {
+    /// Whether the rule is scoped to (or not scoped away from) this struct pair.
+    fn applies_to(&self, structure: &StructComparison) -> bool {
+        let fits = |rule: &Option<String>, guid: [u8; 16]| {
+            rule.as_deref().is_none_or(|rule| rule.eq_ignore_ascii_case(&hex(guid)))
+        };
+        fits(&self.source_struct_guid, structure.source_guid)
+            && fits(&self.target_struct_guid, structure.target_guid)
+    }
 }
 
 fn scope_matches(games: &[String], game: &str) -> bool {
@@ -231,10 +263,11 @@ impl ReviewedCatalog {
             .map(|rule| rule.reason.clone())
     }
 
-    /// Reviewed renames for this group and direction, as `source -> target`.
+    /// Reviewed renames for this group and direction, each facing
+    /// `source -> target` with its struct scope turned to match.
     /// Bidirectional, matching how the converter reads them.
-    fn renames(&self, group: &str, source: &str, target: &str) -> BTreeMap<String, String> {
-        let mut out = BTreeMap::new();
+    fn renames(&self, group: &str, source: &str, target: &str) -> Vec<Rename> {
+        let mut out = Vec::new();
         for rule in &self.field_aliases {
             if !rule.group.eq_ignore_ascii_case(group) {
                 continue;
@@ -242,12 +275,22 @@ impl ReviewedCatalog {
             if scope_matches(&rule.source_games, source)
                 && scope_matches(&rule.target_games, target)
             {
-                out.insert(rule.source.clone(), rule.target.clone());
+                out.push(Rename {
+                    source: rule.source.clone(),
+                    target: rule.target.clone(),
+                    source_struct_guid: rule.source_struct_guid.clone(),
+                    target_struct_guid: rule.target_struct_guid.clone(),
+                });
             }
             if scope_matches(&rule.source_games, target)
                 && scope_matches(&rule.target_games, source)
             {
-                out.insert(rule.target.clone(), rule.source.clone());
+                out.push(Rename {
+                    source: rule.target.clone(),
+                    target: rule.source.clone(),
+                    source_struct_guid: rule.target_struct_guid.clone(),
+                    target_struct_guid: rule.source_struct_guid.clone(),
+                });
             }
         }
         out
@@ -356,7 +399,7 @@ fn first_paths(comparison: &GroupComparison) -> Vec<String> {
 /// Turn one group comparison into database rows.
 fn rows_for(
     comparison: &GroupComparison,
-    renames: &BTreeMap<String, String>,
+    renames: &[Rename],
 ) -> (Vec<StructRow>, Vec<FieldRow>) {
     let paths = first_paths(comparison);
     let mut structs = Vec::new();
@@ -365,6 +408,29 @@ fn rows_for(
     for (index, structure) in comparison.structs.iter().enumerate() {
         let key = struct_key(structure, index);
         let mut worst = CompatVerdict::Identical;
+        // A reviewed rename rescues a pair the schemas alone report as one
+        // field dropped and another gained -- both halves of it. It applies
+        // as the converter applies it: inside the struct it is scoped to, and
+        // only when the target struct has the field it names. This is the only
+        // place the override layer changes a derived verdict, and it can only
+        // ever improve one.
+        let source_only = |name: &str| {
+            structure.fields.iter().any(|row| {
+                matches!(row.verdict, FieldVerdict::SourceOnly)
+                    && row.source.as_ref().is_some_and(|f| f.clean_name == name)
+            })
+        };
+        let target_only = |name: &str| {
+            structure.fields.iter().any(|row| {
+                matches!(row.verdict, FieldVerdict::TargetOnly)
+                    && row.target.as_ref().is_some_and(|f| f.clean_name == name)
+            })
+        };
+        let rescued: Vec<&Rename> = renames
+            .iter()
+            .filter(|rename| rename.applies_to(structure))
+            .filter(|rename| source_only(&rename.source) && target_only(&rename.target))
+            .collect();
         for (ordinal, row) in structure.fields.iter().enumerate() {
             let mut verdict = verdict_of(&row.verdict);
             let mut rule = match &row.verdict {
@@ -372,17 +438,18 @@ fn rows_for(
                 _ => "schema",
             };
 
-            // A reviewed rename rescues a pair the schemas alone report as one
-            // field dropped and another gained. This is the only place the
-            // override layer changes a derived verdict, and it can only ever
-            // improve one.
-            if verdict == CompatVerdict::SourceOnly {
-                if let Some(name) = row.source.as_ref().map(|f| f.clean_name.as_str()) {
-                    if renames.contains_key(name) {
-                        verdict = CompatVerdict::RenamedProvable;
-                        rule = "catalog:field_aliases";
-                    }
-                }
+            let renamed = match verdict {
+                CompatVerdict::SourceOnly => row.source.as_ref().is_some_and(|f| {
+                    rescued.iter().any(|rename| rename.source == f.clean_name)
+                }),
+                CompatVerdict::TargetOnly => row.target.as_ref().is_some_and(|f| {
+                    rescued.iter().any(|rename| rename.target == f.clean_name)
+                }),
+                _ => false,
+            };
+            if renamed {
+                verdict = CompatVerdict::RenamedProvable;
+                rule = "catalog:field_aliases";
             }
 
             let detail = match &row.verdict {
@@ -603,13 +670,7 @@ pub fn analyze_pair(
             group,
             source_fourcc,
             target_fourcc,
-            verdict: severity_verdict(comparison.severity).min(
-                fields
-                    .iter()
-                    .map(|f| f.verdict)
-                    .min()
-                    .unwrap_or(CompatVerdict::Identical),
-            ),
+            verdict: group_verdict(comparison.severity, &fields),
             shared_structs: structs.len(),
             field_diff_structs,
             size_diff_structs,
@@ -681,30 +742,73 @@ impl ReviewedCatalogHandle {
 /// The staleness test compares on this rather than on the file, because SQLite
 /// page allocation is not byte-reproducible — a file comparison would fail for
 /// reasons that have nothing to do with the data.
+///
+/// Every column the database stores goes in, each length-prefixed so two
+/// adjacent values cannot run together: a definitions bump that only renames a
+/// type, or a catalog change that only moves a row's `rule`, has to make the
+/// checked-in database stale as surely as a verdict change does.
 pub fn content_digest(reports: &[PairReportHandle]) -> String {
+    fn put(hasher: &mut Sha256, value: &str) {
+        hasher.update((value.len() as u64).to_le_bytes());
+        hasher.update(value.as_bytes());
+    }
+    fn put_opt(hasher: &mut Sha256, value: Option<&str>) {
+        match value {
+            Some(value) => {
+                hasher.update([1u8]);
+                put(hasher, value);
+            }
+            None => hasher.update([0u8]),
+        }
+    }
+    fn put_count(hasher: &mut Sha256, value: usize) {
+        hasher.update((value as u64).to_le_bytes());
+    }
     let mut hasher = Sha256::new();
     for PairReportHandle(report) in reports {
-        hasher.update(report.source_game.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(report.target_game.as_bytes());
-        hasher.update(b"\0");
+        put(&mut hasher, &report.source_game);
+        put(&mut hasher, &report.target_game);
+        put_count(&mut hasher, report.groups.len());
         for group in &report.groups {
-            hasher.update(group.group.as_bytes());
-            hasher.update(group.verdict.as_str().as_bytes());
-            hasher.update(group.blocked_reason.as_deref().unwrap_or("").as_bytes());
-            for row in &group.structs {
-                hasher.update(row.struct_key.as_bytes());
-                hasher.update(row.source_size.to_le_bytes());
-                hasher.update(row.target_size.to_le_bytes());
-                hasher.update(row.verdict.as_str().as_bytes());
+            put(&mut hasher, &group.group);
+            put_opt(&mut hasher, group.source_fourcc.as_deref());
+            put_opt(&mut hasher, group.target_fourcc.as_deref());
+            put(&mut hasher, group.verdict.as_str());
+            for count in [
+                group.shared_structs,
+                group.field_diff_structs,
+                group.size_diff_structs,
+                group.source_only_fields,
+                group.target_only_fields,
+                group.option_loss_fields,
+            ] {
+                put_count(&mut hasher, count);
             }
+            put_opt(&mut hasher, group.blocked_reason.as_deref());
+            put_count(&mut hasher, group.structs.len());
+            for row in &group.structs {
+                put(&mut hasher, &row.struct_key);
+                put(&mut hasher, &row.first_path);
+                put(&mut hasher, &row.source_struct);
+                put(&mut hasher, &row.target_struct);
+                put(&mut hasher, &row.source_guid);
+                put(&mut hasher, &row.target_guid);
+                put_count(&mut hasher, row.source_size);
+                put_count(&mut hasher, row.target_size);
+                put(&mut hasher, row.pairing);
+                put(&mut hasher, row.verdict.as_str());
+            }
+            put_count(&mut hasher, group.fields.len());
             for row in &group.fields {
-                hasher.update(row.struct_key.as_bytes());
-                hasher.update(row.ordinal.to_le_bytes());
-                hasher.update(row.source_name.as_deref().unwrap_or("").as_bytes());
-                hasher.update(row.target_name.as_deref().unwrap_or("").as_bytes());
-                hasher.update(row.verdict.as_str().as_bytes());
-                hasher.update(row.detail.as_bytes());
+                put(&mut hasher, &row.struct_key);
+                put_count(&mut hasher, row.ordinal);
+                put_opt(&mut hasher, row.source_name.as_deref());
+                put_opt(&mut hasher, row.source_type.as_deref());
+                put_opt(&mut hasher, row.target_name.as_deref());
+                put_opt(&mut hasher, row.target_type.as_deref());
+                put(&mut hasher, row.verdict.as_str());
+                put(&mut hasher, row.rule);
+                put(&mut hasher, &row.detail);
             }
         }
     }
@@ -929,18 +1033,37 @@ pub fn suggest_drops(reports: &[PairReportHandle], group_filter: Option<&str>) -
             if group_filter.is_some_and(|want| !group.group.eq_ignore_ascii_case(want)) {
                 continue;
             }
-            let paths: BTreeMap<&str, &str> = group
+            // The converter reads `source_path` as a field path from the tag
+            // root and matches it by ancestry, so a bare field name covers
+            // nothing below the root. Each drop is written as the full path of
+            // its struct (its first path, less the root struct's own name)
+            // plus the field, and keyed by that path so same-named fields of
+            // different structs stay apart.
+            let struct_paths: BTreeMap<&str, &str> = group
+                .structs
+                .iter()
+                .map(|row| {
+                    let relative = row.first_path.split_once('/').map_or("", |(_, rest)| rest);
+                    (row.struct_key.as_str(), relative)
+                })
+                .collect();
+            let paths: BTreeMap<String, (&str, &str)> = group
                 .fields
                 .iter()
                 .filter(|row| row.verdict == CompatVerdict::SourceOnly)
-                .filter_map(|row| Some((row.source_name.as_deref()?, row.struct_key.as_str())))
+                .filter_map(|row| {
+                    let field = row.source_name.as_deref()?;
+                    let parent = struct_paths.get(row.struct_key.as_str()).copied().unwrap_or("");
+                    let path = if parent.is_empty() { field.to_owned() } else { format!("{parent}/{field}") };
+                    Some((path, (field, row.struct_key.as_str())))
+                })
                 .collect();
-            for (field, structure) in paths {
+            for (path, (field, structure)) in paths {
                 entries.push(serde_json::json!({
                     "group": group.group,
                     "source_games": [report.source_game],
                     "target_games": [report.target_game],
-                    "source_path": field,
+                    "source_path": path,
                     "reason": format!(
                         "{} does not define `{field}` on {structure}; REVIEW: confirm the value is not needed.",
                         report.target_game,
@@ -1163,7 +1286,8 @@ mod tests {
             for source in catalog
                 .0
                 .renames(&group.group, &report.source_game, &report.target_game)
-                .keys()
+                .iter()
+                .map(|rename| &rename.source)
             {
                 let present = group.fields.iter().any(|row| {
                     row.source_name.as_deref() == Some(source.as_str())
@@ -1242,12 +1366,17 @@ mod tests {
             .iter()
             .filter_map(|entry| entry["source_path"].as_str())
             .collect();
-        for expected in ["node joint flags", "additional flags"] {
-            assert!(
-                paths.contains(&expected),
-                "{expected} should be suggested: {paths:?}"
-            );
-        }
+        // Full paths from the root, which is what the converter's matcher
+        // reads; a bare name would cover nothing below the root.
+        assert!(
+            paths.contains(&"definitions/skeleton nodes/node joint flags"),
+            "the node joint flags drop should be suggested by full path: {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|path| path.ends_with("/additional flags")),
+            "additional flags should be suggested by full path: {paths:?}"
+        );
+
         for entry in entries {
             assert_eq!(entry["group"], "model_animation_graph");
             assert!(
@@ -1288,5 +1417,84 @@ mod tests {
                 "unbalanced quoting in: {line}",
             );
         }
+    }
+
+    /// A group's verdict is the worst of its fields' verdicts, never the
+    /// engine's severity on its own scale.
+    #[test]
+    fn every_groups_verdict_is_the_worst_of_its_fields() {
+        let reports = reach_to_ce();
+        let PairReportHandle(report) = &reports[0];
+        for group in report.groups.iter().filter(|group| group.blocked_reason.is_none()) {
+            let worst = group.fields.iter().map(|f| f.verdict).min().unwrap_or(CompatVerdict::Identical);
+            assert!(
+                group.verdict == worst || group.verdict == CompatVerdict::HardBlocked,
+                "{}: labelled {} but its worst field is {}",
+                group.group,
+                group.verdict,
+                worst
+            );
+            if group.verdict == CompatVerdict::SourceOnly {
+                assert!(group.source_only_fields > 0, "{} is source_only with no source-only field", group.group);
+            }
+        }
+    }
+
+    /// A reviewed rename is scoped to the struct its GUIDs name, and only
+    /// rescues a field when the target struct has the field it names.
+    #[test]
+    fn a_reviewed_rename_applies_only_inside_the_struct_it_names() {
+        let reports = reach_to_ce();
+        let catalog = catalog();
+        let PairReportHandle(report) = &reports[0];
+        for group in &report.groups {
+            let renames = catalog.0.renames(&group.group, &report.source_game, &report.target_game);
+            for row in group.fields.iter().filter(|row| row.rule == "catalog:field_aliases") {
+                let structure = group
+                    .structs
+                    .iter()
+                    .find(|s| s.struct_key == row.struct_key)
+                    .expect("every field row has its struct");
+                let scoped = |rule: &Option<String>, guid: &str| {
+                    rule.as_deref().is_none_or(|rule| rule.eq_ignore_ascii_case(guid))
+                };
+                assert!(
+                    renames.iter().any(|rename| {
+                        scoped(&rename.source_struct_guid, &structure.source_guid)
+                            && scoped(&rename.target_struct_guid, &structure.target_guid)
+                            && (row.source_name.as_deref() == Some(rename.source.as_str())
+                                || row.target_name.as_deref() == Some(rename.target.as_str()))
+                    }),
+                    "{}/{}: rescued by a rule scoped to another struct",
+                    group.group,
+                    row.struct_key
+                );
+            }
+        }
+    }
+
+    /// The digest covers every stored column, so a change to one the old
+    /// digest left out still makes the checked-in database stale.
+    #[test]
+    fn the_digest_changes_when_any_stored_column_does() {
+        let mut reports = reach_to_ce();
+        let before = content_digest(&reports);
+        let PairReportHandle(report) = &mut reports[0];
+        let group = report
+            .groups
+            .iter_mut()
+            .find(|group| !group.fields.is_empty() && !group.structs.is_empty())
+            .expect("a group with rows");
+        group.fields[0].rule = "changed";
+        let after_rule = content_digest(&reports);
+        assert_ne!(before, after_rule, "the rule column is not in the digest");
+        let PairReportHandle(report) = &mut reports[0];
+        let group = report
+            .groups
+            .iter_mut()
+            .find(|group| !group.structs.is_empty())
+            .expect("a group with structs");
+        group.structs[0].first_path.push_str("/changed");
+        assert_ne!(after_rule, content_digest(&reports), "the first path is not in the digest");
     }
 }

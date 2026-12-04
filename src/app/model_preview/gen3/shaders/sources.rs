@@ -52,7 +52,10 @@ pub(crate) struct Gen3Sources {
     definitions: HashMap<String, Option<Arc<Gen3Definition>>>,
     /// Each `hlsl_include` read, split into lines once for every compile.
     files: HashMap<String, Option<Arc<Lines>>>,
-    passes: HashMap<(String, [Vec<Option<usize>>; 2], String, bool), Arc<Gen3Pass>>,
+    /// Each pass asked for, or why it could not be made: a template that
+    /// fails to preprocess or translate fails the same way for every
+    /// material that asks, so the failure is kept too.
+    passes: HashMap<(String, [Vec<Option<usize>>; 2], String, bool), Result<Arc<Gen3Pass>, Arc<str>>>,
 }
 
 impl Gen3Sources {
@@ -275,12 +278,13 @@ impl Gen3Sources {
             own_albedo,
         );
         if let Some(pass) = self.passes.get(&key) {
-            return Ok(Arc::clone(pass));
+            return pass.clone().map_err(|error| error.to_string());
         }
-        let (vertex, pixel) =
-            self.stages(definition, options, entry, VERTEX_SKINNED, own_albedo)?;
-        let pass = Arc::new(pass_of(vertex, pixel));
-        self.passes.insert(key, Arc::clone(&pass));
-        Ok(pass)
+        let pass = self
+            .stages(definition, options, entry, VERTEX_SKINNED, own_albedo)
+            .map(|(vertex, pixel)| Arc::new(pass_of(vertex, pixel)))
+            .map_err(Arc::<str>::from);
+        self.passes.insert(key, pass.clone());
+        pass.map_err(|error| error.to_string())
     }
 }

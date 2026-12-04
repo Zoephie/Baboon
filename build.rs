@@ -108,9 +108,10 @@ fn copy_definitions_for_build() -> io::Result<()> {
     };
 
     println!("cargo:rerun-if-changed={}", definitions_root.display());
-    copy_dir_recursive(&definitions_root, &out_dir.join("definitions"))?;
+    // Only the profile directory's copy is read (`locate_definitions_root`
+    // tries the folder beside the exe first); nothing reads one in OUT_DIR.
     if let Some(profile_dir) = target_profile_dir(&out_dir) {
-        copy_dir_recursive(&definitions_root, &profile_dir.join("definitions"))?;
+        mirror_dir(&definitions_root, &profile_dir.join("definitions"))?;
     }
     Ok(())
 }
@@ -119,9 +120,9 @@ fn copy_docs_for_build() -> io::Result<()> {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let docs_root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("docs");
     println!("cargo:rerun-if-changed={}", docs_root.display());
-    copy_dir_recursive(&docs_root, &out_dir.join("docs"))?;
+    mirror_dir(&docs_root, &out_dir.join("docs"))?;
     if let Some(profile_dir) = target_profile_dir(&out_dir) {
-        copy_dir_recursive(&docs_root, &profile_dir.join("docs"))?;
+        mirror_dir(&docs_root, &profile_dir.join("docs"))?;
     }
     Ok(())
 }
@@ -144,6 +145,33 @@ fn target_profile_dir(out_dir: &Path) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Copy `src` over `dst`, then remove from `dst` whatever `src` no longer
+/// has. A plain copy only adds: a group JSON removed or renamed upstream
+/// would linger in the copy the app reads first, and still load.
+fn mirror_dir(src: &Path, dst: &Path) -> io::Result<()> {
+    copy_dir_recursive(src, dst)?;
+    remove_missing(src, dst)
+}
+
+/// Remove every entry of `dst` that has no counterpart in `src`.
+fn remove_missing(src: &Path, dst: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dst)? {
+        let entry = entry?;
+        let target = entry.path();
+        let source = src.join(entry.file_name());
+        if target.is_dir() {
+            if source.is_dir() {
+                remove_missing(&source, &target)?;
+            } else {
+                fs::remove_dir_all(&target)?;
+            }
+        } else if !source.is_file() {
+            fs::remove_file(&target)?;
+        }
+    }
+    Ok(())
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {

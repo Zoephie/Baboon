@@ -463,6 +463,10 @@ impl RenderCore {
                     &|_, _| false,
                     Self::bound_materials(frame, &self.slots[slot].materials),
                 );
+                // The game's finish (sprites, bloom) runs next and does not
+                // set the polygon mode itself; left at LINE it would draw
+                // its quads as outlines.
+                gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL);
             }
         }
     }

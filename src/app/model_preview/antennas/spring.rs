@@ -129,6 +129,13 @@ impl AntennaSprings {
                 .collect();
             (self.start, self.ticks) = (time, 0);
         }
+        // After a stall (a hidden pane, a long load) the springs pick up a
+        // frame gap short of `time`, as every frame-advanced simulation does,
+        // rather than stepping every tick of the gap in one frame.
+        let last = self.time.filter(|last| *last <= time).unwrap_or(time);
+        let resume = super::super::common::clock::resume_point(last, time, 0.0);
+        let skipped = ((resume - self.start) * FIXED_TICK_RATE).floor().max(0.0) as u64;
+        self.ticks = self.ticks.max(skipped);
         self.time = Some(time);
         // `game_time > last_update_tick`: at most one step a tick.
         let due = ((time - self.start) * FIXED_TICK_RATE).floor() as u64;

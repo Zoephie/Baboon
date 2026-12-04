@@ -183,9 +183,67 @@ fn a_step_longer_than_an_event_still_sees_it_begin() {
         false,
     );
     assert_eq!(two.begins_within(1, 0.0, 0.05), Some(ONE_TICK * 1.5));
-    assert_eq!(two.begins_within(1, 0.05, 0.1), None);
     assert_eq!(two.begins_within(0, -0.01, 0.05), Some(ONE_TICK * 0.5));
-    assert_eq!(two.begins_within(0, 0.0, 0.05), None, "already begun");
+    // Run once, an event that has begun does not begin again.
+    let once = EffectTimes { once: true, ..two };
+    assert_eq!(once.begins_within(1, 0.05, 0.1), None);
+    assert_eq!(once.begins_within(0, 0.0, 0.05), None, "already begun");
+}
+
+/// A looping one-tick event begins again every cycle, and a frame longer
+/// than the tick it lasts still sees each of those onsets, not only the
+/// first.
+#[test]
+fn a_looping_one_tick_event_is_seen_on_every_cycle_by_a_long_frame() {
+    // A tick after a delay of 0.2 s, then a second event of 0.3 s, looping
+    // from the second: the first runs in the first pass only.
+    let looping = times(
+        &[([0.2, 0.2], [0.0, 0.0]), ([0.1, 0.1], [0.0, 0.0])],
+        0,
+        false,
+    );
+    let cycle = looping.once();
+    let dt = 1.0 / 30.0;
+    // Stepping at 30 fps across three cycles, the event is found each cycle.
+    let mut found = 0;
+    let mut from = 0.0f32;
+    while from < cycle * 3.0 {
+        if let Some(inside) = looping.begins_within(1, from, from + dt) {
+            assert!(looping.age(1, inside).is_some(), "{inside} is inside the event");
+            found += 1;
+        }
+        from += dt;
+    }
+    assert_eq!(found, 3);
+    let from_second = times(
+        &[([0.2, 0.2], [0.0, 0.0]), ([0.1, 0.1], [0.0, 0.0])],
+        1,
+        false,
+    );
+    let first = from_second.once();
+    assert!(from_second.begins_within(0, first, first + 10.0).is_none(), "before the loop start: once");
+    assert!(from_second.begins_within(1, first, first + 0.2).is_some());
+}
+
+/// With a loop start, `since_begun` and `elapsed` walk the cycles as `age`
+/// does: whenever `age` says the event runs, both say it has begun.
+#[test]
+fn since_begun_and_elapsed_follow_the_loop_start_as_age_does() {
+    let looping = times(
+        &[([0.0, 0.0], [1.0, 1.0]), ([0.5, 0.5], [2.0, 2.0])],
+        1,
+        false,
+    );
+    for step in 0..400 {
+        let time = step as f32 * 0.025;
+        if looping.age(1, time).is_some() {
+            let since = looping.since_begun(1, time);
+            assert!(since.is_some(), "{time}: running, so begun");
+            let elapsed = looping.elapsed(1, time).unwrap();
+            assert!(elapsed <= 2.0 + 1e-3, "{time}: {elapsed} within its duration");
+            assert!((since.unwrap() - elapsed).abs() < 1e-3, "{time}");
+        }
+    }
 }
 
 /// A cheap particle part is made out of the environment, violence and

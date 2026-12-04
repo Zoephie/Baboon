@@ -256,6 +256,16 @@ impl H2FlareAt {
         &self.scale_by
     }
 
+    /// Every name its brightness reads: its scale, and the B scale of the
+    /// effect part that makes it, if one does.
+    pub(crate) fn input_names(&self) -> [&str; 2] {
+        let secondary = match &self.effect {
+            Some(H2FlareEffect::Part(part)) => part.secondary_name(),
+            _ => "",
+        };
+        [&self.scale_by, secondary]
+    }
+
     /// Whether it changes with nothing but time.
     pub(crate) fn animates(&self) -> bool {
         let light = self
@@ -382,7 +392,12 @@ impl H2FlareAt {
         let [falloff, cutoff] = flare.cones;
         if falloff != cutoff {
             let slope = 1.0 / (falloff - cutoff);
-            fade *= (-cutoff * slope - dot(forward, to_light) * slope).clamp(0.0, 1.0);
+            // The cone ends are cosines, so the angle is measured against the
+            // unit direction to the light; `to_light` keeps its length for
+            // the depth uses above and below.
+            let length = dot(to_light, to_light).sqrt().max(1e-4);
+            let toward: [f32; 3] = std::array::from_fn(|axis| to_light[axis] / length);
+            fade *= (-cutoff * slope - dot(forward, toward) * slope).clamp(0.0, 1.0);
         }
         let [chained, outer] = occlusion;
         let time = if flare.synchronized {

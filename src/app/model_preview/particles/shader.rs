@@ -398,7 +398,8 @@ fn read_albedo_constants(
 ) -> AlbedoConstants {
     let real = |name: &str| inline_real(resolved, name).unwrap_or(0.0);
     let tint = match inline_value(resolved, "tint_color") {
-        Some(ResolvedValue::Color([_, red, green, blue])) => [red, green, blue],
+        // The resolved slots are R, G, B, A (the constant-buffer order).
+        Some(ResolvedValue::Color([red, green, blue, _])) => [red, green, blue],
         _ => [1.0; 3],
     };
     // `albedo_palettized_plasma.render_method_option`'s, which Reach's 2d

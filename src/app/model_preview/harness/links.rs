@@ -4,7 +4,6 @@ use super::super::gl::link::link;
 use super::super::*;
 use super::gl::headless_gl;
 use crate::core::game::GameId;
-use crate::core::source::TagSource;
 use eframe::glow::{self, HasContext as _};
 
 /// Reach's `shadow_apply` links, and reads every input it is given.
@@ -38,13 +37,8 @@ fn reach_shadow_apply_links() {
 /// `BLAM_TEST_HREK` to the tags folder.
 #[test]
 fn reach_shield_passes_link() {
-    let Ok(root) = std::env::var("BLAM_TEST_HREK") else {
+    let Some(source) = super::kit::kit_source(GameId::HaloReach) else {
         return;
-    };
-    let source = TagSource::LooseFolder {
-        root: root.into(),
-        game: Some(GameId::HaloReach),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
     };
     let model = load_referenced_tag_from_source(
         &source,
@@ -95,13 +89,8 @@ fn reach_shield_passes_link() {
 /// to the tags folder.
 #[test]
 fn reach_light_passes_link() {
-    let Ok(root) = std::env::var("BLAM_TEST_HREK") else {
+    let Some(source) = super::kit::kit_source(GameId::HaloReach) else {
         return;
-    };
-    let source = TagSource::LooseFolder {
-        root: root.into(),
-        game: Some(GameId::HaloReach),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
     };
     let gl = headless_gl();
     let mut sources = super::super::gen3::shaders::Gen3Sources::new(&source);
@@ -134,13 +123,8 @@ fn reach_light_passes_link() {
 /// techniques each, compile and link; `BLAM_TEST_H4EK` to the tags folder.
 #[test]
 fn h4_light_passes_link() {
-    let Ok(root) = std::env::var("BLAM_TEST_H4EK") else {
+    let Some(source) = super::kit::kit_source(GameId::Halo4) else {
         return;
-    };
-    let source = TagSource::LooseFolder {
-        root: root.into(),
-        game: Some(GameId::Halo4),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
     };
     let gl = headless_gl();
     for physical in [false, true] {
@@ -168,13 +152,8 @@ fn h4_light_passes_link() {
 /// corners and texture coordinates as `POSITION` and `TEXCOORD0`.
 #[test]
 fn h4_flare_pass_links() {
-    let Ok(root) = std::env::var("BLAM_TEST_H4EK") else {
+    let Some(source) = super::kit::kit_source(GameId::Halo4) else {
         return;
-    };
-    let source = TagSource::LooseFolder {
-        root: root.into(),
-        game: Some(GameId::Halo4),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
     };
     let gl = headless_gl();
     let pass = super::super::h4::flares::h4_flare_pass(
@@ -204,14 +183,12 @@ fn h4_flare_pass_links() {
 fn h4_effect_passes_link() {
     use super::super::h4::materials::shaders::{H4_DEFINES, H4ShaderSource, translate_pass};
     use crate::core::hlsl::emit::Stage;
-    let Ok(root) = std::env::var("BLAM_TEST_H4EK") else {
+    let Some(root) = super::kit::kit_root(GameId::Halo4) else {
         return;
     };
-    let folder = std::path::Path::new(&root).join("shaders/material_shaders/fx");
-    let source = TagSource::LooseFolder {
-        root: std::path::PathBuf::from(&root),
-        game: Some(GameId::Halo4),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
+    let folder = root.join("shaders/material_shaders/fx");
+    let Some(source) = super::kit::kit_source(GameId::Halo4) else {
+        return;
     };
     let gl = headless_gl();
     let mut failures = Vec::new();

@@ -567,7 +567,7 @@ impl Gen3State {
             if self
                 .targets
                 .as_ref()
-                .is_none_or(|targets| targets.size != size)
+                .is_none_or(|targets| targets.size != size || targets.depth != depth)
             {
                 if let Some(old) = self.targets.take() {
                     old.delete(gl);

@@ -29,6 +29,10 @@ pub(in crate::app) struct SnapshotRequest {
     /// Its size over the viewport's (`RenderCore::pixel_scale`).
     pub(in crate::app) scale: f32,
     pub(in crate::app) result: Mutex<Option<Result<SnapshotImage, String>>>,
+    /// Whether a paint callback has drawn it. A pass egui discards never runs
+    /// its callback, so the request rides on every pass until one paints it,
+    /// and only that one draws.
+    painted: std::sync::atomic::AtomicBool,
 }
 
 impl SnapshotRequest {
@@ -39,7 +43,26 @@ impl SnapshotRequest {
         points: [f32; 2],
         scale: f32,
     ) -> Arc<Self> {
-        Arc::new(Self { frame, size, helpers, points, scale, result: Mutex::new(None) })
+        Arc::new(Self {
+            frame,
+            size,
+            helpers,
+            points,
+            scale,
+            result: Mutex::new(None),
+            painted: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// Claim the request for this paint: true for the first paint to ask,
+    /// false for every later one.
+    pub(in crate::app::model_preview) fn claim_paint(&self) -> bool {
+        !self.painted.swap(true, std::sync::atomic::Ordering::AcqRel)
+    }
+
+    /// Whether a paint has claimed it yet.
+    pub(in crate::app::model_preview) fn painted(&self) -> bool {
+        self.painted.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// What the paint left, once it has drawn: taken, so it is handled once.
@@ -72,6 +95,12 @@ pub(in crate::app) struct SnapshotSource {
 }
 
 impl SnapshotSource {
+    /// Whether this source was drawn from the geometry and textures a frame
+    /// now shows; after a reload it holds the previous model's frame.
+    pub(in crate::app) fn shows(&self, geometry_id: u64, textures_id: u64) -> bool {
+        self.frame.geometry_id == geometry_id && self.frame.textures_id == textures_id
+    }
+
     /// The image's size at `scale`, in pixels.
     pub(in crate::app) fn size(&self, scale: f32) -> [i32; 2] {
         snapshot_size(self.points, self.pixels_per_point, scale)
@@ -99,6 +128,26 @@ pub(in crate::app) const LARGE_SNAPSHOT_BYTES: u64 = 1 << 30;
 /// The bytes an image of `size` takes, as RGBA.
 pub(in crate::app) fn snapshot_bytes(size: [i32; 2]) -> u64 {
     size[0].max(0) as u64 * size[1].max(0) as u64 * 4
+}
+
+/// The largest side a snapshot may have, in pixels. Past it the tile grid
+/// alone would not fit in memory, and the tile arithmetic leaves `i32`.
+pub(in crate::app) const MOST_SNAPSHOT_SIDE: i32 = 1 << 16;
+
+/// The most bytes a snapshot's image may take. Its buffer is allocated in
+/// the viewport's paint, where a refused allocation aborts the app with every
+/// unsaved tag in it, so a larger one is refused before anything is drawn.
+pub(in crate::app) const MOST_SNAPSHOT_BYTES: u64 = 8 << 30;
+
+/// Why a snapshot of `size` cannot be taken at all, or `None` when it can.
+pub(in crate::app) fn snapshot_refusal(size: [i32; 2]) -> Option<String> {
+    let [width, height] = size;
+    (width > MOST_SNAPSHOT_SIDE || height > MOST_SNAPSHOT_SIDE || snapshot_bytes(size) > MOST_SNAPSHOT_BYTES).then(|| {
+        format!(
+            "A {width} × {height} snapshot is too large: the most is {MOST_SNAPSHOT_SIDE} pixels a side and {:.1} GB",
+            MOST_SNAPSHOT_BYTES as f64 / 1e9
+        )
+    })
 }
 
 /// Where a snapshot is.
@@ -227,6 +276,21 @@ pub(in crate::app) fn matte_pixel(black: [f32; 3], white: [f32; 3]) -> [f32; 4] 
 #[cfg(test)]
 mod tests {
     use super::{SnapshotImage, matte_pixel, zoom_about_centre};
+
+    /// A request is drawn by the first paint that runs it, and by no other,
+    /// so riding on later passes after a discarded one never draws it twice.
+    #[test]
+    fn a_snapshot_request_is_painted_once() {
+        let state = crate::app::model_preview::ModelPreviewState::loaded_empty_for_test("x.vehicle");
+        let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+        let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(8.0, 8.0));
+        let frame = crate::app::model_preview::frame::build_frame(data, &state, rect, 0.0, [0.0; 3], &[]);
+        let request = super::SnapshotRequest::new(frame, [8, 8], Vec::new(), [8.0, 8.0], 1.0);
+        assert!(!request.painted());
+        assert!(request.claim_paint());
+        assert!(request.painted());
+        assert!(!request.claim_paint());
+    }
 
     /// The zoom left out of a tiled snapshot's composites: at 1 nothing
     /// changes; at ½ the middle half fills the image (a centred square

@@ -15,7 +15,6 @@ use super::super::functions::FunctionValues;
 use super::super::materials::{decode_image, read_glow};
 use super::super::{RenderModelPreviewMarker, TagReader};
 use super::effect_part::H2EffectPart;
-use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::dot;
 use crate::app::model_preview::common::sprites::AntennaQuad;
@@ -532,6 +531,12 @@ impl H2LightVolume {
         &self.scale_by
     }
 
+    /// Every name its brightness reads: its scale, and the B scale of the
+    /// effect part that makes it, if one does.
+    pub(crate) fn input_names(&self) -> [&str; 2] {
+        [&self.scale_by, self.effect.as_ref().map_or("", H2EffectPart::secondary_name)]
+    }
+
     /// The color and brightness it is submitted with: an attachment's change
     /// color and function, or an effect part's white, faded over its event
     /// unless its first volume asks otherwise, and A and B scales. None while
@@ -675,7 +680,20 @@ impl H2LightVolume {
     }
 }
 
-attached!(H2LightVolume);
+impl crate::app::model_preview::common::attached::Attached for H2LightVolume {
+    fn only_under(&self) -> Option<&(String, String)> {
+        self.only_under.as_ref()
+    }
+
+    fn on_attached(mut self, name: &str) -> Self {
+        crate::app::model_preview::effects::adopt_event_function(name, &mut self.scale_by, &mut self.object);
+        if let Some(part) = &mut self.effect {
+            part.on_attached(name);
+        }
+        crate::app::model_preview::common::attached::rename_region(&mut self.only_under, name);
+        self
+    }
+}
 
 #[cfg(test)]
 mod tests {

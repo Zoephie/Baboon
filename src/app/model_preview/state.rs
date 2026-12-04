@@ -104,8 +104,10 @@ pub(in crate::app) struct ModelPreviewState {
     pub(in crate::app) show_collision: bool,
     /// `.model` tags only: draw the physics overlay. Same contract.
     pub(in crate::app) show_physics: bool,
-    /// A worker is building this model's collision/physics overlays.
-    pub(in crate::app) overlays_pending: bool,
+    /// A worker is building collision/physics overlays for the geometry with
+    /// this id. Kept as the id, not a flag, so a reply for geometry a reload
+    /// replaced cannot clear the request the reload's own load made.
+    pub(in crate::app) overlays_pending: Option<u64>,
     /// The overlays are merged into `data` (or were found absent), so no
     /// further request is needed for this load.
     pub(in crate::app) overlays_loaded: bool,
@@ -260,7 +262,7 @@ impl Default for ModelPreviewState {
             variant_after_load: None,
             show_collision: false,
             show_physics: false,
-            overlays_pending: false,
+            overlays_pending: None,
             overlays_loaded: false,
             scenario_bsp_selection: std::collections::BTreeSet::new(),
             loaded_scenario_selection: std::collections::BTreeSet::new(),
@@ -315,6 +317,9 @@ impl ModelPreviewState {
         self.reloading = None;
         self.settling = None;
         self.preview_load_id = None;
+        // The last frame drawn belongs to the model being replaced: a
+        // snapshot must not copy it, and it holds that model's geometry.
+        self.snapshot_source = None;
     }
 
     /// Whether the new model's page, `data`, has what the old one showed:
@@ -696,6 +701,31 @@ mod tests {
             .region_selections
             .insert("body".into(), pick("damaged"));
         assert!(!state.load_settings_match("x.vehicle"));
+    }
+
+    /// A snapshot source is the frame of the geometry it was drawn from: a
+    /// reload's frame is not it, and a reload drops it.
+    #[test]
+    fn a_reload_retires_the_snapshot_source_of_the_model_it_replaces() {
+        let frame_of = |state: &ModelPreviewState| {
+            let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+            let rect = eframe::egui::Rect::from_min_size(eframe::egui::Pos2::ZERO, eframe::egui::vec2(64.0, 64.0));
+            super::super::frame::build_frame(data, state, rect, 0.0, [0.0; 3], &[])
+        };
+        let mut state = ModelPreviewState::loaded_empty_for_test("x.vehicle");
+        let old = frame_of(&state);
+        let source = super::super::snapshot::SnapshotSource {
+            frame: old.clone(),
+            points: eframe::egui::vec2(64.0, 64.0),
+            pixels_per_point: 1.0,
+            helpers: Vec::new(),
+        };
+        assert!(source.shows(old.geometry_id, old.textures_id));
+        let reloaded = frame_of(&ModelPreviewState::loaded_empty_for_test("x.vehicle"));
+        assert!(!source.shows(reloaded.geometry_id, reloaded.textures_id));
+        state.snapshot_source = Some(source);
+        state.invalidate_load();
+        assert!(state.snapshot_source.is_none());
     }
 
     #[test]

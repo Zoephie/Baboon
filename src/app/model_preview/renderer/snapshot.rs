@@ -57,6 +57,11 @@ pub(in crate::app::model_preview) fn paint_snapshot(
     painter: &eframe::egui_glow::Painter,
     request: &SnapshotRequest,
 ) {
+    // The request rides on every pass until one paints it; only the first
+    // callback that runs draws it.
+    if !request.claim_paint() {
+        return;
+    }
     let gl = painter.gl();
     let result = MODEL_GL_RENDERER.with(|cell| {
         let mut cached = cell.borrow_mut();
@@ -71,7 +76,11 @@ pub(in crate::app::model_preview) fn paint_snapshot(
         }));
         unsafe {
             renderer.core.frame_texels = Texels::RGBA8;
-            renderer.core.held_bloom = false;
+            // Unconditionally: a tile that panicked left its bloom window and
+            // view scale behind, and every later viewport frame would be
+            // drawn as that tile.
+            reset_tiling(&mut renderer.core);
+            renderer.core.tile_view_scale = 1.0;
             scope.restore(gl);
             gl.use_program(None);
             gl.bind_vertex_array(None);
@@ -112,6 +121,11 @@ pub(in crate::app::model_preview) unsafe fn draw_snapshot_in_tiles(
     if width < 1 || height < 1 {
         return Err("the viewport has no size to snapshot".to_owned());
     }
+    // The panel refuses these too; this is the guard, as the image buffer
+    // below is allocated inside the paint callback.
+    if let Some(refusal) = crate::app::model_preview::snapshot::snapshot_refusal(request.size) {
+        return Err(refusal);
+    }
     let margin = ((32.0 * request.scale).ceil() as i32).min(limit / 8);
     let tiles = snapshot_tiles(request.size, limit, margin)?;
     let core = &mut renderer.core;
@@ -127,7 +141,13 @@ pub(in crate::app::model_preview) unsafe fn draw_snapshot_in_tiles(
             target.delete(gl);
         }
         renderer.core.held_bloom = true;
-        let mut rgba = vec![0u8; width as usize * height as usize * 4];
+        let bytes = width as usize * height as usize * 4;
+        let mut rgba = Vec::new();
+        if rgba.try_reserve_exact(bytes).is_err() {
+            reset_tiling(&mut renderer.core);
+            return Err(format!("there is not the memory for a {width} × {height} snapshot"));
+        }
+        rgba.resize(bytes, 0u8);
         for tile in &tiles {
             let drawn = draw_tile(gl, texture_of, renderer, request, tile);
             let tile_image = match drawn {
@@ -178,6 +198,11 @@ pub(in crate::app::model_preview) fn snapshot_tiles(
     margin: i32,
 ) -> Result<Vec<SnapshotTile>, String> {
     let [width, height] = size;
+    // Bounded before any arithmetic: at the edges `x + kept_width + margin`
+    // would leave `i32`, and the grid of a huge image would not fit in memory.
+    if let Some(refusal) = crate::app::model_preview::snapshot::snapshot_refusal(size) {
+        return Err(refusal);
+    }
     if width <= limit && height <= limit {
         let whole = [0, 0, width, height];
         return Ok(vec![SnapshotTile { drawn: whole, kept: whole }]);
@@ -405,7 +430,12 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
         gl.active_texture(glow::TEXTURE0);
         gl.bind_vertex_array(Some(array));
         gl.draw_arrays(glow::TRIANGLES, 0, 3);
-        let mut rgba = vec![0u8; width as usize * height as usize * 4];
+        let bytes = width as usize * height as usize * 4;
+        let mut rgba = Vec::new();
+        if rgba.try_reserve_exact(bytes).is_err() {
+            return Err(format!("there is not the memory for a {width} × {height} snapshot"));
+        }
+        rgba.resize(bytes, 0u8);
         gl.read_pixels(
             0,
             0,
@@ -493,5 +523,16 @@ mod tests {
         }
         assert!(covered.iter().all(|&count| count == 1), "every pixel kept once");
         assert!(snapshot_tiles([5000, 5000], 150, 64).is_err(), "no room inside the margins");
+    }
+
+    /// A scale of 1e9 gives sides near `i32::MAX`: refused with a message,
+    /// before a tile grid or an image buffer is built.
+    #[test]
+    fn a_huge_snapshot_is_refused_rather_than_tiled() {
+        let size = crate::app::model_preview::snapshot::snapshot_size(eframe::egui::vec2(800.0, 600.0), 1.0, 1e9);
+        let refused = snapshot_tiles(size, 4096, 64).unwrap_err();
+        assert!(refused.contains("too large"), "{refused}");
+        assert!(snapshot_tiles([crate::app::model_preview::snapshot::MOST_SNAPSHOT_SIDE + 1, 10], 4096, 64).is_err());
+        assert!(snapshot_tiles([8192, 8192], 4096, 64).is_ok());
     }
 }

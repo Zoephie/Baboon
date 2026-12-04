@@ -12,7 +12,7 @@ features!(super::Gen3Features {
     skip prt, ik_markers
 });
 
-attached_feature!(sprite super::effects::flares::Gen3FlareAt, moves: |at| at.animates(), inputs: |at| vec![at.scale_name()]);
+attached_feature!(sprite super::effects::flares::Gen3FlareAt, moves: |at| at.animates(), inputs: |at| at.scale_names().into_iter().collect());
 
 attached_feature!(sprite super::effects::light_volumes::Gen3LightVolumeAt, moves: |at| at.animates(), inputs: |at| at.scale_names().into_iter().collect());
 

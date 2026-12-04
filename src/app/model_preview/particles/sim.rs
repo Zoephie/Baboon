@@ -292,6 +292,10 @@ fn step_location(
         };
         let frame = emitter_frame(emitter, origin, axes, state.as_ref().unwrap_or(&rest));
         let home = if system.world { origin } else { [0.0; 3] };
+        // Deaths and hits are reported where the particle lived: for a local
+        // system, in this emitter's frame. They leave here in world space,
+        // as births already do, so a child effect starts where they were.
+        let (deaths_from, hits_from) = (deaths.len(), hits.len());
         // The ground, in whichever frame the particles live.
         let plane = if system.world {
             ([0.0, 0.0, 1.0], -ground)
@@ -337,6 +341,17 @@ fn step_location(
                 ground,
                 system.look.dies_at_rest,
             );
+        }
+        if !system.world {
+            let (offset, turned) = frame;
+            let to_world = |vector: [f32; 3]| -> [f32; 3] {
+                std::array::from_fn(|axis| (0..3).map(|row| turned[row][axis] * vector[row]).sum())
+            };
+            for (_, place, velocity) in deaths[deaths_from..].iter_mut().chain(&mut hits[hits_from..]) {
+                let moved = to_world(*place);
+                *place = std::array::from_fn(|axis| offset[axis] + moved[axis]);
+                *velocity = to_world(*velocity);
+            }
         }
         if !(system.attached.is_empty() && system.carried.is_empty()) {
             let (offset, turned) = frame;
@@ -963,26 +978,14 @@ impl ParticleField {
                             (index + offset, index),
                             follow.then_some(id),
                             (place, velocity),
-                            system.world,
-                            origin,
-                            axes,
                             effect_a,
                             lifetime,
                         )
                     }));
                 }
             }
-            for (
-                (index, parent),
-                follows,
-                (place, velocity),
-                world,
-                origin,
-                axes,
-                effect_a,
-                lifetime,
-            ) in spawned
-            {
+            // Every event is in world space by now (see `step_location`).
+            for ((index, parent), follows, (place, velocity), effect_a, lifetime) in spawned {
                 let Some(system) = systems.get(index) else {
                     continue;
                 };
@@ -990,18 +993,6 @@ impl ParticleField {
                 if runs.len() >= MOST_INSTANCES {
                     continue;
                 }
-                // What a death reports lies wherever its particle lived.
-                let turn = |vector: [f32; 3]| -> [f32; 3] {
-                    std::array::from_fn(|axis| (0..3).map(|at| axes[at][axis] * vector[at]).sum())
-                };
-                let (place, velocity) = if world {
-                    (place, velocity)
-                } else {
-                    (
-                        std::array::from_fn(|axis| origin[axis] + turn(place)[axis]),
-                        turn(velocity),
-                    )
-                };
                 let seed = (runs.len() as u32 + 1)
                     .wrapping_mul(index as u32 + 1)
                     .wrapping_add((now * 30.0) as u32);

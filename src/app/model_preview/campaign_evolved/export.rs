@@ -3,7 +3,7 @@
 use super::super::super::{TagEntry, TagSource};
 use super::super::{ModelPreviewData, TagReader, model_preview_data, render_model_to_preview};
 use super::MountedContainer;
-use super::meshes::{CevMeshes, CevModelMeshes, cev_mesh_parts, resolve_ce_model_meshes};
+use super::meshes::{CevModelMeshes, cev_mesh_parts, resolve_ce_model_meshes};
 use blam_tags::iostore::container_header::EIoContainerHeaderVersion;
 use blam_tags::iostore::ue_types::EIoStoreTocVersion;
 use blam_tags::{RenderModel, TagFile};
@@ -97,66 +97,10 @@ pub(in crate::app) fn campaign_evolved_render_jms(
     let CevModelMeshes { skel, meshes, .. } =
         resolve_ce_model_meshes(model_tag, entry, reader, containers, skel_ref, true)?;
     let (parts, static_parts, world_parts) = cev_mesh_parts(&meshes);
-    let mut jms =
-        blam_tags::jms::JmsFile::from_ue_meshes(&parts, &static_parts, &world_parts, &skel)
-            .map_err(|e| e.to_string())?;
-    apply_chimp_jms_uv_conventions(&mut jms, &meshes)?;
-    Ok(jms)
-}
-
-/// The composite CE exporter must retain its classic skeleton retargeting and
-/// region/permutation material cells. UV orientation and wrapping are safe to
-/// take directly from Chimp's standalone converters; positions, normals and
-/// weights remain assembly-specific because they must be retargeted to the tag
-/// skeleton. The composite builder emits vertices in the same part order used
-/// here.
-fn apply_chimp_jms_uv_conventions(
-    target: &mut blam_tags::jms::JmsFile,
-    meshes: &CevMeshes,
-) -> Result<(), String> {
-    let mut vertex_offset = 0usize;
-
-    for (_, _, _, mesh, materials) in &meshes.skeletal {
-        let source = crate::app::chimp::chimp_skeletal_mesh_to_jms(mesh, materials);
-        copy_chimp_jms_uvs(target, vertex_offset, &source)?;
-        vertex_offset = vertex_offset.saturating_add(source.vertices.len());
-    }
-    for (_, _, _, mesh, _, materials, _, _) in &meshes.statics {
-        let source = crate::app::chimp::chimp_static_mesh_to_jms(mesh, materials);
-        copy_chimp_jms_uvs(target, vertex_offset, &source)?;
-        vertex_offset = vertex_offset.saturating_add(source.vertices.len());
-    }
-    for (_, _, _, mesh, _, materials, _) in &meshes.world {
-        let source = crate::app::chimp::chimp_skeletal_mesh_to_jms(mesh, materials);
-        copy_chimp_jms_uvs(target, vertex_offset, &source)?;
-        vertex_offset = vertex_offset.saturating_add(source.vertices.len());
-    }
-
-    if vertex_offset != target.vertices.len() {
-        return Err(format!(
-            "Chimp JMS vertex layout mismatch: converted {vertex_offset}, composite has {}",
-            target.vertices.len()
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn copy_chimp_jms_uvs(
-    target: &mut blam_tags::jms::JmsFile,
-    vertex_offset: usize,
-    source: &blam_tags::jms::JmsFile,
-) -> Result<(), String> {
-    let end = vertex_offset
-        .checked_add(source.vertices.len())
-        .ok_or_else(|| "Chimp JMS vertex range overflowed".to_owned())?;
-    let target_vertices = target
-        .vertices
-        .get_mut(vertex_offset..end)
-        .ok_or_else(|| "Chimp JMS vertex range does not match the composite model".to_owned())?;
-    for (target, source) in target_vertices.iter_mut().zip(&source.vertices) {
-        target.uvs.clone_from(&source.uvs);
-    }
-    Ok(())
+    // The composite writes each vertex's texture coordinates as `(u, 1 - v)`,
+    // the same convention Chimp's standalone converters use.
+    blam_tags::jms::JmsFile::from_ue_meshes(&parts, &static_parts, &world_parts, &skel)
+        .map_err(|e| e.to_string())
 }
 
 /// A Campaign Evolved `.model`: one that names a skeleton model.

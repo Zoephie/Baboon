@@ -144,8 +144,20 @@ impl Gen3Animation {
         frame.clamp(0, count as isize - 1) as usize
     }
 
-    /// Whether this moves with no one touching the object.
+    /// Whether this moves with no one touching the object: as [`Self::sample`]
+    /// reads it, when it runs on the clock, because it names nothing or its
+    /// input is one of the clock's names here. Reach's `unique_id` on a
+    /// function that is not periodic is a fixed phase, which holds still.
     pub(crate) fn moves(&self) -> bool {
-        self.input.is_empty() && self.range.is_empty() && self.function.as_constant().is_none()
+        if self.function.as_constant().is_some() {
+            return false;
+        }
+        // The owner only shifts the phase; whether the input is a clock
+        // does not depend on it.
+        if self.clock.phase(&self.input, 0).is_some() {
+            let periodic = self.function.function_type() == FunctionType::Periodic;
+            return !(self.clock == Gen3Clock::PeriodicIndexShift && self.input == "unique_id" && !periodic);
+        }
+        self.input.is_empty() && self.range.is_empty()
     }
 }

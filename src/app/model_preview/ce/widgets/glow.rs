@@ -636,7 +636,7 @@ impl RunningGlow {
             }
             None => [0.0; 3],
         };
-        let speed = glow.trailing_velocity * (1.0 / 30.0);
+        let speed = trailing_speed(glow.trailing_velocity);
         particle.initial_velocity = particle.initial_velocity.map(|axis| axis * speed);
         particle.initial_size = self.random.range(glow.size[0], glow.size[1]) / glow.dimension;
         particle.lifetime = (glow.lifetime * 30.0) as i32;
@@ -646,6 +646,19 @@ impl RunningGlow {
         });
         particle
     }
+}
+
+/// A trailing particle's speed per game tick, from the tag's
+/// `velocity of trailing particles` in world units a second.
+fn trailing_speed(per_second: f32) -> f32 {
+    per_second * (1.0 / 30.0)
+}
+
+/// Move a trailing particle by its per-tick velocity over `ticks` game ticks.
+/// The velocity is per tick (see `trailing_speed`), so it is multiplied by
+/// ticks, not by the frame's seconds, which would leave it 30 times too slow.
+fn trailing_step(position: [f32; 3], velocity: [f32; 3], ticks: i32) -> [f32; 3] {
+    std::array::from_fn(|axis| position[axis] + velocity[axis] * ticks as f32)
 }
 
 impl CeGlow {
@@ -753,8 +766,7 @@ impl CeGlowField {
                 } else {
                     particle.initial_velocity
                 };
-                particle.position =
-                    std::array::from_fn(|axis| particle.position[axis] + velocity[axis] * seconds);
+                particle.position = trailing_step(particle.position, velocity, ticks);
                 particle.ticks <= particle.lifetime
             });
             running.particles = particles;
@@ -845,7 +857,14 @@ fn bounce(t: f32, total: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{bounce, wrap};
+    use super::{bounce, trailing_speed, trailing_step, wrap};
+
+    /// A trailing particle covers its tag's velocity in one second of ticks.
+    #[test]
+    fn a_trailing_particle_covers_its_velocity_in_a_second() {
+        let moved = trailing_step([0.0; 3], [trailing_speed(6.0), 0.0, 0.0], 30);
+        assert!((moved[0] - 6.0).abs() < 1e-4, "{moved:?}");
+    }
 
     /// The fold has to agree with what the loops produced, and stay on the path.
     #[test]

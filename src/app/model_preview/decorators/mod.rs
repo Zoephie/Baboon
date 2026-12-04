@@ -218,8 +218,17 @@ impl DecoratorSet {
     }
 
     /// The type a batch's region names ([`bake::type_name`]).
+    ///
+    /// The name begins with the type's index, so that is read and checked
+    /// against the type it names: it runs per batch every frame, and building
+    /// each type's name to compare would allocate for every one.
     pub(crate) fn type_of_region(&self, region: &str) -> Option<usize> {
-        (0..self.types.len())
-            .find(|&index| bake::type_name(index, &self.types[index].mesh_name) == region)
+        let (number, mesh_name) = match region.split_once(": ") {
+            Some((number, mesh_name)) => (number, mesh_name),
+            None => (region, ""),
+        };
+        let index: usize = number.parse().ok()?;
+        let named = self.types.get(index)?;
+        (named.mesh_name == mesh_name).then_some(index)
     }
 }

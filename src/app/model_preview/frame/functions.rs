@@ -100,9 +100,16 @@ pub(in crate::app::model_preview) fn shader_input_names(
         .any(|m| m.object == object && m.shield_layer() == Some(Dx9Layer::ShieldDamaged));
     let own_shield = object == 0 && own_shield_gates(data);
     let gate = (shield || gen3_shield || own_shield).then_some("current_shield_damage");
+    // Halo 2 draws its overshield layer only while this is above 0, and no
+    // Halo 2 object's functions name it, so it is offered here or never.
+    let overshield = data
+        .preview
+        .materials
+        .iter()
+        .any(|m| m.object == object && m.shield_layer() == Some(Dx9Layer::Overshield));
     let gate = gate
         .into_iter()
-        .chain(gen3_shield.then_some(gen3::pipeline::OVERSHIELD));
+        .chain((gen3_shield || overshield).then_some(gen3::pipeline::OVERSHIELD));
     let sourced = sourced.iter().map(String::as_str);
     for name in passes
         .flat_map(|pass| pass.function_inputs())

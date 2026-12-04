@@ -1074,3 +1074,25 @@ fn pose_reach_covers_the_travelling_frame() {
     let empty = PreviewAnimationPose::new(0, Vec::new());
     assert_eq!(empty.reach, 0.0);
 }
+
+#[test]
+fn a_node_a_clip_scales_to_zero_stays_hidden() {
+    let hidden = blam_tags::NodeTransform { scale: 0.0, ..blam_tags::NodeTransform::IDENTITY };
+    assert_eq!(PreviewNodeTransform::from_node_transform(&hidden).scale, 0.0);
+    let junk = blam_tags::NodeTransform { scale: f32::NAN, ..blam_tags::NodeTransform::IDENTITY };
+    assert_eq!(PreviewNodeTransform::from_node_transform(&junk).scale, 1.0);
+}
+
+#[test]
+fn a_clip_whose_decode_failed_is_not_decoded_again() {
+    let mut playback = PreviewAnimationPlayback {
+        selected: Some(3),
+        ..Default::default()
+    };
+    assert_eq!(super::worker::clip_awaiting_decode(&playback), Some(3));
+    playback.error = Some("decode failed".to_owned());
+    assert_eq!(super::worker::clip_awaiting_decode(&playback), None);
+    // A new pick clears the error, and the clip is asked for again.
+    playback.error = None;
+    assert_eq!(super::worker::clip_awaiting_decode(&playback), Some(3));
+}

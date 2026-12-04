@@ -475,3 +475,35 @@ fn a_frustum_projects_its_gel_from_a_point_behind_the_near_plane() {
     assert!(gel_at(&rows, ahead(behind + 0.1))[3] > 0.5);
     assert!(gel_at(&rows, ahead(behind - 0.1))[3] < 0.5);
 }
+
+#[test]
+fn a_distant_flare_halfway_through_its_cone_draws_at_half_brightness() {
+    let sprite_alpha = |forward: [f32; 3]| {
+        let mut at = flare(
+            FlareFlags::default(),
+            vec![reflection(ReflectionFlags::default())],
+        );
+        at.position = [10.0, 0.0, 0.0];
+        at.forward = forward;
+        let mut tag = (*at.flare).clone();
+        // Fully on at cos 0.9, off at cos 0.5.
+        tag.cones = [0.9, 0.5];
+        at.flare = Arc::new(tag);
+        at.sprites(
+            Some(&values(1.0)),
+            &[[1.0; 3]; 4],
+            None,
+            &view(),
+            0.0,
+            0.0,
+            [1.0, 1.0],
+        )
+        .first()
+        .map_or(0.0, |sprite| sprite.alpha)
+    };
+    let full = sprite_alpha([-1.0, 0.0, 0.0]);
+    // Turned so the eye sits at cos 0.7 off its axis: halfway through the cone.
+    let half = sprite_alpha([-0.7, 0.51f32.sqrt(), 0.0]);
+    assert!(full > 0.0);
+    assert!((half / full - 0.5).abs() < 1e-3, "{half} of {full}");
+}

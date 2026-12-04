@@ -7,6 +7,11 @@ use eframe::glow::HasContext as _;
 /// The targets a frame draws through.
 pub(in crate::app::model_preview) struct Gen3Targets {
     pub(in crate::app::model_preview) size: [i32; 2],
+    /// The scene's depth-stencil renderbuffer the albedo and accumulation
+    /// framebuffers attach. The scene is remade when only its texels change
+    /// (a snapshot does that), so a new renderbuffer at the same size means
+    /// these targets must be remade too, or they draw into a deleted one.
+    pub(in crate::app::model_preview) depth: glow::NativeRenderbuffer,
     pub(in crate::app::model_preview) albedo_framebuffer: glow::NativeFramebuffer,
     pub(in crate::app::model_preview) accumulation_framebuffer: glow::NativeFramebuffer,
     pub(in crate::app::model_preview) albedo: glow::NativeTexture,
@@ -76,6 +81,7 @@ impl Gen3Targets {
             made.keep();
             Some(Self {
                 size,
+                depth,
                 albedo_framebuffer,
                 accumulation_framebuffer,
                 albedo,

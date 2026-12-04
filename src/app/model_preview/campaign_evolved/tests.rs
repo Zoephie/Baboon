@@ -6,42 +6,6 @@ use crate::core::source::TagSource;
 use blam_tags::paths::tag_ref_path;
 use std::path::PathBuf;
 
-fn test_jms_vertex(uv: [f32; 2]) -> blam_tags::jms::JmsVertex {
-    blam_tags::jms::JmsVertex {
-        position: blam_tags::math::RealPoint3d::default(),
-        normal: blam_tags::math::RealVector3d::default(),
-        tangent: None,
-        binormal: None,
-        node_sets: Vec::new(),
-        uvs: vec![blam_tags::math::RealPoint2d { x: uv[0], y: uv[1] }],
-        color: None,
-    }
-}
-
-#[test]
-fn campaign_evolved_export_copies_chimp_uv_conventions_at_the_part_offset() {
-    let mut target = blam_tags::jms::JmsFile {
-        vertices: vec![
-            test_jms_vertex([0.0, 0.0]),
-            test_jms_vertex([0.0, 0.0]),
-            test_jms_vertex([0.0, 0.0]),
-        ],
-        ..Default::default()
-    };
-    let source = blam_tags::jms::JmsFile {
-        vertices: vec![test_jms_vertex([2.25, -0.5]), test_jms_vertex([3.0, 1.5])],
-        ..Default::default()
-    };
-
-    copy_chimp_jms_uvs(&mut target, 1, &source).unwrap();
-
-    assert_eq!(target.vertices[0].uvs[0].x, 0.0);
-    assert_eq!(target.vertices[1].uvs[0].x, 2.25);
-    assert_eq!(target.vertices[1].uvs[0].y, -0.5);
-    assert_eq!(target.vertices[2].uvs[0].x, 3.0);
-    assert_eq!(target.vertices[2].uvs[0].y, 1.5);
-}
-
 /// The index narrows a package lookup to entries with its file name, then
 /// keeps the linear scan's rule and order. Checked against that scan over
 /// paths built to trip it: case, backslashes, a plugin's copy of the same
@@ -262,4 +226,41 @@ fn a_rewritten_container_keys_a_new_set() {
     let after = files_key(std::iter::once(path.as_path()));
     std::fs::remove_file(&path).ok();
     assert_ne!(before, after);
+}
+
+/// A region with two permutations loads both, though a variant names only
+/// the likelier: the variants pick what shows, not what is loaded.
+#[test]
+fn every_meshsync_permutation_is_loaded_not_only_the_likeliest() {
+    use blam_tags::iostore::unversioned::{MeshSyncRegions, Permutation, Region};
+    let permutation = |name: &str| Permutation {
+        name: name.to_owned(),
+        skeletal_meshes: Vec::new(),
+        static_meshes: Vec::new(),
+    };
+    let regions = MeshSyncRegions {
+        regions: vec![Region {
+            name: "Head".to_owned(),
+            permutations: vec![permutation("Base"), permutation("Damaged")],
+        }],
+        ..Default::default()
+    };
+    let loaded = super::meshes::meshsync_permutations(&regions);
+    assert!(loaded.contains(&("head".to_owned(), "base".to_owned())));
+    assert!(loaded.contains(&("head".to_owned(), "damaged".to_owned())));
+}
+
+/// Every path names a material the way the mesh-sync path does: without its
+/// `MI_`/`M_` prefix, overrides applied by slot name.
+#[test]
+fn material_names_are_prefix_stripped_on_every_path() {
+    let defaults = ["MI_Elite_Body".to_owned(), "M_Glass".to_owned(), "Plain".to_owned()];
+    assert_eq!(
+        super::meshes::cev_effective_materials(&defaults, &[]),
+        ["Elite_Body", "Glass", "Plain"]
+    );
+    assert_eq!(
+        super::meshes::cev_effective_materials(&defaults, &[("MI_Elite_Body".to_owned(), "MIP_Elite_Gold".to_owned())]),
+        ["Elite_Gold", "Glass", "Plain"]
+    );
 }

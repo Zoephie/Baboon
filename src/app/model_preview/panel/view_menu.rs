@@ -462,7 +462,7 @@ pub(in crate::app::model_preview) fn draw_model_layer_toggles(
         toggle(ui, ModelLayer::Armature, true, None);
     }
     apply_layer_actions(state, &drawn);
-    if state.overlays_pending && (state.show_collision || state.show_physics) {
+    if state.overlays_pending.is_some() && (state.show_collision || state.show_physics) {
         ui.spinner();
     }
     true

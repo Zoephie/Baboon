@@ -443,4 +443,19 @@ pub(crate) fn overbrighten(light: &Dx9Light) -> (Dx9Light, usize) {
     (dimmed, draws)
 }
 
-attached!(H2PointLight, H2GelLight, H2FlareAt);
+attached!(H2PointLight, H2GelLight);
+
+impl crate::app::model_preview::common::attached::Attached for H2FlareAt {
+    fn only_under(&self) -> Option<&(String, String)> {
+        self.only_under.as_ref()
+    }
+
+    fn on_attached(mut self, name: &str) -> Self {
+        crate::app::model_preview::effects::adopt_event_function(name, &mut self.scale_by, &mut self.object);
+        if let Some(super::flares::H2FlareEffect::Part(part)) = &mut self.effect {
+            part.on_attached(name);
+        }
+        crate::app::model_preview::common::attached::rename_region(&mut self.only_under, name);
+        self
+    }
+}

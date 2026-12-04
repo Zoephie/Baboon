@@ -235,6 +235,34 @@ mod texel_tests {
         );
     }
 
+    /// Whatever `sample` runs on the clock moves, so the viewport keeps
+    /// repainting it; an object function's input waits on the object.
+    #[test]
+    fn a_parameter_moves_exactly_when_it_runs_on_the_clock() {
+        assert!(animation("", "").moves(), "nothing named");
+        assert!(!animation("power", "").moves(), "an object function");
+        let mut unique = animation("unique_id", "");
+        for (clock, moves) in [
+            (Gen3Clock::IndexShift, true),
+            (Gen3Clock::ScaledIndexShift, true),
+            (Gen3Clock::ScaledIndexScreen, true),
+            (Gen3Clock::PeriodicIndexShift, false),
+        ] {
+            unique.clock = clock;
+            assert_eq!(unique.moves(), moves, "unique_id on {clock:?}");
+        }
+        let mut timed = animation("time", "");
+        for (clock, moves) in [
+            (Gen3Clock::IndexShift, false),
+            (Gen3Clock::ScaledIndexShift, false),
+            (Gen3Clock::ScaledIndexScreen, true),
+            (Gen3Clock::PeriodicIndexShift, false),
+        ] {
+            timed.clock = clock;
+            assert_eq!(timed.moves(), moves, "time on {clock:?}");
+        }
+    }
+
     #[test]
     fn nothing_named_runs_on_time() {
         assert_eq!(animation("", "").sample(0.25, 0, None), (0.25, 0.0));
@@ -313,9 +341,19 @@ mod texel_tests {
 
     #[test]
     fn an_unknown_curve_falls_back_on_the_format() {
-        assert!(ImageTexels::default_srgb(BitmapFormat::Dxt1));
-        assert!(ImageTexels::default_srgb(BitmapFormat::A8r8g8b8));
-        assert!(!ImageTexels::default_srgb(BitmapFormat::DxnSnorm));
-        assert!(!ImageTexels::default_srgb(BitmapFormat::Abgrfp16));
+        assert!(BitmapFormat::Dxt1.is_default_srgb());
+        assert!(BitmapFormat::A8r8g8b8.is_default_srgb());
+        assert!(!BitmapFormat::DxnSnorm.is_default_srgb());
+        assert!(!BitmapFormat::Abgrfp16.is_default_srgb());
+    }
+
+    /// The half-float, 16-bit and normal-map formats are linear, as the
+    /// engine's list has them, and a signed 16-bit format reads signed.
+    #[test]
+    fn high_precision_and_normal_map_formats_are_not_srgb() {
+        for format in [BitmapFormat::F16Mono, BitmapFormat::F16Red, BitmapFormat::L16, BitmapFormat::R16g16, BitmapFormat::Dxt5nm] {
+            assert!(!format.is_default_srgb(), "{format:?}");
+        }
+        assert_eq!(ImageTexels::of(BitmapFormat::Signedr16g16b16a16, false), ImageTexels::Signed);
     }
 }

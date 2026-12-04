@@ -168,13 +168,22 @@ impl EffectTimes {
     }
 
     /// Seconds since `index` began, ended or not, for what outlives its event.
+    /// Measured within the pass `age` is in: the first pass of every event,
+    /// then the loop from `loop_start`, so the two agree on every cycle.
     pub(in crate::app::model_preview) fn since_begun(
         &self,
         index: usize,
         time: f32,
     ) -> Option<f32> {
         let event = *self.events.get(index)?;
-        let before: f32 = if self.parallel {
+        let age = self.pass_time(time) - self.before(index) - event.delay;
+        (age >= 0.0).then_some(age)
+    }
+
+    /// Seconds into the run of events before `index` begins its slot: none
+    /// when they run in parallel.
+    fn before(&self, index: usize) -> f32 {
+        if self.parallel {
             0.0
         } else {
             self.events
@@ -182,15 +191,48 @@ impl EffectTimes {
                 .take(index)
                 .map(|event| event.length())
                 .sum()
-        };
-        let cycle = self.once();
-        let time = if self.once || cycle <= 0.0 {
-            time
+        }
+    }
+
+    /// Where the loop begins, as `age` takes it: an index past the events
+    /// loops them all.
+    fn loop_from(&self) -> usize {
+        if self.loop_start <= self.events.len() {
+            self.loop_start
         } else {
-            time.rem_euclid(cycle.max(ONE_TICK))
-        };
-        let age = time - before - event.delay;
-        (age >= 0.0).then_some(age)
+            0
+        }
+    }
+
+    /// The length of what repeats after the first pass: every event's for a
+    /// parallel run, those from the loop start for a sequence.
+    fn cycle(&self) -> f32 {
+        if self.parallel {
+            self.once()
+        } else {
+            self.events[self.loop_from()..]
+                .iter()
+                .map(|event| event.length())
+                .sum()
+        }
+    }
+
+    /// `time` as a time into the first pass, the walk `age` makes: the first
+    /// pass runs every event once, and after it only the events from the
+    /// loop start repeat, so a later time maps onto their part of the pass.
+    fn pass_time(&self, time: f32) -> f32 {
+        let first = self.once();
+        if self.once || first <= 0.0 {
+            return time;
+        }
+        if self.parallel {
+            return time.rem_euclid(first.max(ONE_TICK));
+        }
+        if time < first {
+            return time;
+        }
+        let looped_from = first - self.cycle();
+        looped_from + (time - first).rem_euclid(self.cycle().max(ONE_TICK))
     }
 
     /// A run that never ends of itself, for what something else times.
@@ -253,9 +295,11 @@ impl EffectTimes {
         }
     }
 
-    /// A time inside `index`, if it first begins after `from` and by `to`: a
-    /// step can be longer than a whole event, and must not pass over it. Half a
-    /// tick in, as rounding can put its very start before it.
+    /// A time inside `index`, if it begins after `from` and by `to`: a step
+    /// can be longer than a whole event, and must not pass over it. Half a
+    /// tick in, as rounding can put its very start before it. A looping run
+    /// begins the event again each cycle (only the events from the loop
+    /// start, after the first pass), and any of those onsets counts.
     pub(in crate::app::model_preview) fn begins_within(
         &self,
         index: usize,
@@ -263,17 +307,28 @@ impl EffectTimes {
         to: f32,
     ) -> Option<f32> {
         let event = *self.events.get(index)?;
-        let before: f32 = if self.parallel {
-            0.0
-        } else {
-            self.events
-                .iter()
-                .take(index)
-                .map(|event| event.length())
-                .sum()
-        };
-        let begin = before + event.delay;
-        (from < begin && begin <= to).then_some(begin + ONE_TICK * 0.5)
+        let begin = self.before(index) + event.delay;
+        let inside = |begin: f32| (from < begin && begin <= to).then_some(begin + ONE_TICK * 0.5);
+        if let Some(found) = inside(begin) {
+            return Some(found);
+        }
+        if self.once {
+            return None;
+        }
+        // An event before the loop start runs in the first pass alone.
+        if !self.parallel && index < self.loop_from() {
+            return None;
+        }
+        // Its first repeat is one cycle after its first onset: the rest of
+        // the first pass, then the loop up to it again.
+        let cycle = self.cycle().max(ONE_TICK);
+        let again = begin + cycle;
+        if to < again {
+            return None;
+        }
+        // The first onset after `from`.
+        let cycles = (((from - again) / cycle).floor() + 1.0).max(0.0);
+        inside(again + cycles * cycle)
     }
 
     /// Seconds since `index` began, for what outlasts its normalized age. An
@@ -284,24 +339,7 @@ impl EffectTimes {
             return Some(time);
         }
         let event = *self.events.get(index)?;
-        let before: f32 = if self.parallel {
-            0.0
-        } else {
-            self.events
-                .iter()
-                .take(index)
-                .map(|event| event.length())
-                .sum()
-        };
-        let cycle: f32 = if self.parallel {
-            self.events
-                .iter()
-                .map(|event| event.length())
-                .fold(0.0, f32::max)
-        } else {
-            self.events.iter().map(|event| event.length()).sum()
-        };
-        Some((time.rem_euclid(cycle.max(ONE_TICK)) - before - event.delay).max(0.0))
+        Some((self.pass_time(time) - self.before(index) - event.delay).max(0.0))
     }
 
     /// Whether the event's age or its being on changes as time passes.

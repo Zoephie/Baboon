@@ -495,6 +495,12 @@ impl Gen3FlareAt {
         &self.scale_by
     }
 
+    /// Every attachment value its scale reads: the primary, and Reach's
+    /// secondary, which multiplies it and reads 0 when the frame lacks it.
+    pub(crate) fn scale_names(&self) -> [&str; 2] {
+        [&self.scale_by, &self.secondary_by]
+    }
+
     /// For a light's own flare, the light.
     pub(crate) fn light(&self) -> Option<&dyn FlareLight> {
         self.light.as_deref()

@@ -318,6 +318,23 @@ mod tests {
         build_frame(data, state, rect, 0.0, [0.0; 3], &[])
     }
 
+    /// A Halo 2 overshield shader draws only while `object_overshield_amount`
+    /// is above 0, so the object offers it as an input, and a slider.
+    #[test]
+    fn a_halo_2_overshield_material_offers_its_amount() {
+        let mut state = ModelPreviewState::loaded_with_shaders_for_test(
+            "objects\\elite.render_model",
+            &[(b"shad", "shaders\\overshield")],
+        );
+        let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
+        let overshield = super::super::gen3::pipeline::OVERSHIELD.to_owned();
+        assert!(!shader_input_names(data, 0).contains(&overshield));
+        let mut preview = (*data.preview).clone();
+        preview.materials[0].h2.shield = Some(Dx9Layer::Overshield);
+        data.preview = Arc::new(preview);
+        assert!(shader_input_names(data, 0).contains(&overshield));
+    }
+
     /// The Material Editor's hovered material lights the parts it draws,
     /// shown ones only; with nothing hovered, nothing is lit.
     #[test]

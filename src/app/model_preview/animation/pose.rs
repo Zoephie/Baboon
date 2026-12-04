@@ -35,7 +35,10 @@ impl PreviewNodeTransform {
                 transform.translation.y,
                 transform.translation.z,
             ],
-            scale: if transform.scale.is_finite() && transform.scale != 0.0 {
+            // A scale of 0 is real data: a clip hides a node (a magazine, a
+            // grenade) by scaling it to nothing, and the world pose carries
+            // that through its subtree. Only a non-finite scale is junk.
+            scale: if transform.scale.is_finite() {
                 transform.scale
             } else {
                 1.0

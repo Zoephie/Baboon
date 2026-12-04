@@ -284,12 +284,16 @@ impl H4EffectGl {
         }
     }
 
-    /// Put the texture units back as the other stages expect them.
+    /// Put the texture units and blending back as the other stages expect
+    /// them. An opaque material's `set_blend` turned blending off, and the
+    /// sprite run enables it only once, in `begin_sprites`; the shared draws
+    /// after this one set their blend function but never enable it again.
     pub(in crate::app::model_preview) unsafe fn end(&self, gl: &glow::Context) {
         unsafe {
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_BUFFER, None);
             gl.bind_texture(glow::TEXTURE_2D_ARRAY, None);
+            gl.enable(glow::BLEND);
             gl.blend_equation(glow::FUNC_ADD);
         }
     }

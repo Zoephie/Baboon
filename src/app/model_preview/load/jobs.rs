@@ -38,7 +38,7 @@ impl Baboon {
         let Some(state) = view.caches.model_previews.get(key) else {
             return false;
         };
-        if state.overlays_loaded || state.overlays_pending {
+        if state.overlays_loaded || state.overlays_pending.is_some() {
             return false;
         }
         let Some(Ok(data)) = state.data.as_ref() else {
@@ -70,7 +70,7 @@ impl Baboon {
             .model_previews
             .get_mut(key)
         {
-            state.overlays_pending = true;
+            state.overlays_pending = Some(geometry_id);
         }
 
         // Through `spawn_worker` like every preview worker: a panicking tag
@@ -276,8 +276,13 @@ impl Baboon {
         };
         // The in-flight marker is cleared before the staleness check, so a
         // result dropped for a generation bump still lets the overlays be
-        // asked for again rather than waited on for good.
-        state.overlays_pending = false;
+        // asked for again rather than waited on for good. A reply for other
+        // geometry leaves a newer load's request alone: clearing it would
+        // start a second build for that load while its first still runs, and
+        // both would merge.
+        if stale || state.overlays_pending == Some(geometry_id) {
+            state.overlays_pending = None;
+        }
         if stale {
             return true;
         }
@@ -288,6 +293,11 @@ impl Baboon {
             if data.geometry_id != geometry_id {
                 // The preview reloaded while this built; the reload re-armed
                 // the request, so a fresh build is already on its way.
+                return true;
+            }
+            // Merged once already: a second merge would draw every overlay
+            // face twice and count its notes twice.
+            if state.overlays_loaded {
                 return true;
             }
             state.overlays_loaded = true;
@@ -522,7 +532,7 @@ impl Baboon {
         // A fresh base load orphans any overlay, material, or animation work
         // keyed to the old geometry. Their request hooks re-arm after this
         // worker result is accepted.
-        state.overlays_pending = false;
+        state.overlays_pending = None;
         state.overlays_loaded = false;
         state.textures_pending = false;
         state.weapons_pending = false;
@@ -878,5 +888,56 @@ pub(in crate::app::model_preview) fn read_opened_tag(
         }
         Some(Err(error)) => Err(error),
         None => read_entry(source, entry).map_err(|error| error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::model_preview::{ModelPreviewLayer, RenderModelPreviewBatch};
+
+    /// A reply for geometry a reload replaced leaves the reload's own overlay
+    /// request in flight, and the current geometry's overlays merge once
+    /// however many replies carry its id.
+    #[test]
+    fn an_old_overlay_reply_neither_restarts_the_request_nor_merges_twice() {
+        let kit = crate::app::loose_fixture::LooseKit::new("overlay_replies", "halo3_mcc");
+        let mut app = crate::app::loose_fixture::app();
+        kit.install(&mut app);
+        let key = "objects\\crate.model".to_owned();
+        let active = app.model.active;
+        let (id, stamp) = {
+            let kit = &app.model.kits[active];
+            (kit.id, KitStamp { kit: kit.id, generation: kit.generation })
+        };
+        let state = ModelPreviewState::loaded_empty_for_test(&key);
+        let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+        let current = data.geometry_id;
+        app.views[id].caches.model_previews.insert(key.clone(), state);
+        app.views[id].caches.model_previews.get_mut(&key).unwrap().overlays_pending = Some(current);
+        // One triangle: a batch with no indices is skipped by the merge.
+        let overlay = || RenderModelPreview {
+            vertices: vec![Default::default(); 3],
+            indices: vec![0, 1, 2],
+            batches: vec![RenderModelPreviewBatch {
+                layer: ModelPreviewLayer::Collision,
+                index_count: 3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        app.handle_model_overlays_built(stamp, key.clone(), current.wrapping_add(1_000_000), Some(overlay()), None, Vec::new());
+        let state = &app.views[id].caches.model_previews[&key];
+        assert_eq!(state.overlays_pending, Some(current), "the old reply leaves the new request");
+        let batches = |app: &Baboon| {
+            let state = &app.views[id].caches.model_previews[&key];
+            let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+            data.preview.batches.len()
+        };
+        let before = batches(&app);
+        app.handle_model_overlays_built(stamp, key.clone(), current, Some(overlay()), None, Vec::new());
+        assert_eq!(batches(&app), before + 1);
+        app.handle_model_overlays_built(stamp, key.clone(), current, Some(overlay()), None, Vec::new());
+        assert_eq!(batches(&app), before + 1, "merged once");
     }
 }

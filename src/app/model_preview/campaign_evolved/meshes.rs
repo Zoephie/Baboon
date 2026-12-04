@@ -74,6 +74,10 @@ pub(super) fn resolve_ce_model_meshes(
     //    folder-scan heuristic (skeletal only) if that can't be found.
     let (meshes, render_path) = match cev_load_meshsync_regions(containers, &model_key) {
         Some(regions) => {
+            // The variants only pick what shows first; the geometry loaded is
+            // every permutation the mesh-sync data binds, so the picker's
+            // other permutations draw and an extraction carries them all.
+            needed.extend(meshsync_permutations(&regions));
             // `high_detail` decodes the full-resolution Nanite geometry (slow,
             // millions of tris); otherwise the coarse LOD fallback (fast).
             (
@@ -223,7 +227,8 @@ pub(super) fn cev_read_static_mesh(
     .map(Arc::new)
 }
 
-/// The default per-slot materials of a mesh package (its `MI_`/`M_` imports).
+/// The default per-slot materials of a mesh package (its `MI_`/`M_` imports),
+/// prefix-stripped as every path's material names are.
 pub(super) fn cev_read_default_materials(
     containers: &[MountedContainer],
     pkg: &str,
@@ -236,7 +241,15 @@ pub(super) fn cev_read_default_materials(
     else {
         return Vec::new();
     };
-    cev_default_materials(&hdr)
+    cev_mesh_materials(&hdr, &[])
+}
+
+/// A mesh package's per-slot material names with an instance's `overrides`
+/// applied, prefix-stripped: the one way every path (mesh-sync, MetaHuman
+/// heads, hair and helmets, the folder fallback) names a JMS material, so
+/// the same shader reads the same everywhere.
+pub(super) fn cev_mesh_materials(hdr: &FZenPackageHeader, overrides: &[(String, String)]) -> Vec<String> {
+    cev_effective_materials(&cev_default_materials(hdr), overrides)
 }
 
 /// Decode the authoritative region→permutation→mesh mapping for a model from
@@ -445,7 +458,7 @@ fn cev_default_materials(hdr: &FZenPackageHeader) -> Vec<String> {
 /// override binds by slot name, which equals the default material's name, so we
 /// replace the matching default in place (exact, order-preserving) — no reliance
 /// on decoding the mesh's slot array. Names are prefix-stripped for tool.exe.
-fn cev_effective_materials(
+pub(super) fn cev_effective_materials(
     default_materials: &[String],
     overrides: &[(String, String)],
 ) -> Vec<String> {
@@ -465,6 +478,25 @@ fn cev_effective_materials(
 /// `(region, permutation)` — skinned `SkeletalMesh`es plus rigid `StaticMesh`
 /// pieces (each with its `parent_bone`), including multi-mesh permutations
 /// (e.g. arms = anatomy skin + sleeve, or a vehicle body + dozens of parts).
+/// Every `(region, permutation)` the mesh-sync regions bind, lowercased as
+/// the variant entries are.
+pub(super) fn meshsync_permutations(
+    regions: &MeshSyncRegions,
+) -> std::collections::BTreeSet<(String, String)> {
+    regions
+        .regions
+        .iter()
+        .flat_map(|region| {
+            region.permutations.iter().map(move |permutation| {
+                (
+                    region.name.to_ascii_lowercase(),
+                    permutation.name.to_ascii_lowercase(),
+                )
+            })
+        })
+        .collect()
+}
+
 fn cev_collect_parts_from_regions(
     containers: &[MountedContainer],
     regions: &MeshSyncRegions,

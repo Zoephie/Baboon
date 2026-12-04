@@ -4,7 +4,7 @@
 
 use super::super::super::ui_kit::button_icons::{ButtonIcon, split_icon_dropdown_button};
 use super::super::super::ui_kit::style::{subtle_dark, text_dark};
-use super::super::snapshot::{LARGE_SNAPSHOT_BYTES, SnapshotPhase, snapshot_bytes, snapshot_size};
+use super::super::snapshot::{LARGE_SNAPSHOT_BYTES, SnapshotPhase, snapshot_bytes, snapshot_refusal, snapshot_size};
 use super::super::ModelPreviewState;
 use eframe::egui::{self, RichText, Ui};
 
@@ -46,7 +46,10 @@ pub(in crate::app::model_preview) fn draw_snapshot_controls(ui: &mut Ui, state: 
     {
         // A very large image asks first: it takes gigabytes on its way.
         let confirmed = matches!(state.snapshot, SnapshotPhase::Confirming(asked) if asked == size);
-        if snapshot_bytes(size) > LARGE_SNAPSHOT_BYTES && !confirmed {
+        if let Some(refusal) = snapshot_refusal(size) {
+            state.snapshot = SnapshotPhase::Idle;
+            state.snapshot_message = Some(refusal);
+        } else if snapshot_bytes(size) > LARGE_SNAPSHOT_BYTES && !confirmed {
             state.snapshot = SnapshotPhase::Confirming(size);
             state.snapshot_message = Some(format!(
                 "A {} × {} snapshot is {}: press the camera again to copy it",

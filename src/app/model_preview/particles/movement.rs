@@ -263,7 +263,11 @@ impl ParticleFlock {
             };
             let others = places.iter().enumerate().filter(|(index, _)| *index != at);
             let neighbors = others.filter_map(|(_, neighbor)| neighbor.as_ref());
-            let neighbor = neighbors.min_by(|a, b| distance_to(a).total_cmp(&distance_to(b)));
+            // Each neighbour's distance worked out once, not twice per comparison.
+            let neighbor = neighbors
+                .map(|neighbor| (distance_to(neighbor), neighbor))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, neighbor)| neighbor);
             let mut force = [0.0; 3];
             let mut add =
                 |amount: [f32; 3]| force = std::array::from_fn(|axis| force[axis] + amount[axis]);

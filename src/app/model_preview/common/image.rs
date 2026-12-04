@@ -66,7 +66,8 @@ impl ImageTexels {
             BitmapFormat::DxnSnorm
             | BitmapFormat::V8u8
             | BitmapFormat::Q8w8v8u8
-            | BitmapFormat::V16u16 => Self::Signed,
+            | BitmapFormat::V16u16
+            | BitmapFormat::Signedr16g16b16a16 => Self::Signed,
             _ if srgb_curve => Self::Srgb,
             _ => Self::Linear,
         }
@@ -94,24 +95,6 @@ impl ImageTexels {
             }
             _ => Self::Linear,
         }
-    }
-
-    /// `bitmap_format_is_default_srgb`, for a bitmap whose curve is unknown.
-    pub(crate) fn default_srgb(format: BitmapFormat) -> bool {
-        !matches!(
-            format,
-            BitmapFormat::SoftwareRgbfp32
-                | BitmapFormat::V8u8
-                | BitmapFormat::Abgrfp32
-                | BitmapFormat::Abgrfp16
-                | BitmapFormat::Q8w8v8u8
-                | BitmapFormat::A2r10g10b10
-                | BitmapFormat::A16b16g16r16
-                | BitmapFormat::V16u16
-                | BitmapFormat::Dxn
-                | BitmapFormat::DxnSnorm
-                | BitmapFormat::Ctx1
-        )
     }
 }
 

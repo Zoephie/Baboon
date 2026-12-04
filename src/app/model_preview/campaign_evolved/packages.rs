@@ -159,15 +159,7 @@ pub(super) fn cev_load_variant_meshes(
         else {
             continue;
         };
-        let mats = hdr
-            .imported_package_names
-            .iter()
-            .filter(|p| {
-                let b = p.rsplit('/').next().unwrap_or("");
-                b.starts_with("MI_") || b.starts_with("M_")
-            })
-            .map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
-            .collect();
+        let mats = super::meshes::cev_mesh_materials(&hdr, &[]);
         out.push((
             region.clone(),
             perm.clone(),

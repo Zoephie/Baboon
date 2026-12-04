@@ -143,7 +143,7 @@ pub(in crate::app::model_preview) fn read_gen3_bitmap(
                 return texels(format, curve.unwrap_or(0));
             }
             let srgb = if matches!(curve, None | Some(0)) {
-                ImageTexels::default_srgb(format)
+                format.is_default_srgb()
             } else {
                 matches!(curve, Some(1 | 5))
             };

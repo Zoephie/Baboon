@@ -108,18 +108,9 @@ impl Baboon {
         let Some(state) = view.caches.model_previews.get(key) else {
             return false;
         };
-        let Some(selected) = state.animation.selected else {
+        let Some(selected) = clip_awaiting_decode(&state.animation) else {
             return false;
         };
-        if state.animation.decoding.is_some()
-            || state
-                .animation
-                .pose
-                .as_ref()
-                .is_some_and(|pose| pose.animation_index == selected)
-        {
-            return false;
-        }
         let Some(Ok(data)) = state.data.as_ref() else {
             return false;
         };
@@ -353,6 +344,19 @@ impl Baboon {
         }
         false
     }
+}
+
+/// The picked clip, when it still wants a decode: none is running, none has
+/// landed for it, and its last decode did not fail. A failed clip waits for a
+/// new pick (which clears the error) or a reload (which resets playback);
+/// retrying it on the next frame would decode it again every frame, forever.
+pub(super) fn clip_awaiting_decode(playback: &PreviewAnimationPlayback) -> Option<usize> {
+    let selected = playback.selected?;
+    let decoded = playback
+        .pose
+        .as_ref()
+        .is_some_and(|pose| pose.animation_index == selected);
+    (playback.decoding.is_none() && !decoded && playback.error.is_none()).then_some(selected)
 }
 
 /// A decoded clip's playback: a clip carried through a reload resumes as it

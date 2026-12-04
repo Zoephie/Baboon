@@ -81,7 +81,15 @@ impl PoseGizmo {
 
     /// The handle under `pointer`: a plane square first, as they lie
     /// between the arrows, then the nearest arrow.
+    ///
+    /// A press on the joint's own dot is none of them, whatever lies there:
+    /// an arrow pointing near the eye is foreshortened until its hit area
+    /// covers the dot, and taking it would lock the drag almost along the
+    /// line of sight.
     pub(super) fn hit(&self, pointer: Pos2) -> Option<Lock> {
+        if pointer.distance(self.center) <= super::POSE_PICK_DISTANCE {
+            return None;
+        }
         if let Some(normal) =
             (0..3).find(|&normal| self.shown(normal) && inside(&self.squares[normal], pointer))
         {
@@ -381,6 +389,15 @@ mod tests {
             "the joint's own dot drags freely"
         );
         assert_eq!(gizmo.hit(Pos2::new(60.0, 160.0)), None);
+    }
+
+    /// An arrow pointing almost at the eye is a few points long, and its
+    /// hit area reaches the joint's dot; a press there still drags freely.
+    #[test]
+    fn a_foreshortened_arrow_does_not_take_the_joints_own_dot() {
+        let mut gizmo = gizmo();
+        gizmo.tips[1] = gizmo.center + Vec2::new(9.0, 2.0);
+        assert_eq!(gizmo.hit(gizmo.center + Vec2::new(1.0, 0.0)), None);
     }
 
     /// A plane seen edge on is neither drawn nor taken: its square has

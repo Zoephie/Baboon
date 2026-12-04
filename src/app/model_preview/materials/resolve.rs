@@ -72,11 +72,14 @@ pub(in crate::app::model_preview) fn resolve_caches(source: &TagSource) -> Resol
 /// failed.
 fn guarded_resolve(reader: &TagReader, material: &RenderModelPreviewMaterial, caches: &mut ResolveCaches) -> MaterialTextures {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolve_one_material(reader, material, caches)))
-        .unwrap_or_else(|_| {
-            MaterialTextures::failed(
-                "this shader crashed the reader — its tags likely use names \
-                 this build of blam-tags does not know",
-            )
+        .unwrap_or_else(|panic| {
+            // Any reader can crash here, not only on names this build does
+            // not know (a bad register in a material shader did), so the
+            // panic itself is what the note gives.
+            MaterialTextures::failed(format!(
+                "reading this shader crashed: {}",
+                crate::app::shell::worker::panic_detail(panic.as_ref())
+            ))
         })
 }
 

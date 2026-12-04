@@ -118,7 +118,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     }
     // A snapshot asked for: the frame on screen, which the last pass drew,
     // drawn before this pass's frame so nothing has moved on.
-    let snapshot = ask_snapshot(ui.ctx(), state);
+    let snapshot = ask_snapshot(ui.ctx(), state, frame.geometry_id, frame.textures_id);
     let shown = frame.clone();
     // Inspect mode: the face under the pointer, while nothing is held.
     let inspecting = !(state.pose.on && !data.preview.nodes.is_empty())
@@ -735,8 +735,22 @@ fn keep_snapshot_source(
 
 /// A snapshot asked for this pass, made into its request from the frame the
 /// last pass drew, at the snapshot's scale.
-fn ask_snapshot(ctx: &egui::Context, state: &mut ModelPreviewState) -> Option<Arc<super::snapshot::SnapshotRequest>> {
+///
+/// A source drawn from other geometry or textures than this pass's frame (a
+/// reload landed since) is the previous model's: the request waits a pass for
+/// this frame to become the source rather than copy what no longer shows.
+fn ask_snapshot(
+    ctx: &egui::Context,
+    state: &mut ModelPreviewState,
+    geometry_id: u64,
+    textures_id: u64,
+) -> Option<Arc<super::snapshot::SnapshotRequest>> {
     use super::snapshot::SnapshotPhase;
+    // Asked for in a pass egui discarded: its callback never ran, so it goes
+    // with this pass's too, or the phase would wait on it forever.
+    if let SnapshotPhase::Drawing(request) = &state.snapshot {
+        return (!request.painted()).then(|| Arc::clone(request));
+    }
     if !matches!(state.snapshot, SnapshotPhase::Asked) {
         return None;
     }
@@ -745,6 +759,10 @@ fn ask_snapshot(ctx: &egui::Context, state: &mut ModelPreviewState) -> Option<Ar
         state.snapshot_message = Some("The preview has drawn nothing to copy yet".to_owned());
         return None;
     };
+    if !source.shows(geometry_id, textures_id) {
+        ctx.request_repaint();
+        return None;
+    }
     let request = source.request(ctx, state.snapshot_scale);
     state.snapshot = SnapshotPhase::Drawing(Arc::clone(&request));
     ctx.request_repaint();
