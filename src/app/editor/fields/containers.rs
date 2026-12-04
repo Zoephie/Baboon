@@ -263,13 +263,13 @@ fn plan_rows<'t>(
 
 /// The function a struct holds when that is all it shows: one nested struct
 /// that is a function, beside nothing but markers and padding.
-fn lone_wrapped_function(tag_struct: TagStruct<'_>, struct_path: &str) -> Option<(FunctionView, String)> {
+fn lone_wrapped_function<'t>(tag_struct: TagStruct<'t>, struct_path: &str) -> Option<(StructFunction<'t>, String)> {
     let mut rows = tag_struct.fields_all().filter(shows_as_a_row);
     let field = rows.next()?;
     if rows.next().is_some() {
         return None;
     }
-    inline_mapping_function_from_struct(field.as_struct()?, &append_field_path_for(struct_path, &field))
+    struct_function(field.as_struct()?, &append_field_path_for(struct_path, &field))
 }
 
 /// Whether a field draws a row of its own: not a marker, padding, or the
@@ -309,17 +309,25 @@ fn draw_fields_with_docs_inner(
         .map(|docs| docs.entries_for_struct(tag_struct))
         .unwrap_or(&[]);
     let rows = plan_rows(tag_struct, entries, skip_field, selected);
-    draw_planned_rows(ui, rows, tag_struct, entries, names, depth, expert_mode, path_prefix, edit);
+    let context = StructRows { tag_struct, entries, names, depth, expert_mode, path_prefix };
+    draw_planned_rows(ui, rows, &context, edit);
     ui.spacing_mut().item_spacing.y = previous_row_gap;
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What every planned row of one struct is drawn against.
+struct StructRows<'a, 't> {
+    tag_struct: &'a TagStruct<'t>,
+    entries: &'a [DefEntry],
+    names: &'a TagNameIndex,
+    depth: usize,
+    expert_mode: bool,
+    path_prefix: &'a str,
+}
+
 fn draw_planned_rows(
-    ui: &mut Ui, rows: Vec<PlannedRow<'_>>, tag_struct: &TagStruct<'_>, entries: &[DefEntry],
-    names: &TagNameIndex, depth: usize, expert_mode: bool, path_prefix: &str,
-    edit: &mut FieldEditContext<'_>,
+    ui: &mut Ui, rows: Vec<PlannedRow<'_>>, context: &StructRows<'_, '_>, edit: &mut FieldEditContext<'_>,
 ) {
-    let parent_raw = tag_struct.raw();
+    let StructRows { entries, depth, path_prefix, .. } = *context;
     let reference_value_width = shared_tag_reference_value_width(ui, depth);
     for row in rows {
         match row {
@@ -356,28 +364,21 @@ fn draw_planned_rows(
                     default_open,
                     open_override,
                     bar_fill,
-                    |ui| {
-                        draw_planned_rows(
-                            ui, rows, tag_struct, entries, names, depth, expert_mode, path_prefix, edit,
-                        );
-                    },
+                    |ui| draw_planned_rows(ui, rows, context, edit),
                 );
             }
-            PlannedRow::Field(field, meta_override) => draw_planned_field(
-                ui, field, meta_override, tag_struct, parent_raw, names, depth,
-                expert_mode, path_prefix, edit, reference_value_width,
-            ),
+            PlannedRow::Field(field, meta_override) => {
+                draw_planned_field(ui, field, meta_override, context, reference_value_width, edit);
+            }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_planned_field(
     ui: &mut Ui, field: TagField<'_>, meta_override: Option<FieldDisplayMeta>,
-    tag_struct: &TagStruct<'_>, parent_raw: &[u8], names: &TagNameIndex, depth: usize,
-    expert_mode: bool, path_prefix: &str, edit: &mut FieldEditContext<'_>,
-    reference_value_width: f32,
+    context: &StructRows<'_, '_>, reference_value_width: f32, edit: &mut FieldEditContext<'_>,
 ) {
+    let StructRows { tag_struct, names, depth, expert_mode, path_prefix, .. } = *context;
     let field_path = append_field_path_for(path_prefix, &field);
     // A row wholly out of view stands in as the space it took last time.
     if let Some((height, trailing_gap)) = edit
@@ -413,7 +414,7 @@ fn draw_planned_field(
         ui,
         field,
         &field_path,
-        parent_raw,
+        tag_struct.raw(),
         names,
         depth,
         expert_mode,
@@ -637,78 +638,38 @@ pub(in crate::app) fn draw_field(
     }
 
     if let Some(nested) = field.as_struct() {
-        if let Some((function_view, data_path)) =
-            inline_mapping_function_from_struct(nested, field_path)
-        {
-            // A function in a struct of its own (an object's default
-            // function, a HUD animation's, a sound effect's) gets a group
-            // titled with its field and edits in place, as a particle
-            // property does.
-            if edits_inline(edit) {
-                let nested_default_open = edit.default_open(true);
-                let open_override = edit.resolve_open(&field_path, nested_default_open);
-                draw_foundation_group(
+        if !edits_inline(edit) {
+            // Halo 2 HUD functions keep their row under the section's own heading.
+            if let Some((function_view, data_path)) = inline_mapping_function_from_struct(nested, field_path) {
+                draw_foundation_inline_function_row(
                     ui,
-                    visible_container_title(field.name(), path_prefix),
-                    ("field_struct", strip_node_indices(&field_path)),
-                    depth + 1,
-                    nested_default_open,
-                    open_override,
-                    |ui| draw_inline_function_box(ui, function_view, &data_path, depth + 1, edit),
+                    inline_function_label(field.name(), path_prefix),
+                    function_view,
+                    depth,
+                    &data_path,
+                    edit,
                 );
                 return;
             }
-            draw_foundation_inline_function_row(
-                ui,
-                inline_function_label(field.name(), path_prefix),
-                function_view,
-                depth,
-                &data_path,
-                edit,
-            );
-            return;
-        }
-        // A struct that only wraps a function (a screen effect's distance
-        // falloff around its Mapping) is one group, under the outer name.
-        if edits_inline(edit)
-            && let Some((function_view, data_path)) = lone_wrapped_function(nested, &field_path)
+        } else if let Some((function, data_path)) =
+            struct_function(nested, field_path).or_else(|| lone_wrapped_function(nested, field_path))
         {
-            let nested_default_open = edit.default_open(true);
-            let open_override = edit.resolve_open(&field_path, nested_default_open);
-            draw_foundation_group(
-                ui,
-                visible_container_title(field.name(), path_prefix),
-                ("field_struct", strip_node_indices(&field_path)),
-                depth + 1,
-                nested_default_open,
-                open_override,
-                |ui| draw_inline_function_box(ui, function_view, &data_path, depth + 1, edit),
-            );
+            // A function in a struct of its own (an object's default function, a HUD
+            // animation's, a sound effect's), or in a struct that only wraps one (a screen
+            // effect's distance falloff around its Mapping): one group under the outer
+            // name, editing in place as a particle property does.
+            draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
+                if !draw_struct_function_box(ui, &function, &data_path, depth + 1, edit) {
+                    // Bytes that are not a function show as the fields they are.
+                    draw_struct_fields_inline(ui, nested, names, depth + 1, expert_mode, field_path, edit);
+                }
+            });
             return;
         }
-        if let Some(property) = variable_function_property(nested, &field_path) {
-            let nested_default_open = edit.default_open(true);
-            let open_override = edit.resolve_open(&field_path, nested_default_open);
-            draw_foundation_group(
-                ui,
-                visible_container_title(field.name(), path_prefix),
-                ("field_struct", strip_node_indices(&field_path)),
-                depth + 1,
-                nested_default_open,
-                open_override,
-                |ui| {
-                    draw_variable_function_property(
-                        ui,
-                        property,
-                        nested,
-                        names,
-                        depth + 1,
-                        expert_mode,
-                        &field_path,
-                        edit,
-                    )
-                },
-            );
+        if let Some(property) = variable_function_property(nested, field_path) {
+            draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
+                draw_variable_function_property(ui, property, names, depth + 1, expert_mode, field_path, edit);
+            });
             return;
         }
         // Guerilla lays out these HUD wrappers inline. Their unnamed and
@@ -723,32 +684,9 @@ pub(in crate::app) fn draw_field(
             draw_struct_fields_inline(ui, nested, names, depth, expert_mode, field_path, edit);
             return;
         }
-        // A struct is a single fixed sub-structure (not a paginated collection
-        // like a block/array), so show it expanded by default — matching
-        // Foundation/Guerilla. The user can still collapse it, and that choice
-        // persists (collapse state is keyed index-free; see `strip_node_indices`).
-
-        let nested_default_open = edit.default_open(true);
-        let open_override = edit.resolve_open(field_path, nested_default_open);
-        draw_foundation_group(
-            ui,
-            visible_container_title(field.name(), path_prefix),
-            ("field_struct", strip_node_indices(field_path)),
-            depth + 1,
-            nested_default_open,
-            open_override,
-            |ui| {
-                draw_struct_fields_inline(
-                    ui,
-                    nested,
-                    names,
-                    depth + 1,
-                    expert_mode,
-                    field_path,
-                    edit,
-                )
-            },
-        );
+        draw_field_struct_group(ui, &field, field_path, path_prefix, depth, edit, |ui, edit| {
+            draw_struct_fields_inline(ui, nested, names, depth + 1, expert_mode, field_path, edit);
+        });
     } else if let Some(block) = field.as_block() {
         draw_foundation_block(
             ui,
@@ -999,60 +937,99 @@ fn strip_index_suffix(segment: &str) -> &str {
     segment.split_once('[').map_or(segment, |(name, _)| name)
 }
 
+/// A struct field's own group: titled with the field, and open by default. A struct is a
+/// single fixed sub-structure (not a paginated collection like a block or array), so it
+/// shows expanded, as in Foundation and Guerilla. The user can still collapse it, and that
+/// choice persists: its open state is keyed without element indices (see
+/// `strip_node_indices`).
+fn draw_field_struct_group<'e>(
+    ui: &mut Ui,
+    field: &TagField<'_>,
+    field_path: &str,
+    path_prefix: &str,
+    depth: usize,
+    edit: &mut FieldEditContext<'e>,
+    body: impl FnOnce(&mut Ui, &mut FieldEditContext<'e>),
+) {
+    let default_open = edit.default_open(true);
+    let open_override = edit.resolve_open(field_path, default_open);
+    draw_foundation_group(
+        ui,
+        visible_container_title(field.name(), path_prefix),
+        ("field_struct", strip_node_indices(field_path)),
+        depth + 1,
+        default_open,
+        open_override,
+        |ui| body(ui, edit),
+    );
+}
+
+/// Where a struct keeps its function, found without parsing it: the parse waits until the
+/// row showing it is on screen (see `draw_struct_function_box`), as a function field's
+/// does (the audit's WP05a-03).
+pub(super) enum StructFunction<'t> {
+    /// A Halo 2 `mapping_function`'s `data` byte-block, read out. Always the H2 encoding.
+    Halo2(Vec<u8>),
+    /// An H3+ function blob, as its field holds it.
+    Blob(&'t [u8]),
+}
+
+impl StructFunction<'_> {
+    /// The bytes the function is stored as: what its row's height is keyed on.
+    pub(super) fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Halo2(bytes) => bytes,
+            Self::Blob(bytes) => bytes,
+        }
+    }
+
+    /// The function, or `None` when the bytes do not parse as one.
+    ///
+    /// Empty bytes (a new element) open as what creating a function gives, and nothing is
+    /// written unless it is edited. For Halo 2 that is a zeroed header, an identity: what
+    /// the engine grows the block to on its first edit. For a blob it is the editor's own
+    /// default rather than what the runtime would make of no bytes: `ensure_valid` repairs a
+    /// short blob to 32 *zeroes*, an identity clamped to 0..0, which is not what creating one
+    /// gives you. New elements are seeded at creation now; this is for tags an earlier build
+    /// wrote that way, and it keeps the two paths showing the same thing.
+    pub(super) fn parse(&self) -> Option<TagFunction> {
+        match self {
+            Self::Halo2(bytes) if bytes.is_empty() => {
+                Some(TagFunction::H2(H2Function::new(FunctionType::Identity)))
+            }
+            Self::Halo2(bytes) => h2_tag_function(bytes),
+            Self::Blob([]) => TagFunction::parse(&blam_tags::default_function_definition_bytes(
+                blam_tags::io::Endian::Le,
+            ))
+            .ok(),
+            Self::Blob(bytes) => TagFunction::parse(bytes).ok(),
+        }
+    }
+}
+
+/// The function a struct holds directly, and the write path of its bytes: a Halo 2
+/// `mapping_function`'s byte-block, or the first data field the definition says holds a
+/// function. Nothing is parsed.
+pub(super) fn struct_function<'t>(
+    tag_struct: TagStruct<'t>,
+    struct_path: &str,
+) -> Option<(StructFunction<'t>, String)> {
+    if let Some(bytes) = halo2_function_bytes_from_struct(tag_struct) {
+        return Some((StructFunction::Halo2(bytes), append_field_path(struct_path, "data")));
+    }
+    let field = tag_struct
+        .fields_all()
+        .find(|field| field.field_type() == TagFieldType::Data && field.is_function_data())?;
+    Some((StructFunction::Blob(field.as_data()?), append_field_path(struct_path, field.name())))
+}
+
+/// [`struct_function`], parsed: for the rows that need the function itself up front.
 pub(super) fn inline_mapping_function_from_struct(
     tag_struct: TagStruct<'_>,
     struct_path: &str,
 ) -> Option<(FunctionView, String)> {
-    // A Halo 2 `mapping_function` holds its function in a `data` byte-block,
-    // which is always the H2 encoding. An empty block (a new element) opens as
-    // what the engine grows it to on its first edit, a zeroed header: identity.
-    // Nothing is written unless the function is edited.
-    if let Some(bytes) = halo2_function_bytes_from_struct(tag_struct) {
-        let function = if bytes.is_empty() {
-            Some(TagFunction::H2(H2Function::new(FunctionType::Identity)))
-        } else {
-            h2_tag_function(&bytes)
-        };
-        if let Some(function) = function {
-            return Some((
-                FunctionView::from_function(function),
-                append_field_path(struct_path, "data"),
-            ));
-        }
-    }
-
-    for field in tag_struct.fields_all() {
-        if field.field_type() != TagFieldType::Data {
-            continue;
-        }
-        let data_path = append_field_path(struct_path, field.name());
-        if let Some(function) = field.as_function() {
-            return Some((FunctionView::from_function(function), data_path));
-        }
-        let bytes = field.as_data()?.to_vec();
-        if bytes.is_empty() {
-            // A function field with no bytes still gets the function editor,
-            // seeded with what a fresh one would hold. Falling through left a
-            // dead `data [0 bytes]` row that could not author the function it
-            // was standing in for. New elements are seeded at creation now, so
-            // this is for tags an earlier build already wrote that way.
-            //
-            // The seed is the editor's own default rather than what the runtime
-            // would make of these bytes: `ensure_valid` repairs a short blob to
-            // 32 *zeroes*, an identity clamped to 0..0, which is not what
-            // creating one gives you. Matching creation keeps the two paths
-            // showing the same thing. Nothing is written until the user edits.
-            if field.is_function_data()
-                && let Ok(function) = TagFunction::parse(
-                    &blam_tags::default_function_definition_bytes(blam_tags::io::Endian::Le),
-                )
-            {
-                return Some((FunctionView::from_function(function), data_path));
-            }
-            continue;
-        }
-    }
-    None
+    let (function, data_path) = struct_function(tag_struct, struct_path)?;
+    Some((FunctionView::from_function(function.parse()?), data_path))
 }
 
 pub(in crate::app) fn draw_foundation_group(
@@ -1129,6 +1106,13 @@ pub(in crate::app) const FOUNDATION_CONTAINER_RADIUS: f32 = 5.0;
 /// The gap between a container header's chevron and its title: the same
 /// as between the chevron and the header's left edge.
 pub(in crate::app) const HEADER_TITLE_GAP: f32 = 8.0;
+
+/// The middle of the chevron before a container title painted in `title`: where a test
+/// clicks to open or close it, since the title itself is only a label.
+#[cfg(test)]
+pub(in crate::app) fn header_chevron_center(title: egui::Rect) -> egui::Pos2 {
+    egui::pos2(title.left() - HEADER_TITLE_GAP - ICON_BUTTON_SIZE.x / 2.0, title.center().y)
+}
 
 fn foundation_header_rounding(joined_to_body: bool) -> egui::CornerRadius {
     if joined_to_body {
@@ -6253,6 +6237,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A field link opens the definition section holding its target, and leaves every other
+    /// section (and every section while nothing links or filters) to its own state.
+    #[test]
+    fn a_field_link_opens_the_section_holding_its_target() {
+        let link = |tag_key: &str| -> &'static FieldNav {
+            Box::leak(Box::new(FieldNav {
+                kit: KitId(0),
+                tag_key: tag_key.to_owned(),
+                field_path: "emitters#0[2]/particle lifespan#7".to_owned(),
+                block_indices: Vec::new(),
+                glow_until: 0.0,
+            }))
+        };
+        let holding = ["emitters#0[0]/particle starting count#6", "emitters#0[0]/particle lifespan#7"]
+            .map(str::to_owned);
+        let elsewhere = ["emitters#0[0]/emitter name#0".to_owned()];
+        with_test_edit_context(|edit| {
+            assert_eq!(edit.section_open(&holding, false), None, "nothing links or filters");
+            edit.field_nav = Some(link("test"));
+            assert_eq!(edit.section_open(&holding, false), Some(true), "its target is inside");
+            assert_eq!(edit.section_open(&elsewhere, false), None, "its target is not");
+            edit.field_nav = Some(link("another tag"));
+            assert_eq!(edit.section_open(&holding, false), None, "a link into another tag");
+        });
+    }
+
     /// A field navigation (reference jump, Find) selects the element holding
     /// its target in whatever pane draws the block. Panes are scoped `tile{N}`;
     /// the selection used to be written only under the pre-tiles `docked` /
@@ -6488,7 +6498,10 @@ mod tests {
         // The falloff struct holds only its Mapping: its function is lifted out.
         let falloff = effect.field_path("distance falloff").unwrap().as_struct().unwrap();
         let (_, data_path) = lone_wrapped_function(falloff, "screen effects[0]/distance falloff").unwrap();
-        assert!(data_path.starts_with("screen effects[0]/distance falloff/") && data_path.ends_with("/data"), "{data_path}");
+        assert!(
+            data_path.starts_with("screen effects[0]/distance falloff/") && data_path.ends_with("/data"),
+            "{data_path}"
+        );
         // A struct with fields of its own beside a function is not.
         assert!(lone_wrapped_function(effect, "screen effects[0]").is_none());
     }

@@ -2817,8 +2817,7 @@ mod tests {
                 .find(|(painted, _)| painted.trim() == title)
                 .map(|(_, rect)| *rect)
                 .unwrap_or_else(|| panic!("{title:?} is not painted: {:?}", self.painted));
-            let chevron = crate::app::editor::HEADER_TITLE_GAP + crate::app::ui_kit::ICON_BUTTON_SIZE.x / 2.0;
-            self.click_at(egui::pos2(rect.left() - chevron, rect.center().y))
+            self.click_at(crate::app::editor::header_chevron_center(rect))
         }
     }
 

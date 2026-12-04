@@ -156,27 +156,13 @@ fn foundation_master_type_combo(
                     .selectable_label(master == current, master_label(master))
                     .clicked()
                     && master != current
-                    && set_master_type_keeping_range(editor, master)
+                    && editor.set_master_type(master).is_ok()
                 {
                     changed = true;
                 }
             }
         });
     changed
-}
-
-/// Retype the function, keeping Range on. The engine drops the range on the
-/// way to Basic, but a ranged constant is valid: two values, with the range
-/// variable picking between them, as shipped particle properties use it.
-fn set_master_type_keeping_range(editor: &mut TagFunctionEditor, master: EngineMasterType) -> bool {
-    let ranged = editor.is_ranged();
-    if editor.set_master_type(master).is_err() {
-        return false;
-    }
-    if ranged && !editor.is_ranged() {
-        let _ = editor.set_ranged(true);
-    }
-    true
 }
 
 /// Which color graph types a field offers. Guerilla restricts them per field:
@@ -335,6 +321,7 @@ pub(in crate::app) fn draw_inline_mapping_function_editor(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_function_type_row(
     ui: &mut Ui,
     editor: &mut TagFunctionEditor,
@@ -1396,23 +1383,23 @@ fn transition_function_combo(
     changed
 }
 
-/// One of a property's variable dropdowns (Input, Range, Output Modifier and
-/// its input): the option names its tag's definition gives, borrowed for
-/// the frame, and the chosen index.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One of a property's variable fields (Input, Range, Output Modifier and its input): the
+/// option names its tag's definition gives, borrowed for the frame, the stored value, and
+/// the field's write path.
+#[derive(Clone, Debug)]
 pub(in crate::app) struct FunctionVariable<'a> {
     pub(in crate::app) options: Vec<&'a str>,
-    pub(in crate::app) current: i64,
+    /// The stored value, `None` when it names no option.
+    pub(in crate::app) current: Option<i64>,
+    pub(in crate::app) path: String,
 }
 
-impl FunctionVariable<'_> {
-    fn label(&self, index: i64) -> String {
-        let name = usize::try_from(index)
-            .ok()
-            .and_then(|index| self.options.get(index))
-            .map(|name| crate::app::editor::field_display_meta(name).label)
-            .unwrap_or_default();
-        if name.trim().is_empty() { "None".to_owned() } else { name.to_string() }
+impl<'a> FunctionVariable<'a> {
+    /// The chosen option's name as the editors show it and compare it, borrowed from the
+    /// definition's text, so reading it every frame copies nothing.
+    fn selected_name(&self) -> Option<std::borrow::Cow<'a, str>> {
+        let index = usize::try_from(self.current?).ok()?;
+        Some(blam_tags::option_display_name(self.options.get(index)?))
     }
 }
 
@@ -1420,7 +1407,7 @@ impl FunctionVariable<'_> {
 /// or tracer property's function. The function maps the Input variable; with
 /// Range on, the Range variable picks a point between its two curves (or
 /// values); the Output Modifier then adds or multiplies its own input.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(in crate::app) struct FunctionVariables<'a> {
     pub(in crate::app) input: FunctionVariable<'a>,
     pub(in crate::app) range: FunctionVariable<'a>,
@@ -1429,14 +1416,11 @@ pub(in crate::app) struct FunctionVariables<'a> {
 }
 
 impl FunctionVariables<'_> {
-    /// The chosen index of input, range, modifier and modifier input.
-    pub(in crate::app) fn choices(&self) -> [i64; 4] {
-        [self.input.current, self.range.current, self.modifier.current, self.modifier_input.current]
-    }
-
-    /// Whether the Output Modifier is Plus or Times (a blank one is None).
+    /// Whether the Output Modifier is Plus or Times, by option name (a blank one is none).
     pub(in crate::app) fn modifies_output(&self) -> bool {
-        self.modifier.label(self.modifier.current) != "None"
+        self.modifier
+            .selected_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("plus") || name.eq_ignore_ascii_case("times"))
     }
 }
 
@@ -1451,43 +1435,45 @@ pub(in crate::app) const VARIABLE_FUNCTION_WIDTH: f32 = VARIABLE_PANEL_WIDTH * 3
 /// The widest a basic value or swatch grows inside its panel.
 const VARIABLE_VALUE_WIDTH: f32 = 150.0;
 
+/// A variable's dropdown, through the enum rows' own combo. A pick is stored in the
+/// variable at once, so what it mutes follows this frame, and queued as the field's edit.
+/// `muted` says why the variable does nothing right now.
 fn variable_combo(
     ui: &mut Ui,
-    id: &str,
     variable: &mut FunctionVariable<'_>,
-    editable: bool,
     muted: Option<&str>,
-) -> bool {
-    let label = variable.label(variable.current);
+    edit: &mut FieldEditContext<'_>,
+) {
+    // What the closed dropdown reads: the option's label, "None" for a blank one, and
+    // "NONE" for a value that names no option, as an enum row shows it.
+    let name = variable.selected_name();
+    let label: &str = match name.as_deref() {
+        Some(label) if label.trim().is_empty() => "None",
+        Some(label) => label,
+        None => "NONE",
+    };
     let color = if muted.is_some() { subtle_dark() } else { text_dark() };
-    if !editable {
-        foundation_input_cell_colored(ui, &label, ui.available_width(), color, muted);
-        return false;
+    if !edit.editable {
+        foundation_input_cell_colored(ui, label, ui.available_width(), color, muted);
+        return;
     }
-    let text = RichText::new(label).color(color);
-    let mut selected = variable.current;
-    let response = crate::app::ui_kit::ValueComboBox::from_id_salt(("function_variable", id))
-        .selected_text(text)
-        .width(ui.available_width())
-        .truncate()
-        .show_ui(ui, |ui| {
-            for index in 0..variable.options.len() as i64 {
-                let option = &variable.options[index as usize];
-                if crate::app::editor::field_display_meta(option).advanced && index != selected {
-                    continue;
-                }
-                ui.selectable_value(&mut selected, index, variable.label(index));
-            }
-        })
-        .response;
+    let (picked, response) = crate::app::editor::fields::EnumCombo {
+        options: &variable.options,
+        current: variable.current,
+        path: &variable.path,
+        selected_label: label,
+        blank_option: "None",
+        color,
+        width: ui.available_width(),
+    }
+    .show(ui, edit);
     if let Some(why) = muted {
         response.on_hover_text(why);
     }
-    if selected != variable.current {
-        variable.current = selected;
-        return true;
+    if let Some(picked) = picked {
+        variable.current = Some(picked);
+        edit.pending.push(PendingFieldEdit { path: variable.path.clone(), input: picked.to_string() });
     }
-    false
 }
 
 fn variable_panel(
@@ -1588,20 +1574,21 @@ fn set_variable_function_ranged(editor: &mut TagFunctionEditor, ranged: bool) ->
 /// A property's function with the variables that feed it, laid out as one
 /// group: the type row, then Input | Range | Output panels holding the
 /// variables (and a basic function's values), then the graph for any other
-/// type. Returns whether the function and whether the variables changed.
-#[allow(clippy::too_many_arguments)]
+/// type. `view.color_types` is what the property offers: [`ColorTypeChoices::ColorsOnly`]
+/// for a colour property, [`ColorTypeChoices::Locked`] for a scalar one; a basic function
+/// is locked either way. A variable picked is queued as its field's edit; returns whether
+/// the function changed.
 pub(in crate::app) fn draw_variable_function_editor(
     ui: &mut Ui,
     view: &mut FunctionView,
     variables: &mut FunctionVariables<'_>,
-    color_property: bool,
-    editable: bool,
     selected_graph: &mut usize,
     selected_point: &mut usize,
     color_popup: &mut Option<MaterialColorPopup>,
-) -> (bool, bool) {
+    edit: &mut FieldEditContext<'_>,
+) -> bool {
+    let editable = edit.editable;
     let mut changed = false;
-    let mut variables_changed = false;
     let mut editor = TagFunctionEditor::from_function(view.function.clone());
     let graph_view_id = ui.scope_id().with("function_graph_view");
     let mut graph_view = ui
@@ -1609,7 +1596,7 @@ pub(in crate::app) fn draw_variable_function_editor(
         .unwrap_or_default();
     ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
     let basic = editor.master_type() == EngineMasterType::Basic;
-    let color_types = if color_property && !basic && editor.function().as_blob().is_some() {
+    let color_types = if view.color_types == ColorTypeChoices::ColorsOnly && !basic {
         ColorTypeChoices::ColorsOnly
     } else {
         ColorTypeChoices::Locked
@@ -1635,8 +1622,7 @@ pub(in crate::app) fn draw_variable_function_editor(
         let mut measure = |height: f32| tallest = tallest.max(height);
         measure(variable_panel(ui, 0, min_height, |ui| {
             panel_heading(ui, "Input");
-            variables_changed |=
-                variable_combo(ui, "input", &mut variables.input, editable, None);
+            variable_combo(ui, &mut variables.input, None, edit);
             if basic {
                 changed |= basic_value(ui, &mut editor, editable, false, color_popup);
             }
@@ -1657,28 +1643,20 @@ pub(in crate::app) fn draw_variable_function_editor(
                 ui.label(RichText::new("Range").strong().color(text_dark()));
             });
             let ranged = editor.is_ranged();
-            variables_changed |= variable_combo(
-                ui,
-                "range",
-                &mut variables.range,
-                editable,
-                (!ranged).then_some("Only used with Range on"),
-            );
+            variable_combo(ui, &mut variables.range, (!ranged).then_some("Only used with Range on"), edit);
             if basic && ranged {
                 changed |= basic_value(ui, &mut editor, editable, true, color_popup);
             }
         }));
         measure(variable_panel(ui, 2, min_height, |ui| {
             panel_heading(ui, "Output");
-            variables_changed |=
-                variable_combo(ui, "modifier", &mut variables.modifier, editable, None);
+            variable_combo(ui, &mut variables.modifier, None, edit);
             let modifies = variables.modifies_output();
-            variables_changed |= variable_combo(
+            variable_combo(
                 ui,
-                "modifier_input",
                 &mut variables.modifier_input,
-                editable,
                 (!modifies).then_some("Only used with Plus or Times"),
+                edit,
             );
         }));
     });
@@ -1719,7 +1697,7 @@ pub(in crate::app) fn draw_variable_function_editor(
     if changed {
         view.function = editor.into_function();
     }
-    (changed, variables_changed)
+    changed
 }
 
 #[cfg(test)]
@@ -1924,17 +1902,17 @@ mod tests {
         TagFunctionEditor::parse(&bytes).expect("constant function")
     }
 
-    fn variable<'a>(options: &[&'a str], current: i64) -> FunctionVariable<'a> {
-        FunctionVariable { options: options.to_vec(), current }
+    fn variable<'a>(options: &[&'a str], current: i64, path: &str) -> FunctionVariable<'a> {
+        FunctionVariable { options: options.to_vec(), current: Some(current), path: path.to_owned() }
     }
 
     fn particle_variables() -> FunctionVariables<'static> {
         let states = ["particle age", "system age", "particle random"];
         FunctionVariables {
-            input: variable(&states, 0),
-            range: variable(&states, 2),
-            modifier: variable(&[" ", "Plus", "Times"], 0),
-            modifier_input: variable(&states, 1),
+            input: variable(&states, 0, "input variable"),
+            range: variable(&states, 2, "range variable"),
+            modifier: variable(&[" ", "Plus", "Times"], 0, "output modifier"),
+            modifier_input: variable(&states, 1, "output modifier input"),
         }
     }
 
@@ -1945,7 +1923,10 @@ mod tests {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 1000.0))),
             ..Default::default()
         }, |ui| {
-            draw_variable_function_editor(ui, view, &mut variables, color, true, &mut 0, &mut 0, &mut None);
+            view.color_types = if color { ColorTypeChoices::ColorsOnly } else { ColorTypeChoices::Locked };
+            crate::app::editor::fields::with_test_edit_context(|edit| {
+                draw_variable_function_editor(ui, view, &mut variables, &mut 0, &mut 0, &mut None, edit);
+            });
         });
         frame();
         frame().shapes.iter().filter_map(|shape| match &shape.shape {
@@ -1985,15 +1966,18 @@ mod tests {
         assert!(has("Output") && has("None"), "{texts:?}");
     }
 
+    /// The engine keeps Range on through Basic (blam-tags #21): a ranged constant is two
+    /// values with the range variable picking between them, as shipped particle
+    /// properties use it, and the master type combo now relies on that alone.
     #[test]
     fn switching_to_basic_and_back_keeps_range() {
         let mut editor = constant_editor();
         editor.set_master_type(EngineMasterType::Curve).unwrap();
         editor.set_ranged(true).unwrap();
-        assert!(set_master_type_keeping_range(&mut editor, EngineMasterType::Basic));
+        editor.set_master_type(EngineMasterType::Basic).unwrap();
         assert_eq!(editor.master_type(), EngineMasterType::Basic);
         assert!(editor.is_ranged());
-        assert!(set_master_type_keeping_range(&mut editor, EngineMasterType::Curve));
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
         assert!(editor.is_ranged());
         assert_eq!(editor.graph_count(), 2);
     }
@@ -2013,8 +1997,12 @@ mod tests {
     fn modifier_variable_counts_only_for_plus_or_times() {
         let mut variables = particle_variables();
         assert!(!variables.modifies_output());
-        variables.modifier.current = 2;
+        variables.modifier.current = Some(2);
         assert!(variables.modifies_output());
+        variables.modifier.current = Some(1);
+        assert!(variables.modifies_output(), "Plus");
+        variables.modifier.current = None;
+        assert!(!variables.modifies_output(), "a value naming no option");
     }
 
     #[test]
