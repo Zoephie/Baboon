@@ -521,11 +521,10 @@ impl FindWalk<'_> {
             if field_plan.label_matches {
                 self.append(label_kind, &field_plan.label);
             }
-            if field_plan.is_documentation && field_plan.explanation_matches {
-                if let Some(body) = field.explanation() {
+            if field_plan.is_documentation && field_plan.explanation_matches
+                && let Some(body) = field.explanation() {
                     self.append(FindTargetKind::Documentation, body.trim_end());
                 }
-            }
         }
         let stop = if let Some(block) = field.as_block() {
             self.collect_elements(block.len(), |index| block.element(index), element, inner)
@@ -768,11 +767,10 @@ impl Baboon {
             self.search.find.run = None;
             self.search.find.jump_on_results = false;
         }
-        if let Some(context) = &self.search.find.string_context {
-            if let Some(latest) = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(context.kit, &context.tag_key))) {
+        if let Some(context) = &self.search.find.string_context
+            && let Some(latest) = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(context.kit, &context.tag_key))) {
                 self.search.find.string_context = Some(latest);
             }
-        }
         if self.search.find.open && self.search.find.replace_mode {
             if self.search.find.replace_pending.is_some() {
                 self.step_replace_find(ctx);
@@ -1371,15 +1369,14 @@ impl Baboon {
     /// Select a Find result's tag and navigate immediately or after its load completes.
     pub(in crate::app) fn activate_find_occurrence(&mut self, ctx: &egui::Context, hit: FindOccurrence) {
         if hit.kind.string_row().is_some() {
-            if let Some(context) = self.search.find.string_context.clone() {
-                if context.kit == self.model.active_kit_id() {
+            if let Some(context) = self.search.find.string_context.clone()
+                && context.kit == self.model.active_kit_id() {
                     if self.model.kits[self.model.active].selected_key.as_deref() != Some(hit.tag_key.as_str()) {
                         self.select_entry(hit.tag_key.clone(), ctx.clone());
                     }
                     ctx.data_mut(|data| data.insert_temp(string_find_jump_id(&context.scope, &hit.tag_key), hit));
                     self.publish_find_snapshot(ctx);
                 }
-            }
             return;
         }
         if self.model.kits[self.model.active].selected_key.as_deref() != Some(hit.tag_key.as_str()) {

@@ -98,7 +98,7 @@ impl Baboon {
         let existing_reverse_dependencies = self
             .model.source()
             .and_then(|source| source.reverse_dependencies.clone());
-        let game = self.model.source().and_then(|source| source.game.clone());
+        let game = self.model.source().and_then(|source| source.game);
         // Routed back to the kit the refactor was started in, not
         // whichever one is focused when it lands.
         let stamp = self.model.kit_stamp();
@@ -502,7 +502,7 @@ impl Baboon {
         job_label: &str,
     ) {
         let names = self.model.names().clone();
-        let game = self.model.source().and_then(|source| source.game.clone());
+        let game = self.model.source().and_then(|source| source.game);
         let all_entries = self
             .model.source()
             .map(|source| source.all_entries.clone())
@@ -1433,7 +1433,7 @@ pub(in crate::app) fn copy_folder_recursive_progress(
                 )
             })?;
             copied += 1;
-            if copied == 1 || copied % 25 == 0 || copied == file_total {
+            if copied == 1 || copied.is_multiple_of(25) || copied == file_total {
                 let progress = if file_total == 0 {
                     None
                 } else {
@@ -1565,7 +1565,7 @@ pub(in crate::app) fn affected_move_rewrite_entries(
         affected.extend(all_entries.iter().filter(|entry|
             !old_keys.contains(entry.key.as_str()) && !index.contains_tag(&entry.key)
         ).map(|entry| entry.key.clone()));
-        for ((group_tag, old_ref), _) in rewrites {
+        for (group_tag, old_ref) in rewrites.keys() {
             for dependent_key in index.dependents_for(*group_tag, old_ref) {
                 if !old_keys.contains(dependent_key.as_str()) {
                     affected.insert(dependent_key.clone());
@@ -2290,10 +2290,7 @@ mod tests {
         assert!(!source.all_entries.iter().any(|entry| entry.key == old_key));
         let index = source.reverse_dependencies.as_ref().expect("the index survives");
         let mut dependents = index
-            .dependents_for(group_tag("halo3_mcc", "render_model"), "objects\\props\\crate_renamed")
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>();
+            .dependents_for(group_tag("halo3_mcc", "render_model"), "objects\\props\\crate_renamed").to_vec();
         dependents.sort();
         let mut expected = vec![kit.key(MODEL), kit.key(USER)];
         expected.sort();
@@ -2495,7 +2492,7 @@ mod tests {
         let key = kit.key(MODEL);
         fs::remove_file(kit.path(MODEL)).unwrap();
         refresh_reverse_dependency_index_after_refactor(&mut index, &kit.source().source,
-            false, &[], &[], &[key.clone()], &entries);
+            false, &[], &[], std::slice::from_ref(&key), &entries);
         assert!(!index.contains_tag(&key), "failed reads must be retried rather than recorded as current");
     }
 

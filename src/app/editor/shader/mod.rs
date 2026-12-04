@@ -967,7 +967,7 @@ mod tests {
                 ..
             } = self;
             let (game, locked) = (*game, *locked);
-            let output = crate::app::run_ui_test(&ctx, input, |ui| {
+            let output = crate::app::run_ui_test(ctx, input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let mut sinks = EditSinks::default();
                     let mut edit = FieldEditContext::read_only(&mut sinks, "test", TAG_KEY);
@@ -2370,7 +2370,7 @@ mod tests {
         let Some(mut grid) = h4_material_grid() else { return };
         grid.click_at(rightmost_on_row(&grid, "Diffuse Intensity", "Override Default").center());
         grid.apply();
-        grid.click(&"1.0".to_owned(), 0);
+        grid.click("1.0", 0);
         grid.type_text("0.25");
         grid.apply();
         let parameters = material_parameters(&grid);
@@ -2479,7 +2479,8 @@ mod tests {
     #[test]
     fn halo_2_anniversary_materials_take_the_grid() {
         use crate::app::loose_fixture::{definition, group_tag, set_reference};
-        for (game, game_id) in [("halo2amp_mcc", Some(GameId::Halo2Amp))] {
+        {
+            let (game, game_id) = ("halo2amp_mcc", Some(GameId::Halo2Amp));
             let root = crate::core::test_kits::unique_temp_dir(&format!("material-grid-{game}"));
             let write = |rel: &str, group: &str, edit: &dyn Fn(&mut TagFile)| {
                 let mut tag = TagFile::new(definition(game, group)).unwrap_or_else(|error| panic!("{game} {group}: {error}"));

@@ -869,7 +869,7 @@ mod tests {
             std::fs::write(path, b"bitmap").unwrap();
             set_time(path, 1_000_000);
         }
-        let key = |path: &Path| file_entry_key(&path);
+        let key = |path: &Path| file_entry_key(path);
         let mut cache = ThumbnailCache::default();
         for listed in [
             key(&same),

@@ -1104,7 +1104,7 @@ mod tests {
         let mut frame = |ctx: &egui::Context| {
             let started = std::time::Instant::now();
             let _ = crate::app::run_ui_test(
-                &ctx,
+                ctx,
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,

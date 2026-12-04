@@ -1879,7 +1879,7 @@ mod tests {
     ) {
         events.insert(0, egui::Event::ModifiersChanged(modifiers));
         let _ = crate::app::run_ui_test(
-            &ctx,
+            ctx,
             egui::RawInput {
                 events,
                 screen_rect: Some(egui::Rect::from_min_size(

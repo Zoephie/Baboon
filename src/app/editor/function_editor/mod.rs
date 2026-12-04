@@ -46,8 +46,8 @@ pub(in crate::app) fn push_function_edit(
             _ => {}
         }
     }
-    if view.output_index != prev.output_index && !paths.parameter_type.is_empty() {
-        if let Some(index) = view.output_index {
+    if view.output_index != prev.output_index && !paths.parameter_type.is_empty()
+        && let Some(index) = view.output_index {
             // Write the schema name (resolved by parse_enum_value) rather than
             // a raw integer, so the edit doesn't depend on wire-value order.
             let input = OUTPUT_TYPE_OPTIONS
@@ -60,7 +60,6 @@ pub(in crate::app) fn push_function_edit(
                 input,
             });
         }
-    }
     if view.input_name != prev.input_name && !paths.input_name.is_empty() {
         edits.push(PendingFieldEdit {
             path: paths.input_name.clone(),

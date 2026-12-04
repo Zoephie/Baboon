@@ -851,15 +851,14 @@ fn detect_import_game(
             }
         }
     }
-    if let Some((_, game)) = best {
-        if CONVERSION_PROFILES.contains(&game) {
+    if let Some((_, game)) = best
+        && CONVERSION_PROFILES.contains(&game) {
             return Some((
                 game.to_owned(),
                 format!("Inside the configured {game} editing kit"),
                 true,
             ));
         }
-    }
 
     let sample = sample?;
     let bytes = fs::read(sample).ok()?;

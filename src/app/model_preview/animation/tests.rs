@@ -413,9 +413,9 @@ fn a_node_missing_from_the_pose_stays_at_bind() {
     assert!(
         (rows[3][0] - 1.0).abs() < 1e-4,
         "child rotation row: {:?}",
-        &rows[3]
+        rows[3]
     );
-    assert!(rows[3][3].abs() < 1e-4, "child translation: {:?}", &rows[3]);
+    assert!(rows[3][3].abs() < 1e-4, "child translation: {:?}", rows[3]);
 }
 
 /// Point `BABOON_REACH_KIT` at a Reach kit's `tags` folder to prove big

@@ -1393,10 +1393,8 @@ mod tests {
     /// closest match and the only donor a binding can be carried through.
     #[test]
     fn a_shipped_group_donates_its_own_wrapper() {
-        let entries = vec![
-            container_entry(0, "objects/vehicles/warthog/warthog", "collision_model"),
-            container_entry(0, "objects/characters/elite/elite", "biped"),
-        ];
+        let entries = [container_entry(0, "objects/vehicles/warthog/warthog", "collision_model"),
+            container_entry(0, "objects/characters/elite/elite", "biped")];
         let (container, rel) = pick_container_template(entries.iter(), group_tag_of("biped"))
             .expect("biped is mounted, so it donates its own");
         assert_eq!(container, 0);
@@ -1412,10 +1410,8 @@ mod tests {
     /// asserted: no donor is found, and the group is still creatable.
     #[test]
     fn a_group_the_game_ships_no_tag_of_is_derived_rather_than_donated() {
-        let entries = vec![
-            container_entry(0, "objects/characters/elite/elite", "biped"),
-            container_entry(1, "objects/vehicles/warthog/warthog", "collision_model"),
-        ];
+        let entries = [container_entry(0, "objects/characters/elite/elite", "biped"),
+            container_entry(1, "objects/vehicles/warthog/warthog", "collision_model")];
         let donor = pick_container_template(entries.iter(), group_tag_of("cinematic_scene"));
         assert!(
             donor.is_none(),
@@ -1455,7 +1451,7 @@ mod tests {
     /// a different property under the destination's.
     #[test]
     fn a_donor_of_another_group_is_never_offered() {
-        let entries = vec![container_entry(
+        let entries = [container_entry(
             0,
             "objects/characters/elite/elite",
             "biped",
@@ -1467,7 +1463,7 @@ mod tests {
         // Nor is a bare one. `collision_model` carries no properties of its own, so
         // `blam-tags` would accept it as a donor — the reason it is refused is the
         // destination, not the donor.
-        let bare = vec![container_entry(
+        let bare = [container_entry(
             0,
             "objects/vehicles/warthog/warthog",
             "collision_model",
@@ -1482,7 +1478,7 @@ mod tests {
     /// the session has no `.uasset` in any pak to read.
     #[test]
     fn an_unsaved_tag_is_not_a_donor() {
-        let entries = vec![TagEntry {
+        let entries = [TagEntry {
             key: "newtag:/Game/Tags/test/probe-collision_model".into(),
             display_path: "test/probe.collision_model".into(),
             group_tag: group_tag_of("collision_model"),

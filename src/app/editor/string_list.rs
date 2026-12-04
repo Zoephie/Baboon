@@ -1157,7 +1157,7 @@ fn draw_table_contents(
                     }
                     if !editing_group && !group.is_ungrouped() { context_menu(&response, |ui| {
                         if let Some(target) = ui.data(|data|data.get_temp::<GroupMenuTarget>(response.id.with("group menu target"))) {
-                            draw_group_menu(ui,cache,&target,&syntax,editable,edit,view,actions);
+                            draw_group_menu(ui,cache,&target,syntax,editable,edit,view,actions);
                         }
                     }); }
                     if reorder && let Some(drop) = string_drop_target(&ctx, &response,
@@ -1477,7 +1477,7 @@ fn draw_table_contents(
         painter.vline(x, top.y..=add_row_rect.map_or(ui.min_rect().bottom(), |rect| rect.top()), separator_stroke);
     }
     if let Some((index, modifiers)) = clicked {
-        select(view, &visible, index, modifiers);
+        select(view, visible, index, modifiers);
     }
     if let Some(StringDrop {indices:from,before,whole_group,copy,target_group}) = drop_move {
         if edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) {
@@ -2063,7 +2063,7 @@ fn valid_id(id: &str) -> bool {
 
 /// What is wrong with `id` as string `index`'s id, if anything.
 fn id_problem(list: &StringList, index: usize, id: &str) -> Option<String> {
-    if list.storage == Storage::HudMessages { if let Err(error) = strings::validate_hud_name(id) { return Some(error); } }
+    if list.storage == Storage::HudMessages && let Err(error) = strings::validate_hud_name(id) { return Some(error); }
     if !valid_id(id) {
         return Some("An id can't be empty, or start or end with a space.".to_owned());
     }

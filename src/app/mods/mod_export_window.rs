@@ -624,7 +624,7 @@ impl Dialog for ModExportDialog {
             .unwrap_or(&*NO_NAMES);
         let game = kit_index
             .and_then(|index| cx.model.kits[index].source.as_ref())
-            .and_then(|source| source.game.clone());
+            .and_then(|source| source.game);
         let definitions_root = kit_index
             .and_then(|index| cx.model.kits[index].source.as_ref())
             .and_then(|source| match &source.source {
@@ -1020,11 +1020,10 @@ impl Dialog for ModExportDialog {
             {
                 row.include = !row.include;
             }
-            if let Some(identity) = expand_toggled.as_ref() {
-                if !dialog.expanded.remove(identity) {
+            if let Some(identity) = expand_toggled.as_ref()
+                && !dialog.expanded.remove(identity) {
                     dialog.expanded.insert(identity.clone());
                 }
-            }
             if let Some(height) = measured_controls {
                 // The tallest seen, not the latest. The overwrite warning comes
                 // and goes as the name is typed, and a reserve that tracked it

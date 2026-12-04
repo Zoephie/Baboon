@@ -110,7 +110,7 @@ fn github_desktop_launcher() -> Option<GitHubDesktopLauncher> {
                 arguments: vec!["-a", "GitHub Desktop"],
             });
         }
-        return std::env::var_os("PATH")
+        std::env::var_os("PATH")
             .into_iter()
             .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
             .map(|directory| directory.join("github"))
@@ -118,7 +118,7 @@ fn github_desktop_launcher() -> Option<GitHubDesktopLauncher> {
             .map(|program| GitHubDesktopLauncher {
                 program,
                 arguments: Vec::new(),
-            });
+            })
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
@@ -948,7 +948,7 @@ impl Baboon {
                 }
             }
             GitReviewAction::OpenGitHubDesktop => {
-                let launcher = recheck_cached(&ctx, "github_desktop_launcher", github_desktop_launcher);
+                let launcher = recheck_cached(ctx, "github_desktop_launcher", github_desktop_launcher);
                 if let (Some(launcher), Some(repo)) = (launcher.as_ref(), repo.as_ref()) {
                     self.model.status = match launcher.open(repo) {
                         Ok(()) => format!("Opening {} in GitHub Desktop", repo.display()),
@@ -957,16 +957,16 @@ impl Baboon {
                 }
             }
             GitReviewAction::Refresh => {
-                self.run_git_review_job(kit_index, GitReviewJob::Refresh, &ctx);
+                self.run_git_review_job(kit_index, GitReviewJob::Refresh, ctx);
             }
             GitReviewAction::SelectRevision(selection) => {
-                self.run_git_review_job(kit_index, GitReviewJob::SelectRevision(selection), &ctx);
+                self.run_git_review_job(kit_index, GitReviewJob::SelectRevision(selection), ctx);
             }
             GitReviewAction::SelectFile(path) => {
-                self.run_git_review_job(kit_index, GitReviewJob::SelectFile(path), &ctx);
+                self.run_git_review_job(kit_index, GitReviewJob::SelectFile(path), ctx);
             }
             GitReviewAction::OpenFile(path) => {
-                self.open_git_review_file(kit_index, &path, &ctx);
+                self.open_git_review_file(kit_index, &path, ctx);
             }
         }
     }
@@ -1043,7 +1043,7 @@ mod tests {
     fn changed_tags_header_uses_selected_revision_title() {
         let commit = commit();
         assert_eq!(
-            selected_revision_title(&GitReviewSelection::Local, &[commit.clone()]),
+            selected_revision_title(&GitReviewSelection::Local, std::slice::from_ref(&commit)),
             "Local Changes"
         );
         assert_eq!(

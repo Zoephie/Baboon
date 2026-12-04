@@ -255,7 +255,7 @@ impl Baboon {
         let source_kind = self.model.source().map(|source| source.source.clone());
         match source_kind {
             Some(TagSource::LooseFolder { root, .. }) => {
-                let game = self.model.source().and_then(|source| source.game.clone());
+                let game = self.model.source().and_then(|source| source.game);
                 let selected_language = self.audio.language.clone();
                 let shared_fmod_banks = matches!(
                     game,
@@ -867,6 +867,14 @@ pub(in crate::app) fn container_dump_entries<'a>(
         .collect()
 }
 
+impl Model {
+    pub(in crate::app) fn export_context(&self, key: &str) -> Option<(TagSource, TagEntry)> {
+        let source = self.source()?.source.clone();
+        let entry = self.entry_for_key(key)?.clone();
+        Some((source, entry))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! Right-click → Extract tags to folder, on a Campaign Evolved container.
@@ -1085,13 +1093,5 @@ mod tests {
                 "objects/vehicles/ghost/ghost.bitmap",
             ],
         );
-    }
-}
-
-impl Model {
-    pub(in crate::app) fn export_context(&self, key: &str) -> Option<(TagSource, TagEntry)> {
-        let source = self.source()?.source.clone();
-        let entry = self.entry_for_key(key)?.clone();
-        Some((source, entry))
     }
 }

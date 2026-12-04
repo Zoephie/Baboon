@@ -400,8 +400,8 @@ pub(super) fn cev_add_metahuman_head(
     // Helmet/hat: `SM_*` are hats authored world-aligned at the MetaHuman head
     // socket (anchored to the face rig's `head` bone); `SK_*` are world-space
     // skeletal helmets. Emit to the `helmet` region on the classic head node.
-    if let Some(hrow) = tables.helmets.get(&key) {
-        if let Some((pkg, asset)) = &hrow.mesh {
+    if let Some(hrow) = tables.helmets.get(&key)
+        && let Some((pkg, asset)) = &hrow.mesh {
             let helmet_perms = perms_for("helmet");
             if hrow.skeletal {
                 let mesh = cev_read_skeletal_mesh(mount, pkg)
@@ -422,10 +422,8 @@ pub(super) fn cev_add_metahuman_head(
                         ));
                     }
                 }
-            } else if let Some(mesh) =
-                cev_read_static_mesh(mount, pkg, high_detail, &mut out.skipped)
+            } else if let Ok(mesh) = cev_read_static_mesh(mount, pkg, high_detail, &mut out.skipped)
                     .map_err(|error| out.skipped.push(error))
-                    .ok()
             {
                 let mats = cev_read_default_materials(mount, pkg);
                 for perm in &helmet_perms {
@@ -442,7 +440,6 @@ pub(super) fn cev_add_metahuman_head(
                 }
             }
         }
-    }
 }
 
 /// The MetaHuman face rig's `head` bone world position (UE cm) — the anchor a

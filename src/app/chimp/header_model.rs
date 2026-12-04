@@ -106,7 +106,7 @@ impl ChimpNameUsage {
     fn record(&mut self, site: impl Into<String>) {
         self.count += 1;
         let site = site.into();
-        if self.sites.len() < 8 && !self.sites.iter().any(|existing| *existing == site) {
+        if self.sites.len() < 8 && !self.sites.contains(&site) {
             self.sites.push(site);
         }
     }
@@ -1067,7 +1067,7 @@ mod tests {
             .unwrap()
             .iter()
             .position(|slot| {
-                slot == &target(&class.0.rsplit('/').next().unwrap().to_owned())
+                slot == &target(class.0.rsplit('/').next().unwrap())
             })
             .expect("the class pair is still one of the slots");
         let error = apply_chimp_import_slot(&mut document, position, ImportSlot::Null).unwrap_err();

@@ -89,15 +89,14 @@ pub(in crate::app::model_preview) fn draw_decorator_cards(
     }) {
         layout.light = default.light;
     }
-    if set.shader.is_some_and(|shader| shader.moves()) {
-        if setup_section(ui, "Wind", layout.sway != default.sway, |ui, part| {
+    if set.shader.is_some_and(|shader| shader.moves())
+        && setup_section(ui, "Wind", layout.sway != default.sway, |ui, part| {
             if part == BoxPart::Body {
                 draw_wind_rows(ui, set, layout);
             }
         }) {
             layout.sway = default.sway;
         }
-    }
 }
 
 /// Whether the game's fade with distance draws, and over what distances.

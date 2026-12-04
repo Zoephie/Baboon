@@ -407,7 +407,7 @@ pub(crate) fn apply_function_data_ops(
 
 fn catch_edit_unwind<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-        .map_err(|panic| panic_message(panic))?
+        .map_err(panic_message)?
 }
 
 fn panic_message(panic: Box<dyn std::any::Any + Send>) -> String {
@@ -2532,14 +2532,13 @@ mod tests {
                 if let Some(found) = first_real_field_path(nested, depth + 1, &path) {
                     return Some(found);
                 }
-            } else if let Some(block) = field.as_block() {
-                if let Some(element) = block.element(0) {
+            } else if let Some(block) = field.as_block()
+                && let Some(element) = block.element(0) {
                     let element_path = format!("{path}[0]");
                     if let Some(found) = first_real_field_path(element, depth + 1, &element_path) {
                         return Some(found);
                     }
                 }
-            }
         }
         None
     }

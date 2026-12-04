@@ -715,11 +715,9 @@ impl FilterCache {
         crate::app::shell::worker::spawn_background("browser search", move || {
             if let Some(result) =
                 run_browser_search(&request, &snapshot, &keywords, known_folders, &cancel)
-            {
-                if sender.send(result).is_ok() {
+                && sender.send(result).is_ok() {
                     ctx.request_repaint();
                 }
-            }
         });
     }
 
@@ -821,8 +819,7 @@ fn run_browser_search(
     if (request.scope.folders || folder_keywords_count)
         && !request.groups
         && !request.query.trim().is_empty()
-    {
-        if let Some(root) = &request.root {
+        && let Some(root) = &request.root {
             let paths = match known_folders {
                 Some(paths) => paths,
                 None => {
@@ -834,11 +831,10 @@ fn run_browser_search(
                         if cancelled() {
                             return None;
                         }
-                        if item.file_type().is_dir() {
-                            if let Ok(path) = item.path().strip_prefix(root) {
+                        if item.file_type().is_dir()
+                            && let Ok(path) = item.path().strip_prefix(root) {
                                 paths.push(tag_path::relative_tag_path(path));
                             }
-                        }
                     }
                     Arc::new(paths)
                 }
@@ -871,7 +867,6 @@ fn run_browser_search(
             }
             folders = Some(paths);
         }
-    }
     if cancelled() {
         return None;
     }

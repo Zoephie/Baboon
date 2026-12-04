@@ -366,14 +366,13 @@ impl Baboon {
             draw_folder_refactor_lock(ctx, self.tag_ops.folder_refactor.as_ref(), control.as_deref());
         }
         let phase = self.tag_ops.folder_refactor.as_ref().map(|progress| progress.phase.as_str());
-        if let Some(merge) = &mut self.tag_ops.folder_merge {
-            if reviewing {
+        if let Some(merge) = &mut self.tag_ops.folder_merge
+            && reviewing {
                 crate::app::tag_ops::folder_merge_review::draw(ctx, merge, phase);
                 if merge.items_preview.is_some() {
                     ctx.request_repaint_after(PROGRESS_REPAINT);
                 }
             }
-        }
         end_wheel_gesture(ctx);
     }
 
@@ -1051,7 +1050,7 @@ pub(in crate::app) mod tests {
     ) -> std::time::Duration {
         let started = std::time::Instant::now();
         let _ = crate::app::run_ui_test(
-            &ctx,
+            ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1072,7 +1071,7 @@ pub(in crate::app) mod tests {
     fn painted(ctx: &egui::Context, lines: &[TerminalLineEntry], bottom: bool) -> Vec<String> {
         LINES_BUILT.with(|built| built.set(0));
         let output = crate::app::run_ui_test(
-            &ctx,
+            ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -1113,7 +1112,12 @@ pub(in crate::app) mod tests {
         // Scrolling animates over frames; land in one.
         ctx.global_style_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
         painted(&ctx, &lines, true);
-        let bottom = (0..3).map(|_| painted(&ctx, &lines, false)).last().unwrap();
+        // Three frames, each painted (`.map(..).last()` style shortcuts can skip
+        // the side effects of all but the last).
+        let mut bottom = Vec::new();
+        for _ in 0..3 {
+            bottom = painted(&ctx, &lines, false);
+        }
         assert!(starts(&bottom, "19999: "), "the last line is in view");
         assert!(!starts(&bottom, "0: "));
         let built = LINES_BUILT.with(std::cell::Cell::get);

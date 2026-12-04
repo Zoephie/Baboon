@@ -237,7 +237,7 @@ impl Baboon {
                 // The referrer is already loaded (it was walked for its
                 // occurrences), so focus it and go straight to the field.
                 self.select_entry(key.clone(), ctx.clone());
-                self.navigate_to_field(&ctx, &key, &field_path);
+                self.navigate_to_field(ctx, &key, &field_path);
             }
             QueryResultAction::Open { key, ref_target } => {
                 // For a "References to X" result, queue a jump to the exact
@@ -422,6 +422,29 @@ pub(in crate::app) fn fixed_height_row<R>(ui: &mut Ui, height: f32, add: impl Fn
     .inner
 }
 
+impl Model {
+    /// The active kit's game, if its source says.
+    pub(in crate::app) fn source_game(&self) -> Option<GameId> {
+        self.source().and_then(|source| source.game)
+    }
+
+    pub(in crate::app) fn source_tags_root(&self) -> Option<&std::path::Path> {
+        self.source().and_then(|source| match &source.source {
+            TagSource::LooseFolder { root, .. } => Some(root.as_path()),
+            _ => None,
+        })
+    }
+
+    pub(in crate::app) fn source_definitions_root(&self) -> Option<&std::path::Path> {
+        self.source().and_then(|source| match &source.source {
+            TagSource::LooseFolder {
+                definitions_root, ..
+            } => Some(definitions_root.as_path()),
+            _ => None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,28 +535,5 @@ mod tests {
         assert!(!painted.contains(&r"sound\row_4999.sound".to_owned()));
         let built = ROWS_BUILT.with(std::cell::Cell::get);
         assert!(built < 100, "laid out {built} of 5,000 rows");
-    }
-}
-
-impl Model {
-    /// The active kit's game, if its source says.
-    pub(in crate::app) fn source_game(&self) -> Option<GameId> {
-        self.source().and_then(|source| source.game)
-    }
-
-    pub(in crate::app) fn source_tags_root(&self) -> Option<&std::path::Path> {
-        self.source().and_then(|source| match &source.source {
-            TagSource::LooseFolder { root, .. } => Some(root.as_path()),
-            _ => None,
-        })
-    }
-
-    pub(in crate::app) fn source_definitions_root(&self) -> Option<&std::path::Path> {
-        self.source().and_then(|source| match &source.source {
-            TagSource::LooseFolder {
-                definitions_root, ..
-            } => Some(definitions_root.as_path()),
-            _ => None,
-        })
     }
 }

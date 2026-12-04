@@ -11,18 +11,15 @@ pub(in crate::app) enum KitSurface {
     Chimp,
 }
 
+#[derive(Default)]
 pub(in crate::app) enum ChimpMount {
+    #[default]
     Idle,
     Loading,
     Ready(Arc<World>),
     Failed(String),
 }
 
-impl Default for ChimpMount {
-    fn default() -> Self {
-        Self::Idle
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ChimpBrowser {

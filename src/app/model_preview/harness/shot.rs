@@ -548,7 +548,7 @@ fn paint_shot(
         // VISR's ping counts from when it comes on, which takes a frame before.
         if options.vision {
             let end = std::mem::replace(&mut frame.time, 0.0);
-            renderer.paint(gl, &frame);
+            renderer.paint(gl, frame);
             frame.time = end;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
@@ -561,7 +561,7 @@ fn paint_shot(
                 .expect("a play or fire is <what>@<seconds>");
             let end = frame.time;
             frame.time = end - before.parse::<f32>().unwrap();
-            renderer.paint(gl, &frame);
+            renderer.paint(gl, frame);
             if fire {
                 let weapon = data.preview.ce.firing.last().expect("a weapon to fire");
                 let fired = state
@@ -605,7 +605,7 @@ fn paint_shot(
                     object_states(&data, &state.ce.function_inputs, &state.ce.shots, at);
                 frame.ce.points = frame.ce_point_lights();
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
-                renderer.paint(gl, &frame);
+                renderer.paint(gl, frame);
             }
             eprintln!(
                 "NOTE states {:?}",
@@ -619,7 +619,7 @@ fn paint_shot(
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
         }
-        renderer.paint(gl, &frame);
+        renderer.paint(gl, frame);
         assert_eq!(gl.get_error(), 0, "GL error during the frame");
         let gl_state = gl_state(gl, framebuffer);
         let mut pixels = vec![0u8; (width * height * 4) as usize];
@@ -635,7 +635,7 @@ fn paint_shot(
         );
         target.delete(gl);
         if options.markers.is_some() {
-            draw_markers(&mut pixels, &data, &state, rect, frame.bones.as_deref());
+            draw_markers(&mut pixels, &data, state, rect, frame.bones.as_deref());
         }
         Rendered {
             pixels,

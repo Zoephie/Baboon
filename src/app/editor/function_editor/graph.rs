@@ -1344,7 +1344,7 @@ mod tests {
                     }
                     _ => None,
                 })
-                .last()
+                .next_back()
                 .unwrap();
             assert_eq!(last, function_curve_color(graph));
         }

@@ -405,7 +405,7 @@ pub(super) fn draw_row(
             let image = tag_icon_image(
                 ui.ctx(), tag_icon(Some(u32::from_be_bytes(*b"unic")), edit.game), 16.0,
             );
-            crate::app::ui_kit::button_icons::text_dropdown_button(ui, &caption, Some(image), |ui| {
+            crate::app::ui_kit::button_icons::text_dropdown_button(ui, caption, Some(image), |ui| {
                 popup_drawn = true;
                 let just_opened = !ui
                     .data(|data| data.get_temp::<bool>(was_open_id))

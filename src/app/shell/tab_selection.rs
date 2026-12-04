@@ -24,12 +24,11 @@ pub(in crate::app) fn with_tab_neighbour_selection<Pane>(
         let next = children[..index].iter().rev().chain(children[index + 1..].iter())
             .copied().find(|child| tabs.children.contains(child)
                 && tree.tiles.is_visible(*child) && tree.tiles.get(*child).is_some());
-        if tabs.active != next {
-            if let Some(Tile::Container(Container::Tabs(tabs))) = tree.tiles.get_mut(group) {
+        if tabs.active != next
+            && let Some(Tile::Container(Container::Tabs(tabs))) = tree.tiles.get_mut(group) {
                 tabs.active = next;
                 changed = true;
             }
-        }
     }
     changed
 }

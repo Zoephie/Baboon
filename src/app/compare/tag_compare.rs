@@ -12,7 +12,7 @@ pub(in crate::app) fn truncate_start(text: &str, max_width: f32, measure: impl F
     let mut low = 0;
     let mut high = chars.len();
     while low < high {
-        let mid = (low + high + 1) / 2;
+        let mid = (low + high).div_ceil(2);
         let suffix: String = chars[chars.len() - mid..].iter().collect();
         if measure(&format!("…{suffix}")) <= max_width {
             low = mid;
@@ -105,7 +105,7 @@ pub(in crate::app) fn truncate_end(text: &str, max_width: f32, measure: impl Fn(
     let mut low = 0;
     let mut high = chars.len();
     while low < high {
-        let mid = (low + high + 1) / 2;
+        let mid = (low + high).div_ceil(2);
         let prefix: String = chars[..mid].iter().collect();
         if measure(&format!("{prefix}…")) <= max_width {
             low = mid;
@@ -134,7 +134,7 @@ fn path_text(ui: &Ui, path: &str, width: f32, font: egui::FontId) -> String {
 
 fn path_label(ui: &mut Ui, full: &str, width: f32) {
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let short = path_text(ui, &full, width - 4.0, font.clone());
+    let short = path_text(ui, full, width - 4.0, font.clone());
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width, BUTTON_HEIGHT), egui::Sense::hover());
     ui.painter().text(
@@ -519,8 +519,8 @@ fn comparison_kits(
         if profile.game != game.as_str() {
             continue;
         }
-        if let Ok(layout) = validation.custom(&profile.id) {
-            if !same_recent_path(&layout.tags, current_root)
+        if let Ok(layout) = validation.custom(&profile.id)
+            && !same_recent_path(&layout.tags, current_root)
                 && !kits
                     .iter()
                     .any(|kit: &ComparisonKit| same_recent_path(&kit.tags, &layout.tags))
@@ -530,14 +530,13 @@ fn comparison_kits(
                     tags: layout.tags,
                 });
             }
-        }
     }
     for shortcut in EDITING_KIT_SHORTCUTS {
         if shortcut.game != game {
             continue;
         }
-        if let Some(layout) = validation.builtin(shortcut).layout() {
-            if !same_recent_path(&layout.tags, current_root)
+        if let Some(layout) = validation.builtin(shortcut).layout()
+            && !same_recent_path(&layout.tags, current_root)
                 && !kits
                     .iter()
                     .any(|kit| same_recent_path(&kit.tags, &layout.tags))
@@ -547,7 +546,6 @@ fn comparison_kits(
                     tags: layout.tags.clone(),
                 });
             }
-        }
     }
     kits
 }
@@ -1122,14 +1120,13 @@ impl Dialog for TagDiffState {
                             RichText::new("No other configured editing kit uses this engine.")
                                 .color(subtle_dark()),
                         );
-                    } else if let Some(path) = &matched {
-                        if !path.is_file() {
+                    } else if let Some(path) = &matched
+                        && !path.is_file() {
                             ui.label(
                                 RichText::new("No matching tag at this path and tag type.")
                                     .color(subtle_dark()),
                             );
                         }
-                    }
                 }
                 if matches!(
                     state.source,
@@ -1206,8 +1203,8 @@ impl Dialog for TagDiffState {
                 }
             });
 
-        if browse {
-            if let Some(group) = group {
+        if browse
+            && let Some(group) = group {
                 let ext = group_tag_to_extension(group).unwrap_or("");
                 let mut dialog = rfd::FileDialog::new().set_title("Select tag to compare");
                 if !ext.is_empty() {
@@ -1223,7 +1220,6 @@ impl Dialog for TagDiffState {
                     selection_changed = true;
                 }
             }
-        }
         if let Some((skip, path)) = older_commits {
             let tags_root = tags_root.to_path_buf();
             run_tag_compare_git(cx, state, TagCompareGitSlot::History, move || TagCompareGitUpdate::History {
@@ -1476,7 +1472,7 @@ mod tests {
         let shown = native_display_path(path);
         assert_eq!(
             shown,
-            path.replace(['\\', '/'], &std::path::MAIN_SEPARATOR.to_string())
+            path.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR)
         );
         assert_eq!(path, r"C:\kit/tags\objects/example.model");
     }

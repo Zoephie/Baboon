@@ -1290,8 +1290,8 @@ impl FieldEditContext<'_> {
         }
         // A reference-jump forces every ancestor of its target field open so the
         // field can be scrolled into view. Takes precedence over the search filter.
-        if let Some(nav) = self.field_nav {
-            if nav.tag_key == self.tag_key
+        if let Some(nav) = self.field_nav
+            && nav.tag_key == self.tag_key
                 && path_is_ancestor(
                     &strip_node_indices(node_path),
                     &strip_node_indices(&nav.field_path),
@@ -1299,7 +1299,6 @@ impl FieldEditContext<'_> {
             {
                 return Some(true);
             }
-        }
         match self.field_filter? {
             // Query cleared: snap every node back to its normal default.
             FieldFilterAction::RestoreDefaults => Some(default_open),

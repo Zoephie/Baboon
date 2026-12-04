@@ -1326,11 +1326,10 @@ impl AudioState {
     /// when it finishes so the drain loop picks up the result promptly.
     fn start_wwise_load(&mut self, tags_root: &Path, ctx: &egui::Context) {
         let lang = self.language.clone();
-        if let Some((r, l, _)) = self.wwise_loading.as_ref() {
-            if r.as_path() == tags_root && l.as_deref() == lang.as_deref() {
+        if let Some((r, l, _)) = self.wwise_loading.as_ref()
+            && r.as_path() == tags_root && l.as_deref() == lang.as_deref() {
                 return; // already loading this root + language
             }
-        }
         let (tx, rx) = std::sync::mpsc::channel();
         let root = tags_root.to_path_buf();
         let thread_root = root.clone();

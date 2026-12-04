@@ -334,18 +334,18 @@ mod tests {
         .unwrap();
         let icon = root.join("icons/hicolor/64x64/apps/blender.svg");
         fs::write(&icon, "<svg/>").unwrap();
-        let entry = entry_in_dirs(Path::new("/usr/bin/blender"), &[root.clone()]).unwrap();
+        let entry = entry_in_dirs(Path::new("/usr/bin/blender"), std::slice::from_ref(&root)).unwrap();
         assert_eq!(entry.name.as_deref(), Some("Blender"));
         assert_eq!(
             resolve_icon(
                 entry.icon.as_deref().unwrap(),
-                &[root.clone()],
+                std::slice::from_ref(&root),
                 None,
                 "custom"
             ),
             Some(icon)
         );
-        assert!(resolve_icon("../escape", &[root.clone()], None, "custom").is_none());
+        assert!(resolve_icon("../escape", std::slice::from_ref(&root), None, "custom").is_none());
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -351,7 +351,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
         let mut rgba = Vec::with_capacity(texture_size * texture_size * 4);
         for y in 0..texture_size {
             for x in 0..texture_size {
-                let white = (x / ALPHA_CHECKER_TILE_SIZE + y / ALPHA_CHECKER_TILE_SIZE) % 2 == 0;
+                let white = (x / ALPHA_CHECKER_TILE_SIZE + y / ALPHA_CHECKER_TILE_SIZE).is_multiple_of(2);
                 rgba.extend_from_slice(if white {
                     &ALPHA_CHECKER_LIGHT_RGBA
                 } else {

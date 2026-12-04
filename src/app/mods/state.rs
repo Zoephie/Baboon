@@ -219,6 +219,38 @@ pub(in crate::app) struct ExportedMod {
     pub(in crate::app) skipped: usize,
 }
 
+/// The question a project open asks when this workspace's recovery file holds
+/// stashed edits the project lacks. The project itself waits in
+/// `KitProject::held_open`; this only shows what is at stake and sends the
+/// answer.
+pub(in crate::app) struct OpenProjectConfirm {
+    pub(in crate::app) kit: KitId,
+    /// The project file being opened, for the question.
+    pub(in crate::app) project: String,
+    /// The stashed tags the project lacks, as `(logical path, differs)`.
+    pub(in crate::app) lacking: Vec<(String, bool)>,
+}
+
+pub(in crate::app) struct ClearStashConfirm {
+    pub(in crate::app) kit: KitId,
+    pub(in crate::app) stashed: Vec<String>,
+    pub(in crate::app) unsaved: usize,
+}
+
+/// Pending "Save will overwrite the game's paks in place" confirmation.
+///
+/// Carries its workspace for the same reason [`PendingImport`] does: the
+/// confirm is modeless, and an in-place container overwrite is the last thing
+/// that should land on whichever game happens to be focused when it is
+/// answered.
+pub(in crate::app) struct OverwriteConfirm {
+    pub(in crate::app) kit: KitId,
+    pub(in crate::app) key: String,
+    /// "Don't ask again", as ticked so far. Kept here because the box is
+    /// ticked on one frame and Overwrite is clicked on a later one.
+    pub(in crate::app) dont_ask: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,36 +341,4 @@ mod tests {
         // bug rather than like an unfinished name.
         assert_eq!(dialog("///", "D:/Game/Paks").stem(), "mod_P");
     }
-}
-
-/// The question a project open asks when this workspace's recovery file holds
-/// stashed edits the project lacks. The project itself waits in
-/// `KitProject::held_open`; this only shows what is at stake and sends the
-/// answer.
-pub(in crate::app) struct OpenProjectConfirm {
-    pub(in crate::app) kit: KitId,
-    /// The project file being opened, for the question.
-    pub(in crate::app) project: String,
-    /// The stashed tags the project lacks, as `(logical path, differs)`.
-    pub(in crate::app) lacking: Vec<(String, bool)>,
-}
-
-pub(in crate::app) struct ClearStashConfirm {
-    pub(in crate::app) kit: KitId,
-    pub(in crate::app) stashed: Vec<String>,
-    pub(in crate::app) unsaved: usize,
-}
-
-/// Pending "Save will overwrite the game's paks in place" confirmation.
-///
-/// Carries its workspace for the same reason [`PendingImport`] does: the
-/// confirm is modeless, and an in-place container overwrite is the last thing
-/// that should land on whichever game happens to be focused when it is
-/// answered.
-pub(in crate::app) struct OverwriteConfirm {
-    pub(in crate::app) kit: KitId,
-    pub(in crate::app) key: String,
-    /// "Don't ask again", as ticked so far. Kept here because the box is
-    /// ticked on one frame and Overwrite is clicked on a later one.
-    pub(in crate::app) dont_ask: bool,
 }

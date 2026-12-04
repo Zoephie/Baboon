@@ -264,11 +264,9 @@ pub(super) fn delete_function_point(
         ] {
             if new_join > 0
                 && let Some(mode) = editor.curve_join_mode(graph, old_join)
-            {
-                if draft.set_curve_join_mode(graph, new_join, mode).is_err() {
+                && draft.set_curve_join_mode(graph, new_join, mode).is_err() {
                     return false;
                 }
-            }
         }
     }
     *editor = draft;
@@ -704,8 +702,8 @@ pub(super) fn move_function_point_with_grid(
             } else {
                 None
             };
-            if let Some(scale) = scale {
-                if draft
+            if let Some(scale) = scale
+                && draft
                     .set_curve_control_point(
                         graph,
                         other,
@@ -715,7 +713,6 @@ pub(super) fn move_function_point_with_grid(
                 {
                     return false;
                 }
-            }
             if modifiers.shift
                 && draft
                     .set_curve_join_mode(graph, segment, CurvePointMode::Smooth)
@@ -867,8 +864,8 @@ pub(super) fn move_function_point_in_view(
             continue;
         };
         let scale = visible_handle_scale(origin, target, bounds);
-        if scale < 1.0 {
-            if draft
+        if scale < 1.0
+            && draft
                 .set_curve_control_point(
                     graph,
                     handle,
@@ -881,7 +878,6 @@ pub(super) fn move_function_point_in_view(
             {
                 return false;
             }
-        }
     }
     for handle in 0..draft.curve_control_point_count(graph).unwrap_or(0) {
         if function_point_is_on_curve(&draft, graph, handle) {

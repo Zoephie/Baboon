@@ -896,7 +896,7 @@ mod tests {
             events,
             ..Default::default()
         };
-        let _ = crate::app::run_ui_test(&ctx, input, |ui| {
+        let _ = crate::app::run_ui_test(ctx, input, |ui| {
             if let Some(id) = focus {
                 ctx.memory_mut(|memory| memory.request_focus(id));
             }

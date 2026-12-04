@@ -337,8 +337,8 @@ pub(super) fn draw(
         .id_salt(("flat_folder", pane_key))
         .auto_shrink([false, false]);
     let viewport_id = egui::Id::unique(("flat_browser_viewport", kit, pane_key));
-    if let Some((key, _)) = browser_navigation_target(ui) {
-        if let Some(index) = rows.iter().position(|row| row.0 == key) {
+    if let Some((key, _)) = browser_navigation_target(ui)
+        && let Some(index) = rows.iter().position(|row| row.0 == key) {
             let (offset, height) = ui
                 .data(|data| data.get_temp::<(f32, f32)>(viewport_id))
                 .unwrap_or((0.0, ui.available_height()));
@@ -355,7 +355,6 @@ pub(super) fn draw(
                 scroll = scroll.vertical_scroll_offset(offset);
             }
         }
-    }
     let output = scroll.show_rows(
         ui,
         row_height - ui.spacing().item_spacing.y,

@@ -385,19 +385,6 @@ pub(in crate::app::model_preview) fn layered_distance(layer: i32, distance: f32)
 /// More than any preview is deep.
 const SORT_LAYER_SPAN: f32 = 1e6;
 
-#[cfg(test)]
-mod layer_tests {
-    use super::layered_distance;
-
-    #[test]
-    fn a_later_layer_draws_after_however_far_it_lies() {
-        let far_post = layered_distance(3, 500.0);
-        let near_normal = layered_distance(2, 1.0);
-        assert!(far_post < near_normal);
-        assert!(layered_distance(2, 5.0) > layered_distance(2, 1.0));
-    }
-}
-
 /// Halo 2's, 3's and Reach's antennas, whose maps follow Halo CE's in the
 /// slot's, each with whether it is Reach's; Reach's far ends are at `tips`.
 /// Those on a permutation not shown are left out.
@@ -428,4 +415,17 @@ pub(in crate::app::model_preview) fn antenna_quads(
             ))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::layered_distance;
+
+    #[test]
+    fn a_later_layer_draws_after_however_far_it_lies() {
+        let far_post = layered_distance(3, 500.0);
+        let near_normal = layered_distance(2, 1.0);
+        assert!(far_post < near_normal);
+        assert!(layered_distance(2, 5.0) > layered_distance(2, 1.0));
+    }
 }

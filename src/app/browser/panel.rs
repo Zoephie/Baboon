@@ -1762,8 +1762,8 @@ fn draw_folder_header_common_actions(
                 } else {
                     extract_label
                 };
-                if is_loose {
-                    if let Some(menu_action) = loose_folder_primary_menu_items(
+                if is_loose
+                    && let Some(menu_action) = loose_folder_primary_menu_items(
                         ui,
                         &pane.rel_path,
                         &pane.label,
@@ -1783,7 +1783,6 @@ fn draw_folder_header_common_actions(
                     ) {
                         action.replace(menu_action);
                     }
-                }
                 if context_menu_button(ui, "Copy Folder Path").clicked() {
                     action.replace(BrowserAction::CopyFolderPath(pane.rel_path.clone()));
                     close_menu(ui);

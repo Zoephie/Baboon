@@ -112,7 +112,7 @@ impl Baboon {
                     self.dialogs.close::<LooseFolderRenameState>();
                 }
             }
-            TagOpsCommand::Rename => self.begin_rename_tag(&ctx),
+            TagOpsCommand::Rename => self.begin_rename_tag(ctx),
             TagOpsCommand::CreateNewTag => self.create_new_tag(),
             TagOpsCommand::DuplicateContainerTag {
                 kit,

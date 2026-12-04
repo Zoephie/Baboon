@@ -207,13 +207,13 @@ impl<'a> RowFunctionClipboard<'a> {
     /// queue and what stays, or why it can't.
     fn paste(&self, copied: Option<&CopiedFunction>) -> Result<(DeferredOps, PasteKeeps), &'static str> {
         let copied = copied.ok_or("Copy a function first")?;
-        let pasted = match self.target {
-            PasteTarget::None => return Err("This function is read-only"),
+        
+        match self.target {
+            PasteTarget::None => Err("This function is read-only"),
             PasteTarget::Function(view) => paste_onto_function(copied, view),
             PasteTarget::Create(create) => paste_into_new_function(copied, create)
                 .map(|(action, keeps)| (shader_context_action_ops(&action), keeps)),
-        };
-        pasted
+        }
     }
 
     /// Copy Function and Paste Function, for a context menu.

@@ -18,7 +18,6 @@ use blam_tags::monolithic::MonolithicCache;
 use blam_tags::paths::group_tag_to_extension;
 use blam_tags::{TagFile, TagLayout, format_group_tag};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde_json;
 use walkdir::WalkDir;
 
 use crate::core::format::TagNameIndex;

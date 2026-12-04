@@ -194,7 +194,7 @@ fn read_stipple(reader: &TagReader) -> Option<Stipple> {
     )
     .ok()?;
     let values: Vec<u8> = rgba.chunks_exact(4).map(|texel| texel[0]).collect();
-    (width > 0 && height > 0 && values.len() == (width * height) as usize).then(|| Stipple {
+    (width > 0 && height > 0 && values.len() == (width * height) as usize).then_some(Stipple {
         size: [width as usize, height as usize],
         values,
     })

@@ -191,11 +191,10 @@ impl KitTags<'_> {
         let modified = std::fs::metadata(file).and_then(|metadata| metadata.modified()).ok();
         TAGS.with(|tags| {
             let mut tags = tags.borrow_mut();
-            if let Some((when, tag)) = tags.get_mut(file) {
-                if *when == modified {
+            if let Some((when, tag)) = tags.get_mut(file)
+                && *when == modified {
                     return tag.clone();
                 }
-            }
             let tag = modified
                 .and_then(|_| crate::core::source::read_tag_at_path(file, *game, Some(definitions_root), group).ok())
                 .map(Arc::new);
@@ -219,11 +218,10 @@ impl blam_tags::string_editor::TagSource for KitTags<'_> {
         if let Some(index) = self.source.reverse_dependencies.as_ref() {
             for key in index.dependents_for(group, path) {
                 let Some(entry) = self.source.entry_for_key(key) else { continue };
-                if let (true, TagEntryLocation::LooseFile(file)) = (entry.group_tag == scenario, &entry.location) {
-                    if let Some(tag) = self.read(file, scenario) {
+                if let (true, TagEntryLocation::LooseFile(file)) = (entry.group_tag == scenario, &entry.location)
+                    && let Some(tag) = self.read(file, scenario) {
                         return Some(tag);
                     }
-                }
             }
         }
         let file = self.file(group, path)?;
@@ -371,6 +369,11 @@ pub(in crate::app) fn draw_string_editor_row(
         menu_for(edit, editors, editor, path, true);
         ui.ctx().request_repaint();
     }
+}
+
+/// Reuse the string-menu tag cache for HUD usage classification.
+pub(in crate::app) fn hud_reference_tag(source: &LoadedSourceData, group: u32, path: &str) -> Option<Arc<blam_tags::TagFile>> {
+    blam_tags::string_editor::TagSource::tag(&KitTags { source }, group, path)
 }
 
 #[cfg(test)]
@@ -998,9 +1001,4 @@ mod tests {
         let (kit, model) = material_kit("METAL");
         assert!(!draw(&kit, &model).1, "case is ignored");
     }
-}
-
-/// Reuse the string-menu tag cache for HUD usage classification.
-pub(in crate::app) fn hud_reference_tag(source: &LoadedSourceData, group: u32, path: &str) -> Option<Arc<blam_tags::TagFile>> {
-    blam_tags::string_editor::TagSource::tag(&KitTags { source }, group, path)
 }

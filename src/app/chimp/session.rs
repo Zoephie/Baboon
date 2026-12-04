@@ -898,11 +898,54 @@ fn sorted_unique_dirty_chimp_keys<'a>(
 ) -> Vec<String> {
     let mut packages = documents
         .into_iter()
-        .filter_map(|(key, dirty)| dirty.then(|| key.to_owned()))
+        .filter(|&(_key, dirty)| dirty).map(|(key, _dirty)| key.to_owned())
         .collect::<Vec<_>>();
     packages.sort();
     packages.dedup();
     packages
+}
+
+impl Model {
+    fn chimp_recovery_dir(&self, kit_index: usize) -> Option<PathBuf> {
+        let root = match &self.kits.get(kit_index)?.source.as_ref()?.source {
+            TagSource::IoStoreContainerSet { root, .. } => root,
+            _ => return None,
+        };
+        Some(crate::core::storage::data_path(&chimp_recovery_dir_name(root)))
+    }
+
+    pub(in crate::app) fn chimp_dirty_packages(&self, kit_index: usize) -> Vec<String> {
+        sorted_unique_dirty_chimp_keys(
+            self.kits[kit_index]
+                .chimp
+                .documents
+                .iter()
+                .map(|(key, document)| (key.as_str(), document.dirty)),
+        )
+    }
+
+    /// The kit's Chimp recovery manifest: `Ok(None)` when there is none, an
+    /// error when one is there and cannot be read. The two used to be the same
+    /// `None`, and a checkpoint then started from an empty manifest and wrote it
+    /// over the unreadable one -- dropping every other package's recovery entry.
+    fn load_chimp_recovery_manifest(
+        &self,
+        kit_index: usize,
+    ) -> Result<Option<(PathBuf, ChimpRecoveryManifest)>, String> {
+        let Some(directory) = self.chimp_recovery_dir(kit_index) else {
+            return Ok(None);
+        };
+        let path = directory.join("manifest.json");
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(format!("Could not read the Chimp recovery manifest {}: {error}", path.display())),
+        };
+        let manifest = serde_json::from_str(&text).map_err(|error| {
+            format!("The Chimp recovery manifest {} could not be read ({error}); it is left as it is", path.display())
+        })?;
+        Ok(Some((directory, manifest)))
+    }
 }
 
 #[cfg(test)]
@@ -1665,48 +1708,5 @@ mod tests {
             &ctx,
         );
         assert!(matches!(app.chimp_pane(0, THING).referrers, ChimpReferrerState::Idle));
-    }
-}
-
-impl Model {
-    fn chimp_recovery_dir(&self, kit_index: usize) -> Option<PathBuf> {
-        let root = match &self.kits.get(kit_index)?.source.as_ref()?.source {
-            TagSource::IoStoreContainerSet { root, .. } => root,
-            _ => return None,
-        };
-        Some(crate::core::storage::data_path(&chimp_recovery_dir_name(root)))
-    }
-
-    pub(in crate::app) fn chimp_dirty_packages(&self, kit_index: usize) -> Vec<String> {
-        sorted_unique_dirty_chimp_keys(
-            self.kits[kit_index]
-                .chimp
-                .documents
-                .iter()
-                .map(|(key, document)| (key.as_str(), document.dirty)),
-        )
-    }
-
-    /// The kit's Chimp recovery manifest: `Ok(None)` when there is none, an
-    /// error when one is there and cannot be read. The two used to be the same
-    /// `None`, and a checkpoint then started from an empty manifest and wrote it
-    /// over the unreadable one -- dropping every other package's recovery entry.
-    fn load_chimp_recovery_manifest(
-        &self,
-        kit_index: usize,
-    ) -> Result<Option<(PathBuf, ChimpRecoveryManifest)>, String> {
-        let Some(directory) = self.chimp_recovery_dir(kit_index) else {
-            return Ok(None);
-        };
-        let path = directory.join("manifest.json");
-        let text = match fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("Could not read the Chimp recovery manifest {}: {error}", path.display())),
-        };
-        let manifest = serde_json::from_str(&text).map_err(|error| {
-            format!("The Chimp recovery manifest {} could not be read ({error}); it is left as it is", path.display())
-        })?;
-        Ok(Some((directory, manifest)))
     }
 }

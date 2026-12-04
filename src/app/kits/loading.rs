@@ -97,7 +97,7 @@ impl Baboon {
                         matches!(&source.source, TagSource::IoStoreContainerSet { .. })
                     });
         let initial_tag = loaded.initial_tag.take();
-        let game = loaded.game.clone();
+        let game = loaded.game;
         if let Some(path) = recent_path {
             self.remember_recent_folder(path);
         }
@@ -226,7 +226,7 @@ impl Baboon {
                     );
                     build_reference_index = true;
                     if let (Some(game), TagSource::LooseFolder { root, .. }) =
-                        (source.game.clone(), &source.source)
+                        (source.game, &source.source)
                     {
                         let root = root.clone();
                         let entries = source.all_entries.clone();
@@ -1136,7 +1136,7 @@ impl Baboon {
         let TagSource::LooseFolder { root, .. } = &source.source else {
             return;
         };
-        let game = source.game.clone();
+        let game = source.game;
         let root = root.clone();
         let names = source.names.clone();
         let tag_source = source.source.clone();

@@ -96,8 +96,8 @@ pub(in crate::app) fn usage(
     } else {
         None
     };
-    if let Some(globals) = open_globals.map(|doc| &doc.tag).or(disk_globals.as_deref()) {
-        if let Some(path) = reference(globals, "interface bitmaps[0]/hud globals", hudg) {
+    if let Some(globals) = open_globals.map(|doc| &doc.tag).or(disk_globals.as_deref())
+        && let Some(path) = reference(globals, "interface bitmaps[0]/hud globals", hudg) {
             let open_hud = source
                 .all_entries
                 .iter()
@@ -116,7 +116,6 @@ pub(in crate::app) fn usage(
                 return HudMessageUsage::Global;
             }
         }
-    }
     for entry in source
         .all_entries
         .iter()

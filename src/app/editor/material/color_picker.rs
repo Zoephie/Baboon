@@ -890,15 +890,14 @@ fn draw_color_sv_square_with_editable(ui: &mut Ui, color: &mut MaterialColorPopu
         .circle_stroke(cursor, 6.0, Stroke::new(1.0_f32, Color32::BLACK));
     ui.painter()
         .circle_stroke(cursor, 5.0, Stroke::new(1.0_f32, Color32::WHITE));
-    if editable && (response.dragged() || response.clicked()) {
-        if let Some(pos) = response.interact_pointer_pos() {
+    if editable && (response.dragged() || response.clicked())
+        && let Some(pos) = response.interact_pointer_pos() {
             let sat = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
             let bri = (1.0 - (pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
             color.saturation = float_channel_to_u8(sat);
             color.brightness = float_channel_to_u8(bri);
             color.update_rgb_from_hsb();
         }
-    }
 }
 
 pub(in crate::app) fn draw_color_hue_strip(ui: &mut Ui, color: &mut MaterialColorPopup) {
@@ -925,13 +924,12 @@ pub(in crate::app) fn draw_color_hue_strip(ui: &mut Ui, color: &mut MaterialColo
             float_channel_to_u8(blue),
         ),
     );
-    if response.dragged() || response.clicked() {
-        if let Some(pos) = response.interact_pointer_pos() {
+    if (response.dragged() || response.clicked())
+        && let Some(pos) = response.interact_pointer_pos() {
             let hue = (1.0 - (pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
             color.hue = float_channel_to_u8(hue);
             color.update_rgb_from_hsb();
         }
-    }
 }
 
 pub(in crate::app) fn draw_color_alpha_strip(ui: &mut Ui, color: &mut MaterialColorPopup) {
@@ -950,11 +948,10 @@ pub(in crate::app) fn draw_color_alpha_strip(ui: &mut Ui, color: &mut MaterialCo
     let marker_y = egui::lerp(rect.bottom()..=rect.top(), color.alpha);
     let alpha = float_channel_to_u8(color.alpha);
     paint_color_slider_marker(ui.painter(), rect, marker_y, Color32::from_gray(alpha));
-    if response.dragged() || response.clicked() {
-        if let Some(pos) = response.interact_pointer_pos() {
+    if (response.dragged() || response.clicked())
+        && let Some(pos) = response.interact_pointer_pos() {
             color.alpha = (1.0 - (pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
         }
-    }
 }
 
 fn draw_color_numeric_headers(ui: &mut Ui) {

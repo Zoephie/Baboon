@@ -58,7 +58,7 @@ pub fn build_lazy_folder_tree_beneath(
     let folder: PathBuf = folder.components().collect();
     let children = list_direct_child_nodes(root, &folder)?;
     let mut direct_entries = scan_folder_direct_entries(root, &root.join(&folder), names)?;
-    direct_entries.sort_by(|a, b| natural_key(&a.display_path).cmp(&natural_key(&b.display_path)));
+    direct_entries.sort_by_key(|a| natural_key(&a.display_path));
 
     let mut indices = Vec::with_capacity(direct_entries.len());
     for entry in direct_entries {
@@ -488,7 +488,7 @@ where
                         chunk_entries.push((path.clone(), group_tag));
                     }
                     let processed_now = processed.fetch_add(1, Ordering::Relaxed) + 1;
-                    if processed_now == total || processed_now % 256 == 0 {
+                    if processed_now == total || processed_now.is_multiple_of(256) {
                         progress(EntryIndexScanProgress {
                             processed: processed_now,
                             total,
@@ -527,7 +527,7 @@ where
             location: TagEntryLocation::LooseFile(path),
         });
     }
-    entries.sort_by(|a, b| natural_key(&a.display_path).cmp(&natural_key(&b.display_path)));
+    entries.sort_by_key(|a| natural_key(&a.display_path));
     Ok(entries)
 }
 
@@ -782,7 +782,7 @@ fn list_direct_child_nodes(root: &Path, rel_path: &Path) -> Result<Vec<TagTreeNo
         let label = item.file_name().to_string_lossy().into_owned();
         children.push(build_folder_node(rel_path.join(label)));
     }
-    children.sort_by(|a, b| natural_key(&a.label).cmp(&natural_key(&b.label)));
+    children.sort_by_key(|a| natural_key(&a.label));
     Ok(children)
 }
 

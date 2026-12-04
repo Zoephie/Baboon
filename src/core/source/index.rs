@@ -525,10 +525,9 @@ fn entry_from_index_item(item: &serde_json::Value) -> Option<TagEntry> {
         .get("group_name")
         .and_then(|v| v.as_str())
         .map(str::to_owned);
-    let location = if let Some(abs) = file_key_path(&key) {
+    let location = {
+        let abs = file_key_path(&key)?;
         TagEntryLocation::LooseFile(abs.to_path_buf())
-    } else {
-        return None;
     };
     Some(TagEntry {
         key,

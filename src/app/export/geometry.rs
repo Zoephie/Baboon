@@ -301,11 +301,10 @@ pub(in crate::app) fn owning_model_skeleton(
     entry: &TagEntry,
 ) -> Option<ModelSkeleton> {
     let reference = entry_reference_path(source, entry)?;
-    if let Ok(model) = load_referenced_tag_from_source(source, &reference, "model", b"hlmt") {
-        if let Some(skeleton) = model_skeleton(source, &model) {
+    if let Ok(model) = load_referenced_tag_from_source(source, &reference, "model", b"hlmt")
+        && let Some(skeleton) = model_skeleton(source, &model) {
             return Some(skeleton);
         }
-    }
     // No `.model` beside the tag (or it named no usable skeleton) — a render
     // tag at the same path is the next-best owner. Halo CE has no hlmt wrapper
     // and calls that tag `gbxmodel`; later engines call it `render_model`.
@@ -323,18 +322,15 @@ pub(in crate::app) fn owning_model_skeleton(
 /// which ships no render_model at all.
 pub(in crate::app) fn model_skeleton(source: &TagSource, model: &TagFile) -> Option<ModelSkeleton> {
     let root = model.root();
-    if let Some(reference) = tag_ref_path(&root, "render model") {
-        if let Ok(render) =
+    if let Some(reference) = tag_ref_path(&root, "render model")
+        && let Ok(render) =
             load_referenced_tag_from_source(source, &reference, "render_model", b"mode")
-        {
-            if let Ok(nodes) = render_model_skeleton(&render) {
+            && let Ok(nodes) = render_model_skeleton(&render) {
                 return Some(ModelSkeleton {
                     nodes,
                     campaign_evolved: None,
                 });
             }
-        }
-    }
     let reference = tag_ref_path(&root, "skeleton model")?;
     let skeleton =
         load_referenced_tag_from_source(source, &reference, "skeleton_model", b"skel").ok()?;

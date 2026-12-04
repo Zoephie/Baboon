@@ -248,8 +248,7 @@ fn h2_standard_parameter_rows(
     if let Some(runtime) = root
         .field("runtime properties")
         .and_then(|field| field.as_block())
-    {
-        if let Some(element) = runtime.element(0) {
+        && let Some(element) = runtime.element(0) {
             for field in element.fields() {
                 let path = format!(
                     "runtime properties[0]/{}",
@@ -260,7 +259,6 @@ fn h2_standard_parameter_rows(
                 }
             }
         }
-    }
     rows
 }
 
@@ -863,8 +861,8 @@ fn h2_template_parameter_display_rows(
         // A color parameter's tint is its animated value, not an additional
         // parameter. Present one canonical row, keeping live function backing.
         let mut row = h2_template_value_animation_row(template_param, instance, postprocess, template_index);
-        if row.function.is_none() && row.constant_function_view.is_none() {
-            if let Some(mut base) = h2_template_base_parameter_row(template_param, instance, postprocess, template_index, names)
+        if row.function.is_none() && row.constant_function_view.is_none()
+            && let Some(mut base) = h2_template_base_parameter_row(template_param, instance, postprocess, template_index, names)
                 && base.edit.as_ref().is_some_and(|edit| matches!(edit.kind, ShaderRowEditKind::ColorField { .. }))
             {
                 let rgba = base.edit.as_ref().and_then(|edit| parse_shader_rgba(&edit.current))
@@ -879,7 +877,6 @@ fn h2_template_parameter_display_rows(
                 }));
                 row = base;
             }
-        }
         return vec![row];
     }
     if let Some(row) =
@@ -930,8 +927,8 @@ fn h2_template_base_parameter_row(
                 color: None,
             })
         });
-    if parameter_type == 2 {
-        if let Some(function) = instance.and_then(|instance| {
+    if parameter_type == 2
+        && let Some(function) = instance.and_then(|instance| {
             h2_find_animation_by_type(instance.element, 12).and_then(|(anim_index, anim)| {
                 let path = format!(
                     "parameters[{}]/animation properties[{anim_index}]",
@@ -947,7 +944,6 @@ fn h2_template_base_parameter_row(
             row.parameter_type = Some(parameter_type_label.to_owned());
             return Some(row);
         }
-    }
     let postprocess_value = match parameter_type {
         1 | 3 => postprocess.value(template_index).and_then(|live| {
             live.element
@@ -994,7 +990,7 @@ fn h2_template_base_parameter_row(
         )
     } else {
         let fallback = h2_template_default_text(template_param, default_field, names)
-            .unwrap_or_else(|| String::new());
+            .unwrap_or_default();
         // A colour row's `current` is not display text. Three things read it as
         // `r,g,b,a` floats -- the swatch this row draws, the popup it opens, and
         // the override `push_shader_override_create` builds from it -- and each of
@@ -1527,7 +1523,7 @@ fn h2_missing_function_row(
 
 fn h2_template_animation_default_value(template_param: TagStruct<'_>, animation_type: i32) -> f32 {
     match animation_type {
-        0 | 1 | 2 | 3 => template_param.read_real("bitmap scale").unwrap_or(1.0),
+        0..=3 => template_param.read_real("bitmap scale").unwrap_or(1.0),
         11 => template_param
             .read_real("default const value")
             .unwrap_or_default(),
@@ -1821,16 +1817,14 @@ fn h2_shader_row_from_field(
             FunctionView::from_function(function),
         ));
     }
-    if field.name() == "function" {
-        if let Some(nested) = field.as_struct() {
-            if let Some(function) = h2_function_view_from_animation_property(parent, nested, path) {
+    if field.name() == "function"
+        && let Some(nested) = field.as_struct()
+            && let Some(function) = h2_function_view_from_animation_property(parent, nested, path) {
                 return Some(shader_function_grid_row(
                     h2_nested_label(label_prefix, "animation function"),
                     function,
                 ));
             }
-        }
-    }
 
     let value = field.value()?;
     if matches!(
@@ -1924,31 +1918,22 @@ fn h2_function_view_from_animation_property(
     Some(
         view.with_edit(FunctionEditPaths {
             data: FunctionDataStorage::Halo2ByteBlock(data_block_path),
-            parameter_type: animation_property
+            parameter_type: if animation_property
                 .field("type")
                 .and_then(|field| field.value())
-                .is_some()
-                .then(|| sibling_path("type"))
-                .unwrap_or_default(),
-            input_name: animation_property
+                .is_some() { sibling_path("type") } else { Default::default() },
+            input_name: if animation_property
                 .field("input name")
                 .and_then(|field| field.value())
-                .is_some()
-                .then(|| sibling_path("input name"))
-                .unwrap_or_default(),
-            range_name: animation_property
+                .is_some() { sibling_path("input name") } else { Default::default() },
+            range_name: if animation_property
                 .field("range name")
                 .and_then(|field| field.value())
-                .is_some()
-                .then(|| sibling_path("range name"))
-                .unwrap_or_default(),
-            time_period: (!time_field.is_empty()
-                && animation_property
+                .is_some() { sibling_path("range name") } else { Default::default() },
+            time_period: if !time_field.is_empty() && animation_property
                     .field(time_field)
                     .and_then(|field| field.value())
-                    .is_some())
-            .then(|| sibling_path(time_field))
-            .unwrap_or_default(),
+                    .is_some() { sibling_path(time_field) } else { Default::default() },
             block_path: animation_path.to_owned(),
             block_index: animation_path
                 .rsplit_once('[')
@@ -2036,15 +2021,9 @@ fn classic_halo2_function_view_from_struct(
         view.with_edit(FunctionEditPaths {
             data: FunctionDataStorage::Halo2ByteBlock(data_block_path),
             parameter_type: String::new(),
-            input_name: input_editable
-                .then(|| sibling_path("input name"))
-                .unwrap_or_default(),
-            range_name: range_editable
-                .then(|| sibling_path("range name"))
-                .unwrap_or_default(),
-            time_period: time_editable
-                .then(|| sibling_path(time_field))
-                .unwrap_or_default(),
+            input_name: if input_editable { sibling_path("input name") } else { Default::default() },
+            range_name: if range_editable { sibling_path("range name") } else { Default::default() },
+            time_period: if time_editable { sibling_path(time_field) } else { Default::default() },
             block_path: String::new(),
             block_index: 0,
         }),
@@ -2073,13 +2052,11 @@ pub(in crate::app) fn first_halo2_byte_block_function_row(
         .flat_map(|section| section.rows.iter())
         .chain(model.top_rows.iter())
     {
-        if let Some(view) = row.function.as_ref() {
-            if let Some(edit) = view.edit.as_ref() {
-                if let FunctionDataStorage::Halo2ByteBlock(path) = &edit.data {
+        if let Some(view) = row.function.as_ref()
+            && let Some(edit) = view.edit.as_ref()
+                && let FunctionDataStorage::Halo2ByteBlock(path) = &edit.data {
                     return Some((view.function.to_bytes(), path.clone()));
                 }
-            }
-        }
     }
     None
 }
@@ -2869,7 +2846,7 @@ mod tests {
 
         let unranged = h2_function_data_with_range_for_test(&ranged, false, None);
         assert_eq!(unranged.len(), data.len());
-        assert_eq!(h2_function_data_range_for_test(&unranged).0, false);
+        assert!(!h2_function_data_range_for_test(&unranged).0);
     }
 
     /// A color function's bytes 4-19 are its color slots, not a range: a range
@@ -3500,7 +3477,8 @@ mod tests {
             h2_template_parameter_rows(shader.root(), template.root(), &TagNameIndex::default());
         assert_eq!(rows.iter().filter(|row| row.label == "color_wide").count(), 1);
         assert!(!rows.iter().any(|row| row.label == "color_wide_tint"));
-        for label in ["color_wide"] {
+        {
+            let label = "color_wide";
             let row = rows.iter().find(|row| row.label == label).unwrap();
             let color = row
                 .default_cell

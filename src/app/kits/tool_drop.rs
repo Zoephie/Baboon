@@ -182,10 +182,8 @@ impl Baboon {
         game: GameId,
         ctx: &egui::Context,
     ) -> Option<&[ScenarioPalette]> {
-        if !self.kit_tools.kit_tool_drag.palettes.contains_key(&game) {
-            self.kit_tools.kit_tool_drag
-                .palettes
-                .insert(game, PaletteTable::Loading);
+        if let std::collections::hash_map::Entry::Vacant(e) = self.kit_tools.kit_tool_drag.palettes.entry(game) {
+            e.insert(PaletteTable::Loading);
             // A read that panicked used to leave the table `Loading` for the
             // session; it is unreadable instead, like any other failed read.
             spawn_worker(
@@ -241,6 +239,19 @@ fn file_leaf(file: &Path) -> String {
     file.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| file.display().to_string())
+}
+
+impl Model {
+    /// The game of the loaded editing kit whose tags folder holds `file`.
+    fn game_of_loaded_kit_containing(&self, file: &Path) -> Option<GameId> {
+        (0..self.kits.len()).find_map(|kit_index| {
+            let kit_root = self.editing_kit_root_for(kit_index)?;
+            if !tag_within_kit(file, &kit_root) {
+                return None;
+            }
+            self.kits[kit_index].source.as_ref()?.game
+        })
+    }
 }
 
 #[cfg(test)]
@@ -359,18 +370,5 @@ mod tests {
             "Release to open rifle.weapon in Guerilla",
             "Guerilla has no palettes"
         );
-    }
-}
-
-impl Model {
-    /// The game of the loaded editing kit whose tags folder holds `file`.
-    fn game_of_loaded_kit_containing(&self, file: &Path) -> Option<GameId> {
-        (0..self.kits.len()).find_map(|kit_index| {
-            let kit_root = self.editing_kit_root_for(kit_index)?;
-            if !tag_within_kit(file, &kit_root) {
-                return None;
-            }
-            self.kits[kit_index].source.as_ref()?.game
-        })
     }
 }

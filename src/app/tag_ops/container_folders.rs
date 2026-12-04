@@ -353,6 +353,19 @@ fn move_pending_folders(folders: &mut std::collections::BTreeSet<String>, old: &
     }
 }
 
+impl Model {
+    /// Names occupying `parent_rel` in the given workspace.
+    fn folder_siblings_in(&self, kit_index: usize, parent_rel: Option<&str>) -> Vec<String> {
+        let kit = &self.kits[kit_index];
+        let entries = kit
+            .source
+            .as_ref()
+            .map(|source| source.entries.as_slice())
+            .unwrap_or_default();
+        folder_siblings(entries, &kit.pending_container_folders, parent_rel)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -474,18 +487,5 @@ mod tests {
             validate_folder_leaf_name(" vehicles", &[]).unwrap(),
             "vehicles"
         );
-    }
-}
-
-impl Model {
-    /// Names occupying `parent_rel` in the given workspace.
-    fn folder_siblings_in(&self, kit_index: usize, parent_rel: Option<&str>) -> Vec<String> {
-        let kit = &self.kits[kit_index];
-        let entries = kit
-            .source
-            .as_ref()
-            .map(|source| source.entries.as_slice())
-            .unwrap_or_default();
-        folder_siblings(entries, &kit.pending_container_folders, parent_rel)
     }
 }

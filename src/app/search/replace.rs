@@ -179,13 +179,11 @@ impl Baboon {
     }
 
     pub(in crate::app) fn set_find_mode(&mut self, replace: bool, ctx: &egui::Context) {
-        if replace {
-            if let Some(context) = &self.search.find.string_context {
-                if let Some(latest) = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(context.kit, &context.tag_key))) {
+        if replace
+            && let Some(context) = &self.search.find.string_context
+                && let Some(latest) = ctx.data(|data| data.get_temp::<StringFindContext>(string_find_context_id(context.kit, &context.tag_key))) {
                     self.search.find.string_context = Some(latest);
                 }
-            }
-        }
         let default_selection = replace && self.search.find.strings.is_some()
             && self.search.find.string_context.as_ref().is_some_and(|context|
                 context.editor_active && context.kit == self.model.active_kit_id() && context.selected.len() > 1);
@@ -255,15 +253,14 @@ impl Baboon {
             if let Some(run) = &mut self.search.find.selection_run {
                 run.query = query;
                 if change_scope { run.context = context.unwrap(); }
-            } else if let Some(context) = self.search.find.string_context.clone() {
-                if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&context.tag_key)
+            } else if let Some(context) = self.search.find.string_context.clone()
+                && let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&context.tag_key)
                     && let Some(list) = strings::read_string_list(&doc.tag) {
                     self.search.find.selection_run = Some(StringSelectionRun {
                         query, context, document_stamp: format!("{:?}", doc.content_stamp()),
                         document_id: doc.id, rows: list.entries, changed: false,
                     });
                 }
-            }
             self.capture_replace_results(ctx, active);
         }
         self.refresh_find(ctx);
@@ -1368,7 +1365,8 @@ mod tests {
     fn rendered_pane_output(app: &mut Baboon, ctx: &egui::Context, key: &str, scope: &str) -> egui::FullOutput {
         let entry = app.model.kits[0].source.as_ref().unwrap().all_entries.iter()
             .find(|entry| entry.key == key).unwrap().clone();
-        let output = crate::app::run_ui_test(ctx, egui::RawInput {
+        
+        crate::app::run_ui_test(ctx, egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
             ..Default::default()
         }, |ui| {
@@ -1379,8 +1377,7 @@ mod tests {
                         def_docs: None, ce_sound: None, live_preview: None,
                     }, &mut app.views[app.model.active_kit_id()], &mut app.editor);
             });
-        });
-        output
+        })
     }
 
     fn rendered_pane_texts(app: &mut Baboon, ctx: &egui::Context, key: &str, scope: &str) -> Vec<String> {

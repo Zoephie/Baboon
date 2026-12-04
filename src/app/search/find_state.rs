@@ -567,7 +567,7 @@ mod tests {
         moved(&hits, "clearing");
 
         let before = hits.generation();
-        let _ = (hits.len(), hits.iter().count(), hits.first().is_some());
+        let _ = (hits.len(), hits.iter().count(), !hits.is_empty());
         assert_eq!(hits.generation(), before, "reading the matches moved the generation");
     }
 

@@ -461,7 +461,7 @@ mod tests {
         draft.recovery.folder = Some("tags/deleted".into());
         assert!(draft_recovery_error(&draft).is_some());
         draft.recovery.folder = Some(outer.join("first/tags/deleted"));
-        assert!(validate_draft_recovery(&draft, &[p.clone()]).is_some());
+        assert!(validate_draft_recovery(&draft, std::slice::from_ref(&p)).is_some());
         draft.recovery.folder = Some(outer.join("shared"));
         assert!(validate_draft_recovery(&draft, &[p]).is_none());
         let absolute = draft_recovery_folder(&draft);

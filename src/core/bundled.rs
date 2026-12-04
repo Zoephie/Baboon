@@ -42,15 +42,14 @@ fn note_probe() {
 
 fn locate_definitions_root_uncached() -> PathBuf {
     let mut expected = None;
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent() {
             let beside_exe = exe_dir.join("definitions");
             if beside_exe.is_dir() {
                 return beside_exe;
             }
             expected = Some(beside_exe);
         }
-    }
     // The repo's own submodule first, as build.rs copies it: a sibling
     // checkout beside the repo can be at any other commit, and tests (which run
     // from target/*/deps, with no copy beside them) read whatever they find.
@@ -116,15 +115,14 @@ pub(crate) fn locate_help_docs_root() -> PathBuf {
 
 fn locate_help_docs_root_uncached() -> PathBuf {
     let mut expected = None;
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(exe_dir) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent() {
             let beside_exe = exe_dir.join("docs");
             if beside_exe.is_dir() {
                 return beside_exe;
             }
             expected = Some(beside_exe);
         }
-    }
     let dev_at_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs");
     if dev_at_manifest.is_dir() {
         return dev_at_manifest;

@@ -48,8 +48,7 @@ impl GroupHierarchy {
         if let Some(meta) = std::fs::read(definitions_root.join(game.as_str()).join("_meta.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        {
-            if let Some(index) = meta.get("tag_index").and_then(serde_json::Value::as_object) {
+            && let Some(index) = meta.get("tag_index").and_then(serde_json::Value::as_object) {
                 for (tag, name) in index {
                     let (Some(tag), Some(name)) = (blam_tags::parse_group_tag(tag), name.as_str()) else {
                         continue;
@@ -58,7 +57,6 @@ impl GroupHierarchy {
                     by_name.insert(name.to_owned(), tag);
                 }
             }
-        }
         for entry in dir.flatten() {
             let path = entry.path();
             if path.extension().is_none_or(|ext| ext != "json")

@@ -408,7 +408,7 @@ mod tests {
                         (stem, normalised)
                     })
                     .collect();
-                kept.sort_by(|(a, _), (b, _)| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+                kept.sort_by_key(|(a, _)| a.to_ascii_lowercase());
                 kept
             };
             assert_eq!(after.len(), expected.len(), "{label}: element count");

@@ -451,7 +451,7 @@ impl Baboon {
             } => definitions_root.clone(),
             _ => return None,
         };
-        let game = source.game.clone()?;
+        let game = source.game?;
         let group = self.model.kits[kit_index]
             .names
             .name_for(entry.group_tag)

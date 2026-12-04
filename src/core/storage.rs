@@ -156,7 +156,7 @@ fn installed_data_root(windows_folder: &str, unix_folder: &str) -> PathBuf {
     #[cfg(test)]
     {
         let _ = windows_folder;
-        return test_data_root().join(unix_folder);
+        test_data_root().join(unix_folder)
     }
     #[cfg(not(test))]
     {

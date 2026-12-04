@@ -3452,6 +3452,67 @@ impl Baboon {
     }
 }
 
+/// Memory poking: the record that undoes the last poke, and whether a poke or
+/// its undo is running. The poke dialog is in the host.
+pub(in crate::app) struct PokeFeature {
+    /// The newest guarded, process-bound undo record: what Undo Last Poke
+    /// undoes. Never persisted to a project.
+    pub(in crate::app) last_poke: Option<LastPoke>,
+    /// The records of earlier pokes, one per tag, oldest first. A poke of
+    /// another tag used to replace the only record, so the first tag stayed
+    /// patched in the game while its next plan, with no record, read the
+    /// leftover poke as the shipped value.
+    pub(in crate::app) earlier_pokes: Vec<LastPoke>,
+    pub(in crate::app) poke_direct_running: bool,
+    pub(in crate::app) poke_undo_running: bool,
+}
+
+impl PokeFeature {
+    /// Keep `last` as the newest record. The newest record of another tag
+    /// moves to the earlier ones; an earlier record of `last`'s own tag goes,
+    /// since `last` carries its originals forward.
+    pub(in crate::app) fn record(&mut self, last: LastPoke) {
+        self.earlier_pokes.retain(|earlier| !same_poked_tag(earlier, &last));
+        if let Some(previous) = self.last_poke.take()
+            && !same_poked_tag(&previous, &last)
+        {
+            self.earlier_pokes.push(previous);
+        }
+        self.last_poke = Some(last);
+    }
+
+    /// The record of the newest poke of the tag at `path` in `group_tag`, if
+    /// any.
+    pub(in crate::app) fn record_for(&self, path: &str, group_tag: u32) -> Option<&LastPoke> {
+        let path = normalize_tag_path(path);
+        self.last_poke
+            .iter()
+            .chain(self.earlier_pokes.iter().rev())
+            .find(|record| record.plan.group_tag == group_tag && record.plan.tag_path == path)
+    }
+}
+
+/// Whether two records poked the same live tag.
+fn same_poked_tag(a: &LastPoke, b: &LastPoke) -> bool {
+    a.plan.identity == b.plan.identity
+        && a.plan.group_tag == b.plan.group_tag
+        && a.plan.tag_path == b.plan.tag_path
+}
+
+impl Model {
+    pub(super) fn can_poke_current_tag(&self) -> bool {
+        cfg!(windows)
+            && self
+                .selected_entry()
+                .is_some_and(|entry| matches!(entry.location, TagEntryLocation::Container { .. }))
+            && self
+                .kits
+                .get(self.active)
+                .and_then(|kit| kit.selected_key.as_ref())
+                .is_some_and(|key| self.kits[self.active].parsed_tags.contains_key(key))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4783,66 +4844,5 @@ mod tests {
             app.dialogs.get::<PokeDialog>().map(|dialog| &dialog.state),
             Some(PokeDialogState::Error(_))
         ));
-    }
-}
-
-/// Memory poking: the record that undoes the last poke, and whether a poke or
-/// its undo is running. The poke dialog is in the host.
-pub(in crate::app) struct PokeFeature {
-    /// The newest guarded, process-bound undo record: what Undo Last Poke
-    /// undoes. Never persisted to a project.
-    pub(in crate::app) last_poke: Option<LastPoke>,
-    /// The records of earlier pokes, one per tag, oldest first. A poke of
-    /// another tag used to replace the only record, so the first tag stayed
-    /// patched in the game while its next plan, with no record, read the
-    /// leftover poke as the shipped value.
-    pub(in crate::app) earlier_pokes: Vec<LastPoke>,
-    pub(in crate::app) poke_direct_running: bool,
-    pub(in crate::app) poke_undo_running: bool,
-}
-
-impl PokeFeature {
-    /// Keep `last` as the newest record. The newest record of another tag
-    /// moves to the earlier ones; an earlier record of `last`'s own tag goes,
-    /// since `last` carries its originals forward.
-    pub(in crate::app) fn record(&mut self, last: LastPoke) {
-        self.earlier_pokes.retain(|earlier| !same_poked_tag(earlier, &last));
-        if let Some(previous) = self.last_poke.take()
-            && !same_poked_tag(&previous, &last)
-        {
-            self.earlier_pokes.push(previous);
-        }
-        self.last_poke = Some(last);
-    }
-
-    /// The record of the newest poke of the tag at `path` in `group_tag`, if
-    /// any.
-    pub(in crate::app) fn record_for(&self, path: &str, group_tag: u32) -> Option<&LastPoke> {
-        let path = normalize_tag_path(path);
-        self.last_poke
-            .iter()
-            .chain(self.earlier_pokes.iter().rev())
-            .find(|record| record.plan.group_tag == group_tag && record.plan.tag_path == path)
-    }
-}
-
-/// Whether two records poked the same live tag.
-fn same_poked_tag(a: &LastPoke, b: &LastPoke) -> bool {
-    a.plan.identity == b.plan.identity
-        && a.plan.group_tag == b.plan.group_tag
-        && a.plan.tag_path == b.plan.tag_path
-}
-
-impl Model {
-    pub(super) fn can_poke_current_tag(&self) -> bool {
-        cfg!(windows)
-            && self
-                .selected_entry()
-                .is_some_and(|entry| matches!(entry.location, TagEntryLocation::Container { .. }))
-            && self
-                .kits
-                .get(self.active)
-                .and_then(|kit| kit.selected_key.as_ref())
-                .is_some_and(|key| self.kits[self.active].parsed_tags.contains_key(key))
     }
 }

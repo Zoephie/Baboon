@@ -489,7 +489,7 @@ fn loose_duplicate_entry(
                 .ok_or_else(|| "The copied file is not a recognized tag".to_owned())
         }
         TagSource::SingleFile { .. } => Ok(TagEntry {
-            key: file_entry_key(&destination),
+            key: file_entry_key(destination),
             display_path: duplicate_display_path(&source_entry.display_path, new_leaf),
             group_tag: source_entry.group_tag,
             group_name: source_entry.group_name.clone(),
@@ -1314,7 +1314,7 @@ fn run_container_duplicate(
     let backup = create_duplicate_backup(&target.utoc_path)?;
     let archive = target.archive.clone();
     let request = blam_tags::iostore::writer::InPlaceTagDuplicate {
-        source_uasset: &wrapper,
+        source_uasset: wrapper,
         tag_bytes: &input.body_bytes,
         destination_package_path: &input.paths.package,
         destination_uasset_path: &input.paths.uasset,
@@ -1489,7 +1489,7 @@ mod tests {
         fn contains(&self, container: usize, path: &str) -> bool {
             self.0
                 .get(container)
-                .is_some_and(|paths| paths.iter().any(|entry| *entry == path))
+                .is_some_and(|paths| paths.contains(&path))
         }
 
         fn find_ignoring_case(&self, container: usize, path: &str) -> Option<String> {

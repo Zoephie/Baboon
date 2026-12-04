@@ -816,12 +816,11 @@ fn draw_help_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
         cx.send(AppAction::CheckForUpdates);
         close_menu(ui);
     }
-    if let Some((label, url)) = menu.available_update.as_ref() {
-        if ui.button(label).clicked() {
+    if let Some((label, url)) = menu.available_update.as_ref()
+        && ui.button(label).clicked() {
             cx.egui.open_url(egui::OpenUrl::new_tab(url));
             close_menu(ui);
         }
-    }
 }
 
 /// The Editing Kits menu: one entry per configured editing kit.

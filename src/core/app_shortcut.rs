@@ -123,13 +123,11 @@ pub(crate) fn display_name(path: &Path) -> Option<String> {
         use objc2_foundation::{NSBundle, NSString};
         if let Some(bundle) = NSBundle::bundleWithPath(&NSString::from_str(path.to_str()?)) {
             for key in ["CFBundleDisplayName", "CFBundleName"] {
-                if let Some(value) = bundle.objectForInfoDictionaryKey(&NSString::from_str(key)) {
-                    if let Ok(name) = value.downcast::<NSString>() {
-                        if !name.is_empty() {
+                if let Some(value) = bundle.objectForInfoDictionaryKey(&NSString::from_str(key))
+                    && let Ok(name) = value.downcast::<NSString>()
+                        && !name.is_empty() {
                             return Some(name.to_string());
                         }
-                    }
-                }
             }
         }
     }

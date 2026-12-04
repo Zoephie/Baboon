@@ -655,7 +655,7 @@ mod tests {
                     *out.lock().unwrap() = Some(browser_sound_available_languages(ui));
                 },
             );
-            cell.lock().unwrap().clone().flatten()
+            (*cell.lock().unwrap()).flatten()
         };
 
         assert_eq!(pane(0.0, GameId::Halo3, &root), Some(2));

@@ -266,12 +266,11 @@ pub(in crate::app) fn save_as_file_name(entry: &TagEntry, extension: Option<&str
                 .map(str::to_owned)
         })
         .unwrap_or_else(|| clean_file_name(&entry.display_path));
-    if Path::new(&file_name).extension().is_none() {
-        if let Some(extension) = extension {
+    if Path::new(&file_name).extension().is_none()
+        && let Some(extension) = extension {
             file_name.push('.');
             file_name.push_str(extension);
         }
-    }
     file_name
 }
 
@@ -702,11 +701,10 @@ impl Baboon {
         let Some(mut output) = dialog.save_file() else {
             return;
         };
-        if output.extension().is_none() {
-            if let Some(extension) = extension.as_deref() {
+        if output.extension().is_none()
+            && let Some(extension) = extension.as_deref() {
                 output.set_extension(extension);
             }
-        }
 
         self.save_tag_as_to(&key, &output);
     }
@@ -1110,7 +1108,7 @@ mod tests {
         let bad = root.join("objects/bad.model");
         std::fs::write(&bad, b"not a tag").unwrap();
         let entry = |path: &Path| TagEntry {
-            key: file_entry_key(&path),
+            key: file_entry_key(path),
             display_path: path
                 .strip_prefix(&root)
                 .unwrap()

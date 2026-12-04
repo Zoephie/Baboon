@@ -1535,16 +1535,11 @@ pub(super) fn chimp_mesh_export_menu(
 ) {
     let format = right_opening_menu_button(ui, "Extract mesh", 220.0, |ui| {
         style_list_menu(ui);
-        for format in [
+        [
             ChimpMeshFormat::Jms,
             ChimpMeshFormat::Psk,
             ChimpMeshFormat::Pskx,
-        ] {
-            if ui.button(format.label()).clicked() {
-                return Some(format);
-            }
-        }
-        None
+        ].into_iter().find(|&format| ui.button(format.label()).clicked())
     })
     .inner
     .flatten();
@@ -1563,16 +1558,10 @@ pub(super) fn chimp_level_export_menu(
 ) {
     let selected = right_opening_menu_button(ui, "Export level", 220.0, |ui| {
         style_list_menu(ui);
-        for format in [ChimpLevelFormat::SegmentedUsd, ChimpLevelFormat::Blender] {
-            if ui
+        [ChimpLevelFormat::SegmentedUsd, ChimpLevelFormat::Blender].into_iter().find(|&format| ui
                 .button(format.label())
                 .on_hover_text(format.summary())
-                .clicked()
-            {
-                return Some(format);
-            }
-        }
-        None
+                .clicked())
     })
     .inner
     .flatten();

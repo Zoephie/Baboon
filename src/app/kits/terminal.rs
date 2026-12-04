@@ -234,8 +234,8 @@ pub(in crate::app) fn run_terminal_command_for_reimport(
         );
         message
     })?;
-    if let Some(stdout) = child.stdout.take() {
-        if let Err(error) =
+    if let Some(stdout) = child.stdout.take()
+        && let Err(error) =
             stream_terminal_output(stdout, tx, ctx, &mut log_file, &mut log_error_reported)
         {
             let message = format!("Could not read tool output: {error}");
@@ -248,7 +248,6 @@ pub(in crate::app) fn run_terminal_command_for_reimport(
             );
             return Err(message);
         }
-    }
     let status = child
         .wait()
         .map_err(|error| format!("Could not wait for tool: {error}"))?;
@@ -674,7 +673,7 @@ impl Baboon {
     /// Record the current terminal-open state against the loaded game so it
     /// is restored next time that editing kit is opened.
     pub(in crate::app) fn remember_terminal_open_for_game(&mut self) {
-        let Some(game) = self.model.source().and_then(|s| s.game.clone()) else {
+        let Some(game) = self.model.source().and_then(|s| s.game) else {
             return;
         };
         if self.views[self.model.kits[self.model.active].id].terminal.open {

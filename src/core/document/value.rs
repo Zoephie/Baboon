@@ -406,7 +406,7 @@ pub(crate) fn parse_integer_point_coordinate(input: &str) -> Result<i16, String>
 /// into bytes. Used to ferry function blobs through `PendingFieldEdit`.
 pub(crate) fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
     let s = input.trim();
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return Err("hex blob must have an even number of digits".to_owned());
     }
     let bytes = s.as_bytes();
@@ -593,14 +593,13 @@ pub(crate) fn parse_enum_value(field: &TagField<'_>, input: &str) -> Result<i32,
     if let Ok(value) = input.parse::<i64>() {
         // A typed index has to name an option: anything else is a value no
         // editing kit tool would write.
-        if let Some(names) = names.as_ref().filter(|names| !names.is_empty()) {
-            if !(0..names.len() as i64).contains(&value) {
+        if let Some(names) = names.as_ref().filter(|names| !names.is_empty())
+            && !(0..names.len() as i64).contains(&value) {
                 return Err(format!(
                     "{value} is not an option of this enum (0 to {})",
                     names.len() - 1
                 ));
             }
-        }
         return narrow(value, "enum");
     }
     let Some(names) = names else {
@@ -912,7 +911,7 @@ mod tests {
                         .iter()
                         .position(|name| blam_tags::option_display_name(name) != *name)
                 {
-                    let shown = blam_tags::option_display_name(&names[index]).into_owned();
+                    let shown = blam_tags::option_display_name(names[index]).into_owned();
                     // Only a name no earlier option also shows as.
                     if names[..index]
                         .iter()
@@ -1319,16 +1318,11 @@ mod tests {
                 Some((inner, path.clone()))
             } else if let Some(el) = field.as_block().and_then(|b| b.element(0)) {
                 Some((el, format!("{path}[0]")))
-            } else if let Some(el) = field.as_array().and_then(|a| a.element(0)) {
-                Some((el, format!("{path}[0]")))
-            } else {
-                None
-            };
-            if let Some((child, child_prefix)) = nested {
-                if let Some(found) = find_coded_field(&child, &child_prefix) {
+            } else { field.as_array().and_then(|a| a.element(0)).map(|el| (el, format!("{path}[0]"))) };
+            if let Some((child, child_prefix)) = nested
+                && let Some(found) = find_coded_field(&child, &child_prefix) {
                     return Some(found);
                 }
-            }
         }
         None
     }

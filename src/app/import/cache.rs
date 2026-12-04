@@ -666,7 +666,7 @@ impl Baboon {
                 // The destination gained files this application did not write
                 // through its own document layer, so its browser index is stale.
                 if let Some(kit) = target_kit {
-                    self.refresh_after_import(kit, &ctx);
+                    self.refresh_after_import(kit, ctx);
                 }
             }
             Err(error) => {
@@ -675,6 +675,34 @@ impl Baboon {
             }
         }
         false
+    }
+}
+
+impl Model {
+    /// Every open loose workspace with a detected game, as somewhere to land.
+    ///
+    /// Loose only, and for the same reason Import Tags is: a cache is read-only
+    /// and a Campaign Evolved container is a set of packages rather than files.
+    /// Ordered by label so the list does not shuffle between openings.
+    fn cache_import_targets(&self) -> Vec<CacheImportTarget> {
+        let mut targets: Vec<CacheImportTarget> = self
+            .kits
+            .iter()
+            .filter_map(|kit| {
+                let source = kit.source.as_ref()?;
+                let TagSource::LooseFolder { root, game, .. } = &source.source else {
+                    return None;
+                };
+                Some(CacheImportTarget {
+                    kit: kit.id,
+                    label: source.label.clone(),
+                    game: (*game)?,
+                    tags_root: root.clone(),
+                })
+            })
+            .collect();
+        targets.sort_by(|left, right| left.label.cmp(&right.label));
+        targets
     }
 }
 
@@ -847,33 +875,5 @@ mod tests {
         assert!(tree.roots.is_empty());
         assert_eq!(tree.tags.get("").map(|tags| tags.len()), Some(1));
         assert_eq!(tree.keys_under("").len(), 1);
-    }
-}
-
-impl Model {
-    /// Every open loose workspace with a detected game, as somewhere to land.
-    ///
-    /// Loose only, and for the same reason Import Tags is: a cache is read-only
-    /// and a Campaign Evolved container is a set of packages rather than files.
-    /// Ordered by label so the list does not shuffle between openings.
-    fn cache_import_targets(&self) -> Vec<CacheImportTarget> {
-        let mut targets: Vec<CacheImportTarget> = self
-            .kits
-            .iter()
-            .filter_map(|kit| {
-                let source = kit.source.as_ref()?;
-                let TagSource::LooseFolder { root, game, .. } = &source.source else {
-                    return None;
-                };
-                Some(CacheImportTarget {
-                    kit: kit.id,
-                    label: source.label.clone(),
-                    game: (*game)?,
-                    tags_root: root.clone(),
-                })
-            })
-            .collect();
-        targets.sort_by(|left, right| left.label.cmp(&right.label));
-        targets
     }
 }

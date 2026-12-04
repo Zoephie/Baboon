@@ -95,7 +95,7 @@ pub(in crate::app) fn entry_rel_path(entry: &TagEntry) -> String {
 /// are, never through this.
 pub(in crate::app) fn native_display_path(path: &str) -> String {
     let separator = std::path::MAIN_SEPARATOR.to_string();
-    path.replace('\\', &separator).replace('/', &separator)
+    path.replace(['\\', '/'], &separator)
 }
 
 /// The file an entry is on disk, for a drag that may leave Baboon and land
@@ -2239,9 +2239,7 @@ fn collect_node_extractable_keys(
     include_container_tags: bool,
 ) -> ExtractableKeys {
     ExtractableKeys {
-        container: include_container_tags
-            .then(|| collect_container_tag_keys(node, entries))
-            .unwrap_or_default(),
+        container: if include_container_tags { collect_container_tag_keys(node, entries) } else { Default::default() },
         bitmap: collect_bitmap_keys(node, entries),
         sound: collect_sound_keys(node, entries),
         material_shader: collect_material_shader_keys(node, entries),
@@ -2498,8 +2496,8 @@ pub(in crate::app) fn loose_folder_primary_menu_items(
     extract: impl FnOnce(&mut Ui) -> Option<BrowserAction>,
 ) -> Option<BrowserAction> {
     let mut action = loose_folder_transfer_menu_items(ui, rel_path, label);
-    if let Some(favorited) = favorited {
-        if context_menu_button(
+    if let Some(favorited) = favorited
+        && context_menu_button(
             ui,
             if favorited {
                 "Remove from Favorites"
@@ -2512,9 +2510,8 @@ pub(in crate::app) fn loose_folder_primary_menu_items(
             action = Some(BrowserAction::ToggleFolderFavorite(rel_path.to_path_buf()));
             close_menu(ui);
         }
-    }
-    if open_in_new_tab {
-        if context_menu_button(ui, "Open in new tab").clicked() {
+    if open_in_new_tab
+        && context_menu_button(ui, "Open in new tab").clicked() {
             action = Some(BrowserAction::OpenFolderBrowser {
                 rel_path: rel_path.to_path_buf(),
                 label: label.to_owned(),
@@ -2522,7 +2519,6 @@ pub(in crate::app) fn loose_folder_primary_menu_items(
             });
             close_menu(ui);
         }
-    }
     if favorited.is_some() || open_in_new_tab {
         context_menu_separator(ui);
     }
@@ -3061,11 +3057,10 @@ fn collect_container_tag_keys_into(
     keys: &mut Vec<String>,
 ) {
     for &entry_index in &node.entries {
-        if let Some(entry) = entries.get(entry_index) {
-            if matches!(entry.location, TagEntryLocation::Container { .. }) {
+        if let Some(entry) = entries.get(entry_index)
+            && matches!(entry.location, TagEntryLocation::Container { .. }) {
                 keys.push(entry.key.clone());
             }
-        }
     }
     for child in &node.children {
         collect_container_tag_keys_into(child, entries, keys);
@@ -3102,11 +3097,10 @@ pub(in crate::app) fn collect_bitmap_keys_into(
     keys: &mut Vec<String>,
 ) {
     for &entry_index in &node.entries {
-        if let Some(entry) = entries.get(entry_index) {
-            if is_bitmap_tag(entry) {
+        if let Some(entry) = entries.get(entry_index)
+            && is_bitmap_tag(entry) {
                 keys.push(entry.key.clone());
             }
-        }
     }
     for child in &node.children {
         collect_bitmap_keys_into(child, entries, keys);
@@ -3160,11 +3154,10 @@ pub(in crate::app) fn collect_material_shader_keys_into(
     keys: &mut Vec<String>,
 ) {
     for &entry_index in &node.entries {
-        if let Some(entry) = entries.get(entry_index) {
-            if is_material_shader_browser_tag(entry) {
+        if let Some(entry) = entries.get(entry_index)
+            && is_material_shader_browser_tag(entry) {
                 keys.push(entry.key.clone());
             }
-        }
     }
     for child in &node.children {
         collect_material_shader_keys_into(child, entries, keys);
@@ -3177,11 +3170,10 @@ pub(in crate::app) fn collect_hlsl_include_keys_into(
     keys: &mut Vec<String>,
 ) {
     for &entry_index in &node.entries {
-        if let Some(entry) = entries.get(entry_index) {
-            if is_hlsl_include_tag(entry) {
+        if let Some(entry) = entries.get(entry_index)
+            && is_hlsl_include_tag(entry) {
                 keys.push(entry.key.clone());
             }
-        }
     }
     for child in &node.children {
         collect_hlsl_include_keys_into(child, entries, keys);
@@ -3416,11 +3408,11 @@ pub(in crate::app) fn draw_entry_in(
             .flatten()
         {
             Some(Some(texture)) => {
-                paint_bitmap_hover_preview(ui, &response, &texture, &hover_label)
+                paint_bitmap_hover_preview(ui, &response, &texture, hover_label)
             }
             // Keep the path tooltip while the preview is loading, and for
             // empty/unsupported bitmaps whose failed decode is cached.
-            _ => hover_tooltip_beside_pointer(ui, &response, &hover_label),
+            _ => hover_tooltip_beside_pointer(ui, &response, hover_label),
         }
     }
     // The row is a drag source: drag it onto a tag-reference cell to set the
@@ -5068,12 +5060,11 @@ mod tests {
                 "folder icons use the same image widget as the Folder view button"
             );
             for shape in &output.shapes {
-                if let egui::Shape::Mesh(mesh) = &shape.shape {
-                    if mesh.texture_id != egui::TextureId::default() {
+                if let egui::Shape::Mesh(mesh) = &shape.shape
+                    && mesh.texture_id != egui::TextureId::default() {
                         assert!(shape.clip_rect.contains_rect(mesh.calc_bounds()));
                         assert!(mesh.vertices.iter().all(|vertex| vertex.color.a() > 0));
                     }
-                }
             }
         }
     }

@@ -549,6 +549,15 @@ pub(in crate::app) fn container_save_route(expert_mode: bool, confirm: bool) -> 
     }
 }
 
+impl Model {
+    pub(in crate::app) fn current_source_is_container(&self) -> bool {
+        matches!(
+            self.source().map(|s| &s.source),
+            Some(TagSource::IoStoreContainerSet { .. })
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -637,14 +646,5 @@ mod tests {
             .acquire_container_write_lease(&utoc, ContainerWriteMode::AppendInPlace)
             .expect("the container is writable again");
         app.release_in_place_lease(again, ContainerWriteOutcome::Unchanged);
-    }
-}
-
-impl Model {
-    pub(in crate::app) fn current_source_is_container(&self) -> bool {
-        matches!(
-            self.source().map(|s| &s.source),
-            Some(TagSource::IoStoreContainerSet { .. })
-        )
     }
 }

@@ -108,9 +108,9 @@ pub(in crate::app) enum ImportCommand {
 impl Baboon {
     pub(in crate::app) fn apply_import_command(&mut self, command: ImportCommand, ctx: &egui::Context) {
         match command {
-            ImportCommand::ResolveSource => self.resolve_import_source(&ctx),
-            ImportCommand::BrowseSourceFile => self.choose_import_source_file(&ctx),
-            ImportCommand::BrowseSourceFolder => self.choose_import_source_folder(&ctx),
+            ImportCommand::ResolveSource => self.resolve_import_source(ctx),
+            ImportCommand::BrowseSourceFile => self.choose_import_source_file(ctx),
+            ImportCommand::BrowseSourceFolder => self.choose_import_source_folder(ctx),
             ImportCommand::Import => self.begin_tag_import(),
             ImportCommand::CheckCopy => self.check_copy_import(),
             ImportCommand::StageConversion => self.stage_conversion(ctx),
@@ -119,7 +119,7 @@ impl Baboon {
             ImportCommand::BrowsePortDestination => self.choose_port_destination(),
             ImportCommand::FixPortedDependencies => self.fix_ported_dependencies(),
             ImportCommand::CopyIntoKit { from, target, source, destination_base } => {
-                self.copy_into_kit(from, target, source, destination_base, &ctx)
+                self.copy_into_kit(from, target, source, destination_base, ctx)
             }
             ImportCommand::AnalyzeTag => self.analyze_import_conversion(),
             ImportCommand::ConfirmTag => self.confirm_import_tag(),

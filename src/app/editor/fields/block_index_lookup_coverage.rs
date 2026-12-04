@@ -49,7 +49,7 @@ fn ensure_holder(tag: &mut TagFile, path: &str, targets: &blam_tags::index_targe
                 .len()
                 <= index
             {
-                op(tag, &block_path, BlockOpKind::Add, &targets);
+                op(tag, &block_path, BlockOpKind::Add, targets);
             }
         }
         if !prefix.is_empty() {
@@ -66,7 +66,7 @@ fn seed(
     targets: &blam_tags::index_targets::IndexTargets,
 ) {
     if let Some((parent, _)) = path.rsplit_once('/') {
-        ensure_holder(tag, parent, &targets);
+        ensure_holder(tag, parent, targets);
     }
     for name in names {
         let index = tag
@@ -76,7 +76,7 @@ fn seed(
             .as_block()
             .unwrap()
             .len();
-        op(tag, path, BlockOpKind::Add, &targets);
+        op(tag, path, BlockOpKind::Add, targets);
         let label = if path.ends_with("Actors") { "Actor name" } else { "name" };
         apply_field_edit(tag, &format!("{path}[{index}]/{label}"), name).unwrap();
     }
@@ -270,7 +270,7 @@ fn installed_h3_custom_indices_resolve_named_entries() {
             if let Some(TagFieldData::CustomShortBlockIndex(index)) = field.value()
                 && index >= 0
                 && let Some(target) =
-                    block_index_target_options(&holder, &field, Some(root), prefix, &targets)
+                    block_index_target_options(&holder, &field, Some(root), prefix, targets)
                 && (index as usize) < target.len
             {
                 let block = root.field_path(&target.path).unwrap().as_block().unwrap();
@@ -294,11 +294,11 @@ fn installed_h3_custom_indices_resolve_named_entries() {
                 }
             }
             if let Some(child) = field.as_struct() {
-                visit(child, root, &path, counts, &targets);
+                visit(child, root, &path, counts, targets);
             }
             if let Some(block) = field.as_block() {
                 for (index, child) in block.iter().enumerate() {
-                    visit(child, root, &format!("{path}[{index}]"), counts, &targets);
+                    visit(child, root, &format!("{path}[{index}]"), counts, targets);
                 }
             }
         }

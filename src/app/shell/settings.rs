@@ -191,8 +191,8 @@ fn editing_kit_card_with_read_only(
             );
         });
     if let Some(target) = reorder_id {
-        if let Some(drag) = card.response.dnd_hover_payload::<EditingKitDrag>() {
-            if drag.0 != target {
+        if let Some(drag) = card.response.dnd_hover_payload::<EditingKitDrag>()
+            && drag.0 != target {
                 let after = ui
                     .input(|input| input.pointer.hover_pos())
                     .is_some_and(|pos| pos.y > card.response.rect.center().y);
@@ -207,7 +207,6 @@ fn editing_kit_card_with_read_only(
                     Stroke::new(2.0_f32, ui.visuals().selection.stroke.color),
                 );
             }
-        }
         if let Some(drag) = card.response.dnd_release_payload::<EditingKitDrag>() {
             let after = ui
                 .input(|input| input.pointer.hover_pos())
@@ -3509,7 +3508,7 @@ mod tests {
     ) -> egui::Rect {
         let mut rect = egui::Rect::NOTHING;
         let _ = crate::app::run_ui_test(
-            &ctx,
+            ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

@@ -2313,7 +2313,7 @@ mod tests {
             events.insert(0, egui::Event::PointerMoved(pos));
         }
         let _ = crate::app::run_ui_test(
-            &ctx,
+            ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -2825,7 +2825,7 @@ mod tests {
     /// A wheel that scrolls down for 40 frames, then up for 40, so a long
     /// measurement neither runs out of content nor sits at one end.
     fn ping_pong_wheel(frame: usize) -> f32 {
-        if (frame / 40) % 2 == 0 {
+        if (frame / 40).is_multiple_of(2) {
             -WHEEL_STEP
         } else {
             WHEEL_STEP
@@ -6616,7 +6616,7 @@ mod tests {
         idle(&mut h);
         let rows: Vec<&str> = h.painted.iter().map(|text| text.trim()).filter(|text| *text == "None" || *text == "smoke").collect();
         assert!(rows.windows(2).any(|pair| pair == ["None", "smoke"]), "None before the materials: {rows:?}");
-        let smoke = h.painted_rects.iter().filter(|(text, _)| text.trim() == "smoke").map(|(_, rect)| *rect).last().unwrap();
+        let smoke = h.painted_rects.iter().filter(|(text, _)| text.trim() == "smoke").map(|(_, rect)| *rect).next_back().unwrap();
         h.click_at(smoke.center());
         frames_until(&mut h, "the shader to open", |h| h.app.model.kits[0].parsed_tags.contains_key(&shader));
         idle(&mut h);

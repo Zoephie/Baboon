@@ -335,6 +335,175 @@ fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
     fs::rename(source, destination)
 }
 
+impl Baboon {
+
+
+
+
+    pub(in crate::app) fn launch_scenario_in_sapien(&mut self, key: &str) {
+        let context = {
+            let Some(source) = self.model.source() else {
+                self.model.status = "Scenario launching requires a loaded editing kit".to_owned();
+                return;
+            };
+            let Some(entry) = self.model.entry_for_key(key) else {
+                self.model.status = "The scenario tag is no longer in the source".to_owned();
+                return;
+            };
+            match scenario_launch_context(source, entry) {
+                Ok(context) => context,
+                Err(error) => {
+                    self.model.status = error;
+                    return;
+                }
+            }
+        };
+        if !context.game.sapien_takes_scenario_argument() {
+            self.model.status =
+                "Opening a scenario directly in Sapien is not supported for this editing kit"
+                    .to_owned();
+            return;
+        }
+        let executable = context.kit_root.join("sapien.exe");
+        if !executable.is_file() {
+            self.model.status = format!("Sapien executable not found: {}", executable.display());
+            return;
+        }
+
+        let dirty = self.model.kits[self.model.active]
+            .parsed_tags
+            .get(key)
+            .is_some_and(|document| document.dirty.is_set());
+        if dirty
+            && let Err(error) = self.save_tag_by_key(key) {
+                self.model.status = format!("Could not save scenario before launch: {error}");
+                return;
+            }
+
+        let mut process = Command::new(&executable);
+        for (option, folder) in &context.tool_options {
+            process.arg(option).arg(folder);
+        }
+        process
+            .arg(&context.scenario_file)
+            .current_dir(&context.kit_root);
+        match process.spawn() {
+            Ok(_) => {
+                self.model.status = format!("Launched Sapien for {}", context.scenario_path);
+            }
+            Err(error) => {
+                self.model.status = format!("Could not launch Sapien for this scenario: {error}");
+            }
+        }
+    }
+
+
+
+    pub(in crate::app) fn launch_scenario_in_tag_test(&mut self, key: &str) {
+        let context = {
+            let Some(source) = self.model.source() else {
+                self.model.status = "Scenario launching requires a loaded editing kit".to_owned();
+                return;
+            };
+            let Some(entry) = self.model.entry_for_key(key) else {
+                self.model.status = "The scenario tag is no longer in the source".to_owned();
+                return;
+            };
+            match scenario_launch_context(source, entry) {
+                Ok(context) => context,
+                Err(error) => {
+                    self.model.status = error;
+                    return;
+                }
+            }
+        };
+        let executable_name = tag_test_executable_for_game(Some(context.game));
+        let executable = context.kit_root.join(executable_name);
+        if !executable.is_file() {
+            self.model.status = format!("tag_test executable not found: {}", executable.display());
+            return;
+        }
+
+        let dirty = self.model.kits[self.model.active]
+            .parsed_tags
+            .get(key)
+            .is_some_and(|document| document.dirty.is_set());
+        if dirty
+            && let Err(error) = self.save_tag_by_key(key) {
+                self.model.status = format!("Could not save scenario before launch: {error}");
+                return;
+            }
+
+        let startup_file = context.kit_root.join("init.txt");
+        let command = scenario_startup_command(context.game, &context.scenario_path);
+        if let Err(error) = update_scenario_startup_file(&startup_file, &command) {
+            self.model.status = error;
+            return;
+        }
+        let mut process = Command::new(&executable);
+        for (option, folder) in &context.tool_options {
+            process.arg(option).arg(folder);
+        }
+        process.current_dir(&context.kit_root);
+        match process.spawn() {
+            Ok(_) => {
+                self.model.status = format!(
+                    "Launched tag_test for {} using {}",
+                    context.scenario_path,
+                    startup_file.display()
+                );
+            }
+            Err(error) => {
+                self.model.status = format!(
+                    "Wrote {}, but could not launch tag_test: {error}",
+                    startup_file.display()
+                );
+            }
+        }
+    }
+}
+
+impl Model {
+    /// Whether this workspace's editing kit has a Sapien that can open a
+    /// scenario at all — the question of whether to *offer* the button, as
+    /// opposed to whether it can be pressed right now.
+    ///
+    /// Answered from the kit's game alone, deliberately. Whether a particular
+    /// scenario resolves to a launchable path, and whether `sapien.exe` is
+    /// where it should be, are reasons to grey the button out; a kit whose
+    /// Sapien has no way to be given a scenario is a reason for there to be no
+    /// button.
+    pub(in crate::app) fn kit_offers_scenario_sapien(&self, kit: usize) -> bool {
+        self.kits
+            .get(kit)
+            .and_then(|kit| kit.source.as_ref())
+            .and_then(|source| source.game)
+            .is_some_and(GameFacts::sapien_takes_scenario_argument)
+    }
+
+    pub(in crate::app) fn can_launch_scenario_in_sapien(&self, kit: usize, entry: &TagEntry) -> bool {
+        let Some(source) = self.kits.get(kit).and_then(|kit| kit.source.as_ref()) else {
+            return false;
+        };
+        let Ok(context) = scenario_launch_context(source, entry) else {
+            return false;
+        };
+        context.game.sapien_takes_scenario_argument()
+            && context.kit_root.join("sapien.exe").is_file()
+    }
+
+    pub(in crate::app) fn can_launch_scenario_in_tag_test(&self, kit: usize, entry: &TagEntry) -> bool {
+        let Some(source) = self.kits.get(kit).and_then(|kit| kit.source.as_ref()) else {
+            return false;
+        };
+        let Ok(context) = scenario_launch_context(source, entry) else {
+            return false;
+        };
+        let executable = tag_test_executable_for_game(Some(context.game));
+        context.kit_root.join(executable).is_file()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -598,176 +767,5 @@ mod tests {
             "game_start levels\\second\n"
         );
         fs::remove_dir_all(root).unwrap();
-    }
-}
-
-impl Baboon {
-
-
-
-
-    pub(in crate::app) fn launch_scenario_in_sapien(&mut self, key: &str) {
-        let context = {
-            let Some(source) = self.model.source() else {
-                self.model.status = "Scenario launching requires a loaded editing kit".to_owned();
-                return;
-            };
-            let Some(entry) = self.model.entry_for_key(key) else {
-                self.model.status = "The scenario tag is no longer in the source".to_owned();
-                return;
-            };
-            match scenario_launch_context(source, entry) {
-                Ok(context) => context,
-                Err(error) => {
-                    self.model.status = error;
-                    return;
-                }
-            }
-        };
-        if !context.game.sapien_takes_scenario_argument() {
-            self.model.status =
-                "Opening a scenario directly in Sapien is not supported for this editing kit"
-                    .to_owned();
-            return;
-        }
-        let executable = context.kit_root.join("sapien.exe");
-        if !executable.is_file() {
-            self.model.status = format!("Sapien executable not found: {}", executable.display());
-            return;
-        }
-
-        let dirty = self.model.kits[self.model.active]
-            .parsed_tags
-            .get(key)
-            .is_some_and(|document| document.dirty.is_set());
-        if dirty {
-            if let Err(error) = self.save_tag_by_key(key) {
-                self.model.status = format!("Could not save scenario before launch: {error}");
-                return;
-            }
-        }
-
-        let mut process = Command::new(&executable);
-        for (option, folder) in &context.tool_options {
-            process.arg(option).arg(folder);
-        }
-        process
-            .arg(&context.scenario_file)
-            .current_dir(&context.kit_root);
-        match process.spawn() {
-            Ok(_) => {
-                self.model.status = format!("Launched Sapien for {}", context.scenario_path);
-            }
-            Err(error) => {
-                self.model.status = format!("Could not launch Sapien for this scenario: {error}");
-            }
-        }
-    }
-
-
-
-    pub(in crate::app) fn launch_scenario_in_tag_test(&mut self, key: &str) {
-        let context = {
-            let Some(source) = self.model.source() else {
-                self.model.status = "Scenario launching requires a loaded editing kit".to_owned();
-                return;
-            };
-            let Some(entry) = self.model.entry_for_key(key) else {
-                self.model.status = "The scenario tag is no longer in the source".to_owned();
-                return;
-            };
-            match scenario_launch_context(source, entry) {
-                Ok(context) => context,
-                Err(error) => {
-                    self.model.status = error;
-                    return;
-                }
-            }
-        };
-        let executable_name = tag_test_executable_for_game(Some(context.game));
-        let executable = context.kit_root.join(executable_name);
-        if !executable.is_file() {
-            self.model.status = format!("tag_test executable not found: {}", executable.display());
-            return;
-        }
-
-        let dirty = self.model.kits[self.model.active]
-            .parsed_tags
-            .get(key)
-            .is_some_and(|document| document.dirty.is_set());
-        if dirty {
-            if let Err(error) = self.save_tag_by_key(key) {
-                self.model.status = format!("Could not save scenario before launch: {error}");
-                return;
-            }
-        }
-
-        let startup_file = context.kit_root.join("init.txt");
-        let command = scenario_startup_command(context.game, &context.scenario_path);
-        if let Err(error) = update_scenario_startup_file(&startup_file, &command) {
-            self.model.status = error;
-            return;
-        }
-        let mut process = Command::new(&executable);
-        for (option, folder) in &context.tool_options {
-            process.arg(option).arg(folder);
-        }
-        process.current_dir(&context.kit_root);
-        match process.spawn() {
-            Ok(_) => {
-                self.model.status = format!(
-                    "Launched tag_test for {} using {}",
-                    context.scenario_path,
-                    startup_file.display()
-                );
-            }
-            Err(error) => {
-                self.model.status = format!(
-                    "Wrote {}, but could not launch tag_test: {error}",
-                    startup_file.display()
-                );
-            }
-        }
-    }
-}
-
-impl Model {
-    /// Whether this workspace's editing kit has a Sapien that can open a
-    /// scenario at all — the question of whether to *offer* the button, as
-    /// opposed to whether it can be pressed right now.
-    ///
-    /// Answered from the kit's game alone, deliberately. Whether a particular
-    /// scenario resolves to a launchable path, and whether `sapien.exe` is
-    /// where it should be, are reasons to grey the button out; a kit whose
-    /// Sapien has no way to be given a scenario is a reason for there to be no
-    /// button.
-    pub(in crate::app) fn kit_offers_scenario_sapien(&self, kit: usize) -> bool {
-        self.kits
-            .get(kit)
-            .and_then(|kit| kit.source.as_ref())
-            .and_then(|source| source.game)
-            .is_some_and(GameFacts::sapien_takes_scenario_argument)
-    }
-
-    pub(in crate::app) fn can_launch_scenario_in_sapien(&self, kit: usize, entry: &TagEntry) -> bool {
-        let Some(source) = self.kits.get(kit).and_then(|kit| kit.source.as_ref()) else {
-            return false;
-        };
-        let Ok(context) = scenario_launch_context(source, entry) else {
-            return false;
-        };
-        context.game.sapien_takes_scenario_argument()
-            && context.kit_root.join("sapien.exe").is_file()
-    }
-
-    pub(in crate::app) fn can_launch_scenario_in_tag_test(&self, kit: usize, entry: &TagEntry) -> bool {
-        let Some(source) = self.kits.get(kit).and_then(|kit| kit.source.as_ref()) else {
-            return false;
-        };
-        let Ok(context) = scenario_launch_context(source, entry) else {
-            return false;
-        };
-        let executable = tag_test_executable_for_game(Some(context.game));
-        context.kit_root.join(executable).is_file()
     }
 }

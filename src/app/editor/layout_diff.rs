@@ -96,11 +96,10 @@ fn element_path(tag: &TagFile, names: &str) -> Option<String> {
         } else if let Some(block) = field.as_block() {
             current = block.element(0)?;
             path = format!("{field_path}[0]");
-        } else if let Some(array) = field.as_array() {
+        } else {
+            let array = field.as_array()?;
             current = array.element(0)?;
             path = format!("{field_path}[0]");
-        } else {
-            return None;
         }
     }
     Some(path)

@@ -32,12 +32,11 @@ impl Baboon {
     pub(in crate::app) fn remember_closed_tag_keys(&mut self, kit_index: usize, mut keys: Vec<String>) {
         let kit = &self.model.kits[kit_index];
         let Some(root) = self.model.loaded_tags_root_for(kit_index) else { return; };
-        if let Some(active) = &kit.current_pane {
-            if let Some(index) = keys.iter().position(|key| key == active) {
+        if let Some(active) = &kit.current_pane
+            && let Some(index) = keys.iter().position(|key| key == active) {
                 let active = keys.remove(index);
                 keys.insert(0, active);
             }
-        }
         let Some(source) = &kit.source else { return; };
         let paths = keys.iter().filter(|key| kit.open_tabs.contains(key)).filter_map(|key| {
             let entry = source.entry_for_key(key)?;

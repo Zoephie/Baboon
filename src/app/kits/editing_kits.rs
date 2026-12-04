@@ -268,7 +268,7 @@ fn finish_layout_candidates(
             selected.display()
         )),
         _ => {
-            let tags = find_first_named_directory(&selected, "tags");
+            let tags = find_first_named_directory(selected, "tags");
             if tags.is_none() {
                 Err(format!(
                     "Required tags directory was not found under {}",

@@ -413,7 +413,7 @@ pub(in crate::app) fn read_cells(
                             scene.skipped.unreadable_cells += 1;
                         }
                         let seen = done.fetch_add(1, Ordering::Relaxed) + 1;
-                        if seen % 32 == 0 {
+                        if seen.is_multiple_of(32) {
                             progress(seen);
                         }
                     }

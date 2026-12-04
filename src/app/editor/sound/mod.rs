@@ -266,7 +266,7 @@ fn chunk_offsets_of(raw_el: &TagStruct) -> Vec<usize> {
         let Some(block) = field.as_block() else {
             continue;
         };
-        if block.len() == 0 {
+        if block.is_empty() {
             continue;
         }
         let Some(first) = block.element(0) else {
@@ -2039,7 +2039,7 @@ pub(in crate::app) fn draw_sound_player(
     } else {
         language_choices(ui.ctx(), edit, h2.as_ref())
     };
-    let multi_pr = rows_span_multiple_pitch_ranges(&rows);
+    let multi_pr = rows_span_multiple_pitch_ranges(rows);
     let source = RowSource {
         h2: h2.as_ref(),
         language,
@@ -2124,7 +2124,7 @@ pub(in crate::app) fn draw_sound_player(
             {
                 edit.sound_help_requested = true;
             }
-            draw_sound_format_line(ui, tag, &rows, source);
+            draw_sound_format_line(ui, tag, rows, source);
             if fallback {
                 sound_footer_divider(ui);
                 ui.label(
@@ -2209,7 +2209,7 @@ pub(in crate::app) fn draw_sound_player(
                                 };
                                 items.extend(build_extract_items(
                                     tag,
-                                    &rows,
+                                    rows,
                                     each_source,
                                     &base,
                                     false,
@@ -2250,7 +2250,7 @@ pub(in crate::app) fn draw_sound_player(
                             .pick_folder()
                     });
                     if let Some(base) = base {
-                        let items = build_extract_items(tag, &rows, source, &base, raw_ce);
+                        let items = build_extract_items(tag, rows, source, &base, raw_ce);
                         let label = base
                             .file_name()
                             .map(|name| name.to_string_lossy().into_owned())
@@ -3989,7 +3989,7 @@ mod tests {
         let banks =
             SoundBanks::open_pc_language(tags_root, Some("french")).expect("open french+sfx");
         let tag = blam_tags::TagFile::read(
-            &tags_root.join("sound/visual_fx/ambient_vehicle_destroyed_large.sound"),
+            tags_root.join("sound/visual_fx/ambient_vehicle_destroyed_large.sound"),
         )
         .expect("read sfx sound tag");
         let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::Halo3));

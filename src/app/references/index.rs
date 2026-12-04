@@ -66,7 +66,7 @@ impl Baboon {
             // An incomplete index is used for this session but not saved: saved,
             // it would load back next time as complete.
             if let (0, Some(game), TagSource::LooseFolder { root, .. }) =
-                (missing, source.game.clone(), &source.source)
+                (missing, source.game, &source.source)
             {
                 let root = root.clone();
                 let to_save = index.clone();

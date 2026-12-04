@@ -1807,11 +1807,9 @@ impl Baboon {
                 .parsed_tags
                 .get(&key)
                 .map(|document| document.content_stamp())
-            {
-                if let Some(project) = self.model.kits[kit].project.active.as_mut() {
+                && let Some(project) = self.model.kits[kit].project.active.as_mut() {
                     project.captured_revisions.insert(key, revision);
                 }
-            }
             adopted += 1;
         }
         if let Some(project) = self.model.kits[kit].project.active.as_mut() {
@@ -2702,7 +2700,7 @@ impl Baboon {
                 let note = format!("Added {added} stashed modification(s) from this workspace.");
                 self.open_campaign_project_snapshot(
                     kit,
-                    OpenedProject { path: path, snapshot, recovery_writable: true, note: Some(note) },
+                    OpenedProject { path, snapshot, recovery_writable: true, note: Some(note) },
                     now,
                     ctx,
                 );
@@ -2730,7 +2728,7 @@ impl Baboon {
                 };
                 self.open_campaign_project_snapshot(
                     kit,
-                    OpenedProject { path: path, snapshot, recovery_writable: writable, note: note },
+                    OpenedProject { path, snapshot, recovery_writable: writable, note },
                     now,
                     ctx,
                 );
@@ -4424,7 +4422,7 @@ mod tests {
 
     /// One frame at `time` running the autosave.
     fn autosave_at(app: &mut Baboon, ctx: &egui::Context, time: f64) {
-        let _ = crate::app::run_ui_test(&ctx, screen(Vec::new(), time), |ui| {
+        let _ = crate::app::run_ui_test(ctx, screen(Vec::new(), time), |ui| {
             app.maybe_autosave_campaign_projects(ui.ctx())
         });
     }
@@ -5828,8 +5826,7 @@ mod tests {
         }
 
         let error = load_campaign_project_upgrading(&path)
-            .err()
-            .expect("a version this build does not know loads anyway");
+            .expect_err("a version this build does not know loads anyway");
         assert!(error.contains("version"), "{error}");
 
         let kept = match set_recovery_file_aside(&path, 2.0) {

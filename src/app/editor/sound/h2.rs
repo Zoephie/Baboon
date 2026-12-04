@@ -394,7 +394,7 @@ pub(in crate::app) fn language_label(language: &str) -> String {
 
 /// `48000` → `48 kHz`, `22050` → `22.05 kHz`.
 pub(in crate::app) fn format_rate(rate: u32) -> String {
-    if rate % 1000 == 0 {
+    if rate.is_multiple_of(1000) {
         format!("{} kHz", rate / 1000)
     } else {
         let khz = format!("{:.2}", f64::from(rate) / 1000.0);

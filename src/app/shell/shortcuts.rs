@@ -55,8 +55,8 @@ pub(in crate::app) fn migrate_blender_shortcut(prefs: &mut GuiPrefs) {
     if prefs.blender_shortcut_migrated {
         return;
     }
-    if let Some(path) = &prefs.blender_path {
-        if !prefs
+    if let Some(path) = &prefs.blender_path
+        && !prefs
             .app_shortcuts
             .iter()
             .any(|app| same_recent_path(&app.path, path))
@@ -68,7 +68,6 @@ pub(in crate::app) fn migrate_blender_shortcut(prefs: &mut GuiPrefs) {
                 path: path.clone(),
             });
         }
-    }
     prefs.blender_shortcut_migrated = true;
 }
 
@@ -428,8 +427,8 @@ pub(in crate::app) fn shortcut_interactions(
     let after = ui
         .input(|input| input.pointer.hover_pos())
         .is_some_and(|pos| pos.y > response.rect.center().y);
-    if let Some(drag) = response.dnd_hover_payload::<ShortcutDrag>() {
-        if drag.area == area && drag.key != key {
+    if let Some(drag) = response.dnd_hover_payload::<ShortcutDrag>()
+        && drag.area == area && drag.key != key {
             let y = if after {
                 response.rect.bottom()
             } else {
@@ -441,15 +440,13 @@ pub(in crate::app) fn shortcut_interactions(
                 Stroke::new(2.0, ui.visuals().selection.stroke.color),
             );
         }
-    }
-    if let Some(drag) = response.dnd_release_payload::<ShortcutDrag>() {
-        if drag.area == area && drag.key != key {
+    if let Some(drag) = response.dnd_release_payload::<ShortcutDrag>()
+        && drag.area == area && drag.key != key {
             let source = drag.key.clone();
             let target = key.to_owned();
             let kit = kit.clone();
             cx.edit_prefs(move |prefs| reorder_shortcut(prefs, &kit, &source, &target, after));
         }
-    }
     if key == "builtin:git_review" {
         return;
     }
@@ -823,8 +820,8 @@ impl Dialog for AddShortcutDialog {
                 (banner, footer)
             });
         #[cfg(test)]
-        if let Some(window) = _window {
-            if let Some((banner, footer)) = window.inner {
+        if let Some(window) = _window
+            && let Some((banner, footer)) = window.inner {
                 ctx.data_mut(|data| {
                     data.insert_temp(
                         egui::Id::unique("shortcut_dialog_geometry"),
@@ -832,7 +829,6 @@ impl Dialog for AddShortcutDialog {
                     )
                 });
             }
-        }
         if cancel {
             return false;
         }

@@ -856,6 +856,45 @@ fn lease_label(target_utoc: &Path) -> String {
         .to_owned()
 }
 
+impl Model {
+    /// Whether this workspace's Chimp mount covers `target_utoc`.
+    fn chimp_covers(&self, kit_index: usize, target_utoc: &Path) -> bool {
+        if matches!(
+            self.kits[kit_index].chimp.mount,
+            ChimpMount::Idle | ChimpMount::Failed(_)
+        ) {
+            return false;
+        }
+        self.kits[kit_index]
+            .source
+            .as_ref()
+            .is_some_and(|source| target_utoc.starts_with(source.source.root_path()))
+    }
+
+    fn workspace_label(&self, kit_index: usize) -> String {
+        self.kits[kit_index]
+            .source
+            .as_ref()
+            .map(|source| source.label.clone())
+            .unwrap_or_else(|| "this workspace".to_owned())
+    }
+
+    /// Other open workspaces mounting the same container file.
+    fn other_workspace_mounts(&self, writing: usize, target_utoc: &Path) -> Vec<ContainerHolder> {
+        (0..self.kits.len())
+            .filter(|&kit_index| kit_index != writing)
+            .filter(|&kit_index| {
+                self.kits[kit_index].source.as_ref().is_some_and(|source| {
+                    !crate::core::source::mounted_containers_at(&source.source, target_utoc).is_empty()
+                })
+            })
+            .map(|kit_index| ContainerHolder::OtherWorkspaceMount {
+                workspace: self.workspace_label(kit_index),
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1173,44 +1212,5 @@ mod tests {
             .map(|file| file.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["mymod_P.utoc", "mymod_P.ucas", "mymod_P.pak"]);
-    }
-}
-
-impl Model {
-    /// Whether this workspace's Chimp mount covers `target_utoc`.
-    fn chimp_covers(&self, kit_index: usize, target_utoc: &Path) -> bool {
-        if matches!(
-            self.kits[kit_index].chimp.mount,
-            ChimpMount::Idle | ChimpMount::Failed(_)
-        ) {
-            return false;
-        }
-        self.kits[kit_index]
-            .source
-            .as_ref()
-            .is_some_and(|source| target_utoc.starts_with(source.source.root_path()))
-    }
-
-    fn workspace_label(&self, kit_index: usize) -> String {
-        self.kits[kit_index]
-            .source
-            .as_ref()
-            .map(|source| source.label.clone())
-            .unwrap_or_else(|| "this workspace".to_owned())
-    }
-
-    /// Other open workspaces mounting the same container file.
-    fn other_workspace_mounts(&self, writing: usize, target_utoc: &Path) -> Vec<ContainerHolder> {
-        (0..self.kits.len())
-            .filter(|&kit_index| kit_index != writing)
-            .filter(|&kit_index| {
-                self.kits[kit_index].source.as_ref().is_some_and(|source| {
-                    !crate::core::source::mounted_containers_at(&source.source, target_utoc).is_empty()
-                })
-            })
-            .map(|kit_index| ContainerHolder::OtherWorkspaceMount {
-                workspace: self.workspace_label(kit_index),
-            })
-            .collect()
     }
 }

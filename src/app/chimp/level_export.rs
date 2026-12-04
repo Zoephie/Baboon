@@ -1303,7 +1303,7 @@ mod tests {
             raw.absorb(&mesh, prim_name(leaf).as_str());
             welded_total.absorb(&welded, prim_name(leaf).as_str());
             measured += 1;
-            if measured % 100 == 0 {
+            if measured.is_multiple_of(100) {
                 eprintln!(
                     "  measured {measured} prototypes: {} MiB USDA raw, {} MiB welded",
                     raw.usda_bytes >> 20,

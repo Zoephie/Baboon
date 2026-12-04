@@ -41,16 +41,13 @@ pub(in crate::app) fn native_git_display_path(git_path: &str) -> String {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
+#[derive(Default)]
 pub(in crate::app) enum GitReviewSelection {
+    #[default]
     Local,
     Commit(String),
 }
 
-impl Default for GitReviewSelection {
-    fn default() -> Self {
-        Self::Local
-    }
-}
 
 #[derive(Clone, Debug)]
 pub(in crate::app) struct GitReviewCommit {
@@ -828,7 +825,7 @@ impl Baboon {
                     root,
                     definitions_root,
                     ..
-                } => Some((root.clone(), definitions_root.clone(), source.game.clone())),
+                } => Some((root.clone(), definitions_root.clone(), source.game)),
                 _ => None,
             })
         else {
@@ -988,6 +985,20 @@ impl Baboon {
         }
         self.focus_kit(kit);
         self.select_entry(key, ctx.clone());
+    }
+}
+
+impl Model {
+    pub(in crate::app) fn git_review_enabled_for_kit(&self, kit: usize) -> bool {
+        self.kits.get(kit).is_some_and(|kit| {
+            matches!(
+                kit.source.as_ref().map(|source| &source.source),
+                Some(TagSource::LooseFolder { .. })
+            ) && profile_has_git_tracking(
+                kit.profile.as_ref(),
+                &self.prefs.custom_editing_kit_profiles,
+            )
+        })
     }
 }
 
@@ -1721,19 +1732,5 @@ R100	tags/c.weapon	tags/d.weapon
             Some(typed.join("vehicles").join("ghost.model")),
             "spelled as the kit is, so it opens the kit's own entry"
         );
-    }
-}
-
-impl Model {
-    pub(in crate::app) fn git_review_enabled_for_kit(&self, kit: usize) -> bool {
-        self.kits.get(kit).is_some_and(|kit| {
-            matches!(
-                kit.source.as_ref().map(|source| &source.source),
-                Some(TagSource::LooseFolder { .. })
-            ) && profile_has_git_tracking(
-                kit.profile.as_ref(),
-                &self.prefs.custom_editing_kit_profiles,
-            )
-        })
     }
 }

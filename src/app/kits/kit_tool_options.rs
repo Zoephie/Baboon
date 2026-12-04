@@ -78,6 +78,19 @@ pub(in crate::app) fn crt_quoted(argument: &str) -> String {
     format!("\"{argument}{}\"", "\\".repeat(trailing))
 }
 
+impl Model {
+    /// The active kit's tool folder options; see [`kit_tool_folder_options`].
+    pub(in crate::app) fn active_kit_tool_folder_options(&self) -> Vec<(&'static str, PathBuf)> {
+        let Some(layout) = self.kit_layout_for(self.active) else {
+            return Vec::new();
+        };
+        kit_tool_folder_options(
+            &layout,
+            self.source().and_then(|source| source.game),
+        )
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -209,18 +222,5 @@ mod tests {
         assert_eq!(with_tool_folder_options("dir data", &options), "dir data");
         assert_eq!(with_tool_folder_options("toolkit x", &options), "toolkit x");
         assert_eq!(with_tool_folder_options("tool x", &[]), "tool x");
-    }
-}
-
-impl Model {
-    /// The active kit's tool folder options; see [`kit_tool_folder_options`].
-    pub(in crate::app) fn active_kit_tool_folder_options(&self) -> Vec<(&'static str, PathBuf)> {
-        let Some(layout) = self.kit_layout_for(self.active) else {
-            return Vec::new();
-        };
-        kit_tool_folder_options(
-            &layout,
-            self.source().and_then(|source| source.game),
-        )
     }
 }

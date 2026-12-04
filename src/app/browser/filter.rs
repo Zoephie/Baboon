@@ -415,7 +415,7 @@ mod tests {
         cache.refresh_scoped(
             1,
             "brute",
-            &[e.clone()],
+            std::slice::from_ref(&e),
             false,
             Path::new(""),
             Some(&root),
@@ -437,7 +437,7 @@ mod tests {
         cache.refresh_scoped(
             1,
             "wip",
-            &[e.clone()],
+            std::slice::from_ref(&e),
             false,
             Path::new("objects"),
             None,
@@ -449,7 +449,7 @@ mod tests {
         cache.refresh_scoped(
             1,
             "wip",
-            &[e.clone()],
+            std::slice::from_ref(&e),
             false,
             Path::new("objects"),
             None,

@@ -356,7 +356,7 @@ mod tests {
                 tag_reference_allowed,
                 ..
             } if clean_name == "render model"
-                && &tag_reference_allowed[..] == [render_model]
+                && tag_reference_allowed[..] == [render_model]
         )));
         assert!(entries.iter().any(|entry| matches!(
             entry,
@@ -365,7 +365,7 @@ mod tests {
                 tag_reference_allowed,
                 ..
             } if clean_name == "object"
-                && &tag_reference_allowed[..] == [biped, vehicle]
+                && tag_reference_allowed[..] == [biped, vehicle]
         )));
     }
 

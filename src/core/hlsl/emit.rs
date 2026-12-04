@@ -1353,7 +1353,7 @@ impl Emitter<'_> {
             let base = usize::from(!rest.starts_with('m'));
             // Pairs of digits, one-based for `_11` and zero-based for `_m00`;
             // a lone digit or a `_00` is malformed source, not a panic.
-            if digits.is_empty() || digits.len() % 2 != 0 || digits.len() > 8 {
+            if digits.is_empty() || !digits.len().is_multiple_of(2) || digits.len() > 8 {
                 return Err(format!("matrix swizzle .{name}"));
             }
             let parts = digits

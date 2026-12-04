@@ -74,6 +74,26 @@ impl FieldValueIndex {
     }
 }
 
+/// A short context window around a match for display as a result annotation.
+fn index_snippet(blob: &str, byte_pos: usize, query_byte_len: usize) -> String {
+    const PAD: usize = 24;
+    let chars: Vec<char> = blob.chars().collect();
+    let char_pos = blob[..byte_pos].chars().count();
+    let match_chars = blob[byte_pos..(byte_pos + query_byte_len).min(blob.len())]
+        .chars()
+        .count();
+    let start = char_pos.saturating_sub(PAD);
+    let end = (char_pos + match_chars + PAD).min(chars.len());
+    let mut snippet: String = chars[start..end].iter().collect();
+    if start > 0 {
+        snippet.insert(0, '…');
+    }
+    if end < chars.len() {
+        snippet.push('…');
+    }
+    snippet
+}
+
 #[cfg(test)]
 mod tests {
     //! Unit tests for field-index generation and query limits.
@@ -129,24 +149,4 @@ mod tests {
         );
         assert_eq!(index.query("token", 10).len(), 10);
     }
-}
-
-/// A short context window around a match for display as a result annotation.
-fn index_snippet(blob: &str, byte_pos: usize, query_byte_len: usize) -> String {
-    const PAD: usize = 24;
-    let chars: Vec<char> = blob.chars().collect();
-    let char_pos = blob[..byte_pos].chars().count();
-    let match_chars = blob[byte_pos..(byte_pos + query_byte_len).min(blob.len())]
-        .chars()
-        .count();
-    let start = char_pos.saturating_sub(PAD);
-    let end = (char_pos + match_chars + PAD).min(chars.len());
-    let mut snippet: String = chars[start..end].iter().collect();
-    if start > 0 {
-        snippet.insert(0, '…');
-    }
-    if end < chars.len() {
-        snippet.push('…');
-    }
-    snippet
 }

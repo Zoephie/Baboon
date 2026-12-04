@@ -393,7 +393,7 @@ fn push_u32(out: &mut Vec<u8>, value: u32) {
 }
 
 fn align_to_dword(out: &mut Vec<u8>) {
-    while out.len() % 4 != 0 {
+    while !out.len().is_multiple_of(4) {
         out.push(0);
     }
 }

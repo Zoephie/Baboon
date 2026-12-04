@@ -969,7 +969,7 @@ fn chimp_class_display_name(class: Option<&str>) -> &str {
     class
         .and_then(|class| {
             class
-                .rsplit(|character| character == '.' || character == '/')
+                .rsplit(['.', '/'])
                 .find(|segment| !segment.is_empty())
         })
         .unwrap_or("Unknown")
@@ -1363,7 +1363,7 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("baboon-invalid-{}.usmap", uuid::Uuid::new_v4()));
         std::fs::write(&path, b"not a usmap").unwrap();
-        let error = load_chimp_usmap(Some(&path)).err().expect("invalid USMAP");
+        let error = load_chimp_usmap(Some(&path)).expect_err("invalid USMAP");
         assert!(error.contains("Could not parse USMAP"));
         std::fs::remove_file(path).unwrap();
     }

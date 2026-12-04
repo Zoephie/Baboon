@@ -27,8 +27,8 @@ impl BrowserSelection {
         } else {
             (toggle, range)
         };
-        if range {
-            if let (Some(a), Some(b)) = (
+        if range
+            && let (Some(a), Some(b)) = (
                 self.anchor
                     .as_ref()
                     .and_then(|key| self.rows.iter().position(|row| &row.0 == key)),
@@ -45,7 +45,6 @@ impl BrowserSelection {
                 self.focus = Some(key.into());
                 return;
             }
-        }
         if !toggle {
             self.keys.clear();
         }

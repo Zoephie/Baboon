@@ -443,14 +443,13 @@ pub(in crate::app) fn draw_shader_category_row(
                 let options = |ui: &mut crate::app::ui_kit::ValueComboUi<'_>| {
                         for (index, option) in category.options.iter().enumerate() {
                             let selected = index == selected_index;
-                            if ui.selectable_label(selected, option).clicked() {
-                                if let Some(path) = category.edit_path.as_ref() {
+                            if ui.selectable_label(selected, option).clicked()
+                                && let Some(path) = category.edit_path.as_ref() {
                                     edit.pending.push(PendingFieldEdit {
                                         path: path.clone(),
                                         input: index.to_string(),
                                     });
                                 }
-                            }
                         }
                 };
                 // An unset category shows the option it builds with, dimmed:
@@ -570,13 +569,12 @@ pub(in crate::app) fn collect_shader_template_references(
         }
         if let Some(nested) = field.as_struct() {
             collect_shader_template_references(nested, names, depth + 1, out);
-        } else if key.contains("postprocess") {
-            if let Some(block) = field.as_block() {
+        } else if key.contains("postprocess")
+            && let Some(block) = field.as_block() {
                 for element in block.iter().take(2) {
                     collect_shader_template_references(element, names, depth + 1, out);
                 }
             }
-        }
     }
 }
 

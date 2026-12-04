@@ -175,6 +175,27 @@ impl Baboon {
     }
 }
 
+/// Where a window claims Undo and Redo for a document of its own.
+fn history_target_id() -> egui::Id {
+    egui::Id::unique("baboon_history_target")
+}
+
+/// Claim Undo and Redo for `key` in `kit` for this pass: a window that shows
+/// a document other than the selected tab's calls it every pass it has focus.
+pub(in crate::app) fn claim_history_target(ctx: &egui::Context, kit: KitId, key: &str) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.insert_temp(history_target_id(), (kit, key.to_owned(), pass)));
+}
+
+/// The document claimed for Undo and Redo, if the claim is from this pass or
+/// the one before: shortcuts are read before the windows draw.
+fn claimed_history_target(ctx: &egui::Context) -> Option<(KitId, String)> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| data.get_temp::<(KitId, String, u64)>(history_target_id()))
+        .filter(|(_, _, claimed)| claimed + 1 >= pass)
+        .map(|(kit, key, _)| (kit, key))
+}
+
 #[cfg(test)]
 mod tests {
     //! Undo and redo on the Chimp surface.
@@ -243,25 +264,4 @@ mod tests {
         app.undo_current_tag();
         assert!(!can_undo_tag(&app));
     }
-}
-
-/// Where a window claims Undo and Redo for a document of its own.
-fn history_target_id() -> egui::Id {
-    egui::Id::unique("baboon_history_target")
-}
-
-/// Claim Undo and Redo for `key` in `kit` for this pass: a window that shows
-/// a document other than the selected tab's calls it every pass it has focus.
-pub(in crate::app) fn claim_history_target(ctx: &egui::Context, kit: KitId, key: &str) {
-    let pass = ctx.cumulative_pass_nr();
-    ctx.data_mut(|data| data.insert_temp(history_target_id(), (kit, key.to_owned(), pass)));
-}
-
-/// The document claimed for Undo and Redo, if the claim is from this pass or
-/// the one before: shortcuts are read before the windows draw.
-fn claimed_history_target(ctx: &egui::Context) -> Option<(KitId, String)> {
-    let pass = ctx.cumulative_pass_nr();
-    ctx.data(|data| data.get_temp::<(KitId, String, u64)>(history_target_id()))
-        .filter(|(_, _, claimed)| claimed + 1 >= pass)
-        .map(|(kit, key, _)| (kit, key))
 }

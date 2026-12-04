@@ -1780,11 +1780,10 @@ pub(in crate::app) fn first_tag_reference_label(
             }
             _ => {}
         }
-        if let Some(nested) = field.as_struct() {
-            if let Some(label) = first_tag_reference_label(nested, names) {
+        if let Some(nested) = field.as_struct()
+            && let Some(label) = first_tag_reference_label(nested, names) {
                 return Some(label);
             }
-        }
     }
     None
 }
@@ -1800,11 +1799,10 @@ pub(in crate::app) fn first_named_string_label(element: TagStruct<'_>) -> Option
             }
             _ => {}
         }
-        if let Some(nested) = field.as_struct() {
-            if let Some(label) = first_named_string_label(nested) {
+        if let Some(nested) = field.as_struct()
+            && let Some(label) = first_named_string_label(nested) {
                 return Some(label);
             }
-        }
     }
 
     None
@@ -1817,11 +1815,10 @@ pub(in crate::app) fn first_string_label(element: TagStruct<'_>) -> Option<Strin
         if let Some(label) = local_value.as_ref().and_then(stringish_label) {
             return Some(label);
         }
-        if let Some(nested) = field.as_struct() {
-            if let Some(label) = first_string_label(nested) {
+        if let Some(nested) = field.as_struct()
+            && let Some(label) = first_string_label(nested) {
                 return Some(label);
             }
-        }
     }
     None
 }
@@ -1841,11 +1838,10 @@ pub(in crate::app) fn first_scalar_label(
             }
             _ => {}
         }
-        if let Some(nested) = field.as_struct() {
-            if let Some(label) = first_scalar_label(nested, names) {
+        if let Some(nested) = field.as_struct()
+            && let Some(label) = first_scalar_label(nested, names) {
                 return Some(label);
             }
-        }
     }
     None
 }
@@ -2034,15 +2030,14 @@ pub(in crate::app) fn draw_foundation_array(
             });
         }
     }
-    if actions.replace_element && count > 0 {
-        if let Some(elements) = edit.block_clipboard.map(|clip| clip.elements.clone()) {
+    if actions.replace_element && count > 0
+        && let Some(elements) = edit.block_clipboard.map(|clip| clip.elements.clone()) {
             edit.block_ops.push(BlockOp {
                 path: path_prefix.to_owned(),
                 kind: BlockOpKind::ReplaceElement { at: sel, elements },
             });
             set_block_selected_index(ui, edit, path_prefix, sel);
         }
-    }
     if actions.copy_block_tsv && count > 0 {
         let tsv = array_to_tsv(&array, names);
 
@@ -2417,11 +2412,10 @@ pub(in crate::app) fn draw_foundation_block_control(
             // Search owns keyboard input while the popup is open.
             selector_active |= !popup_open && (response.hovered() || response.has_focus());
             let wheel_delta = dropdown_wheel_delta(ui, &response, popup_open);
-            if let Some(delta) = wheel_delta {
-                if let Some(next) = combo_scroll_next_index(selected_index, count, delta) {
+            if let Some(delta) = wheel_delta
+                && let Some(next) = combo_scroll_next_index(selected_index, count, delta) {
                     actions.new_selection = Some(next);
                 }
-            }
         }
 
         // Next stepper follows the selected reference string.
@@ -2814,7 +2808,7 @@ pub(in crate::app) fn raw_wheel_delta(input: &egui::InputState, options: &egui::
 }
 
 fn input_options(ctx: &egui::Context) -> egui::InputOptions {
-    ctx.options(|options| options.input_options.clone())
+    ctx.options(|options| options.input_options)
 }
 
 /// Scale this frame's wheel/trackpad scrolling by the user's scroll speed.
@@ -3177,8 +3171,8 @@ pub(in crate::app) fn begin_wheel_gesture(ctx: &egui::Context) {
 /// over a dropdown.
 pub(in crate::app) fn end_wheel_gesture(ctx: &egui::Context) {
     ctx.data_mut(|data| {
-        if let Some(gesture) = data.get_temp::<WheelGesture>(wheel_gesture_id()) {
-            if gesture.owner == WheelOwner::Undecided {
+        if let Some(gesture) = data.get_temp::<WheelGesture>(wheel_gesture_id())
+            && gesture.owner == WheelOwner::Undecided {
                 data.insert_temp(
                     wheel_gesture_id(),
                     WheelGesture {
@@ -3187,7 +3181,6 @@ pub(in crate::app) fn end_wheel_gesture(ctx: &egui::Context) {
                     },
                 );
             }
-        }
     });
 }
 
@@ -3556,12 +3549,11 @@ pub(in crate::app) fn draw_foundation_block_index_row(
                 });
             }
             let wheel_delta = dropdown_wheel_delta(ui, &response, popup_open);
-            if let Some(delta) = wheel_delta {
-                if let Some(next) = combo_scroll_next_i64(current, -1, target.len as i64 - 1, delta)
+            if let Some(delta) = wheel_delta
+                && let Some(next) = combo_scroll_next_i64(current, -1, target.len as i64 - 1, delta)
                 {
                     new_index = Some(next);
                 }
-            }
             if let Some(index) = new_index {
                 edit.pending.push(PendingFieldEdit {
                     path: path.to_owned(),
@@ -4900,7 +4892,7 @@ mod tests {
                 out.push(path.to_owned());
             }
             if let Some(block) = field.as_block()
-                && block.len() > 0
+                && !block.is_empty()
                 && let Some(element) = block.element(0)
             {
                 let element_path = format!("{field_path}[0]");
@@ -5272,7 +5264,7 @@ mod tests {
         let mut zoom = None;
         let mut offset = 0.0;
         let _ = crate::app::run_ui_test(
-            &ctx,
+            ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,
@@ -5371,7 +5363,7 @@ mod tests {
         }
         let mut claimed = false;
         let _ = crate::app::run_ui_test(
-            &ctx,
+            ctx,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::Pos2::ZERO,

@@ -104,7 +104,7 @@ impl Baboon {
         // Through `spawn_worker` like every preview worker: a panicking tag
         // must still send its message or the pending flag sticks and the
         // overlays never arrive.
-        let reads = self.model_preview_reads(kit_index, &key);
+        let reads = self.model_preview_reads(kit_index, key);
         let (key, panic_key) = (key.to_owned(), key.to_owned());
         let build = move || -> Option<(Overlay, Overlay)> {
             let model = super::super::load::read_opened_tag(&source, &entry, edits).ok()?;
@@ -737,7 +737,7 @@ impl Baboon {
             state.list_weapons = false;
             state.weapons_pending = true;
         }
-        let reads = self.model_preview_reads(kit_index, &key);
+        let reads = self.model_preview_reads(kit_index, key);
         let (key, panic_key) = (key.to_owned(), key.to_owned());
         spawn_worker(
             &self.tx,

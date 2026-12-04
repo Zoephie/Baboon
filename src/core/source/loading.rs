@@ -163,7 +163,7 @@ pub fn load_monolithic_blob_index(
             },
         });
     }
-    entries.sort_by(|a, b| natural_key(&a.display_path).cmp(&natural_key(&b.display_path)));
+    entries.sort_by_key(|a| natural_key(&a.display_path));
     let label = root
         .file_name()
         .and_then(|s| s.to_str())
@@ -397,7 +397,7 @@ pub fn mount_additional_container(
             .collect();
         archive.recover_entries(&bases, None);
     }
-    let chunk_label = container_chunk_label(&utoc);
+    let chunk_label = container_chunk_label(utoc);
     let mut fresh: Vec<TagEntry> = Vec::new();
     let mut pending_packages: Vec<(String, String)> = Vec::new();
     let mut pending_index: Vec<(String, String)> = Vec::new();
@@ -663,7 +663,7 @@ fn build_container_set(
         anyhow::bail!("no readable IoStore containers found in {}", root.display());
     }
 
-    entries.sort_by(|a, b| natural_key(&a.display_path).cmp(&natural_key(&b.display_path)));
+    entries.sort_by_key(|a| natural_key(&a.display_path));
     let mods = containers.iter().filter(|c| c.is_mod).count();
     let label = format!(
         "{} ({} packs{})",
@@ -2067,7 +2067,7 @@ mod tests {
         let layout =
             blam_tags::TagLayout::from_json(definitions.join("halo2_mcc/sound_mix.json")).unwrap();
         let root = layout.block_layouts[layout.header.tag_group_block_index as usize].struct_index;
-        let size = layout.struct_layouts[root as usize].size as usize;
+        let size = layout.struct_layouts[root as usize].size;
         let mut bytes = vec![0u8; 64];
         bytes[36..40].copy_from_slice(b"xmns");
         bytes[60..64].copy_from_slice(b"!MLB");

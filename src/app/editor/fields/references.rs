@@ -229,14 +229,13 @@ pub(in crate::app) fn reference_target_missing(
         return false;
     };
     let mut rel = rel_path.to_owned();
-    if !ext.is_empty() {
-        if let Some(stripped) = rel
+    if !ext.is_empty()
+        && let Some(stripped) = rel
             .strip_suffix(&format!(".{ext}"))
             .or_else(|| rel.strip_suffix(&format!(".{}", ext.to_ascii_uppercase())))
         {
             rel = stripped.to_owned();
         }
-    }
     if rel.trim().is_empty() {
         return false;
     }
@@ -500,8 +499,8 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             };
             // Open: load the referenced tag through the active source (loose
             // folder or mounted Campaign Evolved catalog).
-            if foundation_header_button_clicked(ui, "Open", target.is_some()) {
-                if let Some((group_tag, rel_path)) = target.clone() {
+            if foundation_header_button_clicked(ui, "Open", target.is_some())
+                && let Some((group_tag, rel_path)) = target.clone() {
                     // Alt-click opens the referenced tag in a floating window.
 
                     let float = ui.input(|i| i.modifiers.alt);
@@ -511,7 +510,6 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                         float,
                     });
                 }
-            }
             // Import: only for geometry references (render/collision/physics model,
             // animation graph). Runs the matching `tool` command in the background.
             if let (Some(verb), Some((_, rel_path))) = (import_verb, target.as_ref()) {
@@ -524,8 +522,8 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
             } else {
                 let _ = foundation_header_button_clicked(ui, "Import", false);
             }
-            if browse_clicked {
-                if let Some(tags_root) = edit.tags_root {
+            if browse_clicked
+                && let Some(tags_root) = edit.tags_root {
                     let start_ref = target.as_ref().map(|(_, rel_path)| rel_path.as_str());
                     match choose_tag_reference_input(
                         tags_root,
@@ -550,7 +548,6 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                         }
                     }
                 }
-            }
             let draft_text = draft.text.trim();
             let can_clear = has_ref
                 || (!draft_text.is_empty() && !draft_text.eq_ignore_ascii_case("none"));
@@ -600,15 +597,14 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     egui::StrokeKind::Middle,
                 );
         }
-        if let Some(payload) = crate::app::browser::drag_move::released_tag(&row_response) {
-            if accepts(&payload) {
+        if let Some(payload) = crate::app::browser::drag_move::released_tag(&row_response)
+            && accepts(&payload) {
                 draft.set_clean(payload.input.clone());
                 edit.pending.push(PendingFieldEdit {
                     path: path.to_owned(),
                     input: payload.input.clone(),
                 });
             }
-        }
     }
 }
 
@@ -1010,8 +1006,8 @@ pub(in crate::app) fn draw_foundation_flags_row(
                 let response = draw_flag_option(ui, flags_rect, index, id,
                     &option.label, option.help.as_deref(), *is_set, edit.can_edit(meta));
 
-                if response.clicked() {
-                    if let Some(bit_mask) = 1u64.checked_shl(*bit) {
+                if response.clicked()
+                    && let Some(bit_mask) = 1u64.checked_shl(*bit) {
                         if *is_set {
                             next_mask &= !bit_mask;
                         } else {
@@ -1022,7 +1018,6 @@ pub(in crate::app) fn draw_foundation_flags_row(
                             input: next_mask.to_string(),
                         });
                     }
-                }
             }
 
             if edit.expert_mode {

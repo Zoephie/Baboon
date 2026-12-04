@@ -716,9 +716,8 @@ impl Baboon {
                 ctx.clone(),
             );
             let kit = self.model.active_kit_id();
-            if let Some(key) = self.model.kits[self.model.active].current_pane.clone() {
-                if let Some(pane) = self.views[kit].browser.folder_browsers.get_mut(&key) { pane.mode = folder.mode; }
-            }
+            if let Some(key) = self.model.kits[self.model.active].current_pane.clone()
+                && let Some(pane) = self.views[kit].browser.folder_browsers.get_mut(&key) { pane.mode = folder.mode; }
         }
         let restore = std::mem::take(&mut self.model.kits[self.model.active].restore.pending_restore_tags);
         if restore.is_empty() && restore_folders.is_empty() {
@@ -1121,7 +1120,7 @@ fn parse_last_session(value: &Value) -> Option<LastSessionState> {
         // Library flag, and version 6 folder panes. Each field is optional on
         // the way in, so older files still load and only lack what they never
         // recorded.
-        3 | 4 | 5 | 6 => value
+        3..=6 => value
             .get("kits")?
             .as_array()?
             .iter()

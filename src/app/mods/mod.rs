@@ -102,7 +102,7 @@ impl Baboon {
                     self.persist_prefs_if_changed();
                 }
                 if self.focus_navigation_kit(kit) {
-                    self.begin_overwrite_current_tag_in_place(&key, &ctx);
+                    self.begin_overwrite_current_tag_in_place(&key, ctx);
                 }
             }
             ModsCommand::ExportInstead { kit } => {
@@ -114,7 +114,7 @@ impl Baboon {
                 // Resolved rather than assumed: the workspace may have been
                 // closed while the confirmation was up.
                 if let Some(index) = self.model.resolve_kit(kit) {
-                    self.clear_campaign_stash(index, &ctx);
+                    self.clear_campaign_stash(index, ctx);
                 }
             }
             ModsCommand::ResolveProjectOpen { kit, choice } => {
@@ -122,7 +122,7 @@ impl Baboon {
                 // open with it.
                 if let Some(index) = self.model.resolve_kit(kit) {
                     let now = ctx.input(|input| input.time);
-                    self.resolve_project_open(index, choice, now, &ctx);
+                    self.resolve_project_open(index, choice, now, ctx);
                 }
             }
             ModsCommand::WriteReviewedMod {
@@ -136,7 +136,7 @@ impl Baboon {
                 // mod's files does not mean typing its name again.
                 self.mods.last_mod_export_name = Some(name);
                 if self.focus_navigation_kit(kit) {
-                    self.write_reviewed_mod(&snapshot, &included, output, &ctx);
+                    self.write_reviewed_mod(&snapshot, &included, output, ctx);
                 }
             }
             ModsCommand::SaveReviewDiagnostic => self.save_review_diagnostic_to_picked_folder(),

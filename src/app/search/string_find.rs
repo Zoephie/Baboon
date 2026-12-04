@@ -243,9 +243,8 @@ impl Baboon {
         run.changed = true;
         find.active = (!find.occurrences.is_empty()).then_some(0);
         find.matching_cells = std::sync::Arc::new(find.occurrences.iter().map(|hit| (hit.tag_key.clone(), hit.field_path.clone(), hit.kind)).collect());
-        if find.replace_run.is_none() {
-            if let Some(filter) = &mut find.filter_run { filter.cells = find.matching_cells.clone(); }
-        }
+        if find.replace_run.is_none()
+            && let Some(filter) = &mut find.filter_run { filter.cells = find.matching_cells.clone(); }
     }
 
     pub(super) fn refresh_string_find(&mut self) {

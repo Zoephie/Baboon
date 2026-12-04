@@ -65,7 +65,7 @@ impl Baboon {
         let Some(game) = self.model.kits[kit_index]
             .source
             .as_ref()
-            .and_then(|source| source.game.clone())
+            .and_then(|source| source.game)
         else {
             self.views[self.model.kits[kit_index].id].blam.status =
                 "This workspace's game is unknown, so no schemas can be chosen".to_owned();

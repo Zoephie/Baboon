@@ -1431,12 +1431,11 @@ fn draw_chimp_text(
             // The kind decides which styles are read (a date style unless it
             // is a time, a time style unless it is a date), so they are not
             // added or removed here; only their values change.
-            if let Some(style) = date_style {
-                if ui.add(egui::DragValue::new(style).prefix("Date style: ")).changed() {
+            if let Some(style) = date_style
+                && ui.add(egui::DragValue::new(style).prefix("Date style: ")).changed() {
                     settle_chimp_date_pattern(*kind, *style, custom_pattern);
                     changed = true;
                 }
-            }
             if let Some(style) = time_style {
                 changed |= ui.add(egui::DragValue::new(style).prefix("Time style: ")).changed();
             }
@@ -2116,7 +2115,7 @@ mod tests {
             ..Default::default()
         };
         let mut changed = false;
-        let _ = crate::app::run_ui_test(&ctx, input, |ui| {
+        let _ = crate::app::run_ui_test(ctx, input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 changed |= draw_chimp_fname(ui, "Name", value, names);
             });

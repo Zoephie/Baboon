@@ -449,7 +449,7 @@ impl Baboon {
             },
             help: HelpFeature {
                 docs: Rc::new(HelpDocsState::load()),
-                tutorials: Rc::new(TutorialsState::load(&ctx)),
+                tutorials: Rc::new(TutorialsState::load(ctx)),
                 def_docs_cache: HashMap::new(),
             },
             import: ImportFeature {
@@ -533,7 +533,7 @@ impl Baboon {
                 prefs_next_check_at: 0.0,
                 first_run_pending: false,
                 blender_icon: load_ico_texture(
-                    &ctx,
+                    ctx,
                     "blender_icon",
                     include_root_bytes!("assets/Quick access/blender.ico"),
                 ),

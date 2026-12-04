@@ -105,7 +105,7 @@ fn references(
     Some(
         index
             .dependents_for(entry.group_tag, &reference)
-            .into_iter()
+            .iter()
             .filter(|key| *key != &entry.key)
             .collect::<HashSet<_>>()
             .len(),
@@ -437,12 +437,10 @@ fn run_batch(
         if moving {
             for entry in &all_before {
                 if matches!(&entry.location, TagEntryLocation::LooseFile(path) if roots.iter().any(|(source,_)| path.starts_with(source)))
-                {
-                    if let Some(path) = dependency_entry_reference_path(entry, &names) {
+                    && let Some(path) = dependency_entry_reference_path(entry, &names) {
                         referrers
                             .extend(index.dependents_for(entry.group_tag, &path).iter().cloned());
                     }
-                }
             }
         }
         // A rename has no review, so there is nothing to watch for changes

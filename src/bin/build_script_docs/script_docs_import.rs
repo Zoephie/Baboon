@@ -163,13 +163,12 @@ pub fn extract_examples(
         }
         if let Some(end) = matching_paren(&clean, start) {
             let code = clean[start..=end].trim();
-            if code.len() <= 600 && code.lines().count() <= 12 {
-                if let Some(name) = lisp_call_name(code)
+            if code.len() <= 600 && code.lines().count() <= 12
+                && let Some(name) = lisp_call_name(code)
                     && documented.contains(name)
                 {
                     candidates.insert(example(name, source_file, start, code, &offsets));
                 }
-            }
         }
     }
     for (name_start, paren_start, name) in c_style_calls(&clean) {

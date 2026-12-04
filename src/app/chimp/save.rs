@@ -1105,6 +1105,59 @@ impl Dialog for ChimpSaveDialog {
     }
 }
 
+impl Model {
+    fn chimp_default_output_folder(&self, kit_index: usize) -> Option<PathBuf> {
+        let root = match &self.kits.get(kit_index)?.source.as_ref()?.source {
+            TagSource::IoStoreContainerSet { root, .. } => root,
+            _ => return None,
+        };
+        Some(
+            self.prefs
+                .chimp_output_dir
+                .clone()
+                .unwrap_or_else(|| root.clone()),
+        )
+    }
+
+
+    /// Rebuild every dirty package in the kit, recording the edit count each
+    /// was rebuilt at.
+    fn rebuild_dirty_chimp_documents(
+        &self,
+        kit_index: usize,
+        world: &World,
+    ) -> Result<Vec<ChimpRebuilt>, String> {
+        let mut rebuilt = Vec::new();
+        for (package, document) in self.kits[kit_index]
+            .chimp
+            .documents
+            .iter()
+            .filter(|(_, document)| document.dirty)
+        {
+            refuse_orphaned_write(document)?;
+            let (bytes, store) = rebuild_chimp_document(world, document)?;
+            rebuilt.push(ChimpRebuilt {
+                package: package.clone(),
+                provider: document.provider.clone(),
+                bytes,
+                store,
+                edits: document.edits,
+            });
+        }
+        Ok(rebuilt)
+    }
+}
+
+impl Baboon {
+    /// Whether any kit has its Chimp save dialog up.
+    pub(in crate::app) fn has_chimp_save_dialog(&self) -> bool {
+        self.model.kits.iter().any(|kit| {
+            self.dialogs
+                .any::<ChimpSaveDialog>(|dialog| dialog.kit == kit.id)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1760,58 +1813,5 @@ mod tests {
         let (first, second) = (app.model.kits[0].id, app.model.kits[1].id);
         assert_ne!(chimp_save_window_id(first), chimp_save_window_id(second));
         assert_eq!(chimp_save_window_id(first), chimp_save_window_id(first));
-    }
-}
-
-impl Model {
-    fn chimp_default_output_folder(&self, kit_index: usize) -> Option<PathBuf> {
-        let root = match &self.kits.get(kit_index)?.source.as_ref()?.source {
-            TagSource::IoStoreContainerSet { root, .. } => root,
-            _ => return None,
-        };
-        Some(
-            self.prefs
-                .chimp_output_dir
-                .clone()
-                .unwrap_or_else(|| root.clone()),
-        )
-    }
-
-
-    /// Rebuild every dirty package in the kit, recording the edit count each
-    /// was rebuilt at.
-    fn rebuild_dirty_chimp_documents(
-        &self,
-        kit_index: usize,
-        world: &World,
-    ) -> Result<Vec<ChimpRebuilt>, String> {
-        let mut rebuilt = Vec::new();
-        for (package, document) in self.kits[kit_index]
-            .chimp
-            .documents
-            .iter()
-            .filter(|(_, document)| document.dirty)
-        {
-            refuse_orphaned_write(document)?;
-            let (bytes, store) = rebuild_chimp_document(world, document)?;
-            rebuilt.push(ChimpRebuilt {
-                package: package.clone(),
-                provider: document.provider.clone(),
-                bytes,
-                store,
-                edits: document.edits,
-            });
-        }
-        Ok(rebuilt)
-    }
-}
-
-impl Baboon {
-    /// Whether any kit has its Chimp save dialog up.
-    pub(in crate::app) fn has_chimp_save_dialog(&self) -> bool {
-        self.model.kits.iter().any(|kit| {
-            self.dialogs
-                .any::<ChimpSaveDialog>(|dialog| dialog.kit == kit.id)
-        })
     }
 }

@@ -1696,7 +1696,7 @@ mod tests {
         );
         let parent = usize::try_from(nodes[upperarm].parent)
             .ok()
-            .map(|parent| bind[parent].clone());
+            .map(|parent| bind[parent]);
         let pivot = bind[upperarm].translation();
         let elbow = bind[find("r_forearm")].translation();
         let raised = [elbow[0], elbow[1], elbow[2] + 0.2];

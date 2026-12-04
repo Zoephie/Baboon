@@ -50,6 +50,40 @@ pub(super) fn decode_text(bytes: &[u8]) -> Result<String, String> {
     }
 }
 
+pub(super) fn export_text(list: &StringList, language: usize, syntax: &TextSyntax) -> Result<String, String> {
+    if list.storage == Storage::HudMessages { return strings::hud_messages_file(&list.entries, syntax); }
+    if language >= list.languages.len() { return Err("That language is no longer available".to_owned()); }
+    if list.storage == Storage::Classic {
+        if list.entries.iter().any(|entry| entry.texts[0].as_deref().is_some_and(|text| text.contains("###END-STRING###"))) {
+            return Err("A string contains the file format's ###END-STRING### separator".to_owned());
+        }
+        return Ok(strings::ce_strings_file(list.entries.iter().map(|entry| entry.texts[0].as_deref().unwrap_or_default())));
+    }
+    let mut ids = BTreeSet::new();
+    let mut text = "[Strings]\r\n".to_owned();
+    for entry in &list.entries {
+        let id = entry.id.as_deref().unwrap_or_default();
+        if id.is_empty() || id.trim() != id || id.contains(['=', '\r', '\n']) {
+            return Err(format!("String ID {id:?} cannot be represented in a strings text file"));
+        }
+        if !ids.insert(id) { return Err(format!("String ID {id:?} is duplicated; give each string a unique ID before exporting")); }
+        text.push_str(&strings::strings_file_line(id, entry.texts[language].as_deref().unwrap_or_default(), syntax));
+        text.push_str("\r\n");
+    }
+    Ok(text)
+}
+
+pub(in crate::app) struct StringImportPlan {
+    pub(in crate::app) edits: Vec<StringListEdit>,
+    pub(in crate::app) updated: usize,
+    pub(in crate::app) added: usize,
+    pub(in crate::app) removed: usize,
+    pub(in crate::app) files: usize,
+    pub(in crate::app) cleared: usize,
+    pub(in crate::app) reordered: usize,
+    pub(in crate::app) notes: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,38 +251,4 @@ mod tests {
         assert!(plan(&list, &all, ImportMode::Amend, &syntax).is_err());
         fs::remove_dir_all(folder).unwrap();
     }
-}
-
-pub(super) fn export_text(list: &StringList, language: usize, syntax: &TextSyntax) -> Result<String, String> {
-    if list.storage == Storage::HudMessages { return strings::hud_messages_file(&list.entries, syntax); }
-    if language >= list.languages.len() { return Err("That language is no longer available".to_owned()); }
-    if list.storage == Storage::Classic {
-        if list.entries.iter().any(|entry| entry.texts[0].as_deref().is_some_and(|text| text.contains("###END-STRING###"))) {
-            return Err("A string contains the file format's ###END-STRING### separator".to_owned());
-        }
-        return Ok(strings::ce_strings_file(list.entries.iter().map(|entry| entry.texts[0].as_deref().unwrap_or_default())));
-    }
-    let mut ids = BTreeSet::new();
-    let mut text = "[Strings]\r\n".to_owned();
-    for entry in &list.entries {
-        let id = entry.id.as_deref().unwrap_or_default();
-        if id.is_empty() || id.trim() != id || id.contains(['=', '\r', '\n']) {
-            return Err(format!("String ID {id:?} cannot be represented in a strings text file"));
-        }
-        if !ids.insert(id) { return Err(format!("String ID {id:?} is duplicated; give each string a unique ID before exporting")); }
-        text.push_str(&strings::strings_file_line(id, entry.texts[language].as_deref().unwrap_or_default(), syntax));
-        text.push_str("\r\n");
-    }
-    Ok(text)
-}
-
-pub(in crate::app) struct StringImportPlan {
-    pub(in crate::app) edits: Vec<StringListEdit>,
-    pub(in crate::app) updated: usize,
-    pub(in crate::app) added: usize,
-    pub(in crate::app) removed: usize,
-    pub(in crate::app) files: usize,
-    pub(in crate::app) cleared: usize,
-    pub(in crate::app) reordered: usize,
-    pub(in crate::app) notes: Vec<String>,
 }

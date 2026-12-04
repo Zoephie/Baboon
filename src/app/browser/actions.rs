@@ -53,8 +53,8 @@ impl Baboon {
             return;
         };
         let pane_key = pane_owner.as_ref().map(|owner| owner.1.clone());
-        if allowed && !popup {
-            if ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp)) {
+        if allowed && !popup
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp)) {
                 // Alt+Up works without the browser holding focus, so it acts on
                 // the kit being worked in: the last-clicked pane only when it
                 // belongs to that kit, else the kit's current folder pane.
@@ -69,8 +69,8 @@ impl Baboon {
                 {
                     let kit_id = active;
                     let key = &key;
-                    if let Some(pane) = self.views[kit_id].browser.folder_browsers.get_mut(key) {
-                        if let Some(parent) = pane.rel_path.parent().map(Path::to_path_buf) {
+                    if let Some(pane) = self.views[kit_id].browser.folder_browsers.get_mut(key)
+                        && let Some(parent) = pane.rel_path.parent().map(Path::to_path_buf) {
                             let child = folder_pane_key(&pane.rel_path);
                             let label = parent
                                 .file_name()
@@ -93,13 +93,11 @@ impl Baboon {
                                 child,
                             );
                         }
-                    }
                 }
                 invalidate_browser_navigation(ctx);
                 ctx.request_repaint();
                 return;
             }
-        }
         if !focused || !allowed {
             return;
         }
@@ -131,13 +129,12 @@ impl Baboon {
                     .events
                     .retain(|event| !matches!(event, egui::Event::Copy))
             });
-            if !multiple
+            if (!multiple
                 || pane_key
                     .as_ref()
                     .and_then(|key| self.views[kit_id].browser.folder_browsers.get(key))
-                    .is_some_and(|pane| pane.selection.keys.len() == 1)
-            {
-                if let Some(key) = current {
+                    .is_some_and(|pane| pane.selection.keys.len() == 1))
+                && let Some(key) = current {
                     let action = if let Some(path) = key.strip_prefix(FOLDER_PANE_PREFIX) {
                         BrowserAction::CopyFolderPath(tag_path::to_relative(path))
                     } else {
@@ -151,7 +148,6 @@ impl Baboon {
                         ctx,
                     );
                 }
-            }
             return;
         }
         if popup {
@@ -339,7 +335,6 @@ impl Baboon {
                     );
                 }
             }
-            return;
         }
     }
 

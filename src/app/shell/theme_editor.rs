@@ -617,30 +617,6 @@ fn token_matches(token: Token, needle: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn search_finds_a_token_by_its_alias() {
-        let found: Vec<Token> = Token::ALL
-            .iter()
-            .copied()
-            .filter(|token| token_matches(*token, "save_error"))
-            .collect();
-        assert_eq!(found, [Token::StatusError]);
-        assert!(!token_matches(Token::Text, "save_error"));
-    }
-
-    #[test]
-    fn closing_after_save_as_keeps_the_saved_theme() {
-        assert!(!closing_cancels_edits(false, false, true), "Save As closed it");
-        assert!(closing_cancels_edits(false, false, false), "closed with the X");
-        assert!(closing_cancels_edits(true, true, false), "Cancel");
-        assert!(!closing_cancels_edits(true, false, false), "still open");
-    }
-}
-
-#[cfg(test)]
 impl ThemeEditorWindow {
     /// The editor with its gallery shown.
     pub(in crate::app) fn with_gallery(mut self) -> Self {
@@ -681,4 +657,28 @@ fn cell(ui: &mut Ui, width: f32, widget: impl egui::Widget) -> egui::Response {
         },
     )
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_finds_a_token_by_its_alias() {
+        let found: Vec<Token> = Token::ALL
+            .iter()
+            .copied()
+            .filter(|token| token_matches(*token, "save_error"))
+            .collect();
+        assert_eq!(found, [Token::StatusError]);
+        assert!(!token_matches(Token::Text, "save_error"));
+    }
+
+    #[test]
+    fn closing_after_save_as_keeps_the_saved_theme() {
+        assert!(!closing_cancels_edits(false, false, true), "Save As closed it");
+        assert!(closing_cancels_edits(false, false, false), "closed with the X");
+        assert!(closing_cancels_edits(true, true, false), "Cancel");
+        assert!(!closing_cancels_edits(true, false, false), "still open");
+    }
 }

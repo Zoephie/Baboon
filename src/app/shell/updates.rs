@@ -318,6 +318,49 @@ fn version_numbers(version: &str) -> Vec<u64> {
         .collect()
 }
 
+impl Baboon {
+    /// Starts the non-blocking release lookup and returns its result through `WorkerMessage`.
+    ///
+    /// A `silent` check announces neither its start nor an uneventful result —
+    /// that is the automatic startup check, which must not spend the status
+    /// line on "up to date" or on a failure the user never asked about.
+    pub(in crate::app) fn begin_check_for_updates(&mut self, ctx: egui::Context, silent: bool) {
+        if !silent {
+            self.model.status = "Checking for updates...".to_owned();
+        }
+        let channel = self.model.prefs.update_channel;
+        spawn_worker(
+            &self.tx,
+            &ctx,
+            move || WorkerMessage::UpdateCheckFinished { silent, result: fetch_latest_release(channel) },
+            move |error| WorkerMessage::UpdateCheckFinished {
+                silent,
+                result: Err(format!("The update check crashed: {error}")),
+            },
+        );
+    }
+
+
+}
+
+impl Model {
+    /// Whether the automatic startup check should run.
+    pub(in crate::app) fn should_check_updates_on_startup(&self) -> bool {
+        self.prefs.check_updates_on_startup
+    }
+}
+
+impl ShellFeature {
+    /// One sentence on where this build stands: the last check's verdict when
+    /// there has been one, otherwise a description of what is running.
+    pub(in crate::app) fn update_check_summary(&self) -> String {
+        match self.last_update_check.as_ref() {
+            Some(result) => update_check_status(result),
+            None => format!("This build: {}", running_build_description()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,48 +523,5 @@ mod tests {
             parse("", "", false).unwrap_err(),
             "command exited without an error message"
         );
-    }
-}
-
-impl Baboon {
-    /// Starts the non-blocking release lookup and returns its result through `WorkerMessage`.
-    ///
-    /// A `silent` check announces neither its start nor an uneventful result —
-    /// that is the automatic startup check, which must not spend the status
-    /// line on "up to date" or on a failure the user never asked about.
-    pub(in crate::app) fn begin_check_for_updates(&mut self, ctx: egui::Context, silent: bool) {
-        if !silent {
-            self.model.status = "Checking for updates...".to_owned();
-        }
-        let channel = self.model.prefs.update_channel;
-        spawn_worker(
-            &self.tx,
-            &ctx,
-            move || WorkerMessage::UpdateCheckFinished { silent, result: fetch_latest_release(channel) },
-            move |error| WorkerMessage::UpdateCheckFinished {
-                silent,
-                result: Err(format!("The update check crashed: {error}")),
-            },
-        );
-    }
-
-
-}
-
-impl Model {
-    /// Whether the automatic startup check should run.
-    pub(in crate::app) fn should_check_updates_on_startup(&self) -> bool {
-        self.prefs.check_updates_on_startup
-    }
-}
-
-impl ShellFeature {
-    /// One sentence on where this build stands: the last check's verdict when
-    /// there has been one, otherwise a description of what is running.
-    pub(in crate::app) fn update_check_summary(&self) -> String {
-        match self.last_update_check.as_ref() {
-            Some(result) => update_check_status(result),
-            None => format!("This build: {}", running_build_description()),
-        }
     }
 }

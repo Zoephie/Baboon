@@ -392,10 +392,10 @@ fn prefs_from_value(value: &Value) -> GuiPrefs {
             .filter(|path| !path.trim().is_empty())
             .map(PathBuf::from),
         editing_kit_paths: HashMap::new(),
-        ek_folder_aliases: load_ek_folder_aliases(&value),
-        custom_editing_kit_profiles: load_unified_editing_kit_profiles(&value),
-        tool_commands_window_pos: load_pos2(&value, "tool_commands_window_pos"),
-        tool_commands_window_size: load_vec2(&value, "tool_commands_window_size"),
+        ek_folder_aliases: load_ek_folder_aliases(value),
+        custom_editing_kit_profiles: load_unified_editing_kit_profiles(value),
+        tool_commands_window_pos: load_pos2(value, "tool_commands_window_pos"),
+        tool_commands_window_size: load_vec2(value, "tool_commands_window_size"),
         tool_commands_left_width: value
             .get("tool_commands_left_width")
             .and_then(Value::as_f64)
@@ -403,17 +403,17 @@ fn prefs_from_value(value: &Value) -> GuiPrefs {
             .unwrap_or(DEFAULT_TOOL_COMMANDS_LEFT_WIDTH)
             .max(MIN_TOOL_COMMANDS_LEFT_WIDTH),
         tool_commands_collapsed_categories: load_string_set(
-            &value,
+            value,
             "tool_commands_collapsed_categories",
         ),
-        recent_folders: load_path_list(&value, "recent_folders"),
-        editing_kit_favorites: load_editing_kit_favorites(&value),
-        editing_kit_recents: load_kit_path_lists(&value, "editing_kit_recents").into_iter().map(|kit| {
+        recent_folders: load_path_list(value, "recent_folders"),
+        editing_kit_favorites: load_editing_kit_favorites(value),
+        editing_kit_recents: load_kit_path_lists(value, "editing_kit_recents").into_iter().map(|kit| {
             EditingKitRecents { tags_root: kit.tags_root, tags: kit.tags.into_iter().take(5).collect() }
         }).filter(|kit| !kit.tags.is_empty()).collect(),
         recents_handled_session: value.get("recents_handled_session").and_then(Value::as_str).map(str::to_owned),
         browser_section_states: value.get("browser_section_states").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
-        custom_color_swatches: load_custom_color_swatches(&value),
+        custom_color_swatches: load_custom_color_swatches(value),
         palette_last_dir: value
             .get("palette_last_dir")
             .and_then(Value::as_str)

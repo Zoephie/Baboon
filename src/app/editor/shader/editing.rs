@@ -1617,14 +1617,13 @@ fn h2_range_control_candidate(row: &ShaderGridRow) -> Option<H2RangeControl> {
             _ => {}
         }
     }
-    if let Some(ShaderContextAction::H2ParameterOp(op)) = row.create_anim_op.as_ref() {
-        if let Some(data) = h2_initial_function_data_from_op(op) {
+    if let Some(ShaderContextAction::H2ParameterOp(op)) = row.create_anim_op.as_ref()
+        && let Some(data) = h2_initial_function_data_from_op(op) {
             return Some(H2RangeControl::Create {
                 op: op.clone(),
                 data,
             });
         }
-    }
     None
 }
 

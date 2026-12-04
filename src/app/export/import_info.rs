@@ -88,7 +88,7 @@ fn extract_import_info_from_tag(
     output: &Path,
 ) -> anyhow::Result<String> {
     let root = tag.root();
-    let import_info = resolve_import_info_struct(&tag, root).ok_or_else(|| {
+    let import_info = resolve_import_info_struct(tag, root).ok_or_else(|| {
         anyhow::anyhow!(
             "tag has no import info stream or root `import info` block; there is no baked import source to extract"
         )
@@ -128,15 +128,14 @@ fn extract_import_info_from_tag(
             }
         };
         let target = output.join(&relative_path);
-        if let Some(parent) = target.parent() {
-            if let Err(error) = fs::create_dir_all(parent) {
+        if let Some(parent) = target.parent()
+            && let Err(error) = fs::create_dir_all(parent) {
                 failures.push(format!(
                     "{}: create parent failed: {error}",
                     target.display()
                 ));
                 continue;
             }
-        }
 
         match decompress_import_info_file(zipped, &target) {
             Ok(size) => {

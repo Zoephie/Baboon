@@ -736,8 +736,8 @@ impl Gen3State {
         } = *drawing;
         let sprites = core.draws_object_sprites(frame);
         unsafe {
-            if sprites {
-                if let Some(targets) = self.targets.as_ref() {
+            if sprites
+                && let Some(targets) = self.targets.as_ref() {
                     blit_depth(
                         gl,
                         targets.accumulation_framebuffer,
@@ -764,7 +764,6 @@ impl Gen3State {
                         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(drawing.accumulation_target));
                     }
                 }
-            }
         }
         sprites
     }
