@@ -828,6 +828,12 @@ pub(in crate::app) fn persist_refactor_indexes(
         if let Some(index) = index
             && crate::core::source::patch_refactor_indexes(game.as_str(), root, &changes.removed, &changed, index)?
         { return Ok(()); }
+        // No entry list means a kit whose tags were never all listed, not a
+        // kit with no tags. Saved, an empty list would load back as a
+        // complete index of nothing.
+        if entries.is_empty() {
+            return Ok(());
+        }
         crate::core::source::save_entry_index(game.as_str(), root, entries)?;
         if let Some(index) = index {
             crate::core::source::save_reverse_dependency_index(game.as_str(), root, index)?;
@@ -1013,7 +1019,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
             .map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
     }
     let new_entries = transform_folder_entries(&root, &source, &old_entries, &destination);
-    copy_folder_recursive_progress(&source, &destination, &label, tx)?;
+    copy_new_folder_progress(&source, &destination, &label, tx)?;
     send_folder_refactor_progress(tx, &label, "Rewriting copied references", None);
     let rewrite_result = rewrite_references_in_entries(
         &rewrite_source,
@@ -1323,6 +1329,34 @@ pub(in crate::app) fn validate_relative_folder_path(path: &Path) -> Result<PathB
     Ok(path.to_path_buf())
 }
 
+/// Copy `source` to `destination`, which must not exist yet, and remove what
+/// was copied if the copy fails part-way.
+///
+/// Left behind, a partial tree made a retry fail with "Destination already
+/// exists", with nothing saying why. Removing it is safe because the
+/// destination did not exist before this started. The error says whether
+/// anything was left.
+pub(in crate::app) fn copy_new_folder_progress(
+    source: &Path,
+    destination: &Path,
+    label: &str,
+    tx: &Sender<WorkerMessage>,
+) -> Result<(), String> {
+    let Err(error) = copy_folder_recursive_progress(source, destination, label, tx) else {
+        return Ok(());
+    };
+    match fs::remove_dir_all(destination) {
+        Ok(()) => Err(format!("{error}. Nothing was left at {}", destination.display())),
+        Err(_) if !destination.exists() => {
+            Err(format!("{error}. Nothing was left at {}", destination.display()))
+        }
+        Err(cleanup) => Err(format!(
+            "{error}. The partial copy at {} could not be removed: {cleanup}",
+            destination.display()
+        )),
+    }
+}
+
 pub(in crate::app) fn copy_folder_recursive_progress(
     source: &Path,
     destination: &Path,
@@ -1525,6 +1559,7 @@ pub(in crate::app) fn rewrite_references_in_entries(
     if needles.is_empty() {
         return Ok(result);
     }
+    let needles = ReferenceNeedles::new(&needles);
     let total = entries.len();
     for (index, entry) in entries.iter().enumerate() {
         let TagEntryLocation::LooseFile(path) = &entry.location else {
@@ -1557,7 +1592,7 @@ pub(in crate::app) fn rewrite_references_in_entries(
                 continue;
             }
         };
-        if !bytes_contain_any_ascii_case_insensitive(&bytes, &needles) {
+        if !needles.found_in(&bytes) {
             continue;
         }
         send_folder_refactor_progress(
@@ -1655,22 +1690,46 @@ pub(in crate::app) fn rewrite_reference_needles(rewrites: &HashMap<(u32, String)
         .collect()
 }
 
-pub(in crate::app) fn bytes_contain_any_ascii_case_insensitive(bytes: &[u8], needles: &[Vec<u8>]) -> bool {
-    if needles.is_empty() || bytes.is_empty() {
-        return false;
-    }
-    let lowered = bytes.to_ascii_lowercase();
-    needles
-        .iter()
-        .any(|needle| contains_subslice(&lowered, needle.as_slice()))
+/// Lowercase reference paths to look for in tags' raw bytes, each with its
+/// searcher built once for a whole job.
+///
+/// A folder move searches every candidate tag for one needle per moved tag.
+/// Built per call, and scanned window by window, that was the bulk of a large
+/// move's time; a prebuilt `memmem` searcher per needle scans each tag at
+/// memory speed instead.
+pub(in crate::app) struct ReferenceNeedles {
+    finders: Vec<memchr::memmem::Finder<'static>>,
 }
 
-pub(in crate::app) fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && needle.len() <= haystack.len()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window == needle)
+impl ReferenceNeedles {
+    /// `needles` must already be lowercase, as `rewrite_reference_needles`
+    /// and the move's own needles are.
+    pub(in crate::app) fn new(needles: &[Vec<u8>]) -> Self {
+        Self {
+            finders: needles
+                .iter()
+                .filter(|needle| !needle.is_empty())
+                .map(|needle| memchr::memmem::Finder::new(needle).into_owned())
+                .collect(),
+        }
+    }
+
+    /// Whether `bytes`, compared without ASCII case, hold any of the needles.
+    pub(in crate::app) fn found_in(&self, bytes: &[u8]) -> bool {
+        if self.finders.is_empty() || bytes.is_empty() {
+            return false;
+        }
+        let lowered = bytes.to_ascii_lowercase();
+        self.finders
+            .iter()
+            .any(|finder| finder.find(&lowered).is_some())
+    }
+}
+
+/// One-off form of [`ReferenceNeedles::found_in`]. A caller searching many
+/// tags for the same needles builds a [`ReferenceNeedles`] once instead.
+pub(in crate::app) fn bytes_contain_any_ascii_case_insensitive(bytes: &[u8], needles: &[Vec<u8>]) -> bool {
+    ReferenceNeedles::new(needles).found_in(bytes)
 }
 
 pub(in crate::app) fn rewrite_references_in_tag(
@@ -2322,6 +2381,71 @@ mod tests {
         assert!(!saved.contains_tag(&removed_key));
         assert_eq!(saved.dependents_for(mode, "moved\\crate").len(), 3);
         crate::core::source::remove_test_index_source(kit.game, &kit.root);
+    }
+
+    /// A needle set built once finds its paths in any letter case, across many
+    /// tags, and finds nothing in a tag that does not hold them.
+    #[test]
+    fn prebuilt_reference_needles_match_without_case_across_tags() {
+        let needles = ReferenceNeedles::new(&[
+            b"objects\\props\\crate".to_vec(),
+            b"levels\\test\\user".to_vec(),
+        ]);
+        assert!(needles.found_in(b"..OBJECTS\\Props\\Crate.."));
+        assert!(needles.found_in(b"xx levels\\test\\user"));
+        assert!(!needles.found_in(b"objects\\props\\barrel"));
+        assert!(!needles.found_in(b""));
+        assert!(!ReferenceNeedles::new(&[Vec::new()]).found_in(b"anything"));
+    }
+
+    /// With no entry list to save, nothing is saved: an empty list would load
+    /// back as a complete index of a kit with no tags.
+    #[test]
+    fn a_refactor_with_no_entry_list_leaves_no_empty_entry_cache() {
+        let root = crate::core::test_kits::unique_temp_dir("refactor-no-entry-list");
+        fs::create_dir_all(&root).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        persist_refactor_indexes(
+            &root,
+            Some(GameId::Halo3),
+            &[],
+            None,
+            &RefactorIndexChanges::default(),
+            &tx,
+        );
+        assert!(crate::core::source::load_entry_index(GameId::Halo3.as_str(), &root).is_none());
+        crate::core::source::remove_test_index_source(GameId::Halo3.as_str(), &root);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A copy that fails part-way takes back what it copied, so a retry does not
+    /// meet a destination that already exists.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_copy_that_fails_part_way_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = crate::core::test_kits::unique_temp_dir("refactor-copy-cleanup");
+        let source = base.join("source");
+        fs::create_dir_all(source.join("inner")).unwrap();
+        fs::write(source.join("a.model"), b"a").unwrap();
+        let locked = source.join("inner").join("b.model");
+        fs::write(&locked, b"b").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&locked).is_ok() {
+            eprintln!("skipping: this user can read a file with no permissions");
+            let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o644));
+            let _ = fs::remove_dir_all(&base);
+            return;
+        }
+        let destination = base.join("copy");
+        let (tx, _rx) = std::sync::mpsc::channel();
+
+        let error = copy_new_folder_progress(&source, &destination, "Copying", &tx).unwrap_err();
+
+        assert!(!destination.exists(), "the partial copy was removed");
+        assert!(error.contains("Nothing was left"), "{error}");
+        let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o644));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

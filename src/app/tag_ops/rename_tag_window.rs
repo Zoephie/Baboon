@@ -17,6 +17,15 @@ impl Dialog for RenameTagState {
     }
 }
 
+/// The folders a Move or Save As path is completed from: the dialog's own
+/// workspace, not whichever one is focused. The dialog is modeless, and a
+/// folder picked from another kit would then be applied to this one.
+fn folder_completion(model: &Model, kit: KitId) -> Option<TagPathCompletion<'_>> {
+    model
+        .kit_index(kit)
+        .and_then(|index| TagPathCompletion::for_model_kit(model, index, Wanted::Folders))
+}
+
 /// Rename a tag within its folder, styled like Bulk Rename.
 fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
     let ctx = cx.egui;
@@ -209,13 +218,7 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx, _: &AppReads) -> boo
                             // typed; a name alone has none to list.
                             let completion = state
                                 .whole_path_editable
-                                .then(|| {
-                                    TagPathCompletion::for_model_kit(
-                                        cx.model,
-                                        cx.model.active,
-                                        Wanted::Folders,
-                                    )
-                                })
+                                .then(|| folder_completion(cx.model, state.kit))
                                 .flatten();
                             let before = state.new_path_input.clone();
                             add_completing(
@@ -444,4 +447,29 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx, _: &AppReads) -> boo
             cx.send(TagOpsCommand::Rename);
         }
         open && !cancel
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::loose_fixture::{LooseKit, app};
+    use crate::core::tag_path_completion::Catalog;
+
+    #[test]
+    fn the_path_completion_lists_the_dialogs_kit_while_another_is_focused() {
+        let mut app = app();
+        let own = LooseKit::new("rename-completion-own", "halo3_mcc");
+        let other = LooseKit::new("rename-completion-other", "halo3_mcc");
+        own.install(&mut app);
+        let own_id = app.model.active_kit_id();
+        let other_id = app.add_kit();
+        app.focus_navigation_kit(other_id);
+        other.install(&mut app);
+        assert_eq!(app.model.active_kit_id(), other_id);
+        let completion = folder_completion(&app.model, own_id).expect("the dialog's kit completes");
+        match completion.catalog {
+            Catalog::Loose { root, .. } => assert_eq!(root, own.root.as_path()),
+            Catalog::Entries(_) => panic!("a loose kit lists its folder"),
+        }
+    }
 }

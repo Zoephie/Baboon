@@ -575,6 +575,10 @@ impl Baboon {
 impl Dialog for ModExportDialog {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
         let ctx = cx.egui;
+        // The stem is derived once a frame, and the files already at it come
+        // from a cache that only asks the disk when the path changes.
+        let stem = self.stem();
+        let existing = self.existing_files(&stem).to_vec();
         let dialog = &*self;
         let kit = dialog.kit;
         let new_count = dialog
@@ -597,9 +601,7 @@ impl Dialog for ModExportDialog {
             .iter()
             .filter(|row| row.kind == ModExportChange::Unchanged)
             .count();
-        let stem = dialog.stem();
         let destination = dialog.destination();
-        let existing = dialog.existing_files();
         let in_game_folder = cx
             .model
             .kits
@@ -613,9 +615,13 @@ impl Dialog for ModExportDialog {
         // The editor needs its source's naming and definitions to render values
         // the way the editor does.
         let kit_index = cx.model.kits.iter().position(|k| k.id == kit);
-        let names = kit_index
-            .map(|index| cx.model.kits[index].names.clone())
-            .unwrap_or_default();
+        // Borrowed, not cloned: this runs every frame the review is open, and
+        // the index is two maps of strings.
+        static NO_NAMES: std::sync::LazyLock<TagNameIndex> =
+            std::sync::LazyLock::new(TagNameIndex::default);
+        let names: &TagNameIndex = kit_index
+            .map(|index| &cx.model.kits[index].names)
+            .unwrap_or(&*NO_NAMES);
         let game = kit_index
             .and_then(|index| cx.model.kits[index].source.as_ref())
             .and_then(|source| source.game.clone());
@@ -635,7 +641,7 @@ impl Dialog for ModExportDialog {
         // mounts — which cannot be replaced while it is mapped.
         let export_target = Some(dialog)
             .filter(|dialog| !dialog.review_only)
-            .map(ModExportDialog::output_utoc);
+            .map(|dialog| dialog.destination().join(format!("{stem}.utoc")));
         let mounted_mods = kit_index
             .map(|index| cx.model.mounted_mod_labels(index))
             .unwrap_or_default();
@@ -838,7 +844,7 @@ impl Dialog for ModExportDialog {
                                         Some(diff) => Baboon::draw_mod_export_diff(
                                             ui,
                                             diff,
-                                            &names,
+                                            names,
                                             row.group_tag,
                                             game,
                                             definitions_root.as_deref(),
@@ -1064,27 +1070,70 @@ impl Dialog for ModExportDialog {
 }
 
 impl Baboon {
-    /// Diff the review's newly expanded rows, before the window draws them.
-    /// Only rows that are open and have no result yet: each one costs a
-    /// container read and two parses.
-    pub(in crate::app) fn diff_expanded_mod_export_rows(&mut self) {
+    /// Send the review's newly expanded rows to a worker to be diffed. Only
+    /// rows that are open, have no result yet and are not already being
+    /// diffed: each one costs a container read and two parses, which for a
+    /// scenario or an animation graph froze the window when done here. The
+    /// row reads "Comparing..." until its result lands.
+    pub(in crate::app) fn diff_expanded_mod_export_rows(&mut self, ctx: &egui::Context) {
         let Some(dialog) = self.dialogs.get::<ModExportDialog>() else {
             return;
         };
-        let pending: Vec<String> = dialog
+        let kit = dialog.kit;
+        let pending: Vec<CampaignProjectOverlay> = dialog
             .expanded
             .iter()
-            .filter(|identity| !dialog.diffs.contains_key(*identity))
-            .cloned()
+            .filter(|identity| {
+                !dialog.diffs.contains_key(*identity) && !dialog.diffing.contains(*identity)
+            })
+            .filter_map(|identity| dialog.snapshot.overlays.get(identity).cloned())
             .collect();
-        let Some(index) = self.model.resolve_kit(dialog.kit) else {
+        if pending.is_empty() {
+            return;
+        }
+        let Some(index) = self.model.resolve_kit(kit) else {
             return;
         };
-        for identity in pending {
-            let diff = self.diff_reviewed_tag(index, &identity);
+        let source = self.model.kits[index]
+            .source
+            .as_ref()
+            .map(|source| source.source.clone());
+        let names = self.model.kits[index].names.clone();
+        for overlay in pending {
+            let entry = self.model.campaign_entry_for_identity(index, &overlay.identity);
             if let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>() {
-                dialog.diffs.insert(identity, diff);
+                dialog.diffing.insert(overlay.identity.clone());
             }
+            let (identity, digest) = (overlay.identity.clone(), overlay.digest);
+            let (source, names) = (source.clone(), names.clone());
+            spawn_worker(
+                &self.tx,
+                ctx,
+                move || WorkerMessage::ModReviewDiffed {
+                    kit,
+                    identity: overlay.identity.clone(),
+                    digest: overlay.digest,
+                    diff: Box::new(crate::app::mods::review::compute_reviewed_diff(
+                        &overlay,
+                        entry.as_ref(),
+                        source.as_ref(),
+                        &names,
+                    )),
+                },
+                move |error| WorkerMessage::ModReviewDiffed {
+                    kit,
+                    identity,
+                    digest,
+                    diff: Box::new(ModRowDiff {
+                        rows: Vec::new(),
+                        base: None,
+                        edited: None,
+                        truncated: false,
+                        error: Some(format!("Comparing failed: {error}")),
+                        view: Default::default(),
+                    }),
+                },
+            );
         }
     }
 
@@ -1222,7 +1271,9 @@ mod tests {
             overwrite_acknowledged: false,
             expanded: Default::default(),
             diffs: Default::default(),
+            diffing: Default::default(),
             controls_height: 0.0,
+            existing_cache: None,
         }
     }
 

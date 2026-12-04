@@ -388,12 +388,11 @@ fn run_batch(
             .filter(|entry| !index.contains_tag(&entry.key))
             .collect();
         if moving && !unread.is_empty() {
-            let needles = moving_reference_needles(&all_before, &roots, &names);
+            let needles =
+                ReferenceNeedles::new(&moving_reference_needles(&all_before, &roots, &names));
             if let Some(entry) = unread.iter().find(|entry| {
                 matches!(&entry.location, TagEntryLocation::LooseFile(path)
-                    if fs::read(path).map_or(true, |bytes| {
-                        bytes_contain_any_ascii_case_insensitive(&bytes, &needles)
-                    }))
+                    if fs::read(path).map_or(true, |bytes| needles.found_in(&bytes)))
             }) {
                 return Err(format!(
                     "Baboon can't read {}, and it may refer to the tags being moved, so no files changed. Fix or remove that tag, then try again.",
@@ -424,9 +423,17 @@ fn run_batch(
                 }
             }
         }
-        send_folder_refactor_progress(tx, &label, "Checking files before review", None);
+        // A rename has no review, so there is nothing to watch for changes
+        // across: the only window is the time these checks themselves take.
+        // `vacant_targets` and `unchanged` below still guard the items and
+        // their destinations, and the whole-kit fingerprints and rescan would
+        // only cost a stat or an open of every tag in the kit per rename.
+        if !renaming {
+            send_folder_refactor_progress(tx, &label, "Checking files before review", None);
+        }
         let reference_files = all_before
             .iter()
+            .filter(|_| !renaming)
             .enumerate()
             .filter_map(|(number, entry)| match &entry.location {
                 TagEntryLocation::LooseFile(path) => Some(if cancelled() {
@@ -526,8 +533,12 @@ fn run_batch(
             &cancelled,
         )?;
         send_folder_refactor_progress(tx, &label, "Verifying reviewed files", None);
-        let current_entries =
-            scan_folder_subtree_entries(&root, Path::new(""), &names).map_err(|e| e.to_string())?;
+        // Without a review there is no "meanwhile" to rescan for (see above).
+        let current_entries = if renaming {
+            all_before.clone()
+        } else {
+            scan_folder_subtree_entries(&root, Path::new(""), &names).map_err(|e| e.to_string())?
+        };
         // Compared as files: letter case and separators aside, which is how
         // Windows tells them apart too.
         let current_keys: HashSet<_> = current_entries
@@ -1325,13 +1336,14 @@ fn rewrite_transactional(
     if needles.is_empty() {
         return Ok(result);
     }
+    let needles = ReferenceNeedles::new(&needles);
     for entry in entries {
         let TagEntryLocation::LooseFile(path) = &entry.location else {
             continue;
         };
         let bytes =
             fs::read(path).map_err(|e| format!("Could not read {}: {e}", entry.display_path))?;
-        if !bytes_contain_any_ascii_case_insensitive(&bytes, &needles) {
+        if !needles.found_in(&bytes) {
             continue;
         }
         send_folder_refactor_progress(

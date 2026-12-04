@@ -93,17 +93,20 @@ pub(in crate::app) fn group_authorability(
     }
 }
 
-/// How many tags of each group the mounted source holds, keyed by group tag.
+/// How many tags of one group the mounted source holds.
 ///
 /// Counts `all_entries` when a background scan has filled it and `entries`
 /// otherwise, which is what every other whole-source question in Baboon does —
 /// a container mount enumerates into `entries` and leaves `all_entries` empty.
-pub(in crate::app) fn shipped_counts_by_group(source: &LoadedSourceData) -> HashMap<u32, usize> {
-    let mut counts = HashMap::new();
-    for entry in source.full_entry_set() {
-        *counts.entry(entry.group_tag).or_insert(0) += 1;
-    }
-    counts
+/// One group only: the New Tag dialog asks on every group change, and
+/// counting every group to read one was the whole entry set into a map each
+/// time.
+pub(in crate::app) fn shipped_count_of_group(source: &LoadedSourceData, group_tag: u32) -> usize {
+    source
+        .full_entry_set()
+        .iter()
+        .filter(|entry| entry.group_tag == group_tag)
+        .count()
 }
 
 #[cfg(test)]
@@ -228,7 +231,7 @@ mod tests {
             complete_scan: false,
             chosen_kit_layout: None,
         };
-        assert_eq!(shipped_counts_by_group(&source).get(&0x6269_7064), Some(&2));
+        assert_eq!(shipped_count_of_group(&source, 0x6269_7064), 2);
 
         // Once a scan fills `all_entries`, that becomes the whole set.
         source.all_entries = source.entries.to_vec();
@@ -239,8 +242,8 @@ mod tests {
             group_name: Some("weapon".to_owned()),
             location: TagEntryLocation::LooseFile(PathBuf::from("C:/c.weapon")),
         });
-        let counts = shipped_counts_by_group(&source);
-        assert_eq!(counts.get(&0x6269_7064), Some(&2));
-        assert_eq!(counts.get(&0x7765_6170), Some(&1));
+        assert_eq!(shipped_count_of_group(&source, 0x6269_7064), 2);
+        assert_eq!(shipped_count_of_group(&source, 0x7765_6170), 1);
+        assert_eq!(shipped_count_of_group(&source, 0x7363_6e72), 0);
     }
 }

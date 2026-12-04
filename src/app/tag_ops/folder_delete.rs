@@ -214,8 +214,10 @@ impl Baboon {
             if kit.selected_key.as_ref().is_some_and(|key| done.keys.contains(key)) { kit.selected_key = None; }
             for key in &done.keys {
                 kit.set_tag_references(key, None);
-                kit.keywords.forget_tag(key);
             }
+            // In one pass: forgetting tag by tag scans every keyworded tag for
+            // each one deleted.
+            kit.keywords.forget_tags(done.keys.iter().map(String::as_str));
             // The folder's own keywords, and its folders', go with it.
             if let Some(root) = root {
                 kit.keywords.forget_folder(&crate::core::tag_key::folder_entry_key(
@@ -519,15 +521,21 @@ mod tests {
         let kit = fixture();
         let mut app = app();
         kit.install_indexed(&mut app);
+        // Recovered inside the fixture rather than the user's own data folder.
+        let recovery = crate::app::tag_ops::scope_recovery_to(
+            &mut app,
+            0,
+            kit.root.parent().unwrap().to_path_buf(),
+        );
         app.open_delete_folder("doomed".into(), ctx());
         app.begin_delete_folder(ctx());
         crate::app::loose_fixture::pump_until(&mut app, "folder delete", |app| app.tag_ops.folder_refactor.is_none());
         assert!(!kit.root.join("doomed").exists(), "{}", app.model.status);
         assert_eq!(app.model.source().unwrap().full_entry_set().len(), 1);
         let destination = PathBuf::from(app.model.status.split(" — moved to ").nth(1).expect("recovery location"));
-        assert!(destination.starts_with(crate::core::storage::data_path("deleted-tags").canonicalize().unwrap()));
+        assert!(destination.starts_with(recovery.canonicalize().unwrap()));
         assert!(destination.join("render.render_model").is_file());
-        fs::remove_dir_all(destination).unwrap();
+        let _ = fs::remove_dir_all(&kit.base);
     }
 
     #[test]

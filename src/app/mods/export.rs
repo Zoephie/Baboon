@@ -161,102 +161,60 @@ impl Baboon {
         }
         let count = overrides.len() + new_pkgs.len();
         if count == 0 {
-            self.model.status = "Nothing selected to export".to_owned();
+            self.model.status = format!("Nothing selected to export{}", skipped_tags_note(skipped));
             return;
         }
-        // Taken before anything is built, so a second export to the same files
-        // is refused rather than interleaved, and so the Unreal package
-        // workspace — which holds its own mapping of every `.ucas` and an open
-        // handle on every `.pak` under `Paks` — lets go before the swap.
-        let mut lease =
-            match self.acquire_container_write_lease(&output, ContainerWriteMode::Replace) {
-                Ok(lease) => lease,
-                Err(failure) => {
-                    self.model.status = failure.to_string();
-                    return;
-                }
-            };
-        // Built at a staging path first, with every container still mapped.
-        // The writer reads each override's base container *while* it writes,
-        // and for a tag only a mod carries that base is the container being
-        // replaced — so "unmap, then write" cannot work here. Write, unmap,
-        // then swap.
-        let staging = staging_utoc_for(&output);
-        if let Some(directory) = staging.parent()
-            && let Err(error) = fs::create_dir_all(directory)
+        // Built at a staging path with every container still mapped, then
+        // swapped over the files at `output` once they are unmapped: the
+        // writer reads each override's base container *while* it writes, and
+        // for a tag only a mod carries that base is the container being
+        // replaced, so "unmap, then write" cannot work here. The lease, taken
+        // first, refuses a second export to the same files rather than
+        // interleaving it, and lets go of the Unreal package workspace's own
+        // mappings before the swap.
+        //
+        // The bytes are moved into the build, so every borrow of a mounted
+        // archive is gone when it returns, before the unmap: one surviving
+        // clone is the difference between replacing the mod and being told
+        // the workspace is reading it.
+        let replaced = self.write_replacing_container(&output, move |staging| {
+            let override_refs: Vec<(&blam_tags::iostore::IoStoreArchive, &str, &[u8])> = overrides
+                .iter()
+                .map(|(a, p, b)| (a.as_ref(), p.as_str(), b.as_slice()))
+                .collect();
+            let new_refs: Vec<blam_tags::iostore::writer::NewPackage> = new_pkgs
+                .iter()
+                .map(
+                    |(template, bytes, package, origin)| blam_tags::iostore::writer::NewPackage {
+                        template_uasset: template.as_slice(),
+                        tag_bytes: bytes.as_slice(),
+                        new_package_path: package.as_str(),
+                        redirect_from: None,
+                        // Only ever set deliberately, and nothing here chooses
+                        // one: an authored tag gets none, and a copy keeps
+                        // whatever its original had rather than being handed a
+                        // new one.
+                        asset_reference: None,
+                        origin: *origin,
+                    },
+                )
+                .collect();
+            blam_tags::iostore::writer::write_mod_container_ex(&override_refs, &new_refs, staging)
+                .map_err(|error| error.to_string())
+        });
+        // Whatever the write idled is restarted now rather than on the next
+        // frame's sweep.
+        self.drain_pending_chimp_remounts(ctx);
+        let replaced = match replaced {
+            Ok(replaced) => replaced,
+            Err(error) => {
+                self.model.status = format!("Export Mod failed: {error}");
+                return;
+            }
+        };
+        let replaced_a_mount = replaced.replaced_a_mount;
+        let reopen_failures = replaced.reopen_failures;
         {
-            self.model.status =
-                ContainerWriteFailure::at(LeasePhase::Write, directory, error).to_string();
-            self.release_container_write_lease(lease, ContainerWriteOutcome::Unchanged, ctx);
-            return;
-        }
-        let override_refs: Vec<(&blam_tags::iostore::IoStoreArchive, &str, &[u8])> = overrides
-            .iter()
-            .map(|(a, p, b)| (a.as_ref(), p.as_str(), b.as_slice()))
-            .collect();
-        let new_refs: Vec<blam_tags::iostore::writer::NewPackage> = new_pkgs
-            .iter()
-            .map(
-                |(template, bytes, package, origin)| blam_tags::iostore::writer::NewPackage {
-                    template_uasset: template.as_slice(),
-                    tag_bytes: bytes.as_slice(),
-                    new_package_path: package.as_str(),
-                    redirect_from: None,
-                    // Only ever set deliberately, and nothing here chooses one:
-                    // an authored tag gets none, and a copy keeps whatever its
-                    // original had rather than being handed a new one.
-                    asset_reference: None,
-                    origin: *origin,
-                },
-            )
-            .collect();
-        let built =
-            blam_tags::iostore::writer::write_mod_container_ex(&override_refs, &new_refs, &staging);
-        // Every borrow of a mounted archive has to be gone before the unmap:
-        // one surviving clone is the difference between replacing the mod and
-        // being told the workspace is reading it.
-        drop(override_refs);
-        drop(new_refs);
-        drop(overrides);
-        if let Err(error) = built {
-            // Nothing of the original was touched — the whole point of building
-            // at a staging path — so say so rather than leaving the user
-            // wondering what state their installed mod is in.
-            discard_staging(&staging);
-            self.release_container_write_lease(lease, ContainerWriteOutcome::Unchanged, ctx);
-            self.model.status = format!(
-                "Export Mod failed: {}. Nothing was replaced",
-                ContainerWriteFailure::at(LeasePhase::Write, &staging, error)
-            );
-            return;
-        }
-        if let Err(failure) = self.unmap_leased_containers(&mut lease) {
-            discard_staging(&staging);
-            self.release_container_write_lease(lease, ContainerWriteOutcome::Unchanged, ctx);
-            self.model.status = failure.to_string();
-            return;
-        }
-        // Each existing file is moved aside before any of the new ones land, so
-        // a failure part-way through puts back what was there rather than
-        // leaving a container built from two mods.
-        // `swap_container_triplet` puts back whatever it moved aside, and says
-        // so in the phase it reports: `Swap` when the original was restored,
-        // `Rollback` when restoring it is what failed.
-        let written = swap_container_triplet(&staging, &output);
-        discard_staging(&staging);
-        let replaced_a_mount = lease.unmapped_any();
-        let report = self.release_container_write_lease(
-            lease,
-            if written.is_ok() {
-                ContainerWriteOutcome::Committed
-            } else {
-                ContainerWriteOutcome::Unchanged
-            },
-            ctx,
-        );
-        let reopen_failures = report.reopen_failures;
-        match written {
-            Ok(()) => {
                 let stem = output
                     .file_stem()
                     .and_then(|stem| stem.to_str())
@@ -330,6 +288,10 @@ impl Baboon {
                         _ => {}
                     }
                 }
+                // The window that also counts these opens only for an export
+                // outside the game folder, and the default destination is
+                // inside it, so the status line is what always says it.
+                self.model.status.push_str(&skipped_tags_note(skipped));
                 // Written straight into the game's own folder: there is nothing
                 // to copy, so the instructions would only be noise.
                 if !in_place {
@@ -341,8 +303,16 @@ impl Baboon {
                     });
                 }
             }
-            Err(error) => self.model.status = format!("Export Mod failed: {error}"),
-        }
+    }
+}
+
+/// What a status line adds when some of the tags picked for a mod could not
+/// be resolved, and so were left out of it; nothing when every one was.
+fn skipped_tags_note(skipped: usize) -> String {
+    match skipped {
+        0 => String::new(),
+        1 => " — 1 tag could not be resolved and is not in this mod".to_owned(),
+        count => format!(" — {count} tags could not be resolved and are not in this mod"),
     }
 }
 
@@ -515,6 +485,15 @@ mod tests {
     use crate::app::mods::review::classify_overlay;
     use crate::app::mods::review::wrapper_origin_for;
     use std::path::PathBuf;
+
+    /// Tags left out of a mod are named in the status, which is all an export
+    /// into the game folder shows.
+    #[test]
+    fn tags_left_out_of_a_mod_are_counted_in_the_status() {
+        assert_eq!(skipped_tags_note(0), "");
+        assert!(skipped_tags_note(1).contains("1 tag could not be resolved and is not in this mod"));
+        assert!(skipped_tags_note(3).contains("3 tags could not be resolved and are not in this mod"));
+    }
 
     #[test]
     fn a_mod_is_written_into_a_folder_of_its_own_under_mods() {

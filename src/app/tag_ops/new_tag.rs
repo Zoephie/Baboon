@@ -2,7 +2,7 @@
 //! in Campaign Evolved, as a new container tag from a shipped template.
 
 use super::*;
-use crate::app::tag_ops::group_report::{group_authorability, shipped_counts_by_group};
+use crate::app::tag_ops::group_report::{group_authorability, shipped_count_of_group};
 use crate::app::documents::saving::register_saved_copy_in_loaded_source;
 use crate::app::mods::campaign_entry_project_parts;
 use crate::app::documents::saving::new_tag_output_path_from_dialog;
@@ -246,6 +246,21 @@ impl Baboon {
         extension: &str,
         tag: TagFile,
     ) -> Result<(), String> {
+        let entry = self.new_container_tag_entry(logical, group_tag, group_name, extension)?;
+        self.register_in_memory_tag(entry, tag);
+        Ok(())
+    }
+
+    /// The entry [`Self::add_new_container_tag`] would register, or why it
+    /// cannot: checked apart from the tag, so a caller can keep the tag when
+    /// the path is refused.
+    pub(in crate::app) fn new_container_tag_entry(
+        &self,
+        logical: &str,
+        group_tag: u32,
+        group_name: &str,
+        extension: &str,
+    ) -> Result<TagEntry, String> {
         if logical.is_empty() {
             return Err("Enter a tag path (e.g. objects/foo/bar)".to_owned());
         }
@@ -253,13 +268,6 @@ impl Baboon {
             new_container_template_for(self.model.find_container_template(group_tag), group_name)?;
         let package = new_container_package(logical, group_name);
         let key = new_tag_entry_key(&package);
-        if self.model.kits[self.model.active].parsed_tags.contains_key(&key)
-            || self
-                .model.source()
-                .is_some_and(|s| s.entry_for_key(&key).is_some())
-        {
-            return Err(format!("A new tag already exists at {logical}"));
-        }
         let entry = TagEntry {
             key,
             display_path: format!("{logical}.{extension}"),
@@ -271,8 +279,10 @@ impl Baboon {
                 group_tag,
             },
         };
-        self.register_in_memory_tag(entry, tag);
-        Ok(())
+        if self.model.campaign_path_taken(self.model.active, &entry, None) {
+            return Err(format!("A tag already exists at {logical}"));
+        }
+        Ok(entry)
     }
 
     /// Save As for a tag the game ships: an unsaved copy at `new_rel`, which the
@@ -298,9 +308,10 @@ impl Baboon {
         if new_rel.is_empty() {
             return Err("Enter a tag path (e.g. objects/foo/bar)".to_owned());
         }
-        let uasset = rel_path
-            .strip_suffix(".ubulk")
-            .map(|stem| format!("{stem}.uasset"))
+        let (wrapper_container, uasset) = self
+            .model
+            .source()
+            .and_then(|source| container_wrapper_path(&source.source, *container, rel_path))
             .ok_or("This tag is not stored as a .ubulk")?;
         let (source, ..) = campaign_entry_project_parts(&entry)
             .ok_or("This tag has no project identity to copy it from")?;
@@ -321,7 +332,7 @@ impl Baboon {
             group_name: Some(group_name),
             location: TagEntryLocation::NewContainer {
                 template: NewContainerTemplate::Copy {
-                    container: *container,
+                    container: wrapper_container,
                     rel_path: uasset,
                     source,
                 },
@@ -329,13 +340,8 @@ impl Baboon {
                 group_tag: entry.group_tag,
             },
         };
-        // By identity rather than key: a shipped tag at that path is keyed
-        // differently from a new one, and either would be shadowed by the copy.
         let kit = self.model.active;
-        let taken = self.model.kits[kit].parsed_tags.contains_key(&copy_entry.key)
-            || campaign_entry_project_parts(&copy_entry)
-                .is_some_and(|(identity, ..)| self.model.campaign_entry_for_identity(kit, &identity).is_some());
-        if taken {
+        if self.model.campaign_path_taken(kit, &copy_entry, None) {
             return Err(format!("A tag already exists at {}", copy_entry.display_path));
         }
         // `TagFile` is not `Clone`; its own bytes are how a document is copied,
@@ -414,29 +420,21 @@ impl Baboon {
             // fresh donor would drop the bindings it was made to keep.
             if let NewContainerTemplate::Copy { .. } = &template {
                 let package = new_container_package(new_rel, &group_name);
-                let copy_key = new_tag_entry_key(&package);
-                if self.model.kits[self.model.active].parsed_tags.contains_key(&copy_key)
-                    || self
-                        .model
-                        .source()
-                        .is_some_and(|source| source.entry_for_key(&copy_key).is_some())
-                {
-                    return Err(format!("A new tag already exists at {new_rel}"));
-                }
-                self.register_in_memory_tag(
-                    TagEntry {
-                        key: copy_key,
-                        display_path: format!("{new_rel}.{extension}"),
+                let copy_entry = TagEntry {
+                    key: new_tag_entry_key(&package),
+                    display_path: format!("{new_rel}.{extension}"),
+                    group_tag,
+                    group_name: Some(group_name),
+                    location: TagEntryLocation::NewContainer {
+                        template,
+                        package,
                         group_tag,
-                        group_name: Some(group_name),
-                        location: TagEntryLocation::NewContainer {
-                            template,
-                            package,
-                            group_tag,
-                        },
                     },
-                    copy,
-                );
+                };
+                if self.model.campaign_path_taken(self.model.active, &copy_entry, None) {
+                    return Err(format!("A tag already exists at {new_rel}"));
+                }
+                self.register_in_memory_tag(copy_entry, copy);
             } else {
                 self.add_new_container_tag(new_rel, group_tag, &group_name, &extension, copy)?;
             }
@@ -448,11 +446,20 @@ impl Baboon {
         if new_key == key {
             return Ok(format!("{} is already at that path", entry.display_path));
         }
-        if self.model.kits[self.model.active].parsed_tags.contains_key(&new_key)
-            || self
-                .model.source()
-                .is_some_and(|source| source.entry_for_key(&new_key).is_some())
-        {
+        let moved = TagEntry {
+            key: new_key.clone(),
+            display_path: format!("{new_rel}.{extension}"),
+            group_tag: entry.group_tag,
+            group_name: entry.group_name.clone(),
+            location: TagEntryLocation::NewContainer {
+                template: template.clone(),
+                package: package.clone(),
+                group_tag,
+            },
+        };
+        // The tag being moved may itself answer to the new identity (a change
+        // of letter case only), and is not in its own way.
+        if self.model.campaign_path_taken(self.model.active, &moved, Some(key)) {
             return Err(format!("A tag already exists at {new_rel}"));
         }
         let Some(document) = self.model.kits[self.model.active].parsed_tags.remove(key) else {
@@ -531,6 +538,16 @@ impl Baboon {
         // Keyed by entry, so a stale index would answer searches without the
         // tag that was just created.
         self.model.kits[self.model.active].field_index.invalidate();
+        // What the new tag refers to, so it is listed as a referrer of those
+        // tags straight away. A duplicate copies a tag's references, and until
+        // the index was rebuilt Delete on a tag the copy refers to showed no
+        // references, and deleting it left the copy dangling.
+        let dependencies = {
+            let mut refs = Vec::new();
+            collect_tag_dependency_refs(tag.root(), &mut refs);
+            refs
+        };
+        self.model.kits[self.model.active].set_tag_references(&key, Some(dependencies));
         self.model.kits[self.model.active]
             .parsed_tags
             .insert(key.clone(), TagDocument::clean(tag));
@@ -550,6 +567,41 @@ impl Baboon {
             self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
         }
         Ok(registered)
+    }
+}
+
+impl Model {
+    /// Whether a new Campaign Evolved tag at `entry`'s path would collide with
+    /// one already in kit `kit`, other than the tag at key `except`.
+    ///
+    /// By key **and** by identity. A new tag is keyed by its package and a
+    /// shipped one by its chunk and payload path, so two tags at the same
+    /// logical path never share a key; only the identity sees that a shipped
+    /// tag is already there, and the new one would shadow it on Save or Export
+    /// Mod.
+    pub(in crate::app) fn campaign_path_taken(
+        &self,
+        kit: usize,
+        entry: &TagEntry,
+        except: Option<&str>,
+    ) -> bool {
+        let Some(state) = self.kits.get(kit) else {
+            return false;
+        };
+        let other = |key: &str| except != Some(key);
+        if other(&entry.key)
+            && (state.parsed_tags.contains_key(&entry.key)
+                || state
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.entry_for_key(&entry.key).is_some()))
+        {
+            return true;
+        }
+        campaign_entry_project_parts(entry).is_some_and(|(identity, ..)| {
+            self.campaign_entry_for_identity(kit, &identity)
+                .is_some_and(|found| other(&found.key))
+        })
     }
 }
 
@@ -584,6 +636,33 @@ pub(in crate::app) fn pick_container_template<'a>(
                 .map(|stem| (*container, format!("{stem}.uasset"))),
             _ => None,
         })
+}
+
+/// Where the wrapper of the container tag at `container`/`ubulk` is, as the
+/// mount has it: resolved the way Duplicate resolves it, which finds a wrapper
+/// whose folder differs in case from its payload's, or one only a lower layer
+/// carries. The swapped `.ubulk` → `.uasset` path is only the answer when
+/// nothing resolves, as with no containers to ask. `None` for a payload that is
+/// not a `.ubulk`.
+pub(in crate::app) fn container_wrapper_path(
+    source: &TagSource,
+    container: usize,
+    ubulk: &str,
+) -> Option<(usize, String)> {
+    let swapped = ubulk
+        .strip_suffix(".ubulk")
+        .map(|stem| format!("{stem}.uasset"))?;
+    if let TagSource::IoStoreContainerSet {
+        containers,
+        packages,
+        ..
+    } = source
+        && let Ok(resolved) =
+            crate::app::tag_ops::duplicate::resolve_source_uasset(containers, packages, container, ubulk)
+    {
+        return Some((resolved.container, resolved.rel_path));
+    }
+    Some((container, swapped))
 }
 
 /// Map a container `.ubulk` path to the UE package path the runtime hashes.
@@ -738,8 +817,8 @@ pub(in crate::app) fn new_container_template_bytes(
                 format!("{source}, the tag this was copied from, is no longer in the mounted paks")
             }),
         NewContainerTemplate::Derived { group } => {
-            let usmap = blam_tags::iostore::object::usmap::Usmap::meteorite()
-                .map_err(|error| format!("Could not load the Unreal mappings: {error}"))?;
+            // The cached parse: this runs on every save of a derived tag.
+            let usmap = meteorite_usmap()?;
             // A derived wrapper is a valid template of its own group, so it goes
             // through the same writer path a cloned one does: that path rewrites
             // an identity this already has, and finds nothing to strip.
@@ -885,14 +964,15 @@ impl NewTagDialog {
         else {
             return;
         };
-        let Ok(usmap) = blam_tags::iostore::object::usmap::Usmap::meteorite() else {
+        // Parsed once per process: this runs on every group change, a mouse
+        // wheel step over the group button included.
+        let Ok(usmap) = meteorite_usmap() else {
             return;
         };
         let shipped = model
             .kit_index(self.kit)
             .and_then(|index| model.kits[index].source.as_ref())
-            .map(shipped_counts_by_group)
-            .and_then(|counts| counts.get(&group.group_tag).copied())
+            .map(|source| shipped_count_of_group(source, group.group_tag))
             .unwrap_or(0);
         let verdict = group_authorability(&group.name, shipped, &usmap);
         self.authorability = Some((verdict.authorable(), verdict.summary()));
@@ -991,6 +1071,35 @@ impl Model {
         group_tag: u32,
     ) -> Option<(usize, String)> {
         let source = self.kits.get(kit)?.source.as_ref()?;
+        // A donor whose wrapper the mount can actually find, first. The first
+        // tag of a group may be one whose wrapper is not at its payload's
+        // swapped path (a case mismatch, a payload-only mod), and choosing it
+        // made every new tag of that group unsaveable, since re-resolving
+        // picked the same tag again.
+        if let TagSource::IoStoreContainerSet {
+            containers,
+            packages,
+            ..
+        } = &source.source
+            && let Some(resolved) = source
+                .entries
+                .iter()
+                .chain(source.all_entries.iter())
+                .filter(|entry| entry.group_tag == group_tag)
+                .find_map(|entry| match &entry.location {
+                    TagEntryLocation::Container {
+                        container,
+                        rel_path,
+                    } => crate::app::tag_ops::duplicate::resolve_source_uasset(
+                        containers, packages, *container, rel_path,
+                    )
+                    .ok()
+                    .map(|resolved| (resolved.container, resolved.rel_path)),
+                    _ => None,
+                })
+        {
+            return Some(resolved);
+        }
         pick_container_template(
             source.entries.iter().chain(source.all_entries.iter()),
             group_tag,
@@ -1675,6 +1784,77 @@ mod tests {
         assert!(error.contains("already exists"), "{error}");
         assert_eq!(app.model.kits[0].selected_key.as_deref(), Some(original.key.as_str()));
         assert!(tab_open(&app, &original.key));
+    }
+
+    /// A tag created from another (a loose duplicate) is a referrer of what it
+    /// refers to as soon as it exists, not once the index is rebuilt.
+    #[test]
+    fn a_created_tag_is_listed_as_a_referrer_straight_away() {
+        use crate::app::loose_fixture::{LooseKit, app, group_tag as group_of, set_reference};
+        let kit = LooseKit::new("created-tag-references", "halo3_mcc");
+        let render_model = group_of("halo3_mcc", "render_model");
+        kit.write_mcc("objects\\props\\crate", "render_model", |_| {});
+        let model = kit.write_mcc("objects\\props\\crate", "model", |tag| {
+            set_reference(tag, "render model", render_model, "objects\\props\\crate")
+        });
+        let mut app = app();
+        kit.install_indexed(&mut app);
+        let copy_path = kit.path("objects\\props\\crate_copy.model");
+        std::fs::copy(&model, &copy_path).unwrap();
+        let entry = crate::core::source::loose_file_entry(&kit.root, &copy_path, &kit.names())
+            .unwrap()
+            .expect("the copy probes as a tag");
+        let tag = TagFile::read(&copy_path).unwrap();
+
+        app.register_created_tag(entry.clone(), tag);
+
+        let index = app.model.kits[0]
+            .source
+            .as_ref()
+            .and_then(|source| source.reverse_dependencies.as_ref())
+            .expect("the kit is indexed");
+        assert!(
+            index
+                .dependents_for(render_model, "objects\\props\\crate")
+                .contains(&entry.key),
+            "the copy is not listed as a referrer"
+        );
+    }
+
+    /// Moving a new tag onto a path a shipped tag holds is refused: they are
+    /// keyed differently, and the new one would shadow the shipped one.
+    #[test]
+    fn renaming_a_new_tag_onto_a_shipped_tag_is_refused() {
+        let original = container_entry(0, "objects/props/crate", "camera_track");
+        let other = container_entry(0, "objects/props/barrel", "camera_track");
+        let mut app = campaign_app(vec![original.clone(), other], &original);
+        app.save_container_tag_as_copy(&original.key, "objects/props/crate_copy")
+            .unwrap();
+        let copy = app.model.kits[0].selected_key.clone().unwrap();
+
+        let error = app
+            .apply_new_container_rename(&copy, "objects/props/barrel", false)
+            .unwrap_err();
+
+        assert!(error.contains("already exists"), "{error}");
+        assert!(app.model.entry_for_key(&copy).is_some(), "the new tag stays where it was");
+    }
+
+    /// The same for a copy of a new tag.
+    #[test]
+    fn copying_a_new_tag_onto_a_shipped_tag_is_refused() {
+        let original = container_entry(0, "objects/props/crate", "camera_track");
+        let other = container_entry(0, "objects/props/barrel", "camera_track");
+        let mut app = campaign_app(vec![original.clone(), other], &original);
+        app.save_container_tag_as_copy(&original.key, "objects/props/crate_copy")
+            .unwrap();
+        let copy = app.model.kits[0].selected_key.clone().unwrap();
+
+        let error = app
+            .apply_new_container_rename(&copy, "objects/props/barrel", true)
+            .unwrap_err();
+
+        assert!(error.contains("already exists"), "{error}");
     }
 
     /// Save As of an unsaved copy keeps wearing the shipped tag's wrapper.

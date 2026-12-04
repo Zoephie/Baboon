@@ -1618,6 +1618,7 @@ impl Baboon {
         if let Some(project) = self.model.kits[kit].project.active.as_mut() {
             project.recovery_writable = recovery_writable;
         }
+        self.rekey_legacy_overlays(kit);
         let restored = restored.map(|(snapshot, _)| snapshot);
         // Folders the user made last session. Nothing else brings them back:
         // they are not in any pak, so the mount cannot re-derive them.
@@ -1637,6 +1638,63 @@ impl Baboon {
         // as on-disk, so anything capture cannot see would be deleted; staging is
         // what gets them back into the documents that do open.
         self.stage_awaiting_restore_history(kit);
+    }
+
+    /// File every overlay and adopted undo trail that an older build stored
+    /// under a legacy identity (see `legacy_campaign_identity`) under its
+    /// tag's current identity instead.
+    ///
+    /// Only the identity lookup knows the legacy form. Everything that goes by
+    /// key (opening the tag, Delete Stashed Edits, the close prompt's count)
+    /// builds the current identity and missed such an overlay, and the next
+    /// capture then stashed a second one beside it that resolved to the same
+    /// tag. Moved once, at adoption, those lookups can stay exact. The file
+    /// still holds the old rows, so its next write replaces every row.
+    fn rekey_legacy_overlays(&mut self, kit: usize) {
+        let Some(project) = self.model.kits[kit].project.active.as_ref() else {
+            return;
+        };
+        let identities: Vec<String> = project
+            .overlays
+            .keys()
+            .chain(project.awaiting_restore_history.keys())
+            .cloned()
+            .collect();
+        let mut moves = Vec::new();
+        for identity in identities {
+            let Some(entry) = self.model.campaign_entry_for_identity(kit, &identity) else {
+                continue;
+            };
+            let authored = self.authored_package_for_entry(kit, &entry);
+            let Some((current, logical_path, ..)) = campaign_entry_project_parts_with(&entry, authored)
+            else {
+                continue;
+            };
+            if current != identity {
+                moves.push((identity, current, logical_path));
+            }
+        }
+        if moves.is_empty() {
+            return;
+        }
+        let Some(project) = self.model.kits[kit].project.active.as_mut() else {
+            return;
+        };
+        for (legacy, current, logical_path) in moves {
+            // One already filed under the current identity was written by a
+            // newer build, after the legacy one, so it is the one kept.
+            if let Some(mut overlay) = project.overlays.remove(&legacy)
+                && !project.overlays.contains_key(&current)
+            {
+                overlay.identity = current.clone();
+                overlay.logical_path = logical_path;
+                project.overlays.insert(current.clone(), overlay);
+            }
+            if let Some(history) = project.awaiting_restore_history.remove(&legacy) {
+                project.awaiting_restore_history.entry(current).or_insert(history);
+            }
+        }
+        project.saved_digests = None;
     }
 
     /// Put adopted undo trails where `apply_pending_history` can reach them.
@@ -1803,6 +1861,46 @@ impl Baboon {
         let mut now_captured: HashMap<String, (u64, u64)> = HashMap::new();
         for (key, document) in &self.model.kits[kit].parsed_tags {
             if !document.dirty.is_set() {
+                // Captured dirty last time and clean now: undone back to how it
+                // was loaded, or saved into its container. The overlay holds
+                // the edit that is gone, and left there it would mark the tag
+                // modified, go into Export Mod and come back on the next
+                // launch. A tag the game ships drops it; a copy Baboon wrote
+                // keeps one, since that is what puts it in Export Mod, but with
+                // the bytes the document now matches.
+                if captured.contains_key(key)
+                    && let Some(entry) = self.model.entry_for_key_in(kit, key)
+                    && matches!(entry.location, TagEntryLocation::Container { .. })
+                {
+                    let authored = self.authored_package_for_entry(kit, entry);
+                    if let Some((identity, logical_path, kind, package)) =
+                        campaign_entry_project_parts_with(entry, authored)
+                    {
+                        match kind {
+                            CampaignProjectTagKind::Existing => {
+                                overlays.remove(&identity);
+                            }
+                            CampaignProjectTagKind::New => {
+                                let bytes = document.tag.write_to_bytes().map_err(|error| {
+                                    format!("Could not serialize {}: {error}", entry.display_path)
+                                })?;
+                                overlays.insert(
+                                    identity.clone(),
+                                    CampaignProjectOverlay {
+                                        identity,
+                                        group_tag: entry.group_tag,
+                                        logical_path,
+                                        kind,
+                                        package,
+                                        digest: overlay_digest(&bytes),
+                                        bytes: Arc::new(bytes),
+                                        copied_from: copied_from_of(entry),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             let Some(entry) = self.model.entry_for_key_in(kit, key) else {
@@ -2189,6 +2287,17 @@ impl Baboon {
             ctx.request_repaint_after(std::time::Duration::from_millis(750));
             return;
         }
+        // Not while a pointer is held: a slider drag edits every frame, and a
+        // capture serializes and hashes each changed document on this thread,
+        // which for a large tag is a stall per tick mid-drag. The capture runs
+        // once the button is let go.
+        if due && ctx.input(|input| input.pointer.any_down()) {
+            if let Some(project) = self.model.kits[kit].project.active.as_mut() {
+                project.next_autosave_at = now + CAMPAIGN_PROJECT_AUTOSAVE_SECS;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(750));
+            return;
+        }
         // The wait is not re-armed short: the block only clears when the kit's
         // project is adopted again, which happens on the next source load.
         if due && self.recovery_write_blocked(kit) {
@@ -2443,6 +2552,27 @@ impl Baboon {
             };
             selected
         };
+        // Already mounted: a load of the same folder only focuses the kit that
+        // holds it and starts nothing, so the project staged for that load
+        // would never be applied, and would wait on the kit for whatever it
+        // loads next. Applied here instead, on the kit that has the source.
+        let paks = crate::core::source::find_paks_dir(&source_path);
+        if let Some(index) = self.model.kits.iter().position(|kit| {
+            kit.source.as_ref().is_some_and(|source| {
+                matches!(source.source, TagSource::IoStoreContainerSet { .. })
+                    && (source.source.root_path() == source_path.as_path()
+                        || paks.as_deref() == Some(source.source.root_path()))
+            })
+        }) {
+            self.focus_kit(index);
+            self.model.kits[index].project.pending = Some(PendingCampaignProject {
+                path,
+                snapshot: Some(snapshot),
+            });
+            let now = ctx.input(|input| input.time);
+            self.apply_pending_campaign_project(index, now, &ctx);
+            return;
+        }
         self.begin_load_folder_path(source_path, ctx);
         // Staged after the load starts: the loader has routed to a kit and
         // left it active, so this lands on the kit the source will mount into.
@@ -2615,6 +2745,15 @@ impl Baboon {
             .cloned()
             .collect::<Vec<_>>();
         for overlay in new_overlays {
+            // A copy Baboon wrote into a container is a real container entry
+            // once that container is mounted, and its overlay is filed as new.
+            // Registering it again would put a second, in-memory entry beside
+            // it under the same identity, so it is mapped to the one that is
+            // there, the same rule the relaunch path applies.
+            if let Some(existing) = self.model.campaign_entry_for_identity(kit, &overlay.identity) {
+                identity_to_key.insert(overlay.identity.clone(), existing.key);
+                continue;
+            }
             let OverlayAdoption::Ready(entry, tag) = self.model.new_overlay_entry(kit, &overlay) else {
                 missing += 1;
                 continue;
@@ -2660,12 +2799,17 @@ impl Baboon {
             };
             if let Some(overlay) = snapshot.overlays.get(&tab.identity) {
                 if let Ok(tag) = TagFile::read_from_bytes(&overlay.bytes) {
-                    let document = TagDocument::modified(tag);
+                    let payload = self.model.container_payload_for_key(kit, &key);
+                    let document = stashed_document(tag, overlay, payload.as_deref());
                     // The document was parsed from the overlay's own bytes, so
                     // the project already holds its serialization. Recording
                     // that spares the first autosave after a restore from
-                    // writing every stashed tag out again.
-                    restored_revisions.insert(key.clone(), document.content_stamp());
+                    // writing every stashed tag out again. Only a dirty one is
+                    // captured at all; a clean one recorded here would read as
+                    // undone back to clean on the next capture.
+                    if document.dirty.is_set() {
+                        restored_revisions.insert(key.clone(), document.content_stamp());
+                    }
                     self.model.kits[kit].parsed_tags.insert(key.clone(), document);
                     self.apply_pending_history(kit, &key);
                 } else {
@@ -2716,6 +2860,7 @@ impl Baboon {
         let tabs = snapshot.tabs.len();
         let stashed = snapshot.overlays.len();
         self.model.kits[kit].project.active = Some(project);
+        self.rekey_legacy_overlays(kit);
         // These overlays have only ever existed in the file the user opened. The
         // recovery file is what every later autosave writes and what the next
         // session picks up, so it is brought level with them now rather than at
@@ -2759,10 +2904,15 @@ impl Baboon {
             Ok(tag) => {
                 // Same as a restore: the stashed bytes are this document's
                 // serialization already, so autosave need not redo it.
-                let document = TagDocument::modified(tag);
-                let revision = document.content_stamp();
+                let payload = self.model.container_payload_for_key(kit, key);
+                let document = stashed_document(tag, &overlay, payload.as_deref());
+                let revision = document.dirty.is_set().then(|| document.content_stamp());
                 self.model.kits[kit].parsed_tags.insert(key.to_owned(), document);
-                if let Some(project) = self.model.kits[kit].project.active.as_mut() {
+                // Only a dirty document is captured; a clean one recorded here
+                // would read as undone back to clean on the next capture.
+                if let Some(revision) = revision
+                    && let Some(project) = self.model.kits[kit].project.active.as_mut()
+                {
                     project.captured_revisions.insert(key.to_owned(), revision);
                 }
                 // This is the other way a stashed document appears -- Export Mod
@@ -2777,6 +2927,49 @@ impl Baboon {
                 false
             }
         }
+    }
+}
+
+/// The document a stashed overlay opens as.
+///
+/// Modified, as a stashed edit is, unless the overlay is a tag Baboon wrote
+/// into a container and holds exactly what that container serves (`payload`).
+/// Such a copy is stashed while clean only so Export Mod sees it, and its
+/// bytes are on disk; opened as modified, it showed an unsaved change nobody
+/// made, and Discard, the natural answer to that, deleted the stash that kept
+/// it in the next export. An authored tag that was edited after it was
+/// written differs from its payload and still opens as modified.
+fn stashed_document(
+    tag: TagFile,
+    overlay: &CampaignProjectOverlay,
+    payload: Option<&[u8]>,
+) -> TagDocument {
+    let written = overlay.kind == CampaignProjectTagKind::New
+        && payload.is_some_and(|payload| payload == overlay.bytes.as_slice());
+    if written {
+        TagDocument::clean(tag)
+    } else {
+        TagDocument::modified(tag)
+    }
+}
+
+impl Model {
+    /// The payload the container entry at `key` is served from, or `None` for
+    /// an entry that is not in a mounted container or cannot be read.
+    fn container_payload_for_key(&self, kit: usize, key: &str) -> Option<Vec<u8>> {
+        let entry = self.entry_for_key_in(kit, key)?;
+        let TagEntryLocation::Container {
+            container,
+            rel_path,
+        } = &entry.location
+        else {
+            return None;
+        };
+        let source = self.kits.get(kit)?.source.as_ref()?;
+        let TagSource::IoStoreContainerSet { containers, .. } = &source.source else {
+            return None;
+        };
+        containers.get(*container)?.archive.read(rel_path).ok()
     }
 }
 
@@ -2848,10 +3041,23 @@ impl Model {
         identity: &str,
     ) -> Option<TagEntry> {
         let source = self.kits[kit].source.as_ref()?;
-        let entries = || source.entries.iter().chain(source.all_entries.iter());
+        // The identity is `<group as 8 hex digits>:<logical path>`. Parsed once,
+        // so the scan skips every tag of another group before it builds a
+        // string for it: this runs once per overlay, over the whole entry set.
+        let (group, path) = identity.split_once(':')?;
+        let group = u32::from_str_radix(group, 16).ok()?;
+        let entries = || {
+            source
+                .entries
+                .iter()
+                .chain(source.all_entries.iter())
+                .filter(move |entry| entry.group_tag == group)
+        };
         if let Some(entry) = entries().find(|entry| {
-            campaign_entry_project_parts(entry)
-                .is_some_and(|(candidate, _, _, _)| candidate == identity)
+            matches!(
+                entry.location,
+                TagEntryLocation::Container { .. } | TagEntryLocation::NewContainer { .. }
+            ) && logical_path_from_display(&entry.display_path) == path
         }) {
             return Some(entry.clone());
         }
@@ -2904,10 +3110,16 @@ impl Model {
                 Some(TagEntryLocation::Container {
                     container,
                     rel_path,
-                }) => match rel_path.strip_suffix(".ubulk") {
-                    Some(stem) => NewContainerTemplate::Copy {
+                }) => match self.kits[kit].source.as_ref().and_then(|loaded| {
+                    crate::app::tag_ops::new_tag::container_wrapper_path(
+                        &loaded.source,
                         container,
-                        rel_path: format!("{stem}.uasset"),
+                        &rel_path,
+                    )
+                }) {
+                    Some((container, rel_path)) => NewContainerTemplate::Copy {
+                        container,
+                        rel_path,
                         source: source.clone(),
                     },
                     None => {
@@ -3058,6 +3270,29 @@ mod tests {
             bytes: Arc::new(bytes.to_vec()),
             copied_from: None,
         }
+    }
+
+    /// A tag Baboon wrote, stashed with exactly what its container serves,
+    /// opens clean; edited since, or with nothing to compare against, it opens
+    /// as the stashed edit it is.
+    #[test]
+    fn an_authored_tag_stashed_as_written_opens_clean() {
+        let definition = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("definitions")
+            .join("haloce_evolved")
+            .join("camera_track.json");
+        let tag = || TagFile::new(&definition).expect("a CE tag");
+        let bytes = tag().write_to_bytes().expect("it serializes");
+        let mut authored = overlay("0:objects\\copy", &bytes);
+        authored.kind = CampaignProjectTagKind::New;
+
+        assert!(!stashed_document(tag(), &authored, Some(&bytes)).dirty.is_set());
+        assert!(stashed_document(tag(), &authored, Some(b"other")).dirty.is_set());
+        assert!(stashed_document(tag(), &authored, None).dirty.is_set());
+        // A stashed edit of a shipped tag is an edit, whatever the container
+        // holds.
+        let existing = overlay("0:objects\\shipped", &bytes);
+        assert!(stashed_document(tag(), &existing, Some(&bytes)).dirty.is_set());
     }
 
     fn history_of(sizes: &[usize]) -> TagHistory {
@@ -4297,6 +4532,124 @@ mod tests {
         assert_eq!(loaded.overlays.len(), 2);
     }
 
+    /// A copy Baboon wrote into a mounted container is filed as new, but it is
+    /// already a container entry: opening the project maps its overlay to that
+    /// entry instead of registering a second, in-memory one beside it.
+    #[test]
+    fn opening_a_project_does_not_register_a_mounted_copy_twice() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-open-authored-copy");
+        let mut app = kit.app(&["objects/copy"]);
+        let identity = kit.identity("objects/copy");
+        let bytes = TagFile::new(definition("haloce_evolved", GROUP))
+            .unwrap()
+            .write_to_bytes()
+            .unwrap();
+        let mut snapshot = snapshot_of(vec![kind_overlay(&identity, CampaignProjectTagKind::New, &bytes)]);
+        snapshot.source_path = kit.root.clone();
+
+        app.open_campaign_project_snapshot(
+            0,
+            OpenedProject {
+                path: kit.root.join("copy.baboon"),
+                snapshot,
+                recovery_writable: true,
+                note: None,
+            },
+            1.0,
+            &crate::app::loose_fixture::ctx(),
+        );
+
+        let source = app.model.kits[0].source.as_ref().unwrap();
+        let named: Vec<&TagEntry> = source
+            .entries
+            .iter()
+            .chain(source.all_entries.iter())
+            .filter(|entry| entry.display_path.starts_with("objects/copy."))
+            .collect();
+        assert!(!named.is_empty());
+        assert!(
+            named
+                .iter()
+                .all(|entry| matches!(entry.location, TagEntryLocation::Container { .. })),
+            "no in-memory entry was registered beside the mounted copy"
+        );
+    }
+
+    /// Opening a project whose source is already mounted applies it to the
+    /// workspace that has it, instead of staging it for a load that never
+    /// starts.
+    #[test]
+    fn opening_a_project_for_a_mounted_source_applies_it_there() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-open-mounted");
+        // A container beside the root, so the root reads as a Paks folder.
+        fs::write(kit.root.join("pakchunk0-Windows.utoc"), b"").unwrap();
+        let mut app = kit.app(&["objects/rock"]);
+        let snapshot = app.capture_campaign_project(0, 1.0).unwrap().expect("a snapshot");
+        let path = kit.root.join("opened.baboon");
+        save_campaign_project(&path, &snapshot, None, ProjectScope::Session).unwrap();
+
+        app.begin_open_campaign_project_path(path.clone(), crate::app::loose_fixture::ctx());
+
+        assert_eq!(app.model.kits.len(), 1, "no second workspace mounts the same paks");
+        assert!(app.model.kits[0].project.pending.is_none(), "nothing left staged");
+        assert_eq!(project(&app).project_path.as_deref(), Some(path.as_path()));
+    }
+
+    /// An overlay an older build filed under a dotted name's legacy identity is
+    /// moved to the tag's current identity, so the lookups by key find it.
+    #[test]
+    fn a_legacy_identity_overlay_is_filed_under_the_current_identity() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-legacy-rekey");
+        let path = "levels/v1.2/bitmaps/rock";
+        let mut app = kit.app(&[path]);
+        app.capture_campaign_project(0, 1.0).unwrap();
+        let legacy = format!("{:08x}:levels/v1", group_tag("haloce_evolved", GROUP));
+        app.model.kits[0]
+            .project
+            .active
+            .as_mut()
+            .unwrap()
+            .overlays
+            .insert(legacy.clone(), overlay(&legacy, b"stashed"));
+        assert!(!app.model.tag_has_stashed_overlay(0, &key(path)), "missed by key");
+
+        app.rekey_legacy_overlays(0);
+
+        let project = app.model.kits[0].project.active.as_ref().unwrap();
+        assert!(!project.overlays.contains_key(&legacy));
+        assert_eq!(project.overlays[&kit.identity(path)].identity, kit.identity(path));
+        assert!(project.saved_digests.is_none(), "the file is rewritten whole");
+        assert!(app.model.tag_has_stashed_overlay(0, &key(path)));
+    }
+
+    /// Undoing a tag back to how it was loaded takes its edit out of the stash,
+    /// or the tag would still read as modified, export, and come back on the
+    /// next launch.
+    #[test]
+    fn undoing_back_to_the_loaded_state_drops_the_stashed_edit() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-undo-to-saved");
+        let mut app = kit.app(&["objects/rock"]);
+        let rock = key("objects/rock");
+        edit_field(&mut app, &rock, FRICTION, "0.25");
+        app.capture_campaign_project(0, 1.0).unwrap();
+        assert!(app.model.tag_has_stashed_overlay(0, &rock));
+
+        let restored = app.model.kits[0]
+            .parsed_tags
+            .get_mut(&rock)
+            .and_then(|document| document.journal.undo(&document.tag));
+        app.restore_snapshot(&rock, restored, "Undo");
+        assert!(!app.model.kits[0].parsed_tags[&rock].dirty.is_set(), "back as loaded");
+
+        let snapshot = app.capture_campaign_project(0, 2.0).unwrap().expect("a snapshot");
+        assert!(snapshot.overlays.is_empty(), "the undone edit is not stashed");
+        assert!(!app.model.tag_has_stashed_overlay(0, &rock));
+    }
+
     /// What the app captures: an overlay per dirty document, the open tabs, the
     /// selection, each document's undo trail and the folders made this session;
     /// a checkpoint writes exactly that to the recovery file.
@@ -5148,13 +5501,16 @@ mod tests {
             app.model.status.clone()
         };
         assert_eq!(write(&mut app, &[], &output), "Nothing selected to export");
-        assert_eq!(write(&mut app, &[orphan], &output), "Nothing selected to export");
+        // The tag left out is counted, not passed over in silence.
+        let status = write(&mut app, &[orphan], &output);
+        assert!(status.starts_with("Nothing selected to export"), "{status}");
+        assert!(status.contains("1 tag could not be resolved"), "{status}");
         // An existing tag whose container is not mounted is passed over the same
         // way (QUIRK: reported as nothing selected rather than as unwritable).
         let rock_identity = kit.identity("objects/rock");
-        assert_eq!(
-            write(&mut app, &[rock_identity.as_str()], &output),
-            "Nothing selected to export"
+        assert!(
+            write(&mut app, &[rock_identity.as_str()], &output).starts_with("Nothing selected to export"),
+            "an unmounted container's tag is passed over"
         );
         assert!(!output.exists());
         // A destination whose folder cannot be made is refused first.

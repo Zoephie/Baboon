@@ -28,6 +28,22 @@ impl Baboon {
         let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>() else {
             return;
         };
+        // A diff is kept while its overlay holds the same bytes: refreshing
+        // after a duplicate used to throw every open row's diff away, and each
+        // costs a container read and two parses to compute again.
+        let old_digests: HashMap<String, [u8; 32]> = dialog
+            .snapshot
+            .overlays
+            .iter()
+            .map(|(identity, overlay)| (identity.clone(), overlay.digest))
+            .collect();
+        dialog.diffs.retain(|identity, _| {
+            snapshot
+                .overlays
+                .get(identity)
+                .zip(old_digests.get(identity))
+                .is_some_and(|(overlay, old)| overlay.digest == *old)
+        });
         // Whatever the user had already unticked stays unticked.
         let excluded: HashSet<String> = dialog
             .rows
@@ -45,7 +61,6 @@ impl Baboon {
                 row
             })
             .collect();
-        dialog.diffs.clear();
     }
 
     /// Capture the stash and describe every tag in it, for the review window.
@@ -145,79 +160,63 @@ impl Baboon {
             overwrite_acknowledged: false,
             expanded: HashSet::new(),
             diffs: HashMap::new(),
+            diffing: HashSet::new(),
             controls_height: 0.0,
+            existing_cache: None,
         });
     }
 
 
 
     /// Compute the field differences for one reviewed tag, against the tag as
-    /// the game ships it.
-    ///
-    /// The baseline comes from the *shipped* containers, not from whatever the
-    /// mount resolved the tag to -- which is the comparison the reviewer actually
-    /// wants: what this mod changes about the game, not what changed since the
-    /// last autosave, and not "nothing" because an earlier export of this very
-    /// mod is installed under `Paks` and now serves the tag.
+    /// the game ships it, here and now. The review itself computes them on a
+    /// worker (see `diff_expanded_mod_export_rows`); this is for the
+    /// diagnostic, which wants every row at once.
     pub(in crate::app) fn diff_reviewed_tag(&self, kit: usize, identity: &str) -> ModRowDiff {
-        const LIMIT: usize = 5000;
-        let failed = |error: String| ModRowDiff {
-            rows: Vec::new(),
-            base: None,
-            edited: None,
-            truncated: false,
-            error: Some(error),
-            view: Default::default(),
-        };
         let Some(dialog) = self.dialogs.get::<ModExportDialog>() else {
-            return failed("The review is no longer open".to_owned());
+            return failed_diff("The review is no longer open".to_owned());
         };
         let Some(overlay) = dialog.snapshot.overlays.get(identity) else {
-            return failed("This tag is no longer in the export".to_owned());
+            return failed_diff("This tag is no longer in the export".to_owned());
         };
-        let Some(entry) = self.model.campaign_entry_for_identity(kit, identity) else {
-            return failed("This tag is no longer in the source".to_owned());
+        let entry = self.model.campaign_entry_for_identity(kit, identity);
+        let source = self.model.kits.get(kit).and_then(|kit| kit.source.as_ref());
+        compute_reviewed_diff(
+            overlay,
+            entry.as_ref(),
+            source.map(|source| &source.source),
+            &self.model.kits[kit].names,
+        )
+    }
+
+    /// Put a diff a worker computed into the open review, if it is still the
+    /// review it was computed for and still holds the same bytes.
+    pub(in crate::app) fn handle_mod_review_diffed(
+        &mut self,
+        kit: KitId,
+        identity: String,
+        digest: [u8; 32],
+        diff: ModRowDiff,
+    ) -> bool {
+        let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>() else {
+            return true;
         };
-        let Some(source) = self.model.kits.get(kit).and_then(|kit| kit.source.as_ref()) else {
-            return failed("No source loaded".to_owned());
-        };
-        let edited_tag = match TagFile::read_from_bytes(&overlay.bytes) {
-            Ok(edited) => edited,
-            Err(error) => return failed(format!("Could not read the edited tag: {error}")),
-        };
-        // A tag this workspace created has no shipped counterpart to compare
-        // against, so the whole tag is described instead.
-        let describe_whole = |edited_tag: TagFile, names: &TagNameIndex| {
-            let (rows, truncated) = describe_tag(&edited_tag, names, LIMIT);
-            ModRowDiff {
-                rows,
-                base: None,
-                edited: Some(edited_tag),
-                truncated,
-                error: None,
-                view: Default::default(),
-            }
-        };
-        if overlay.kind == CampaignProjectTagKind::New {
-            return describe_whole(edited_tag, &self.model.kits[kit].names);
+        if dialog.kit != kit {
+            return true;
         }
-        let base = match crate::core::source::read_shipped_entry(&source.source, &entry) {
-            Ok(Some(base)) => base,
-            // Only a mod carries this tag, so there is no shipped version to
-            // difference against — describing it whole is the honest answer, and
-            // it is what the reviewer needs to see either way.
-            Ok(None) => return describe_whole(edited_tag, &self.model.kits[kit].names),
-            Err(error) => return failed(format!("Could not read the shipped tag: {error}")),
-        };
-        let (rows, truncated) = diff_tags(&base, &edited_tag, &self.model.kits[kit].names, LIMIT);
-        ModRowDiff {
-            rows,
-            base: Some(base),
-            edited: Some(edited_tag),
-            truncated,
-            error: None,
-            view: Default::default(),
+        dialog.diffing.remove(&identity);
+        let current = dialog
+            .snapshot
+            .overlays
+            .get(&identity)
+            .is_some_and(|overlay| overlay.digest == digest);
+        if !current {
+            // The row's bytes changed while this ran: dropped, and the row,
+            // still open with no result, is sent again on the next frame.
+            return true;
         }
+        dialog.diffs.insert(identity, diff);
+        false
     }
 
     /// Dump everything the review is working from into `folder`, so a diff
@@ -381,5 +380,77 @@ impl Model {
             crate::core::source::read_shipped_entry_bytes(&source.source, &entry),
             Ok(Some(bytes)) if bytes == *overlay.bytes
         )
+    }
+}
+
+/// A diff that could not be computed, saying why.
+fn failed_diff(error: String) -> ModRowDiff {
+    ModRowDiff {
+        rows: Vec::new(),
+        base: None,
+        edited: None,
+        truncated: false,
+        error: Some(error),
+        view: Default::default(),
+    }
+}
+
+/// The field differences between a reviewed overlay and the tag as the game
+/// ships it. Reads only what it is given, so it runs on a worker.
+///
+/// The baseline comes from the *shipped* containers, not from whatever the
+/// mount resolved the tag to -- which is the comparison the reviewer actually
+/// wants: what this mod changes about the game, not what changed since the
+/// last autosave, and not "nothing" because an earlier export of this very
+/// mod is installed under `Paks` and now serves the tag.
+pub(in crate::app) fn compute_reviewed_diff(
+    overlay: &CampaignProjectOverlay,
+    entry: Option<&TagEntry>,
+    source: Option<&TagSource>,
+    names: &TagNameIndex,
+) -> ModRowDiff {
+    const LIMIT: usize = 5000;
+    let Some(entry) = entry else {
+        return failed_diff("This tag is no longer in the source".to_owned());
+    };
+    let Some(source) = source else {
+        return failed_diff("No source loaded".to_owned());
+    };
+    let edited_tag = match TagFile::read_from_bytes(&overlay.bytes) {
+        Ok(edited) => edited,
+        Err(error) => return failed_diff(format!("Could not read the edited tag: {error}")),
+    };
+    // A tag this workspace created has no shipped counterpart to compare
+    // against, so the whole tag is described instead.
+    let describe_whole = |edited_tag: TagFile| {
+        let (rows, truncated) = describe_tag(&edited_tag, names, LIMIT);
+        ModRowDiff {
+            rows,
+            base: None,
+            edited: Some(edited_tag),
+            truncated,
+            error: None,
+            view: Default::default(),
+        }
+    };
+    if overlay.kind == CampaignProjectTagKind::New {
+        return describe_whole(edited_tag);
+    }
+    let base = match crate::core::source::read_shipped_entry(source, entry) {
+        Ok(Some(base)) => base,
+        // Only a mod carries this tag, so there is no shipped version to
+        // difference against — describing it whole is the honest answer, and
+        // it is what the reviewer needs to see either way.
+        Ok(None) => return describe_whole(edited_tag),
+        Err(error) => return failed_diff(format!("Could not read the shipped tag: {error}")),
+    };
+    let (rows, truncated) = diff_tags(&base, &edited_tag, names, LIMIT);
+    ModRowDiff {
+        rows,
+        base: Some(base),
+        edited: Some(edited_tag),
+        truncated,
+        error: None,
+        view: Default::default(),
     }
 }

@@ -12,7 +12,6 @@ impl Dialog for OverwriteConfirm {
         let mut do_overwrite = false;
         let mut do_export = false;
         let mut cancel = false;
-        let mut dont_ask = !cx.model.prefs.confirm_container_overwrite;
         // Which container this would actually be written into. With a mod mounted
         // over the tag, that is the mod — not the game's shipped pak, which is
         // what this dialog used to promise in every case.
@@ -63,8 +62,10 @@ impl Dialog for OverwriteConfirm {
                     .small(),
                 );
                 ui.add_space(8.0);
+                // Bound to the dialog rather than to a local: the box is ticked
+                // on one frame and Overwrite is clicked on a later one.
                 ui.baboon_checkbox(
-                    &mut dont_ask,
+                    &mut self.dont_ask,
                     "Don't ask again (changeable in Settings)",
                 );
                 ui.add_space(10.0);
@@ -84,11 +85,40 @@ impl Dialog for OverwriteConfirm {
             cx.send(ModsCommand::Overwrite {
                 kit,
                 key,
-                stop_asking: dont_ask,
+                stop_asking: self.dont_ask,
             });
         } else if do_export {
             cx.send(ModsCommand::ExportInstead { kit });
         }
         open && !cancel && !do_overwrite && !do_export
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::loose_fixture::PromptDriver;
+
+    /// The tick has to outlive the frame it was made on, or Overwrite, clicked
+    /// on a later frame, never sends it.
+    #[test]
+    fn dont_ask_again_stays_ticked_on_the_frames_after_it_is_ticked() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.active_kit_id();
+        app.dialogs.open(OverwriteConfirm {
+            kit,
+            key: "file:objects/a.weapon".to_owned(),
+            dont_ask: false,
+        });
+        let mut driver = PromptDriver::new();
+        driver.click(&mut app, "Don't ask again (changeable in Settings)");
+        driver.frame(&mut app, Vec::new());
+        driver.frame(&mut app, Vec::new());
+        assert!(
+            app.dialogs
+                .get::<OverwriteConfirm>()
+                .is_some_and(|dialog| dialog.dont_ask),
+            "the tick was lost between frames"
+        );
     }
 }

@@ -572,6 +572,68 @@ impl Baboon {
         self.release_container_write_lease_inner(lease, outcome)
     }
 
+    /// Write a container triplet at `output` that may replace one already
+    /// there, mounted or not: the one sequence every replacing write takes.
+    ///
+    /// `build` writes the new triplet at the staging path it is given, with
+    /// every container still mapped, because a build reads its base container
+    /// while it writes and that base may be the very container being replaced.
+    /// Only then is the old one unmapped and the new one swapped over it.
+    /// Writing straight to `output` instead truncates files that are mapped
+    /// and held open: Windows refuses it, and elsewhere a read through the
+    /// mount can then fault. A failure before the swap leaves `output` as it
+    /// was, and the error says so.
+    ///
+    /// Unreal package workspaces idled for the write are queued for a remount,
+    /// which the frame's lease sweep starts.
+    pub(in crate::app) fn write_replacing_container(
+        &mut self,
+        output: &Path,
+        build: impl FnOnce(&Path) -> Result<(), String>,
+    ) -> Result<ReplacedContainer, String> {
+        let mut lease = self
+            .acquire_container_write_lease(output, ContainerWriteMode::Replace)
+            .map_err(|failure| failure.to_string())?;
+        let staging = staging_utoc_for(output);
+        if let Some(directory) = staging.parent()
+            && let Err(error) = std::fs::create_dir_all(directory)
+        {
+            let _ = self.release_container_write_lease_inner(lease, ContainerWriteOutcome::Unchanged);
+            return Err(ContainerWriteFailure::at(LeasePhase::Write, directory, error).to_string());
+        }
+        if let Err(error) = build(&staging) {
+            discard_staging(&staging);
+            let _ = self.release_container_write_lease_inner(lease, ContainerWriteOutcome::Unchanged);
+            return Err(format!(
+                "{}. Nothing was replaced",
+                ContainerWriteFailure::at(LeasePhase::Write, &staging, error)
+            ));
+        }
+        if let Err(failure) = self.unmap_leased_containers(&mut lease) {
+            discard_staging(&staging);
+            let _ = self.release_container_write_lease_inner(lease, ContainerWriteOutcome::Unchanged);
+            return Err(failure.to_string());
+        }
+        // `swap_container_triplet` puts back whatever it moved aside, and says
+        // so in the phase it reports.
+        let written = swap_container_triplet(&staging, output);
+        discard_staging(&staging);
+        let replaced_a_mount = lease.unmapped_any();
+        let report = self.release_container_write_lease_inner(
+            lease,
+            if written.is_ok() {
+                ContainerWriteOutcome::Committed
+            } else {
+                ContainerWriteOutcome::Unchanged
+            },
+        );
+        written.map_err(|failure| failure.to_string())?;
+        Ok(ReplacedContainer {
+            replaced_a_mount,
+            reopen_failures: report.reopen_failures,
+        })
+    }
+
     /// The part of the release that needs no `egui::Context`, so the acquire
     /// path can undo itself without threading one through. Chimp remounts are
     /// queued for the caller above rather than started here.
@@ -671,7 +733,11 @@ impl Baboon {
     /// file list. Remapping is the fallback, which at least leaves the mount
     /// readable.
     fn reopen_unmapped_container(&mut self, kit_index: usize, index: usize) -> Option<String> {
-        let (root, containers) = {
+        // Reopened through a borrow, not a clone of the list: a cloned list
+        // holds a second `Arc` of every archive, the released one included,
+        // and while it lives `Arc::get_mut` below can never take the archive
+        // back to remap it.
+        let reopened = {
             let source = self.model.kits.get(kit_index)?.source.as_ref()?;
             let TagSource::IoStoreContainerSet {
                 root, containers, ..
@@ -679,9 +745,8 @@ impl Baboon {
             else {
                 return None;
             };
-            (root.clone(), containers.clone())
+            crate::core::source::reopen_container_archive(root, containers, index)
         };
-        let reopened = crate::core::source::reopen_container_archive(&root, &containers, index);
         let source = self.model.kits.get_mut(kit_index)?.source.as_mut()?;
         let TagSource::IoStoreContainerSet { containers, .. } = &mut source.source else {
             return None;
@@ -772,6 +837,15 @@ impl Baboon {
     }
 
 
+}
+
+/// What [`Baboon::write_replacing_container`] did besides writing.
+pub(in crate::app) struct ReplacedContainer {
+    /// The triplet replaced one this app had mounted, which now serves the
+    /// new contents through the lease's reopen.
+    pub(in crate::app) replaced_a_mount: bool,
+    /// Mounted containers that could not be reopened afterwards.
+    pub(in crate::app) reopen_failures: Vec<String>,
 }
 
 fn lease_label(target_utoc: &Path) -> String {

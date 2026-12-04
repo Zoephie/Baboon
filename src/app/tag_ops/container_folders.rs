@@ -252,24 +252,8 @@ impl Baboon {
     /// `a` after `a` was renamed would seed an orphan at the old path on the
     /// next rebuild.
     fn rename_pending_container_folder(&mut self, kit_index: usize, old: &str, new: &str) {
-        let old_key = folder_key(old);
-        let prefix = format!("{old_key}/");
         let folders = &mut self.model.kits[kit_index].pending_container_folders;
-        let moved: Vec<String> = folders
-            .iter()
-            .filter(|folder| {
-                let key = folder_key(folder);
-                key == old_key || key.starts_with(&prefix)
-            })
-            .cloned()
-            .collect();
-        for folder in &moved {
-            folders.remove(folder);
-        }
-        for folder in &moved {
-            let suffix = &folder[old.len().min(folder.len())..];
-            folders.insert(format!("{new}{suffix}"));
-        }
+        move_pending_folders(folders, old, new);
         self.model.status = format!("Renamed folder {old} to {new}");
     }
 
@@ -349,6 +333,26 @@ fn insert_loose_folder(tree: &mut TagTree, tree_root: &Path, parent: &Path, rela
     else { visit(&mut tree.children, parent, relative, leaf); }
 }
 
+/// Move the pending folder `old`, and every pending folder beneath it, to
+/// `new`. Pending folders are `\`-joined tag paths, so a descendant is found
+/// with the tag-path containment test rather than a `/` prefix, which would
+/// match nothing and leave the children seeding the old folder again.
+fn move_pending_folders(folders: &mut std::collections::BTreeSet<String>, old: &str, new: &str) {
+    let old_key = folder_key(old);
+    let moved: Vec<String> = folders
+        .iter()
+        .filter(|folder| tag_path::is_within(&folder_key(folder), &old_key))
+        .cloned()
+        .collect();
+    for folder in &moved {
+        folders.remove(folder);
+    }
+    for folder in &moved {
+        let suffix = &folder[old.len().min(folder.len())..];
+        folders.insert(format!("{new}{suffix}"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,6 +369,13 @@ mod tests {
 
     fn folders(paths: &[&str]) -> std::collections::BTreeSet<String> {
         paths.iter().map(|path| (*path).to_owned()).collect()
+    }
+
+    #[test]
+    fn renaming_a_pending_folder_moves_its_pending_children_with_it() {
+        let mut pending = folders(&["a", "a\\b", "a\\b\\c", "ab", "other"]);
+        move_pending_folders(&mut pending, "a", "z");
+        assert_eq!(pending, folders(&["z", "z\\b", "z\\b\\c", "ab", "other"]));
     }
 
     #[test]

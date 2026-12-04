@@ -27,6 +27,7 @@ impl ModExportDialog {
     /// The container this export would write, which may be one this workspace has
     /// mounted — that is what makes a re-export of an installed mod impossible
     /// while it is open.
+    #[cfg(test)]
     pub(in crate::app) fn output_utoc(&self) -> PathBuf {
         self.destination().join(format!("{}.utoc", self.stem()))
     }
@@ -85,6 +86,9 @@ pub(in crate::app) struct ModExportDialog {
     /// would make opening the review scale with how much is stashed.
     pub(in crate::app) expanded: HashSet<String>,
     pub(in crate::app) diffs: HashMap<String, ModRowDiff>,
+    /// Rows whose diff a worker is computing, so an expanded row is sent once
+    /// and not again on every frame until its result lands.
+    pub(in crate::app) diffing: HashSet<String>,
     /// Height of everything drawn below the list, measured on the previous
     /// frame.
     ///
@@ -95,6 +99,11 @@ pub(in crate::app) struct ModExportDialog {
     /// overwrite warning appear conditionally, so there is no one number to
     /// guess -- measuring settles in a frame and cannot run away.
     pub(in crate::app) controls_height: f32,
+    /// The files already at the export's output container, with the path
+    /// they were looked up for. The review draws every frame, and the name and
+    /// folder change far less often than that, so the disk is asked again only
+    /// when the path changes.
+    pub(in crate::app) existing_cache: Option<(PathBuf, Vec<String>)>,
 }
 
 /// Fold a mod name into a file-safe stem, keeping its capitalisation.
@@ -151,14 +160,28 @@ impl ModExportDialog {
 
     /// Files that already exist where this would be written. A mod is three
     /// files plus its project sidecar, and only the container was ever guarded.
-    pub(in crate::app) fn existing_files(&self) -> Vec<String> {
-        let stem = self.stem();
+    ///
+    /// Looked up once per output path, not once per frame: see
+    /// [`ModExportDialog::existing_cache`].
+    pub(in crate::app) fn existing_files(&mut self, stem: &str) -> &[String] {
         let destination = self.destination();
-        MOD_FILE_EXTENSIONS
-            .into_iter()
-            .map(|extension| format!("{stem}.{extension}"))
-            .filter(|name| destination.join(name).exists())
-            .collect()
+        let output = destination.join(format!("{stem}.utoc"));
+        let stale = self
+            .existing_cache
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != output);
+        if stale {
+            let existing = MOD_FILE_EXTENSIONS
+                .into_iter()
+                .map(|extension| format!("{stem}.{extension}"))
+                .filter(|name| destination.join(name).exists())
+                .collect();
+            self.existing_cache = Some((output, existing));
+        }
+        self.existing_cache
+            .as_ref()
+            .map(|(_, existing)| existing.as_slice())
+            .unwrap_or_default()
     }
 
     /// The directory the mod's files land in: the folder that was chosen, and
@@ -219,8 +242,31 @@ mod tests {
             overwrite_acknowledged: false,
             expanded: HashSet::new(),
             diffs: HashMap::new(),
+            diffing: HashSet::new(),
             controls_height: 0.0,
+            existing_cache: None,
         }
+    }
+
+    /// The disk is asked once per output path; a new name asks it again.
+    #[test]
+    fn existing_files_are_looked_up_again_only_when_the_path_changes() {
+        let folder = crate::core::test_kits::unique_temp_dir("mod-export-existing");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("first_P.utoc"), b"").unwrap();
+        let mut dialog = dialog("first", folder.to_str().unwrap());
+        let stem = dialog.stem();
+        assert_eq!(dialog.existing_files(&stem), ["first_P.utoc".to_owned()]);
+        // Written after the lookup: the same path is not asked again.
+        std::fs::write(folder.join("first_P.pak"), b"").unwrap();
+        assert_eq!(dialog.existing_files(&stem).len(), 1);
+        dialog.name = "second".to_owned();
+        let stem = dialog.stem();
+        assert!(dialog.existing_files(&stem).is_empty());
+        dialog.name = "first".to_owned();
+        let stem = dialog.stem();
+        assert_eq!(dialog.existing_files(&stem).len(), 2);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
@@ -292,4 +338,7 @@ pub(in crate::app) struct ClearStashConfirm {
 pub(in crate::app) struct OverwriteConfirm {
     pub(in crate::app) kit: KitId,
     pub(in crate::app) key: String,
+    /// "Don't ask again", as ticked so far. Kept here because the box is
+    /// ticked on one frame and Overwrite is clicked on a later one.
+    pub(in crate::app) dont_ask: bool,
 }

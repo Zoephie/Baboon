@@ -571,7 +571,6 @@ fn apply_container_duplicate_source_state(
     ubulk_path: &str,
     is_mod: bool,
     entry: &TagEntry,
-    tag: &TagFile,
     pending_folders: &[String],
 ) -> Result<(), String> {
     {
@@ -597,17 +596,13 @@ fn apply_container_duplicate_source_state(
         }
     }
 
-    let key = entry.key.clone();
     // Sorted, not pushed (upsert_entry keeps a container's list in
     // `natural_key` order): the browser draws a folder in entry-vector order,
     // so a pushed copy would land at the bottom of its folder instead of
-    // beside the tag it was duplicated from.
+    // beside the tag it was duplicated from. Its references are recorded by
+    // the caller through `Kit::set_tag_references`, so a reference build
+    // running now hears of the copy too.
     source.upsert_entry(entry.clone(), pending_folders);
-    if let Some(reverse) = source.reverse_dependencies.as_mut() {
-        let mut dependencies = Vec::new();
-        collect_tag_dependency_refs(tag.root(), &mut dependencies);
-        reverse.set_tag_dependencies(key, dependencies);
-    }
     Ok(())
 }
 
@@ -1237,7 +1232,6 @@ impl Baboon {
                 &result.ubulk_path,
                 result.is_mod,
                 &result.entry,
-                &result.tag,
                 &folder_seeds,
             ) {
                 self.model.status = error;
@@ -1247,6 +1241,12 @@ impl Baboon {
         }
         let entry = result.entry;
         let key = entry.key.clone();
+        // What the copy refers to. Through the kit rather than straight into
+        // the index, so a reference build running now carries the copy into
+        // the index it installs instead of dropping it.
+        let mut dependencies = Vec::new();
+        collect_tag_dependency_refs(result.tag.root(), &mut dependencies);
+        self.model.kits[kit_index].set_tag_references(&key, Some(dependencies));
         // Stashed straight away, so the copy is in the next Export Mod whether
         // or not anyone edits it. The document stays clean: the bytes are
         // already in the container. A tag that will not re-serialize is simply
@@ -1964,7 +1964,6 @@ mod tests {
                     "Meteorite/Content/Tags/Objects/new_copy-model.ubulk",
                     false,
                     &destination_entry,
-                    &destination_tag,
                     &[],
                 )
                 .unwrap();
@@ -2012,7 +2011,6 @@ mod tests {
             "Meteorite/Content/Tags/Objects/new_copy-model.ubulk",
             false,
             &destination_entry,
-            &destination_tag,
             &[],
         )
         .unwrap();
@@ -2066,7 +2064,6 @@ mod tests {
             "Meteorite/Content/Tags/Objects/source_copy-model.ubulk",
             false,
             &destination_entry,
-            &test_tag(),
             &[],
         )
         .unwrap();

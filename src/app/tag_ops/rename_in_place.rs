@@ -83,16 +83,19 @@ struct ContainerRenameWorkerInput {
     /// Rebuilt bytes when the document has unsaved edits, so the rename carries
     /// them rather than forcing a save first. One transaction, one backup.
     tag_bytes: Option<Vec<u8>>,
+    /// The document's content stamp when `tag_bytes` was serialized.
+    carried_stamp: Option<(u64, u64)>,
 }
 
 fn run_container_rename(
     input: ContainerRenameWorkerInput,
-) -> Result<ContainerRenameResult, String> {
+) -> Result<ContainerRenameResult, ContainerRenameFailure> {
     let target = input
         .containers
         .get(input.target_container)
-        .ok_or("Container provenance is stale")?;
-    let backup = create_duplicate_backup(&target.utoc_path)?;
+        .ok_or_else(|| ContainerRenameFailure::unwritten("Container provenance is stale"))?;
+    let backup =
+        create_duplicate_backup(&target.utoc_path).map_err(ContainerRenameFailure::unwritten)?;
     let archive = target.archive.clone();
 
     let request = blam_tags::iostore::writer::InPlaceTagRename {
@@ -111,13 +114,17 @@ fn run_container_rename(
     if let Err(error) =
         blam_tags::iostore::writer::rename_tag_in_place_with(&archive, &target.utoc_path, &request)
     {
-        return Err(format!(
+        return Err(ContainerRenameFailure::unwritten(format!(
             "Renaming {} in {} failed: {error}. Backup kept at {}",
             input.old_display,
             input.target_label,
             backup_paths_text(&backup)
-        ));
+        )));
     }
+
+    // Everything from here on runs after the container was rewritten, so a
+    // failure says so: the handler releases the lease as committed and asks
+    // for a reload rather than reporting a rename that did happen as failed.
 
     let reopened = crate::core::source::reopen_container_archive(
         &input.root,
@@ -125,12 +132,12 @@ fn run_container_rename(
         input.target_container,
     )
     .map_err(|error| {
-        format!(
+        ContainerRenameFailure::after_write(format!(
             "Renamed {} in {}, but reopening failed: {error}. Backup kept at {}",
             input.old_display,
             input.target_label,
             backup_paths_text(&backup)
-        )
+        ))
     })?;
 
     // Read back rather than predicted. `blam-tags` rewrites only the folder tail
@@ -146,19 +153,26 @@ fn run_container_rename(
         })
         .map(|entry| entry.path.clone())
         .ok_or_else(|| {
-            format!(
+            ContainerRenameFailure::after_write(format!(
                 "Renamed {} in {}, but the moved tag is not at {} in the reopened container. \
                  Backup kept at {}",
                 input.old_display,
                 input.target_label,
                 input.new_package,
                 backup_paths_text(&backup)
-            )
+            ))
         })?;
     let new_ubulk = new_uasset
         .strip_suffix(".uasset")
         .map(|stem| format!("{stem}.ubulk"))
-        .ok_or("The renamed tag's container path is not a .uasset")?;
+        .ok_or_else(|| {
+            ContainerRenameFailure::after_write(format!(
+                "Renamed {} in {}, but its container path is not a .uasset. Backup kept at {}",
+                input.old_display,
+                input.target_label,
+                backup_paths_text(&backup)
+            ))
+        })?;
 
     let chunk_label = target.chunk_label.clone();
     let entry = TagEntry {
@@ -205,7 +219,27 @@ fn run_container_rename(
         is_mod: input.is_mod,
         backup,
         record,
+        carried_stamp: input.carried_stamp,
     })
+}
+
+/// Mark the renamed document saved when the rename wrote its edits into the
+/// container and it has not been edited since.
+///
+/// The edits are on disk once the rename lands, so leaving the document dirty
+/// would ask for a second, redundant write on Save, and Don't Save at close
+/// would leave edits in the pak the user believes were discarded. The editor
+/// is not locked while the write runs, so a document edited again in the
+/// meantime keeps its dirty flag: those later edits are not in the pak.
+fn settle_carried_edits(kit: &mut Kit, key: &str, carried: Option<(u64, u64)>) {
+    let Some(carried) = carried else {
+        return;
+    };
+    if let Some(document) = kit.parsed_tags.get_mut(key)
+        && document.content_stamp() == carried
+    {
+        document.mark_saved();
+    }
 }
 
 /// Move one entry of a key-addressed map from `old` to `new`.
@@ -504,11 +538,17 @@ pub(in crate::app) fn apply_container_rename_source_state(
     // will look for it.
     source.remove_entry(old_key, pending_folders);
     source.upsert_entry(entry.clone(), pending_folders);
-    // Dropped whole rather than patched. The index is keyed by tag key on the
-    // referring side *and* on the referred-to side, so a rename moves rows this
-    // has no way to enumerate — and a half-patched reference graph gives wrong
-    // answers silently, where an absent one is simply rebuilt on the next query.
-    source.reverse_dependencies = None;
+    // Patched, not dropped: a container index is built only on request and
+    // costs minutes, so dropping it here would cost the user every reference
+    // feature until they rebuild it. A rename changes one referring key, which
+    // is all that moves. The referred-to side is keyed by path, and the tags
+    // that refer to this one still name its old path, because nothing
+    // rewrote them, so their rows stay as they are.
+    if let Some(index) = source.reverse_dependencies.as_mut() {
+        let moved = index.dependencies_of(old_key).to_vec();
+        index.clear_tag(old_key);
+        index.set_tag_dependencies(entry.key.clone(), moved);
+    }
     Ok(())
 }
 
@@ -605,19 +645,19 @@ impl Baboon {
         // to keep an edit is to save first, which for a container tag is a
         // second in-place write with its own backup. One transaction is both
         // simpler and safer.
-        let tag_bytes = match self.model.kits[self.model.active]
+        let (tag_bytes, carried_stamp) = match self.model.kits[self.model.active]
             .parsed_tags
             .get(key)
             .filter(|document| document.dirty.is_set())
         {
             Some(document) => match document.tag.write_to_bytes() {
-                Ok(bytes) => Some(bytes),
+                Ok(bytes) => (Some(bytes), Some(document.content_stamp())),
                 Err(error) => {
                     self.model.status = format!("Could not serialize unsaved edits: {error}");
                     return;
                 }
             },
-            None => None,
+            None => (None, None),
         };
 
         let lease = match self
@@ -655,6 +695,7 @@ impl Baboon {
             target_label,
             is_mod,
             tag_bytes,
+            carried_stamp,
         };
         // Through spawn_worker so the lease always comes back, as for Duplicate.
         spawn_worker(
@@ -668,9 +709,39 @@ impl Baboon {
             move |error| WorkerMessage::ContainerRenameFinished {
                 stamp,
                 lease: lease_id,
-                result: Err(error),
+                result: Err(ContainerRenameFailure::unwritten(error)),
             },
         );
+    }
+
+    /// Stash a renamed tag Baboon authored under its new identity, from its
+    /// document when one is loaded and otherwise from the payload just
+    /// written. A tag the game ships has no ledger row and is left alone.
+    fn stash_renamed_authored_tag(
+        &mut self,
+        kit_index: usize,
+        result: &ContainerRenameResult,
+        now: f64,
+    ) {
+        let Some(package) = self.authored_package_for_entry(kit_index, &result.entry) else {
+            return;
+        };
+        let bytes = match self.model.kits[kit_index].parsed_tags.get(&result.entry.key) {
+            Some(document) => document.tag.write_to_bytes().map_err(|error| error.to_string()),
+            None => result
+                .archive
+                .read(&result.new_ubulk_path)
+                .map_err(|error| error.to_string()),
+        };
+        match bytes {
+            Ok(bytes) => self.stash_authored_tag(kit_index, &result.entry, package, bytes, now),
+            Err(error) => {
+                self.model.status = format!(
+                    "{} — but it could not be stashed for Export Mod: {error}",
+                    self.model.status
+                );
+            }
+        }
     }
 
     /// Add a ledger save failure to a status an early return set, so a
@@ -688,14 +759,20 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         lease: ContainerLeaseId,
-        result: Result<ContainerRenameResult, String>,
+        result: Result<ContainerRenameResult, ContainerRenameFailure>,
         ctx: &egui::Context,
     ) -> bool {
         // Settled first, and on both paths: a write that landed changed the
-        // `.utoc`, so the Unreal workspace's parsed copy of it is stale either
-        // way, and a failed write still released nothing until this runs.
+        // `.utoc`, so the Unreal workspace's parsed copy of it is stale, and a
+        // failed write still released nothing until this runs. A failure after
+        // the write landed is still a committed write: released as unchanged,
+        // Chimp would go on reading the TOC from before it.
         if let Some(lease) = self.take_container_write_lease(lease) {
-            let outcome = if result.is_ok() {
+            let landed = match &result {
+                Ok(_) => true,
+                Err(failure) => failure.landed,
+            };
+            let outcome = if landed {
                 ContainerWriteOutcome::Committed
             } else {
                 ContainerWriteOutcome::Unchanged
@@ -707,11 +784,27 @@ impl Baboon {
 
         let result = match result {
             Ok(result) => result,
-            Err(error) => {
-                self.model.status = error.clone();
+            Err(failure) => {
+                // The tag moved, but where to is not known here (finding that
+                // out is what failed), so neither the ledger nor this
+                // workspace can be brought up to date: a reload reads both
+                // from the container again.
+                let (title, message) = if failure.landed {
+                    (
+                        "Renamed — reload the source",
+                        format!(
+                            "{} The tag was renamed in its container, but this workspace \
+                             could not follow it. Reload the source to see it at its new path.",
+                            failure.message
+                        ),
+                    )
+                } else {
+                    ("Rename failed", failure.message)
+                };
+                self.model.status = message.clone();
                 self.dialogs.open(OperationNotice {
-                    title: "Rename failed".to_owned(),
-                    message: error,
+                    title: title.to_owned(),
+                    message,
                     failed: true,
                 });
                 return false;
@@ -755,6 +848,12 @@ impl Baboon {
         }
         let new_key = result.entry.key.clone();
         let folder_seeds = self.model.kits[kit_index].folder_seeds();
+        // The project stashes overlays under the tag's logical path, so the old
+        // identity has to go or a checkpoint restores the tag at both paths.
+        // Forgotten first, while the old entry still resolves: the source
+        // state below removes it, and the lookup by key would then find
+        // nothing and leave the overlay behind.
+        self.forget_campaign_overlay(kit_index, &result.old_key);
         {
             let Some(source) = self.model.kits[kit_index].source.as_mut() else {
                 self.model.status = "Rename completed after its source was unloaded".to_owned();
@@ -798,11 +897,33 @@ impl Baboon {
             }
         }
 
-        // The project stashes overlays under the tag's logical path, so the old
-        // identity has to go or a checkpoint restores the tag at both paths.
-        self.forget_campaign_overlay(kit_index, &result.old_key);
+        // What the tag refers to, under its new key. The source state moved the
+        // indexed row already; a loaded document is used instead when there is
+        // one, since its edits may be what was just written. Sent through the
+        // kit, both halves, so a reference build running now hears of the move.
+        let references = self.model.kits[kit_index]
+            .parsed_tags
+            .get(&result.old_key)
+            .map(|document| {
+                let mut refs = Vec::new();
+                collect_tag_dependency_refs(document.tag.root(), &mut refs);
+                refs
+            })
+            .or_else(|| {
+                self.model.kits[kit_index]
+                    .source
+                    .as_ref()
+                    .and_then(|source| source.reverse_dependencies.as_ref())
+                    .filter(|index| index.contains_tag(&new_key))
+                    .map(|index| index.dependencies_of(&new_key).to_vec())
+            });
+        self.model.kits[kit_index].set_tag_references(&result.old_key, None);
+        if let Some(references) = references {
+            self.model.kits[kit_index].set_tag_references(&new_key, Some(references));
+        }
         let KitMut { kit, view } = self.kit_and_view(kit_index);
         rekey_tag_in_kit(kit, view, &result.old_key, &new_key);
+        settle_carried_edits(kit, &new_key, result.carried_stamp);
         self.refresh_favorite_entries_for(kit_index);
         if self
             .browser.reveal_target
@@ -822,6 +943,12 @@ impl Baboon {
                 result.old_display, result.entry.display_path, result.target_label
             ),
         };
+        // A tag Baboon wrote is stashed under its new identity straight away,
+        // as a duplicate is: a clean one is otherwise in no overlay, and Export
+        // Mod, which lists only overlays, would leave it out.
+        let now = ctx.input(|input| input.time);
+        self.stash_renamed_authored_tag(kit_index, &result, now);
+        self.refresh_open_mod_review(kit_index);
         true
     }
 }
@@ -976,6 +1103,37 @@ mod tests {
         );
     }
 
+    /// The edits a rename wrote are in the pak, so the document no longer
+    /// holds anything unsaved.
+    #[test]
+    fn a_rename_that_carried_the_edits_leaves_the_document_saved() {
+        let (mut kit, mut view) = kit_with_state();
+        let carried = kit.parsed_tags[OLD].content_stamp();
+        rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
+        settle_carried_edits(&mut kit, NEW, Some(carried));
+        assert!(!kit.parsed_tags[NEW].dirty.is_set());
+    }
+
+    /// An edit made while the write ran is not in the pak, so it stays unsaved.
+    #[test]
+    fn an_edit_made_during_the_rename_stays_unsaved() {
+        let (mut kit, mut view) = kit_with_state();
+        let carried = kit.parsed_tags[OLD].content_stamp();
+        kit.parsed_tags.get_mut(OLD).unwrap().dirty.touch();
+        rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
+        settle_carried_edits(&mut kit, NEW, Some(carried));
+        assert!(kit.parsed_tags[NEW].dirty.is_set());
+    }
+
+    /// A rename that carried no edits leaves a dirty document as it was.
+    #[test]
+    fn a_rename_without_edits_does_not_mark_a_document_saved() {
+        let (mut kit, mut view) = kit_with_state();
+        rekey_tag_in_kit(&mut kit, &mut view, OLD, NEW);
+        settle_carried_edits(&mut kit, NEW, None);
+        assert!(kit.parsed_tags[NEW].dirty.is_set());
+    }
+
     #[test]
     fn nothing_belonging_to_another_tag_moves() {
         let (mut kit, mut view) = kit_with_state();
@@ -1059,9 +1217,13 @@ mod tests {
             source: _,
 
             // Chimp is a separate surface over the same container, keyed by package
-            // path rather than tag key. A rename has to move it too, but through
-            // `rekey_chimp_package` — the two key spaces do not convert into one
-            // another and merging them here would guess.
+            // path rather than tag key, and a rename does not carry it. The two key
+            // spaces do not convert into one another, and a Chimp document holds
+            // the package as it was parsed, names included, so moving its key
+            // would show the old package under the new path. The lease release
+            // remounts Chimp over the rewritten container instead, and a Chimp tab
+            // left on the old package path names a package that is no longer
+            // there.
             chimp: _,
 
             // Re-derived by the caller once the source entries have moved, because
@@ -1118,7 +1280,8 @@ mod tests {
             pending_history: _,
             pending_history_identity: _,
             pending_restore_tags: _,
-            // Keyed by package path; moved through `rekey_chimp_package`.
+            // Keyed by package path and not carried, for the reason given at
+            // `chimp` above.
             pending_restore_chimp_packages: _,
             pending_restore_active_chimp_package: _,
             // Not addressed by a tag key at all; consumed once the source lands.
@@ -1219,6 +1382,7 @@ mod tests {
             is_mod: false,
             backup: DuplicateBackupPaths { utoc: dir.join("backup.utoc"), manifest: dir.join("backup.json") },
             record: moved,
+            carried_stamp: None,
         };
         app.handle_container_rename_finished(stamp, lease, Ok(result), &crate::app::loose_fixture::ctx());
 
@@ -1226,6 +1390,28 @@ mod tests {
         assert!(ledger.find(Path::new(UTOC), NEW).is_some(), "the row did not follow the tag");
         assert!(ledger.find(Path::new(UTOC), REL).is_none(), "the old row names a path nothing is at");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A failure after the write landed is reported as a rename that happened
+    /// and needs a reload, and its lease is released rather than left parked.
+    #[test]
+    fn a_failure_after_the_write_landed_says_the_tag_was_renamed() {
+        let mut app = crate::app::loose_fixture::app();
+        let lease = app
+            .acquire_container_write_lease(Path::new(UTOC), crate::app::mods::container_write::ContainerWriteMode::AppendInPlace)
+            .expect("a lease");
+        let lease = app.park_container_write_lease(lease);
+        let stamp = KitStamp { kit: app.model.active_kit_id(), generation: 0 };
+        app.handle_container_rename_finished(
+            stamp,
+            lease,
+            Err(ContainerRenameFailure::after_write("Renamed a in b, but reopening failed: gone.")),
+            &crate::app::loose_fixture::ctx(),
+        );
+        assert!(app.mods.container_write_leases.is_empty());
+        let notice = app.dialogs.get::<OperationNotice>().expect("a notice");
+        assert_eq!(notice.title, "Renamed — reload the source");
+        assert!(notice.message.contains("Reload the source"));
     }
 
     fn entry_at(rel_path: &str) -> TagEntry {
@@ -1564,15 +1750,27 @@ mod tests {
         );
     }
 
-    /// Dropped rather than patched: the index is keyed by tag key on both sides, so
-    /// a rename moves rows this cannot enumerate. An absent index is rebuilt on the
-    /// next query; a half-patched one answers wrongly and says nothing.
+    /// A container's reference index is built only on request, so a rename
+    /// moves the renamed tag's row to its new key rather than dropping the
+    /// whole index.
     #[test]
-    fn the_reference_graph_is_dropped_rather_than_half_moved() {
+    fn the_reference_graph_moves_the_renamed_tags_row_to_its_new_key() {
         let mut source = source_with_one_tag();
-        source.reverse_dependencies = Some(crate::core::source::ReverseDependencyIndex::default());
+        let mut index = crate::core::source::ReverseDependencyIndex::default();
+        let target = crate::core::source::DependencyRef {
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            rel_path: "objects\\vehicles\\warthog\\bitmaps\\hull".to_owned(),
+        };
+        index.set_tag_dependencies(OLD_KEY.to_owned(), [target.clone()]);
+        source.reverse_dependencies = Some(index);
         apply(&mut source, false);
-        assert!(source.reverse_dependencies.is_none());
+        let index = source.reverse_dependencies.as_ref().expect("the index is kept");
+        assert!(!index.contains_tag(OLD_KEY));
+        assert_eq!(index.dependencies_of(NEW_KEY), [target.clone()]);
+        assert_eq!(
+            index.dependents_for(target.group_tag, &target.rel_path),
+            [NEW_KEY.to_owned()]
+        );
     }
 
     /// A mod's paths are not the game's, so the shipped index — which answers "what

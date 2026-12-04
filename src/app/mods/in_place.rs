@@ -4,6 +4,7 @@
 use super::*;
 use crate::app::tag_ops::new_tag::new_container_template_bytes;
 use crate::app::tag_ops::new_tag::container_rel_to_package_path;
+use crate::app::tag_ops::duplicate::resolve_source_uasset;
 
 impl Baboon {
 
@@ -31,10 +32,21 @@ impl Baboon {
         else {
             return Err("Not a Campaign Evolved container tag".to_owned());
         };
+        // A tag whose edits were stashed and whose tab was since closed has no
+        // document, and the container still holds the game's bytes. Opened the
+        // way selecting it would, so what is written is the stashed edit rather
+        // than the original with the edit left behind under the old identity.
+        let active = self.model.active;
+        self.load_campaign_overlay_for_key(active, key);
         let Some(source) = self.model.source() else {
             return Err("No source loaded".to_owned());
         };
-        let TagSource::IoStoreContainerSet { containers, .. } = &source.source else {
+        let TagSource::IoStoreContainerSet {
+            containers,
+            packages,
+            ..
+        } = &source.source
+        else {
             return Err("Source is not a container".to_owned());
         };
         let archive = containers
@@ -42,6 +54,24 @@ impl Baboon {
             .ok_or("container provenance is stale")?
             .archive
             .clone();
+        // The wrapper a rename reuses, found the way Duplicate and Export Mod
+        // find it rather than by swapping the payload's suffix: a directory
+        // index matches byte for byte, so a wrapper whose folder differs in
+        // case from its payload's, or one only a lower layer carries, is not
+        // at the swapped path.
+        let template = match &rename_to {
+            None => None,
+            Some(_) => {
+                let resolved = resolve_source_uasset(containers, packages, *container, rel_path)?;
+                let template = containers
+                    .get(resolved.container)
+                    .ok_or("container provenance is stale")?
+                    .archive
+                    .read(&resolved.rel_path)
+                    .map_err(|e| format!("read template .uasset: {e}"))?;
+                Some(template)
+            }
+        };
         let rel_path = rel_path.clone();
         let group = entry.group_name.clone().unwrap_or_default();
         // What the `.uasset` about to be reused is *to* this tag. It is read
@@ -74,20 +104,18 @@ impl Baboon {
                     return Ok(None);
                 };
                 ensure_mod_output_dir(&output)?;
-                blam_tags::iostore::writer::write_tag_override(
-                    &archive, &rel_path, &tag_bytes, &output,
-                )
-                .map_err(|e| format!("write override: {e}"))?;
+                // Through the replacing write, since the picked path may be a
+                // container already mounted.
+                self.write_replacing_container(&output, |staging| {
+                    blam_tags::iostore::writer::write_tag_override(
+                        &archive, &rel_path, &tag_bytes, staging,
+                    )
+                    .map_err(|e| format!("write override: {e}"))
+                })?;
                 Ok(Some(output))
             }
             Some((new_rel, redirect)) => {
-                let ua_path = rel_path
-                    .strip_suffix(".ubulk")
-                    .map(|s| format!("{s}.uasset"))
-                    .ok_or("source is not a .ubulk")?;
-                let template = archive
-                    .read(&ua_path)
-                    .map_err(|e| format!("read template .uasset: {e}"))?;
+                let template = template.ok_or("read template .uasset: not resolved")?;
                 let old_pkg = container_rel_to_package_path(&rel_path)
                     .ok_or("could not derive source package path")?;
                 let new_pkg = format!("/Game/Tags/{}-{group}", tag_path::to_unreal(&new_rel));
@@ -96,19 +124,24 @@ impl Baboon {
                     return Ok(None);
                 };
                 ensure_mod_output_dir(&output)?;
-                blam_tags::iostore::writer::write_new_tag_container(
-                    &template,
-                    &tag_bytes,
-                    &new_pkg,
-                    if redirect {
-                        Some(old_pkg.as_str())
-                    } else {
-                        None
-                    },
-                    wrapper_origin,
-                    &output,
-                )
-                .map_err(|e| format!("write container: {e}"))?;
+                // Through the replacing write: renaming to the same name again
+                // after a reload mounted the first result picks a container
+                // that is mapped.
+                self.write_replacing_container(&output, |staging| {
+                    blam_tags::iostore::writer::write_new_tag_container(
+                        &template,
+                        &tag_bytes,
+                        &new_pkg,
+                        if redirect {
+                            Some(old_pkg.as_str())
+                        } else {
+                            None
+                        },
+                        wrapper_origin,
+                        staging,
+                    )
+                    .map_err(|e| format!("write container: {e}"))
+                })?;
                 Ok(Some(output))
             }
         }
@@ -382,15 +415,23 @@ impl Baboon {
             self.model.status = error;
             return;
         }
-        match blam_tags::iostore::writer::write_new_tag_container(
-            &template,
-            &bytes,
-            package,
-            None,
-            wrapper_origin,
-            &output,
-        ) {
-            Ok(()) => {
+        // Through the replacing write: the picked path may be an installed mod
+        // that is mounted, and writing over it directly would truncate files
+        // that are mapped.
+        let package = package.clone();
+        let written = self.write_replacing_container(&output, |staging| {
+            blam_tags::iostore::writer::write_new_tag_container(
+                &template,
+                &bytes,
+                &package,
+                None,
+                wrapper_origin,
+                staging,
+            )
+            .map_err(|e| e.to_string())
+        });
+        match written {
+            Ok(_) => {
                 if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get_mut(key) {
                     doc.mark_saved();
                 }

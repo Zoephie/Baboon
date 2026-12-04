@@ -728,19 +728,17 @@ mod tests {
         let entry = source.entries[0].clone();
         assert!(entry.display_path.ends_with(".model"));
         app.model.kits[0].source = Some(source);
+        // Recovered inside the fixture rather than the user's own data folder.
+        let recovery = crate::app::tag_ops::scope_recovery_to(&mut app, 0, kit.base.clone());
         let destination = app.delete_loose_tag(&entry, &raw).unwrap();
+        assert!(destination.starts_with(recovery.canonicalize().unwrap()));
         assert!(!raw.exists());
         assert_eq!(destination.file_name().unwrap(), "single.hlmt");
-        assert!(
-            destination
-                .ancestors()
-                .any(|p| p.file_name().is_some_and(|n| n == "misc"))
-        );
         let batch = destination.parent().unwrap().parent().unwrap();
         let info: serde_json::Value =
             serde_json::from_slice(&fs::read(batch.join("recovery-info.json")).unwrap()).unwrap();
         assert_eq!(info["origin"]["source"], "single_file");
-        fs::remove_dir_all(batch).unwrap();
+        let _ = fs::remove_dir_all(&kit.base);
     }
 
     fn record_at(utoc: &str, ubulk: &str) -> CreatedTagRecord {

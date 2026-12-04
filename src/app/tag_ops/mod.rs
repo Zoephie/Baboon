@@ -4,7 +4,8 @@
 
 use super::*;
 use crate::app::shell::{
-    ContainerDeleteResult, ContainerDuplicateResult, ContainerRenameResult, FolderRefactorFinished,
+    ContainerDeleteResult, ContainerDuplicateResult, ContainerRenameFailure, ContainerRenameResult,
+    FolderRefactorFinished,
     FolderRefactorProgress, FolderRefactorUiState, OperationNotice, WorkerMessage, spawn_worker,
 };
 use crate::app::kits::{Kit, KitId, KitMut, KitStamp, KitView, is_windows_reserved_name};
@@ -120,4 +121,42 @@ impl Baboon {
             } => self.start_container_duplicate(kit, key, destination_leaf, ctx.clone()),
         }
     }
+}
+
+/// Give kit `kit` an editing-kit profile rooted at `root`, so its Deleted Tags
+/// recovery folder is `<root>/deleted-tags`, and return that folder.
+///
+/// For tests that delete through the real recovery path. Without a profile,
+/// recovery resolves to the user's own application-support folder, and a test
+/// would leave batches of deleted tags there.
+#[cfg(test)]
+pub(in crate::app) fn scope_recovery_to(app: &mut Baboon, kit: usize, root: PathBuf) -> PathBuf {
+    use crate::app::prefs::{CustomEditingKitProfile, EditingKitProfileIdentity};
+    let id = uuid::Uuid::new_v4().to_string();
+    let game = app.model.kits[kit]
+        .source
+        .as_ref()
+        .and_then(|source| source.game)
+        .map_or("halo3_mcc", |game| game.as_str())
+        .to_owned();
+    app.model.prefs.custom_editing_kit_profiles.push(CustomEditingKitProfile {
+        recovery: crate::core::recovery::RecoveryLocation {
+            name: "test_kit".into(),
+            folder: Some("deleted-tags".into()),
+        },
+        id: id.clone(),
+        name: "Test Kit".into(),
+        game,
+        root: root.clone(),
+        read_only: false,
+        git_tracked: false,
+        icon: None,
+        tags_folder: None,
+        data_folder: None,
+    });
+    app.model.kits[kit].profile = Some(EditingKitProfileIdentity {
+        id,
+        name: "Test Kit".into(),
+    });
+    root.join("deleted-tags")
 }
