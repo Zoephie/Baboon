@@ -129,10 +129,18 @@ impl OutsideTree {
     /// Every tag key at or under `folder`.
     pub(in crate::app) fn keys_under(&self, folder: &str) -> Vec<String> {
         let mut out = Vec::new();
+        self.visit_keys_under(folder, |key| out.push(key.to_owned()));
+        out
+    }
+
+    /// Call `visit` with every tag key at or under `folder`, borrowed.
+    fn visit_keys_under(&self, folder: &str, mut visit: impl FnMut(&str)) {
         let mut pending = vec![folder.to_owned()];
         while let Some(path) = pending.pop() {
             if let Some(tags) = self.tags.get(&path) {
-                out.extend(tags.iter().map(|(key, _)| key.clone()));
+                for (key, _) in tags {
+                    visit(key);
+                }
             }
             if let Some(children) = self.folders.get(&path) {
                 for child in children {
@@ -140,21 +148,21 @@ impl OutsideTree {
                 }
             }
         }
-        out
     }
 
     /// How many tags under `folder` are ticked, and how many there are.
+    /// Drawn for every open folder every frame, so the keys are borrowed
+    /// rather than cloned into a list first.
     pub(in crate::app) fn tally(
         &self,
         folder: &str,
         picked: &BTreeMap<String, bool>,
     ) -> (usize, usize) {
-        let keys = self.keys_under(folder);
-        let total = keys.len();
-        let chosen = keys
-            .iter()
-            .filter(|key| picked.get(*key).copied().unwrap_or(false))
-            .count();
+        let (mut chosen, mut total) = (0, 0);
+        self.visit_keys_under(folder, |key| {
+            total += 1;
+            chosen += usize::from(picked.get(key).copied().unwrap_or(false));
+        });
         (chosen, total)
     }
 }

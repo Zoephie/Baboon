@@ -375,7 +375,10 @@ fn draw_chimp_header_sections(
                         });
                 });
 
-            let slots = read_import_slots(header);
+            let slots: Result<&[ImportSlot], &str> = match &usage.import_slots_error {
+                Some(error) => Err(error.as_str()),
+                None => Ok(usage.import_slots.as_slice()),
+            };
             egui::CollapsingHeader::new(format!("Import map ({})", header.import_map.len()))
                 .default_open(true)
                 .show(ui, |ui| match &slots {
@@ -463,7 +466,7 @@ fn draw_chimp_header_sections(
                     }
                     Err(error) => {
                         ui.label(
-                            RichText::new(format!("Import map is not resolvable: {error:#}"))
+                            RichText::new(format!("Import map is not resolvable: {error}"))
                                 .color(invalid_value_text()),
                         );
                     }

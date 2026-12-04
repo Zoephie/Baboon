@@ -69,12 +69,15 @@ pub(in crate::app) struct LevelSkips {
     /// Cells whose reader thread panicked, taking everything it had read
     /// from them with it.
     pub(in crate::app) lost_cells: usize,
+    /// A component naming a `StaticMesh` whose class this reader does not
+    /// place (a spline mesh, a Blueprint-derived component class).
+    pub(in crate::app) unsupported_component: usize,
 }
 
 impl LevelSkips {
     #[cfg(test)]
     pub(in crate::app) fn total(&self) -> usize {
-        self.inherited_mesh + self.unresolved_mesh + self.unreadable_instances
+        self.inherited_mesh + self.unresolved_mesh + self.unreadable_instances + self.unsupported_component
     }
 
     fn absorb(&mut self, other: LevelSkips) {
@@ -83,6 +86,7 @@ impl LevelSkips {
         self.unreadable_instances += other.unreadable_instances;
         self.unreadable_cells += other.unreadable_cells;
         self.lost_cells += other.lost_cells;
+        self.unsupported_component += other.unsupported_component;
     }
 
     /// What was left out of an export and why, for the line that reports it.
@@ -97,6 +101,7 @@ impl LevelSkips {
                 "placement(s) whose mesh is set on a Blueprint",
             ),
             (self.unresolved_mesh, "placement(s) with an unresolved mesh"),
+            (self.unsupported_component, "mesh component(s) of a class not exported"),
         ]
         .into_iter()
         .filter(|(count, _)| *count > 0)
@@ -285,6 +290,19 @@ fn mesh_package(block: &PropertyBlock, slots: &[ImportSlot]) -> Result<String, (
     }
 }
 
+/// Whether a component class is one this reader places, and if so whether
+/// it is instanced. The hierarchical and foliage instanced components keep
+/// their placements in the same tail array the plain instanced one does.
+fn mesh_component_kind(class: &str) -> Option<bool> {
+    match class {
+        "StaticMeshComponent" => Some(false),
+        "InstancedStaticMeshComponent"
+        | "HierarchicalInstancedStaticMeshComponent"
+        | "FoliageInstancedStaticMeshComponent" => Some(true),
+        _ => None,
+    }
+}
+
 /// Read one World Partition cell into `scene`.
 ///
 /// Appends rather than returns, because a level is the union of thousands of
@@ -295,10 +313,14 @@ pub(in crate::app) fn read_cell_into(cell: &ChimpPackage, scene: &mut LevelScene
 
     for (index, export) in cell.exports.iter().enumerate() {
         let class = export.class.as_deref().unwrap_or_default();
-        let instanced = class == "InstancedStaticMeshComponent";
-        if class != "StaticMeshComponent" && !instanced {
+        let Some(instanced) = mesh_component_kind(class) else {
+            // Anything else that names a mesh is counted, not dropped
+            // silently: its geometry is missing from the export.
+            if reflected(export).is_some_and(|block| property(block, "StaticMesh").is_some()) {
+                skips.unsupported_component += 1;
+            }
             continue;
-        }
+        };
         let Some(block) = reflected(export) else {
             continue;
         };
@@ -509,6 +531,20 @@ mod tests {
             Some("Left out: 12 cell(s) lost to a reader crash")
         );
         assert_eq!(LevelSkips::default().summary(), None);
+    }
+
+    #[test]
+    fn hierarchical_and_foliage_components_are_read_as_instanced() {
+        assert_eq!(mesh_component_kind("StaticMeshComponent"), Some(false));
+        assert_eq!(mesh_component_kind("InstancedStaticMeshComponent"), Some(true));
+        assert_eq!(mesh_component_kind("HierarchicalInstancedStaticMeshComponent"), Some(true));
+        assert_eq!(mesh_component_kind("FoliageInstancedStaticMeshComponent"), Some(true));
+        assert_eq!(mesh_component_kind("SplineMeshComponent"), None);
+        let skips = LevelSkips { unsupported_component: 2, ..LevelSkips::default() };
+        assert_eq!(
+            skips.summary().as_deref(),
+            Some("Left out: 2 mesh component(s) of a class not exported")
+        );
     }
 
     #[test]

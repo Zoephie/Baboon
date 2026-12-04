@@ -51,11 +51,14 @@ pub(super) fn draw(
     favorites: &HashSet<String>,
     keywords: &Arc<std::collections::BTreeMap<String, Vec<String>>>,
     search_root: Option<&Path>,
+    scanning: bool,
     need_scan: &mut bool,
     action: &mut Option<BrowserAction>,
 ) {
     if matches!(source.source, TagSource::LooseFolder { .. }) && !source.complete_scan {
-        *need_scan = true;
+        // Asked for once: while the scan runs, asking every frame (the
+        // spinner repaints) is a command per frame for nothing.
+        *need_scan = !scanning;
         ui.spinner();
         ui.label("Indexing folder contents…");
         return;
@@ -584,6 +587,7 @@ mod tests {
                                 TagSource::LooseFolder { root, .. } => Some(root.as_path()),
                                 _ => None,
                             },
+                            false,
                             &mut false,
                             &mut self.action,
                         );
@@ -602,6 +606,34 @@ mod tests {
                     .map(|(key, top)| (key.clone(), egui::pos2(100.0, top + 8.0)))
                     .collect()
             })
+        }
+        /// Draw the pane once over `source` and say whether it asked for
+        /// the kit's full scan.
+        fn asks_for_scan(&mut self, source: &LoadedSourceData, scanning: bool) -> bool {
+            let kit = self.app.model.active_kit_id();
+            let mut pane = self.app.views[kit].browser.folder_browsers.remove(&self.pane).unwrap();
+            let mut need_scan = false;
+            let mut action = None;
+            crate::app::run_ui_test(&self.ctx, egui::RawInput::default(), |ui| {
+                draw(
+                    ui,
+                    &mut pane,
+                    &self.pane,
+                    kit,
+                    source,
+                    1,
+                    true,
+                    true,
+                    &HashSet::new(),
+                    &self.keywords,
+                    None,
+                    scanning,
+                    &mut need_scan,
+                    &mut action,
+                );
+            });
+            self.app.views[kit].browser.folder_browsers.insert(self.pane.clone(), pane);
+            need_scan
         }
         fn click(&mut self, pos: egui::Pos2, mods: egui::Modifiers) {
             self.frame(vec![
@@ -1123,5 +1155,16 @@ mod tests {
             .find(|pane| tag_path::relative_tag_path(&pane.rel_path).eq_ignore_ascii_case("objects\\deep"))
             .expect("a tab for the tag's folder");
         assert!(opened.selection.keys.contains(&wanted));
+    }
+    /// A Flat pane over a loose kit that is still being indexed asks for the
+    /// scan only when none is running; asking every frame refocused the kit.
+    #[test]
+    fn a_flat_pane_does_not_ask_again_for_a_scan_already_running() {
+        let kit = LooseKit::new("flat-scan-once", "halo3_mcc");
+        let mut h = Harness::new(&kit);
+        let mut source = kit.source();
+        source.complete_scan = false;
+        assert!(!h.asks_for_scan(&source, true));
+        assert!(h.asks_for_scan(&source, false));
     }
 }

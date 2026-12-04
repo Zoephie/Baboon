@@ -410,8 +410,10 @@ impl Baboon {
         ctx: &egui::Context,
     ) -> bool {
         let Some(index) = self.model.resolve_stamp(stamp) else {
-            self.tag_ops.folder_refactor = None;
-            self.tag_ops.folder_merge = None;
+            // The kit was closed or reloaded while the job ran. The work on disk
+            // is done (or failed), and the user still needs to hear which: the
+            // folder refactor handler reports both for a stale stamp.
+            self.handle_folder_refactor_finished(stamp, result.map(|outcome| outcome.done), ctx);
             return true;
         };
         let outcome = match result {
@@ -1834,5 +1836,17 @@ mod tests {
         assert_eq!(scripts.rows[0].problem.as_deref(), Some("· 1 may break"));
         assert!(scripts.notes[0].starts_with("These scripts won't compile"));
         assert_eq!(data_text(&kit), SCRIPT, "deleting never rewrites scripts");
+    }
+
+    #[test]
+    fn a_failure_that_lands_after_a_reload_still_reaches_the_status_line() {
+        let kit = LooseKit::new("bulk-stale-failure", "halo3_mcc");
+        let mut app = app();
+        kit.install(&mut app);
+        let stamp = app.model.kit_stamp();
+        app.model.kits[0].generation += 1;
+        let error = "Files kept changing while they were read. Nothing was deleted.";
+        app.handle_browser_bulk_finished(stamp, Err(error.to_owned()), &ctx());
+        assert_eq!(app.model.status, error);
     }
 }

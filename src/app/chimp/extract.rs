@@ -462,12 +462,13 @@ fn chimp_export_bytes(
 }
 
 impl Baboon {
-    pub(super) fn extract_chimp_package(&mut self, kit_index: usize, package: &str) {
+    pub(super) fn extract_chimp_package(&mut self, kit_index: usize, package: &str, ctx: &egui::Context) {
         let Some(document) = self.model.kits[kit_index].chimp.documents.get(package) else {
             return;
         };
         let bytes = if document.dirty {
             let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
+                self.model.status = "Chimp must be mounted to extract an edited package".to_owned();
                 return;
             };
             match rebuild_chimp_document(world, document) {
@@ -488,13 +489,11 @@ impl Baboon {
         else {
             return;
         };
-        match fs::write(&path, bytes) {
-            Ok(()) => self.model.status = format!("Extracted {}", path.display()),
-            Err(error) => self.model.status = format!("Could not write {}: {error}", path.display()),
-        }
+        self.model.status = format!("Extracting {}…", path.display());
+        spawn_chimp_file_write(&self.tx, ctx, path, bytes, "Extracted");
     }
 
-    pub(super) fn extract_chimp_export(&mut self, kit_index: usize, package: &str) {
+    pub(super) fn extract_chimp_export(&mut self, kit_index: usize, package: &str, ctx: &egui::Context) {
         let Some(document) = self.model.kits[kit_index].chimp.documents.get(package) else {
             return;
         };
@@ -535,13 +534,11 @@ impl Baboon {
         else {
             return;
         };
-        match fs::write(&path, payload) {
-            Ok(()) => self.model.status = format!("Extracted {}", path.display()),
-            Err(error) => self.model.status = format!("Could not write {}: {error}", path.display()),
-        }
+        self.model.status = format!("Extracting {}…", path.display());
+        spawn_chimp_file_write(&self.tx, ctx, path, payload, "Extracted");
     }
 
-    pub(super) fn extract_chimp_json(&mut self, kit_index: usize, package: &str) {
+    pub(super) fn extract_chimp_json(&mut self, kit_index: usize, package: &str, ctx: &egui::Context) {
         let Some(document) = self.model.kits[kit_index].chimp.documents.get(package) else {
             return;
         };
@@ -556,12 +553,14 @@ impl Baboon {
         else {
             return;
         };
-        match serde_json::to_vec_pretty(&value)
-            .and_then(|bytes| fs::write(&path, bytes).map_err(serde_json::Error::io))
-        {
-            Ok(()) => self.model.status = format!("Exported {}", path.display()),
-            Err(error) => self.model.status = format!("Could not write {}: {error}", path.display()),
-        }
+        // Formatted and written on a worker: a level package's dump is large.
+        self.model.status = format!("Exporting {}…", path.display());
+        spawn_export(&self.tx, ctx, move || {
+            serde_json::to_vec_pretty(&value)
+                .and_then(|bytes| fs::write(&path, bytes).map_err(serde_json::Error::io))
+                .map(|()| format!("Exported {}", path.display()))
+                .map_err(|error| format!("Could not write {}: {error}", path.display()))
+        });
     }
 
     /// Ask which image format to extract a Texture2D as.
@@ -665,6 +664,12 @@ impl Baboon {
         prompt: ChimpLevelExportPrompt,
         ctx: egui::Context,
     ) {
+        // One level export at a time: the progress bar and the container
+        // write guard follow a single job.
+        if let Some(running) = &self.chimp.chimp_level_job {
+            self.model.status = format!("{} is still exporting; wait for it to finish first", running.name);
+            return;
+        }
         let Some(directory) = rfd::FileDialog::new()
             .set_title(format!(
                 "Export {} as {}",
@@ -712,6 +717,7 @@ impl Baboon {
                 let report = |phase, done, total| {
                     let _ = tx.send(WorkerMessage::ChimpLevelProgress {
                         kit,
+                        job,
                         phase,
                         done,
                         total,
@@ -747,8 +753,11 @@ impl Baboon {
                     .map_err(|error| error.to_string())
                     .map(|report| {
                         format!(
-                            "Exported {name}: {} meshes, {} placements, {} segment(s)",
-                            report.prototypes, report.instances, report.segments
+                            "Exported {name}: {} meshes, {} placements, {} segment(s){}",
+                            report.prototypes,
+                            report.instances,
+                            report.segments,
+                            level_export_losses(report.unreadable_meshes, report.dropped_placements)
                         )
                     }),
                     ChimpLevelFormat::Blender => write_blend_export(
@@ -757,9 +766,12 @@ impl Baboon {
                     .map_err(|error| error.to_string())
                     .map(|report| {
                         format!(
-                            "Exported {name}: {} meshes, {} placements, {} master(s). \
+                            "Exported {name}: {} meshes, {} placements, {} master(s){}. \
                                  Run build_blend.py in Blender to build them.",
-                            report.meshes, report.placements, report.segments
+                            report.meshes,
+                            report.placements,
+                            report.segments,
+                            level_export_losses(report.unreadable_meshes, report.dropped_placements)
                         )
                     }),
                 };
@@ -1418,11 +1430,7 @@ fn write_chimp_mesh(
             }
         }
         ChimpMeshKind::Static => {
-            let archive = &world.archives()[document.provider.container];
-            let bulk = archive
-                .chunk_index_for(&document.provider.entry_path)
-                .ok()
-                .and_then(|chunk| archive.read_bulk_for(chunk, 0).ok());
+            let bulk = read_chimp_bulk(world, &document.provider, 0).ok();
             let mesh = StaticMesh::from_package_preferring_nanite(
                 &document.bytes,
                 document.header.summary.header_size as usize,
@@ -1574,9 +1582,44 @@ pub(super) fn chimp_level_export_menu(
     }
 }
 
+/// Write `bytes` to `path` on a worker, as the texture, mesh and level exports
+/// do, reporting "`done` <path>" or why it failed. A package or a legacy-pak
+/// file can be large, and writing it in the click held the frame.
+fn spawn_chimp_file_write(
+    tx: &std::sync::mpsc::Sender<WorkerMessage>,
+    ctx: &egui::Context,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    done: &'static str,
+) {
+    spawn_export(tx, ctx, move || {
+        fs::write(&path, bytes)
+            .map(|()| format!("{done} {}", path.display()))
+            .map_err(|error| format!("Could not write {}: {error}", path.display()))
+    });
+}
+
+/// What a level export left out while writing, for the end of its message:
+/// meshes that could not be read, and the placements of them that were
+/// dropped as a result. Empty when nothing was lost.
+fn level_export_losses(unreadable_meshes: usize, dropped_placements: usize) -> String {
+    if unreadable_meshes == 0 && dropped_placements == 0 {
+        return String::new();
+    }
+    format!("; {unreadable_meshes} mesh(es) could not be read, {dropped_placements} placement(s) dropped")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_level_export_that_lost_meshes_says_so() {
+        assert_eq!(level_export_losses(0, 0), "");
+        let losses = level_export_losses(2, 5);
+        assert!(losses.contains("2 mesh(es) could not be read"), "{losses}");
+        assert!(losses.contains("5 placement(s) dropped"), "{losses}");
+    }
 
     /// An edit changes the decoded export, not the payload it was read from,
     /// so extracting a dirty document's export used to write the bytes from

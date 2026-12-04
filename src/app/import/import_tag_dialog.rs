@@ -146,6 +146,12 @@ impl Dialog for ImportTagDialog {
                     .filter(|(_, fit)| fit.is_identical())
                     .map(|(game, _)| game.clone())
                     .collect();
+                // Where the destination's own layout differs below the root,
+                // if it does: a matching root cannot vouch for the wire layout.
+                let target_divergence = dialog.profile_verdicts.iter().find_map(|(game, fit)| match fit {
+                    ProfileFit::Diverges(at) if game == GameId::CampaignEvolved.as_str() => Some(at.clone()),
+                    _ => None,
+                });
                 match &mut dialog.mode {
                     ImportMode::Convert { source_game, draft } => {
                         ui.label(
@@ -217,15 +223,18 @@ impl Dialog for ImportTagDialog {
                                 );
                             }
                             blam_tags::LayoutSeverity::Drift => {
-                                ui.label(
-                                    RichText::new(
-                                        "⚠ Schema differs in field metadata only (wire layout \
+                                let text = match &target_divergence {
+                                    Some(at) => format!(
+                                        "⚠ The root matches, but the nested layout differs from this \
+                                         game's ({at}), and no other game claims this tag. Its bytes \
+                                         may not read back as they should."
+                                    ),
+                                    None => "⚠ Schema differs in field metadata only (wire layout \
                                          matches), and no other game claims this tag. Safe to \
-                                         import.",
-                                    )
-                                    .color(import_warning_text())
-                                    .small(),
-                                );
+                                         import."
+                                        .to_owned(),
+                                };
+                                ui.label(RichText::new(text).color(import_warning_text()).small());
                                 ui.baboon_checkbox(import_anyway, "Import anyway");
                             }
                             blam_tags::LayoutSeverity::Incompatible => {

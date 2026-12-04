@@ -5,6 +5,16 @@ use super::*;
 use crate::app::documents::saving::load_new_tag_groups;
 use crate::app::tag_ops::new_tag::normalize_container_tag_rel;
 
+/// The tag an import lands: the converted draft's in Convert mode, the
+/// picked file's otherwise. Taken only once nothing can refuse the import.
+fn take_import_tag(dialog: &mut ImportTagDialog) -> Option<TagFile> {
+    let converted = match &mut dialog.mode {
+        ImportMode::Convert { draft, .. } => draft.take().map(|draft| draft.tag),
+        ImportMode::Native { .. } => None,
+    };
+    converted.or_else(|| dialog.tag.take())
+}
+
 impl Baboon {
     /// Open the "Import tag" dialog: pick a self-describing MCC/Reach tag file,
     /// parse it, validate its schema against our JSON, and seed the dialog.
@@ -178,12 +188,13 @@ impl Baboon {
         let extension = dialog.extension.clone();
         // In Convert mode the converted draft is what lands, not the file that
         // was picked — the picked bytes are the wrong shape, which is the whole
-        // reason the mode exists.
+        // reason the mode exists. Worked on in place: the dialog keeps it until
+        // nothing can fail, so a refused name can be changed and retried.
         let converted = match &mut dialog.mode {
-            ImportMode::Convert { draft, .. } => draft.take().map(|draft| draft.tag),
+            ImportMode::Convert { draft, .. } => draft.as_mut().map(|draft| &mut draft.tag),
             ImportMode::Native { .. } => None,
         };
-        let Some(mut tag) = converted.or_else(|| dialog.tag.take()) else {
+        let Some(tag) = converted.or(dialog.tag.as_mut()) else {
             dialog.error = Some("No tag to import".to_owned());
             return;
         };
@@ -193,7 +204,7 @@ impl Baboon {
         // tag authored for another kit, or by a Baboon old enough to leave the
         // header zeroed, would otherwise land in the paks claiming a generation
         // the simulation never ships.
-        if let Err(error) = apply_editing_kit_mcc_header(&mut tag, GameId::CampaignEvolved.as_str()) {
+        if let Err(error) = apply_editing_kit_mcc_header(tag, GameId::CampaignEvolved.as_str()) {
             dialog.error = Some(error);
             return;
         }
@@ -205,6 +216,23 @@ impl Baboon {
                 .map(|(c, r)| (c, r.to_owned())),
             _ => None,
         });
+        // A new tag's path is checked before the tag leaves the dialog.
+        let new_entry = if existing.is_some() {
+            None
+        } else {
+            match self.new_container_tag_entry(&logical, group_tag, &group_name, &extension) {
+                Ok(entry) => Some(entry),
+                Err(error) => {
+                    if let Some(dialog) = self.dialogs.get_mut::<ImportTagDialog>() {
+                        dialog.error = Some(error);
+                    }
+                    return;
+                }
+            }
+        };
+        let Some(tag) = self.dialogs.get_mut::<ImportTagDialog>().and_then(take_import_tag) else {
+            return;
+        };
         if let Some((container, rel_path)) = existing {
             let key = self.model.source().and_then(|s| {
                 s.entries
@@ -237,18 +265,10 @@ impl Baboon {
             }
             self.apply_import_over_existing(&key, tag);
             self.dialogs.close::<ImportTagDialog>();
-        } else {
-            match self.add_new_container_tag(&logical, group_tag, &group_name, &extension, tag) {
-                Ok(()) => {
-                    self.dialogs.close::<ImportTagDialog>();
-                    self.model.status = format!("Imported {logical}.{extension} (unsaved)");
-                }
-                Err(error) => {
-                    if let Some(dialog) = self.dialogs.get_mut::<ImportTagDialog>() {
-                        dialog.error = Some(error);
-                    }
-                }
-            }
+        } else if let Some(entry) = new_entry {
+            self.register_in_memory_tag(entry, tag);
+            self.dialogs.close::<ImportTagDialog>();
+            self.model.status = format!("Imported {logical}.{extension} (unsaved)");
         }
     }
 
@@ -387,8 +407,23 @@ pub(in crate::app) fn classify_import_source_for(
             },
         ),
         // Nothing claims it. This is the dev-era layout drift the gate was
-        // originally calibrated for, so keep the override available.
-        None => (verdicts, native()),
+        // originally calibrated for, so keep the override available. A root
+        // that matches says nothing about the structs inside it: when the
+        // whole-graph walk found the destination differs below the root, the
+        // copy needs the explicit override, never a clean "matches".
+        None => {
+            let mut mode = native();
+            let diverges_below = verdicts
+                .iter()
+                .any(|(game, fit)| game == target_game && matches!(fit, ProfileFit::Diverges(_)));
+            if diverges_below
+                && let ImportMode::Native { comparison: Some(comparison), .. } = &mut mode
+                && comparison.severity == blam_tags::LayoutSeverity::Match
+            {
+                comparison.severity = blam_tags::LayoutSeverity::Drift;
+            }
+            (verdicts, mode)
+        }
     }
 }
 
@@ -438,6 +473,67 @@ impl Model {
 mod tests {
     use super::*;
     use crate::app::documents::saving::load_new_tag_groups;
+
+    /// A new tag whose path is refused stays in the dialog: the user can
+    /// change the name and try again, rather than meeting "No tag to import".
+    #[test]
+    fn a_refused_new_tag_path_leaves_the_tag_in_the_dialog() {
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(LoadedSourceData {
+            label: "Campaign Evolved".to_owned(),
+            source: TagSource::IoStoreContainerSet {
+                root: PathBuf::from("C:/import-retry-test/Paks"),
+                containers: Vec::new(),
+                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
+                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
+                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
+            },
+            names: TagNameIndex::default(),
+            game: None,
+            entries: Vec::new().into(),
+            tree: TagTree::default(),
+            group_tree: TagTree::default(),
+            all_entries: Vec::new(),
+            reverse_dependencies: None,
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: false,
+            chosen_kit_layout: None,
+        });
+        let open = |app: &mut Baboon| {
+            let kit = app.model.kits[0].id;
+            app.dialogs.open(ImportTagDialog {
+                kit,
+                source_path: PathBuf::from("/no/such/retry.weapon"),
+                folder_rel: "objects\\weapons".to_owned(),
+                name: "retry".to_owned(),
+                group_tag: u32::from_be_bytes(*b"weap"),
+                group_name: "weapon".to_owned(),
+                extension: "weapon".to_owned(),
+                tag: Some(
+                    TagFile::new(locate_definitions_root().join("haloce_evolved").join("weapon.json"))
+                        .expect("a Campaign Evolved weapon"),
+                ),
+                mode: ImportMode::Native { comparison: None, import_anyway: false },
+                profile_verdicts: Vec::new(),
+                error: None,
+            });
+        };
+        open(&mut app);
+        app.confirm_import_tag();
+        if let Some(dialog) = app.dialogs.get::<ImportTagDialog>() {
+            // No template to build a new container tag from here: nothing
+            // further to check, but the tag must still be in the dialog.
+            assert!(dialog.tag.is_some(), "{:?}", dialog.error);
+            return;
+        }
+        // The same path again is taken now.
+        open(&mut app);
+        app.confirm_import_tag();
+        let dialog = app.dialogs.get::<ImportTagDialog>().expect("the dialog stays open");
+        assert!(dialog.error.as_deref().is_some_and(|error| error.contains("already exists")), "{:?}", dialog.error);
+        assert!(dialog.tag.is_some(), "the tag left the dialog with the refusal");
+    }
 
     /// The "will overwrite" warning is about the kit the import lands in. It
     /// used to look in the focused kit, so moving to another game while the
@@ -700,11 +796,12 @@ mod tests {
     /// run here.
     #[test]
     fn a_real_hrek_animation_graph_imports_as_a_conversion() {
-        let source_path = std::path::Path::new(
-            "D:/SteamLibrary/steamapps/common/HREK/tags/cinematics/052lb_reflection/objects/052lb_reflection_030/elevator_1.model_animation_graph",
+        let source_path = crate::core::test_kits::hrek_tags().join(
+            "cinematics/052lb_reflection/objects/052lb_reflection_030/elevator_1.model_animation_graph",
         );
+        let source_path = source_path.as_path();
         if !source_path.is_file() {
-            eprintln!("skipping: HREK is not installed at the expected path");
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
         }
         let bytes = std::fs::read(source_path).expect("read the HREK graph");
@@ -775,11 +872,11 @@ mod tests {
     #[test]
     #[ignore]
     fn the_spartans_animation_graph_converts_whole() {
-        let source_path = std::path::Path::new(
-            "D:/SteamLibrary/steamapps/common/HREK/tags/objects/characters/spartans/spartans.model_animation_graph",
-        );
+        let source_path =
+            crate::core::test_kits::hrek_tags().join("objects/characters/spartans/spartans.model_animation_graph");
+        let source_path = source_path.as_path();
         if !source_path.is_file() {
-            eprintln!("skipping: HREK is not installed at the expected path");
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
         }
         let source = TagFile::read(source_path).expect("read the spartans graph");
@@ -808,9 +905,10 @@ mod tests {
     #[test]
     #[ignore]
     fn the_whole_hrek_animation_corpus_converts() {
-        let root = std::path::Path::new("D:/SteamLibrary/steamapps/common/HREK/tags");
+        let root = crate::core::test_kits::hrek_tags();
+        let root = root.as_path();
         if !root.is_dir() {
-            eprintln!("skipping: HREK is not installed at the expected path");
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
         }
         let definitions = locate_definitions_root();
@@ -879,11 +977,10 @@ mod tests {
     /// author has to reconnect.
     #[test]
     fn a_reach_model_converts_despite_campaign_evolved_having_no_render_model() {
-        let source_path = std::path::Path::new(
-            "D:/SteamLibrary/steamapps/common/HREK/tags/objects/characters/spartans/spartans.model",
-        );
+        let source_path = crate::core::test_kits::hrek_tags().join("objects/characters/spartans/spartans.model");
+        let source_path = source_path.as_path();
         if !source_path.is_file() {
-            eprintln!("skipping: HREK is not installed at the expected path");
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
         }
         let source = TagFile::read(source_path).expect("read the spartans model");
@@ -920,9 +1017,10 @@ mod tests {
     #[test]
     #[ignore]
     fn the_hrek_objects_tree_converts() {
-        let root = std::path::Path::new("D:/SteamLibrary/steamapps/common/HREK/tags/objects");
+        let root = crate::core::test_kits::hrek_tags().join("objects");
+        let root = root.as_path();
         if !root.is_dir() {
-            eprintln!("skipping: HREK is not installed at the expected path");
+            eprintln!("skipping: set BLAM_TEST_HREK to a Halo Reach kit's tags folder");
             return;
         }
         let definitions = locate_definitions_root();

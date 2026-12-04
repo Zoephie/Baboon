@@ -239,7 +239,7 @@ pub(in crate::app) fn draw_blam_pane(cx: &Ctx, ui: &mut Ui, kit_index: usize, bl
                 });
         });
     if browse_clicked
-        && let Some(path) = pick_tool_command_path(cx.model, ToolCommandArgKind::PathData)
+        && let Some(path) = pick_tool_command_path_for(cx.model, kit_index, ToolCommandArgKind::PathData)
     {
         blam.asset_path = path;
         blam.scanned_path = None;

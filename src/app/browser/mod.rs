@@ -541,9 +541,10 @@ impl Baboon {
             }
             BrowserCommand::LoadFolders { kit, tree, paths } => self.load_browser_folders(kit, tree, &paths),
             BrowserCommand::ScanAllEntries { kit } => {
+                // Scanned in place: a pane asking for its kit's index must
+                // not take the focus from the kit the user is working in.
                 if let Some(index) = self.model.kit_index(kit) {
-                    self.focus_kit(index);
-                    self.begin_scan_all_entries(ctx.clone());
+                    self.begin_scan_all_entries_in(index, ctx.clone(), "Indexing tags...");
                 }
             }
             BrowserCommand::LibraryCell { kit, library, action } => {

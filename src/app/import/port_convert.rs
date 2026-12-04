@@ -53,6 +53,13 @@ impl Default for StageKey {
 /// conversion would keep going for nothing.
 pub(in crate::app) struct StopOnDrop(Arc<AtomicBool>);
 
+impl StopOnDrop {
+    /// A guard that sets `flag` once it is let go of.
+    pub(in crate::app) fn new(flag: Arc<AtomicBool>) -> Self {
+        Self(flag)
+    }
+}
+
 impl Drop for StopOnDrop {
     fn drop(&mut self) {
         self.0.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -90,8 +97,25 @@ impl std::ops::Deref for StagingFolder {
 }
 
 impl Drop for StagingFolder {
+    /// Renamed aside at once, removed on a background thread. The last
+    /// holder is usually the UI thread in the middle of a frame, and a whole
+    /// kit's staged conversion is thousands of files. The new name keeps the
+    /// staging prefix and process id, so one a crash leaves half deleted is
+    /// swept on the next start like any other.
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let mut dead = self.0.clone().into_os_string();
+        dead.push("-dead");
+        let dead = PathBuf::from(dead);
+        let doomed = if fs::rename(&self.0, &dead).is_ok() {
+            dead
+        } else if self.0.exists() {
+            self.0.clone()
+        } else {
+            return;
+        };
+        crate::app::shell::worker::spawn_background("staging folder removal", move || {
+            let _ = fs::remove_dir_all(&doomed);
+        });
     }
 }
 
@@ -913,6 +937,19 @@ impl Staged {
 
 #[cfg(test)]
 mod tests {
+    /// Letting go of a staging folder takes it off its path straight away,
+    /// without deleting its files on the thread that let go.
+    #[test]
+    fn a_dropped_staging_folder_leaves_its_path_at_once() {
+        use super::{StagingFolder, staging_dir};
+        use std::fs;
+        let dir = staging_dir();
+        fs::create_dir_all(dir.join("tags").join("objects")).unwrap();
+        fs::write(dir.join("tags").join("objects").join("a.weapon"), b"x").unwrap();
+        drop(StagingFolder(dir.clone()));
+        assert!(!dir.exists(), "the staging folder is still at its path");
+    }
+
     #[test]
     fn engines_are_as_far_apart_as_their_families() {
         use super::{EngineGap::*, engine_gap};

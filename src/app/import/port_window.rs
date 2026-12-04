@@ -517,9 +517,15 @@ fn source_panel(
             dialog.copy = CopyImport::default();
         }
     } else {
-        // Known from a kit or the tags themselves, the game is shown, not asked.
-        let known = dialog.copied_from.is_some()
-            || dialog.facts.as_ref().is_some_and(|facts| facts.detected_game.is_some());
+        // Known for a fact, from the kit it was copied from (while that is
+        // still the source) or from the tags themselves, the game is shown,
+        // not asked. A guess among several profiles stays the user's to
+        // change: its note asks them to confirm it.
+        let copied = dialog
+            .copied_from
+            .as_ref()
+            .is_some_and(|(source, _)| normalize_import_input(source) == dialog.resolved_input);
+        let known = copied || dialog.facts.as_ref().is_some_and(|facts| facts.game_is_settled);
         let mut choices = vec![dialog.target_game.clone()];
         choices.extend(import_sources_for(&dialog.target_game).iter().map(|game| (*game).to_owned()));
         let mut chosen = dialog.source_game.clone();
@@ -529,6 +535,7 @@ fn source_panel(
         if chosen != dialog.source_game {
             dialog.source_game = chosen;
             dialog.source_game_note = "Chosen by hand".to_owned();
+            dialog.source_game_by_hand = true;
             dialog.copy = CopyImport::default();
         }
     }
@@ -1674,6 +1681,13 @@ fn missing_box(
         tag_path::split_extension(path).and_then(|(_, extension)| names.group_tag_for(extension))
     };
     let target_name = game.map_or("this kit's game", GameId::display_name);
+    // Where each included tag lands, by the identity of its source path:
+    // built once a frame, where each visible row searched the whole list.
+    let lands_at: HashMap<String, _> = if including {
+        review.included.iter().map(|tag| (key_identity(&tag.from), tag)).collect()
+    } else {
+        HashMap::new()
+    };
     let hint = if fixed_later {
         "None of these are in the source. Baboon will offer Fix Dependencies after porting.".to_owned()
     } else if !*answered {
@@ -1703,11 +1717,9 @@ fn missing_box(
             let mut ticked = !tickable || ticks.get(index).copied().unwrap_or(true);
             let needed_by = row.needed_by.join("\n");
             // Where an included row lands, which Include Alongside moves.
-            let lands = review
-                .included
-                .iter()
-                .find(|tag| key_identity(&tag.from) == key_identity(&row.path))
-                .filter(|_| including && row.in_source);
+            let lands = (including && row.in_source)
+                .then(|| lands_at.get(&key_identity(&row.path)).copied())
+                .flatten();
             let shown_path = lands.map_or(row.path.as_str(), |tag| tag.to.as_str());
             let (note, color, hover) = match (row.in_source, including) {
                 (true, true) if !ticked => (

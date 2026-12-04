@@ -70,6 +70,11 @@ pub(in crate::app) struct BlamUiState {
     /// An import is running on a worker thread; the Import button is held
     /// down until its result message lands.
     pub(in crate::app) running: bool,
+    /// The kit's `source_session` when the running import started. The
+    /// worker writes tags to disk whatever happens on the UI side, so its
+    /// result is applied unless the source itself was replaced; a moved
+    /// generation (a refresh, a new tag) does not make it stale.
+    pub(in crate::app) run_session: u64,
     /// Shown in the panel's status bar: the current step while an import
     /// runs, a short tally once it lands.
     pub(in crate::app) status: String,
@@ -91,6 +96,7 @@ impl Default for BlamUiState {
             // PRT rides along with a render import whenever one runs.
             import_prt: true,
             running: false,
+            run_session: 0,
             status: "Ready".to_owned(),
             log: Vec::new(),
         }

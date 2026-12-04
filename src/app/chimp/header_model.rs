@@ -84,6 +84,11 @@ pub(super) struct ChimpHeaderUsage {
     pub(super) names: Vec<ChimpNameUsage>,
     /// Per import slot, how many object properties name it.
     pub(super) import_references: Vec<usize>,
+    /// The import map resolved to slots, or why it could not be. Resolved
+    /// with the counts and kept until they go stale: resolving it in the draw
+    /// cloned every imported package's name each frame.
+    pub(super) import_slots: Vec<ImportSlot>,
+    pub(super) import_slots_error: Option<String>,
 }
 
 #[derive(Default, Clone)]
@@ -751,24 +756,34 @@ pub(super) fn chimp_header_usage(document: &mut ChimpDocument) -> ChimpHeaderUsa
     }
 
     // Import slots, by the `FPackageIndex` an object property would carry.
+    // One walk of each block, counting every import index it meets: walking
+    // every block once per slot was slots times exports walks, after every
+    // edit, for a level package with hundreds of slots.
     let slot_count = document.header.import_map.len();
     let mut import_references = vec![0usize; slot_count];
-    for slot in 0..slot_count {
-        let package_index = import_package_index(slot);
-        for export in &document.exports {
-            let Ok(decoded) = &export.decoded else {
-                continue;
-            };
-            let ExportBlock::Reflected(block) = &decoded.block else {
-                continue;
-            };
-            import_references[slot] += count_object_references(block, package_index);
-        }
+    for export in &document.exports {
+        let Ok(decoded) = &export.decoded else {
+            continue;
+        };
+        let ExportBlock::Reflected(block) = &decoded.block else {
+            continue;
+        };
+        block.visit_object_refs(&mut |package_index| {
+            if let Some(count) = import_slot_of(package_index).and_then(|slot| import_references.get_mut(slot)) {
+                *count += 1;
+            }
+        });
     }
 
+    let (import_slots, import_slots_error) = match read_import_slots(&document.header) {
+        Ok(slots) => (slots, None),
+        Err(error) => (Vec::new(), Some(format!("{error:#}"))),
+    };
     ChimpHeaderUsage {
         names,
         import_references,
+        import_slots,
+        import_slots_error,
     }
 }
 

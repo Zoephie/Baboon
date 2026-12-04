@@ -237,6 +237,7 @@ pub(super) fn decode_chimp_document(
         checkpoint_due: None,
         edits: 0,
         journal: EditJournal::default(),
+        edited_exports: Default::default(),
     })
 }
 
@@ -335,13 +336,7 @@ fn decode_chimp_mesh_preview(
                     .map(chimp_skeletal_mesh_preview)
             }
             ChimpMeshKind::Static => {
-                let bulk = world
-                    .archives()
-                    .get(provider.container)
-                    .and_then(|archive| {
-                        let chunk = archive.chunk_index_for(&provider.entry_path).ok()?;
-                        archive.read_bulk_for(chunk, 0).ok()
-                    });
+                let bulk = read_chimp_bulk(world, provider, 0).ok();
                 StaticMesh::from_package_preferring_nanite(bytes, header_size, bulk.as_deref())
                     .map(chimp_static_mesh_preview)
             }
@@ -474,8 +469,6 @@ fn decode_chimp_texture_previews(
     bulk: &[(i64, i64)],
     exports: &[ChimpExport],
 ) -> Vec<ChimpTexturePreview> {
-    let archive = &world.archives()[provider.container];
-    let package_chunk = archive.chunk_index_for(&provider.entry_path);
     exports
         .iter()
         .enumerate()
@@ -499,25 +492,25 @@ fn decode_chimp_texture_previews(
                 };
                 let texture = parse_texture_chain_tail(&export.tail, names, context, true)
                     .map_err(|error| error.to_string())?;
-                let package_chunk = package_chunk.as_ref().map_err(|error| error.to_string())?;
+                // Each read decompresses the whole sibling chunk, and the
+                // decoder asks once per mip and per virtual-texture chunk, so
+                // a chunk is read once and sliced from then on.
+                let mut chunks: HashMap<u16, Vec<u8>> = HashMap::new();
                 decode_texture2d_surfaces(&texture, |bulk_index| {
-                    let entry = header
-                        .bulk_data
-                        .get(bulk_index.max(0) as usize)
+                    let entry = usize::try_from(bulk_index)
+                        .ok()
+                        .and_then(|index| header.bulk_data.get(index))
                         .ok_or_else(|| {
-                            anyhow::anyhow!("bulk-data index {bulk_index} is out of range")
+                            anyhow::anyhow!("bulk-data index {bulk_index} names no bulk-data entry")
                         })?;
-                    let chunk = archive.read_bulk_for(*package_chunk, entry.cooked_index as u16)?;
-                    let start = usize::try_from(entry.serial_offset)
-                        .map_err(|_| anyhow::anyhow!("negative bulk-data offset"))?;
-                    let size = usize::try_from(entry.serial_size)
-                        .map_err(|_| anyhow::anyhow!("negative bulk-data size"))?;
-                    chunk
-                        .get(start..start.saturating_add(size))
-                        .map(ToOwned::to_owned)
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("bulk-data entry lies outside its sibling chunk")
-                        })
+                    let cooked = entry.cooked_index as u16;
+                    let chunk = match chunks.entry(cooked) {
+                        std::collections::hash_map::Entry::Occupied(chunk) => chunk.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(slot) => {
+                            slot.insert(read_chimp_bulk(world, provider, cooked)?)
+                        }
+                    };
+                    slice_bulk_entry(chunk, entry.serial_offset, entry.serial_size)
                 })
                 .map_err(|error| error.to_string())
             })();
@@ -540,6 +533,48 @@ fn decode_chimp_texture_previews(
             }
         })
         .collect()
+}
+
+/// A package's bulk-data chunk `cooked_index`, from whichever mounted
+/// container holds it: the active provider's first, then the rest in mount
+/// order. A mod Chimp built holds only the package's own chunk and leaves its
+/// bulk data in the base container, as the game expects; looking in the
+/// active container alone lost a texture's pixels and a mesh's Nanite data
+/// the moment its package was saved as a mod.
+pub(super) fn read_chimp_bulk(
+    world: &World,
+    provider: &PackageProvider,
+    cooked_index: u16,
+) -> anyhow::Result<Vec<u8>> {
+    let archives = world.archives();
+    let others = (0..archives.len()).filter(|&index| index != provider.container);
+    let mut first_error = None;
+    for index in std::iter::once(provider.container).chain(others) {
+        let Some(archive) = archives.get(index) else {
+            continue;
+        };
+        let Ok(chunk) = archive.chunk_index_for(&provider.entry_path) else {
+            continue;
+        };
+        match archive.read_bulk_for(chunk, cooked_index) {
+            Ok(bytes) => return Ok(bytes),
+            Err(error) => {
+                first_error.get_or_insert(anyhow::Error::from(error));
+            }
+        }
+    }
+    Err(first_error
+        .unwrap_or_else(|| anyhow::anyhow!("no mounted container holds bulk data for {}", provider.entry_path)))
+}
+
+/// The bytes one bulk-data entry names within its sibling chunk.
+fn slice_bulk_entry(chunk: &[u8], serial_offset: i64, serial_size: i64) -> anyhow::Result<Vec<u8>> {
+    let start = usize::try_from(serial_offset).map_err(|_| anyhow::anyhow!("negative bulk-data offset"))?;
+    let size = usize::try_from(serial_size).map_err(|_| anyhow::anyhow!("negative bulk-data size"))?;
+    chunk
+        .get(start..start.saturating_add(size))
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| anyhow::anyhow!("bulk-data entry lies outside its sibling chunk"))
 }
 
 /// Largest mip index that is safe to upload as a GPU texture.
@@ -796,13 +831,12 @@ pub(super) fn scan_chimp_referrers(world: &World, target: &str) -> ChimpReferrer
     scan
 }
 
-pub(super) fn rebuild_chimp_document(
-    world: &World,
-    document: &ChimpDocument,
-) -> Result<(Vec<u8>, blam_tags::iostore::container::header::StoreEntry), String> {
-    // A remount can leave a document whose package is no longer provided by any
-    // mounted container. Its `provider` addresses a container positionally, so
-    // writing through it would land the bytes somewhere they never came from.
+/// Refuse to write `document` back into a container when a remount left its
+/// package in none of them. Its `provider` addresses a container
+/// positionally, so writing through it would land the bytes somewhere they
+/// never came from. Extracting it, checkpointing it and its undo steps do not
+/// go through a provider, so they are not refused.
+pub(super) fn refuse_orphaned_write(document: &ChimpDocument) -> Result<(), String> {
     if document.orphaned {
         return Err(format!(
             "{} is no longer in the mounted containers, so it cannot be written back. Its bytes \
@@ -810,6 +844,16 @@ pub(super) fn rebuild_chimp_document(
             document.package
         ));
     }
+    Ok(())
+}
+
+pub(super) fn rebuild_chimp_document(
+    world: &World,
+    document: &ChimpDocument,
+) -> Result<(Vec<u8>, blam_tags::iostore::container::header::StoreEntry), String> {
+    // An orphaned document serializes like any other: nothing here reads its
+    // provider. Only writing it back into a container does, so that refusal
+    // is [`refuse_orphaned_write`], on the save path.
     // Before anything is serialized: a header whose references point outside the
     // tables they name would otherwise be caught by a panic in the name map, or
     // not at all.
@@ -821,7 +865,11 @@ pub(super) fn rebuild_chimp_document(
         let (Some(class), Ok(decoded)) = (export.class.as_deref(), &export.decoded) else {
             continue;
         };
-        if let ExportBlock::Reflected(block) = &decoded.block {
+        // Only what an edit changed: what the reader decoded writes back
+        // as it was read.
+        if document.edited_exports.contains(&index)
+            && let ExportBlock::Reflected(block) = &decoded.block
+        {
             validate_chimp_property_block(class, block, world.usmap(), Some(&resolver))
                 .map_err(|error| {
                 format!(
@@ -1064,13 +1112,34 @@ pub(super) fn refresh_chimp_metadata_text(document: &ChimpDocument, ui: &mut Chi
     ui.metadata_text_dirty = false;
 }
 
+/// A block as a JSON object, one key per entry. A static array's slots and
+/// two properties that shadow a name are separate entries with the same name,
+/// and a JSON object keeps one value per key, so those are keyed `Name[i]` by
+/// their slot, and a name still taken gets `#n` after it. Keyed by name
+/// alone, every slot but the last was silently dropped.
 fn chimp_block_json(block: &PropertyBlock) -> Value {
-    Value::Object(
-        block
-            .iter()
-            .map(|(name, value)| (name.to_owned(), chimp_value_json(value)))
-            .collect(),
-    )
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for entry in &block.entries {
+        *uses.entry(&*entry.name).or_default() += 1;
+    }
+    let mut object = serde_json::Map::new();
+    for entry in &block.entries {
+        let name = &*entry.name;
+        let array_index = entry.slot.map_or(0, |slot| slot.array_index);
+        let mut key = if uses[name] == 1 && array_index == 0 {
+            name.to_owned()
+        } else {
+            format!("{name}[{array_index}]")
+        };
+        let base = key.clone();
+        let mut occurrence = 1;
+        while object.contains_key(&key) {
+            occurrence += 1;
+            key = format!("{base}#{occurrence}");
+        }
+        object.insert(key, chimp_value_json(&entry.value));
+    }
+    Value::Object(object)
 }
 
 fn chimp_value_json(value: &PropValue) -> Value {
@@ -1109,6 +1178,38 @@ fn chimp_value_json(value: &PropValue) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_static_arrays_slots_and_shadowed_names_each_keep_their_json_value() {
+        use blam_tags::iostore::object::value::{PropertyEntry, SchemaSlot};
+        let slot = |index, array_index| Some(SchemaSlot { index, array_index, zero_masked: false });
+        let entry = |name: &str, value: i64, slot| PropertyEntry { name: name.into(), value: PropValue::Int(value), slot };
+        let block = PropertyBlock {
+            entries: vec![
+            entry("Plain", 1, slot(0, 0)),
+            entry("X", 10, slot(1, 0)),
+            entry("X", 11, slot(2, 1)),
+            entry("Shadow", 20, slot(3, 0)),
+            entry("Shadow", 21, slot(7, 0)),
+            ],
+            ..PropertyBlock::default()
+        };
+        let json = chimp_block_json(&block);
+        assert_eq!(json["Plain"], json!(1));
+        assert_eq!(json["X[0]"], json!(10));
+        assert_eq!(json["X[1]"], json!(11));
+        assert_eq!(json["Shadow[0]"], json!(20));
+        assert_eq!(json["Shadow[0]#2"], json!(21));
+    }
+
+    #[test]
+    fn a_bulk_entry_is_sliced_from_its_chunk_and_refused_outside_it() {
+        let chunk = [1u8, 2, 3, 4, 5];
+        assert_eq!(slice_bulk_entry(&chunk, 1, 3).unwrap(), [2, 3, 4]);
+        assert!(slice_bulk_entry(&chunk, 4, 3).is_err());
+        assert!(slice_bulk_entry(&chunk, -1, 3).is_err());
+        assert!(slice_bulk_entry(&chunk, 0, -1).is_err());
+    }
 
     /// The exporters read the mesh kind straight off the exports now, not off
     /// a document's preview. A skeletal mesh package also carries static
@@ -1212,6 +1313,23 @@ mod tests {
         decode_chimp_document(&install.world, document.provider.clone(), bytes).unwrap()
     }
 
+    /// A value the validator would refuse in an export nobody edited does not
+    /// stop the package rebuilding: it is written back as it was read. The
+    /// same value in an edited export is refused.
+    #[test]
+    fn only_edited_exports_are_validated_on_a_rebuild() {
+        let install = SyntheticInstall::new();
+        let mut document = install.document(THING);
+        set_first_value(&mut document, "Count", PropValue::Bool(true));
+        assert!(rebuild_chimp_document(&install.world, &document).is_err());
+        document.edited_exports.clear();
+        let validated = rebuild_chimp_document(&install.world, &document);
+        assert!(
+            !validated.as_ref().is_err_and(|error| error.starts_with("Could not validate")),
+            "{validated:?}"
+        );
+    }
+
     /// An unedited package rebuilds to exactly the bytes it was read from.
     #[test]
     fn an_unedited_package_rebuilds_to_its_own_bytes() {
@@ -1253,15 +1371,26 @@ mod tests {
         assert!(matches!(first_value(&reopened, "Tag"), PropValue::Name(name) if name.as_str() == "Comet"));
     }
 
-    /// The rebuild refuses what it cannot write back: an orphaned document, a
-    /// reference past the import map, and a value of the wrong type for its
-    /// slot. Each says which package and why.
+    /// The rebuild refuses what it cannot write back: a reference past the
+    /// import map, and a value of the wrong type for its slot. An orphaned
+    /// document is refused a write into a container, but still rebuilds, so
+    /// it can be extracted as its banner promises. Each says which package
+    /// and why.
     #[test]
-    fn a_rebuild_refuses_orphans_bad_references_and_mistyped_values() {
+    fn a_rebuild_refuses_bad_references_and_mistyped_values_and_a_write_refuses_orphans() {
         let install = SyntheticInstall::new();
         let mut document = install.document(THING);
         document.orphaned = true;
-        let error = rebuild_chimp_document(&install.world, &document).unwrap_err();
+        set_first_value(&mut document, "Count", PropValue::Int(42));
+        let (bytes, _) = rebuild_chimp_document(&install.world, &document).expect("an orphan still rebuilds");
+        let (_, _, exports) = decode_chimp_exports(&install.world, &document.provider, &bytes).expect("decodes");
+        assert!(matches!(
+            exports[0].decoded.as_ref().ok().and_then(|export| export.properties()).and_then(|block| {
+                block.entries.iter().find(|entry| &*entry.name == "Count").map(|entry| entry.value.clone())
+            }),
+            Some(PropValue::Int(42))
+        ));
+        let error = refuse_orphaned_write(&document).unwrap_err();
         assert!(
             error.starts_with(
                 "/Game/Test/Thing is no longer in the mounted containers, so it cannot be written back."

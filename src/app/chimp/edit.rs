@@ -32,8 +32,9 @@ pub(in crate::app) enum ChimpHeaderCommit {
 }
 
 /// What a journal snapshots for a Chimp document: the package as a save would
-/// rebuild it. A document that cannot be rebuilt — orphaned, or holding a
-/// header that does not validate — records no step.
+/// rebuild it. A document that cannot be rebuilt — holding a header or a
+/// value that does not validate — records no step. An orphaned one rebuilds
+/// like any other, so its edits can still be undone.
 struct ChimpJournalSource<'a> {
     world: &'a World,
     document: &'a ChimpDocument,
@@ -105,6 +106,10 @@ pub(super) fn apply_chimp_edit(
     edit: ChimpEdit,
     now: f64,
 ) -> bool {
+    let edited_export = match &edit {
+        ChimpEdit::Properties { export, .. } => Some(*export),
+        ChimpEdit::Header(_) => None,
+    };
     match edit {
         ChimpEdit::Properties {
             export,
@@ -119,6 +124,7 @@ pub(super) fn apply_chimp_edit(
                 journal.begin_edit(source, &format!("Edit {object}"));
             });
             document.exports[export].decoded = Ok(decoded);
+            document.edited_exports.insert(export);
             document.header.name_map = name_map;
         }
         ChimpEdit::Header(commit) => {
@@ -163,6 +169,14 @@ pub(super) fn apply_chimp_edit(
         }
     }
     note_chimp_change(document, pane, now);
+    // The pane's property draft is what was just applied, so it stays
+    // current at the new count. Left at the old one, the next frame took a
+    // fresh deep copy of the export and name map, every frame of a drag.
+    if let Some(export) = edited_export
+        && let Some(draft) = pane.property_draft.as_mut().filter(|draft| draft.export == export)
+    {
+        draft.edits = document.edits;
+    }
     refresh_chimp_header_usage(document, pane);
     true
 }
@@ -304,6 +318,27 @@ mod tests {
             file_version_ue4: versioning.package_file_version.file_version_ue4,
             file_version_ue5: versioning.package_file_version.file_version_ue5,
         }
+    }
+
+    /// The draft a property edit came from stays current after the edit, so
+    /// the next frame does not take a fresh copy of the export.
+    #[test]
+    fn a_property_edit_keeps_its_draft_current() {
+        let install = SyntheticInstall::new();
+        let world = install.world.clone();
+        let (mut document, mut pane) = open(&install);
+        let edit = count_edit(&document, 42);
+        let ChimpEdit::Properties { export, decoded, name_map } = &edit else {
+            panic!("a property edit");
+        };
+        pane.property_draft = Some(ChimpPropertyDraft {
+            export: *export,
+            edits: document.edits,
+            decoded: decoded.clone(),
+            name_map: name_map.clone(),
+        });
+        assert!(apply_chimp_edit(&world, &mut document, &mut pane, edit, 1.0));
+        assert_eq!(pane.property_draft.as_ref().map(|draft| draft.edits), Some(document.edits));
     }
 
     /// An undo decodes the package as it was before the edit, and redo the one

@@ -109,6 +109,7 @@ pub(super) fn rename_fixture() -> ChimpDocument {
         checkpoint_due: None,
         edits: 0,
         journal: Default::default(),
+        edited_exports: Default::default(),
     }
 }
 
@@ -250,7 +251,7 @@ fn synthetic_thing_block(usmap: &Usmap, tag: FName) -> PropertyBlock {
         PropValue::Set(vec![PropValue::Int(4), PropValue::Int(5)]),
         PropValue::Int(9),
         PropValue::Int(enum_values[1].0 as i64),
-        PropValue::Object(import_package_index(0)),
+        PropValue::Object(blam_tags::iostore::package::imports::import_package_index(0)),
         PropValue::Struct(inner),
     ];
     let mut entries: Vec<_> = values
@@ -518,6 +519,8 @@ pub(super) fn first_value<'a>(document: &'a ChimpDocument, property: &str) -> &'
 /// Set `property` of `document`'s first export in place, the way the
 /// property editor mutates it.
 pub(super) fn set_first_value(document: &mut ChimpDocument, property: &str, value: PropValue) {
+    // As a property edit does, so a rebuild validates it.
+    document.edited_exports.insert(0);
     let block = document.exports[0]
         .decoded
         .as_mut()

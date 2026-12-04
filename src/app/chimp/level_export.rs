@@ -76,11 +76,7 @@ fn decode_mesh_raw(
         MeshDetail::Nanite => {
             // Nanite geometry is streamed from the package's bulk data, so the
             // decoder needs it alongside the package itself.
-            let archive = &world.archives()[document.provider.container];
-            let bulk = archive
-                .chunk_index_for(&document.provider.entry_path)
-                .ok()
-                .and_then(|chunk| archive.read_bulk_for(chunk, 0).ok());
+            let bulk = super::read_chimp_bulk(world, &document.provider, 0).ok();
             StaticMesh::from_package_preferring_nanite(
                 &document.bytes,
                 header_size,
@@ -99,21 +95,38 @@ fn decode_mesh_raw(
 /// Widening an `f32` before printing it is not free: `0.8423903` becomes
 /// `0.8423902988433838`, the double expansion of a number that only ever had
 /// single precision. Vertex data stays `f32` so it prints as what it is.
-fn number_f32(value: f32) -> String {
-    if !value.is_finite() || value == 0.0 {
-        return "0".to_owned();
-    }
-    format!("{value}")
+fn number_f32(value: f32) -> UsdNum<f32> {
+    UsdNum(value)
 }
 
-fn number(value: f64) -> String {
-    if !value.is_finite() {
-        return "0".to_owned();
+fn number(value: f64) -> UsdNum<f64> {
+    UsdNum(value)
+}
+
+/// A number as USD text, written straight into the output: a level at
+/// Nanite detail is hundreds of millions of floats, and a `String` for each
+/// was as many allocations. Non-finite values and zero (including `-0`)
+/// write as `0`.
+struct UsdNum<T>(T);
+
+impl std::fmt::Display for UsdNum<f32> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.0.is_finite() || self.0 == 0.0 {
+            f.write_str("0")
+        } else {
+            write!(f, "{}", self.0)
+        }
     }
-    if value == 0.0 {
-        return "0".to_owned();
+}
+
+impl std::fmt::Display for UsdNum<f64> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.0.is_finite() || self.0 == 0.0 {
+            f.write_str("0")
+        } else {
+            write!(f, "{}", self.0)
+        }
     }
-    format!("{value}")
 }
 
 // The single-file USD writer, superseded by the segmented and Blender
@@ -943,6 +956,15 @@ pub(in crate::app) fn scene_to_usd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usd_numbers_write_as_before_without_a_string_each() {
+        assert_eq!(number_f32(0.8423903).to_string(), "0.8423903");
+        assert_eq!(number_f32(-0.0).to_string(), "0");
+        assert_eq!(number_f32(f32::NAN).to_string(), "0");
+        assert_eq!(number(f64::INFINITY).to_string(), "0");
+        assert_eq!(number(-2.5).to_string(), "-2.5");
+    }
     use crate::app::chimp::level::MeshPlacement;
     use super::super::level::read_cell_into;
     use super::super::level::{IDENTITY, compose};

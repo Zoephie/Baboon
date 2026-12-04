@@ -218,6 +218,10 @@ impl Baboon {
             return false;
         }
         let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
+            // Said, not only refused: a close waiting on this save shows the
+            // status as its reason, and would otherwise show whatever was last
+            // there.
+            self.model.status = "Chimp is not mounted, so its packages cannot be saved".to_owned();
             return false;
         };
         let world = world.clone();
@@ -366,7 +370,13 @@ impl Baboon {
             if document.edits != write.edits {
                 continue;
             }
-            if reread_payloads && let Ok(payloads) = read_payloads(&document.header, &write.bytes) {
+            // The writer patched a copy of the header with the new header size
+            // and export offsets; the document's own still has the old ones.
+            // Splitting the new bytes with it cut the payloads in the wrong
+            // places whenever an edit changed a size, so the header comes
+            // from the written bytes along with the payloads.
+            if reread_payloads && let Ok((header, payloads)) = chimp_written_header_and_payloads(&write.bytes) {
+                document.header = header;
                 document.payloads = payloads;
             }
             clean.push(write.package.clone());
@@ -375,6 +385,8 @@ impl Baboon {
         for package in &clean {
             if let Some(document) = self.model.kits[kit_index].chimp.documents.get_mut(package) {
                 document.dirty = false;
+                // Validated by the rebuild the save wrote.
+                document.edited_exports.clear();
             }
         }
         Ok(())
@@ -566,6 +578,14 @@ pub(super) struct ChimpRebuilt {
 }
 
 /// What a finished save reports back about one package.
+/// A written package's header and export payloads, read back from its bytes.
+fn chimp_written_header_and_payloads(bytes: &[u8]) -> Result<(FZenPackageHeader, Vec<Vec<u8>>), String> {
+    let header = FZenPackageHeader::deserialize(&mut Cursor::new(bytes), None, CE_TOC_VERSION, CE_HEADER_VERSION, None)
+        .map_err(|error| format!("{error:#}"))?;
+    let payloads = read_payloads(&header, bytes).map_err(|error| format!("{error:#}"))?;
+    Ok((header, payloads))
+}
+
 pub(in crate::app) struct ChimpWritten {
     package: String,
     bytes: Vec<u8>,
@@ -771,6 +791,36 @@ impl Dialog for ChimpDiscardPrompt {
     }
 }
 
+/// The packages a mounted mod container at `output` provides that are not
+/// among `keeping`, sorted. Exporting over it writes only the packages that
+/// are modified now, so these are the ones the replacement drops.
+fn chimp_mod_packages_dropped(world: &World, output: &Path, keeping: &[String]) -> Vec<String> {
+    let output = crate::core::tag_key::key_identity(&output.to_string_lossy());
+    let Some(container) = world
+        .containers()
+        .iter()
+        .position(|container| crate::core::tag_key::key_identity(&container.path.to_string_lossy()) == output)
+    else {
+        return Vec::new();
+    };
+    let mut dropped: Vec<String> = world
+        .packages()
+        .iter()
+        .filter(|package| package.providers.iter().any(|provider| provider.container == container))
+        .filter(|package| !keeping.contains(&package.name))
+        .map(|package| package.name.clone())
+        .collect();
+    dropped.sort();
+    dropped
+}
+
+/// The save window's egui id. Each workspace has its own dialog, so each
+/// needs its own window: with one id, two open dialogs were one area whose
+/// name boxes shared focus and whose buttons could act for the other kit.
+fn chimp_save_window_id(kit: KitId) -> egui::Id {
+    egui::Id::unique(("chimp_save_changes", kit.0))
+}
+
 impl Dialog for ChimpSaveDialog {
     /// One per workspace. With one for the whole app, a second workspace's
     /// Ctrl+S replaced the first's dialog, and with it the close the first
@@ -818,7 +868,7 @@ impl Dialog for ChimpSaveDialog {
             dialog.overwrite_acknowledged = false;
         }
         egui::Window::new("Save Chimp changes")
-            .id(egui::Id::unique("chimp_save_changes"))
+            .id(chimp_save_window_id(kit))
             .collapsible(false)
             .resizable(true)
             .default_width(window_width(ctx, 620.0))
@@ -905,6 +955,28 @@ impl Dialog for ChimpSaveDialog {
                                 chimp_error_text(),
                                 format!("This will replace: {}", existing.join(", ")),
                             );
+                            // The new container holds only what is modified
+                            // now, so whatever else the old one held is gone.
+                            if let ChimpMount::Ready(world) = &model.kits[kit_index].chimp.mount {
+                                let dropped = chimp_mod_packages_dropped(
+                                    world,
+                                    &dialog.folder.join(format!("{stem}.utoc")),
+                                    &dirty_packages,
+                                );
+                                if !dropped.is_empty() {
+                                    let shown: Vec<&str> = dropped.iter().take(5).map(String::as_str).collect();
+                                    let more = dropped.len().saturating_sub(shown.len());
+                                    ui.colored_label(
+                                        chimp_error_text(),
+                                        format!(
+                                            "It also holds {} package(s) not modified now, which it will no longer carry: {}{}",
+                                            dropped.len(),
+                                            shown.join(", "),
+                                            if more > 0 { format!(", and {more} more") } else { String::new() }
+                                        ),
+                                    );
+                                }
+                            }
                             ui.baboon_checkbox(
                                 &mut dialog.overwrite_acknowledged,
                                 "Replace the existing mod container",
@@ -1252,6 +1324,11 @@ mod tests {
         assert_eq!(world.package(THING).unwrap().providers.len(), 2);
         assert_eq!(count(&load_chimp_document(&world, THING).unwrap()), 42);
         assert_eq!(count(&install.document(THING)), 7, "the game is untouched");
+        // A second export over this mod, of some other package, would drop
+        // the one it holds now; one that saves it again drops nothing.
+        let mounted_mod = layered.join("ChimpMod_P.utoc");
+        assert_eq!(chimp_mod_packages_dropped(&world, &mounted_mod, &[]), [THING]);
+        assert!(chimp_mod_packages_dropped(&world, &mounted_mod, &[THING.to_owned()]).is_empty());
         drop(world);
         let _ = fs::remove_dir_all(&layered);
         let _ = fs::remove_dir_all(&staging);
@@ -1559,6 +1636,47 @@ mod tests {
         assert!(app.dialogs.any::<ChimpSaveDialog>(|dialog| dialog.kit == first), "the other is untouched");
         assert!(!app.dialogs.any::<ChimpSaveDialog>(|dialog| dialog.kit == second));
     }
+
+    /// A save that changed a payload's size settles the document on the
+    /// payloads the written bytes hold, split with the written header rather
+    /// than the one from before the save.
+    #[test]
+    fn a_settled_save_splits_the_written_bytes_with_their_own_header() {
+        use blam_tags::iostore::object::value::FStr;
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[THING]);
+        let world = install.world.clone();
+        let document = app.model.kits[0].chimp.documents.get_mut(THING).unwrap();
+        document
+            .exports[0]
+            .decoded
+            .as_mut()
+            .expect("decoded")
+            .properties_mut()
+            .expect("reflected")
+            .entries
+            .iter_mut()
+            .find(|entry| &*entry.name == "Label")
+            .expect("Label is present")
+            .value = PropValue::Str(FStr::new("A label a good deal longer than the one it replaces", false));
+        let (bytes, _) = rebuild_chimp_document(&world, document).expect("rebuilds");
+        let edits = document.edits;
+        let (_, expected) = chimp_written_header_and_payloads(&bytes).expect("reads back");
+        app.settle_chimp_written(0, &[ChimpWritten { package: THING.to_owned(), bytes, edits }], true)
+            .expect("settles");
+        let document = &app.model.kits[0].chimp.documents[THING];
+        assert_eq!(document.payloads, expected);
+        assert!(!document.dirty);
+    }
+
+    #[test]
+    fn two_workspaces_save_dialogs_draw_as_separate_windows() {
+        let mut app = Baboon::for_test();
+        app.add_kit();
+        let (first, second) = (app.model.kits[0].id, app.model.kits[1].id);
+        assert_ne!(chimp_save_window_id(first), chimp_save_window_id(second));
+        assert_eq!(chimp_save_window_id(first), chimp_save_window_id(first));
+    }
 }
 
 impl Model {
@@ -1590,6 +1708,7 @@ impl Model {
             .iter()
             .filter(|(_, document)| document.dirty)
         {
+            refuse_orphaned_write(document)?;
             let (bytes, store) = rebuild_chimp_document(world, document)?;
             rebuilt.push(ChimpRebuilt {
                 package: package.clone(),

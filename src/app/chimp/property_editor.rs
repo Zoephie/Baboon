@@ -130,13 +130,14 @@ fn draw_chimp_property_block(
         .then(|| blam_tags::iostore::object::block::flattened_schema(class, usmap).ok())
         .flatten();
     if let Some(schema) = &schema {
+        // Only the set difference each frame. Whether each slot has a default
+        // to add is worked out when the menu is open: building every omitted
+        // slot's default value, every frame, for every block drawn, was most
+        // of what this cost.
         let omitted: Vec<(&str, u8, &PropertyType)> = schema
             .iter()
             .enumerate()
-            .filter(|(index, (property, _, _))| {
-                !existing.contains(&(*index as u32))
-                    && default_value_for_type_in_with(&property.ty, usmap, false, types.resolver).is_ok()
-            })
+            .filter(|(index, _)| !existing.contains(&(*index as u32)))
             .map(|(_, (property, array_index, _))| {
                 (property.name.as_str(), *array_index, &property.ty)
             })
@@ -157,8 +158,13 @@ fn draw_chimp_property_block(
                             } else {
                                 format!("{name}[{array_index}]")
                             };
-                            if ui.button(label).on_hover_text(format!("{ty:?}")).clicked()
-                                && let Ok(value) = default_value_for_type_in_with(ty, usmap, false, types.resolver)
+                            let default = default_value_for_type_in_with(ty, usmap, false, types.resolver);
+                            let hover = match &default {
+                                Ok(_) => format!("{ty:?}"),
+                                Err(error) => format!("{ty:?}\nNo default value to add: {error}"),
+                            };
+                            if ui.add_enabled(default.is_ok(), egui::Button::new(label)).on_hover_text(&hover).on_disabled_hover_text(&hover).clicked()
+                                && let Ok(value) = default
                                 && set_property_slot_with(block, class, name, array_index, value, usmap, types.resolver)
                                     .is_ok()
                             {
@@ -297,7 +303,7 @@ fn draw_chimp_value(
     match value {
         PropValue::Bool(value) => ui.baboon_checkbox(value, "").changed(),
         PropValue::Int(value) => draw_chimp_integer(ui, value, declared, types),
-        PropValue::Float(value) => ui.add(egui::DragValue::new(value).speed(0.01)).changed(),
+        PropValue::Float(value) => drag_chimp_float(ui, value, ""),
         PropValue::Str(value) => {
             let mut text = value.to_string();
             let changed = ui
@@ -757,7 +763,9 @@ fn draw_chimp_sequence(
     // integer it is at the top of a block, and a default built for the top was
     // one the writer refuses.
     let default = inner_type.and_then(|ty| default_value_for_type_in_with(ty, usmap, true, types.resolver).ok());
-    let before = values.clone();
+    // Kept only for a set, which may have to put an edit back. An array
+    // allows duplicates, and copying it every frame was copying for nothing.
+    let before = (!allow_duplicates).then(|| values.clone());
     let mut changed = draw_chimp_list(ui, id, label, values, default, |ui, index, value| {
         draw_chimp_value(
             ui,
@@ -771,7 +779,7 @@ fn draw_chimp_sequence(
     });
     // Only an edit can introduce a duplicate, so the quadratic scan runs on
     // the frame something changed rather than every frame.
-    if changed && !allow_duplicates {
+    if changed && let Some(before) = before {
         let mut duplicate = false;
         for left in 0..values.len() {
             duplicate |= values[left + 1..]
@@ -874,17 +882,30 @@ fn draw_chimp_multicast_delegate(
     )
 }
 
+/// A float's drag box, or for a NaN or an infinity, its value as text and a
+/// button to set it. A `DragValue` clamps a NaN to an infinity every time it
+/// is drawn and reports that as an edit, so just viewing such a value used to
+/// rewrite it and mark the package modified.
+fn drag_chimp_float<T: egui::emath::Numeric>(ui: &mut Ui, value: &mut T, prefix: &str) -> bool {
+    if !value.to_f64().is_finite() {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{prefix}{}", value.to_f64())).monospace());
+            if ui.small_button("Set to 0").clicked() {
+                *value = T::from_f64(0.0);
+                changed = true;
+            }
+        });
+        return changed;
+    }
+    ui.add(egui::DragValue::new(value).speed(0.01).prefix(prefix)).changed()
+}
+
 fn draw_chimp_f64_values(ui: &mut Ui, values: &mut [f64]) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         for (index, value) in values.iter_mut().enumerate() {
-            changed |= ui
-                .add(
-                    egui::DragValue::new(value)
-                        .speed(0.01)
-                        .prefix(format!("{index}: ")),
-                )
-                .changed();
+            changed |= drag_chimp_float(ui, value, &format!("{index}: "));
         }
     });
     changed
@@ -894,13 +915,7 @@ fn draw_chimp_f32_values(ui: &mut Ui, values: &mut [f32]) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         for (index, value) in values.iter_mut().enumerate() {
-            changed |= ui
-                .add(
-                    egui::DragValue::new(value)
-                        .speed(0.01)
-                        .prefix(format!("{index}: ")),
-                )
-                .changed();
+            changed |= drag_chimp_float(ui, value, &format!("{index}: "));
         }
     });
     changed
@@ -1060,7 +1075,7 @@ fn draw_chimp_native(ui: &mut Ui, id: egui::Id, value: &mut NativeStruct) -> boo
                             ui.add(egui::DragValue::new(value)).changed()
                         }
                         PerPlatformValue::Float(value) => {
-                            ui.add(egui::DragValue::new(value).speed(0.01)).changed()
+                            drag_chimp_float(ui, value, "")
                         }
                         PerPlatformValue::Bool(value) => ui.baboon_checkbox(value, "Value").changed(),
                         PerPlatformValue::FrameRate(numerator, denominator) => {
@@ -1093,7 +1108,7 @@ fn draw_chimp_optional_f32(ui: &mut Ui, label: &str, value: &mut Option<f32>) ->
         *value = None;
     }
     if let Some(value) = value {
-        changed |= ui.add(egui::DragValue::new(value).speed(0.01)).changed();
+        changed |= drag_chimp_float(ui, value, "");
     }
     changed
 }
@@ -1166,15 +1181,53 @@ fn draw_chimp_tree_node(ui: &mut Ui, value: &mut chimp_hw::TreeNode) -> bool {
     changed
 }
 
+/// A value that decides how the fields after it are read, shown rather than
+/// edited. The writer writes such a byte as given and the fields as they
+/// are, so changing it alone wrote a package that reads back as something
+/// else, or not at all.
+fn draw_chimp_discriminant(ui: &mut Ui, label: &str, value: impl std::fmt::Display) {
+    ui.label(format!("{label}: {value}"))
+        .on_hover_text("Decides the shape of the fields below, so it is kept as it was read.");
+}
+
+/// How many counts a shader value of `dimension` carries: Scalar 0,
+/// Vector 1, Matrix 2, as the reader reads them.
+fn shader_dimension_counts(dimension: u8) -> usize {
+    match dimension {
+        1 => 1,
+        2 => 2,
+        _ => 0,
+    }
+}
+
+/// The `EMovieSceneTimeWarpType` that carries an object reference.
+const TIME_WARP_CUSTOM_KIND: u8 = 1;
+
+/// The struct kind of a shader value type: the one whose body is a struct.
+const SHADER_STRUCT_KIND: u8 = 4;
+
 fn draw_chimp_shader_value(
     ui: &mut Ui,
     id: egui::Id,
     value: &mut chimp_hw::ShaderValueType,
     names: &mut blam_tags::iostore::package::name_map::FNameMap,
 ) -> bool {
-    let mut changed = ui
-        .add(egui::DragValue::new(&mut value.kind).prefix("Kind: "))
-        .changed();
+    // The struct kind picks a struct body and every other kind a dimension
+    // body, so a struct stays a struct and nothing else may become one.
+    let mut changed = match value.body {
+        chimp_hw::ShaderValueTypeBody::Struct { .. } => {
+            draw_chimp_discriminant(ui, "Kind", value.kind);
+            false
+        }
+        chimp_hw::ShaderValueTypeBody::Dimension { .. } => {
+            let before = value.kind;
+            let edited = ui.add(egui::DragValue::new(&mut value.kind).prefix("Kind: ")).changed();
+            if value.kind == SHADER_STRUCT_KIND {
+                value.kind = before;
+            }
+            edited && value.kind != before
+        }
+    };
     changed |= ui
         .baboon_checkbox(&mut value.is_dynamic_array, "Dynamic array")
         .changed();
@@ -1196,17 +1249,20 @@ fn draw_chimp_shader_value(
             );
         }
         chimp_hw::ShaderValueTypeBody::Dimension { dimension, counts } => {
-            changed |= ui
-                .add(egui::DragValue::new(dimension).prefix("Dimension: "))
-                .changed();
-            changed |= draw_chimp_list(
-                ui,
-                id.with("counts"),
-                "Counts",
-                counts,
-                Some(0),
-                |ui, _, value| ui.add(egui::DragValue::new(value)).changed(),
-            );
+            // The dimension says how many counts are read back, so changing
+            // it resizes them, and they are not added or removed on their own.
+            // Kept to Scalar, Vector and Matrix once edited; not clamped by
+            // the widget, which would rewrite an unusual read value on view.
+            if ui.add(egui::DragValue::new(dimension).prefix("Dimension: ")).changed() {
+                *dimension = (*dimension).min(2);
+                counts.resize(shader_dimension_counts(*dimension), 0);
+                changed = true;
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (index, count) in counts.iter_mut().enumerate() {
+                    changed |= ui.add(egui::DragValue::new(count).prefix(format!("{index}: "))).changed();
+                }
+            });
         }
     }
     changed
@@ -1224,10 +1280,10 @@ fn draw_chimp_text_argument(
             ui.add(egui::DragValue::new(value)).changed()
         }
         chimp_hw::TextFormatArgument::Float(value) => {
-            ui.add(egui::DragValue::new(value).speed(0.01)).changed()
+            drag_chimp_float(ui, value, "")
         }
         chimp_hw::TextFormatArgument::Double(value) => {
-            ui.add(egui::DragValue::new(value).speed(0.01)).changed()
+            drag_chimp_float(ui, value, "")
         }
         chimp_hw::TextFormatArgument::Text(value) => {
             draw_chimp_text(ui, id.with("text"), value, names)
@@ -1290,9 +1346,7 @@ fn draw_chimp_text(
             source_fmt,
             arguments,
         } => {
-            changed |= ui
-                .add(egui::DragValue::new(kind).prefix("Kind: "))
-                .changed();
+            draw_chimp_discriminant(ui, "Kind", *kind);
             changed |= draw_chimp_text(ui, id.with("source"), source_fmt, names);
             changed |= draw_chimp_list(
                 ui,
@@ -1314,9 +1368,7 @@ fn draw_chimp_text(
             options,
             target_culture,
         } => {
-            changed |= ui
-                .add(egui::DragValue::new(kind).prefix("Kind: "))
-                .changed();
+            draw_chimp_discriminant(ui, "Kind", *kind);
             if let Some(currency) = currency_code {
                 changed |= draw_chimp_fstr(ui, "Currency", currency);
             }
@@ -1353,9 +1405,7 @@ fn draw_chimp_text(
             time_zone,
             target_culture,
         } => {
-            changed |= ui
-                .add(egui::DragValue::new(kind).prefix("Kind: "))
-                .changed();
+            draw_chimp_discriminant(ui, "Kind", *kind);
             changed |= ui
                 .add(egui::DragValue::new(source_date_time).prefix("Ticks: "))
                 .changed();
@@ -1409,7 +1459,7 @@ fn draw_chimp_sampler(
         "Probabilities",
         &mut value.prob,
         Some(0.0),
-        |ui, _, value| ui.add(egui::DragValue::new(value).speed(0.01)).changed(),
+        |ui, _, value| drag_chimp_float(ui, value, ""),
     );
     changed |= draw_chimp_list(
         ui,
@@ -1670,17 +1720,33 @@ fn draw_chimp_hand_written(
                 }
                 chimp_hw::HandWritten::TimeWarpVariant(value) => match value {
                     chimp_hw::TimeWarpVariant::Literal(value) => {
-                        ui.add(egui::DragValue::new(value).speed(0.01)).changed()
+                        drag_chimp_float(ui, value, "")
                     }
                     chimp_hw::TimeWarpVariant::Typed {
                         kind,
                         object,
                         payload,
                     } => {
-                        let mut inner = ui
-                            .add(egui::DragValue::new(kind).prefix("Kind: "))
-                            .changed();
-                        inner |= draw_chimp_optional_i32(ui, "Object", object);
+                        // The kind picks what follows: an object for kind 1, a
+                        // payload struct chosen by kind from 2 up. So it is
+                        // shown, and the object is offered only where it is
+                        // read, and only to be set, never taken away.
+                        draw_chimp_discriminant(ui, "Kind", *kind);
+                        let mut inner = false;
+                        if *kind == TIME_WARP_CUSTOM_KIND {
+                            match object {
+                                Some(object) => {
+                                    inner |= ui.add(egui::DragValue::new(object).prefix("Object ")).changed();
+                                }
+                                None => {
+                                    let mut present = false;
+                                    if ui.baboon_checkbox(&mut present, "Object").changed() && present {
+                                        *object = Some(0);
+                                        inner = true;
+                                    }
+                                }
+                            }
+                        }
                         if let Some(payload) = payload {
                             inner |=
                                 draw_chimp_property_block(ui, payload, "", names, types, depth + 1);
@@ -1717,13 +1783,7 @@ fn draw_chimp_hand_written(
                         "{} value bytes · preserved",
                         value.values.data.len()
                     ));
-                    inner |= ui
-                        .add(
-                            egui::DragValue::new(&mut value.default_value)
-                                .speed(0.01)
-                                .prefix("Default: "),
-                        )
-                        .changed();
+                    inner |= drag_chimp_float(ui, &mut value.default_value, "Default: ");
                     inner |= ui
                         .baboon_checkbox(&mut value.has_default_value, "Has default")
                         .changed();
@@ -1900,9 +1960,13 @@ fn draw_chimp_hand_written(
                     inner
                 }
                 chimp_hw::HandWritten::InstancedPropertyBag(value) => {
-                    let mut inner = ui
-                        .add(egui::DragValue::new(&mut value.serial_size).prefix("Serial size: "))
-                        .changed();
+                    // Shown, not edited: the writer derives it from the values
+                    // below, which is the only size the reader accepts.
+                    ui.label(
+                        RichText::new(format!("Serial size: {} (as read; written from the values)", value.serial_size))
+                            .color(subtle_dark()),
+                    );
+                    let mut inner = false;
                     if let Some(descriptors) = &mut value.descriptors {
                         let default_descriptor = chimp_hw::PropertyBagDesc {
                             value_type_object: 0,
@@ -2727,17 +2791,19 @@ mod tests {
         };
         assert!(tree.nodes.is_empty());
 
+        // A matrix carries two counts, which edit in place but are not added
+        // or removed apart from the dimension that decides how many are read.
         let mut lone = open(H::ShaderValueType(chimp_hw::ShaderValueType {
             kind: 1,
             is_dynamic_array: false,
             body: chimp_hw::ShaderValueTypeBody::Dimension {
                 dimension: 2,
-                counts: vec![3],
+                counts: vec![3, 4],
             },
         }));
         assert!(lone.click("Dynamic array"));
-        lone.click("Counts (1)");
-        assert!(lone.click("Duplicate"));
+        assert!(lone.shows("1: 4"));
+        assert!(!lone.shows("Counts ("));
         let PropValue::HandWritten(H::ShaderValueType(shader)) = &lone.value else {
             unreachable!()
         };
@@ -2746,8 +2812,13 @@ mod tests {
             shader.body,
             chimp_hw::ShaderValueTypeBody::Dimension {
                 dimension: 2,
-                counts: vec![3, 3]
+                counts: vec![3, 4]
             }
+        );
+        assert_eq!(
+            [0, 1, 2, 3].map(shader_dimension_counts),
+            [0, 1, 2, 0],
+            "as many counts as the reader reads for each dimension"
         );
 
         let mut lone = open(H::TimeWarpVariant(chimp_hw::TimeWarpVariant::Typed {
@@ -2764,6 +2835,15 @@ mod tests {
             unreachable!()
         };
         assert_eq!(*object, Some(0));
+
+        // Any other kind reads no object, so none is offered.
+        let lone = open(H::TimeWarpVariant(chimp_hw::TimeWarpVariant::Typed {
+            kind: 2,
+            object: None,
+            payload: None,
+        }));
+        assert!(!lone.shows("Object"));
+        assert!(lone.shows("Kind: 2"));
 
         let node = chimp_hw::TreeNode {
             range_lower_kind: 0,
@@ -2795,6 +2875,22 @@ mod tests {
                 capacity: 0
             }]
         );
+    }
+
+    /// Drawing a NaN float is not editing it: the value stays NaN, nothing
+    /// reports a change, and only the explicit button replaces it.
+    #[test]
+    fn drawing_a_nan_float_does_not_edit_it() {
+        let mut lone = Lone::new(PropValue::Float(f64::NAN));
+        for _ in 0..3 {
+            assert!(!lone.act(|frames, draw| {
+                frames.frame(Vec::new(), draw);
+            }));
+        }
+        assert!(matches!(lone.value, PropValue::Float(value) if value.is_nan()));
+        assert!(lone.shows("NaN"));
+        assert!(lone.click("Set to 0"));
+        assert!(matches!(lone.value, PropValue::Float(value) if value == 0.0));
     }
 
     /// Native structs open under one header and edit their components.

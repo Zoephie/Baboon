@@ -20,7 +20,17 @@ pub(in crate::app) struct KeywordManager {
     adding: Option<String>,
     /// A field opened this frame takes the focus once.
     focus_field: bool,
+    /// Every keyword's count in the kit, for the keyword store snapshot and
+    /// tags root it was counted from. Asked per row, per frame, each count
+    /// walked the whole sidecar.
+    counts: Option<KitKeywordCounts>,
 }
+
+type KitKeywordCounts = (
+    std::sync::Arc<std::collections::BTreeMap<String, Vec<String>>>,
+    Option<std::path::PathBuf>,
+    std::sync::Arc<HashMap<String, usize>>,
+);
 
 impl KeywordManager {
     pub(in crate::app) fn new() -> Self {
@@ -40,6 +50,19 @@ impl Dialog for KeywordManager {
         let store = &cx.model.kits[cx.model.active].keywords;
         // Counts are this kit's: what its search finds.
         let root = cx.model.loaded_tags_root_for(cx.model.active);
+        let snapshot = store.snapshot();
+        let counts = match &self.counts {
+            Some((counted, counted_root, counts))
+                if std::sync::Arc::ptr_eq(counted, &snapshot) && *counted_root == root =>
+            {
+                std::sync::Arc::clone(counts)
+            }
+            _ => {
+                let counts = std::sync::Arc::new(store.counts_in_kit(root.as_deref()));
+                self.counts = Some((snapshot, root.clone(), std::sync::Arc::clone(&counts)));
+                counts
+            }
+        };
         let window_id = egui::Id::unique("keyword_manager");
         let drag_id = window_id.with("dragging");
         egui::Window::new("Manage Keywords")
@@ -70,7 +93,7 @@ impl Dialog for KeywordManager {
                         }
                         for (index, entry) in catalog.entries().iter().enumerate() {
                             let key = entry.key();
-                            let count = store.count_in_kit(&key, root.as_deref());
+                            let count = counts.get(&key.trim().to_ascii_lowercase()).copied().unwrap_or(0);
                             let row = keyword_row_frame(ui).show(ui, |ui| {
                                 ui.set_min_height(ROW_HEIGHT - 12.0);
                                 ui.horizontal(|ui| {

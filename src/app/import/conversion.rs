@@ -202,8 +202,10 @@ impl CacheDestination {
         // route still has to land somewhere, and somewhere inside the folder
         // the user named is the only answer that keeps the run inside its own
         // destination.
-        let rest = name
-            .strip_prefix(strip)
+        // Segment-wise and in any letter case: the folder comes as the
+        // browser spells it, the name as the cache stores it, and a mismatch
+        // flattened every tag to its leaf, where same-named leaves collided.
+        let rest = tag_path::strip_folder_ignore_case(name, strip)
             .map(|rest| rest.trim_start_matches(tag_path::SEPARATOR))
             .filter(|rest| !rest.is_empty() && !strip.is_empty())
             .unwrap_or_else(|| tag_path::name(name));
@@ -521,11 +523,17 @@ pub(in crate::app) fn run_folder_conversion_job(
     let mut kit_roots = job.kit_roots.clone();
     kit_roots.insert(job.target_game.clone(), templates_root);
 
-    // Only the loose path can collide: two tags in one folder whose classes land
-    // on the same extension. A cache tag's destination is its own name plus its
-    // own class's extension, which no other tag in the cache shares.
+    // A loose run can collide (two tags in one folder whose classes land on
+    // the same extension), and so can a cache run into a picked folder: a tag
+    // that does not sit under the stripped folder lands as its bare leaf. A
+    // cache tag at its own path is its own name plus its class's extension,
+    // which no other tag in the cache shares.
     let mut destination_counts = HashMap::<String, usize>::new();
-    if matches!(job.scope, FolderConversionScope::LooseSubtree { .. }) {
+    if matches!(
+        job.scope,
+        FolderConversionScope::LooseSubtree { .. }
+            | FolderConversionScope::CacheSubtree { destination: CacheDestination::Folder { .. }, .. }
+    ) {
         for entry in &entries {
             let landed = landing_group_for(
                 entry,
@@ -954,14 +962,10 @@ fn discover_outside_references(
             continue;
         }
         // Already in the kit, from an earlier run or from the kit's own tags.
+        // Looked for at its own path, which is where the run that brings
+        // these writes them, not where this run's picked folder put its tags.
         let landed = landing_group_for(entry, source_groups, job, definitions_root, landing);
-        let existing = target_destination_for_entry(
-            entry,
-            &job.scope,
-            Path::new(""),
-            destination_root,
-            landed,
-        );
+        let existing = own_path_destination(entry, destination_root, landed);
         if existing.as_ref().is_ok_and(|path| path.exists()) {
             continue;
         }
@@ -1121,6 +1125,28 @@ fn target_destination_for_entry(
         ) => destination.place(name),
         _ => return Err("Folder conversion cannot place this tag".to_owned()),
     };
+    destination_from_relative(relative, destination_root, landed)
+}
+
+/// Where a cache tag lands at its own path, as the run that brings outside
+/// references writes it whatever the first run's destination was.
+fn own_path_destination(
+    entry: &TagEntry,
+    destination_root: &Path,
+    landed: &Result<(u32, String), String>,
+) -> Result<PathBuf, String> {
+    let TagEntryLocation::Monolithic { name, .. } = &entry.location else {
+        return Err("Folder conversion cannot place this tag".to_owned());
+    };
+    destination_from_relative(CacheDestination::OwnPath.place(name), destination_root, landed)
+}
+
+/// `relative` under `destination_root`, with the landed group's extension.
+fn destination_from_relative(
+    relative: PathBuf,
+    destination_root: &Path,
+    landed: &Result<(u32, String), String>,
+) -> Result<PathBuf, String> {
     // The target game's own name for the group, which is its file extension.
     // The cross-game table answers for one game per FOURCC: Halo CE's `smet`
     // is a shader_transparent_meter, the table's a structure_meta.
@@ -1235,6 +1261,29 @@ mod tests {
         );
     }
 
+    /// An outside reference is looked for where the run that brings it will
+    /// write it, its own path, whatever folder the first run was given.
+    #[test]
+    fn an_outside_reference_is_looked_for_at_its_own_path() {
+        let entry = TagEntry {
+            key: r"cache:bitm:objects\sky\clouds".to_owned(),
+            display_path: r"objects\sky\clouds.bitmap".to_owned(),
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            group_name: Some("bitmap".to_owned()),
+            location: TagEntryLocation::Monolithic {
+                name: r"objects\sky\clouds".to_owned(),
+                group_tag: u32::from_be_bytes(*b"bitm"),
+            },
+        };
+        let landed = Ok((u32::from_be_bytes(*b"bitm"), "bitmap".to_owned()));
+        let destination_root = PathBuf::from("D:/HREK/tags");
+        let found = own_path_destination(&entry, &destination_root, &landed).expect("placed");
+        assert_eq!(
+            normalize_conversion_path(&found),
+            normalize_conversion_path(&destination_root.join("objects/sky/clouds.bitmap")),
+        );
+    }
+
     /// A cache tag lands at its own path, unless the user picked one.
     ///
     /// Its own path is what makes a folder import work at all: a reference
@@ -1322,6 +1371,17 @@ mod tests {
             })
             .expect("inside the folder that was picked"),
             expect("scratch/ar_diffuse.bitmap"),
+        );
+
+        // The folder as the browser spelled it, in another letter case than
+        // the cache's name: still stripped, so the shape below survives.
+        assert_eq!(
+            place(CacheDestination::Folder {
+                root: PathBuf::from("scratch"),
+                strip: r"Objects\Weapons".to_owned(),
+            })
+            .expect("the folder that was picked"),
+            expect("scratch/rifle/bitmaps/ar_diffuse.bitmap"),
         );
     }
 
@@ -1512,7 +1572,7 @@ mod tests {
         let mut references = Vec::new();
         collect_reference_values(reopened.root(), "", &mut references);
         assert!(references.iter().any(|reference| {
-            reference.group_tag == u32::from_be_bytes(*b"bitm")
+            reference.group_tag == u32::from_be_bytes(*b"effe")
                 && reference.tag_path == "objects\\test\\icon"
         }));
         assert!(
@@ -1651,8 +1711,10 @@ mod tests {
             .field_at_mut(reference.ordinal)
             .unwrap()
             .set(TagFieldData::TagReference(TagReferenceData {
+                // The weapon's first reference (`ready effect`) takes a sound
+                // or an effect; a converter drops a group the field refuses.
                 group_tag_and_name: Some((
-                    u32::from_be_bytes(*b"bitm"),
+                    u32::from_be_bytes(*b"effe"),
                     "objects\\test\\icon".to_owned(),
                 )),
             }))

@@ -160,11 +160,12 @@ impl ChimpFolderNode {
 #[derive(Default)]
 pub(in crate::app) struct ChimpState {
     pub(in crate::app) mount: ChimpMount,
-    /// The generation the mount in flight (or the one that produced the
-    /// mounted world) was started at. The world depends only on the Paks
-    /// folder, which a tag edit bumping the generation doesn't change; a new
-    /// source rebuilds this state, so a mount from the old one finds no
-    /// match.
+    /// The id of the mount in flight (or of the one that produced the
+    /// mounted world). The world depends only on the Paks folder, which a
+    /// tag edit bumping the generation doesn't change, so work for it is
+    /// matched by this id rather than the generation. Every mount gets a new
+    /// one, so a superseded mount at the same generation finds no match; a
+    /// new source rebuilds this state, so neither does one from the old.
     pub(in crate::app) mount_request: Option<u64>,
     pub(in crate::app) selected_package: Option<String>,
     pub(in crate::app) open_packages: Vec<String>,
@@ -224,6 +225,12 @@ pub(in crate::app) struct ChimpDocument {
     pub(super) edits: u64,
     /// Undo and redo, as rebuilt packages. See the `edit` module.
     pub(super) journal: EditJournal,
+    /// The exports a property edit has changed since the document was opened
+    /// or last saved. Only these are validated on a rebuild: the validator
+    /// refuses shapes the reader itself produces (a raw zero-masked value),
+    /// and one such export anywhere in an untouched part of the package
+    /// refused every save, extraction and undo step of the whole document.
+    pub(super) edited_exports: std::collections::BTreeSet<usize>,
 }
 
 /// One open package's pane: which tab and export it shows, the text and

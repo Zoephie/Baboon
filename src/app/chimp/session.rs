@@ -28,6 +28,12 @@ fn chimp_recovery_dir_name(root: &Path) -> String {
     format!("chimp-recovery-{key}")
 }
 
+/// A fresh id for a Chimp mount, never reused across kits or remounts.
+fn next_chimp_mount_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Baboon {
     pub(in crate::app) fn apply_chimp_usmap_path(
         &mut self,
@@ -154,7 +160,10 @@ impl Baboon {
         let root = root.clone();
         let usmap_path = self.model.prefs.chimp_usmap_path.clone();
         self.model.kits[kit_index].chimp.mount = ChimpMount::Loading;
-        self.model.kits[kit_index].chimp.mount_request = Some(stamp.generation);
+        // Its own id, not the generation: a USMAP change remounts at the same
+        // generation, and the superseded mount's answer was taken for this one.
+        let mount = next_chimp_mount_id();
+        self.model.kits[kit_index].chimp.mount_request = Some(mount);
         let tx = self.tx.clone();
         // A mount that panicked used to send nothing and stay `Loading`, which
         // refuses every container write for the session. Through
@@ -181,23 +190,26 @@ impl Baboon {
                     Err(error) => {
                         return WorkerMessage::ChimpMounted {
                             stamp,
+                            mount,
                             result: Err(error),
                         };
                     }
                 };
                 let _ = tx.send(WorkerMessage::ChimpMounted {
                     stamp,
+                    mount,
                     result: Ok(world.clone()),
                 });
                 mounted_sent.store(true, Ordering::SeqCst);
                 wake.request_repaint();
                 let index = index_chimp_package_types(&world);
-                WorkerMessage::ChimpTypesIndexed { stamp, index }
+                WorkerMessage::ChimpTypesIndexed { stamp, mount, index }
             },
             move |error| {
                 if mounted.load(Ordering::SeqCst) {
                     WorkerMessage::ChimpTypesIndexed {
                         stamp,
+                        mount,
                         index: ChimpTypeIndex {
                             package_types: Vec::new(),
                             type_counts: BTreeMap::new(),
@@ -207,6 +219,7 @@ impl Baboon {
                 } else {
                     WorkerMessage::ChimpMounted {
                         stamp,
+                        mount,
                         result: Err(format!("Mounting failed: {error}")),
                     }
                 }
@@ -214,29 +227,41 @@ impl Baboon {
         );
     }
 
-    /// The kit whose mount in flight `stamp` answers. Matched by the mount,
-    /// not by the generation: a tag created while Chimp started bumps that,
-    /// and the dropped world left the workspace "still mounting" -- refusing
-    /// container writes -- for good. A mount with no record is judged by the
-    /// generation, as before.
-    fn chimp_mount_answered(&self, stamp: KitStamp) -> Option<usize> {
+    /// The kit whose mount in flight `mount` answers. Matched by the mount's
+    /// id, not by the generation: a tag created while Chimp started bumps
+    /// that, and the dropped world left the workspace "still mounting" --
+    /// refusing container writes -- for good; and a remount (a USMAP change)
+    /// keeps it, so the superseded mount's answer was taken as current.
+    fn chimp_mount_answered(&self, stamp: KitStamp, mount: u64) -> Option<usize> {
         let index = self.model.resolve_kit(stamp.kit)?;
-        match self.model.kits[index].chimp.mount_request {
-            Some(request) => (request == stamp.generation).then_some(index),
-            None => self.model.resolve_stamp(stamp),
-        }
+        (self.model.kits[index].chimp.mount_request == Some(mount)).then_some(index)
+    }
+
+    /// The kit work started against the mounted world `mount` is for, while
+    /// that world is still the kit's. A new source or a remount gives the
+    /// state another mount id; a new tag, which moves the generation, does
+    /// not.
+    fn chimp_mount_current(&self, stamp: KitStamp, mount: Option<u64>) -> Option<usize> {
+        let index = self.model.resolve_kit(stamp.kit)?;
+        (self.model.kits[index].chimp.mount_request == mount).then_some(index)
     }
 
     pub(in crate::app) fn handle_chimp_mounted(
         &mut self,
         stamp: KitStamp,
+        mount: u64,
         result: Result<Arc<World>, String>,
         ctx: egui::Context,
     ) -> bool {
-        let Some(index) = self.chimp_mount_answered(stamp) else {
+        let Some(index) = self.chimp_mount_answered(stamp, mount) else {
             return true;
         };
-        self.views[self.model.kits[index].id].chimp.reset_filter();
+        // The archive and file picked in the browser index the old world's
+        // lists, which the new one may have shortened or reordered.
+        let view = &mut self.views[self.model.kits[index].id].chimp;
+        view.selected_archive = None;
+        view.selected_file = None;
+        view.reset_filter();
         match result {
             Ok(world) => {
                 let packages = world.packages().len();
@@ -349,10 +374,11 @@ impl Baboon {
     pub(in crate::app) fn handle_chimp_types_indexed(
         &mut self,
         stamp: KitStamp,
+        mount: u64,
         type_index: ChimpTypeIndex,
     ) -> bool {
         // Belongs to the mounted world, so it is matched the way the mount is.
-        let Some(index) = self.chimp_mount_answered(stamp) else {
+        let Some(index) = self.chimp_mount_answered(stamp, mount) else {
             return true;
         };
         let classified = type_index
@@ -622,13 +648,16 @@ impl Baboon {
         if self.chimp.chimp_writes.contains_key(&self.model.kits[kit_index].id) {
             return Err("A Chimp save is still running; discard once it finishes".to_owned());
         }
-        let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
-            return Err(
-                "Chimp is not mounted; the original package data is unavailable".to_owned(),
-            );
+        let world = match &self.model.kits[kit_index].chimp.mount {
+            ChimpMount::Ready(world) => Some(world.clone()),
+            _ => None,
         };
-        let world = world.clone();
         let mut restored = Vec::new();
+        // Documents the mounted world cannot give back: none is mounted, or a
+        // remount left the package in no container. Their edits are dropped
+        // with the document. Refusing instead held a close prompt open for
+        // good, since such a document cannot be saved either.
+        let mut dropped = Vec::new();
         for package in packages {
             let Some(document) = self.model.kits[kit_index].chimp.documents.get(package) else {
                 continue;
@@ -636,12 +665,16 @@ impl Baboon {
             if !document.dirty {
                 continue;
             }
+            let Some(world) = world.as_ref().filter(|_| !document.orphaned) else {
+                dropped.push(package.clone());
+                continue;
+            };
             let shown = self.views[self.model.kits[kit_index].id]
                 .chimp
                 .documents
                 .get(package)
                 .map(|pane| (pane.selected_export, pane.view));
-            let (replacement, mut pane) = load_chimp_document_with_pane(&world, package)
+            let (replacement, mut pane) = load_chimp_document_with_pane(world, package)
                 .map_err(|error| format!("Could not restore {package}: {error}"))?;
             if let Some((selected_export, view)) = shown {
                 pane.selected_export = selected_export.min(replacement.exports.len().saturating_sub(1));
@@ -651,9 +684,13 @@ impl Baboon {
         }
 
         self.clear_chimp_recovery_packages(kit_index, packages)?;
-        let restored_count = restored.len();
+        let restored_count = restored.len() + dropped.len();
         for (package, document, pane) in restored {
             self.insert_chimp_document(kit_index, package, document, pane);
+        }
+        for package in &dropped {
+            self.close_chimp_document_pane(kit_index, package);
+            self.remove_chimp_document(kit_index, package);
         }
         Ok(restored_count)
     }
@@ -684,17 +721,20 @@ impl Baboon {
             kit: self.model.kits[kit_index].id,
             generation: self.model.kits[kit_index].generation,
         };
+        let mount = self.model.kits[kit_index].chimp.mount_request;
         let panic_package = package.clone();
         spawn_worker(
             &self.tx,
             &ctx,
             move || WorkerMessage::ChimpPackageLoaded {
                 stamp,
+                mount,
                 result: load_chimp_document_with_pane(&world, &package),
                 package,
             },
             move |error| WorkerMessage::ChimpPackageLoaded {
                 stamp,
+                mount,
                 package: panic_package,
                 result: Err(error),
             },
@@ -727,6 +767,7 @@ impl Baboon {
             kit: self.model.kits[kit_index].id,
             generation: self.model.kits[kit_index].generation,
         };
+        let mount = self.model.kits[kit_index].chimp.mount_request;
         // A scan that panicked used to leave the document `Scanning` for good,
         // which also refuses a second scan.
         let panic_package = package.clone();
@@ -735,11 +776,13 @@ impl Baboon {
             &ctx,
             move || WorkerMessage::ChimpReferrersScanned {
                 stamp,
+                mount,
                 scan: Ok(scan_chimp_referrers(&world, &package)),
                 package,
             },
             move |error| WorkerMessage::ChimpReferrersScanned {
                 stamp,
+                mount,
                 package: panic_package,
                 scan: Err(format!("Searching for referrers failed: {error}")),
             },
@@ -749,10 +792,11 @@ impl Baboon {
     pub(in crate::app) fn handle_chimp_referrers_scanned(
         &mut self,
         stamp: KitStamp,
+        mount: Option<u64>,
         package: String,
         scan: Result<ChimpReferrerScan, String>,
     ) -> bool {
-        let Some(index) = self.model.resolve_stamp(stamp) else {
+        let Some(index) = self.chimp_mount_current(stamp, mount) else {
             // The scan is over; left "scanning", its spinner ran for good and
             // a new scan was refused.
             if let Some(index) = self.model.resolve_kit(stamp.kit)
@@ -779,6 +823,7 @@ impl Baboon {
     pub(in crate::app) fn handle_chimp_package_loaded(
         &mut self,
         stamp: KitStamp,
+        mount: Option<u64>,
         package: String,
         result: Result<(ChimpDocument, ChimpDocumentUi), String>,
     ) -> bool {
@@ -787,7 +832,7 @@ impl Baboon {
         if let Some(index) = self.model.resolve_kit(stamp.kit) {
             self.model.kits[index].chimp.loading_packages.remove(&package);
         }
-        let Some(index) = self.model.resolve_stamp(stamp) else {
+        let Some(index) = self.chimp_mount_current(stamp, mount) else {
             self.model.status = format!("{package} finished loading after the workspace changed; open it again.");
             return true;
         };
@@ -1179,7 +1224,8 @@ mod tests {
         let mut app = Baboon::for_test();
         app.model.kits[0].source = Some(install.source());
         let ctx = egui::Context::default();
-        app.handle_chimp_mounted(stamp(&app), Ok(install.world.clone()), ctx.clone());
+        app.model.kits[0].chimp.mount_request = Some(1);
+        app.handle_chimp_mounted(stamp(&app), 1, Ok(install.world.clone()), ctx.clone());
         assert!(matches!(app.model.kits[0].chimp.mount, ChimpMount::Ready(_)));
         assert!(app.views[app.model.kits[0].id].chimp.type_indexing);
         assert_eq!(app.chimp_activity(0), "indexing package types");
@@ -1202,7 +1248,8 @@ mod tests {
             .get_mut(THING)
             .unwrap()
             .checkpoint_due = None;
-        app.handle_chimp_mounted(stamp(&app), Ok(install.world.clone()), ctx);
+        app.model.kits[0].chimp.mount_request = Some(1);
+        app.handle_chimp_mounted(stamp(&app), 1, Ok(install.world.clone()), ctx);
         assert_eq!(int(&app.model.kits[0].chimp.documents[THING], "Count"), 43);
         assert_eq!(
             app.model.status, "Chimp indexed 2 Unreal packages and 0 pak files",
@@ -1235,8 +1282,10 @@ mod tests {
 
         let mut app = Baboon::for_test();
         app.model.kits[0].source = Some(install.source());
+        app.model.kits[0].chimp.mount_request = Some(1);
         app.handle_chimp_mounted(
             stamp(&app),
+            1,
             Ok(install.world.clone()),
             egui::Context::default(),
         );
@@ -1257,8 +1306,10 @@ mod tests {
         let install = SyntheticInstall::new();
         let mut app = Baboon::for_test();
         app.model.kits[0].source = Some(install.source());
+        app.model.kits[0].chimp.mount_request = Some(1);
         app.handle_chimp_mounted(
             stamp(&app),
+            1,
             Err("no containers".to_owned()),
             egui::Context::default(),
         );
@@ -1287,8 +1338,10 @@ mod tests {
             .unwrap()
             .provider
             .container = 3;
+        app.model.kits[0].chimp.mount_request = Some(1);
         app.handle_chimp_mounted(
             stamp(&app),
+            1,
             Ok(install.world.clone()),
             egui::Context::default(),
         );
@@ -1316,8 +1369,10 @@ mod tests {
             OTHER.to_owned(),
         ];
         app.model.kits[0].restore.pending_restore_active_chimp_package = Some(THING.to_owned());
+        app.model.kits[0].chimp.mount_request = Some(1);
         app.handle_chimp_mounted(
             stamp(&app),
+            1,
             Ok(install.world.clone()),
             egui::Context::default(),
         );
@@ -1438,10 +1493,12 @@ mod tests {
         let _ = fs::remove_dir_all(&directory);
     }
 
-    /// A discard needs the mounted source to restore from, and waits for a
-    /// running save. Neither refusal touches the document.
+    /// A discard waits for a running save, without touching the document.
+    /// Unmounted, there is nothing to restore from, so the modified document
+    /// is dropped rather than left to block a close it can never be saved
+    /// for.
     #[test]
-    fn a_discard_is_refused_while_saving_or_unmounted() {
+    fn a_discard_waits_for_a_save_and_drops_what_it_cannot_restore() {
         let install = SyntheticInstall::new();
         let mut app = install.app_with_open(&[THING]);
         edit_count(&mut app, THING, 42);
@@ -1452,13 +1509,24 @@ mod tests {
             Err("A Chimp save is still running; discard once it finishes".to_owned())
         );
         app.chimp.chimp_writes.clear();
-        app.model.kits[0].chimp.mount = ChimpMount::Idle;
-        assert_eq!(
-            app.discard_chimp_packages(0, &[THING.to_owned()]),
-            Err("Chimp is not mounted; the original package data is unavailable".to_owned())
-        );
         assert_eq!(int(&app.model.kits[0].chimp.documents[THING], "Count"), 42);
-        assert!(app.model.kits[0].chimp.documents[THING].dirty);
+        app.model.kits[0].chimp.mount = ChimpMount::Idle;
+        assert_eq!(app.discard_chimp_packages(0, &[THING.to_owned()]), Ok(1));
+        assert!(!app.model.kits[0].chimp.documents.contains_key(THING));
+        assert!(app.model.chimp_dirty_packages(0).is_empty());
+    }
+
+    /// An orphaned modified document cannot be saved, nor restored from the
+    /// world; Discard drops it so a close can go ahead.
+    #[test]
+    fn discarding_an_orphaned_modified_document_drops_it() {
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[THING]);
+        edit_count(&mut app, THING, 42);
+        app.model.kits[0].chimp.documents.get_mut(THING).unwrap().orphaned = true;
+        assert_eq!(app.discard_chimp_packages(0, &[THING.to_owned()]), Ok(1));
+        assert!(!app.model.kits[0].chimp.documents.contains_key(THING));
+        assert!(!app.model.kits[0].chimp.open_packages.iter().any(|package| package == THING));
     }
 
     /// A modified package refuses to close; a clean one closes, taking its
@@ -1537,6 +1605,41 @@ mod tests {
         });
     }
 
+    /// A package read from the mounted world is installed even when a new tag
+    /// moved the generation meanwhile: the world it was read from is still
+    /// the kit's.
+    #[test]
+    fn a_package_load_survives_a_generation_bump() {
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[THING]);
+        let kit = &app.model.kits[0];
+        let stamp = KitStamp { kit: kit.id, generation: kit.generation };
+        let mount = kit.chimp.mount_request;
+        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+        let document = install.document(OTHER);
+        let pane = install.pane(&document);
+        assert!(!app.handle_chimp_package_loaded(stamp, mount, OTHER.to_owned(), Ok((document, pane))));
+        assert!(app.model.kits[0].chimp.documents.contains_key(OTHER));
+    }
+
+    /// A remount at the same generation (a USMAP change) has its own id, so
+    /// the superseded mount's answers are not taken for it.
+    #[test]
+    fn a_superseded_mounts_answer_is_not_taken_for_the_current_one() {
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[]);
+        let stamp = app.model.kit_stamp();
+        let (old, new) = (next_chimp_mount_id(), next_chimp_mount_id());
+        app.model.kits[0].chimp.mount_request = Some(new);
+        let id = app.model.kits[0].id;
+        app.views[id].chimp.type_indexing = true;
+        let empty = || ChimpTypeIndex { package_types: Vec::new(), type_counts: BTreeMap::new(), failures: 0 };
+        assert!(app.handle_chimp_types_indexed(stamp, old, empty()), "the old mount's index is stale");
+        assert!(app.views[id].chimp.type_indexing);
+        assert!(!app.handle_chimp_types_indexed(stamp, new, empty()));
+        assert!(!app.views[id].chimp.type_indexing);
+    }
+
     /// A package load or referrer scan made stale still ends: the package can
     /// be opened again and the scan's spinner stops.
     #[test]
@@ -1545,18 +1648,20 @@ mod tests {
         let mut app = install.app_with_open(&[THING]);
         let ctx = egui::Context::default();
         let kit = &app.model.kits[0];
-        let stale = KitStamp { kit: kit.id, generation: kit.generation.wrapping_sub(1) };
+        let stale = KitStamp { kit: kit.id, generation: kit.generation };
+        // From a mount the kit no longer has.
+        let gone = Some(u64::MAX);
 
         app.model.kits[0].chimp.loading_packages.insert(OTHER.to_owned());
         app.apply_worker_message(
-            WorkerMessage::ChimpPackageLoaded { stamp: stale, package: OTHER.to_owned(), result: Err("late".to_owned()) },
+            WorkerMessage::ChimpPackageLoaded { stamp: stale, mount: gone, package: OTHER.to_owned(), result: Err("late".to_owned()) },
             &ctx,
         );
         assert!(!app.model.kits[0].chimp.loading_packages.contains(OTHER), "it can be opened again");
 
         app.chimp_pane_mut(0, THING).referrers = ChimpReferrerState::Scanning;
         app.apply_worker_message(
-            WorkerMessage::ChimpReferrersScanned { stamp: stale, package: THING.to_owned(), scan: Err("late".to_owned()) },
+            WorkerMessage::ChimpReferrersScanned { stamp: stale, mount: gone, package: THING.to_owned(), scan: Err("late".to_owned()) },
             &ctx,
         );
         assert!(matches!(app.chimp_pane(0, THING).referrers, ChimpReferrerState::Idle));

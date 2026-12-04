@@ -59,20 +59,23 @@ pub(in crate::app) fn bitmap_hover_texture(
     entry: &TagEntry,
 ) -> Option<Option<egui::TextureHandle>> {
     let context = ui.data(|data| data.get_temp::<BitmapHoverContext>(bitmap_hover_context_id()))?;
-    if let Some(cached) = context
+    let (cached, covered) = context
         .thumbnails
         .lock()
         .ok()
-        .and_then(|mut thumbnails| thumbnails.get(&entry.key))
-    {
-        return Some(cached);
-    }
-    if let Ok(mut requests) = context.requests.lock()
+        .map(|mut thumbnails| {
+            (thumbnails.get(&entry.key), thumbnails.covers(&entry.key, HOVER_THUMBNAIL_EDGE))
+        })
+        .unwrap_or((None, false));
+    // One a grid decoded for a small cell is shown until the hover's own
+    // size lands.
+    if !covered
+        && let Ok(mut requests) = context.requests.lock()
         && !requests.iter().any(|request| request.key == entry.key)
     {
         requests.push(entry.clone());
     }
-    None
+    cached
 }
 
 /// Painter-only popup shared by browser drag sources and editable reference
@@ -324,7 +327,7 @@ pub(in crate::app) fn queue_bitmap_hover_thumbnails(
         .lock()
         .map(|mut requests| std::mem::take(&mut *requests))
         .unwrap_or_default();
-    queue_thumbnails::<Bitmaps>(cx, kit_index, library, entries, 256);
+    queue_thumbnails::<Bitmaps>(cx, kit_index, library, entries, HOVER_THUMBNAIL_EDGE);
 }
 
 #[cfg(test)]

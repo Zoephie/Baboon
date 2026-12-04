@@ -182,8 +182,7 @@ fn draw_cache_import_body(
                 Some(single) => single.parent.clone(),
                 None => dialog.prefix.clone(),
             };
-            let leaf = name
-                .strip_prefix(&strip)
+            let leaf = tag_path::strip_folder_ignore_case(&name, &strip)
                 .map(|rest| rest.trim_start_matches(tag_path::SEPARATOR).to_owned())
                 .filter(|rest| !rest.is_empty())
                 .unwrap_or_else(|| tag_path::name(&name).to_owned());

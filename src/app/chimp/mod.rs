@@ -32,7 +32,7 @@ use blam_tags::iostore::container::writer::{
 };
 use blam_tags::iostore::object::archive::ExportContext;
 use blam_tags::iostore::object::edit::{
-    count_object_references, default_value_for_type_in_with, property_type_for_slot_with,
+    default_value_for_type_in_with, property_type_for_slot_with,
     set_property_slot_with, validate_value_for_type,
 };
 use blam_tags::iostore::object::export::{Export, ExportBlock, read_export_in, write_export_in};
@@ -43,7 +43,7 @@ use blam_tags::iostore::object::usmap::PropertyType;
 use blam_tags::iostore::object::value::{FName, PropValue, PropertyBlock};
 use blam_tags::iostore::package::builder::{read_payloads, write_package};
 use blam_tags::iostore::package::imports::{
-    ImportSlot, ImportTarget, import_package_index, import_slot_of, public_export_hash,
+    ImportSlot, ImportTarget, import_slot_of, public_export_hash,
     read_import_slots, write_import_slots,
 };
 use blam_tags::iostore::package::name_map::FMappedName;
@@ -275,9 +275,9 @@ impl Baboon {
                     return true;
                 };
                 match what {
-                    ChimpExtraction::Package => self.extract_chimp_package(kit_index, &package),
-                    ChimpExtraction::Json => self.extract_chimp_json(kit_index, &package),
-                    ChimpExtraction::Export => self.extract_chimp_export(kit_index, &package),
+                    ChimpExtraction::Package => self.extract_chimp_package(kit_index, &package, ctx),
+                    ChimpExtraction::Json => self.extract_chimp_json(kit_index, &package, ctx),
+                    ChimpExtraction::Export => self.extract_chimp_export(kit_index, &package, ctx),
                     ChimpExtraction::Texture => {
                         self.begin_extract_chimp_texture(kit_index, &package)
                     }
@@ -316,7 +316,7 @@ impl Baboon {
             }
             ChimpCommand::ExtractPakFile { kit, path } => {
                 if let Some(kit_index) = self.model.kit_index(kit) {
-                    self.extract_chimp_pak_file(kit_index, &path);
+                    self.extract_chimp_pak_file(kit_index, &path, ctx);
                 }
             }
         }

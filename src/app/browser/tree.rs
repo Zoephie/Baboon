@@ -3180,12 +3180,19 @@ pub(in crate::app) fn draw_entry_list(
     } else {
         (0, count)
     };
+    // An arrow key's target scrolls only as far as it must, as a folder row
+    // and the Flat view do; only a reveal centres. Treated as a reveal, each
+    // press re-centred the tree, since the row then scrolled to itself with
+    // the reveal's alignment too.
     let navigation_target = browser_navigation_target(ui);
-    let reveal_key = navigation_target.as_ref().map(|(key, _)| key.as_str()).or(reveal_key);
-    if let Some(reveal_key) = reveal_key
+    let (scroll_key, scroll_align) = match navigation_target.as_ref() {
+        Some((key, _)) => (Some(key.as_str()), None),
+        None => (reveal_key, reveal_align(ui)),
+    };
+    if let Some(scroll_key) = scroll_key
         && let Some(position) = matching
             .iter()
-            .position(|&index| entries[index].key == reveal_key)
+            .position(|&index| entries[index].key == scroll_key)
         && !(first..last).contains(&position)
     {
         let row_top = top + position as f32 * stride;
@@ -3194,7 +3201,7 @@ pub(in crate::app) fn draw_entry_list(
                 egui::pos2(ui.cursor().left(), row_top),
                 Vec2::new(ui.available_width(), stride - spacing),
             ),
-            reveal_align(ui),
+            scroll_align,
         );
     }
     if first > 0 {
@@ -4133,21 +4140,20 @@ pub(in crate::app) fn tag_file_stem(entry: &TagEntry) -> String {
         .to_owned()
 }
 
+/// The folder a tag's file goes in, relative to an output folder. Display
+/// paths are tag paths separated by `\`, which `Path` splits only on Windows,
+/// so they are split as tag paths and only then made into a host path.
 pub(in crate::app) fn tag_display_parent(entry: &TagEntry) -> PathBuf {
-    Path::new(&entry.display_path)
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default()
+    // A display path may be spelled with either separator (a container's
+    // entries use `/`), so it is read as typed input first.
+    let path = tag_path::from_input(&entry.display_path);
+    tag_path::parent(&path).map(tag_path::to_relative).unwrap_or_default()
 }
 
+/// Where a tag's JSON dump goes, relative to an output folder: its tag path
+/// as nested folders, with `.json` after the tag's own extension.
 pub(in crate::app) fn tag_json_relative_path(entry: &TagEntry) -> PathBuf {
-    let mut path = PathBuf::from(&entry.display_path);
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("tag");
-    path.set_file_name(format!("{file_name}.json"));
-    path
+    tag_path::to_relative(&format!("{}.json", tag_path::from_input(&entry.display_path)))
 }
 
 /// What "Extract bitmap source" does, where its menu items offer it.
@@ -6271,9 +6277,10 @@ mod tests {
 
     #[test]
     fn folder_json_path_preserves_tag_extension_under_source_tree() {
+        // Display paths are tag paths, separated by `\` on every host.
         let entry = TagEntry {
             key: "model".into(),
-            display_path: "objects/test/spartans.model".into(),
+            display_path: "objects\\test\\spartans.model".into(),
             group_tag: u32::from_be_bytes(*b"hlmt"),
             group_name: Some("model".into()),
             location: TagEntryLocation::LooseFile(PathBuf::from("spartans.model")),
@@ -6281,8 +6288,25 @@ mod tests {
 
         assert_eq!(
             tag_json_relative_path(&entry),
-            PathBuf::from("objects/test/spartans.model.json")
+            ["objects", "test", "spartans.model.json"].iter().collect::<PathBuf>()
         );
+    }
+
+    #[test]
+    fn a_tags_output_folder_nests_by_its_tag_path_on_every_host() {
+        let entry = TagEntry {
+            key: "x".into(),
+            display_path: "objects\\test\\x.bitmap".into(),
+            group_tag: u32::from_be_bytes(*b"bitm"),
+            group_name: Some("bitmap".into()),
+            location: TagEntryLocation::LooseFile(PathBuf::from("x.bitmap")),
+        };
+        assert_eq!(
+            crate::app::browser::tag_display_parent(&entry),
+            ["objects", "test"].iter().collect::<PathBuf>()
+        );
+        let top = TagEntry { display_path: "x.bitmap".into(), ..entry };
+        assert_eq!(crate::app::browser::tag_display_parent(&top), PathBuf::new());
     }
 
     // The browser tree lays out only the rows it can show.

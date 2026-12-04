@@ -39,6 +39,14 @@ pub(in crate::app) struct CopyImport {
     /// that failed until something does).
     pub(in crate::app) checked_for: Option<CopyKey>,
     pub(in crate::app) checking: bool,
+    /// The key of the check now running. `checked_for` can be reset while it
+    /// runs (an Include option staging a conversion), and that check's
+    /// answer must still end `checking`, or no check ever starts again.
+    pub(in crate::app) checking_key: Option<CopyKey>,
+    /// Stops the running check once a newer one replaces it: each tick
+    /// starts a check that walks every source tag, and nothing used to stop
+    /// the ones whose answers would be dropped.
+    pub(in crate::app) check_stop: Option<StopOnDrop>,
     pub(in crate::app) applying: bool,
     /// Set by the lock's Cancel while copying: the worker stops and rolls
     /// back.
@@ -545,6 +553,24 @@ pub(in crate::app) fn known_tags_roots(model: &Model) -> Vec<PathBuf> {
     roots
 }
 
+/// What a failed or cancelled port tells the user, from what its rollback
+/// reported, and whether that rollback put every file back. "Nothing was
+/// ported" is said only when it did; otherwise the files it could not
+/// restore and where their copies were kept are shown as they came.
+fn port_rollback_message(rollback: &str, cancelled_by_user: bool) -> (String, bool) {
+    // `MergeTransaction::rollback` ends a complete restore with this line.
+    const RESTORED: &str = "Recovery copies were retained.";
+    if !rollback.ends_with(RESTORED) {
+        return (rollback.to_owned(), false);
+    }
+    let message = if cancelled_by_user {
+        "Port cancelled; nothing was ported".to_owned()
+    } else {
+        rollback.replace(RESTORED, "Nothing was ported.")
+    };
+    (message, true)
+}
+
 impl Baboon {
     /// Check what a same-game source's tags meet in the kit, on a worker.
     pub(in crate::app) fn check_copy_import(&mut self) {
@@ -577,7 +603,11 @@ impl Baboon {
             .cloned()
             .unwrap_or_else(|| TagNameIndex::load_from_definitions(&locate_definitions_root()));
         let game = GameId::from_id(&dialog.target_game);
+        let stop = Arc::new(AtomicBool::new(false));
+        let job_stop = Arc::clone(&stop);
         if let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() {
+            // Replacing the last check's stop stops it.
+            dialog.copy.check_stop = Some(StopOnDrop::new(stop));
             // The same tags to the same place, with a tick or an option
             // changed: the last review stays on show until this one is in,
             // so the window doesn't empty with every click.
@@ -587,6 +617,7 @@ impl Baboon {
                 .as_ref()
                 .is_some_and(|last| (&last.0, &last.1) == (&key.0, &key.1));
             dialog.copy.checking = true;
+            dialog.copy.checking_key = Some(key.clone());
             dialog.copy.checked_for = Some(key.clone());
             if !same_tags {
                 dialog.copy.review = None;
@@ -600,6 +631,7 @@ impl Baboon {
                 result: check_copy_import_job(
                     &picked, is_folder, &destination, &kit_root, &roots, &names, game,
                     include_missing, place, unconverted.as_deref(), &left_out, &left_missing,
+                    &job_stop,
                 ),
                 key,
             },
@@ -624,6 +656,12 @@ impl Baboon {
         let Some(dialog) = self.dialogs.get_mut::<TagImportDialog>() else {
             return false;
         };
+        // The check that was running has answered, whether or not its answer
+        // is still wanted.
+        if dialog.copy.checking_key.as_ref() == Some(&key) {
+            dialog.copy.checking = false;
+            dialog.copy.checking_key = None;
+        }
         // A check for a source or destination the user has since changed is
         // dropped: the window starts the one they want.
         if dialog.copy.checked_for.as_ref() != Some(&key) {
@@ -652,7 +690,13 @@ impl Baboon {
                     all,
                 });
             }
-            Err(error) => dialog.error = Some(error),
+            Err(error) => {
+                // The review on show was for the ticks and options before
+                // this check. Kept, it would read as current and Port would
+                // port the old plan.
+                dialog.copy.review = None;
+                dialog.error = Some(error);
+            }
         }
         true
     }
@@ -1234,7 +1278,9 @@ fn check_copy_import_job(
     unconverted: Option<&Path>,
     left_out: &HashSet<String>,
     left_missing: &HashSet<String>,
+    stop: &AtomicBool,
 ) -> Result<CopyCheck, String> {
+    let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);
     let layout = kit_import::source_layout(picked, known_roots);
     let comparable = |path: &Path| key_identity(&path.to_string_lossy());
     let kit_key = comparable(kit_root);
@@ -1258,6 +1304,10 @@ fn check_copy_import_job(
     let mut tags = Vec::new();
     let mut references: HashMap<PathBuf, Vec<(u32, String)>> = HashMap::new();
     for file in files {
+        // A newer check took this one's place: its answer would be dropped.
+        if stopped() {
+            return Err("Replaced by a newer check".into());
+        }
         // Files that aren't tags (a readme, the package's data files) are
         // left where they are.
         let Ok(Some(entry)) = loose_file_entry(&layout.tags_root, &file, names) else {
@@ -1295,7 +1345,7 @@ fn check_copy_import_job(
     if !is_folder && destination.is_empty() {
         return Err("Enter a destination path for the ported tag".into());
     }
-    let mut items = kit_import::scan(tags, &from, destination, kit_root, &|| false)?;
+    let mut items = kit_import::scan(tags, &from, destination, kit_root, &stopped)?;
     let exists = |root: &Path, path: &str| root.join(tag_path::to_relative(path)).is_file();
     let in_source = |path: &str| {
         exists(&layout.tags_root, path) || unconverted.is_some_and(|root| exists(root, path))
@@ -1730,16 +1780,14 @@ fn apply_copy_import(
         } else {
             error
         });
-        // A cancelled import replaced nothing for good, so there is nothing
-        // to keep in the recovery folder.
-        if let Some(tree) = recovery_tree.as_ref().and_then(|tree| tree.parent()) {
+        let (message, restored) = port_rollback_message(&message, cancelled_by_user);
+        // A rolled-back import replaced nothing for good, so there is nothing
+        // to keep in the recovery folder. One that could not put everything
+        // back keeps it: those copies are the way back.
+        if restored && let Some(tree) = recovery_tree.as_ref().and_then(|tree| tree.parent()) {
             let _ = fs::remove_dir_all(tree);
         }
-        return Err(if cancelled_by_user {
-            "Port cancelled; nothing was ported".to_owned()
-        } else {
-            message.replace("Recovery copies were retained.", "Nothing was ported.")
-        });
+        return Err(message);
     }
     let (landed, landed_groups) = planned
         .plan
@@ -1886,6 +1934,30 @@ mod tests {
         assert_eq!(dialog(&app).copy.summary.as_deref(), Some("3 copied"));
     }
 
+    /// A check a newer one replaced stops instead of walking the source.
+    #[test]
+    fn a_check_a_newer_one_replaced_stops_before_reading_the_source() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let layout = kit_import::source_layout(&source.path("objects\\props"), std::slice::from_ref(&source.root));
+        let names = source.names();
+        let checked = check_copy_import_job(
+            &layout.picked,
+            true,
+            "objects\\props",
+            &destination.root,
+            std::slice::from_ref(&source.root),
+            &names,
+            Some(GameId::Halo3),
+            false,
+            IncludePlace::Matching,
+            None,
+            &HashSet::new(),
+            &HashSet::new(),
+            &AtomicBool::new(true),
+        );
+        assert!(checked.is_err_and(|error| error.contains("newer check")));
+    }
+
     /// Cancel on the lock stops the port, takes out what it copied, and
     /// unlocks.
     #[test]
@@ -1926,6 +1998,7 @@ mod tests {
             None,
             &HashSet::new(),
             &HashSet::new(),
+            &AtomicBool::new(false),
         )
         .unwrap()
         .items;
@@ -2070,6 +2143,53 @@ mod tests {
         assert!(app.model.kits[app.model.active].parsed_tags[&key].dirty.is_set(), "and its edits were dropped");
     }
 
+    /// A check whose key was reset while it ran (as staging a conversion
+    /// does) still ends the checking, so the window can start the next one.
+    #[test]
+    fn a_check_whose_key_was_reset_while_running_does_not_leave_the_window_checking() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        dialog_mut(&mut app).copy.checked_for = None;
+        app.check_copy_import();
+        assert!(dialog(&app).copy.checking);
+        dialog_mut(&mut app).copy.checked_for = None;
+        pump_until(&mut app, "the dropped check", |app| !dialog(app).copy.checking);
+        assert!(dialog(&app).copy_check_wanted(), "a fresh check is wanted again");
+    }
+
+    /// A failed recheck takes the old review off: it was for other ticks or
+    /// options, and Port would otherwise port it.
+    #[test]
+    fn a_failed_recheck_leaves_no_review_to_port() {
+        let (source, destination) = (source_kit(), destination_kit());
+        let mut app = app();
+        review(&mut app, &source, &destination, source.path("objects\\props"), None);
+        let key = dialog(&app).copy_key();
+        app.handle_copy_import_checked(key, Err("the source could not be read".to_owned()));
+        assert!(dialog(&app).copy.review.is_none());
+        assert!(!dialog(&app).copy_review_is_current());
+        assert_eq!(dialog(&app).error.as_deref(), Some("the source could not be read"));
+    }
+
+    #[test]
+    fn a_cancelled_port_whose_rollback_failed_says_so_and_keeps_the_copies() {
+        let (message, restored) = port_rollback_message(
+            "Port cancelled; could not restore: a.model: denied. Rollback copies retained at J",
+            true,
+        );
+        assert!(!restored);
+        assert!(message.contains("could not restore") && message.contains("retained at J"), "{message}");
+        let (message, restored) =
+            port_rollback_message("Port cancelled; changes rolled back. Recovery copies were retained.", true);
+        assert!(restored);
+        assert_eq!(message, "Port cancelled; nothing was ported");
+        let (message, restored) =
+            port_rollback_message("Disk full; changes rolled back. Recovery copies were retained.", false);
+        assert!(restored);
+        assert_eq!(message, "Disk full; changes rolled back. Nothing was ported.");
+    }
+
     #[test]
     fn tags_already_in_this_kit_are_refused() {
         let destination = destination_kit();
@@ -2103,6 +2223,7 @@ mod tests {
             None,
             &HashSet::new(),
             &HashSet::new(),
+            &AtomicBool::new(false),
         )
         .unwrap()
         .items;

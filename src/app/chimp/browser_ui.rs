@@ -494,13 +494,19 @@ fn draw_chimp_folders(
     kit_index: usize,
 ) {
     let kit = cx.model.kits[kit_index].id;
-    let selected_archive = view.selected_archive;
-    if let Some(archive) = selected_archive {
+    // An index into the mounted lists, which a remount can shorten or
+    // reorder: one that no longer names a container falls back to every
+    // archive rather than indexing past the end.
+    let selected_path = view.selected_archive.and_then(|archive| match archive {
+        ChimpArchive::IoStore(index) => world.containers().get(index).map(|container| &container.path),
+        ChimpArchive::Pak(index) => world.pak_containers().get(index).map(|container| &container.path),
+    });
+    if view.selected_archive.is_some() && selected_path.is_none() {
+        view.selected_archive = None;
+        view.reset_filter();
+    }
+    if let Some(path) = selected_path {
         ui.horizontal(|ui| {
-            let path = match archive {
-                ChimpArchive::IoStore(index) => &world.containers()[index].path,
-                ChimpArchive::Pak(index) => &world.pak_containers()[index].path,
-            };
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -650,14 +656,14 @@ pub(super) fn send_chimp_extractions(
 
 impl Baboon {
     /// Write a legacy-pak file to where the user picks.
-    pub(super) fn extract_chimp_pak_file(&mut self, kit_index: usize, path: &str) {
+    pub(super) fn extract_chimp_pak_file(&mut self, kit_index: usize, path: &str, ctx: &egui::Context) {
         let ChimpMount::Ready(world) = &self.model.kits[kit_index].chimp.mount else {
             return;
         };
         let world = Arc::clone(world);
-        let Some(provider) = world.pak_file(path).and_then(|file| file.active_provider()) else {
+        if world.pak_file(path).and_then(|file| file.active_provider()).is_none() {
             return;
-        };
+        }
         let suggested = std::path::Path::new(path)
             .file_name()
             .and_then(|name| name.to_str())
@@ -669,15 +675,19 @@ impl Baboon {
         else {
             return;
         };
-        match world
-            .read_pak_provider(provider)
-            .and_then(|bytes| fs::write(&output, bytes).map_err(anyhow::Error::from))
-        {
-            Ok(()) => self.model.status = format!("Extracted {}", output.display()),
-            Err(error) => {
-                self.model.status = format!("Could not extract {}: {error:#}", output.display())
-            }
-        }
+        // Read and written on a worker: a Wwise bank can be very large.
+        let path = path.to_owned();
+        self.model.status = format!("Extracting {}…", output.display());
+        crate::app::shell::spawn_export(&self.tx, ctx, move || {
+            world
+                .pak_file(&path)
+                .and_then(|file| file.active_provider())
+                .ok_or_else(|| anyhow::anyhow!("{path} is no longer mounted"))
+                .and_then(|provider| world.read_pak_provider(provider))
+                .and_then(|bytes| fs::write(&output, bytes).map_err(anyhow::Error::from))
+                .map(|()| format!("Extracted {}", output.display()))
+                .map_err(|error| format!("Could not extract {}: {error:#}", output.display()))
+        });
     }
 }
 
@@ -1000,6 +1010,19 @@ mod tests {
         assert_eq!(chimp.folder_selection, ChimpFolderSelection::File);
         assert!(frames.shows("Select a file from a legacy .pak container."));
         assert!(!frames.shows("Game  ·  2"), "the pak holds no packages");
+    }
+
+    /// A selected archive whose index the mounted lists no longer have (a
+    /// remount shortened them) shows every archive instead of panicking.
+    #[test]
+    fn an_archive_selection_past_the_mounted_lists_falls_back_to_all() {
+        let install = SyntheticInstall::new();
+        let mut app = install.app_with_open(&[]);
+        let kit = app.model.kits[0].id;
+        app.views[kit].chimp.selected_archive = Some(ChimpArchive::IoStore(99));
+        let mut frames = Frames::new();
+        frames.frame(Vec::new(), &mut draw_workspace(&mut app));
+        assert_eq!(app.views[kit].chimp.selected_archive, None);
     }
 
     /// Packages group by their indexed type; a group opens onto its packages.

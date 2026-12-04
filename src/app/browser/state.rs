@@ -664,8 +664,11 @@ impl FilterCache {
         } else {
             std::time::Duration::from_millis(120)
         };
-        if since.elapsed() < debounce {
-            ctx.request_repaint_after(debounce - since.elapsed());
+        // One reading of the clock: two could straddle the deadline, and the
+        // subtraction would then underflow and panic.
+        let elapsed = since.elapsed();
+        if elapsed < debounce {
+            ctx.request_repaint_after(debounce.saturating_sub(elapsed));
             return;
         }
         self.pending_since = None;

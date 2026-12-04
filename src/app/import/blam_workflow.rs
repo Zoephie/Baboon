@@ -45,6 +45,13 @@ impl Baboon {
             self.views[self.model.kits[kit_index].id].blam.status = "Pick an asset data folder first".to_owned();
             return;
         }
+        // The asset path becomes both the data folder read and the tag paths
+        // written, so a `..` or a drive in it would write outside the kit.
+        if !tag_path::stays_inside(&asset_rel) {
+            self.views[self.model.kits[kit_index].id].blam.status =
+                format!("{asset_rel} leaves the kit's data folder; pick a folder inside it");
+            return;
+        }
         let Some(layout) = self.model.kit_layout_for(kit_index) else {
             self.views[self.model.kits[kit_index].id].blam.status =
                 "This workspace has no loose editing kit to import into".to_owned();
@@ -102,8 +109,10 @@ impl Baboon {
         if job.structure {
             ticked.push("structure");
         }
+        let run_session = self.model.kits[kit_index].source_session;
         let blam = &mut self.views[self.model.kits[kit_index].id].blam;
         blam.running = true;
+        blam.run_session = run_session;
         blam.status = "Importing…".to_owned();
         blam.log.clear();
         blam.push_log(
@@ -131,6 +140,14 @@ impl Baboon {
         );
     }
 
+    /// The kit a Blam! run's message is for, or `None` when that kit closed
+    /// or its source was replaced since the run started.
+    fn blam_run_kit(&self, stamp: KitStamp) -> Option<usize> {
+        let kit_index = self.model.resolve_kit(stamp.kit)?;
+        let kit = &self.model.kits[kit_index];
+        (self.views[kit.id].blam.run_session == kit.source_session).then_some(kit_index)
+    }
+
     /// Returns true when the message was stale (its kit closed or reloaded).
     pub(in crate::app) fn handle_blam_import_progress(
         &mut self,
@@ -138,7 +155,7 @@ impl Baboon {
         kind: BlamLogKind,
         message: String,
     ) -> bool {
-        let Some(kit_index) = self.model.resolve_stamp(stamp) else {
+        let Some(kit_index) = self.blam_run_kit(stamp) else {
             return true;
         };
         let blam = &mut self.views[self.model.kits[kit_index].id].blam;
@@ -158,10 +175,14 @@ impl Baboon {
     ) -> bool {
         // The run is over whatever became of the kit's source; cleared only
         // for a current result, the Import button stayed disabled for good.
+        let current = self.blam_run_kit(stamp);
         if let Some(kit_index) = self.model.resolve_kit(stamp.kit) {
             self.views[self.model.kits[kit_index].id].blam.running = false;
         }
-        let Some(kit_index) = self.model.resolve_stamp(stamp) else {
+        // The tags are already on disk. Only a replaced source makes the
+        // result stale: dropping it on a moved generation left the new tags
+        // unregistered and open documents holding the pre-import bytes.
+        let Some(kit_index) = current else {
             return true;
         };
         let created_count = created.len();
@@ -579,6 +600,30 @@ fn file_tag(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blam_runs_progress_survives_a_generation_bump_but_not_a_new_source() {
+        let mut app = Baboon::for_test();
+        let id = app.model.kits[0].id;
+        app.views[id].blam.run_session = app.model.kits[0].source_session;
+        let stamp = app.model.kit_stamp();
+        app.model.kits[0].generation = app.model.kits[0].generation.wrapping_add(1);
+        assert!(!app.handle_blam_import_progress(stamp, BlamLogKind::Info, "step".to_owned()));
+        assert_eq!(app.views[id].blam.status, "step");
+        app.model.kits[0].source_session = app.model.kits[0].source_session.wrapping_add(1);
+        assert!(app.handle_blam_import_progress(stamp, BlamLogKind::Info, "late".to_owned()));
+        assert_eq!(app.views[id].blam.status, "step");
+    }
+
+    #[test]
+    fn a_blam_asset_path_that_leaves_the_data_folder_is_refused() {
+        let mut app = Baboon::for_test();
+        let id = app.model.kits[0].id;
+        app.views[id].blam.asset_path = "..\\..\\outside".to_owned();
+        app.begin_blam_import(0, egui::Context::default());
+        assert!(!app.views[id].blam.running);
+        assert!(app.views[id].blam.status.contains("leaves the kit's data folder"), "{}", app.views[id].blam.status);
+    }
 
     /// Root of a real H3EK install, via `BLAM_TEST_H3EK_ROOT`. Skips (like the
     /// other kit-dependent tests) when absent.
