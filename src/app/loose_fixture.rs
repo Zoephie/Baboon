@@ -220,7 +220,7 @@ impl LooseKit {
             },
             names: self.names(),
             game: GameId::from_id(self.game),
-            entries: entries.clone(),
+            entries: entries.clone().into(),
             tree: crate::core::source::build_folder_directory_tree(&self.root).unwrap(),
             group_tree: crate::core::source::build_group_tree(&entries),
             all_entries: entries,

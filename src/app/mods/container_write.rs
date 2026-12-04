@@ -1029,7 +1029,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game: Some(GameId::CampaignEvolved),
-            entries: Vec::new(),
+            entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: Vec::new(),

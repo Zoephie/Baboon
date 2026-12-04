@@ -217,7 +217,8 @@ mod tests {
                     group_name: Some("biped".to_owned()),
                     location: TagEntryLocation::LooseFile(PathBuf::from("C:/b.biped")),
                 },
-            ],
+            ]
+            .into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: Vec::new(),
@@ -230,7 +231,7 @@ mod tests {
         assert_eq!(shipped_counts_by_group(&source).get(&0x6269_7064), Some(&2));
 
         // Once a scan fills `all_entries`, that becomes the whole set.
-        source.all_entries = source.entries.clone();
+        source.all_entries = source.entries.to_vec();
         source.all_entries.push(TagEntry {
             key: "c".to_owned(),
             display_path: "c.weapon".to_owned(),

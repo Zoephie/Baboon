@@ -408,7 +408,7 @@ impl Baboon {
         let names = source_data.names.clone();
         // The whole cache, not just the folder. The worker filters for the seed
         // and keeps the rest as the index a followed reference resolves through.
-        let entries = source_data.entries.clone();
+        let entries = source_data.entries.to_vec();
         let stamp = KitStamp {
             kit,
             generation: self.model.kits[index].generation,
@@ -690,7 +690,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game,
-            entries: Vec::new(),
+            entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: Vec::new(),

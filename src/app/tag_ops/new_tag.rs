@@ -1059,7 +1059,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game: None,
-            entries,
+            entries: entries.into(),
             tree,
             group_tree,
             all_entries: Vec::new(),

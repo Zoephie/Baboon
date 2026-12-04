@@ -170,7 +170,7 @@ impl ScriptCheck {
                 return ScriptRows::default();
             };
             let entries = if source.all_entries.is_empty() {
-                source.entries.clone()
+                source.entries.to_vec()
             } else {
                 source.all_entries.clone()
             };

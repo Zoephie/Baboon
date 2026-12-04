@@ -308,7 +308,7 @@ impl Baboon {
         let base_entries: Vec<TagEntry> = {
             let source = self.model.source().expect("checked");
             if source.all_entries.is_empty() {
-                source.entries.clone()
+                source.entries.to_vec()
             } else {
                 source.all_entries.clone()
             }
@@ -360,7 +360,7 @@ impl Baboon {
             return;
         };
         let entries: Vec<TagEntry> = if source.all_entries.is_empty() {
-            source.entries.clone()
+            source.entries.to_vec()
         } else {
             source.all_entries.clone()
         };

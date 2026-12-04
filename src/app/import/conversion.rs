@@ -1821,7 +1821,7 @@ mod tests {
                     scope: FolderConversionScope::CacheSubtree {
                         destination: CacheDestination::OwnPath,
                         prefix: prefix.clone(),
-                        entries: loaded.entries.clone(),
+                        entries: loaded.entries.to_vec(),
                         seed,
                     },
                     // The pair the byte order makes real. See

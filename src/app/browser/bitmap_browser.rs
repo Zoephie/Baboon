@@ -649,7 +649,7 @@ mod tests {
             names: TagNameIndex::default(),
             game: Some(GameId::Halo3),
             // Not expanded in the browser, so absent here …
-            entries: Vec::new(),
+            entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             // … but found by the background scan, which is what the grid shows.

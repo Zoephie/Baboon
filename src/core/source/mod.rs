@@ -418,6 +418,55 @@ impl TagSource {
 /// the authoritative completed scan used by global filtering and group views.
 /// Code must not interpret an empty `all_entries` as an empty loose folder while
 /// a scan is pending.
+/// A source's browser entries, with a revision that any mutable access moves.
+/// What caches work drawn from the entries (the reference picker's matches)
+/// keys on the revision: an entry list's address and length survive a rename
+/// (remove, then insert sorted), and a cache keyed on them served indices into
+/// a list that had changed under it. Moving on access, not on change, means no
+/// write can forget to.
+#[derive(Clone, Default)]
+pub struct RevisedEntries {
+    list: Vec<TagEntry>,
+    revision: u64,
+}
+
+impl RevisedEntries {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
+impl<'a> IntoIterator for &'a RevisedEntries {
+    type Item = &'a TagEntry;
+    type IntoIter = std::slice::Iter<'a, TagEntry>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
+impl From<Vec<TagEntry>> for RevisedEntries {
+    fn from(list: Vec<TagEntry>) -> Self {
+        let mut entries = Self::default();
+        *entries = list;
+        entries
+    }
+}
+
+impl std::ops::Deref for RevisedEntries {
+    type Target = Vec<TagEntry>;
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for RevisedEntries {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.revision = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        &mut self.list
+    }
+}
+
 pub struct LoadedSourceData {
     pub label: String,
     pub source: TagSource,
@@ -427,7 +476,7 @@ pub struct LoadedSourceData {
     pub game: Option<GameId>,
     /// Lazily-expanded entries for the folder tree (LooseFolder) or all
     /// entries for Monolithic / SingleFile sources.
-    pub entries: Vec<TagEntry>,
+    pub entries: RevisedEntries,
     pub tree: TagTree,
     /// Built from `all_entries` once a background scan completes, or from
     /// `entries` for non-lazy sources (Monolithic / SingleFile).
@@ -974,7 +1023,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game: None,
-            entries,
+            entries: entries.into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries,
@@ -1104,7 +1153,7 @@ mod tests {
             source,
             names: TagNameIndex::default(),
             game: None,
-            entries: Vec::new(),
+            entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: Vec::new(),

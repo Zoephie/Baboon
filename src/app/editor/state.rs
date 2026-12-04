@@ -418,6 +418,9 @@ pub(in crate::app) struct CeSoundRefRequest {
 #[derive(Clone, Copy)]
 pub(in crate::app) struct TagReferenceCatalog<'a> {
     pub(in crate::app) entries: &'a [TagEntry],
+    /// The entries' revision (`RevisedEntries::revision`): what the picker's
+    /// cached matches are keyed on.
+    pub(in crate::app) revision: u64,
     pub(in crate::app) group_tree: &'a TagTree,
     pub(in crate::app) expert_mode: bool,
 }
@@ -437,9 +440,8 @@ pub(in crate::app) struct TagReferencePickerState {
 /// check every frame.
 #[derive(Default)]
 pub(in crate::app) struct TagReferencePickerMatches {
-    /// The query, groups, expert mode and catalog (its entries' address and
-    /// count) these are for.
-    pub(in crate::app) key: Option<(String, Vec<u32>, bool, usize, usize)>,
+    /// The query, groups, expert mode and catalog revision these are for.
+    pub(in crate::app) key: Option<(String, Vec<u32>, bool, u64)>,
     /// Each group with matches: its label and its matching entries' indices.
     pub(in crate::app) groups: Vec<(String, Vec<usize>)>,
 }

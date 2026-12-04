@@ -88,7 +88,7 @@ pub(in crate::app) fn usage(
     let open_globals = source
         .all_entries
         .iter()
-        .chain(&source.entries)
+        .chain(source.entries.iter())
         .find(|e| e.group_tag == matg && normalized(&e.display_path) == "globals\\globals.globals")
         .and_then(|e| open.get(&e.key));
     let disk_globals = if open_globals.is_none() {
@@ -101,7 +101,7 @@ pub(in crate::app) fn usage(
             let open_hud = source
                 .all_entries
                 .iter()
-                .chain(&source.entries)
+                .chain(source.entries.iter())
                 .find(|e| {
                     e.group_tag == hudg
                         && normalized(&e.display_path)
@@ -120,7 +120,7 @@ pub(in crate::app) fn usage(
     for entry in source
         .all_entries
         .iter()
-        .chain(&source.entries)
+        .chain(source.entries.iter())
         .filter(|entry| entry.group_tag == hudg)
     {
         if let Some(doc) = open.get(&entry.key) {
@@ -153,7 +153,7 @@ pub(in crate::app) fn usage(
     for entry in source
         .all_entries
         .iter()
-        .chain(&source.entries)
+        .chain(source.entries.iter())
         .filter(|e| {
             e.group_tag == scnr
                 && normalized(&e.display_path)

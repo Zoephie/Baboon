@@ -11,6 +11,7 @@ pub(in crate::app) fn tag_reference_catalog_for_source(
 ) -> Option<TagReferenceCatalog<'_>> {
     matches!(&source.source, TagSource::IoStoreContainerSet { .. }).then_some(TagReferenceCatalog {
         entries: &source.entries,
+        revision: source.entries.revision(),
         group_tree: &source.group_tree,
         expert_mode,
     })
@@ -154,13 +155,10 @@ fn tag_reference_picker_matches<'m>(
     query: &str,
     matches: &'m mut TagReferencePickerMatches,
 ) -> &'m [(String, Vec<usize>)] {
-    let key = (
-        query.to_owned(),
-        allowed_groups.to_vec(),
-        catalog.expert_mode,
-        catalog.entries.as_ptr() as usize,
-        catalog.entries.len(),
-    );
+    // Keyed on the catalog's revision, not its entries' address and count: a
+    // rename (remove, then insert sorted) keeps both, and the picker then listed,
+    // and picked, whatever had moved into the cached indices.
+    let key = (query.to_owned(), allowed_groups.to_vec(), catalog.expert_mode, catalog.revision);
     if matches.key.as_ref() != Some(&key) {
         matches.groups = catalog
             .group_tree
@@ -1235,6 +1233,45 @@ mod tests {
         }
     }
 
+    /// The picker's cached matches follow the catalog's revision. A rename
+    /// changes an entry in place -- the list keeps its address and length, which
+    /// the cache used to be keyed on -- and the picker went on listing (and
+    /// picking) whatever now sat at the cached index.
+    #[test]
+    fn the_pickers_matches_follow_an_entry_changed_in_place() {
+        let entry = |path: &str| TagEntry {
+            key: format!("ce:{path}"),
+            group_name: Some("weapon".to_owned()),
+            location: TagEntryLocation::LooseFile(path.into()),
+            display_path: path.to_owned(),
+            group_tag: u32::from_be_bytes(*b"weap"),
+        };
+        let mut entries = crate::core::source::RevisedEntries::from(vec![
+            entry("objects\\w\\pistol.weapon"),
+            entry("objects\\w\\rifle.weapon"),
+        ]);
+        let group_tree = crate::core::source::build_group_tree(&entries);
+        let weapons = [u32::from_be_bytes(*b"weap")];
+        let mut cache = TagReferencePickerMatches::default();
+        let found = |entries: &crate::core::source::RevisedEntries, cache: &mut TagReferencePickerMatches| {
+            let catalog = TagReferenceCatalog {
+                entries,
+                revision: entries.revision(),
+                group_tree: &group_tree,
+                expert_mode: false,
+            };
+            tag_reference_picker_matches(catalog, &weapons, "rifle", cache)
+                .iter()
+                .flat_map(|(_, indices)| indices.iter().map(|&index| entries[index].display_path.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(&entries, &mut cache), ["objects\\w\\rifle.weapon"]);
+        let (address, length) = (entries.as_ptr(), entries.len());
+        entries[1].display_path = "objects\\w\\carbine.weapon".to_owned();
+        assert_eq!((entries.as_ptr(), entries.len()), (address, length), "the rename kept the list where it was");
+        assert!(found(&entries, &mut cache).is_empty(), "the renamed tag is still listed as a match");
+    }
+
     /// The Campaign Evolved picker draws only the rows in view, finds its
     /// matches once per search, and picks the row clicked.
     #[test]
@@ -1250,7 +1287,7 @@ mod tests {
             (0..5000).map(|index| entry(format!("objects\\m\\model_{index:04}.model"), b"hlmt")).collect();
         entries.push(entry("objects\\w\\rifle.weapon".to_owned(), b"weap"));
         let group_tree = crate::core::source::build_group_tree(&entries);
-        let catalog = TagReferenceCatalog { entries: &entries, group_tree: &group_tree, expert_mode: false };
+        let catalog = TagReferenceCatalog { entries: &entries, revision: 0, group_tree: &group_tree, expert_mode: false };
         let mut picker = TagReferencePickerState {
             tag_key: "t".to_owned(),
             field_path: "model".to_owned(),
@@ -2215,7 +2252,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game: Some(GameId::CampaignEvolved),
-            entries: Vec::new(),
+            entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: Vec::new(),
@@ -2238,7 +2275,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game: Some(GameId::Halo3),
-            entries: Vec::new(),
+            entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: Vec::new(),

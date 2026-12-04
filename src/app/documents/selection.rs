@@ -214,7 +214,7 @@ mod tests {
             },
             names: names.clone(),
             game: Some(game),
-            entries: entries.clone(),
+            entries: entries.clone().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: entries.clone(),

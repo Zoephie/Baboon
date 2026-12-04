@@ -1426,7 +1426,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game,
-            entries,
+            entries: entries.into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: all,

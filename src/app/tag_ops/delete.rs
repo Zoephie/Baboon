@@ -935,7 +935,7 @@ mod tests {
             game: None,
             tree: crate::core::source::build_tree(&entries),
             group_tree: crate::core::source::build_group_tree(&entries),
-            entries,
+            entries: entries.into(),
             all_entries: Vec::new(),
             reverse_dependencies: None,
             initial_tag: None,

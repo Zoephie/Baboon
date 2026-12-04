@@ -1319,7 +1319,7 @@ impl Baboon {
             match rebuilt {
                 Ok((tree, entries, panes)) => {
                     source.tree = tree;
-                    source.entries = entries;
+                    *source.entries = entries;
                     for (key, tree) in panes {
                         let pane = browser.folder_browsers.get_mut(&key).unwrap();
                         pane.tree = tree;
@@ -1688,7 +1688,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game: GameId::from_id(game),
-            entries: Vec::new(),
+            entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: Vec::new(),
@@ -1832,7 +1832,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game: None,
-            entries: Vec::new(),
+            entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: Vec::new(),
@@ -1872,7 +1872,7 @@ mod tests {
             label: "Loading kit".to_owned(),
             source: TagSource::SingleFile { path: PathBuf::from("second.model") },
             names: TagNameIndex::default(), game: None,
-            entries: Vec::new(), tree: TagTree::default(), group_tree: TagTree::default(),
+            entries: Vec::new().into(), tree: TagTree::default(), group_tree: TagTree::default(),
             all_entries: Vec::new(), reverse_dependencies: None, initial_tag: None,
             key_hints: Default::default(), complete_scan: false, chosen_kit_layout: None,
         };
@@ -1920,7 +1920,7 @@ mod tests {
                 },
                 names: TagNameIndex::default(),
                 game: None,
-                entries: Vec::new(),
+                entries: Vec::new().into(),
                 tree: TagTree::default(),
                 group_tree: TagTree::default(),
                 all_entries: Vec::new(),
@@ -1961,7 +1961,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game: None,
-            entries: Vec::new(),
+            entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: Vec::new(),
@@ -2013,7 +2013,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game: None,
-            entries: Vec::new(),
+            entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: Vec::new(),
@@ -2115,7 +2115,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game: None,
-            entries: Vec::new(),
+            entries: Vec::new().into(),
             all_entries: Vec::new(),
             tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
             group_tree: TagTree::default(),

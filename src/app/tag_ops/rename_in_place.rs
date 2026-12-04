@@ -1353,7 +1353,7 @@ mod tests {
             },
             names: TagNameIndex::default(),
             game: Some(GameId::CampaignEvolved),
-            entries,
+            entries: entries.into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: Vec::new(),

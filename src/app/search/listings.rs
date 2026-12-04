@@ -288,7 +288,7 @@ mod tests {
             source,
             names: TagNameIndex::default(),
             game: None,
-            entries,
+            entries: entries.into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             all_entries: Vec::new(),

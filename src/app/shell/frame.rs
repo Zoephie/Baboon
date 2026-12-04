@@ -2913,7 +2913,7 @@ mod tests {
                 tree: crate::core::source::build_tree(&entries),
                 group_tree: crate::core::source::build_group_tree(&entries),
                 all_entries: entries.clone(),
-                entries,
+                entries: entries.into(),
                 reverse_dependencies: None,
                 initial_tag: None,
                 key_hints: Default::default(),
@@ -3267,7 +3267,7 @@ mod tests {
             tree: crate::core::source::build_tree(&entries),
             group_tree: crate::core::source::build_group_tree(&entries),
             all_entries: entries.clone(),
-            entries,
+            entries: entries.into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -4236,10 +4236,10 @@ mod tests {
             &h.app.model.default_names,
             &locate_definitions_root(),
         ).expect("the synthetic Halo 2 kit loads");
-        source.entries = crate::core::source::scan_folder_subtree_entries(
+        *source.entries = crate::core::source::scan_folder_subtree_entries(
             &root, std::path::Path::new(""), &source.names,
         ).unwrap();
-        source.all_entries = source.entries.clone();
+        source.all_entries = source.entries.to_vec();
         source.complete_scan = true;
         h.app.install_loaded_source(source);
     }
@@ -4278,7 +4278,7 @@ mod tests {
             tree: crate::core::source::build_tree(&entries),
             group_tree: crate::core::source::build_group_tree(&entries),
             all_entries: entries.clone(),
-            entries,
+            entries: entries.into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -10002,7 +10002,7 @@ mod tests {
             },
             names,
             game: Some(game),
-            entries: entries.clone(),
+            entries: entries.clone().into(),
             tree: crate::core::source::build_folder_directory_tree(root).unwrap(),
             group_tree: crate::core::source::build_group_tree(&entries),
             all_entries: entries.clone(),

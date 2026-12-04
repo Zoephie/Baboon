@@ -6913,14 +6913,14 @@ mod tests {
             label: "delete scroll".into(),
             source: TagSource::LooseFolder { root: root.clone(), game: None, definitions_root: Default::default() },
             names: Default::default(), game: None,
-            entries: std::mem::take(&mut browser.entries),
+            entries: std::mem::take(&mut browser.entries).into(),
             tree: std::mem::take(&mut browser.tree),
             group_tree: Default::default(), all_entries: Vec::new(),
             reverse_dependencies: None, initial_tag: None,
             key_hints: Default::default(), complete_scan: false, chosen_kit_layout: None,
         };
         assert!(source.remove_entry(&key, &[]));
-        browser.entries = source.entries;
+        browser.entries = source.entries.to_vec();
         browser.tree = source.tree;
         browser.free_scroll = true;
         let offset = browser.offset;
