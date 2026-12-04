@@ -155,6 +155,7 @@
                 "For animation graphs, Baboon uses the model-animations-uncompressed tool command.",
                 "Block-index fields render as a dropdown of target elements plus a go-to control.",
                 "Field docs, units, ranges, and explanation blocks come from the JSON definitions.",
+                "Fields the game's editor gathers into sections, such as an emitter's Emission Settings, sit in collapsible sections: green where the game colours them, blue otherwise. They start open.",
                 "Undo and redo cover field edits and structural block edits.",
                 "Search fields collapses the editor to matching fields and their ancestors. Use its jump button or press Enter repeatedly to cycle through matches; use a matching block's jump button to clear the search and anchor that block in the full editor.",
                 "Expert mode reveals advanced fields that are normally hidden."

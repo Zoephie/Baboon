@@ -38,6 +38,28 @@ fn draw_foundation_function_row_contents(
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
+    // As in the wrapped row: a function edited right here has no label
+    // column or border.
+    if is_inline_field_function(path, function.encoding(), edit.game, edit.group_tag) {
+        // Clear of the value rows above, and in from the left as far as
+        // their labels.
+        ui.add_space(6.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(FOUNDATION_LABEL_INSET);
+            ui.vertical(|ui| {
+                #[cfg(test)]
+                FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
+                ui.push_id(("function", path), |ui| {
+                    let view = FunctionView::from_function(function.clone()).with_edit(
+                        foundation_function_edit_paths(path, function.encoding()),
+                    );
+                    draw_editable_inline_field_function(ui, view, edit.can_edit(meta), edit);
+                });
+            });
+        });
+        return;
+    }
     foundation_function_row(ui, meta, depth, |ui| {
         crate::app::ScrollArea::horizontal().id_salt(("function_surface", path))
             .auto_shrink([false, true]).show(ui, |ui| {
@@ -125,6 +147,37 @@ pub(in crate::app) fn draw_foundation_inline_function_row(
     draw_foundation_wrapped_function_row(ui, label, view, depth, edit);
 }
 
+/// Whether the function at `data_path` edits directly on the tag page (an
+/// object's functions) rather than in the f() popup. Halo 2 HUD functions
+/// edit inline too, but keep their own layout.
+pub(super) fn edits_inline(view: &FunctionView, data_path: &str, edit: &FieldEditContext<'_>) -> bool {
+    is_inline_object_function(data_path, view.function.encoding(), edit.game)
+}
+
+/// The body of an inline-edited function's own group: the editor alone,
+/// with no label column or border, as a particle property's is.
+pub(super) fn draw_inline_function_box(
+    ui: &mut Ui,
+    view: FunctionView,
+    data_path: &str,
+    depth: usize,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let encoding = view.function.encoding();
+    let view = view.with_edit(foundation_function_edit_paths(data_path, encoding));
+    let key = function_row_key(ui, &view.function, data_path, depth, edit.editable);
+    let editable = edit.editable;
+    draw_function_row_unless_offscreen(ui, ("inline_function_box", data_path.to_owned()), key, |ui| {
+        ui.vertical(|ui| {
+            #[cfg(test)]
+            FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
+            ui.push_id(("wrapped_function", data_path), |ui| {
+                draw_editable_inline_field_function(ui, view, editable, edit);
+            });
+        });
+    });
+}
+
 fn draw_foundation_wrapped_function_row(
     ui: &mut Ui,
     label: String,
@@ -146,6 +199,25 @@ fn draw_foundation_wrapped_function_row_contents(
     depth: usize,
     edit: &mut FieldEditContext<'_>,
 ) {
+    // A function edited right here sits under its section's own heading
+    // (a HUD effect's Scale, Theta, Offset): no label column or border.
+    if is_inline_field_function(data_path_id(&view), view.function.encoding(), edit.game, edit.group_tag) {
+        // Clear of the value rows above, and in from the left as far as
+        // their labels.
+        ui.add_space(6.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(FOUNDATION_LABEL_INSET);
+            ui.vertical(|ui| {
+                #[cfg(test)]
+                FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
+                ui.push_id(("wrapped_function", data_path_id(&view)), |ui| {
+                    draw_editable_inline_field_function(ui, view.clone(), edit.editable, edit);
+                });
+            });
+        });
+        return;
+    }
     let meta = field_display_meta(&label);
     foundation_function_row(ui, &meta, depth, |ui| {
         crate::app::ScrollArea::horizontal().id_salt(("wrapped_function_surface", data_path_id(&view)))
@@ -866,21 +938,26 @@ mod tests {
                 assert!(!texts.iter().any(|text| text.to_lowercase().contains("your mom")), "{texts:?}");
                 assert!(!texts.contains(&"f()"), "HUD functions edit directly");
                 assert!(!texts.contains(&"Function"), "no collapsible function heading");
-                assert_eq!(texts.iter().filter(|text| **text == "function").count(), 5,
-                    "one static label per function, without an extra wrapper heading");
+                // Each function sits under its section's heading: no label
+                // column, no border, its editor lined up with the labels.
+                assert!(!texts.contains(&"function"), "no static function label: {texts:?}");
                 for section in ["Scale", "Horizontal Scale", "Vertical Scale", "Theta", "Offset", "Horizontal Offset", "Vertical Offset"] {
                     assert!(texts.contains(&section), "keep meaningful effect sections: {section}");
                 }
                 for label in ["input name", "range name", "time period in seconds", "Function Type"] {
                     assert_eq!(texts.iter().filter(|text| **text == label).count(), 5, "{label}: {texts:?}");
                 }
-                let panels = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                let panels = output.shapes.iter().filter(|shape| matches!(&shape.shape,
                     egui::Shape::Rect(rect) if rect.fill == foundation_group_bg()
-                        && rect.stroke.color == foundation_group_edge() && rect.rect.height() > 150.0 => Some(rect.rect),
+                        && rect.stroke.color == foundation_group_edge() && rect.rect.height() > 150.0)).count();
+                assert_eq!(panels, 0, "no bordered panel around a HUD function");
+                let left_of = |label: &str| output.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) if text.galley.text() == label => Some(text.pos.x),
                     _ => None,
                 }).collect::<Vec<_>>();
-                assert_eq!(panels.len(), 5, "one panel per HUD function: {panels:?}");
-                assert!(panels.iter().all(|rect| rect.width() <= 640.0), "HUD editors must stay compact: {panels:?}");
+                for (types, inputs) in left_of("Function Type").iter().zip(left_of("input name")) {
+                    assert!((types - inputs).abs() < 16.0, "Function Type lines up with the labels: {types} {inputs}");
+                }
             }
         }
     }
@@ -1030,14 +1107,38 @@ mod tests {
         }).collect()
     }
 
+    /// Click `title`'s text, or with `chevron`, the chevron before it: a
+    /// section's title is only a label.
     fn hud_click_text(
         ctx: &egui::Context, tag: &TagFile, path: &str, docs: &'static crate::app::help::DefDocs, title: &str,
+    ) -> egui::FullOutput {
+        hud_click(ctx, tag, path, docs, title, false)
+    }
+
+    fn hud_click_chevron(
+        ctx: &egui::Context, tag: &TagFile, path: &str, docs: &'static crate::app::help::DefDocs, title: &str,
+    ) -> egui::FullOutput {
+        hud_click(ctx, tag, path, docs, title, true)
+    }
+
+    fn hud_click(
+        ctx: &egui::Context, tag: &TagFile, path: &str, docs: &'static crate::app::help::DefDocs, title: &str,
+        chevron: bool,
     ) -> egui::FullOutput {
         let output = hud_group_frame(ctx, tag, path, docs, vec![]);
         let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
             egui::Shape::Text(text) if text.galley.text() == title => Some(text.pos + text.galley.size() * 0.5),
             _ => None,
         }).unwrap_or_else(|| panic!("missing clickable label: {title}"));
+        let left = pos.x - output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == title => Some(text.galley.size().x * 0.5),
+            _ => None,
+        }).unwrap_or_default();
+        let pos = if chevron {
+            egui::pos2(left - crate::app::editor::HEADER_TITLE_GAP - ICON_BUTTON_SIZE.x / 2.0, pos.y)
+        } else {
+            pos
+        };
         hud_group_frame(ctx, tag, path, docs, vec![egui::Event::PointerMoved(pos),
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE },
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
@@ -1070,7 +1171,7 @@ mod tests {
                     ..Default::default()
                 }, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
-                        crate::app::ScrollArea::vertical().auto_shrink([false, false]).vertical_scroll_offset(750.0).show(ui, |ui| {
+                        crate::app::ScrollArea::vertical().auto_shrink([false, false]).vertical_scroll_offset(650.0).show(ui, |ui| {
                             draw_struct_fields_inline(ui, tag.root().descend(&path).unwrap(), &TagNameIndex::default(), 0, false, &path, edit);
                         });
                     });
@@ -1181,10 +1282,10 @@ mod tests {
         let open = hud_group_frame(&ctx, &tag, &path, docs, vec![]);
         assert_eq!(hud_texts(&open).iter().filter(|text| text.starts_with("[Y]") || text.starts_with("[N]")).count(), 8);
         assert!(hud_texts(&open).iter().any(|text| text.contains("this section is split up")));
-        let closed = hud_click_text(&ctx, &tag, &path, docs, "Widget States");
+        let closed = hud_click_chevron(&ctx, &tag, &path, docs, "Widget States");
         assert!(!hud_texts(&closed).iter().any(|text| text.starts_with("[Y]") || text.starts_with("[N]") || text.contains("this section is split up")));
         for cutoff in ["age cutoff", "clip cutoff", "total cutoff"] { assert!(hud_texts(&closed).contains(&cutoff)); }
-        let reopened = hud_click_text(&ctx, &tag, &path, docs, "Widget States");
+        let reopened = hud_click_chevron(&ctx, &tag, &path, docs, "Widget States");
         assert_eq!(hud_texts(&reopened).iter().filter(|text| text.starts_with("[Y]") || text.starts_with("[N]")).count(), 8);
         assert_eq!(tag.write_to_bytes().unwrap(), before);
     }
@@ -1202,10 +1303,10 @@ mod tests {
             ctx.set_fonts(crate::app::foundation_fonts());
             ctx.all_styles_mut(|style| style.animation_time = 0.0);
             hud_group_frame(&ctx, &tag, &path, docs, vec![]);
-            let closed = hud_click_text(&ctx, &tag, &path, docs, section);
+            let closed = hud_click_chevron(&ctx, &tag, &path, docs, section);
             assert_eq!(hud_texts(&closed).iter().filter(|text| **text == "Function Type").count(), remaining, "{section}");
             for title in hidden { assert!(!hud_texts(&closed).contains(title)); }
-            let reopened = hud_click_text(&ctx, &tag, &path, docs, section);
+            let reopened = hud_click_chevron(&ctx, &tag, &path, docs, section);
             assert_eq!(hud_texts(&reopened).iter().filter(|text| **text == "Function Type").count(), 5);
             let static_header = hud_click_text(&ctx, &tag, &path, docs, "Horizontal Scale");
             assert_eq!(hud_texts(&static_header).iter().filter(|text| **text == "Function Type").count(), 5);

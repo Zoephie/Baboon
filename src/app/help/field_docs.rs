@@ -32,6 +32,39 @@ pub(in crate::app) enum DefEntry {
     /// An explanation block (stripped from shipped tags). `title` is the schema
     /// name (often a section header), `body` the `definition` text.
     Explanation { title: String, body: String },
+    /// Where a section of fields starts (an `fgrb` marker, stripped from
+    /// shipped tags like explanations): Guerilla's collapsible bars such as
+    /// an emitter's EMISSION SETTINGS. It runs to the next [`Self::SectionEnd`].
+    SectionStart { title: String, tint: SectionTint },
+    /// Where the innermost open section ends (an `fgre` marker).
+    SectionEnd,
+}
+
+/// The colour of a section's header bar. A section the definition colours
+/// green (`EMISSION SETTINGS|8FAF8D`, Guerilla's sage) is green; the rest,
+/// which give no colour, are blue, so a section never looks like a struct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum SectionTint {
+    Green,
+    Blue,
+}
+
+/// A section marker's title and tint from its schema name: the colour after
+/// `|`, and the `$$$` that object tags put around their titles, come off.
+fn section_title_and_tint(name: &str) -> (String, SectionTint) {
+    let (title, colour) = match name.rsplit_once('|') {
+        Some((title, colour)) if colour.len() == 6 && u32::from_str_radix(colour, 16).is_ok() => {
+            (title, u32::from_str_radix(colour, 16).ok())
+        }
+        _ => (name, None),
+    };
+    let green = colour.is_some_and(|rgb| {
+        let (r, g, b) = ((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+        g > r + 8 && g > b + 8
+    });
+    let tint = if green { SectionTint::Green } else { SectionTint::Blue };
+    let trimmed = title.trim_matches(|c: char| c == '$' || c.is_whitespace());
+    (if trimmed.is_empty() { title.trim() } else { trimmed }.to_owned(), tint)
 }
 
 /// Which struct a documentation sequence belongs to: its GUID (stable across
@@ -166,6 +199,20 @@ fn merge_structs_into(docs: &mut DefDocs, value: &serde_json::Value) {
         for field in fields {
             let ty = field.get("type").and_then(|t| t.as_str()).unwrap_or("");
             let name = field.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            if ty == "custom" {
+                match field.get("group_tag").and_then(|tag| tag.as_str()) {
+                    Some("fgrb") => {
+                        let (title, tint) = section_title_and_tint(name);
+                        entries.push(DefEntry::SectionStart { title, tint });
+                        continue;
+                    }
+                    Some("fgre") => {
+                        entries.push(DefEntry::SectionEnd);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             if ty == "explanation" {
                 let body = field
                     .get("definition")
@@ -668,7 +715,7 @@ mod tests {
                 .iter()
                 .filter_map(|e| match e {
                     DefEntry::Explanation { title, .. } => Some(title.clone()),
-                    DefEntry::Field { .. } => None,
+                    _ => None,
                 })
                 .collect()
         };
@@ -704,6 +751,7 @@ mod tests {
             .filter_map(|e| match e {
                 DefEntry::Explanation { title, .. } => Some(title.as_str()),
                 DefEntry::Field { clean_name, .. } => Some(clean_name.as_str()),
+                _ => None,
             })
             .collect();
         let at = |name: &str| order.iter().position(|n| *n == name).unwrap();
@@ -747,5 +795,27 @@ mod tests {
 
         // A leaf group stands alone.
         assert_eq!(hierarchy.expand(&[tag("bitm")]), [tag("bitm")]);
+    }
+
+    #[test]
+    fn section_markers_give_a_title_and_a_tint() {
+        assert_eq!(
+            section_title_and_tint("EMISSION SETTINGS|8FAF8D"),
+            ("EMISSION SETTINGS".to_owned(), SectionTint::Green)
+        );
+        assert_eq!(section_title_and_tint("$$$ WEAPON $$$"), ("WEAPON".to_owned(), SectionTint::Blue));
+        assert_eq!(section_title_and_tint("pings"), ("pings".to_owned(), SectionTint::Blue));
+        // A greyish colour is no green.
+        assert_eq!(section_title_and_tint("x|ABCDCC").1, SectionTint::Blue);
+        let json = r#"{"structs": {"s": {"guid": "4015cede9c496f80bcd3fc8804062596", "fields": [
+            {"type": "custom", "name": "SETTINGS|8FAF8D", "group_tag": "fgrb"},
+            {"type": "real", "name": "speed"},
+            {"type": "custom", "name": null, "group_tag": "fgre"}
+        ]}}}"#;
+        let docs = parse_def_docs(json);
+        let entries = docs.entries_for(parse_guid_hex("4015cede9c496f80bcd3fc8804062596").unwrap(), "s");
+        assert!(matches!(&entries[0], DefEntry::SectionStart { title, tint: SectionTint::Green } if title == "SETTINGS"));
+        assert!(matches!(&entries[1], DefEntry::Field { clean_name, .. } if clean_name == "speed"));
+        assert!(matches!(entries[2], DefEntry::SectionEnd));
     }
 }

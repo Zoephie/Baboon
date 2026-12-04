@@ -387,6 +387,16 @@
           "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
           "description": "Header bar of a section of fields. (Field editor)"
         },
+        "section.header.green": {
+          "type": "string",
+          "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
+          "description": "Header bar of a section the game's own editor colours green, such as an emitter's settings. (Field editor)"
+        },
+        "section.header.blue": {
+          "type": "string",
+          "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",
+          "description": "Header bar of a section of fields the game's own editor leaves uncoloured, such as a unit's pings. (Field editor)"
+        },
         "block.header.background": {
           "type": "string",
           "pattern": "^(#[0-9A-Fa-f]{3,4}|#[0-9A-Fa-f]{6}|#[0-9A-Fa-f]{8}|\\$[a-z0-9_-]+)$",

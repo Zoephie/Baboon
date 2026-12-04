@@ -649,6 +649,14 @@ pub(in crate::app) fn foundation_section_bar() -> Color32 {
     themes::color(themes::Token::SectionHeaderBackground)
 }
 
+pub(in crate::app) fn foundation_section_bar_green() -> Color32 {
+    themes::color(themes::Token::SectionHeaderGreen)
+}
+
+pub(in crate::app) fn foundation_section_bar_blue() -> Color32 {
+    themes::color(themes::Token::SectionHeaderBlue)
+}
+
 pub(in crate::app) fn foundation_block_bar() -> Color32 {
     themes::color(themes::Token::BlockHeaderBackground)
 }

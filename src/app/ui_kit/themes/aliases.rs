@@ -60,6 +60,8 @@ pub(in crate::app) const ALIASES: &[(&str, Token)] = &[
     ("foundation_input_read_only", Token::InputBackground),
     ("foundation_jump_cyan", Token::BlockJumpIcon),
     ("foundation_section_bar", Token::SectionHeaderBackground),
+    ("foundation_section_bar_blue", Token::SectionHeaderBlue),
+    ("foundation_section_bar_green", Token::SectionHeaderGreen),
     ("function_grid_line", Token::GraphGrid),
     ("function_plot_bg", Token::GraphBackground),
     ("game_badge_fill", Token::BadgeGameBackground),
