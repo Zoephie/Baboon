@@ -1,7 +1,12 @@
 //! Applying a batch of edits to a document: field values, block structure
 //! (with block-index references remapped), function bytes, shader and Halo 2
-//! shader parameters, and model variants. Each batch is one undo step, and a
-//! batch that fails partway leaves the tag as it was.
+//! shader parameters, and model variants. Each batch is one undo step.
+//!
+//! An op that fails before touching the tag leaves it as it was. One that fails
+//! after it has started changing it -- a block op whose reference remap fails
+//! after the insert, a function byte block cleared and then refused, a model
+//! variant's regions cleared and not rebuilt -- still marks the tag dirty, so the
+//! partial change can be seen, saved or undone rather than hidden.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -355,14 +360,16 @@ pub(crate) fn apply_block_ops_with_targets(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
-        let result = apply_one_block_op_with_targets(tag, &op, targets);
+        let (result, started) = apply_block_op_reporting(tag, &op, targets);
         match result {
             Ok(msg) => {
                 dirty.touch();
-
                 status = Some(msg);
             }
             Err(error) => {
+                if started {
+                    dirty.touch();
+                }
                 status = Some(format!("Block edit failed for {}: {error}", op.path));
             }
         }
@@ -377,6 +384,8 @@ pub(crate) fn apply_function_data_ops(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
+        // Past this check the replacement starts writing elements.
+        let started = H2Function::parse(&op.data).is_ok();
         let result =
             catch_edit_unwind(|| replace_halo2_function_byte_block(tag, &op.block_path, &op.data));
         match result {
@@ -385,6 +394,9 @@ pub(crate) fn apply_function_data_ops(
                 status = Some(format!("Edited {}", op.block_path));
             }
             Err(error) => {
+                if started {
+                    dirty.touch();
+                }
                 status = Some(format!(
                     "Function edit failed for {}: {error}",
                     op.block_path
@@ -729,17 +741,36 @@ pub(crate) fn apply_one_block_op_with_targets(
     op: &BlockOp,
     targets: &IndexTargets,
 ) -> Result<String, String> {
-    let remap = block_element_remap(tag, op)?;
-    let message = apply_one_block_structure_op(tag, op)?;
+    apply_block_op_reporting(tag, op, targets).0
+}
+
+/// [`apply_one_block_op_with_targets`], and whether it got past validation --
+/// after which a failure may have changed the tag (a structure op of several
+/// steps, or a reference remap after the structure landed).
+fn apply_block_op_reporting(
+    tag: &mut TagFile,
+    op: &BlockOp,
+    targets: &IndexTargets,
+) -> (Result<String, String>, bool) {
+    let remap = match block_element_remap(tag, op) {
+        Ok(remap) => remap,
+        Err(error) => return (Err(error), false),
+    };
+    let message = match apply_one_block_structure_op(tag, op) {
+        Ok(message) => message,
+        Err(error) => return (Err(error), true),
+    };
 
     // Repair index-based links only after the structural operation succeeds.
     // The walker sees references inside moved, duplicated, or pasted elements
     // at their new paths and adjusts those along with every outside reference.
-    if let Some(remap) = remap {
-        remap_block_index_references(tag, &op.path, &remap, targets)?;
+    if let Some(remap) = remap
+        && let Err(error) = remap_block_index_references(tag, &op.path, &remap, targets)
+    {
+        return (Err(error), true);
     }
 
-    Ok(message)
+    (Ok(message), true)
 }
 
 fn apply_one_block_structure_op(tag: &mut TagFile, op: &BlockOp) -> Result<String, String> {
@@ -1311,12 +1342,19 @@ pub(crate) fn apply_model_variant_ops(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
+        // An update clears the variant's regions before rebuilding them; a
+        // create removes its new element on failure (`with_new_element`).
+        let rebuilds = matches!(op, ModelVariantOp::Update { variant_index, .. }
+            if tag.root().field_path(&format!("variants[{variant_index}]")).is_some());
         match apply_one_model_variant_op(tag, &op) {
             Ok(msg) => {
                 dirty.touch();
                 status = Some(msg);
             }
             Err(error) => {
+                if rebuilds {
+                    dirty.touch();
+                }
                 status = Some(format!("Model variant edit failed: {error}"));
             }
         }
@@ -2357,6 +2395,30 @@ mod tests {
         assert!((value.yaw + 0.65f32.to_radians()).abs() < 0.0001);
         assert!(value.pitch.abs() < 0.0001);
         assert!((value.roll - 1.25f32.to_radians()).abs() < 0.0001);
+    }
+
+    /// An op that fails after it has started changing the tag still marks it
+    /// dirty. A function byte block aimed at a block whose elements have no
+    /// `Value` field clears that block, then fails writing the first byte: the
+    /// tag is changed, and it used to be left clean -- no save prompt, no
+    /// modified badge.
+    #[test]
+    fn an_op_that_fails_partway_still_marks_the_tag_dirty() {
+        let mut tag = TagFile::new(test_definition_path("halo2_mcc/model.json")).unwrap();
+        let region = |name: &str| ModelVariantRegionChoice { region_name: name.to_owned(), permutation_name: "default".to_owned() };
+        apply_model_variant_ops(
+            &mut tag,
+            vec![ModelVariantOp::Create { name: "test".to_owned(), regions: vec![region("body")] }],
+            &mut Dirty::default(),
+        );
+        let variants = |tag: &TagFile| format!("{:?}", tag.root().field_path("variants[0]/name").and_then(|f| f.value()));
+        let before = variants(&tag);
+        let data = blam_tags::tag_function::H2Function::new(blam_tags::tag_function::FunctionType::Identity).to_bytes();
+        let mut dirty = Dirty::default();
+        let status = apply_function_data_ops(&mut tag, vec![FunctionDataOp { block_path: "variants".to_owned(), data }], &mut dirty);
+        assert!(status.as_deref().is_some_and(|status| status.contains("failed")), "{status:?}");
+        assert_ne!(variants(&tag), before, "the failed op did not change the tag, so this tests nothing");
+        assert!(dirty.is_set(), "a tag the failed op had changed was left clean");
     }
 
     #[test]
