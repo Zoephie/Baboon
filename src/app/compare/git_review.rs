@@ -297,12 +297,11 @@ fn parse_local_status(text: &str, groups: &GroupHierarchy) -> Vec<GitReviewFile>
                 None => (None, raw_path),
             };
             let path = path.trim_matches('"');
-            Some(GitReviewFile {
-                status: if status == "??" { "?" } else { status }.to_owned(),
-                path: path.to_owned(),
-                group_tag: tag_group_for_path(path, groups)?,
-                from: from.filter(|_| status.starts_with('R')).map(str::to_owned),
-            })
+            let status = if status == "??" { "?" } else { status };
+            // A staged move goes through the same settling as a commit's: one
+            // to or from another kind of file is the tag removed or added.
+            let from = from.filter(|_| status.starts_with('R'));
+            settled_move(status.to_owned(), path, from, groups)
         })
         .collect()
 }
@@ -319,7 +318,14 @@ fn local_status(repo: &Path, groups: &GroupHierarchy) -> Result<Vec<GitReviewFil
         groups,
     );
     for (from, to) in local_moves(repo, &files) {
-        let Some(moved) = files.iter_mut().find(|file| file.path == to && matches!(file.status.as_str(), "?" | "A")) else {
+        // Only a move between two tags: `files` lists tags alone, so a removed
+        // tag at `from` is the proof that the old side was one. Without it, a
+        // committed non-tag that looks like the new tag was taken as its past.
+        if !files.iter().any(|file| file.path == from && file.status.starts_with('D')) {
+            continue;
+        }
+        // New, whether untracked (`?`) or staged and edited since (`AM`).
+        let Some(moved) = files.iter_mut().find(|file| file.path == to && (file.status == "?" || file.status.starts_with('A'))) else {
             continue;
         };
         moved.status = "R".to_owned();
@@ -333,7 +339,7 @@ fn local_status(repo: &Path, groups: &GroupHierarchy) -> Result<Vec<GitReviewFil
 fn local_moves(repo: &Path, files: &[GitReviewFile]) -> Vec<(String, String)> {
     let removed = files.iter().any(|file| file.status.starts_with('D'));
     // Staged new tags are already in the index; untracked ones are marked.
-    let staged = files.iter().any(|file| file.status == "A");
+    let staged = files.iter().any(|file| file.status.starts_with('A'));
     let new: Vec<&str> = files
         .iter()
         .filter(|file| file.status == "?")
@@ -345,10 +351,16 @@ fn local_moves(repo: &Path, files: &[GitReviewFile]) -> Vec<(String, String)> {
     let Ok(index) = git_text(repo, &["rev-parse", "--git-path", "index"]) else {
         return Vec::new();
     };
+    // Unique per process by a counter, not only by the clock: two kits refreshing
+    // together could read the same stamp (Windows' clock ticks in 100 ns), and
+    // one would delete the other's index.
+    static SCRATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = SCRATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |time| time.as_nanos());
-    let scratch = std::env::temp_dir().join(format!("baboon-git-review-{}-{stamp}.index", std::process::id()));
+    let scratch = std::env::temp_dir()
+        .join(format!("baboon-git-review-{}-{serial}-{stamp}.index", std::process::id()));
     if std::fs::copy(repo.join(index), &scratch).is_err() {
         return Vec::new();
     }
@@ -1078,6 +1090,29 @@ mod tests {
         assert_eq!(files[1].path, "tags/b.weapon");
     }
 
+    /// A staged move settles as a commit's does: to another kind of file it is
+    /// the tag removed, from one it is the tag added. Local Changes used to drop
+    /// the first and keep the second as a move whose past could not be read.
+    #[test]
+    fn a_staged_move_to_or_from_another_kind_of_file_is_a_removal_or_an_addition() {
+        let files = parse_local_status(
+            "R  tags/rifle.weapon -> tags/rifle.weapon.bak\nR  tags/notes.txt -> tags/pistol.weapon\nR  tags/a.weapon -> tags/b.weapon\n",
+            &bundled_group_hierarchy(Some(GameId::HaloReach)),
+        );
+        let summary: Vec<_> = files
+            .iter()
+            .map(|file| (file.status.as_str(), file.path.as_str(), file.from.as_deref()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("D", "tags/rifle.weapon", None),
+                ("A", "tags/pistol.weapon", None),
+                ("R", "tags/b.weapon", Some("tags/a.weapon")),
+            ]
+        );
+    }
+
     /// A changed file's group is what its kit's game calls the extension:
     /// `.shader` is `shdr` in Halo CE, `shad` in Halo 2 and `rmsh` from Halo 3
     /// on, and a file the game has no group for is not a tag.
@@ -1482,6 +1517,32 @@ R100	tags/c.weapon	tags/d.weapon
         assert_eq!(view.error, None);
         let statuses: Vec<_> = view.files.iter().map(|file| file.status.as_str()).collect();
         assert_eq!(statuses, ["R"], "{:?}", view.files);
+    }
+
+    /// A move whose new file was staged and then edited (`AM`) is still a move.
+    #[test]
+    fn a_move_whose_new_file_was_staged_then_edited_lists_as_a_move() {
+        let fixture = LooseKit::new("git-review-move-am", "halo3_mcc");
+        let warthog = fixture.write_mcc("vehicles\\warthog", "model", |_| {});
+        git(&fixture.root, &["init", "-q"]);
+        commit_all(&fixture.root);
+        let hog = warthog.with_file_name("hog.model");
+        fs::rename(&warthog, &hog).unwrap();
+        git(&fixture.root, &["add", "--", "vehicles/hog.model"]);
+        // Edited after staging: one byte past the header, still mostly the same file.
+        let mut bytes = fs::read(&hog).unwrap();
+        bytes.push(0);
+        fs::write(&hog, bytes).unwrap();
+
+        let kit = review_kit(plain(&fixture.root));
+        let mut view = GitReviewView::default();
+        view.run(&kit, GitReviewJob::Refresh);
+        assert_eq!(view.error, None);
+        let [file] = view.local_files.as_slice() else {
+            panic!("one moved tag: {:?}", view.local_files);
+        };
+        assert_eq!(file.status, "R", "{file:?}");
+        assert!(file.from.as_deref().is_some_and(|from| from.ends_with("vehicles/warthog.model")), "{file:?}");
     }
 
     /// A kit with folders named outside plain ASCII still lists its
