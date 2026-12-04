@@ -129,7 +129,9 @@ impl BlockTableState {
             };
             let adds = match &kind {
                 BlockOpKind::Add | BlockOpKind::Insert(_) | BlockOpKind::Duplicate(_) => 1,
-                BlockOpKind::Paste { elements, .. } => elements.len(),
+                BlockOpKind::Paste { elements, .. } | BlockOpKind::Duplicates { elements, .. } => {
+                    elements.len()
+                }
                 _ => 0,
             };
             if cap != 0 && adds > 0 && len + adds > cap {
@@ -190,7 +192,7 @@ impl BlockTableState {
                 BlockOpKind::Delete(index) => {
                     rows.remove(index);
                 }
-                BlockOpKind::Paste { at, elements } => {
+                BlockOpKind::Paste { at, elements } | BlockOpKind::Duplicates { at, elements } => {
                     for index in at..at + elements.len() {
                         rows.insert(
                             index,
@@ -412,7 +414,7 @@ impl BlockTableState {
             return Ok(());
         };
         let first = self.next_id;
-        self.stage_all(vec![BlockOpKind::Paste { at: last + 1, elements }], names)?;
+        self.stage_all(vec![BlockOpKind::Duplicates { at: last + 1, elements }], names)?;
         self.select_added(first);
         Ok(())
     }
@@ -1155,6 +1157,40 @@ mod tests {
         table.paste(&copy, &names).unwrap();
         assert_eq!(table.rows.len(), 5);
         assert!(table.marked.is_none(), "a change ends the marks");
+    }
+
+    /// A duplicate's index fields mean what the original's do. Each variant's
+    /// region names the next variant (0 -> 1 -> 2 -> 0). Copies inserted after
+    /// the selection push the variants behind them along, and a copy -- not only
+    /// the original -- must follow the entry it named. Staging the copies as a
+    /// paste left them pointing at whatever now sat at the old index: duplicating
+    /// variant 1 alone made its copy name itself instead of variant 2.
+    #[test]
+    fn duplicated_entries_keep_naming_the_entries_their_originals_name() {
+        let names = TagNameIndex::default();
+        let parents = |table: &BlockTableState| -> Vec<Option<i128>> {
+            (0..table.rows.len())
+                .map(|index| {
+                    table
+                        .tag
+                        .root()
+                        .descend(&format!("variants[{index}]/regions[0]"))
+                        .and_then(|region| region.read_int_any("parent variant"))
+                })
+                .collect()
+        };
+
+        let mut one = staged(&fixture());
+        select(&mut one, &[1]);
+        one.duplicate_selection(&names).unwrap();
+        assert_eq!(names_of(&one), ["variant_0", "variant_1", "variant_1", "variant_2"]);
+        assert_eq!(parents(&one), [Some(1), Some(3), Some(3), Some(0)], "the copy no longer names variant_2");
+
+        let mut two = staged(&fixture());
+        select(&mut two, &[0, 1]);
+        two.duplicate_selection(&names).unwrap();
+        assert_eq!(names_of(&two), ["variant_0", "variant_1", "variant_0", "variant_1", "variant_2"]);
+        assert_eq!(parents(&two), [Some(1), Some(4), Some(1), Some(4), Some(0)]);
     }
 
     #[test]

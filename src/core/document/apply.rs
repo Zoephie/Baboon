@@ -791,6 +791,14 @@ fn apply_one_block_structure_op(tag: &mut TagFile, op: &BlockOp) -> Result<Strin
                     op.path
                 ))
             }
+            BlockOpKind::Duplicates { at, elements } => {
+                paste_elements(&mut block, *at, elements)?;
+                Ok(format!(
+                    "Duplicated {} element(s) into {}",
+                    elements.len(),
+                    op.path
+                ))
+            }
             BlockOpKind::ReplaceElement { at, elements } => {
                 block.delete_element(*at).map_err(|e| format!("{e:?}"))?;
                 paste_elements(&mut block, *at, elements)?;
@@ -919,7 +927,9 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
     // Validate clipboard commands before deleting/replacing anything. Preserve
     // the ability to repair existing over-limit blocks without growing them.
     let next_len = match &op.kind {
-        BlockOpKind::Paste { elements, .. } => Some(len.saturating_add(elements.len())),
+        BlockOpKind::Paste { elements, .. } | BlockOpKind::Duplicates { elements, .. } => {
+            Some(len.saturating_add(elements.len()))
+        }
         BlockOpKind::ReplaceElement { elements, .. } =>
             Some(len.saturating_sub(1).saturating_add(elements.len())),
         BlockOpKind::ReplaceBlock { elements } => Some(elements.len()),
@@ -978,6 +988,17 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
                 BlockElementRemap::inserted(len, *at, elements.len())
                     .excluding_new_elements(*at..*at + elements.len())
             })
+        }
+        // Copies of this block's own entries: their indices mean what the
+        // originals' do, so they go through the same map as every other
+        // reference -- no exclusion, as a single `Duplicate` has none.
+        BlockOpKind::Duplicates { at, elements } => {
+            if *at > len {
+                return Err(format!(
+                    "index {at} is out of range for block of length {len}"
+                ));
+            }
+            (!elements.is_empty()).then(|| BlockElementRemap::inserted(len, *at, elements.len()))
         }
         BlockOpKind::ReplaceElement { at, elements } => {
             if *at >= len {

@@ -69,6 +69,17 @@ pub(crate) enum BlockOpKind {
         at: usize,
         elements: Vec<blam_tags::TagBlockElement>,
     },
+    /// Insert copies of elements of this same block, taken in its current
+    /// order, at the given index. The insert is `Paste`'s; the difference is
+    /// what the copies' index fields mean. A pasted element came from another
+    /// tag or another time, so its indices are left as authored. A duplicate's
+    /// mean exactly what the original's do, so they are remapped with every
+    /// other reference -- as a single `Duplicate` does -- and a copy that named
+    /// the entry after it still names that entry once the copies push it along.
+    Duplicates {
+        at: usize,
+        elements: Vec<blam_tags::TagBlockElement>,
+    },
     /// Replace the element at `at` with the copied element(s).
     ReplaceElement {
         at: usize,
