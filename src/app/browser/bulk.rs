@@ -331,7 +331,10 @@ impl Baboon {
             Some(parent)
         };
         let source = self.model.source().unwrap();
-        let previous = source.full_entry_set().to_vec();
+        let previous = KnownEntries {
+            entries: source.full_entry_set().to_vec(),
+            complete: source.complete_scan,
+        };
         let index = source.reverse_dependencies.clone();
         let names = self.model.names().clone();
         let game = source.game;
@@ -350,7 +353,7 @@ impl Baboon {
             if let Some(merge) = &mut self.tag_ops.folder_merge {
                 merge.items_preview = Some(review::ItemsPreview {
                     action,
-                    selected: selection_rows(&root, &roots, &previous),
+                    selected: selection_rows(&root, &roots, &previous.entries),
                     game,
                     covered: covered.clone(),
                 });
@@ -499,6 +502,14 @@ fn resolved_item(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// The kit's tags as the browser knows them when a job starts.
+struct KnownEntries {
+    entries: Vec<TagEntry>,
+    /// A full scan installed them. Before one, `full_entry_set` falls back to
+    /// the tags of the folders that are open, which is not the kit.
+    complete: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_files(
     root: PathBuf,
@@ -507,12 +518,13 @@ fn run_files(
     request: BulkRequest,
     names: TagNameIndex,
     game: Option<GameId>,
-    mut previous: Vec<TagEntry>,
+    known: KnownEntries,
     mut index: Option<ReverseDependencyIndex>,
     context: folder_merge_ops::MergeContext,
     note: Option<String>,
     tx: &Sender<WorkerMessage>,
 ) -> Result<BulkOutcome, String> {
+    let KnownEntries { entries: mut previous, complete } = known;
     let moving = request.action == BulkAction::Move;
     let mut roots = Vec::new();
     let mut names_seen = HashSet::new();
@@ -564,7 +576,11 @@ fn run_files(
         delete_files(&root, &paths, &names, game, previous, index, &context, tx)?
     } else if roots.is_empty() {
         return Err("All selected items are already at the destination; no files changed".into());
-    } else if let Some(done) = (request.action == BulkAction::Copy)
+    // The quick copy installs what it was given, plus the copies, as the kit's
+    // whole catalogue (and may save it as the index snapshot the next launch
+    // trusts), so it needs the whole catalogue: before the first full scan the
+    // reviewed copy, which reads the kit itself, does the job.
+    } else if let Some(done) = (request.action == BulkAction::Copy && complete)
         .then(|| {
             crate::app::tag_ops::refactor::copy_items_to_free_targets(
                 &root,
@@ -1020,12 +1036,29 @@ mod tests {
     ) -> Result<BulkOutcome, String> {
         run_to(kit, paths, action, answer, kit.path("dest"))
     }
+    impl KnownEntries {
+        fn scanned(entries: Vec<TagEntry>) -> Self {
+            Self { entries, complete: true }
+        }
+    }
+
     fn run_to(
         kit: &LooseKit,
         paths: Vec<(String, PathBuf)>,
         action: BulkAction,
         answer: bool,
         destination: PathBuf,
+    ) -> Result<BulkOutcome, String> {
+        run_to_knowing(kit, paths, action, answer, destination, KnownEntries::scanned(kit.entries()))
+    }
+
+    fn run_to_knowing(
+        kit: &LooseKit,
+        paths: Vec<(String, PathBuf)>,
+        action: BulkAction,
+        answer: bool,
+        destination: PathBuf,
+        known: KnownEntries,
     ) -> Result<BulkOutcome, String> {
         let (tx, rx) = mpsc::channel();
         let responder = std::thread::spawn(move || {
@@ -1057,7 +1090,7 @@ mod tests {
             req,
             kit.names(),
             GameId::from_id(kit.game),
-            kit.entries(),
+            known,
             Some(kit.index()),
             context(kit),
             None,
@@ -1198,7 +1231,7 @@ mod tests {
             request,
             kit.names(),
             GameId::from_id(kit.game),
-            kit.entries(),
+            KnownEntries::scanned(kit.entries()),
             Some(kit.index()),
             context(&kit),
             None,
@@ -1351,7 +1384,7 @@ mod tests {
             req,
             kit.names(),
             GameId::from_id(kit.game),
-            kit.entries(),
+            KnownEntries::scanned(kit.entries()),
             Some(kit.index()),
             context(&kit),
             None,
@@ -1444,7 +1477,7 @@ mod tests {
             req,
             kit.names(),
             GameId::from_id(kit.game),
-            kit.entries(),
+            KnownEntries::scanned(kit.entries()),
             Some(kit.index()),
             context(&kit),
             None,
@@ -1530,6 +1563,38 @@ mod tests {
             std::fs::read(path).unwrap()
         );
     }
+    /// Before the kit's first full scan, the browser knows only the tags of the
+    /// folders that are open. The quick copy installs what it is given, plus the
+    /// copies, as the kit's whole catalogue, so it must not run on that: the
+    /// reviewed copy, which reads the kit itself, does, and every tag is still in
+    /// the catalogue afterwards.
+    #[test]
+    fn a_copy_before_the_first_full_scan_keeps_the_whole_catalogue() {
+        let kit = mixed_kit();
+        let path = kit.path("from/a.render_model");
+        let destination = kit.path("elsewhere");
+        std::fs::create_dir_all(&destination).unwrap();
+        let open_folder: Vec<TagEntry> = kit
+            .entries()
+            .into_iter()
+            .filter(|entry| entry.key == kit.key("from/a.render_model"))
+            .collect();
+        assert_eq!(open_folder.len(), 1, "the fixture's partial catalogue");
+        let outcome = run_to_knowing(
+            &kit,
+            vec![(kit.key("from/a.render_model"), path)],
+            BulkAction::Copy,
+            false,
+            destination,
+            KnownEntries { entries: open_folder, complete: false },
+        )
+        .unwrap();
+        let keys: Vec<&str> = outcome.done.all_entries.iter().map(|entry| entry.key.as_str()).collect();
+        for tag in ["outside/uses_a.model", "outside/uses_b.model", "from/group/b.render_model"] {
+            assert!(keys.contains(&kit.key(tag).as_str()), "{tag} fell out of the catalogue: {keys:?}");
+        }
+    }
+
     #[test]
     fn ten_new_tabs_require_confirmation_and_already_open_tabs_do_not_count() {
         let kit = LooseKit::new("bulk-open-warning", "halo3_mcc");
@@ -1644,7 +1709,7 @@ mod tests {
             req,
             kit.names(),
             GameId::from_id(kit.game),
-            kit.entries(),
+            KnownEntries::scanned(kit.entries()),
             Some(kit.index()),
             context(kit),
             None,
