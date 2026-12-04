@@ -1527,7 +1527,9 @@ fn basic_value(
     color_popup: &mut Option<MaterialColorPopup>,
 ) -> bool {
     let mut changed = false;
-    ui.scope(|ui| {
+    // Input's and Range's Value boxes are the same widget twice over: each
+    // needs ids of its own.
+    ui.push_id(("basic value", max), |ui| {
         ui.set_max_width(VARIABLE_VALUE_WIDTH);
         if let Some((mut min, mut max_value)) = editor.clamp_range() {
             let value = if max { &mut max_value } else { &mut min };
