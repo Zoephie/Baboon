@@ -318,12 +318,6 @@ fn section_field_paths(rows: &[PlannedRow<'_>], path_prefix: &str, out: &mut Vec
     }
 }
 
-/// The id a section's open state is kept under.
-fn section_path(path_prefix: &str, entry_index: usize) -> String {
-    let segment = format!("@section {entry_index}");
-    if path_prefix.is_empty() { segment } else { format!("{path_prefix}/{segment}") }
-}
-
 fn draw_fields_with_docs_inner(
     ui: &mut Ui, tag_struct: &TagStruct<'_>, names: &TagNameIndex, depth: usize,
     expert_mode: bool, path_prefix: &str, edit: &mut FieldEditContext<'_>,
@@ -336,13 +330,13 @@ fn draw_fields_with_docs_inner(
         .map(|docs| docs.entries_for_struct(tag_struct))
         .unwrap_or(&[]);
     let rows = plan_rows(tag_struct, entries, skip_field, selected);
-    draw_planned_rows(ui, &rows, tag_struct, entries, names, depth, expert_mode, path_prefix, edit);
+    draw_planned_rows(ui, rows, tag_struct, entries, names, depth, expert_mode, path_prefix, edit);
     ui.spacing_mut().item_spacing.y = previous_row_gap;
 }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_planned_rows(
-    ui: &mut Ui, rows: &[PlannedRow<'_>], tag_struct: &TagStruct<'_>, entries: &[DefEntry],
+    ui: &mut Ui, rows: Vec<PlannedRow<'_>>, tag_struct: &TagStruct<'_>, entries: &[DefEntry],
     names: &TagNameIndex, depth: usize, expert_mode: bool, path_prefix: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
@@ -351,16 +345,19 @@ fn draw_planned_rows(
     for row in rows {
         match row {
             PlannedRow::Explanation(index) => {
-                if let DefEntry::Explanation { title, body } = &entries[*index] {
-                    draw_injected_explanation_row(ui, title, body, depth, path_prefix, *index, edit);
+                if let DefEntry::Explanation { title, body } = &entries[index] {
+                    draw_injected_explanation_row(ui, title, body, depth, path_prefix, index, edit);
                 }
             }
             PlannedRow::Section(index, rows) => {
-                let DefEntry::SectionStart { title, tint } = &entries[*index] else {
+                let DefEntry::SectionStart { title, tint } = &entries[index] else {
                     continue;
                 };
+                // Only Find and a field link ask what a section holds.
                 let mut field_paths = Vec::new();
-                section_field_paths(rows, path_prefix, &mut field_paths);
+                if edit.is_active_filter() || edit.field_nav.is_some() {
+                    section_field_paths(&rows, path_prefix, &mut field_paths);
+                }
                 // While Find filters, a section with no match inside is gone,
                 // header and all, as an empty container is.
                 if edit.is_active_filter() && !field_paths.iter().any(|path| edit.field_visible(path)) {
@@ -375,7 +372,7 @@ fn draw_planned_rows(
                 draw_foundation_group_with_bar(
                     ui,
                     title.clone(),
-                    ("section", strip_node_indices(&section_path(path_prefix, *index))),
+                    ("section", strip_node_indices(path_prefix), index),
                     depth,
                     default_open,
                     open_override,
@@ -388,7 +385,7 @@ fn draw_planned_rows(
                 );
             }
             PlannedRow::Field(field, meta_override) => draw_planned_field(
-                ui, *field, meta_override.clone(), tag_struct, parent_raw, names, depth,
+                ui, field, meta_override, tag_struct, parent_raw, names, depth,
                 expert_mode, path_prefix, edit, reference_value_width,
             ),
         }

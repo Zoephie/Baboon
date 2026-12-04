@@ -1397,14 +1397,15 @@ fn transition_function_combo(
 }
 
 /// One of a property's variable dropdowns (Input, Range, Output Modifier and
-/// its input): the option names its tag stores, and the chosen index.
+/// its input): the option names its tag's definition gives, borrowed for
+/// the frame, and the chosen index.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) struct FunctionVariable {
-    pub(in crate::app) options: Vec<String>,
+pub(in crate::app) struct FunctionVariable<'a> {
+    pub(in crate::app) options: Vec<&'a str>,
     pub(in crate::app) current: i64,
 }
 
-impl FunctionVariable {
+impl FunctionVariable<'_> {
     fn label(&self, index: i64) -> String {
         let name = usize::try_from(index)
             .ok()
@@ -1420,14 +1421,19 @@ impl FunctionVariable {
 /// Range on, the Range variable picks a point between its two curves (or
 /// values); the Output Modifier then adds or multiplies its own input.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::app) struct FunctionVariables {
-    pub(in crate::app) input: FunctionVariable,
-    pub(in crate::app) range: FunctionVariable,
-    pub(in crate::app) modifier: FunctionVariable,
-    pub(in crate::app) modifier_input: FunctionVariable,
+pub(in crate::app) struct FunctionVariables<'a> {
+    pub(in crate::app) input: FunctionVariable<'a>,
+    pub(in crate::app) range: FunctionVariable<'a>,
+    pub(in crate::app) modifier: FunctionVariable<'a>,
+    pub(in crate::app) modifier_input: FunctionVariable<'a>,
 }
 
-impl FunctionVariables {
+impl FunctionVariables<'_> {
+    /// The chosen index of input, range, modifier and modifier input.
+    pub(in crate::app) fn choices(&self) -> [i64; 4] {
+        [self.input.current, self.range.current, self.modifier.current, self.modifier_input.current]
+    }
+
     /// Whether the Output Modifier is Plus or Times (a blank one is None).
     pub(in crate::app) fn modifies_output(&self) -> bool {
         self.modifier.label(self.modifier.current) != "None"
@@ -1448,22 +1454,17 @@ const VARIABLE_VALUE_WIDTH: f32 = 150.0;
 fn variable_combo(
     ui: &mut Ui,
     id: &str,
-    variable: &mut FunctionVariable,
+    variable: &mut FunctionVariable<'_>,
     editable: bool,
     muted: Option<&str>,
 ) -> bool {
     let label = variable.label(variable.current);
-    let text = RichText::new(label.clone()).color(if muted.is_some() { subtle_dark() } else { text_dark() });
+    let color = if muted.is_some() { subtle_dark() } else { text_dark() };
     if !editable {
-        foundation_input_cell_colored(
-            ui,
-            &label,
-            ui.available_width(),
-            if muted.is_some() { subtle_dark() } else { text_dark() },
-            muted,
-        );
+        foundation_input_cell_colored(ui, &label, ui.available_width(), color, muted);
         return false;
     }
+    let text = RichText::new(label).color(color);
     let mut selected = variable.current;
     let response = crate::app::ui_kit::ValueComboBox::from_id_salt(("function_variable", id))
         .selected_text(text)
@@ -1592,7 +1593,7 @@ fn set_variable_function_ranged(editor: &mut TagFunctionEditor, ranged: bool) ->
 pub(in crate::app) fn draw_variable_function_editor(
     ui: &mut Ui,
     view: &mut FunctionView,
-    variables: &mut FunctionVariables,
+    variables: &mut FunctionVariables<'_>,
     color_property: bool,
     editable: bool,
     selected_graph: &mut usize,
@@ -1923,11 +1924,11 @@ mod tests {
         TagFunctionEditor::parse(&bytes).expect("constant function")
     }
 
-    fn variable(options: &[&str], current: i64) -> FunctionVariable {
-        FunctionVariable { options: options.iter().map(|o| (*o).to_owned()).collect(), current }
+    fn variable<'a>(options: &[&'a str], current: i64) -> FunctionVariable<'a> {
+        FunctionVariable { options: options.to_vec(), current }
     }
 
-    fn particle_variables() -> FunctionVariables {
+    fn particle_variables() -> FunctionVariables<'static> {
         let states = ["particle age", "system age", "particle random"];
         FunctionVariables {
             input: variable(&states, 0),

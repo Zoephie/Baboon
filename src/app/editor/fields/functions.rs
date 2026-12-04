@@ -168,7 +168,7 @@ pub(super) fn draw_inline_function_box(
     let view = view.with_edit(foundation_function_edit_paths(data_path, encoding));
     let key = function_row_key(ui, &view.function, data_path, depth, edit.editable);
     let editable = edit.editable;
-    draw_function_row_unless_offscreen(ui, ("inline_function_box", data_path.to_owned()), key, |ui| {
+    draw_function_row_unless_offscreen(ui, ("inline_function_box", data_path), key, |ui| {
         ui.vertical(|ui| {
             #[cfg(test)]
             FUNCTION_PREVIEWS_BUILT.with(|count| count.set(count.get() + 1));
@@ -422,14 +422,7 @@ fn draw_editable_inline_field_function(
         .unwrap_or_default();
     let previous = FunctionSnapshot::from_view(&view);
     let gesture_id = id.with("function_gesture");
-    let mut gesture = ui.data_mut(|data| {
-        let gesture = data.get_temp::<InlineFunctionGesture>(gesture_id);
-        data.remove::<InlineFunctionGesture>(gesture_id);
-        gesture
-    })
-        .filter(|gesture| gesture.matches_document(&view))
-        .unwrap_or_else(|| InlineFunctionGesture::new(&view));
-    view = gesture.view.clone();
+    view = gesture_view(ui, gesture_id, view);
     if is_h2_hud_function_tag(edit.game, edit.group_tag) && view.function.encoding() == FunctionEncoding::H2 {
         view.color_types = ColorTypeChoices::ScalarOnly;
     }
@@ -442,8 +435,7 @@ fn draw_editable_inline_field_function(
         ui.data_mut(|data| data.insert_temp(row.with("gesture_active"), dragging));
     }
     if dragging {
-        gesture.view = view.clone();
-        ui.data_mut(|data| data.insert_temp(gesture_id, gesture));
+        keep_gesture(ui, gesture_id, &previous, &view);
         ui.ctx().request_repaint();
     }
     if !dragging && FunctionSnapshot::from_view(&view) != previous
@@ -474,13 +466,37 @@ fn draw_editable_inline_field_function(
     }
 }
 
+/// The draft of a drag under way on this function, or the tag's own view
+/// when there is none (or the tag changed under it, by an undo, say).
+fn gesture_view(ui: &Ui, gesture_id: egui::Id, view: FunctionView) -> FunctionView {
+    // Only a drag stores one, so outside a drag nothing is copied.
+    let stored = ui.data_mut(|data| {
+        let gesture = data.get_temp::<InlineFunctionGesture>(gesture_id);
+        if gesture.is_some() {
+            data.remove::<InlineFunctionGesture>(gesture_id);
+        }
+        gesture
+    });
+    match stored {
+        Some(gesture) if gesture.matches_document(&view) => gesture.view,
+        _ => view,
+    }
+}
+
+/// Keep a drag's draft for the next frame. Only a drag copies the view;
+/// `original` is the tag's function the drag started from.
+fn keep_gesture(ui: &Ui, gesture_id: egui::Id, original: &FunctionSnapshot, view: &FunctionView) {
+    let gesture = InlineFunctionGesture::continuing(original.clone(), view.clone());
+    ui.data_mut(|data| data.insert_temp(gesture_id, gesture));
+}
+
 /// A property whose function is fed by the four variables stored beside it
 /// (Input Variable, Range Variable, Output Modifier, Output Modifier Input):
 /// particles, beams, contrails, light volumes and tracers. Drawn as one group
 /// instead of four dropdown rows over a function preview.
-pub(super) struct VariableFunctionProperty {
+pub(super) struct VariableFunctionProperty<'t> {
     view: FunctionView,
-    variables: FunctionVariables,
+    variables: FunctionVariables<'t>,
     /// Write paths of the input, range, modifier and modifier input fields.
     paths: [String; 4],
     color: bool,
@@ -489,10 +505,10 @@ pub(super) struct VariableFunctionProperty {
     rest: Vec<usize>,
 }
 
-pub(super) fn variable_function_property(
-    tag_struct: TagStruct<'_>,
+pub(super) fn variable_function_property<'t>(
+    tag_struct: TagStruct<'t>,
     struct_path: &str,
-) -> Option<VariableFunctionProperty> {
+) -> Option<VariableFunctionProperty<'t>> {
     const NAMES: [&str; 4] = ["input variable", "range variable", "output modifier", "output modifier input"];
     let mut found: [Option<(FunctionVariable, String)>; 4] = Default::default();
     let mut mapping = None;
@@ -506,7 +522,7 @@ pub(super) fn variable_function_property(
         {
             found[slot] = Some((
                 FunctionVariable {
-                    options: names.iter().map(|name| (*name).to_owned()).collect(),
+                    options: names,
                     current: current.unwrap_or(0),
                 },
                 append_field_path_for(struct_path, &field),
@@ -557,7 +573,7 @@ pub(super) fn variable_function_property(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_variable_function_property(
     ui: &mut Ui,
-    property: VariableFunctionProperty,
+    mut property: VariableFunctionProperty<'_>,
     tag_struct: TagStruct<'_>,
     names: &TagNameIndex,
     depth: usize,
@@ -566,8 +582,8 @@ pub(super) fn draw_variable_function_property(
     edit: &mut FieldEditContext<'_>,
 ) {
     let key = function_row_key(ui, &property.view.function, struct_path, depth, edit.editable);
-    let rest = property.rest.clone();
-    draw_function_row_unless_offscreen(ui, ("variable_function_row", struct_path.to_owned()), key, |ui| {
+    let rest = std::mem::take(&mut property.rest);
+    draw_function_row_unless_offscreen(ui, ("variable_function_row", struct_path), key, |ui| {
         // The property's own group already frames it; no second border.
         ui.vertical(|ui| {
             ui.set_width(VARIABLE_FUNCTION_WIDTH);
@@ -585,7 +601,7 @@ pub(super) fn draw_variable_function_property(
 
 fn draw_editable_variable_function(
     ui: &mut Ui,
-    property: VariableFunctionProperty,
+    property: VariableFunctionProperty<'_>,
     edit: &mut FieldEditContext<'_>,
 ) {
     let VariableFunctionProperty { mut view, mut variables, paths, color, .. } = property;
@@ -594,16 +610,10 @@ fn draw_editable_variable_function(
         .data(|data| data.get_temp::<(usize, usize)>(id))
         .unwrap_or_default();
     let previous = FunctionSnapshot::from_view(&view);
-    let previous_variables = variables.clone();
+    // Only the choices can change, so only they are kept to compare.
+    let previous_choices = variables.choices();
     let gesture_id = id.with("function_gesture");
-    let mut gesture = ui.data_mut(|data| {
-        let gesture = data.get_temp::<InlineFunctionGesture>(gesture_id);
-        data.remove::<InlineFunctionGesture>(gesture_id);
-        gesture
-    })
-        .filter(|gesture| gesture.matches_document(&view))
-        .unwrap_or_else(|| InlineFunctionGesture::new(&view));
-    view = gesture.view.clone();
+    view = gesture_view(ui, gesture_id, view);
     let mut color_popup = None;
     let (_, variables_changed) = draw_variable_function_editor(
         ui,
@@ -620,8 +630,7 @@ fn draw_editable_variable_function(
         ui.data_mut(|data| data.insert_temp(row.with("gesture_active"), dragging));
     }
     if dragging {
-        gesture.view = view.clone();
-        ui.data_mut(|data| data.insert_temp(gesture_id, gesture));
+        keep_gesture(ui, gesture_id, &previous, &view);
         ui.ctx().request_repaint();
     }
     if !dragging && FunctionSnapshot::from_view(&view) != previous
@@ -630,15 +639,9 @@ fn draw_editable_variable_function(
         edit.pending.extend(push_function_edit(paths, &previous, &view).edits);
     }
     if variables_changed {
-        let pairs = [
-            (&variables.input, &previous_variables.input),
-            (&variables.range, &previous_variables.range),
-            (&variables.modifier, &previous_variables.modifier),
-            (&variables.modifier_input, &previous_variables.modifier_input),
-        ];
-        for ((now, before), path) in pairs.into_iter().zip(paths) {
-            if now.current != before.current {
-                edit.pending.push(PendingFieldEdit { path, input: now.current.to_string() });
+        for ((now, before), path) in variables.choices().into_iter().zip(previous_choices).zip(paths) {
+            if now != before {
+                edit.pending.push(PendingFieldEdit { path, input: now.to_string() });
             }
         }
     }
@@ -1446,13 +1449,11 @@ mod tests {
     fn variable_fed_properties_are_found_by_their_fields() {
         let property = |schema: &str, path: &str| {
             let tag = TagFile::new(test_definition_path(schema)).expect("schema loads");
-            let root = tag.root();
-            let found = root
+            tag.root()
                 .field_path(path)
                 .and_then(|field| field.as_struct())
                 .and_then(|nested| variable_function_property(nested, path))
-                .map(|property| (property.color, property.paths.clone()));
-            found
+                .map(|property| (property.color, property.paths))
         };
         let (color, paths) = property("halo3_mcc/particle.json", "color").expect("a particle's colour");
         assert!(color);
