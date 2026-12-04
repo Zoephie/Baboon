@@ -5,7 +5,7 @@ use super::super::gen3::pipeline::FrameValues;
 use super::lighting::h4_frame_values;
 use eframe::glow::{self, HasContext};
 
-use super::super::common::slots::GameSlots;
+use super::super::common::slots::{GameSlots, SlotSurfaces};
 use super::super::frame::ModelGpuFrame;
 use super::super::gen3::effects::screen::Gen3ScreenSettings;
 use super::super::gen3::pipeline::gen3_set_cull;
@@ -22,31 +22,13 @@ use crate::app::model_preview::common::sprites::layered_distance;
 /// their picture, the camo and what it draws over, and the shadow mask.
 #[derive(Default)]
 pub(in crate::app::model_preview) struct H4Game {
-    /// The shadow's depth, blurs and mask, kept between frames, and its
-    /// horizontal, vertical and apply programs.
-    pub(super) shadow: Option<super::shadow_pass::H4ShadowTargets>,
+    /// The shadow's horizontal, vertical and apply programs.
     pub(super) shadow_programs: Option<[Option<glow::NativeProgram>; 3]>,
-    /// The hologram surfaces and the screen materials' bitmaps.
-    pub(super) surfaces: Option<super::holograms::H4Holograms>,
-    /// The view's bloom chain.
-    pub(super) bloom: Option<super::bloom::H4Bloom>,
-    /// The holograms' own bloom chain: kept apart from the view's, so a
-    /// snapshot's held view bloom (`RenderCore::held_bloom`) survives the
-    /// holograms building theirs.
-    pub(super) hologram_bloom: Option<super::bloom::H4Bloom>,
-    /// The holograms' bloom the last draw built, which a held draw reads
-    /// its window of (`hologram_window`).
-    pub(super) held_hologram_bloom: Option<glow::NativeTexture>,
-    /// A held draw's window of `held_hologram_bloom`, at its size, and the
-    /// program that copies it.
-    pub(super) hologram_window: Option<(glow::NativeProgram, crate::app::model_preview::gl::target::ColorTarget)>,
-    /// The colour grading lookup and the image it was uploaded from. Holding
-    /// the image keeps its address from going to a later preview's, so a new
-    /// load always uploads its own.
-    pub(super) grading: Option<(
-        std::sync::Arc<super::super::common::image::Image>,
-        glow::NativeTexture,
-    )>,
+    /// The surfaces of the slot drawing now, traded in from `panes` around
+    /// each hook that draws through them.
+    pub(super) pane: H4Pane,
+    /// Each slot's surfaces while another slot draws.
+    panes: SlotSurfaces<H4Pane>,
     /// The final composite's program.
     pub(super) composite_program: Option<glow::NativeProgram>,
     /// The corners the flare reflections draw from.
@@ -58,6 +40,46 @@ pub(in crate::app::model_preview) struct H4Game {
     mask: Option<glow::NativeTexture>,
     /// Each of the renderer's slots' state.
     slots: GameSlots<super::slot::H4Slot>,
+}
+
+/// What Halo 4 keeps for one pane at its size: its surfaces and the bitmaps
+/// uploaded for its preview. Each slot keeps its own (see `SlotSurfaces`).
+#[derive(Default)]
+pub(in crate::app::model_preview) struct H4Pane {
+    /// The shadow's depth, blurs and mask, kept between frames.
+    pub(super) shadow: Option<super::shadow_pass::H4ShadowTargets>,
+    /// The hologram surfaces and the screen materials' bitmaps.
+    pub(super) surfaces: Option<super::holograms::H4Holograms>,
+    /// The view's bloom chain.
+    pub(super) bloom: Option<super::bloom::H4Bloom>,
+    /// The holograms' own bloom chain: kept apart from the view's, so a
+    /// snapshot's held view bloom (`RenderCore::held_bloom`) survives the
+    /// holograms building theirs.
+    pub(super) hologram_bloom: Option<super::bloom::H4Bloom>,
+    /// The holograms' bloom the last draw built, which a held draw reads
+    /// its window of (`hologram_window`). It belongs to `hologram_bloom`'s
+    /// surfaces, which is why the two live together in one pane.
+    pub(super) held_hologram_bloom: Option<glow::NativeTexture>,
+    /// A held draw's window of `held_hologram_bloom`, at its size, and the
+    /// program that copies it.
+    pub(super) hologram_window: Option<(glow::NativeProgram, crate::app::model_preview::gl::target::ColorTarget)>,
+    /// The colour grading lookup and the image it was uploaded from. Holding
+    /// the image keeps its address from going to a later preview's, so a new
+    /// load always uploads its own.
+    pub(super) grading: Option<(
+        std::sync::Arc<super::super::common::image::Image>,
+        glow::NativeTexture,
+    )>,
+}
+
+impl H4Game {
+    /// `draw` with `slot`'s own surfaces in `self.pane`, put back after.
+    fn in_pane<R>(&mut self, slot: usize, draw: impl FnOnce(&mut Self) -> R) -> R {
+        self.panes.swap(slot, &mut self.pane);
+        let drawn = draw(self);
+        self.panes.swap(slot, &mut self.pane);
+        drawn
+    }
 }
 
 impl Gen3Game for H4Game {
@@ -116,14 +138,14 @@ impl Gen3Game for H4Game {
         self.hologram = if self.holograms.is_empty() {
             None
         } else {
-            unsafe {
-                let holograms = std::mem::take(&mut self.holograms);
-                let picture = self.generate_holograms(
+            let holograms = std::mem::take(&mut self.holograms);
+            let picture = self.in_pane(cx.slot, |game| unsafe {
+                game.generate_holograms(
                     cx.core, cx.state, cx.gl, cx.frame, cx.slot, &holograms, albedo, size,
-                );
-                self.holograms = holograms;
-                picture
-            }
+                )
+            });
+            self.holograms = holograms;
+            picture
         };
     }
 
@@ -141,7 +163,7 @@ impl Gen3Game for H4Game {
         _scene: glow::NativeFramebuffer,
     ) {
         self.mask = if cx.frame.self_shadow && self.camo.is_none_or(|draw| draw.has_base) {
-            unsafe { self.draw_shadow(cx, batches) }
+            self.in_pane(cx.slot, |game| unsafe { game.draw_shadow(cx, batches) })
         } else {
             None
         };
@@ -180,11 +202,11 @@ impl Gen3Game for H4Game {
             .hologram
             .take_if(|picture| layered_distance(2, picture.distance) > nearer_than)
         {
-            unsafe {
-                self.composite_holograms(
+            self.in_pane(cx.slot, |game| unsafe {
+                game.composite_holograms(
                     cx.core, cx.state, cx.gl, cx.frame, cx.slot, &picture, size,
                 )
-            }
+            })
         }
     }
 
@@ -208,16 +230,16 @@ impl Gen3Game for H4Game {
         accumulation: glow::NativeTexture,
         size: [i32; 2],
     ) -> Option<glow::NativeTexture> {
-        unsafe {
-            let (gl, frame, core) = (cx.gl, cx.frame, &mut *cx.core);
-            let state = &mut *cx.state;
+        let (gl, frame, core) = (cx.gl, cx.frame, &mut *cx.core);
+        let state = &mut *cx.state;
+        self.in_pane(cx.slot, |game| unsafe {
             let vertices = state.empty_array(gl);
-            let grading = self.grading_texture(gl, frame);
-            if self.bloom.is_none() {
-                self.bloom = super::bloom::H4Bloom::new(gl, core.black_flat, core.white_volume);
+            let grading = game.grading_texture(gl, frame);
+            if game.pane.bloom.is_none() {
+                game.pane.bloom = super::bloom::H4Bloom::new(gl, core.black_flat, core.white_volume);
             }
             let settings = &super::bloom::VIEW_BLOOM;
-            self.bloom.as_mut()?.build(
+            game.pane.bloom.as_mut()?.build(
                 gl,
                 vertices,
                 framebuffer,
@@ -226,7 +248,7 @@ impl Gen3Game for H4Game {
                 grading.as_ref(),
                 settings,
             )
-        }
+        })
     }
 
     unsafe fn composite(
@@ -238,15 +260,15 @@ impl Gen3Game for H4Game {
         screen: Gen3ScreenSettings,
         size: [i32; 2],
     ) {
-        unsafe {
+        self.in_pane(cx.slot, |game| unsafe {
             let depth = cx.state.object_depth(cx.gl, framebuffer);
-            self.draw_composite(cx, accumulation, bloom, depth, screen);
-            if let Some(draw) = self.camo {
-                let batches = std::mem::take(&mut self.camo_batches);
-                self.draw_camo(cx, &batches, draw, size);
-                self.camo_batches = batches;
+            game.draw_composite(cx, accumulation, bloom, depth, screen);
+            if let Some(draw) = game.camo {
+                let batches = std::mem::take(&mut game.camo_batches);
+                game.draw_camo(cx, &batches, draw, size);
+                game.camo_batches = batches;
             }
-        }
+        })
     }
 
     /// The trailing tracers step on, and the effects' GL state follows the

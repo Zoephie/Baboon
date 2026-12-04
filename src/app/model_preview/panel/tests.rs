@@ -1634,9 +1634,9 @@ fn effects_and_functions_reset_their_own_inputs() {
     use super::functions::{held_inputs, release_inputs};
     let mut state = ModelPreviewState::default();
     let events = ["fire"];
-    state.function_inputs.insert((7, "fire".into()), 1.0);
-    state.function_inputs.insert((7, "speed".into()), 0.3);
-    state.function_inputs.insert((8, "fire".into()), 1.0);
+    state.function_inputs.insert(7, "fire", 1.0);
+    state.function_inputs.insert(7, "speed", 0.3);
+    state.function_inputs.insert(8, "fire", 1.0);
     assert!(held_inputs(&state, 7, &events, true));
     assert!(held_inputs(&state, 7, &events, false));
     release_inputs(&mut state, 7, &events, true);
@@ -1645,7 +1645,7 @@ fn effects_and_functions_reset_their_own_inputs() {
         held_inputs(&state, 7, &events, false),
         "the slider went with the effect"
     );
-    assert!(state.function_inputs.contains_key(&(8, "fire".into())));
+    assert!(state.function_inputs.contains(8, "fire"));
     release_inputs(&mut state, 7, &events, false);
     assert!(!held_inputs(&state, 7, &events, false));
     assert_eq!(state.function_inputs.len(), 1);

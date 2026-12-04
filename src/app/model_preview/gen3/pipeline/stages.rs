@@ -10,13 +10,14 @@ use super::sort::batch_distance;
 use super::targets::Gen3Targets;
 use super::uniforms::{camera_to_world, set_value, view_matrix, view_projection};
 use super::{
-    Gen3Animation, Gen3Batch, Gen3Blend, Gen3Cx, Gen3Dialect, Gen3Game, Gen3Material, Gen3Pass,
+    Gen3Animation, Gen3Batch, Gen3BatchRef, Gen3Blend, Gen3Cx, Gen3Dialect, Gen3Game, Gen3Material, Gen3Pass,
     Gen3Shield, Gen3ShieldSettings, Gen3State, Gen3Value, SpriteStage, TextureKind,
     camera_view_frame, layered_distance, model_draw_range,
 };
 use crate::app::model_preview::decorators::{DecoratorBuffers, decorator_value};
 use crate::app::model_preview::gen3;
 use crate::app::model_preview::gl::blit::blit_depth;
+use crate::app::model_preview::renderer::{keep_sized, take_sized};
 use eframe::glow;
 use eframe::glow::HasContext as _;
 use std::sync::Arc;
@@ -340,7 +341,7 @@ impl Gen3State {
                         }
                         // No level casts shadows into Halo 4's mask: white.
                         "ps_view_shadow_mask" => state.shadow_mask.or(this.placeholder),
-                        "GlobalTexture_scene_ldr_texture" => targets.map(|targets| targets.behind),
+                        gen3::shaders::SCENE_LDR_TEXTURE => targets.map(|targets| targets.behind),
                         // Halo 4's camo: what the object hides.
                         "sceneTexture_texture" => state
                             .hooks
@@ -361,8 +362,8 @@ impl Gen3State {
                         }
                         other => uploaded
                             .and_then(|map| {
-                                map.get(&state.uploaded_key(frame, batch, material, other))
-                                    .or_else(|| map.get(other))
+                                let key = state.uploaded_key(frame, batch, material, other);
+                                map.get(&*key).or_else(|| map.get(other))
                             })
                             .copied()
                             .or_else(|| {
@@ -399,8 +400,12 @@ impl Gen3State {
                     .get(batch.material_index as usize)
                     .map(|known| known.shader_group);
                 let set = frame.preview.decorators.as_ref().filter(|_| material.decorator);
+                // The set's half of `Gen3Material::draws_both_sides`, which
+                // Inspect reads for the whole material; the hook narrows the
+                // game's half to the material's own passes.
                 let two_sided = !frame.show_backfaces
-                    && (state.hooks.two_sided(material, pass, group) || set.is_some_and(|set| set.two_sided));
+                    && (state.hooks.two_sided(material, pass, group)
+                        || (set.is_some() && material.draws_both_sides(None, set.is_some_and(|set| set.two_sided))));
                 if two_sided {
                     gl.disable(glow::CULL_FACE);
                 }
@@ -481,6 +486,7 @@ impl Gen3State {
                 drawing.accumulation_target,
             );
             let sprites = self.begin_transparents(core, game, &drawing);
+            self.copy_scene_behind(&drawing);
             self.blended_transparents(core, game, &drawing, blended, sprites);
             let mut bloom = self.camo(core, game, &drawing);
             self.pass_values = None;
@@ -564,15 +570,15 @@ impl Gen3State {
         let scene = core.scene.as_ref()?;
         let (size, depth, framebuffer) = (scene.size, scene.depth, scene.framebuffer);
         unsafe {
-            if self
-                .targets
-                .as_ref()
-                .is_none_or(|targets| targets.size != size || targets.depth != depth)
-            {
-                if let Some(old) = self.targets.take() {
-                    old.delete(gl);
+            let fits = |targets: &Gen3Targets| targets.size == size && targets.depth == depth;
+            if self.targets.as_ref().is_none_or(|targets| !fits(targets)) {
+                if let Some(old) = self.targets.take()
+                    && let Some(evicted) = keep_sized(&mut core.gen3_targets, old)
+                {
+                    evicted.delete(gl);
                 }
-                self.targets = Gen3Targets::new(gl, size, depth);
+                self.targets = take_sized(&mut core.gen3_targets, fits)
+                    .or_else(|| Gen3Targets::new(gl, size, depth));
             }
             let Some(targets) = self.targets.as_ref() else {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
@@ -610,10 +616,10 @@ impl Gen3State {
             gl.color_mask(true, true, true, true);
             let batches: Vec<_> = order
                 .iter()
-                .filter_map(|&index| frame.preview.batches.get(index))
+                .filter_map(|&index| Gen3BatchRef::new(&frame.preview, index))
                 .filter_map(|batch| {
                     let material = core.gen3_material(frame, batch.material_index as usize)?;
-                    Some((batch.clone(), Arc::clone(material)))
+                    Some((batch, Arc::clone(material)))
                 })
                 .collect();
             let mut batches = batches;
@@ -763,6 +769,51 @@ impl Gen3State {
         sprites
     }
 
+    /// The scene so far into `behind`, for a material that reads what lies
+    /// behind it (`scene_ldr_texture`, a screen map): the game resolves the
+    /// scene before its transparents. With camo on, `behind` already holds
+    /// what camo hides and stays as it is; otherwise it would hold the last
+    /// frame's finished picture, or nothing at all.
+    unsafe fn copy_scene_behind(&self, drawing: &Gen3Frame<'_>) {
+        let (gl, frame) = (drawing.gl, drawing.frame);
+        if frame.active_camo
+            || !drawing
+                .batches
+                .iter()
+                .any(|(_, material)| material.samples_scene_behind())
+        {
+            return;
+        }
+        let Some(targets) = self.targets.as_ref() else {
+            return;
+        };
+        unsafe {
+            let srgb = gl.is_enabled(glow::FRAMEBUFFER_SRGB);
+            // Written as sRGB, as the camo copy is, so sampling it reads the
+            // light it was; the same way up as the scene.
+            gl.enable(glow::FRAMEBUFFER_SRGB);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(drawing.accumulation_target));
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(targets.behind_framebuffer));
+            let size = drawing.size;
+            gl.blit_framebuffer(
+                0,
+                0,
+                size[0],
+                size[1],
+                0,
+                0,
+                size[0],
+                size[1],
+                glow::COLOR_BUFFER_BIT,
+                glow::NEAREST,
+            );
+            if !srgb {
+                gl.disable(glow::FRAMEBUFFER_SRGB);
+            }
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(drawing.accumulation_target));
+        }
+    }
+
     /// `c_transparency_renderer`: what blends, far to near, sprites among
     /// the materials, then the sprites nearer than all of them and the
     /// distortions applied.
@@ -788,13 +839,17 @@ impl Gen3State {
                 let fringe = material.fringe.as_ref()?;
                 Some((batch, material, fringe, Gen3Blend::AlphaBlend))
             });
+            let centroids = &mut self.centroids;
             let mut blended: Vec<_> = blended
                 .into_iter()
                 .map(|(batch, material)| (batch, material, &material.lit, material.blend))
                 .chain(fringes)
                 .map(|(batch, material, pass, blend)| {
                     (
-                        layered_distance(material.sort_layer, batch_distance(frame, batch)),
+                        layered_distance(
+                            material.sort_layer,
+                            batch_distance(centroids, frame, batch),
+                        ),
                         batch,
                         material,
                         pass,

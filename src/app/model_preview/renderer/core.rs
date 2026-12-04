@@ -29,11 +29,12 @@ use eframe::glow::HasContext as _;
 pub(in crate::app::model_preview) const WHOLE_WINDOW: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 pub(in crate::app::model_preview) struct RenderCore {
-    /// The gen3 targets between frames. Every gen3 pipeline draws through
-    /// the one set, taking it for its frame and handing it back, so a session
-    /// that previews several gen3 games keeps one set, not one each.
-    pub(in crate::app::model_preview) gen3_targets:
-        Option<super::super::gen3::pipeline::Gen3Targets>,
+    /// The gen3 targets between frames, one set per scene size lately drawn
+    /// and newest last. Every gen3 pipeline draws through these, taking the
+    /// set that fits its frame and handing it back, so a session that
+    /// previews several gen3 games keeps one set per size, not one each, and
+    /// split tiles of different sizes do not rebuild them every frame.
+    pub(in crate::app::model_preview) gen3_targets: Vec<super::super::gen3::pipeline::Gen3Targets>,
     /// What a gen3 array sampler reads with nothing of its own.
     pub(in crate::app::model_preview) black_array: Option<glow::NativeTexture>,
     /// As `Dx9Gl::shadow_map`.
@@ -62,6 +63,10 @@ pub(in crate::app::model_preview) struct RenderCore {
     pub(in crate::app::model_preview) black_volume: Option<glow::NativeTexture>,
     pub(in crate::app::model_preview) white_volume: Option<glow::NativeTexture>,
     pub(in crate::app::model_preview) scene: Option<SceneTarget>,
+    /// Scene targets of other sizes lately drawn, newest last: split tiles of
+    /// different sizes draw through this one context, and each would
+    /// otherwise rebuild the scene target every time the other drew.
+    spare_scenes: Vec<SceneTarget>,
     /// How the frame-sized targets that hold the background store colour:
     /// bytes for the viewport, half floats for a snapshot, whose render on a
     /// white background must not clamp where light is added to it.
@@ -190,7 +195,7 @@ impl RenderCore {
             let black_array = upload_solid_volume(gl, glow::TEXTURE_2D_ARRAY, [0, 0, 0, 255]);
             let black_flat = upload_black_flat(gl);
             Ok(Self {
-                gen3_targets: None,
+                gen3_targets: Vec::new(),
                 gen3_supported: !version.is_embedded && (version.major, version.minor) >= (4, 1),
                 black_flat,
                 black_array,
@@ -209,6 +214,7 @@ impl RenderCore {
                 white_volume: upload_solid_volume(gl, glow::TEXTURE_3D, [255; 4]),
                 dx9: Dx9Gl::new(gl),
                 scene: None,
+                spare_scenes: Vec::new(),
                 frame_texels: crate::app::model_preview::gl::target::Texels::RGBA8,
                 held_bloom: false,
                 held_bloom_texture: None,
@@ -403,17 +409,18 @@ impl RenderCore {
         unsafe { gl.bind_vertex_array(Some(self.slots[slot].vertex_array)) }
     }
 
-    /// Whether a material's passes stand in for the slots, by either
-    /// pipeline's rule: its translated gen3 passes with game shaders on, or
-    /// the dx9 ones. Halo 3's and ODST's materials draw their dx9 shadow
-    /// passes too, and those stand in wherever the translated passes do.
-    pub(in crate::app::model_preview) fn passes_replace_slots(
+
+    /// Whether this material's passes replace the preview's slots, with whether the model is camouflaged
+    /// (`dx9_camo_on`, a walk of every material) worked out once by the
+    /// caller.
+    pub(in crate::app::model_preview) fn passes_replace_slots_when(
         &self,
         frame: &ModelGpuFrame,
         material: usize,
+        camouflaged: bool,
     ) -> bool {
         (frame.game_shaders && self.gen3_material(frame, material).is_some())
-            || self.dx9_replaces_slots(frame, material)
+            || self.dx9_replaces_slots_when(frame, material, camouflaged)
     }
 
     /// The slot's own draw of the visible batches, in the shared program:
@@ -685,13 +692,19 @@ impl RenderCore {
             let state = PostScope::capture(gl);
             let size = state.size();
             let texels = self.frame_texels;
-            if self.scene.as_ref().is_none_or(|scene| scene.size != size || scene.texels != texels) {
-                if let Some(old) = self.scene.take() {
-                    old.delete(gl);
+            let fits = |scene: &SceneTarget| scene.size == size && scene.texels == texels;
+            if self.scene.as_ref().is_none_or(|scene| !fits(scene)) {
+                if let Some(old) = self.scene.take()
+                    && let Some(evicted) = keep_sized(&mut self.spare_scenes, old)
+                {
+                    self.delete_scene(gl, evicted);
                 }
-                match SceneTarget::new(gl, size[0], size[1], texels) {
-                    Ok(scene) => self.scene = Some(scene),
-                    Err(error) => self.note(format!("the scene target was not made: {error}")),
+                match take_sized(&mut self.spare_scenes, fits) {
+                    Some(scene) => self.scene = Some(scene),
+                    None => match SceneTarget::new(gl, size[0], size[1], texels) {
+                        Ok(scene) => self.scene = Some(scene),
+                        Err(error) => self.note(format!("the scene target was not made: {error}")),
+                    },
                 }
             }
             let Some(scene) = &self.scene else {
@@ -706,6 +719,23 @@ impl RenderCore {
             gl.clear_depth_f32(1.0);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
             Some(state)
+        }
+    }
+
+    /// Delete a scene target no longer kept, with the gen3 targets made on
+    /// its depth: GL may hand that renderbuffer's name to a new scene, and
+    /// targets still holding it would then match a scene they are not
+    /// attached to.
+    unsafe fn delete_scene(&mut self, gl: &glow::Context, scene: SceneTarget) {
+        let (stale, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.gen3_targets)
+            .into_iter()
+            .partition(|targets| targets.depth == scene.depth);
+        self.gen3_targets = kept;
+        unsafe {
+            for targets in stale {
+                targets.delete(gl);
+            }
+            scene.delete(gl);
         }
     }
 
@@ -922,4 +952,58 @@ unsafe fn gl_context_description(gl: &glow::Context, version: &glow::Version) ->
         "{profile} {}.{} ({}), GLSL {glsl}, {renderer} by {vendor}",
         version.major, version.minor, version.vendor_info
     )
+}
+
+/// How many sizes of the frame-sized targets a context keeps: enough for a
+/// few split tiles of different sizes, each drawn every frame.
+pub(in crate::app::model_preview) const SIZED_TARGETS_KEPT: usize = 3;
+
+/// Take the newest of `pool` that `fits`, if any does.
+pub(in crate::app::model_preview) fn take_sized<T>(pool: &mut Vec<T>, fits: impl Fn(&T) -> bool) -> Option<T> {
+    let index = pool.iter().rposition(fits)?;
+    Some(pool.remove(index))
+}
+
+/// Keep `kept` as the newest of `pool`, and hand back the oldest when that
+/// leaves more than [`SIZED_TARGETS_KEPT`], for the caller to delete.
+pub(in crate::app::model_preview) fn keep_sized<T>(pool: &mut Vec<T>, kept: T) -> Option<T> {
+    pool.push(kept);
+    (pool.len() > SIZED_TARGETS_KEPT).then(|| pool.remove(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_tile_sizes_drawn_in_turn_each_find_their_own_targets_kept() {
+        // Tiles of 100 and 200 drawing in turn, as split views do: after the
+        // first frame of each, neither has to make its targets again.
+        let mut pool: Vec<[i32; 2]> = Vec::new();
+        let mut made = 0;
+        let mut current: Option<[i32; 2]> = None;
+        for size in [[100, 100], [200, 200]].iter().cycle().take(10) {
+            if current != Some(*size) {
+                if let Some(old) = current.take() {
+                    assert_eq!(keep_sized(&mut pool, old), None, "nothing evicted");
+                }
+                current = take_sized(&mut pool, |kept| kept == size).or_else(|| {
+                    made += 1;
+                    Some(*size)
+                });
+            }
+        }
+        assert_eq!(made, 2, "one set per size, not one per frame");
+    }
+
+    #[test]
+    fn the_oldest_size_is_handed_back_once_more_are_kept_than_allowed() {
+        let mut pool = Vec::new();
+        for size in 0..SIZED_TARGETS_KEPT {
+            assert_eq!(keep_sized(&mut pool, size), None);
+        }
+        assert_eq!(keep_sized(&mut pool, 99), Some(0), "the oldest goes");
+        assert_eq!(take_sized(&mut pool, |size| *size == 0), None);
+        assert_eq!(take_sized(&mut pool, |size| *size == 99), Some(99));
+    }
 }

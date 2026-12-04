@@ -6,6 +6,7 @@ use super::super::gen3::pipeline::FrameValues;
 use super::lighting::reach_frame_values;
 use eframe::glow::{self, HasContext};
 
+use super::super::common::slots::SlotSurfaces;
 use super::super::gen3::effects::screen::Gen3ScreenSettings;
 use super::super::gen3::pipeline::gen3_set_cull;
 use super::super::gen3::render::Gen3Cx;
@@ -18,16 +19,40 @@ pub(in crate::app::model_preview) struct ReachGame {
     mask: Option<glow::NativeTexture>,
     /// This frame's lights, from the inline lights to the screen lights.
     lit: Vec<ReachLitLight>,
-    /// The shadow's map and mask, kept between frames, and its apply program.
-    pub(super) shadow: Option<super::shadow_pass::ReachShadowTargets>,
+    /// The shadow's apply program.
     pub(super) shadow_program: Option<glow::NativeProgram>,
-    bloom: Option<super::bloom::ReachBloom>,
+    /// The surfaces of the slot drawing now, traded in from `panes` around
+    /// each hook that draws through them.
+    pub(super) pane: ReachPane,
+    /// Each slot's surfaces while another slot draws.
+    panes: SlotSurfaces<ReachPane>,
     /// The final composite's program.
     pub(super) composite_program: Option<glow::NativeProgram>,
     /// `rasterizer_globals`' screen noise, uploaded on first use.
     pub(super) noise: Option<glow::NativeTexture>,
     /// The composites drawn, for the noise's frame-to-frame offset.
     pub(super) noise_frame: u32,
+}
+
+/// What Reach keeps for one pane at its size. One `ReachGame` serves every
+/// Reach pane of a GL context, so each slot keeps its own (see
+/// `SlotSurfaces`): two panes of different sizes would otherwise rebuild
+/// them every frame.
+#[derive(Default)]
+pub(in crate::app::model_preview) struct ReachPane {
+    /// The shadow's map and mask, kept between frames.
+    pub(super) shadow: Option<super::shadow_pass::ReachShadowTargets>,
+    bloom: Option<super::bloom::ReachBloom>,
+}
+
+impl ReachGame {
+    /// `draw` with `slot`'s own surfaces in `self.pane`, put back after.
+    fn in_pane<R>(&mut self, slot: usize, draw: impl FnOnce(&mut Self) -> R) -> R {
+        self.panes.swap(slot, &mut self.pane);
+        let drawn = draw(self);
+        self.panes.swap(slot, &mut self.pane);
+        drawn
+    }
 }
 
 impl Gen3Game for ReachGame {
@@ -69,7 +94,7 @@ impl Gen3Game for ReachGame {
         _scene: glow::NativeFramebuffer,
     ) {
         self.mask = if cx.frame.self_shadow {
-            unsafe { self.draw_shadow(cx, batches) }
+            self.in_pane(cx.slot, |game| unsafe { game.draw_shadow(cx, batches) })
         } else {
             None
         };
@@ -130,15 +155,16 @@ impl Gen3Game for ReachGame {
         accumulation: glow::NativeTexture,
         size: [i32; 2],
     ) -> Option<glow::NativeTexture> {
-        unsafe {
+        self.in_pane(cx.slot, |game| unsafe {
             let vertices = cx.state.empty_array(cx.gl);
-            if self.bloom.is_none() {
-                self.bloom = super::bloom::ReachBloom::new(cx.gl, cx.core.black_flat);
+            if game.pane.bloom.is_none() {
+                game.pane.bloom = super::bloom::ReachBloom::new(cx.gl, cx.core.black_flat);
             }
-            self.bloom
+            game.pane
+                .bloom
                 .as_mut()?
                 .build(cx.gl, vertices, framebuffer, accumulation, size)
-        }
+        })
     }
 
     unsafe fn composite(

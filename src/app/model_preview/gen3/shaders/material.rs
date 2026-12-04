@@ -121,6 +121,32 @@ impl Gen3Material {
         }
     }
 
+    /// Whether the game draws this material's own passes with no face culled,
+    /// for a material of shader group `group`: Reach's foliage (see
+    /// `reach_draws_two_sided`), and a decorator set's when the set renders
+    /// two-sided (`decorators_two_sided`). The renderer's cull and Inspect's
+    /// pick both follow this, so a face drawn from behind is picked from
+    /// behind.
+    pub(crate) fn draws_both_sides(&self, group: Option<u32>, decorators_two_sided: bool) -> bool {
+        let foliage = group == Some(u32::from_be_bytes(*b"rmfl"));
+        (self.dialect() == Gen3Dialect::Reach && foliage) || (self.decorator && decorators_two_sided)
+    }
+
+    /// Whether a pass it draws among the transparents reads the scene behind
+    /// it: `scene_ldr_texture` (Cortana, water) or one of ODST's screen maps.
+    /// The frame copies the scene for such a material before its
+    /// transparents draw, as the game resolves it then.
+    pub(crate) fn samples_scene_behind(&self) -> bool {
+        std::iter::once(&self.lit)
+            .chain(self.fringe.as_ref())
+            .any(|pass| {
+                pass.textures.iter().any(|(name, _)| {
+                    name == SCENE_LDR_TEXTURE
+                        || self.screen_maps.iter().any(|map| name.ends_with(map.as_str()))
+                })
+            })
+    }
+
     /// The game's own extension, if its materials carry one.
     pub(crate) fn extension(&self) -> Option<&dyn Gen3MaterialExtension> {
         match &self.dialect {
@@ -138,6 +164,9 @@ impl Gen3Material {
         }
     }
 }
+
+/// The sampler a pass reads the scene behind it through.
+pub(crate) const SCENE_LDR_TEXTURE: &str = "GlobalTexture_scene_ldr_texture";
 
 /// Uniform values by name. Ordered only so the loader's snapshot prints them
 /// the same every run; everything here looks them up.
@@ -355,5 +384,57 @@ mod texel_tests {
             assert!(!format.is_default_srgb(), "{format:?}");
         }
         assert_eq!(ImageTexels::of(BitmapFormat::Signedr16g16b16a16, false), ImageTexels::Signed);
+    }
+}
+
+#[cfg(test)]
+mod scene_tests {
+    use super::super::*;
+    use crate::core::hlsl::parse::TextureKind;
+    use std::sync::Arc;
+
+    fn material(textures: &[&str], screen_maps: &[&str]) -> Gen3Material {
+        let pass = Arc::new(Gen3Pass {
+            fullscreen: false,
+            vertex: String::new(),
+            pixel: String::new(),
+            uniforms: Vec::new(),
+            textures: textures
+                .iter()
+                .map(|name| ((*name).to_owned(), TextureKind::Flat))
+                .collect(),
+        });
+        Gen3Material {
+            dialect: Gen3MaterialDialect::Reach,
+            albedo: None,
+            lit: pass,
+            screen_maps: screen_maps.iter().map(|map| (*map).to_owned()).collect(),
+            decal: false,
+            decal_modulates_specular: false,
+            after_lighting: false,
+            sort_layer: 0,
+            prt: [None, None, None],
+            camo: None,
+            shadow_generate: None,
+            dynamic_light: None,
+            blend: Gen3Blend::AlphaBlend,
+            values: Default::default(),
+            textures: Vec::new(),
+            change_colors: Vec::new(),
+            animations: Vec::new(),
+            shield: None,
+            fringe: None,
+            decorator: false,
+        }
+    }
+
+    #[test]
+    fn a_material_reading_the_scene_ldr_texture_or_a_screen_map_wants_the_scene_copied() {
+        assert!(material(&[SCENE_LDR_TEXTURE], &[]).samples_scene_behind());
+        assert!(material(&["p_lighting_screen_map"], &["screen_map"]).samples_scene_behind());
+        assert!(
+            !material(&["base_map", "albedo_texture"], &[]).samples_scene_behind(),
+            "a material reading only its own maps needs no copy"
+        );
     }
 }

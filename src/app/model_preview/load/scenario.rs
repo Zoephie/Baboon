@@ -97,7 +97,7 @@ pub(super) fn load_scenario(
             // One BSP that will not read leaves the rest showing.
             let read = || {
                 let tag = reader
-                    .load(reference, "scenario_structure_bsp", b"sbsp")
+                    .load_once(reference, "scenario_structure_bsp", b"sbsp")
                     .map_err(|error| format!("Could not load {reference}: {error}"))?;
                 build_sbsp_preview(&tag, true).map_err(|error| format!("{reference}: {error}"))
             };

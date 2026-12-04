@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use eframe::glow;
 
-use super::super::RenderModelPreviewBatch;
+use super::super::{RenderModelPreview, RenderModelPreviewBatch};
 use super::super::common::image::Image;
 use super::super::common::plain::PlainRender;
 use super::super::frame::ModelGpuFrame;
-use super::super::renderer::{FrameCx, GameRender, RenderCore};
+use super::super::renderer::{FrameCx, GameRender, RenderCore, keep_sized};
 use super::effects::screen::Gen3ScreenSettings;
 use super::pipeline::stops_exposure;
 use super::pipeline::{FrameValues, Gen3PassHooks, NoPassHooks, PictureCopies, plain_frame_values};
@@ -18,7 +18,41 @@ use super::sprites::{Gen3Sprite, Gen3Sprites, OwnSortPlace};
 use super::state::Gen3State;
 
 /// A batch the gen3 pipeline draws, with its material.
-pub(in crate::app::model_preview) type Gen3Batch = (RenderModelPreviewBatch, Arc<Gen3Material>);
+pub(in crate::app::model_preview) type Gen3Batch = (Gen3BatchRef, Arc<Gen3Material>);
+
+/// One of a preview's batches, held by its index: the pipeline gathers the
+/// frame's batches every frame, and a copy of each would copy its region and
+/// permutation names too. Reads as the batch itself.
+#[derive(Clone)]
+pub(in crate::app::model_preview) struct Gen3BatchRef {
+    preview: Arc<RenderModelPreview>,
+    index: usize,
+}
+
+impl Gen3BatchRef {
+    /// `preview`'s batch `index`, if it has one.
+    pub(in crate::app::model_preview) fn new(preview: &Arc<RenderModelPreview>, index: usize) -> Option<Self> {
+        preview.batches.get(index)?;
+        Some(Self {
+            preview: Arc::clone(preview),
+            index,
+        })
+    }
+
+    /// Its place among the preview's batches.
+    pub(in crate::app::model_preview) fn index(&self) -> usize {
+        self.index
+    }
+}
+
+impl std::ops::Deref for Gen3BatchRef {
+    type Target = RenderModelPreviewBatch;
+
+    fn deref(&self) -> &RenderModelPreviewBatch {
+        // `new` checked the index, and the preview behind the `Arc` never changes.
+        &self.preview.batches[self.index]
+    }
+}
 
 /// What a gen3 hook draws with: the frame's `FrameCx` and the gen3
 /// pipeline's own state.
@@ -249,9 +283,10 @@ impl<G: Gen3Game> Gen3Pipeline<G> {
 impl<G: Gen3Game> GameRender for Gen3Pipeline<G> {
     /// The scene's depth copy is the frame's own, made while its picture draws.
     unsafe fn prepare(&mut self, cx: &mut FrameCx<'_>) {
-        // The shared targets, for this frame (handed back in `finish`).
+        // The newest shared targets, for this frame (handed back in
+        // `finish`); `begin_frame` swaps them for a set that fits its scene.
         if self.state.targets.is_none() {
-            self.state.targets = cx.core.gen3_targets.take();
+            self.state.targets = cx.core.gen3_targets.pop();
         }
         self.state.depth_copy = None;
         // A frame that stopped before its last sprites leaves no queue for
@@ -302,9 +337,9 @@ impl<G: Gen3Game> GameRender for Gen3Pipeline<G> {
         }
         // The targets go back for the next gen3 frame, whichever game's.
         if let Some(targets) = self.state.targets.take()
-            && let Some(other) = cx.core.gen3_targets.replace(targets)
+            && let Some(evicted) = keep_sized(&mut cx.core.gen3_targets, targets)
         {
-            unsafe { other.delete(cx.gl) };
+            unsafe { evicted.delete(cx.gl) };
         }
     }
 
@@ -316,6 +351,37 @@ impl<G: Gen3Game> GameRender for Gen3Pipeline<G> {
         visit: &mut dyn FnMut(&str, &dyn std::fmt::Debug),
     ) {
         self.game.each_simulation(slot, uploads, visit);
+    }
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+
+    #[test]
+    fn a_batch_ref_reads_its_own_batch_and_refuses_one_past_the_end() {
+        let preview = Arc::new(RenderModelPreview {
+            batches: vec![
+                RenderModelPreviewBatch {
+                    region_name: "hull".to_owned(),
+                    ..Default::default()
+                },
+                RenderModelPreviewBatch {
+                    region_name: "turret".to_owned(),
+                    material_index: 3,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        let batch = Gen3BatchRef::new(&preview, 1).expect("in range");
+        assert_eq!(batch.region_name, "turret");
+        assert_eq!(batch.material_index, 3);
+        assert_eq!(batch.index(), 1);
+        assert!(Gen3BatchRef::new(&preview, 2).is_none());
+        // A copy shares the preview rather than its names.
+        let copy = batch.clone();
+        assert!(std::ptr::eq(&*copy, &*batch));
     }
 }
 

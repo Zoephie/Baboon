@@ -131,6 +131,9 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
         .and_then(|pointer| {
             // Whatever is shown, render, collision or physics: the nearest.
             let batches = [frame.visible_batches.as_slice(), &frame.overlay_batches].concat();
+            // Faces the picture draws from both sides are picked from both.
+            let two_sided: Vec<usize> =
+                batches.iter().copied().filter(|&batch| !frame.batch_culls_back(batch)).collect();
             inspect::face_under_cached(
                 ui,
                 response.id.with("inspect"),
@@ -141,6 +144,7 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
                 skinning_rows,
                 pointer,
                 !frame.show_backfaces,
+                &two_sided,
             )
         });
     painter.add(egui::PaintCallback {

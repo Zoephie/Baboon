@@ -11,7 +11,7 @@
 use super::super::common::fields::elements;
 use super::super::dx9::passes::Dx9Layer;
 use super::super::functions::FunctionValues;
-use super::super::gen3::materials::gen3_image;
+use super::super::gen3::materials::read_gen3_bitmap;
 use super::super::gen3::shaders::{
     Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3MaterialExtension, Gen3Pass, Gen3Sources,
     Gen3Texture, pass_of,
@@ -152,14 +152,14 @@ fn game_material(
             .cloned()
     };
     let diffuse = sampler("diffuse_texture").ok_or("its shader samples no diffuse texture")?;
-    let mut textures = vec![texture_of(reader, &diffuse, texture, caches)?];
+    let mut textures = vec![texture_of(reader, &diffuse, texture)?];
     if let Some(wind) = sampler("wind_texture") {
         let gusts = WindDefinition::default_for(reader)
             .map(|wind| wind.gust_bitmap)
             .filter(|path| !path.is_empty())
             .or_else(|| default_bitmap(reader, DEFAULT_WIND_BITMAP))
             .ok_or("no gust noise for the wind")?;
-        textures.push(texture_of(reader, &wind, &gusts, caches)?);
+        textures.push(texture_of(reader, &wind, &gusts)?);
     }
     Ok(Gen3Material {
         dialect,
@@ -190,9 +190,8 @@ fn texture_of(
     reader: &TagReader,
     uniform: &str,
     path: &str,
-    caches: &mut ResolveCaches,
 ) -> Result<Gen3Texture, String> {
-    let (image, texels, mips) = gen3_image(reader, path, 0, SamplerKind::Texture2D, caches)
+    let (image, texels, mips) = read_gen3_bitmap(reader, path, 0, SamplerKind::Texture2D)
         .ok_or_else(|| format!("could not read {path}"))?;
     Ok(Gen3Texture {
         uniform: uniform.to_owned(),

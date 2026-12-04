@@ -125,7 +125,7 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
         let has_texaccum = [Dx9Layer::Texaccum, Dx9Layer::LightAlbedo]
             .iter()
             .any(|layer| !textures.dx9_layers[*layer as usize].is_empty());
-        textures.dx9_layers[layer as usize] = prepare_h2_passes(
+        let prepared = prepare_h2_passes(
             reader,
             shader,
             &parameters,
@@ -136,6 +136,7 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
             None,
             decorator,
         );
+        textures.dx9_layers[layer as usize] = keep_passes(&mut textures, layer, prepared);
     }
     if !has_flag(root, "flags", "no active camo") {
         const BUMP: &str = "active_camo_bump_map";
@@ -147,8 +148,9 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
                 let defaults = template.as_ref()?.parameters.get(BUMP)?;
                 Some(defaults.default_bitmap.clone()).filter(|path| !path.is_empty())
             });
+        let prepared = prepare_h2_camo_passes(reader, bump, caches);
         textures.dx9_layers[Dx9Layer::ActiveCamo as usize] =
-            prepare_h2_camo_passes(reader, bump, caches);
+            keep_passes(&mut textures, Dx9Layer::ActiveCamo, prepared);
     }
     // Passes draw it with Game Shaders on, transparent ones too: an emblem's
     // overlay does, and is only off for want of a player. Without them, and
@@ -164,6 +166,22 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
         }
     }
     textures
+}
+
+/// A layer's prepared passes, or none when preparing them failed, with the
+/// first failure kept on the material so the panel can say why a layer is
+/// missing (a console line is invisible in a Windows release build).
+fn keep_passes(
+    textures: &mut MaterialTextures,
+    layer: Dx9Layer,
+    prepared: Result<Vec<Dx9DrawPass>, String>,
+) -> Vec<Dx9DrawPass> {
+    prepared.unwrap_or_else(|error| {
+        textures
+            .passes_dropped
+            .get_or_insert_with(|| format!("its {} passes were left out: {error}", layer.tag_name()));
+        Vec::new()
+    })
 }
 
 /// A shader's `parameters` block by name, the first of a name winning.
@@ -187,7 +205,7 @@ fn prepare_h2_camo_passes(
     reader: &TagReader,
     bump: Option<String>,
     caches: &mut ResolveCaches,
-) -> Vec<Dx9DrawPass> {
+) -> Result<Vec<Dx9DrawPass>, String> {
     let shader = caches
         .h2
         .camo_shader
@@ -200,8 +218,10 @@ fn prepare_h2_camo_passes(
             reader.load(&path, "shader", b"shad").ok()
         })
         .clone();
+    // A kit without the global camo shader draws no camo passes, which is
+    // the slots' camo and not a failure of this material's.
     let Some(shader) = shader else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let root = shader.root();
     let template = root
@@ -241,9 +261,12 @@ fn h2_bitmap_scale(
         .unwrap_or([inherited, inherited])
 }
 
-/// A shader's transparent passes, ready to draw. A pass that cannot be
+/// A shader's passes on `layer`, ready to draw. A pass that cannot be
 /// prepared drops them all, and the material keeps its slot drawing rather
-/// than losing a layer: this needs a loose kit's `.psh` files.
+/// than losing a layer: the error says why, for the panel. None outside a
+/// loose kit, whose `.psh` files this needs, and none where a pass needs a
+/// frame texture this preview does not draw: both are what the preview
+/// does, not failures.
 fn prepare_h2_passes(
     reader: &TagReader,
     shader: &TagFile,
@@ -254,9 +277,9 @@ fn prepare_h2_passes(
     has_texaccum: bool,
     camo_bump: Option<String>,
     decorator: Option<DecoratorSlot>,
-) -> Vec<Dx9DrawPass> {
+) -> Result<Vec<Dx9DrawPass>, String> {
     let TagSource::LooseFolder { root, .. } = &reader.source else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let load =
         |path: &str, extension: &str, group: &[u8; 4]| reader.load(path, extension, group).ok();
@@ -267,14 +290,7 @@ fn prepare_h2_passes(
         (Some(_), Dx9Layer::Lightmap | Dx9Layer::ObjectLightmap) => 0,
         _ => layer.implementation(),
     };
-    let mut passes =
-        match resolve_h2_layer_passes(shader, load, layer.tag_name(), implementation) {
-            Ok(passes) => passes,
-            Err(error) => {
-                eprintln!("model preview: {error}");
-                return Vec::new();
-            }
-        };
+    let mut passes = resolve_h2_layer_passes(shader, load, layer.tag_name(), implementation)?;
     if let Some(path) = camo_bump {
         for pass in &mut passes {
             pass.parameters.retain(|(name, _)| name != "bump_map");
@@ -307,16 +323,10 @@ fn prepare_h2_passes(
         // The texaccum target and friends need a frame this preview does not
         // render, so such a material keeps the slots.
         if layer != Dx9Layer::Transparent && h2_pass_needs_frame_texture(pass, has_texaccum) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let file = directory.join(pass.pixel_shader_file());
-        let bytes = match std::fs::read(&file) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                eprintln!("model preview: {}: {error}", file.display());
-                return Vec::new();
-            }
-        };
+        let bytes = std::fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
         let psh = String::from_utf8_lossy(&bytes);
         // A decorator draws through its class's classification of its vertex
         // shader, translated from the tag.
@@ -329,13 +339,7 @@ fn prepare_h2_passes(
                     .entry(key)
                     .or_insert_with(|| decorator_vertex_source(reader, &pass.vertex_shader, slot))
                     .clone();
-                match source {
-                    Ok(source) => Some((Dx9VertexStage::Decorator(slot), source)),
-                    Err(error) => {
-                        eprintln!("model preview: {error}");
-                        return Vec::new();
-                    }
-                }
+                Some((Dx9VertexStage::Decorator(slot), source?))
             }
             None => None,
         };
@@ -361,17 +365,9 @@ fn prepare_h2_passes(
             },
             vertex,
         );
-        match drawn {
-            Ok(drawn) => prepared.push(drawn),
-            Err(error) => {
-                if layer == Dx9Layer::Transparent {
-                    eprintln!("model preview: {}: {error}", pass.path);
-                }
-                return Vec::new();
-            }
-        }
+        prepared.push(drawn.map_err(|error| format!("{}: {error}", pass.path))?);
     }
-    prepared
+    Ok(prepared)
 }
 
 /// A Halo 2 parameter's own tiling, per axis, from its animation properties:
@@ -439,4 +435,30 @@ fn cached_h2_template(
         });
     cache.insert(path.to_owned(), loaded.clone());
     loaded
+}
+
+#[cfg(test)]
+mod keep_passes_tests {
+    use super::*;
+
+    /// A layer that failed to prepare draws nothing, and the material keeps
+    /// the first reason for the panel instead of losing it to the console.
+    #[test]
+    fn a_layer_that_fails_to_prepare_leaves_its_reason_on_the_material() {
+        let mut textures = MaterialTextures::default();
+        let kept = keep_passes(&mut textures, Dx9Layer::Transparent, Ok(Vec::new()));
+        assert!(kept.is_empty());
+        assert_eq!(textures.passes_dropped, None, "no passes is not a failure");
+        let kept = keep_passes(
+            &mut textures,
+            Dx9Layer::Transparent,
+            Err("pixel_shaders_dx9\\a.psh: not found".to_owned()),
+        );
+        assert!(kept.is_empty());
+        let first = textures.passes_dropped.clone().expect("the reason is kept");
+        assert!(first.contains("a.psh: not found"), "{first}");
+        assert!(first.contains(Dx9Layer::Transparent.tag_name()), "{first}");
+        keep_passes(&mut textures, Dx9Layer::Lightmap, Err("later".to_owned()));
+        assert_eq!(textures.passes_dropped, Some(first), "the first reason stands");
+    }
 }

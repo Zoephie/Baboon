@@ -2,72 +2,95 @@
 
 use super::MountedContainer;
 use super::export::{CEV_CV, CEV_HV};
-use super::index::cev_path_index;
+use crate::core::source::{ContainerPackageIndex, TagSource};
 use blam_tags::iostore::skeletal_mesh::SkeletalMesh;
 use blam_tags::iostore::zen::FZenPackageHeader;
 use std::io::Cursor;
 
-/// The `.uasset` entries of a UE package path (`/Game/Characters/.../SK_Foo`):
-/// those whose path ends with the corresponding `/...SK_Foo.uasset` tail, in
-/// the order a scan of every container meets them.
+/// A mounted container set with its exact package-name lookup: what every
+/// Unreal package read here goes through.
+#[derive(Clone, Copy)]
+pub(super) struct CevMount<'a> {
+    pub(super) containers: &'a [MountedContainer],
+    pub(super) packages: &'a ContainerPackageIndex,
+}
+
+impl<'a> CevMount<'a> {
+    /// The mount of a container source; `None` for any other source.
+    pub(super) fn of(source: &'a TagSource) -> Option<Self> {
+        match source {
+            TagSource::IoStoreContainerSet {
+                containers,
+                packages,
+                ..
+            } => Some(Self {
+                containers,
+                packages,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Where a UE package (`/Game/Characters/.../SK_Foo`, `/MetaHuman/...`, any
+/// plugin's) lives: the container and container-relative path.
 ///
-/// Answered from the file-name index: a path with that tail has the tail's
-/// last segment as its file name, so only those few entries are compared.
-pub(super) fn cev_package_entries<'c>(
-    containers: &'c [MountedContainer],
+/// Resolved by exact package name through the source's package index, which
+/// names packages the way the engine does (a plugin's content mounts under
+/// its own root, not `/Game/`) and keeps the last-mounted copy. So a mod that
+/// overrides a mesh is what the preview and the export read, as it is for
+/// tags, and a plugin's same-named asset is never taken for the game's.
+pub(super) fn cev_package_location<'p>(
+    packages: &'p ContainerPackageIndex,
     package: &str,
-) -> impl Iterator<Item = (&'c MountedContainer, &'c blam_tags::iostore::Entry)> {
-    let (file_name, suffix) = cev_package_file_name_and_suffix(package);
-    let candidates = cev_path_index(containers)
-        .by_file_name
-        .get(&file_name)
-        .cloned()
-        .unwrap_or_default();
-    candidates
-        .into_iter()
-        .filter_map(move |(container, entry)| {
-            let c = &containers[container];
-            let e = &c.archive.entries()[entry];
-            e.path
-                .to_ascii_lowercase()
-                .replace('\\', "/")
-                .ends_with(&suffix)
-                .then_some((c, e))
-        })
+) -> Result<(usize, &'p str), String> {
+    packages
+        .lookup(package)
+        .ok_or_else(|| format!("{package}: no mounted container provides it"))
 }
 
-/// A package path's `.uasset` file name, and the path tail a matching entry
-/// ends with: `/Game/A/SK_Foo` → (`sk_foo.uasset`, `/a/sk_foo.uasset`).
-pub(super) fn cev_package_file_name_and_suffix(package: &str) -> (String, String) {
-    let tail = package.to_ascii_lowercase().replace('\\', "/");
-    let tail = tail.strip_prefix("/game/").unwrap_or(&tail);
-    let file_name = format!("{}.uasset", tail.rsplit('/').next().unwrap_or(tail));
-    (file_name, format!("/{tail}.uasset"))
+/// The container and path that provide a package; see [`cev_package_location`].
+pub(super) fn cev_package_entry<'a>(
+    mount: CevMount<'a>,
+    package: &str,
+) -> Result<(&'a MountedContainer, &'a str), String> {
+    let (container, rel) = cev_package_location(mount.packages, package)?;
+    let mounted = mount
+        .containers
+        .get(container)
+        .ok_or_else(|| format!("{package}: container {container} is not mounted"))?;
+    Ok((mounted, rel))
 }
 
-/// Read a `.uasset` by its UE package path; see [`cev_package_entries`].
+/// Read a `.uasset` by its UE package path; see [`cev_package_location`].
 pub(super) fn cev_read_uasset_by_package(
-    containers: &[MountedContainer],
+    mount: CevMount<'_>,
     package: &str,
-) -> Option<(String, Vec<u8>)> {
-    cev_package_entries(containers, package).find_map(|(c, e)| {
-        c.archive
-            .read(&e.path)
-            .ok()
-            .map(|bytes| (e.path.clone(), bytes))
-    })
+) -> Result<Vec<u8>, String> {
+    let (mounted, rel) = cev_package_entry(mount, package)?;
+    mounted
+        .archive
+        .read(rel)
+        .map_err(|error| format!("{package}: {error}"))
 }
 
-/// Read the sibling `.ubulk` (Nanite streaming pages) for a package, matched
-/// the same way as [`cev_read_uasset_by_package`]. Bulk data isn't in the
-/// directory index — it shares the package's chunk id with the BulkData type,
-/// fetched via [`IoStoreArchive::read_bulk_for`].
+/// Read the sibling `.ubulk` (Nanite streaming pages) for a package, from the
+/// same container [`cev_read_uasset_by_package`] reads the asset from. Bulk
+/// data isn't in the directory index — it shares the package's chunk id with
+/// the BulkData type, fetched via [`IoStoreArchive::read_bulk_for`].
 pub(super) fn cev_read_bulk_by_package(
-    containers: &[MountedContainer],
+    mount: CevMount<'_>,
     package: &str,
-) -> Option<Vec<u8>> {
-    let (c, e) = cev_package_entries(containers, package).next()?;
-    c.archive.read_bulk_for(e.chunk_index, 0).ok()
+) -> Result<Vec<u8>, String> {
+    let (mounted, rel) = cev_package_entry(mount, package)?;
+    let chunk = mounted
+        .archive
+        .chunk_index_for(rel)
+        .map_err(|error| format!("{package}: {error}"))?;
+    mounted
+        .archive
+        .read_bulk_for(chunk, 0)
+        .map_err(|error| format!("{package} bulk data: {error}"))
 }
 
 /// Variant-driven mesh loading: for each `(region, permutation)` the hlmt's
@@ -76,11 +99,13 @@ pub(super) fn cev_read_bulk_by_package(
 /// the permutation (`SK_Marine_Torso_01` = region `body`, perm `torso_01`);
 /// the head's `default` face/skin lives in the character's `anatomy` mesh.
 /// Meshes the game keeps as `SM_` static (helmets/armor) or MetaHuman (faces)
-/// aren't `SK_` and simply don't resolve here (a known gap).
+/// aren't `SK_` and simply don't resolve here (a known gap). A mesh found but
+/// not read goes into `skipped` with why.
 pub(super) fn cev_load_variant_meshes(
     containers: &[MountedContainer],
     char_root: &str,
     needed: &std::collections::BTreeSet<(String, String)>,
+    skipped: &mut Vec<String>,
 ) -> Vec<(
     String,
     String,
@@ -109,7 +134,9 @@ pub(super) fn cev_load_variant_meshes(
             if stem.contains("anatomy") && anatomy.is_none() {
                 anatomy = Some(stem.clone());
             }
-            sk.entry(stem).or_insert((ci, e.path.clone()));
+            // Containers are met in mount order, so the last copy is the
+            // highest-priority one, a mod's over the game's.
+            sk.insert(stem, (ci, e.path.clone()));
         }
     }
 
@@ -142,22 +169,34 @@ pub(super) fn cev_load_variant_meshes(
         let Some((ci, path)) = sk.get(&stem).cloned() else {
             continue;
         };
-        let Ok(bytes) = containers[ci].archive.read(&path) else {
-            continue;
+        let bytes = match containers[ci].archive.read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                skipped.push(format!("{path}: {error}"));
+                continue;
+            }
         };
-        let Ok(hdr) = FZenPackageHeader::deserialize(
+        let hdr = match FZenPackageHeader::deserialize(
             &mut Cursor::new(&bytes[..]),
             None,
             CEV_CV,
             CEV_HV,
             None,
-        ) else {
-            continue;
+        ) {
+            Ok(hdr) => hdr,
+            Err(error) => {
+                skipped.push(format!("{path}: {error}"));
+                continue;
+            }
         };
         let names = hdr.name_map.copy_raw_names();
-        let Ok(mesh) = SkeletalMesh::from_package(&bytes, &names, hdr.summary.header_size as usize)
-        else {
-            continue;
+        let mesh = match SkeletalMesh::from_package(&bytes, &names, hdr.summary.header_size as usize)
+        {
+            Ok(mesh) => mesh,
+            Err(error) => {
+                skipped.push(format!("{path}: {error}"));
+                continue;
+            }
         };
         let mats = super::meshes::cev_mesh_materials(&hdr, &[]);
         out.push((

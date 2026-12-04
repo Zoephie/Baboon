@@ -35,7 +35,9 @@ pub(in crate::app::model_preview) struct H4EffectCx<'a> {
 #[derive(Default)]
 pub(in crate::app::model_preview) struct H4EffectGl {
     programs: HashMap<usize, Option<Linked>>,
-    textures: HashMap<(usize, String), Option<glow::NativeTexture>>,
+    /// By material, then by sampler name, so a draw looks one up by `&str`
+    /// without building a key.
+    textures: HashMap<usize, HashMap<String, Option<glow::NativeTexture>>>,
     buffer: Option<(glow::NativeBuffer, glow::NativeTexture)>,
     /// `mesh_vertices`: a particle model's strip, 20 bytes a vertex.
     mesh: Option<(glow::NativeBuffer, glow::NativeTexture)>,
@@ -48,7 +50,8 @@ impl H4EffectGl {
             for linked in self.programs.drain().filter_map(|(_, known)| known) {
                 gl.delete_program(linked.program);
             }
-            for texture in self.textures.drain().filter_map(|(_, known)| known) {
+            let textures = self.textures.drain().flat_map(|(_, by_name)| by_name.into_values());
+            for texture in textures.flatten() {
                 gl.delete_texture(texture);
             }
         }
@@ -113,11 +116,8 @@ impl H4EffectGl {
         uniform: &str,
         kind: &TextureKind,
     ) -> Option<glow::NativeTexture> {
-        let key = (
-            material as *const H4EffectMaterial as usize,
-            uniform.to_owned(),
-        );
-        if let Some(known) = self.textures.get(&key) {
+        let key = material as *const H4EffectMaterial as usize;
+        if let Some(known) = self.textures.get(&key).and_then(|by_name| by_name.get(uniform)) {
             return *known;
         }
         let texture = material
@@ -142,7 +142,10 @@ impl H4EffectGl {
                 )
             }
         });
-        self.textures.insert(key, uploaded);
+        self.textures
+            .entry(key)
+            .or_default()
+            .insert(uniform.to_owned(), uploaded);
         uploaded
     }
 

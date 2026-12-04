@@ -1096,3 +1096,24 @@ fn a_clip_whose_decode_failed_is_not_decoded_again() {
     playback.error = None;
     assert_eq!(super::worker::clip_awaiting_decode(&playback), Some(3));
 }
+
+/// A weapon layer from another graph of the chain reaches the base clip's
+/// skeleton by node name, whatever order its own graph lists them in; a node
+/// the base does not have reaches nothing rather than another node.
+#[test]
+fn a_layer_from_another_graph_reaches_the_base_skeleton_by_name() {
+    let skeleton = |names: &[&str]| blam_tags::Skeleton {
+        nodes: names
+            .iter()
+            .map(|name| blam_tags::SkeletonNode {
+                name: (*name).to_owned(),
+                first_child: -1,
+                next_sibling: -1,
+                parent: -1,
+            })
+            .collect(),
+    };
+    let base = skeleton(&["pelvis", "spine", "l_hand", "r_hand"]);
+    let layer = skeleton(&["r_hand", "pelvis", "gun"]);
+    assert_eq!(super::decode::nodes_by_name(&layer, &base), [Some(3), Some(0), None]);
+}

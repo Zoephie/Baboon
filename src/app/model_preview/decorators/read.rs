@@ -7,9 +7,9 @@ use super::{DecoratorMesh, DecoratorSet, DecoratorShader, DecoratorType, Stipple
 use blam_tags::{TagFieldData, TagFile, TagStruct};
 use std::sync::Arc;
 
-/// Reach's and Halo 4's four render model slots, nearest first; Halo 3's
-/// one is `render model`.
-const LEVEL_FIELDS: [&str; 4] = ["Base", "Lod2", "Lod3", "Lod4"];
+/// The four render model slots of a set with [`lod::has_four_levels`],
+/// nearest first; Halo 3's one is `render model`.
+pub(super) const LEVEL_FIELDS: [&str; 4] = ["Base", "Lod2", "Lod3", "Lod4"];
 
 /// `rasterizer_globals`' `default bitmaps` element the stipple's pattern is
 /// (`rasterizer_stipple_initialize`): Reach's `dither_pattern4`, Halo 4's
@@ -43,7 +43,7 @@ pub(in crate::app::model_preview) fn read_decorator_set(
         .collect();
     let types: Vec<DecoratorType> = elements(root, "decorator types")
         .iter()
-        .map(|element| read_type(*element, &instance_names, LodRule::of(game).is_some()))
+        .map(|element| read_type(*element, &instance_names, lod::has_four_levels(game)))
         .collect();
     if types.is_empty() {
         return Err("This decorator set has no decorator types.".to_owned());
@@ -51,14 +51,14 @@ pub(in crate::app::model_preview) fn read_decorator_set(
     let reader = reader
         .ok_or_else(|| "A decorator set's render model needs a loaded editing kit.".to_owned())?;
     let rule = LodRule::of(game);
-    // Reach and Halo 4 name four LOD models, nearest first; each that loads
+    // Reach's layout names four LOD models, nearest first; each that loads
     // is a level, and the first of them is the one up close.
     let mut models = Vec::new();
     let mut paths = Vec::new();
     let mut valid = [false; 4];
     // Each type's subpart, by the nearest model's placement its mesh names.
     let mut subparts: Option<Vec<Option<usize>>> = None;
-    let slots: &[&str] = if rule.is_some() { &LEVEL_FIELDS } else { &["render model"] };
+    let slots: &[&str] = if lod::has_four_levels(game) { &LEVEL_FIELDS } else { &["render model"] };
     for (slot, name) in slots.iter().enumerate() {
         let path = root
             .read_tag_ref_path(name)
@@ -200,9 +200,9 @@ fn read_stipple(reader: &TagReader) -> Option<Stipple> {
     })
 }
 
-/// A type; `placed_by_the_game` for Reach and Halo 4, whose placement
-/// (`place_randomized_decorator`) reads `align random` (Halo 3's is
-/// Sapien's, unread).
+/// A type; `placed_by_the_game` for a set with [`lod::has_four_levels`],
+/// whose placement (`place_randomized_decorator`) reads `align random`
+/// (Halo 3's is Sapien's, unread).
 fn read_type(element: TagStruct<'_>, instance_names: &[String], placed_by_the_game: bool) -> DecoratorType {
     let real = |name: &str| element.read_real(name).unwrap_or(0.0);
     let range = |low: &str, high: &str| [real(low), real(high)];

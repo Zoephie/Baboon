@@ -520,3 +520,24 @@ fn the_last_function_of_a_name_stands_and_a_loop_ends() {
     };
     assert_eq!(value(vec![looped], "glow", &[("speed", 1.0)]), 0.0);
 }
+
+/// The panel's inputs are kept per object: a name reads back by borrowing
+/// it, releasing an object's last input forgets the object, and a weapon
+/// change carries the inputs over by name, leaving other objects alone.
+#[test]
+fn function_inputs_are_kept_per_object_and_carried_by_name() {
+    let mut inputs = FunctionInputs::new();
+    inputs.insert(7, "fire", 1.0);
+    inputs.insert(7, "speed", 0.25);
+    inputs.insert(8, "fire", 0.5);
+    assert_eq!(inputs.get(7, "speed"), Some(0.25));
+    assert_eq!(inputs.get(9, "speed"), None);
+    inputs.carry(7, 9);
+    assert_eq!(inputs.get(9, "fire"), Some(1.0));
+    assert_eq!(inputs.get(8, "fire"), Some(0.5), "another object's went with it");
+    inputs.retain_of(7, |name| name != "fire");
+    assert_eq!(inputs.names_of(7).collect::<Vec<_>>(), ["speed"]);
+    inputs.remove(7, "speed");
+    assert_eq!(inputs.names_of(7).count(), 0);
+    assert_eq!(inputs.len(), 3);
+}

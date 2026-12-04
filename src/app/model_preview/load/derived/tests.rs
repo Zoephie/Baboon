@@ -1001,6 +1001,7 @@ fn an_overlay_merge_keeps_the_texture_resolve_in_flight() {
         Some(overlay),
         None,
         Vec::new(),
+        None,
     );
     let state = &app.views[app.model.kits[0].id].caches.model_previews[&key];
     assert!(

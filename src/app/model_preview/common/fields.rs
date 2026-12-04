@@ -17,6 +17,49 @@ pub(in crate::app::model_preview) fn elements<'a>(
         .collect()
 }
 
+/// Under test, a record of every option the preview read by name from a
+/// field that exists, and whether the name was in the field's list. A
+/// misspelt or stale name reads unset forever without any error, so a test
+/// loads real objects and asserts every name it read resolved somewhere.
+#[cfg(test)]
+pub(in crate::app::model_preview) mod name_reads {
+    use std::cell::RefCell;
+
+    /// One read: the field, the option (labels joined by `|`), and whether
+    /// the field's list held it.
+    pub(in crate::app::model_preview) type NameRead = (String, String, bool);
+
+    thread_local! {
+        static READS: RefCell<Option<Vec<NameRead>>> = const { RefCell::new(None) };
+    }
+
+    /// Notes one read, when a recording is under way on this thread.
+    pub(super) fn note(field: &str, option: &str, resolved: bool) {
+        READS.with(|reads| {
+            if let Some(reads) = reads.borrow_mut().as_mut() {
+                reads.push((field.to_owned(), option.to_owned(), resolved));
+            }
+        });
+    }
+
+    /// Runs `body` and returns what it read by name on this thread.
+    pub(in crate::app::model_preview) fn recording<R>(body: impl FnOnce() -> R) -> (R, Vec<NameRead>) {
+        let outer = READS.with(|reads| reads.replace(Some(Vec::new())));
+        let result = body();
+        let read = READS
+            .with(|reads| reads.replace(outer))
+            .unwrap_or_default();
+        (result, read)
+    }
+}
+
+/// Notes a by-name read for the test recorder; nothing outside tests.
+#[inline]
+fn note_read(_field: &str, _option: &str, _resolved: bool) {
+    #[cfg(test)]
+    name_reads::note(_field, _option, _resolved);
+}
+
 /// Whether the flags field `name` has its option `option` set, the option
 /// named as the editors show it (its `#help` left out).
 pub(in crate::app::model_preview) fn has_flag(
@@ -24,10 +67,12 @@ pub(in crate::app::model_preview) fn has_flag(
     name: &str,
     option: &str,
 ) -> bool {
-    holder
-        .field(name)
-        .and_then(|field| field.flag(option))
-        .is_some_and(|flag| flag.is_set())
+    let Some(field) = holder.field(name) else {
+        return false;
+    };
+    let flag = field.flag(option);
+    note_read(name, option, flag.is_some());
+    flag.is_some_and(|flag| flag.is_set())
 }
 
 /// [`has_flag`] for an option older layouts label otherwise: the first of
@@ -37,8 +82,11 @@ pub(in crate::app::model_preview) fn has_flag_labelled(
     name: &str,
     labels: &[&str],
 ) -> bool {
-    let field = holder.field(name);
-    let flag = field.and_then(|field| labels.iter().find_map(|label| field.flag(label)));
+    let Some(field) = holder.field(name) else {
+        return false;
+    };
+    let flag = labels.iter().find_map(|label| field.flag(label));
+    note_read(name, &labels.join("|"), flag.is_some());
     flag.is_some_and(|flag| flag.is_set())
 }
 
@@ -77,10 +125,20 @@ pub(in crate::app::model_preview) fn has_flag_in_any(
     name: &str,
     option: &str,
 ) -> bool {
-    holder
-        .fields()
-        .filter(|field| field.clean_name() == name)
-        .any(|field| field.flag(option).is_some_and(|flag| flag.is_set()))
+    let mut seen = false;
+    let mut resolved = false;
+    let mut set = false;
+    for field in holder.fields().filter(|field| field.clean_name() == name) {
+        seen = true;
+        if let Some(flag) = field.flag(option) {
+            resolved = true;
+            set |= flag.is_set();
+        }
+    }
+    if seen {
+        note_read(name, option, resolved);
+    }
+    set
 }
 
 /// Whether the option after `option` in `holder`'s `name` flags is set: for
@@ -93,7 +151,9 @@ pub(in crate::app::model_preview) fn has_flag_after(
     let Some(field) = holder.field(name) else {
         return false;
     };
-    let Some(bit) = field.flag(option).map(|flag| flag.bit() as usize + 1) else {
+    let flag = field.flag(option);
+    note_read(name, option, flag.is_some());
+    let Some(bit) = flag.map(|flag| flag.bit() as usize + 1) else {
         return false;
     };
     match field.options() {
@@ -187,4 +247,29 @@ pub(in crate::app::model_preview) fn path_elements<'a>(
 pub(in crate::app::model_preview) fn rgb(parameter: TagStruct<'_>, name: &str) -> [f32; 3] {
     let color = parameter.read_rgb(name);
     [color.red, color.green, color.blue]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_misspelt_flag_name_is_recorded_as_resolving_to_no_option() {
+        let definition = crate::app::loose_fixture::definition("halo3_mcc", "particle");
+        let tag = blam_tags::TagFile::new(&definition).expect("the particle definition loads");
+        let holder = holder_of(tag.root(), "appearance flags").expect("a particle has appearance flags");
+        let ((), read) = name_reads::recording(|| {
+            has_flag(holder, "appearance flags", "random u mirror");
+            has_flag(holder, "appearance flags", "random u mirorr");
+            // A field the struct lacks is no name read at all.
+            has_flag(holder, "no field has this name", "random u mirror");
+        });
+        assert_eq!(
+            read,
+            [
+                ("appearance flags".to_owned(), "random u mirror".to_owned(), true),
+                ("appearance flags".to_owned(), "random u mirorr".to_owned(), false),
+            ]
+        );
+    }
 }

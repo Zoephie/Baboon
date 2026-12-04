@@ -5,7 +5,7 @@
 
 use eframe::glow::{self, HasContext};
 
-use super::super::common::slots::GameSlots;
+use super::super::common::slots::{GameSlots, SlotSurfaces};
 use super::super::common::sprites::layered_distance;
 use super::super::dx9::binds::NoOwnBinds;
 use super::super::dx9::passes::Dx9Layer;
@@ -27,17 +27,19 @@ use super::slot::H3Slot;
 /// their bloom and composite.
 #[derive(Default)]
 pub(in crate::app::model_preview) struct H3Game {
-    bloom: Option<H3Bloom>,
+    /// Each slot's bloom chain, whose surfaces follow the slot's size: one
+    /// `H3Game` serves every pane of a GL context, and one chain for all of
+    /// them would be rebuilt every frame by two panes of different sizes.
+    blooms: SlotSurfaces<Option<H3Bloom>>,
     /// The final composite's program.
     pub(super) composite_program: Option<glow::NativeProgram>,
     /// Each of the renderer's slots' state.
     pub(super) slots: GameSlots<H3Slot>,
     /// Whether this frame's self shadow drew its map, for the apply.
     shadowed: bool,
-    /// VISR's and the motion suck's programs, and VISR's mask.
+    /// VISR's and the motion suck's programs. VISR's mask is the slot's.
     pub(super) vision_program: Option<glow::NativeProgram>,
     pub(super) suck_program: Option<glow::NativeProgram>,
-    pub(super) vision_mask: Option<glow::NativeTexture>,
 }
 
 impl Gen3Game for H3Game {
@@ -223,15 +225,19 @@ impl Gen3Game for H3Game {
         accumulation: glow::NativeTexture,
         size: [i32; 2],
     ) -> Option<glow::NativeTexture> {
-        unsafe {
+        let mut bloom = None;
+        self.blooms.swap(cx.slot, &mut bloom);
+        let built = unsafe {
             let vertices = cx.state.empty_array(cx.gl);
-            if self.bloom.is_none() {
-                self.bloom = H3Bloom::new(cx.gl, cx.core.black_flat);
+            if bloom.is_none() {
+                bloom = H3Bloom::new(cx.gl, cx.core.black_flat);
             }
-            self.bloom
-                .as_mut()?
-                .build(cx.gl, vertices, framebuffer, accumulation, size)
-        }
+            bloom
+                .as_mut()
+                .and_then(|bloom| bloom.build(cx.gl, vertices, framebuffer, accumulation, size))
+        };
+        self.blooms.swap(cx.slot, &mut bloom);
+        built
     }
 
     unsafe fn composite(

@@ -1,6 +1,6 @@
 //! An effect's material: its shader resolved for the effect passes.
 
-use super::super::super::gen3::materials::gen3_image;
+use super::super::super::gen3::materials::read_gen3_bitmap;
 use super::super::super::{ResolveCaches, TagReader};
 use super::options::{ENTRY_DEFAULT, bitmap_kind, h4_address, h4_filter, read_shader};
 use super::resolve::texture_uniform;
@@ -94,7 +94,7 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
             _ => SamplerKind::Texture2D,
         };
         let Some((image, texels, mips)) =
-            gen3_image(reader, &texture.bitmap, 0, sampler_kind, caches)
+            read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind)
         else {
             continue;
         };
@@ -106,13 +106,7 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
                 .map_or(1, |tag| elements(tag.root(), "bitmaps*").len().max(1));
             (0..count)
                 .filter_map(|at| {
-                    gen3_image(
-                        reader,
-                        &texture.bitmap,
-                        at as i16,
-                        SamplerKind::Texture2D,
-                        caches,
-                    )
+                    read_gen3_bitmap(reader, &texture.bitmap, at as i16, SamplerKind::Texture2D)
                 })
                 .map(|(image, ..)| image)
                 .collect()

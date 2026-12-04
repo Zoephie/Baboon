@@ -94,8 +94,9 @@ pub(crate) struct RenderModelInstances {
     /// below only so the loader's snapshot reads the same every run.
     pub batches: std::collections::BTreeMap<usize, usize>,
     pub vertex_count: usize,
-    /// Each permutation's `instance mask`, by region and name.
-    pub masks: std::collections::BTreeMap<(String, String), u128>,
+    /// Each permutation's `instance mask`, by region and then permutation
+    /// name, so a frame looks one up by borrowing the names.
+    pub masks: std::collections::BTreeMap<String, std::collections::BTreeMap<String, u128>>,
     /// The placements each variant's instance group chooses.
     pub variants: Vec<u128>,
     /// Regions with no mesh of their own in any permutation.
@@ -287,6 +288,8 @@ pub(super) fn model_preview_data(
         scenario_bsps: Vec::new(),
         animations: None,
         notes: Vec::new(),
+        shader_inputs: Default::default(),
+        editor_materials: Default::default(),
     }
 }
 
@@ -346,6 +349,85 @@ pub(in crate::app) struct ModelPreviewData {
     /// What the preview shows without, and why: a feature whose tags would
     /// not read, a weapon that would not attach. The geometry is still there.
     pub(in crate::app) notes: Vec<String>,
+    /// The names each object's shaders, lights and effects read
+    /// (`frame::shader_input_names`), worked out once for the preview and
+    /// textures they were read from rather than on every paint.
+    pub(in crate::app::model_preview) shader_inputs: PreviewMemo<Arc<[String]>>,
+    /// The Material Editor's list of the preview's shaders, which it and the
+    /// frame's highlight ask for on every paint.
+    pub(in crate::app::model_preview) editor_materials:
+        PreviewMemo<Arc<[super::material_editor::EditorMaterial]>>,
+}
+
+/// What was worked out from one preview and one set of textures, by object:
+/// `frame::shader_input_names`' lists, the Material Editor's materials. Those
+/// are immutable behind their `Arc`s, so what was found for them stays right
+/// until either is replaced. The memo holds them weakly: that frees nothing
+/// it should not keep, yet keeps their allocations from being reused, so a
+/// replacement can never pass for what it replaced. A clone of the data
+/// shares the memo, and the key keeps one clone from reading another's.
+pub(in crate::app::model_preview) struct PreviewMemo<T>(Arc<std::sync::Mutex<Option<PreviewMemoEntries<T>>>>);
+
+impl<T> Clone for PreviewMemo<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> Default for PreviewMemo<T> {
+    fn default() -> Self {
+        Self(Arc::default())
+    }
+}
+
+/// The preview and textures the entries were found for, and the entries by
+/// object.
+struct PreviewMemoEntries<T> {
+    preview: std::sync::Weak<RenderModelPreview>,
+    textures: Option<std::sync::Weak<Vec<MaterialTextures>>>,
+    entries: Vec<(u8, T)>,
+}
+
+impl<T> PreviewMemoEntries<T> {
+    fn found_for(&self, data: &ModelPreviewData) -> bool {
+        std::ptr::eq(self.preview.as_ptr(), Arc::as_ptr(&data.preview))
+            && match (&self.textures, &data.textures) {
+                (None, None) => true,
+                (Some(held), Some(textures)) => std::ptr::eq(held.as_ptr(), Arc::as_ptr(textures)),
+                _ => false,
+            }
+    }
+}
+
+impl<T: Clone> PreviewMemo<T> {
+    /// The entry for `object` of `data`, found by `find` the first time it is
+    /// asked for this preview and these textures.
+    pub(in crate::app::model_preview) fn get_or_find(
+        &self,
+        data: &ModelPreviewData,
+        object: u8,
+        find: impl FnOnce() -> T,
+    ) -> T {
+        // A poisoned lock only means another paint panicked mid-insert; a
+        // stale or partial memo is rebuilt below.
+        let mut memo = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !memo.as_ref().is_some_and(|memo| memo.found_for(data)) {
+            *memo = Some(PreviewMemoEntries {
+                preview: Arc::downgrade(&data.preview),
+                textures: data.textures.as_ref().map(Arc::downgrade),
+                entries: Vec::new(),
+            });
+        }
+        let Some(memo) = memo.as_mut() else {
+            return find();
+        };
+        if let Some((_, found)) = memo.entries.iter().find(|(owner, _)| *owner == object) {
+            return found.clone();
+        }
+        let found = find();
+        memo.entries.push((object, found.clone()));
+        found
+    }
 }
 
 impl ModelPreviewData {

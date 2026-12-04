@@ -158,18 +158,36 @@ fn ik_alignment(matrix: &Matrix4, bone: [f32; 3]) -> Matrix4 {
     rigid_inverse(&turn_of(matrix)) * aligned
 }
 
-/// Every node below `node`, by the preview's own hierarchy.
-fn below(nodes: &[RenderModelPreviewNode], node: usize) -> Vec<usize> {
+/// Each node's children, by the preview's own hierarchy: found once per
+/// solve, so walking a subtree costs its size rather than a scan of every
+/// node per step. A parent out of range, or a node naming itself, has none.
+fn children_of(nodes: &[RenderModelPreviewNode]) -> Vec<Vec<usize>> {
+    let mut children = vec![Vec::new(); nodes.len()];
+    for (index, node) in nodes.iter().enumerate() {
+        if let Ok(parent) = usize::try_from(node.parent)
+            && parent != index
+            && let Some(list) = children.get_mut(parent)
+        {
+            list.push(index);
+        }
+    }
+    children
+}
+
+/// Every node below `node`, each once, by `children` ([`children_of`]): a
+/// parent chain that loops back on itself ends rather than repeating.
+fn below(children: &[Vec<usize>], node: usize) -> Vec<usize> {
+    let mut seen = vec![false; children.len()];
+    if let Some(start) = seen.get_mut(node) {
+        *start = true;
+    }
     let mut out = Vec::new();
-    let mut queue = vec![node];
-    while let Some(at) = queue.pop() {
-        for (index, child) in nodes.iter().enumerate() {
-            if usize::try_from(child.parent).ok() == Some(at)
-                && !out.contains(&index)
-                && index != node
-            {
-                out.push(index);
-                queue.push(index);
+    let mut stack = vec![node];
+    while let Some(at) = stack.pop() {
+        for &child in children.get(at).map_or(&[][..], Vec::as_slice) {
+            if !std::mem::replace(&mut seen[child], true) {
+                out.push(child);
+                stack.push(child);
             }
         }
     }
@@ -281,15 +299,16 @@ pub(crate) fn two_bone_ik(
     worlds[joint] = j;
     worlds[effector] = e;
     // `model_adjust_node_matrices_children_recursive`, then the child fixup.
-    for node in below(nodes, effector) {
+    let children = children_of(nodes);
+    for node in below(&children, effector) {
         worlds[node] = d_e * worlds[node];
     }
     let others = |of: usize, skip: usize| -> Vec<usize> {
         let mut out = Vec::new();
-        for (index, child) in nodes.iter().enumerate() {
-            if usize::try_from(child.parent).ok() == Some(of) && index != skip {
+        for &index in children.get(of).map_or(&[][..], Vec::as_slice) {
+            if index != skip {
                 out.push(index);
-                out.extend(below(nodes, index));
+                out.extend(below(&children, index));
             }
         }
         out
@@ -306,6 +325,23 @@ pub(crate) fn two_bone_ik(
 mod tests {
     use super::*;
     use blam_tags::math::RealQuaternion;
+
+    /// The nodes below one are its whole subtree, each once and never itself,
+    /// and a parent chain that loops ends rather than repeating.
+    #[test]
+    fn the_nodes_below_one_are_its_subtree_each_once() {
+        let nodes = [node("root", -1), node("spine", 0), node("arm", 1), node("hand", 2), node("leg", 0)];
+        let children = children_of(&nodes);
+        let mut found = below(&children, 1);
+        found.sort_unstable();
+        assert_eq!(found, [2, 3]);
+        let mut all = below(&children, 0);
+        all.sort_unstable();
+        assert_eq!(all, [1, 2, 3, 4]);
+        // `a` and `b` each name the other as parent.
+        let looped = [node("a", 1), node("b", 0)];
+        assert_eq!(below(&children_of(&looped), 0), [1]);
+    }
 
     fn node(name: &str, parent: i16) -> RenderModelPreviewNode {
         RenderModelPreviewNode {

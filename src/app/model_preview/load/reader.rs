@@ -10,6 +10,7 @@ use blam_tags::TagFile;
 use blam_tags::render_method::{RenderMethodDefinition, RenderMethodOption};
 
 use crate::app::export::load_referenced_tag_from_source;
+use crate::app::model_preview::gen3::materials::Gen3Bitmap;
 use crate::core::source::TagSource;
 
 /// A tag as one load asked for it: the reference exactly as given, its
@@ -26,6 +27,8 @@ pub(in crate::app) struct TagReader {
     /// shader editor's own caches keep them.
     definitions: RefCell<HashMap<String, Option<Arc<RenderMethodDefinition>>>>,
     options: RefCell<HashMap<String, Option<Arc<RenderMethodOption>>>>,
+    /// See [`TagReader::gen3_bitmap`].
+    gen3_bitmaps: RefCell<HashMap<(String, i16, usize), Option<Gen3Bitmap>>>,
     /// See [`TagReader::game_shaders`].
     game_shaders: bool,
     /// See [`TagReader::kit_root`].
@@ -48,6 +51,7 @@ impl TagReader {
             read: RefCell::new(HashMap::new()),
             definitions: RefCell::new(HashMap::new()),
             options: RefCell::new(HashMap::new()),
+            gen3_bitmaps: RefCell::new(HashMap::new()),
             game_shaders,
             kit_root: None,
         }
@@ -109,6 +113,27 @@ impl TagReader {
         )
     }
 
+    /// Image `index` of the gen3 bitmap at `path`, sampled as `kind`, as
+    /// `decode` makes it, decoded once per load: materials, flares and light
+    /// volumes ask for the same maps again and again, and handing back the
+    /// one `Arc` each time also lets the upload pool make one texture of it.
+    pub(in crate::app::model_preview) fn gen3_bitmap(
+        &self,
+        path: &str,
+        index: i16,
+        kind: usize,
+        decode: impl FnOnce() -> Option<Gen3Bitmap>,
+    ) -> Option<Gen3Bitmap> {
+        let key = (path.to_owned(), index, kind);
+        if let Some(found) = self.gen3_bitmaps.borrow().get(&key) {
+            return found.clone();
+        }
+        // Not borrowed while decoding: the decode reads tags through `self`.
+        let found = decode();
+        self.gen3_bitmaps.borrow_mut().insert(key, found.clone());
+        found
+    }
+
     /// Take `tag` as `reference`'s, read in place of its file: a document's
     /// unsaved edits, as the Material Editor holds them.
     pub(in crate::app::model_preview) fn seed(&self, reference: &str, extension: &str, group: &[u8; 4], tag: Arc<TagFile>) {
@@ -137,6 +162,26 @@ impl TagReader {
         self.read.borrow_mut().insert(key, read.clone());
         read.map_err(|message| anyhow::anyhow!(message))
     }
+
+    /// `reference`'s tag for a read nothing else in the load repeats, such as
+    /// a scenario's BSPs: a seeded or already-read copy if there is one, but a
+    /// fresh read is not kept, so the caller's drop frees it rather than the
+    /// load's end. Kept, every BSP checked stayed parsed until the last was
+    /// built, and each can run to hundreds of megabytes.
+    pub(in crate::app::model_preview) fn load_once(
+        &self,
+        reference: &str,
+        extension: &str,
+        group: &[u8; 4],
+    ) -> anyhow::Result<Arc<TagFile>> {
+        let key = (reference.to_owned(), extension.to_owned(), *group);
+        if let Some(read) = self.read.borrow().get(&key) {
+            return read.clone().map_err(|message| anyhow::anyhow!(message));
+        }
+        load_referenced_tag_from_source(&self.source, reference, extension, group)
+            .map(Arc::new)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -151,6 +196,23 @@ mod tests {
             game: None,
             definitions_root: crate::core::bundled::locate_definitions_root(),
         })
+    }
+
+    #[test]
+    fn a_gen3_bitmap_asked_for_again_is_not_decoded_again() {
+        let reader = reader();
+        let decodes = std::cell::Cell::new(0);
+        let decode = || {
+            decodes.set(decodes.get() + 1);
+            None
+        };
+        for _ in 0..3 {
+            assert!(reader.gen3_bitmap("bitmaps\\flare", 0, 0, decode).is_none());
+        }
+        assert_eq!(decodes.get(), 1, "a failed decode is kept too");
+        reader.gen3_bitmap("bitmaps\\flare", 1, 0, decode);
+        reader.gen3_bitmap("bitmaps\\flare", 0, 1, decode);
+        assert_eq!(decodes.get(), 3, "another image or shape decodes anew");
     }
 
     #[test]
@@ -175,6 +237,19 @@ mod tests {
             ),
             first
         );
+    }
+
+    /// A one-shot read keeps nothing, but still reads a seeded copy.
+    #[test]
+    fn a_one_shot_read_is_not_kept_but_reads_a_seeded_copy() {
+        let reader = reader();
+        assert!(reader.load_once("levels\\test\\test", "scenario_structure_bsp", b"sbsp").is_err());
+        assert!(reader.read.borrow().is_empty(), "a one-shot read was kept");
+        let definitions = crate::core::bundled::locate_definitions_root();
+        let seeded = Arc::new(TagFile::new(definitions.join("halo3_mcc/scenario_structure_bsp.json")).unwrap());
+        reader.seed("levels\\test\\test", "scenario_structure_bsp", b"sbsp", Arc::clone(&seeded));
+        let read = reader.load_once("levels\\test\\test", "scenario_structure_bsp", b"sbsp").unwrap();
+        assert!(Arc::ptr_eq(&read, &seeded), "the seeded copy was passed over");
     }
 
     #[test]

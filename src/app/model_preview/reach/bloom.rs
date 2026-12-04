@@ -110,6 +110,15 @@ impl Surfaces {
 pub(in crate::app::model_preview) struct ReachBloom {
     chain: ScreenChain,
     surfaces: Option<Surfaces>,
+    /// The frame size `Surfaces::new` last failed at, so a frame that cannot
+    /// have its surfaces does not ask for them again every frame.
+    failed: Option<[i32; 2]>,
+}
+
+/// Whether the bloom asks for new surfaces at `frame`: when it holds none of
+/// that size, unless that size already failed.
+fn wants_surfaces(held: Option<[i32; 2]>, failed: Option<[i32; 2]>, frame: [i32; 2]) -> bool {
+    held != Some(frame) && failed != Some(frame)
 }
 
 /// A colour scaled by the intensity, as `sub_140841B00` hands its passes.
@@ -134,6 +143,7 @@ impl ReachBloom {
                     nothing,
                 },
                 surfaces: None,
+                failed: None,
             })
         }
     }
@@ -179,17 +189,15 @@ impl ReachBloom {
         frame: [i32; 2],
     ) -> Option<glow::NativeTexture> {
         unsafe {
-            if self
-                .surfaces
-                .as_ref()
-                .is_none_or(|surfaces| surfaces.frame != frame)
-            {
+            let held = self.surfaces.as_ref().map(|surfaces| surfaces.frame);
+            if wants_surfaces(held, self.failed, frame) {
                 if let Some(old) = self.surfaces.take() {
                     old.delete(gl);
                 }
                 self.surfaces = Surfaces::new(gl, frame);
+                self.failed = self.surfaces.is_none().then_some(frame);
             }
-            let surfaces = self.surfaces.as_ref()?;
+            let surfaces = self.surfaces.as_ref().filter(|surfaces| surfaces.frame == frame)?;
             let run = self.chain.begin(gl, vertex_array, accumulation);
 
             let ones = [1.0; 4];
@@ -265,6 +273,18 @@ impl ReachBloom {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_size_whose_surfaces_failed_is_not_asked_for_again() {
+        assert!(wants_surfaces(None, None, [640, 480]), "the first frame builds");
+        assert!(!wants_surfaces(Some([640, 480]), None, [640, 480]), "the same size keeps them");
+        assert!(wants_surfaces(Some([640, 480]), None, [800, 600]), "a new size builds");
+        assert!(
+            !wants_surfaces(None, Some([800, 600]), [800, 600]),
+            "a size that failed is not retried every frame"
+        );
+        assert!(wants_surfaces(None, Some([800, 600]), [640, 480]), "another size is tried");
+    }
 
     #[test]
     fn a_frame_above_720_lines_takes_the_fixed_small_surfaces() {

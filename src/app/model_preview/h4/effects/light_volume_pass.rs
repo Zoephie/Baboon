@@ -19,34 +19,35 @@ fn strip_rows() -> [f32; ROWS_PER_STRIP] {
     std::array::from_fn(|row| row as f32)
 }
 
+/// `vs_lightVolumeOverallState.inputs[n].value`, spelled once rather than
+/// formatted per volume per frame.
+const INPUTS: [&str; 10] = [
+    "vs_lightVolumeOverallState.inputs[0].value",
+    "vs_lightVolumeOverallState.inputs[1].value",
+    "vs_lightVolumeOverallState.inputs[2].value",
+    "vs_lightVolumeOverallState.inputs[3].value",
+    "vs_lightVolumeOverallState.inputs[4].value",
+    "vs_lightVolumeOverallState.inputs[5].value",
+    "vs_lightVolumeOverallState.inputs[6].value",
+    "vs_lightVolumeOverallState.inputs[7].value",
+    "vs_lightVolumeOverallState.inputs[8].value",
+    "vs_lightVolumeOverallState.inputs[9].value",
+];
+
 /// `vs_lightVolumeOverallState`, member by member, in `SetMaterialState`'s
-/// order.
-fn overall_members(draw: &H4VolumeDraw) -> Vec<(String, Vec<f32>)> {
-    let scalar =
-        |name: &str, value: f32| (format!("vs_lightVolumeOverallState.{name}"), vec![value]);
-    let mut members = vec![
-        scalar("appearanceFlags", draw.appearance),
-        scalar("brightnessRatio", draw.brightness_ratio),
-        scalar("offset", draw.offset),
-        scalar("numProfiles", draw.profiles),
-        scalar("profileDistance", draw.distance),
-        scalar("profileLength", draw.side_length),
-        (
-            "vs_lightVolumeOverallState.origin".to_owned(),
-            draw.origin.to_vec(),
-        ),
-        (
-            "vs_lightVolumeOverallState.direction".to_owned(),
-            draw.direction.to_vec(),
-        ),
-    ];
-    members.extend(
-        draw.inputs
-            .iter()
-            .enumerate()
-            .map(|(index, value)| scalar(&format!("inputs[{index}].value"), *value)),
-    );
-    members
+/// order, each handed to `visit` by its full uniform name.
+fn each_overall_member(draw: &H4VolumeDraw, mut visit: impl FnMut(&'static str, &[f32])) {
+    visit("vs_lightVolumeOverallState.appearanceFlags", &[draw.appearance]);
+    visit("vs_lightVolumeOverallState.brightnessRatio", &[draw.brightness_ratio]);
+    visit("vs_lightVolumeOverallState.offset", &[draw.offset]);
+    visit("vs_lightVolumeOverallState.numProfiles", &[draw.profiles]);
+    visit("vs_lightVolumeOverallState.profileDistance", &[draw.distance]);
+    visit("vs_lightVolumeOverallState.profileLength", &[draw.side_length]);
+    visit("vs_lightVolumeOverallState.origin", &draw.origin);
+    visit("vs_lightVolumeOverallState.direction", &draw.direction);
+    for (name, value) in INPUTS.iter().zip(&draw.inputs) {
+        visit(name, &[*value]);
+    }
 }
 
 /// Draw one volume, through `material`, into the bound light target.
@@ -86,9 +87,9 @@ pub(in crate::app::model_preview) unsafe fn draw_h4_light_volume(
         for (name, ty) in &pass.uniforms {
             match name.as_str() {
                 "vs_lightVolumeOverallState" => {
-                    for (member, value) in overall_members(draw) {
-                        state.set_floats(gl, pass, &member, &value);
-                    }
+                    each_overall_member(draw, |member, value| {
+                        state.set_floats(gl, pass, member, value);
+                    });
                 }
                 "vs_lightVolumeStrip" => {
                     let location = state.location(gl, pass, "vs_lightVolumeStrip.row[0]");
@@ -137,11 +138,12 @@ mod tests {
     /// each input to its own slot.
     #[test]
     fn the_overall_state_goes_member_by_member() {
-        let members = overall_members(&draw());
+        let mut members = Vec::new();
+        each_overall_member(&draw(), |member, value| members.push((member, value.to_vec())));
         let value = |name: &str| {
             members
                 .iter()
-                .find(|(member, _)| member == &format!("vs_lightVolumeOverallState.{name}"))
+                .find(|(member, _)| *member == format!("vs_lightVolumeOverallState.{name}"))
                 .map(|(_, value)| value.clone())
         };
         assert_eq!(value("numProfiles"), Some(vec![3.5]));

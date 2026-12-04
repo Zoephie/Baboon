@@ -262,8 +262,8 @@ pub(in crate::app::model_preview) fn held_inputs(
 ) -> bool {
     state
         .function_inputs
-        .keys()
-        .any(|(at, name)| *at == key && events.contains(&name.as_str()) == events_only)
+        .names_of(key)
+        .any(|name| events.contains(&name) == events_only)
 }
 
 /// Lets go of the inputs [`held_inputs`] finds.
@@ -275,5 +275,5 @@ pub(in crate::app::model_preview) fn release_inputs(
 ) {
     state
         .function_inputs
-        .retain(|(at, name), _| *at != key || events.contains(&name.as_str()) != events_only);
+        .retain_of(key, |name| events.contains(&name) != events_only);
 }

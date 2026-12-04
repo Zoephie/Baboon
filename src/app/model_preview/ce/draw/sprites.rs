@@ -569,6 +569,11 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_group(
 }
 
 /// `render_particles`' draw: each sprite through the `effect` shader.
+///
+/// Consecutive sprites that share a map, blend and tint, and have no second
+/// map, go to the GPU together as one upload and one draw: a pool of a
+/// thousand particles was a thousand uploads and draws a frame. The order is
+/// kept, so blending comes out as it did sprite by sprite.
 unsafe fn draw_ce_sprites(
     gl: &glow::Context,
     effect_gl: &CeEffectGl,
@@ -589,7 +594,17 @@ unsafe fn draw_ce_sprites(
         // how far clip z and w go for each unit of that.
         let zsprite_z = camera.scale * camera.depth_scale * camera.depth_map[0];
         let zsprite_w = camera.scale * camera.perspective;
-        for (texture, function, nonlinear, colors, corners, secondary) in sprites {
+        let keys: Vec<Option<(glow::NativeTexture, ce::blend::FramebufferBlend, bool)>> = sprites
+            .iter()
+            .map(|(texture, function, nonlinear, _, _, secondary)| {
+                secondary
+                    .is_none()
+                    .then_some((*texture, *function, *nonlinear))
+            })
+            .collect();
+        let mut vertices: Vec<[f32; CE_EFFECT_FLOATS]> = Vec::new();
+        for run in sprite_runs(&keys) {
+            let (texture, function, nonlinear, _, _, secondary) = &sprites[run.start];
             // A second map that would not upload draws as none, not as black.
             let secondary = secondary.as_ref().and_then(|draw| {
                 let key = Arc::as_ptr(&draw.map) as usize;
@@ -616,7 +631,7 @@ unsafe fn draw_ce_sprites(
                 }
                 None => gl.uniform_1_i32(effect_gl.mode.as_ref(), 0),
             }
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
             let blend = function.gl();
             gl.blend_equation(gl_blend_equation(blend.equation));
             gl.blend_func(
@@ -624,27 +639,67 @@ unsafe fn draw_ce_sprites(
                 gl_blend_factor(blend.destination),
             );
             gl.uniform_1_i32(effect_gl.blend.as_ref(), function.shader_number());
-            gl.uniform_1_i32(effect_gl.nonlinear.as_ref(), i32::from(nonlinear));
-            // The zsprite stream's corners, in `build_sprite`'s vertex order
-            // (left bottom, right bottom, right top, left top): 00, 01, 11, 10.
-            let units = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
-            let mut vertices = [[0.0f32; CE_EFFECT_FLOATS]; 4];
-            for ((vertex, ([x, y, z, u, v], unit)), [red, green, blue, alpha]) in vertices
-                .iter_mut()
-                .zip(corners.into_iter().zip(units))
-                .zip(colors)
-            {
-                let [a, b, c, d] = clip_position(camera, [x, y, z]);
-                *vertex = [a, b, c, d, u, v, unit[0], unit[1], red, green, blue, alpha];
+            gl.uniform_1_i32(effect_gl.nonlinear.as_ref(), i32::from(*nonlinear));
+            vertices.clear();
+            for (_, _, _, colors, corners, _) in &sprites[run] {
+                vertices.extend(strip_quad_triangles(sprite_vertices(
+                    camera, *corners, *colors,
+                )));
             }
             gl.buffer_data_u8_slice(
                 glow::ARRAY_BUFFER,
                 slice_bytes(&vertices),
                 glow::STREAM_DRAW,
             );
-            gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            gl.draw_arrays(glow::TRIANGLES, 0, vertices.len() as i32);
         }
     }
+}
+
+/// One sprite's four vertices for the `effect` shader, in strip order.
+fn sprite_vertices(
+    camera: &ModelGpuCamera,
+    corners: [[f32; 5]; 4],
+    colors: [[f32; 4]; 4],
+) -> [[f32; CE_EFFECT_FLOATS]; 4] {
+    // The zsprite stream's corners, in `build_sprite`'s vertex order
+    // (left bottom, right bottom, right top, left top): 00, 01, 11, 10.
+    let units = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
+    let mut vertices = [[0.0f32; CE_EFFECT_FLOATS]; 4];
+    for ((vertex, ([x, y, z, u, v], unit)), [red, green, blue, alpha]) in vertices
+        .iter_mut()
+        .zip(corners.into_iter().zip(units))
+        .zip(colors)
+    {
+        let [a, b, c, d] = clip_position(camera, [x, y, z]);
+        *vertex = [a, b, c, d, u, v, unit[0], unit[1], red, green, blue, alpha];
+    }
+    vertices
+}
+
+/// A four-vertex triangle strip as the two triangles it draws, each wound as
+/// the strip winds it, so quads can share one `TRIANGLES` draw.
+fn strip_quad_triangles<T: Copy>(strip: [T; 4]) -> [T; 6] {
+    [strip[0], strip[1], strip[2], strip[2], strip[1], strip[3]]
+}
+
+/// The runs of consecutive sprites that can draw in one call: those with the
+/// same key. A sprite with no key (one with a second map, whose uniforms are
+/// its own) always draws alone. Runs come back in order and cover every
+/// sprite once.
+fn sprite_runs<K: PartialEq>(keys: &[Option<K>]) -> Vec<std::ops::Range<usize>> {
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    for (at, key) in keys.iter().enumerate() {
+        let joins = key.is_some()
+            && runs
+                .last()
+                .is_some_and(|run| run.end == at && keys[run.start] == *key);
+        match runs.last_mut() {
+            Some(run) if joins => run.end = at + 1,
+            _ => runs.push(at..at + 1),
+        }
+    }
+    runs
 }
 
 /// Whether the preview has any of Halo CE's effects, particle systems, glows,
@@ -676,6 +731,22 @@ mod tests {
     use super::super::super::super::common;
     use super::*;
     use crate::app::model_preview::ce;
+
+    /// Sprites that share a map, blend and tint draw in one call, in order;
+    /// one with a second map always draws alone, and a change of state
+    /// starts a new run rather than reordering.
+    #[test]
+    fn consecutive_sprites_of_one_state_share_a_draw_without_reordering() {
+        let keys = [Some(1), Some(1), Some(1), None, None, Some(2), Some(1), Some(1)];
+        assert_eq!(sprite_runs(&keys), vec![0..3, 3..4, 4..5, 5..6, 6..8]);
+        assert!(sprite_runs::<u8>(&[]).is_empty());
+    }
+
+    /// A strip quad's two triangles keep the strip's vertices and winding.
+    #[test]
+    fn a_strip_quad_becomes_the_two_triangles_the_strip_drew() {
+        assert_eq!(strip_quad_triangles([0, 1, 2, 3]), [0, 1, 2, 2, 1, 3]);
+    }
 
     /// An eye at the origin looking along +X.
     fn looking_along_x() -> common::view::ViewFrame {

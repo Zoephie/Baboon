@@ -201,7 +201,7 @@ impl ModelGlRenderer {
     pub(in crate::app::model_preview) fn gen3_targets_normal(&self) -> Option<glow::NativeTexture> {
         self.core
             .gen3_targets
-            .as_ref()
+            .last()
             .map(|targets| targets.normal)
     }
 

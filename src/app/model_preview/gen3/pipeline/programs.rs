@@ -4,6 +4,7 @@ use super::super::super::{Rc, RenderCore};
 use super::{Gen3Pass, Gen3State, Linked};
 use eframe::glow;
 use eframe::glow::HasContext as _;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Which attributes of the preview's vertex each semantic reads.
@@ -70,12 +71,14 @@ impl Gen3State {
                 // A new pass: the old ones only these entries still hold go.
                 self.programs
                     .retain(|_, (held, _)| Arc::strong_count(held) > 1);
-                let source = (pass.vertex.clone(), pass.pixel.clone());
-                let known = match self.linked.get(&source) {
-                    Some(known) => known.clone(),
+                let source = source_key(&pass.vertex, &pass.pixel);
+                let known = match self.linked.get(source) {
+                    Some(known) => known,
                     None => {
                         let linked = unsafe { link_pass(core, gl, pass) };
-                        self.linked.insert(source, linked.clone());
+                        for evicted in self.linked.insert(source, linked.clone()) {
+                            unsafe { gl.delete_program(evicted.program) };
+                        }
                         linked
                     }
                 };
@@ -90,6 +93,87 @@ impl Gen3State {
                 None
             }
         }
+    }
+}
+
+/// How many linked programs [`LinkedCache`] keeps past those in use.
+pub(in crate::app::model_preview) const LINKED_KEPT: usize = 256;
+
+/// A pass's stages, as [`LinkedCache`] knows them: a hash of both sources,
+/// so the cache holds no copy of the source (often tens of kilobytes).
+pub(in crate::app::model_preview) fn source_key(vertex: &str, pixel: &str) -> u128 {
+    use std::hash::{Hash as _, Hasher as _};
+    let half = |seed: u8| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        seed.hash(&mut hasher);
+        vertex.hash(&mut hasher);
+        pixel.hash(&mut hasher);
+        hasher.finish()
+    };
+    (u128::from(half(0)) << 64) | u128::from(half(1))
+}
+
+/// The programs linked, by their stages' source: every resolve makes its
+/// passes anew, so a model opened again, or another with the same shaders,
+/// links none again. It keeps at most [`LINKED_KEPT`] that no pass holds,
+/// the least lately used going first, so a long session does not keep every
+/// program it ever linked.
+pub(in crate::app::model_preview) struct LinkedCache<T> {
+    entries: HashMap<u128, (Result<Rc<T>, String>, u64)>,
+    clock: u64,
+}
+
+impl<T> Default for LinkedCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            clock: 0,
+        }
+    }
+}
+
+impl<T> LinkedCache<T> {
+    /// What linking `key`'s stages came to, if they were linked.
+    pub(in crate::app::model_preview) fn get(&mut self, key: u128) -> Option<Result<Rc<T>, String>> {
+        self.clock += 1;
+        let clock = self.clock;
+        self.entries.get_mut(&key).map(|(linked, used)| {
+            *used = clock;
+            linked.clone()
+        })
+    }
+
+    /// Keep `linked` for `key`, and hand back the programs that leave to
+    /// make room, for the caller to delete: only ones nothing else holds.
+    pub(in crate::app::model_preview) fn insert(&mut self, key: u128, linked: Result<Rc<T>, String>) -> Vec<Rc<T>> {
+        self.clock += 1;
+        self.entries.insert(key, (linked, self.clock));
+        let mut evicted = Vec::new();
+        while self.entries.len() > LINKED_KEPT {
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(_, (linked, _))| {
+                    linked
+                        .as_ref()
+                        .ok()
+                        .is_none_or(|program| Rc::strong_count(program) == 1)
+                })
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(key, _)| *key);
+            let Some(oldest) = oldest else {
+                break;
+            };
+            if let Some((Ok(program), _)) = self.entries.remove(&oldest) {
+                evicted.push(program);
+            }
+        }
+        evicted
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
     }
 }
 
@@ -121,5 +205,35 @@ unsafe fn link_pass(
                 Err(error)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_stages_find_one_key_and_other_stages_another() {
+        assert_eq!(source_key("v", "p"), source_key("v", "p"));
+        assert_ne!(source_key("v", "p"), source_key("v", "q"));
+        // The split between the stages counts, not just their text together.
+        assert_ne!(source_key("vp", ""), source_key("v", "p"));
+    }
+
+    #[test]
+    fn the_cache_lets_the_least_lately_used_unheld_program_go_and_keeps_a_held_one() {
+        let mut cache: LinkedCache<u32> = LinkedCache::default();
+        let held = Rc::new(0);
+        assert!(cache.insert(0, Ok(Rc::clone(&held))).is_empty());
+        for key in 1..LINKED_KEPT as u128 {
+            assert!(cache.insert(key, Ok(Rc::new(key as u32))).is_empty());
+        }
+        // Key 1 used lately, so key 2 is the oldest nothing holds.
+        assert!(cache.get(1).is_some());
+        let evicted = cache.insert(LINKED_KEPT as u128, Ok(Rc::new(7)));
+        assert_eq!(evicted.iter().map(|program| **program).collect::<Vec<_>>(), [2]);
+        assert_eq!(cache.len(), LINKED_KEPT);
+        assert!(cache.get(0).is_some(), "the held program stays though oldest");
+        assert!(cache.get(2).is_none());
     }
 }

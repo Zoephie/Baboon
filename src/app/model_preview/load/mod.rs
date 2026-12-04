@@ -35,6 +35,7 @@ pub(in crate::app) use stand_in::StandIn;
 pub(in crate::app) use detail::DetailLevels;
 mod render_model;
 pub(in crate::app) use render_model::build_render_preview;
+pub(in crate::app) use jobs::MergedOverlays;
 pub(in crate::app::model_preview) use render_model::*;
 mod games;
 use games::{add_overlay_shaders, load_own_object, load_unreal_model};

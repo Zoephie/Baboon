@@ -55,7 +55,6 @@ pub(in crate::app::model_preview) fn reach_draws_two_sided(
     pass: &Arc<Gen3Pass>,
     group: Option<u32>,
 ) -> bool {
-    let foliage = group == Some(u32::from_be_bytes(*b"rmfl"));
     let own = [
         material.albedo.as_ref(),
         Some(&material.lit),
@@ -66,7 +65,9 @@ pub(in crate::app::model_preview) fn reach_draws_two_sided(
     .chain(material.prt.iter().map(Option::as_ref))
     .flatten()
     .any(|known| Arc::ptr_eq(known, pass));
-    material.dialect() == Gen3Dialect::Reach && foliage && own
+    // A decorator set's two sides are the set's, not the hook's: the
+    // pipeline adds those itself.
+    material.dialect() == Gen3Dialect::Reach && material.draws_both_sides(group, false) && own
 }
 
 #[cfg(test)]

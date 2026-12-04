@@ -809,6 +809,7 @@ fn overlays_landing_keep_the_variant_chosen() {
         Some(collision),
         None,
         Vec::new(),
+        None,
     );
     let state = fixture.state();
     let Some(Ok(data)) = &state.data else {
@@ -840,10 +841,26 @@ fn a_crashing_feature_is_noted_and_its_half_merge_undone() {
     );
     assert!(preview.indices.is_empty(), "the half merge was left in");
     assert_eq!(notes.len(), 2);
+    // What was there before stays, and what the reader appended or rewrote
+    // before it crashed goes.
+    preview.vertices = vec![Default::default(); 2];
+    preview.indices = vec![0, 1, 0];
+    preview.bounds_max = [1.0; 3];
+    feature_into(&mut notes, "a held weapon", &mut preview, |preview| -> Option<()> {
+        preview.vertices.push(Default::default());
+        preview.indices.extend([2, 1, 0]);
+        preview.bounds_max = [9.0; 3];
+        preview.materials.push(Default::default());
+        panic!("half merged");
+    });
+    assert_eq!((preview.vertices.len(), preview.indices.as_slice()), (2, &[0, 1, 0][..]));
+    assert_eq!(preview.bounds_max, [1.0; 3], "the bounds the reader grew were kept");
+    assert!(preview.materials.is_empty(), "the reader's material was kept");
+    assert_eq!(notes.len(), 3);
     let kept = feature(&mut notes, "its functions", || Some(3));
     assert_eq!(
         (kept, notes.len()),
-        (Some(3), 2),
+        (Some(3), 3),
         "a reader that works is untouched"
     );
 }

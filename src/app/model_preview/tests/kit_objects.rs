@@ -387,9 +387,9 @@ fn an_attached_object_answers_the_names_its_effects_read() {
             .iter()
             .find(|(owner, _)| *owner == attached.owner)
             .unwrap();
-        for read in super::super::frame::shader_input_names(&data, attached.owner) {
+        for read in super::super::frame::shader_input_names(&data, attached.owner).iter() {
             assert!(
-                own.contains_key(&read),
+                own.contains_key(read),
                 "owner {} lacks {read}",
                 attached.owner
             );

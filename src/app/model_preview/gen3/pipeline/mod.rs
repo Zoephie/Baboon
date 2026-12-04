@@ -8,7 +8,7 @@ use super::super::gl::program::Linked;
 use super::super::gl::screen::screen_program;
 use super::super::gl::target::{Made, Sampling, Texels};
 use super::prt::{Gen3PrtKind, second_order_rotation};
-use super::render::{Gen3Batch, Gen3Cx, Gen3Game};
+use super::render::{Gen3Batch, Gen3BatchRef, Gen3Cx, Gen3Game};
 use super::sprites::SpriteStage;
 
 use super::shaders::{
@@ -39,6 +39,7 @@ mod blend;
 pub(in crate::app::model_preview) use blend::*;
 mod hooks;
 mod sort;
+pub(in crate::app::model_preview) use sort::BatchCentroids;
 pub(in crate::app::model_preview) use hooks::*;
 mod stages;
 pub(in crate::app::model_preview) use stages::*;

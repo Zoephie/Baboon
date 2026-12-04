@@ -15,10 +15,11 @@ impl GameRender for PlainRender {
         // A preview no game is named for still resolves its shaders by their
         // own game, so it keeps every game's rule for what passes replace.
         let frame = cx.frame;
+        let camouflaged = cx.core.dx9_camo_on(frame);
         unsafe {
             cx.core
                 .draw_slot_batches(cx.gl, frame, cx.slot, &|core, material| {
-                    core.passes_replace_slots(frame, material)
+                    core.passes_replace_slots_when(frame, material, camouflaged)
                 })
         }
     }

@@ -209,28 +209,53 @@ fn the_snapshot_has_no_background_and_keeps_the_glow() {
 }
 
 
-/// The simulations and the frame after 1.5 s then `next`, with a snapshot of
-/// the first frame in between when `snapshot`.
-fn after(source: &TagSource, game: GameId, model: &str, kind: &str, next: f32, snapshot: bool) -> (String, Vec<f32>) {
+/// What [`after`] draws between the frame at 1.5 s and the next one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Between {
+    Nothing,
+    /// A snapshot of the first frame.
+    Snapshot,
+    /// The first frame drawn again past the next one's time, as a stand-in
+    /// for a snapshot that moved the simulations on.
+    LaterFrame,
+}
+
+/// The simulations and the frame after 1.5 s then `next`, with `between`
+/// drawn in between. The model loads once and both frames are built from
+/// that one load, so they share its geometry id, and so the renderer's slot
+/// and simulations the in-between draw touches are the ones compared.
+fn after(source: &TagSource, game: GameId, model: &str, kind: &str, next: f32, between: Between) -> (String, Vec<f32>) {
     let size = SHOT_SIZE.map(|edge| edge as i32);
-    let at = |time: f32| {
-        let mut options = ShotOptions::new(game);
-        options.time = time;
-        options.bloom = true;
-        shot_frame(source, &shot(model, kind, true), &options)
-    };
-    let (first, second) = (at(1.5), at(next));
+    let mut options = ShotOptions::new(game);
+    options.time = 1.5;
+    options.bloom = true;
+    let first = shot_frame(source, &shot(model, kind, true), &options);
+    let second = super::super::frame::build_frame(&first.data, &first.state, first.rect, next, first.frame.background, &[]);
+    assert_eq!(second.geometry_id, first.frame.geometry_id);
     let gl = Arc::new(headless_gl());
     let mut renderer = ModelGlRenderer::new(&gl).unwrap();
     unsafe { super::super::renderer::draw_floats(&gl, &mut renderer, &first.frame, size, 0.2, false) };
-    if snapshot {
-        let request =
-            crate::app::model_preview::snapshot::SnapshotRequest::new(first.frame.clone(), size, Vec::new(), size.map(|edge| edge as f32), 1.0);
-        unsafe { super::super::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot");
+    match between {
+        Between::Nothing => {}
+        Between::Snapshot => {
+            let request = crate::app::model_preview::snapshot::SnapshotRequest::new(
+                first.frame.clone(),
+                size,
+                Vec::new(),
+                size.map(|edge| edge as f32),
+                1.0,
+            );
+            unsafe { super::super::renderer::draw_snapshot(&gl, &|_| None, &mut renderer, &request) }.expect("a snapshot");
+        }
+        Between::LaterFrame => {
+            let mut later = first.frame.clone();
+            later.time = next + 0.1;
+            unsafe { super::super::renderer::draw_floats(&gl, &mut renderer, &later, size, 0.2, false) };
+        }
     }
-    let pixels = unsafe { super::super::renderer::draw_floats(&gl, &mut renderer, &second.frame, size, 0.2, false) };
+    let pixels = unsafe { super::super::renderer::draw_floats(&gl, &mut renderer, &second, size, 0.2, false) };
     let mut simulations = String::new();
-    renderer.for_each_simulation(second.data.geometry_id, |name, state| {
+    renderer.for_each_simulation(first.data.geometry_id, |name, state| {
         super::super::gates::field_lines(&mut simulations, name, &state);
     });
     (simulations, pixels)
@@ -238,28 +263,29 @@ fn after(source: &TagSource, game: GameId, model: &str, kind: &str, next: f32, s
 
 /// A snapshot draws the frame on screen again without moving anything on:
 /// the frame after it, and every simulation, are as they would have been
-/// without it. The comparison isn't blind: the next frame drawn a tenth of
-/// a second later differs, on the models whose effects and shaders move.
+/// without it. The comparison isn't blind: drawing the frame again at a
+/// later time in the snapshot's place changes the next frame or the
+/// simulations, on the models whose effects and shaders move.
 #[test]
 fn a_snapshot_leaves_the_simulations_where_the_frame_on_screen_left_them() {
     let mut ran = 0;
     let mut moving = 0;
     for (variable, game, model, kind) in MODELS {
         let Some(source) = source(variable, *game) else { continue };
-        let plain = after(&source, *game, model, kind, 1.6, false);
-        let snapped = after(&source, *game, model, kind, 1.6, true);
+        let plain = after(&source, *game, model, kind, 1.6, Between::Nothing);
+        let snapped = after(&source, *game, model, kind, 1.6, Between::Snapshot);
         let label = format!("{game:?} {model}");
         assert_eq!(snapped.0, plain.0, "{label}: the simulations moved");
         assert!(snapped.1 == plain.1, "{label}: the next frame changed");
-        let later = after(&source, *game, model, kind, 1.7, false);
-        if later.0 != plain.0 || later.1 != plain.1 {
+        let moved = after(&source, *game, model, kind, 1.6, Between::LaterFrame);
+        if moved.0 != plain.0 || moved.1 != plain.1 {
             moving += 1;
         }
         ran += 1;
     }
-    eprintln!("ran {ran}; {moving} move between 1.6 s and 1.7 s");
+    eprintln!("ran {ran}; {moving} change when a later frame is drawn in the snapshot's place");
     if ran > 0 {
-        assert!(moving > 0, "the comparison sees a frame that moved on");
+        assert!(moving > 0, "the comparison sees a draw that moved the slot on");
     }
 }
 

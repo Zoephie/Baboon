@@ -173,17 +173,20 @@ pub(super) fn is_model_physics_overlay_region(
     data: &ModelPreviewData,
     region: &RenderModelPreviewRegion,
 ) -> bool {
-    data.preview
-        .batches
-        .iter()
-        .any(|batch| batch.layer != ModelPreviewLayer::Physics)
-        && region.name == PHYSICS_REGION
-        && data.preview.batches.iter().any(|batch| {
-            batch.layer == ModelPreviewLayer::Physics && batch.region_name == region.name
-        })
-        && !data.preview.batches.iter().any(|batch| {
-            batch.layer == ModelPreviewLayer::Render && batch.region_name == region.name
-        })
+    // Asked of every region, every frame: only the one name can be it, so
+    // the parts are walked for that one alone, and once.
+    if region.name != PHYSICS_REGION {
+        return false;
+    }
+    let (mut other_layers, mut physics_part, mut render_part) = (false, false, false);
+    for batch in &data.preview.batches {
+        other_layers |= batch.layer != ModelPreviewLayer::Physics;
+        if batch.region_name == region.name {
+            physics_part |= batch.layer == ModelPreviewLayer::Physics;
+            render_part |= batch.layer == ModelPreviewLayer::Render;
+        }
+    }
+    other_layers && physics_part && !render_part
 }
 
 pub(super) fn normalized_new_variant_name(

@@ -26,9 +26,10 @@ impl<G: Dx9Game> GameRender for Dx9Pipeline<G> {
     unsafe fn shade(&mut self, cx: &mut FrameCx<'_>) {
         unsafe {
             cx.core.prepare_dx9_programs(cx.gl, cx.frame);
+            let camouflaged = cx.core.dx9_camo_on(cx.frame);
             cx.core
                 .draw_slot_batches(cx.gl, cx.frame, cx.slot, &|core, material| {
-                    core.dx9_replaces_slots(cx.frame, material)
+                    core.dx9_replaces_slots_when(cx.frame, material, camouflaged)
                 });
             self.bloom_order = cx
                 .core

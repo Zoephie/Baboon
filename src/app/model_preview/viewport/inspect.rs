@@ -56,7 +56,8 @@ fn skinned_position(position: [f32; 3], indices: [f32; 4], weights: [f32; 4], ro
 /// pointer is over none: render, collision and physics alike, whichever is
 /// nearest the camera. With `cull_backs`, the render model's faces turned
 /// away are passed over, as the picture leaves them out; collision and
-/// physics draw both sides, so theirs never are. A physics model's outline
+/// physics draw both sides, so theirs never are, and nor are the batches in
+/// `two_sided`, whose materials draw both sides. A physics model's outline
 /// (index pairs, not faces) is never picked.
 #[cfg(test)]
 fn face_under(
@@ -66,9 +67,10 @@ fn face_under(
     rows: Option<&[[f32; 4]]>,
     pointer: Pos2,
     cull_backs: bool,
+    two_sided: &[usize],
 ) -> Option<InspectedFace> {
     let placed = PlacedMesh::new(preview, batches, camera, rows);
-    face_under_placed(preview, &placed, batches, camera, rows, pointer, cull_backs)
+    face_under_placed(preview, &placed, batches, camera, rows, pointer, cull_backs, two_sided)
 }
 
 /// The mesh in view space for one view and pose: every vertex placed once, and
@@ -128,6 +130,7 @@ fn line_meets_box(origin: [f32; 3], direction: [f32; 3], near: f32, (low, high):
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn face_under_placed(
     preview: &RenderModelPreview,
     placed: &PlacedMesh,
@@ -136,6 +139,7 @@ fn face_under_placed(
     rows: Option<&[[f32; 4]]>,
     pointer: Pos2,
     cull_backs: bool,
+    two_sided: &[usize],
 ) -> Option<InspectedFace> {
     // A ray from the pointer into the view, tested against each face in view
     // space. Projecting the corners and testing on screen dropped every face
@@ -158,7 +162,7 @@ fn face_under_placed(
         if !line_meets_box(origin, direction, near, *bounds) {
             continue;
         }
-        let cull = cull_backs && !is_overlay(batch.layer);
+        let cull = cull_backs && !is_overlay(batch.layer) && !two_sided.contains(&batch_index);
         let start = batch.index_start as usize;
         let end = (start + batch.index_count as usize).min(preview.indices.len());
         let Some(indices) = preview.indices.get(start..end) else {
@@ -230,6 +234,9 @@ struct PickKey {
     view: [u32; 12],
     perspective: bool,
     cull_backs: bool,
+    /// The batches whose materials draw both sides, which change with the
+    /// resolved textures and Game Shaders.
+    two_sided: Vec<usize>,
     pointer: [i32; 2],
     pose: u64,
 }
@@ -275,6 +282,7 @@ pub(in crate::app::model_preview) fn face_under_cached(
     rows: Option<&[[f32; 4]]>,
     pointer: Pos2,
     cull_backs: bool,
+    two_sided: &[usize],
 ) -> Option<InspectedFace> {
     use std::hash::{Hash, Hasher};
     let mut pose = std::collections::hash_map::DefaultHasher::new();
@@ -293,6 +301,7 @@ pub(in crate::app::model_preview) fn face_under_cached(
         .map(f32::to_bits),
         perspective: camera.perspective,
         cull_backs,
+        two_sided: two_sided.to_vec(),
         pointer: [pointer.x.round() as i32, pointer.y.round() as i32],
         pose: pose.finish(),
     };
@@ -319,7 +328,7 @@ pub(in crate::app::model_preview) fn face_under_cached(
         ui.data_mut(|data| data.insert_temp(placement_id, LastPlacement { key: key.clone(), counts, placed: placed.clone() }));
         placed
     });
-    let face = face_under_placed(preview, &placed, batches, camera, rows, pointer, cull_backs);
+    let face = face_under_placed(preview, &placed, batches, camera, rows, pointer, cull_backs, two_sided);
     ui.data_mut(|data| data.insert_temp(id, LastPick { key, face, at: now }));
     face
 }
@@ -521,13 +530,13 @@ mod tests {
         let preview = two_squares();
         for perspective in [false, true] {
             let camera = camera(perspective);
-            let face = face_under(&preview, &[0, 1], &camera, None, egui::pos2(100.0, 100.0), false)
+            let face = face_under(&preview, &[0, 1], &camera, None, egui::pos2(100.0, 100.0), false, &[])
                 .expect("a face under the middle");
             assert_eq!(face.batch, 1, "perspective {perspective}");
             // Off the squares, nothing.
-            assert_eq!(face_under(&preview, &[0, 1], &camera, None, egui::pos2(2.0, 2.0), false), None);
+            assert_eq!(face_under(&preview, &[0, 1], &camera, None, egui::pos2(2.0, 2.0), false, &[]), None);
             // The far square alone, when it is all there is.
-            let far = face_under(&preview, &[0], &camera, None, egui::pos2(100.0, 100.0), false);
+            let far = face_under(&preview, &[0], &camera, None, egui::pos2(100.0, 100.0), false, &[]);
             assert_eq!(far.map(|face| face.batch), Some(0));
         }
     }
@@ -547,7 +556,7 @@ mod tests {
             let mut found = None;
             let input = egui::RawInput { time: Some(time), ..Default::default() };
             let mut output = context.run_ui(input, |ui| {
-                found = face_under_cached(ui, id, 1, preview, &[0, 1], &camera, Some(rows), pointer, false);
+                found = face_under_cached(ui, id, 1, preview, &[0, 1], &camera, Some(rows), pointer, false, &[]);
             });
             output.textures_delta.clear();
             found.map(|face| face.batch)
@@ -582,7 +591,7 @@ mod tests {
             let mut found = None;
             let input = egui::RawInput { time: Some(time), ..Default::default() };
             let mut output = context.run_ui(input, |ui| {
-                found = face_under_cached(ui, id, 1, preview, &[0, 1], &camera, None, pointer, false);
+                found = face_under_cached(ui, id, 1, preview, &[0, 1], &camera, None, pointer, false, &[]);
             });
             output.textures_delta.clear();
             found.map(|face| face.batch)
@@ -590,7 +599,7 @@ mod tests {
         assert_eq!(pick(1.0, &preview, egui::pos2(100.0, 100.0)), Some(1));
         assert_eq!(pick(1.1, &gone, egui::pos2(101.0, 100.0)), Some(1), "the mesh was placed again");
         // The premise: placed afresh, the moved vertices are nowhere near.
-        assert_eq!(face_under(&gone, &[0, 1], &camera, None, egui::pos2(101.0, 100.0), false), None);
+        assert_eq!(face_under(&gone, &[0, 1], &camera, None, egui::pos2(101.0, 100.0), false, &[]), None);
     }
 
     /// The slab test: a box ahead on the line is met, one beside it is not, and
@@ -624,11 +633,28 @@ mod tests {
         let pointer = egui::pos2(100.0, 100.0);
         for perspective in [false, true] {
             let camera = camera(perspective);
-            let pick = |preview: &RenderModelPreview, cull| face_under(preview, &[1], &camera, None, pointer, cull);
+            let pick = |preview: &RenderModelPreview, cull| face_under(preview, &[1], &camera, None, pointer, cull, &[]);
             assert!(pick(&facing, true).is_some(), "a face towards the camera was culled ({perspective})");
             assert!(pick(&away, true).is_none(), "a face turned away was picked with culling on ({perspective})");
             assert!(pick(&away, false).is_some(), "a face turned away was missed with culling off ({perspective})");
         }
+    }
+
+    /// A face turned away whose material draws both sides is picked, as the
+    /// picture draws it, with culling on: hovering the back of a leaf names the
+    /// leaf, not what is behind it.
+    #[test]
+    fn a_two_sided_materials_back_is_picked_with_culling_on() {
+        let mut away = two_squares();
+        for face in away.indices.as_chunks_mut::<3>().0 {
+            face.swap(1, 2);
+        }
+        let camera = camera(false);
+        let pointer = egui::pos2(100.0, 100.0);
+        let culled = face_under(&away, &[0, 1], &camera, None, pointer, true, &[]);
+        assert_eq!(culled, None, "the premise: both squares are turned away and culled");
+        let face = face_under(&away, &[0, 1], &camera, None, pointer, true, &[1]);
+        assert_eq!(face.map(|face| face.batch), Some(1), "the two-sided batch's back was passed over");
     }
 
     /// A face reaching behind the eye -- a floor under the pointer in a close-up
@@ -652,7 +678,7 @@ mod tests {
             "the third corner is not behind the eye, so this tests nothing"
         );
         // Below the middle of the view, on the floor in front of the camera.
-        let face = face_under(&preview, &[0], &camera, None, egui::pos2(100.0, 140.0), false);
+        let face = face_under(&preview, &[0], &camera, None, egui::pos2(100.0, 140.0), false, &[]);
         assert_eq!(face.map(|face| face.batch), Some(0), "the floor under the pointer was not picked");
     }
 
@@ -665,13 +691,13 @@ mod tests {
         let camera = camera(false);
         let pointer = egui::pos2(100.0, 100.0);
         for cull in [false, true] {
-            let face = face_under(&preview, &[0, 1], &camera, None, pointer, cull);
+            let face = face_under(&preview, &[0, 1], &camera, None, pointer, cull, &[]);
             assert_eq!(face.map(|face| face.batch), Some(1), "cull {cull}");
         }
         // A physics outline's index pairs are never faces.
         preview.batches[1].layer = ModelPreviewLayer::Physics;
         preview.batches[1].outline = BatchOutline::Lines;
-        let face = face_under(&preview, &[0, 1], &camera, None, pointer, false);
+        let face = face_under(&preview, &[0, 1], &camera, None, pointer, false, &[]);
         assert_eq!(face.map(|face| face.batch), Some(0));
     }
 

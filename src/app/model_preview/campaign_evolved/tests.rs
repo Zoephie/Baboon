@@ -1,58 +1,53 @@
 use super::super::super::read_entry;
-use super::packages::{cev_package_entries, cev_package_file_name_and_suffix};
+use super::packages::{CevMount, cev_package_entry, cev_package_location};
+use crate::core::source::{ContainerPackageIndex, container_package_name};
 use super::*;
 use crate::core::format::TagNameIndex;
-use crate::core::source::TagSource;
 use blam_tags::paths::tag_ref_path;
 use std::path::PathBuf;
 
-/// The index narrows a package lookup to entries with its file name, then
-/// keeps the linear scan's rule and order. Checked against that scan over
-/// paths built to trip it: case, backslashes, a plugin's copy of the same
-/// file, a longer name sharing the tail, and a `.ubulk` beside the asset.
+/// A package resolves by its exact name to the last-mounted copy: a mod's
+/// mesh over the game's, never a plugin's same-named file, and packages
+/// outside `/Game/` resolve too. Names come from the same derivation the
+/// mount uses, so this is the lookup the preview and the export make.
 #[test]
-fn a_package_lookup_through_the_index_finds_what_a_scan_found() {
-    let paths = [
-        (0, 0, "Meteorite/Content/A/SK_Foo.ubulk"),
-        (0, 1, "Meteorite/Plugins/P/Content/A/SK_Foo.uasset"),
-        (0, 2, "Meteorite/Content/A/SK_Foo.uasset"),
-        (1, 0, "Meteorite\\Content\\B\\sk_foo.uasset"),
-        (1, 1, "Meteorite/Content/B/XSK_Foo.uasset"),
-        (1, 2, "Meteorite/Content/MeshSync/DA_Foo.uasset"),
+fn a_package_resolves_to_the_mod_copy_and_never_to_a_plugins_namesake() {
+    let mut packages = ContainerPackageIndex::default();
+    let mounted = [
+        (0, "Meteorite/Content/A/SK_Foo.uasset"),
+        (1, "Meteorite/Plugins/P/Content/A/SK_Foo.uasset"),
+        (2, "Meteorite/Content/A/SK_Foo.uasset"),
+        (2, "Meteorite/Plugins/MetaHuman/Content/Heads/SK_Head.uasset"),
     ];
-    let index = index_ce_paths(paths.iter().copied());
-    let normalized = |path: &str| path.to_ascii_lowercase().replace('\\', "/");
-    for package in [
-        "/Game/A/SK_Foo",
-        "/Game/B/SK_FOO",
-        "/Game/SK_Foo",
-        "/Game/Nope",
-        "/Game/B/Foo",
-    ] {
-        let (file_name, suffix) = cev_package_file_name_and_suffix(package);
-        let indexed = index
-            .by_file_name
-            .get(&file_name)
-            .into_iter()
-            .flatten()
-            .find(|&&(c, e)| {
-                let path = paths.iter().find(|p| (p.0, p.1) == (c, e)).unwrap().2;
-                normalized(path).ends_with(&suffix)
-            })
-            .copied();
-        let scanned = paths
-            .iter()
-            .find(|p| normalized(p.2).ends_with(&suffix))
-            .map(|p| (p.0, p.1));
-        assert_eq!(indexed, scanned, "{package}");
+    for (container, path) in mounted {
+        let name = container_package_name(path).expect("a package path");
+        packages.insert(name, container, path.to_owned());
     }
-    assert_eq!(index.mesh_sync.len(), 1);
+    let (container, _) =
+        cev_package_location(&packages, "/Game/A/SK_Foo").expect("the game's mesh resolves");
+    assert_eq!(container, 2, "the mod mounted last and wins");
+    let plugin = container_package_name("Meteorite/Plugins/P/Content/A/SK_Foo.uasset")
+        .expect("a plugin package path");
+    assert_eq!(
+        cev_package_location(&packages, &plugin).map(|(c, _)| c),
+        Ok(1),
+        "the plugin's copy is its own package"
+    );
+    let head = container_package_name(
+        "Meteorite/Plugins/MetaHuman/Content/Heads/SK_Head.uasset",
+    )
+    .expect("a plugin package path");
+    assert!(
+        cev_package_location(&packages, &head).is_ok(),
+        "a package outside /Game/ resolves"
+    );
+    assert!(cev_package_location(&packages, "/Game/Nope").is_err());
 }
 
-/// The indexed package lookups find exactly the entry the linear scans
-/// they replaced did, sampled across a real install.
+/// The package lookup reads, for a sample of a real install's packages, a
+/// copy of that very package.
 #[test]
-fn indexed_package_lookups_match_a_linear_scan() {
+fn package_lookups_read_the_package_they_name() {
     let paks = crate::core::test_kits::ce_paks();
     if !paks.is_dir() {
         eprintln!(
@@ -67,45 +62,42 @@ fn indexed_package_lookups_match_a_linear_scan() {
         crate::core::test_kits::definitions(),
     )
     .expect("mount Campaign Evolved");
-    let TagSource::IoStoreContainerSet { containers, .. } = &loaded.source else {
-        panic!("not a container set");
-    };
-    // What `cev_read_uasset_by_package` did before the index.
-    let scan = |package: &str| {
-        let tail = package.to_ascii_lowercase().replace('\\', "/");
-        let tail = tail.strip_prefix("/game/").unwrap_or(&tail).to_owned();
-        let suffix = format!("/{tail}.uasset");
-        containers.iter().find_map(|c| {
-            c.archive
-                .entries()
-                .iter()
-                .find(|e| {
-                    e.path
-                        .to_ascii_lowercase()
-                        .replace('\\', "/")
-                        .ends_with(&suffix)
-                })
-                .map(|e| e.path.clone())
-        })
-    };
-    let assets: Vec<String> = containers
+    let mount = CevMount::of(&loaded.source).expect("a container set");
+    let assets: Vec<String> = mount
+        .containers
         .iter()
         .flat_map(|c| c.archive.entries().iter().map(|e| e.path.clone()))
         .filter(|path| path.to_ascii_lowercase().ends_with(".uasset"))
         .collect();
     let mut compared = 0;
     for path in assets.iter().step_by(500) {
-        let Some((_, rest)) = path.split_once("/Content/") else {
+        let Some(package) = container_package_name(path) else {
             continue;
         };
-        let package = format!("/Game/{}", rest.trim_end_matches(".uasset"));
-        let found = cev_package_entries(containers, &package)
-            .next()
-            .map(|(_, e)| e.path.clone());
-        assert_eq!(found, scan(&package), "{package}");
+        let (_, rel) = cev_package_entry(mount, &package).expect("a mounted package resolves");
+        assert_eq!(container_package_name(rel).as_deref(), Some(package.as_str()));
         compared += 1;
     }
     assert!(compared > 50, "compared only {compared} packages");
+}
+
+/// A container set whose files changed replaces its cached index rather
+/// than keeping the old one beside it, and a build that fails caches nothing.
+#[test]
+fn a_changed_container_set_replaces_its_cached_index() {
+    let mut cache: super::index::CevSetCache<u32> = Default::default();
+    cache.put("a.utoc".into(), "a.utoc@1@1".into(), std::sync::Arc::new(1));
+    assert_eq!(cache.get("a.utoc", "a.utoc@1@1").as_deref(), Some(&1));
+    assert_eq!(cache.get("a.utoc", "a.utoc@2@2"), None, "a new stamp is a miss");
+    cache.put("a.utoc".into(), "a.utoc@2@2".into(), std::sync::Arc::new(2));
+    assert_eq!(cache.len(), 1, "the old index is let go");
+    assert_eq!(cache.get("a.utoc", "a.utoc@2@2").as_deref(), Some(&2));
+
+    let cache = std::sync::Mutex::new(super::index::CevSetCache::<u32>::default());
+    let failed = super::index::cev_cached_for_set(&cache, &[], || Err::<u32, _>("no table"));
+    assert_eq!(failed, Err("no table"));
+    let built = super::index::cev_cached_for_set(&cache, &[], || Ok::<_, &str>(7));
+    assert_eq!(built.as_deref(), Ok(&7), "the failure was not cached");
 }
 
 /// Runs the exact app CE-preview path against the optional `CE_PAKS`
@@ -162,8 +154,11 @@ fn cev_model_real_path() {
     if std::env::var("CE_JMS").is_ok() {
         let skeleton = tag_ref_path(&tag.root(), "skeleton model")
             .expect("Campaign Evolved model has a skeleton model");
-        let jms = campaign_evolved_render_jms(&tag, &entry, source, &skeleton)
+        let (jms, missing) = campaign_evolved_render_jms(&tag, &entry, source, &skeleton)
             .expect("Campaign Evolved Chimp JMS export");
+        for why in &missing {
+            eprintln!("[TEST] {why}");
+        }
         assert!(!jms.vertices.is_empty());
         assert!(!jms.triangles.is_empty());
         assert!(jms.vertices.iter().all(|vertex| {
@@ -263,4 +258,25 @@ fn material_names_are_prefix_stripped_on_every_path() {
         super::meshes::cev_effective_materials(&defaults, &[("MI_Elite_Body".to_owned(), "MIP_Elite_Gold".to_owned())]),
         ["Elite_Gold", "Glass", "Plain"]
     );
+}
+
+/// A mesh that cannot be read says which package and why, and becomes a
+/// note the preview and the export show, rather than vanishing.
+#[test]
+fn an_unreadable_mesh_is_named_with_its_reason() {
+    let mut packages = ContainerPackageIndex::default();
+    packages.insert("/game/a/sk_gone".to_owned(), 3, "Meteorite/Content/A/SK_Gone.uasset".to_owned());
+    let mount = CevMount {
+        containers: &[],
+        packages: &packages,
+    };
+    let unmounted = super::packages::cev_read_uasset_by_package(mount, "/Game/A/SK_Gone")
+        .expect_err("its container is not mounted");
+    assert!(unmounted.contains("/Game/A/SK_Gone"), "{unmounted}");
+    let missing = super::packages::cev_read_bulk_by_package(mount, "/Game/A/SK_Missing")
+        .expect_err("no container provides it");
+    assert!(missing.contains("/Game/A/SK_Missing"), "{missing}");
+    let notes: Vec<String> = super::export::cev_skipped_notes(vec![missing.clone()]).collect();
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains(&missing));
 }

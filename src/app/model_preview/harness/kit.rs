@@ -24,6 +24,7 @@ fn kit_variable(game: GameId) -> &'static str {
         GameId::Halo3Odst => "BLAM_TEST_ODSTEK",
         GameId::HaloReach => "BLAM_TEST_HREK",
         GameId::Halo4 => "BLAM_TEST_H4EK",
+        GameId::Halo2Amp => "BLAM_TEST_H2AEK",
         other => panic!("no editing kit variable for {other:?}"),
     }
 }

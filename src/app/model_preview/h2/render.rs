@@ -23,9 +23,10 @@ use crate::app::model_preview::common::sprite_gl::{draw_flare_sprites, sprite_oc
 #[derive(Default)]
 pub(in crate::app::model_preview) struct H2Game {
     slots: GameSlots<H2Slot>,
-    /// The bloom's targets and programs, made on first use; `Some(None)`
-    /// once making them failed, so a driver that cannot is not asked again.
-    bloom: Option<Option<super::bloom::H2Bloom>>,
+    /// The bloom's targets and programs, made on first use; `Some(Err)`
+    /// once making them failed, so a driver that cannot is not asked again
+    /// and the panel can say why.
+    bloom: Option<Result<super::bloom::H2Bloom, String>>,
 }
 
 impl Dx9Game for H2Game {

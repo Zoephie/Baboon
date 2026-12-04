@@ -350,7 +350,9 @@ fn append_instances_to_preview(
                 .fold(0u128, |mask, word| mask << 32 | *word as u128);
             instances
                 .masks
-                .insert((region.name.clone(), permutation.name.clone()), mask);
+                .entry(region.name.clone())
+                .or_default()
+                .insert(permutation.name.clone(), mask);
         }
     }
     instances.names = model

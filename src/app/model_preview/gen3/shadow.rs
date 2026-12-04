@@ -19,7 +19,7 @@ pub(in crate::app::model_preview) type ShadowCaster<'a> = (
 
 /// The batches that cast: opaque, no decal, and with a `shadow_generate`.
 pub(in crate::app::model_preview) fn shadow_casters(
-    batches: &[(RenderModelPreviewBatch, Arc<Gen3Material>)],
+    batches: &[super::render::Gen3Batch],
 ) -> Vec<ShadowCaster<'_>> {
     batches
         .iter()
@@ -28,7 +28,7 @@ pub(in crate::app::model_preview) fn shadow_casters(
         })
         .filter_map(|(batch, material)| {
             Some((
-                batch,
+                &**batch,
                 material,
                 Arc::clone(material.shadow_generate.as_ref()?),
             ))

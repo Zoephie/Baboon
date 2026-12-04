@@ -13,7 +13,7 @@
 //! (`editor::material_editor`); this is what it reads from the preview, and
 //! what the viewport draws for its hover.
 
-use super::{ModelPreviewLayer, RenderModelPreview};
+use super::{ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch};
 
 /// One shader the preview draws with: its group and tag path, the path
 /// compared without case or slash style, as tag paths are.
@@ -207,59 +207,73 @@ impl EditorMaterial {
     }
 }
 
+/// [`editor_materials`] of `data`'s preview, found once for it: the Material
+/// Editor and the frame's highlight both ask on every paint, and a scenario
+/// names hundreds of materials over thousands of parts.
+pub(in crate::app) fn editor_materials_of(data: &super::ModelPreviewData) -> std::sync::Arc<[EditorMaterial]> {
+    data.editor_materials.get_or_find(data, 0, || editor_materials(&data.preview).into())
+}
+
 /// The shaders `preview` draws with, in the order it first names them.
 /// Materials with no shader (collision, physics) are left out.
 pub(in crate::app) fn editor_materials(preview: &RenderModelPreview) -> Vec<EditorMaterial> {
     let mut list: Vec<EditorMaterial> = Vec::new();
+    let mut listed: std::collections::HashMap<MaterialKey, usize> = std::collections::HashMap::new();
+    // Each preview material's place in `list`, so a part finds its shader by
+    // index rather than by searching every shader's materials.
+    let mut listed_at: Vec<Option<usize>> = vec![None; preview.materials.len()];
     for (index, material) in preview.materials.iter().enumerate() {
         if material.shader_path.trim().is_empty() {
             continue;
         }
         let key = MaterialKey::new(material.shader_group, &material.shader_path);
-        let at = match list.iter().position(|listed| listed.key == key) {
-            Some(at) => at,
-            None => {
-                let label = material
-                    .shader_path
-                    .rsplit(['\\', '/'])
-                    .next()
-                    .unwrap_or(&material.shader_path)
-                    .to_owned();
-                list.push(EditorMaterial {
-                    key,
-                    path: material.shader_path.clone(),
-                    label,
-                    places: Vec::new(),
-                    indices: Vec::new(),
-                    overlay: false,
-                });
-                list.len() - 1
-            }
-        };
+        let at = *listed.entry(key.clone()).or_insert_with(|| {
+            let label = material
+                .shader_path
+                .rsplit(['\\', '/'])
+                .next()
+                .unwrap_or(&material.shader_path)
+                .to_owned();
+            list.push(EditorMaterial {
+                key,
+                path: material.shader_path.clone(),
+                label,
+                places: Vec::new(),
+                indices: Vec::new(),
+                overlay: false,
+            });
+            list.len() - 1
+        });
         list[at].indices.push(index as u16);
+        listed_at[index] = Some(at);
     }
-    for material in &mut list {
-        material.overlay = !preview
-            .batches
-            .iter()
-            .any(|batch| material.indices.contains(&batch.material_index));
-        material.places = places(preview, material);
+    // The parts each shader draws, in part order.
+    let mut parts: Vec<Vec<&RenderModelPreviewBatch>> = vec![Vec::new(); list.len()];
+    for batch in &preview.batches {
+        if let Some(Some(at)) = listed_at.get(usize::from(batch.material_index)) {
+            parts[*at].push(batch);
+        }
+    }
+    for (material, parts) in list.iter_mut().zip(&parts) {
+        material.overlay = parts.is_empty();
+        material.places = places(preview, material.overlay, parts);
     }
     list
 }
 
-/// Where `material` draws besides the opened model's own parts.
-fn places(preview: &RenderModelPreview, material: &EditorMaterial) -> Vec<String> {
+/// Where a material draws besides the opened model's own parts, from the
+/// `parts` it draws.
+fn places(preview: &RenderModelPreview, overlay: bool, parts: &[&RenderModelPreviewBatch]) -> Vec<String> {
     let mut places = Vec::new();
     let mut add = |place: String| {
         if !places.contains(&place) {
             places.push(place);
         }
     };
-    if material.overlay {
+    if overlay {
         add("overlay".to_owned());
     }
-    for batch in preview.batches.iter().filter(|batch| material.indices.contains(&batch.material_index)) {
+    for batch in parts {
         let object = preview
             .materials
             .get(usize::from(batch.material_index))

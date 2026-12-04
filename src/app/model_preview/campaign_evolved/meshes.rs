@@ -9,7 +9,7 @@ use super::index::{
 };
 use super::metahuman::{cev_add_metahuman_head, cev_head_node_name};
 use super::packages::{
-    cev_load_variant_meshes, cev_read_bulk_by_package, cev_read_uasset_by_package,
+    CevMount, cev_load_variant_meshes, cev_read_bulk_by_package, cev_read_uasset_by_package,
 };
 use blam_tags::TagFile;
 use blam_tags::iostore::skeletal_mesh::SkeletalMesh;
@@ -35,10 +35,11 @@ pub(super) fn resolve_ce_model_meshes(
     model_tag: &TagFile,
     entry: &TagEntry,
     reader: &TagReader,
-    containers: &[MountedContainer],
+    mount: CevMount<'_>,
     skel_ref: &str,
     high_detail: bool,
 ) -> Result<CevModelMeshes, String> {
+    let containers = mount.containers;
     // 1. Resolve the skeleton_model (node skeleton + markers + regions) through
     //    the container tag index — the same read the browser tree performs.
     let skel = reader
@@ -72,7 +73,9 @@ pub(super) fn resolve_ce_model_meshes(
     //    exact region→perm→mesh binding into its mesh-sync RuntimeRegions —
     //    skeletal body + bone-attached static pieces. Fall back to the
     //    folder-scan heuristic (skeletal only) if that can't be found.
-    let (meshes, render_path) = match cev_load_meshsync_regions(containers, &model_key) {
+    let mut skipped = Vec::new();
+    let (meshes, render_path) = match cev_load_meshsync_regions(containers, &model_key, &mut skipped)
+    {
         Some(regions) => {
             // The variants only pick what shows first; the geometry loaded is
             // every permutation the mesh-sync data binds, so the picker's
@@ -81,7 +84,7 @@ pub(super) fn resolve_ce_model_meshes(
             // `high_detail` decodes the full-resolution Nanite geometry (slow,
             // millions of tris); otherwise the coarse LOD fallback (fast).
             (
-                cev_collect_parts_from_regions(containers, &regions, &needed, high_detail),
+                cev_collect_parts_from_regions(mount, &regions, &needed, high_detail),
                 format!("meshsync:{model_key}"),
             )
         }
@@ -103,10 +106,15 @@ pub(super) fn resolve_ce_model_meshes(
                     .to_owned()
             }
         })?;
-        let skeletal = cev_load_variant_meshes(containers, &char_root, &needed);
+        let mut fallback_skipped = Vec::new();
+        let skeletal =
+            cev_load_variant_meshes(containers, &char_root, &needed, &mut fallback_skipped);
+        // What the mesh-sync path could not read still went unshown.
+        fallback_skipped.extend(meshes.skipped.iter().cloned());
         (
             CevMeshes {
                 skeletal,
+                skipped: fallback_skipped,
                 ..Default::default()
             },
             char_root,
@@ -114,11 +122,14 @@ pub(super) fn resolve_ce_model_meshes(
     } else {
         (meshes, render_path)
     };
+    // The mesh-sync actors that would not read come first.
+    skipped.append(&mut meshes.skipped);
+    meshes.skipped = skipped;
     // Human characters' heads come from a separate MetaHuman `Face` component
     // (DT_MetaHumanHeads), not the mesh-sync path — resolve and fuse it in.
     let head_node = cev_head_node_name(&skel);
     cev_add_metahuman_head(
-        containers,
+        mount,
         &model_key,
         &needed,
         &head_node,
@@ -126,7 +137,12 @@ pub(super) fn resolve_ce_model_meshes(
         &mut meshes,
     );
     if meshes.is_empty() {
-        return Err("No UE meshes resolved for this model.".to_owned());
+        // Say why when meshes were found but none would read.
+        let mut error = "No UE meshes resolved for this model.".to_owned();
+        for why in &meshes.skipped {
+            error.push_str(&format!("\n{why}"));
+        }
+        return Err(error);
     }
     Ok(CevModelMeshes {
         skel,
@@ -189,51 +205,54 @@ pub(super) fn cev_mesh_parts(
     (parts, static_parts, world_parts)
 }
 
-/// Read + decode a `USkeletalMesh` by package path (`None` on any failure).
+/// Read + decode a `USkeletalMesh` by package path, or why it would not.
 pub(super) fn cev_read_skeletal_mesh(
-    containers: &[MountedContainer],
+    mount: CevMount<'_>,
     pkg: &str,
-) -> Option<Arc<SkeletalMesh>> {
-    let (_, bytes) = cev_read_uasset_by_package(containers, pkg)?;
+) -> Result<Arc<SkeletalMesh>, String> {
+    let bytes = cev_read_uasset_by_package(mount, pkg)?;
     let hdr =
         FZenPackageHeader::deserialize(&mut Cursor::new(&bytes[..]), None, CEV_CV, CEV_HV, None)
-            .ok()?;
+            .map_err(|error| format!("{pkg}: {error}"))?;
     let names = hdr.name_map.copy_raw_names();
     SkeletalMesh::from_package(&bytes, &names, hdr.summary.header_size as usize)
-        .ok()
         .map(Arc::new)
+        .map_err(|error| format!("{pkg}: {error}"))
 }
 
 /// Read + decode a `UStaticMesh` by package, preferring Nanite bulk data when
-/// `high_detail` is enabled and falling back to the coarse cooked LOD.
+/// `high_detail` is enabled and falling back to the coarse cooked LOD. A
+/// bulk read that fails is noted in `skipped` (the coarse LOD still draws).
 pub(super) fn cev_read_static_mesh(
-    containers: &[MountedContainer],
+    mount: CevMount<'_>,
     pkg: &str,
     high_detail: bool,
-) -> Option<Arc<StaticMesh>> {
-    let (_, bytes) = cev_read_uasset_by_package(containers, pkg)?;
+    skipped: &mut Vec<String>,
+) -> Result<Arc<StaticMesh>, String> {
+    let bytes = cev_read_uasset_by_package(mount, pkg)?;
     let hdr =
         FZenPackageHeader::deserialize(&mut Cursor::new(&bytes[..]), None, CEV_CV, CEV_HV, None)
-            .ok()?;
-    let bulk = high_detail
-        .then(|| cev_read_bulk_by_package(containers, pkg))
-        .flatten();
+            .map_err(|error| format!("{pkg}: {error}"))?;
+    let bulk = if high_detail {
+        cev_read_bulk_by_package(mount, pkg)
+            .map_err(|error| skipped.push(format!("full detail of {error}")))
+            .ok()
+    } else {
+        None
+    };
     StaticMesh::from_package_preferring_nanite(
         &bytes,
         hdr.summary.header_size as usize,
         bulk.as_deref(),
     )
-    .ok()
     .map(Arc::new)
+    .map_err(|error| format!("{pkg}: {error}"))
 }
 
 /// The default per-slot materials of a mesh package (its `MI_`/`M_` imports),
 /// prefix-stripped as every path's material names are.
-pub(super) fn cev_read_default_materials(
-    containers: &[MountedContainer],
-    pkg: &str,
-) -> Vec<String> {
-    let Some((_, bytes)) = cev_read_uasset_by_package(containers, pkg) else {
+pub(super) fn cev_read_default_materials(mount: CevMount<'_>, pkg: &str) -> Vec<String> {
+    let Ok(bytes) = cev_read_uasset_by_package(mount, pkg) else {
         return Vec::new();
     };
     let Ok(hdr) =
@@ -259,9 +278,11 @@ pub(super) fn cev_mesh_materials(hdr: &FZenPackageHeader, overrides: &[(String, 
 /// (also by class) bakes the `RuntimeRegions` map. Actors and their bindings are
 /// resolved once into a cached [`CevMeshSyncIndex`]; this just decodes the few
 /// relevant actors' world regions and merges them.
+/// An actor that would not read or decode goes into `skipped` with why.
 fn cev_load_meshsync_regions(
     containers: &[MountedContainer],
     model_key: &str,
+    skipped: &mut Vec<String>,
 ) -> Option<MeshSyncRegions> {
     let index = cev_mesh_sync_index(containers);
     // The actors whose DA's ModelTag is this model (suffix match, preserving the
@@ -287,17 +308,25 @@ fn cev_load_meshsync_regions(
         let Some(c) = containers.get(r.container) else {
             continue;
         };
-        let Ok(bytes) = c.archive.read(&r.path) else {
-            continue;
+        let bytes = match c.archive.read(&r.path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                skipped.push(format!("{}: {error}", r.path));
+                continue;
+            }
         };
-        let Ok(hdr) = FZenPackageHeader::deserialize(
+        let hdr = match FZenPackageHeader::deserialize(
             &mut Cursor::new(&bytes[..]),
             None,
             CEV_CV,
             CEV_HV,
             None,
-        ) else {
-            continue;
+        ) {
+            Ok(hdr) => hdr,
+            Err(error) => {
+                skipped.push(format!("{}: {error}", r.path));
+                continue;
+            }
         };
         // The mesh-sync component export, by class.
         let Some(comp) = hdr
@@ -309,16 +338,17 @@ fn cev_load_meshsync_regions(
         let start = hdr.summary.header_size as usize + comp.cooked_serial_offset as usize;
         let end = start + comp.cooked_serial_size as usize;
         let Some(export) = bytes.get(start..end) else {
+            skipped.push(format!("{}: its mesh-sync component runs past the package", r.path));
             continue;
         };
         let names = hdr.name_map.copy_raw_names();
-        if let Ok(regions) = MeshSyncRegions::from_component_export(export, &names, &usmap) {
+        match MeshSyncRegions::from_component_export(export, &names, &usmap) {
             // Only world representation — the first-person pawn's arms/legs
             // components (`is_world() == false`) also reference the same model
             // and must not leak into the world preview.
-            if regions.is_world() {
-                cev_merge_regions(&mut merged, regions);
-            }
+            Ok(regions) if regions.is_world() => cev_merge_regions(&mut merged, regions),
+            Ok(_) => {}
+            Err(error) => skipped.push(format!("{}: {error}", r.path)),
         }
     }
     (!merged.regions.is_empty()).then_some(merged)
@@ -420,6 +450,9 @@ pub(super) struct CevMeshes {
         Vec<String>,
         [f32; 3],
     )>,
+    /// The meshes that would not read or decode, each as `<package>: <why>`:
+    /// absent from the preview and the export, so both say so.
+    pub(super) skipped: Vec<String>,
 }
 
 impl CevMeshes {
@@ -498,7 +531,7 @@ pub(super) fn meshsync_permutations(
 }
 
 fn cev_collect_parts_from_regions(
-    containers: &[MountedContainer],
+    mount: CevMount<'_>,
     regions: &MeshSyncRegions,
     needed: &std::collections::BTreeSet<(String, String)>,
     nanite: bool,
@@ -506,7 +539,8 @@ fn cev_collect_parts_from_regions(
     let mut out = CevMeshes::default();
     // Cache loaded+decoded meshes by package, so a mesh referenced by dozens of
     // color-variant permutations is read and (Nanite-)decoded exactly once.
-    // `None` marks a package that failed to load (don't retry it per variant).
+    // `None` marks a package that failed to load (don't retry it per variant);
+    // why is noted once, in `out.skipped`.
     let mut sk_cache: std::collections::HashMap<
         String,
         Option<(std::sync::Arc<SkeletalMesh>, Vec<String>)>,
@@ -518,20 +552,26 @@ fn cev_collect_parts_from_regions(
     for (region, perm) in needed {
         for mref in regions.skeletal_meshes(region, perm) {
             let entry = sk_cache.entry(mref.package.clone()).or_insert_with(|| {
-                let (_, bytes) = cev_read_uasset_by_package(containers, &mref.package)?;
-                let hdr = FZenPackageHeader::deserialize(
-                    &mut Cursor::new(&bytes[..]),
-                    None,
-                    CEV_CV,
-                    CEV_HV,
-                    None,
-                )
-                .ok()?;
-                let names = hdr.name_map.copy_raw_names();
-                let mesh =
-                    SkeletalMesh::from_package(&bytes, &names, hdr.summary.header_size as usize)
-                        .ok()?;
-                Some((std::sync::Arc::new(mesh), cev_default_materials(&hdr)))
+                let read = || -> Result<_, String> {
+                    let bytes = cev_read_uasset_by_package(mount, &mref.package)?;
+                    let hdr = FZenPackageHeader::deserialize(
+                        &mut Cursor::new(&bytes[..]),
+                        None,
+                        CEV_CV,
+                        CEV_HV,
+                        None,
+                    )
+                    .map_err(|error| format!("{}: {error}", mref.package))?;
+                    let names = hdr.name_map.copy_raw_names();
+                    let mesh = SkeletalMesh::from_package(
+                        &bytes,
+                        &names,
+                        hdr.summary.header_size as usize,
+                    )
+                    .map_err(|error| format!("{}: {error}", mref.package))?;
+                    Ok((std::sync::Arc::new(mesh), cev_default_materials(&hdr)))
+                };
+                read().map_err(|error| out.skipped.push(error)).ok()
             });
             if let Some((mesh, default_mats)) = entry {
                 out.skeletal.push((
@@ -545,30 +585,39 @@ fn cev_collect_parts_from_regions(
         }
         for mref in regions.static_meshes(region, perm) {
             let entry = sm_cache.entry(mref.package.clone()).or_insert_with(|| {
-                let (_, bytes) = cev_read_uasset_by_package(containers, &mref.package)?;
-                let hdr = FZenPackageHeader::deserialize(
-                    &mut Cursor::new(&bytes[..]),
-                    None,
-                    CEV_CV,
-                    CEV_HV,
-                    None,
-                )
-                .ok()?;
-                // For extraction (and the preview's high-detail mode) prefer the
-                // full-resolution Nanite geometry from the package's `.ubulk`;
-                // the light preview uses the coarse LOD fallback.
-                let ubulk = if nanite {
-                    cev_read_bulk_by_package(containers, &mref.package)
-                } else {
-                    None
+                let skipped = &mut out.skipped;
+                let mut read = || -> Result<_, String> {
+                    let bytes = cev_read_uasset_by_package(mount, &mref.package)?;
+                    let hdr = FZenPackageHeader::deserialize(
+                        &mut Cursor::new(&bytes[..]),
+                        None,
+                        CEV_CV,
+                        CEV_HV,
+                        None,
+                    )
+                    .map_err(|error| format!("{}: {error}", mref.package))?;
+                    // For extraction (and the preview's high-detail mode) prefer
+                    // the full-resolution Nanite geometry from the package's
+                    // `.ubulk`; the light preview uses the coarse LOD fallback.
+                    // A bulk read that fails still draws the coarse LOD, so it
+                    // is noted rather than dropping the mesh.
+                    let ubulk = if nanite {
+                        cev_read_bulk_by_package(mount, &mref.package)
+                            .map_err(|error| skipped.push(format!("full detail of {error}")))
+                            .ok()
+                    } else {
+                        None
+                    };
+                    let mesh = StaticMesh::from_package_preferring_nanite(
+                        &bytes,
+                        hdr.summary.header_size as usize,
+                        ubulk.as_deref(),
+                    )
+                    .map_err(|error| format!("{}: {error}", mref.package))?;
+                    Ok((std::sync::Arc::new(mesh), cev_default_materials(&hdr)))
                 };
-                let mesh = StaticMesh::from_package_preferring_nanite(
-                    &bytes,
-                    hdr.summary.header_size as usize,
-                    ubulk.as_deref(),
-                )
-                .ok()?;
-                Some((std::sync::Arc::new(mesh), cev_default_materials(&hdr)))
+                let result = read();
+                result.map_err(|error| skipped.push(error)).ok()
             });
             if let Some((mesh, default_mats)) = entry {
                 out.statics.push((

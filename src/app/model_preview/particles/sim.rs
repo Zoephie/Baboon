@@ -845,7 +845,7 @@ impl ParticleField {
         // The frame's values, read once per system for the frame. The step loop below asked
         // again for every step -- a question with the same answer 360 times over on a reset,
         // since `function_values_of_object` scans the objects attached to the frame to find a
-        // map at all (the audit's WP19b-01).
+        // map at all.
         let scopes: Vec<Option<&FunctionValues>> =
             systems.iter().map(|system| values(system.object)).collect();
         // By the frame's clock, which the steps trail: a function that has
@@ -855,14 +855,20 @@ impl ParticleField {
             .zip(&scopes)
             .map(|(system, scope)| onsets.of(system.object, &system.scale_by, *scope, time))
             .collect();
+        // Each step's scratch, emptied and filled again rather than made anew:
+        // a reset replays some 240 steps of every system.
+        let (mut spawned, mut no_tracks) = (Vec::new(), Vec::new());
+        let (mut births, mut deaths, mut hits) = (Vec::new(), Vec::new(), Vec::new());
         for dt in frame_steps(now, time) {
             now += dt;
-            let mut spawned = Vec::new();
+            spawned.clear();
             for (index, system) in systems.iter().enumerate() {
-                let (mut births, mut deaths, mut hits) = (Vec::new(), Vec::new(), Vec::new());
+                births.clear();
+                deaths.clear();
+                hits.clear();
                 if system.child {
                     let mut runs = std::mem::take(&mut self.instances[index]);
-                    let mut no_tracks = Vec::new();
+                    no_tracks.clear();
                     let tracks = &self.tracks;
                     runs.retain_mut(|run| {
                         let age = now - run.start;
@@ -985,7 +991,7 @@ impl ParticleField {
                 }
             }
             // Every event is in world space by now (see `step_location`).
-            for ((index, parent), follows, (place, velocity), effect_a, lifetime) in spawned {
+            for ((index, parent), follows, (place, velocity), effect_a, lifetime) in spawned.drain(..) {
                 let Some(system) = systems.get(index) else {
                     continue;
                 };

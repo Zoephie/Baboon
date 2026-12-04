@@ -268,6 +268,44 @@ fn halo_4_levels_read_as_the_tag_has_them() {
     assert_eq!(values, (0..16).collect::<Vec<u8>>());
 }
 
+/// With `BLAM_TEST_H2AEK`: Halo 2 Anniversary's sets name their models in
+/// `Base` to `Lod4`, as Halo 4's do, so each that names one opens; and its
+/// tools draw the first level alone, with no rule between them.
+#[test]
+fn a_halo_2_anniversary_set_opens_through_its_level_slots() {
+    let Some(source) = kit_source(GameId::Halo2Amp) else {
+        return;
+    };
+    let crate::core::source::TagSource::LooseFolder { root, .. } = &source else {
+        unreachable!()
+    };
+    let reader = TagReader::with_game_shaders(&source, false);
+    let mut opened = 0;
+    for path in walk(root, "decorator_set").into_iter().take(8) {
+        let relative = path.strip_prefix(root).unwrap().with_extension("");
+        let reference = relative.to_string_lossy().replace('/', "\\");
+        let tag = reader.load(&reference, "decorator_set", b"dctr").unwrap();
+        let names_a_model = super::read::LEVEL_FIELDS.iter().any(|slot| {
+            tag.root()
+                .read_tag_ref_path(slot)
+                .is_some_and(|path| !path.trim().is_empty())
+        });
+        let mut notes = Vec::new();
+        match super::read_decorator_set(&tag, Some(&reader), &mut notes) {
+            Ok(set) => {
+                assert!(set.detail.is_none() && set.stipple.is_none(), "{reference}");
+                assert!(set.level_count() >= 1, "{reference}");
+                opened += 1;
+            }
+            Err(error) => assert!(
+                !names_a_model || !error.contains("names no render model"),
+                "{reference}: {error}"
+            ),
+        }
+    }
+    assert!(opened > 0, "no Halo 2 Anniversary set opened");
+}
+
 /// Every file under `root` with the extension `extension`.
 fn walk(root: &std::path::Path, extension: &str) -> Vec<std::path::PathBuf> {
     let mut found = Vec::new();

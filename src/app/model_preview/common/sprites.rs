@@ -188,13 +188,7 @@ pub(in crate::app::model_preview) fn advance_sprite_simulations(
     if !frame.preview.particles.is_empty() {
         let systems = &frame.preview.particles;
         let values = |object: u8| frame.function_values_of_object(object);
-        // The grid, or under the object if that hangs below it.
-        let lowest = frame
-            .preview
-            .vertices
-            .iter()
-            .map(|vertex| vertex.position[2]);
-        let ground = lowest.fold(0.0, f32::min);
+        let ground = uploaded.particle_ground;
         simulations.particles.advance(
             systems,
             values,

@@ -28,6 +28,9 @@ pub(in crate::app::model_preview) struct CheapGl {
     buffer: glow::NativeBuffer,
     exposure: Option<glow::NativeUniformLocation>,
     self_illum: Option<glow::NativeUniformLocation>,
+    /// The stream the last frame drew, kept so the next builds into it
+    /// rather than into a new one.
+    pub(in crate::app::model_preview) stream: Vec<[f32; CHEAP_FLOATS]>,
 }
 
 impl CheapGl {
@@ -101,6 +104,7 @@ pub(in crate::app::model_preview) unsafe fn link_cheap_gl(
             buffer,
             exposure: gl.get_uniform_location(program, "u_exposure"),
             self_illum: gl.get_uniform_location(program, "u_self_illum"),
+            stream: Vec::new(),
         })
     }
 }

@@ -16,7 +16,7 @@ use super::super::common::view::ViewFrame;
 use super::super::common::view::camera_view_frame;
 use super::super::gl::pass_state::PassState;
 use super::super::particles::ParticleField;
-use super::super::particles::{CHEAP_FLOATS, CheapGl, ParticleGl, link_cheap_gl, particle_floats};
+use super::super::particles::{CheapGl, ParticleGl, link_cheap_gl, particle_floats};
 use super::super::{
     ModelGpuCamera, ModelGpuFrame, ModelGpuSlot, RenderCore, clip_position, scene_depth_terms,
     sprite_pixels,
@@ -528,27 +528,28 @@ impl SpritePass<'_> {
         ) else {
             return;
         };
-        let drawn = uploaded
-            .simulations
-            .cheap
-            .vertices(first.library(), &self.view);
         unsafe {
-            if !drawn.is_empty()
-                && let Some(cheap) = cheap_gl
-                    .get_or_insert_with(|| link_cheap_gl(gl, program))
-                    .as_ref()
-            {
-                let vertices: Vec<[f32; CHEAP_FLOATS]> = drawn
-                    .iter()
-                    .map(|vertex| {
-                        let [a, b, c, d] = clip_position(camera, vertex.place);
-                        let ([e, f, g], [h, i, j, k]) = (vertex.texcoord, vertex.color);
-                        [a, b, c, d, e, f, g, h, i, j, k]
-                    })
-                    .collect();
+            let Some(cheap) = cheap_gl
+                .get_or_insert_with(|| link_cheap_gl(gl, program))
+                .as_mut()
+            else {
+                return;
+            };
+            let mut stream = std::mem::take(&mut cheap.stream);
+            stream.clear();
+            uploaded
+                .simulations
+                .cheap
+                .each_vertex(first.library(), &self.view, |vertex| {
+                    let [a, b, c, d] = clip_position(camera, vertex.place);
+                    let ([e, f, g], [h, i, j, k]) = (vertex.texcoord, vertex.color);
+                    stream.push([a, b, c, d, e, f, g, h, i, j, k]);
+                });
+            if !stream.is_empty() {
                 let exposures = game.cheap_exposures(self.stops);
-                cheap.draw(gl, &vertices, texture, exposures);
+                cheap.draw(gl, &stream, texture, exposures);
             }
+            cheap.stream = stream;
         }
     }
 

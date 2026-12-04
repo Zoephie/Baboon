@@ -1,7 +1,7 @@
 //! A material prepared for draw: its passes compiled, their values, textures and animations bound.
 
 use super::super::super::{ResolveCaches, TagReader, Values};
-use super::bitmap::gen3_image;
+use super::bitmap::read_gen3_bitmap;
 use super::parameters::{
     gen3_extern_bitmap, gen3_extern_change_color, gen3_parameter_value, gen3_xform,
 };
@@ -57,9 +57,9 @@ pub(in crate::app::model_preview) fn prepare_gen3_material(
     material.animations = parameter_animations(method, clock);
     for pass in &passes {
         bind_pass_values(values, pass, &mut material);
-        bind_pass_textures(reader, values, pass, &mut material, caches);
+        bind_pass_textures(reader, values, pass, &mut material);
         if reader.rules().gen3.environment_maps {
-            default_environment_maps(reader, pass, &mut material, caches);
+            default_environment_maps(reader, pass, &mut material);
         }
     }
     Ok(material)
@@ -321,7 +321,6 @@ fn bind_pass_textures(
     values: &Values<'_>,
     pass: &Gen3Pass,
     material: &mut Gen3Material,
-    caches: &mut ResolveCaches,
 ) {
     for (uniform, kind) in &pass.textures {
         let Some(name) = uniform.strip_prefix("UserParameterTexture_") else {
@@ -359,7 +358,7 @@ fn bind_pass_textures(
             TextureKind::Volume => SamplerKind::Volume,
             _ => SamplerKind::Texture2D,
         };
-        let Some((image, texels, mips)) = gen3_image(reader, &path, index, kind, caches) else {
+        let Some((image, texels, mips)) = read_gen3_bitmap(reader, &path, index, kind) else {
             continue;
         };
         let animated = material.animations.iter().any(|animation| {
@@ -371,7 +370,7 @@ fn bind_pass_textures(
                 .as_ref()
                 .map_or(0, |tag| elements(tag.root(), "bitmaps*").len());
             (0..count)
-                .filter_map(|at| gen3_image(reader, &path, at as i16, kind, caches))
+                .filter_map(|at| read_gen3_bitmap(reader, &path, at as i16, kind))
                 .map(|(image, _, _)| image)
                 .collect()
         } else {

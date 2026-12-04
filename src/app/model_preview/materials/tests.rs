@@ -868,6 +868,18 @@ fn game_shaders_say_what_they_left_out() {
          1 of 2 materials not translated, drawn as with Game Shaders off:\n\
          shaders/b: no definition\n\
          Context: OpenGL 3.3"
+    );    // A material that lost one of its pass layers is named too, with why.
+    let dropped = [
+        MaterialTextures {
+            passes_dropped: Some("its transparent passes were left out: a.psh".to_owned()),
+            ..Default::default()
+        },
+        MaterialTextures::default(),
+    ];
+    let (_, detail) = game_shaders_note(None, &dropped, &materials).unwrap();
+    assert!(
+        detail.contains("its transparent passes were left out: a.psh"),
+        "{detail}"
     );
 }
 

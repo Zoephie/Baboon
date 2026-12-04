@@ -128,6 +128,9 @@ pub(in crate::app::model_preview) struct ModelGpuSlot {
     pub(in crate::app::model_preview) uploads: u64,
     /// Per batch, where its transparent passes sort from.
     pub(in crate::app::model_preview) sort_points: Vec<[f32; 3]>,
+    /// Where particles land: [`particle_ground`] of the uploaded mesh, found
+    /// with it rather than over every vertex on every frame.
+    pub(in crate::app::model_preview) particle_ground: f32,
     /// GL textures per material, in `RenderModelPreview::materials` order.
     pub(in crate::app::model_preview) materials: Vec<MaterialGlTextures>,
     /// The `textures_id` the uploaded `materials` belong to, so a reloaded
@@ -184,6 +187,7 @@ impl ModelGpuSlot {
                 mesh_id: None,
                 uploads: 0,
                 sort_points: Vec::new(),
+                particle_ground: 0.0,
                 vertex_array,
                 vertex_buffer,
                 prt_buffer,
@@ -244,6 +248,7 @@ impl ModelGpuSlot {
     pub(super) unsafe fn upload_geometry(&mut self, gl: &glow::Context, frame: &ModelGpuFrame) {
         self.mesh_id = Some(frame.mesh_id);
         self.sort_points = sort_points(&frame.preview);
+        self.particle_ground = particle_ground(&frame.preview);
         unsafe {
             gl.bind_vertex_array(Some(self.vertex_array));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vertex_buffer));
@@ -556,9 +561,28 @@ impl Default for MaterialGlTextures {
     }
 }
 
+/// Where particles land: the grid, or under the object if that hangs below
+/// it. It depends on the mesh alone, so it is found when the mesh uploads.
+pub(in crate::app::model_preview) fn particle_ground(preview: &super::super::RenderModelPreview) -> f32 {
+    preview.vertices.iter().map(|vertex| vertex.position[2]).fold(0.0, f32::min)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Particles land on the grid, or under the object where it hangs below.
+    #[test]
+    fn particles_land_on_the_grid_or_under_the_object() {
+        let vertex = |z: f32| RenderModelPreviewVertex { position: [0.0, 0.0, z], ..Default::default() };
+        let mut preview = super::super::super::RenderModelPreview {
+            vertices: vec![vertex(1.0), vertex(3.0)],
+            ..Default::default()
+        };
+        assert_eq!(particle_ground(&preview), 0.0);
+        preview.vertices.push(vertex(-2.5));
+        assert_eq!(particle_ground(&preview), -2.5);
+    }
 
     /// An image already uploaded is not uploaded again, and an upload that
     /// no longer binds one deletes its texture: the Material Editor's edit

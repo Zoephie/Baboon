@@ -62,8 +62,8 @@ impl H4Game {
         unsafe {
             let grading = frame.preview.h4.color_grading.as_ref();
             let image = grading.map(|(image, ..)| image);
-            if !grading_is_current(self.grading.as_ref().map(|(known, _)| known), image) {
-                if let Some((_, texture)) = self.grading.take() {
+            if !grading_is_current(self.pane.grading.as_ref().map(|(known, _)| known), image) {
+                if let Some((_, texture)) = self.pane.grading.take() {
                     gl.delete_texture(texture);
                 }
                 // Sampler 8: bilinear, clamped.
@@ -74,7 +74,7 @@ impl H4Game {
                 let uploaded = image.and_then(|image| {
                     upload_image_linear(gl, image, ImageTexels::Linear, None, Some(sampler))
                 });
-                self.grading = image.cloned().zip(uploaded);
+                self.pane.grading = image.cloned().zip(uploaded);
             }
             let size = match grading.map(|(image, ..)| &**image) {
                 Some(Image::Volume {
@@ -86,7 +86,7 @@ impl H4Game {
                 _ => return None,
             };
             let (scale, offset) = super::composite::h4_grading_scale_offset(size);
-            self.grading
+            self.pane.grading
                 .as_ref()
                 .map(|(_, texture)| super::bloom::H4BloomGrading {
                     texture: *texture,

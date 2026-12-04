@@ -56,6 +56,10 @@ pub(in crate::app::model_preview) fn build_frame(
     );
     let skinning_rows = animation_skinning_rows(data, state);
     let mut function_values = function_values_for(data, &state.function_inputs, time);
+    // Made once and read twice: by the shaders, and for whether anything
+    // runs on by itself.
+    let attached = attached_values(data, time);
+    let functions_move = object_functions_move(data, function_values.as_ref(), &attached);
     // What a function exports, which its inputs cannot reach: a scripted
     // value, say. Only the harness forces any.
     if let Some(values) = function_values.as_mut() {
@@ -93,9 +97,9 @@ pub(in crate::app::model_preview) fn build_frame(
         time,
         h2: Default::default(),
         ce: Default::default(),
-        object_moves: object_moves(data, &state.function_inputs, time, function_values.as_ref()),
+        object_moves: object_moves(data, functions_move, function_values.as_ref()),
         function_values,
-        attached_values: attached_values(data, time),
+        attached_values: attached,
         attached_colors: attached_colors(data),
         shown: common::features::FeatureShown::of(&data.preview, &state.region_selections),
         change_colors: change_colors_for(
@@ -115,7 +119,7 @@ fn highlighted_material_batches(data: &ModelPreviewData, state: &ModelPreviewSta
     let Some(hovered) = state.material_editor.as_ref().and_then(|editor| editor.hovered.as_ref()) else {
         return Vec::new();
     };
-    let materials = super::material_editor::editor_materials(&data.preview);
+    let materials = super::material_editor::editor_materials_of(data);
     let Some(material) = materials.iter().find(|material| &material.key == hovered) else {
         return Vec::new();
     };
@@ -204,6 +208,31 @@ pub(in crate::app::model_preview) fn preview_clock(ui: &Ui) -> f32 {
 }
 
 impl ModelGpuFrame {
+    /// Whether the picture culls the back faces of batch `batch`: not with
+    /// Render Backfaces on, not for collision and physics (drawn both sides
+    /// over the model), and not where the material's own passes draw both
+    /// sides ([`MaterialTextures::draws_both_sides`]). Inspect picks by this,
+    /// so the back of a two-sided face names that face.
+    pub(in crate::app::model_preview) fn batch_culls_back(&self, batch: usize) -> bool {
+        if self.show_backfaces {
+            return false;
+        }
+        let Some(batch) = self.preview.batches.get(batch) else {
+            return true;
+        };
+        if matches!(batch.layer, ModelPreviewLayer::Collision | ModelPreviewLayer::Physics) {
+            return false;
+        }
+        let material = usize::from(batch.material_index);
+        let group = self.preview.materials.get(material).map(|known| known.shader_group);
+        let decorators_two_sided = self.preview.decorators.as_ref().is_some_and(|set| set.two_sided);
+        !self
+            .textures
+            .as_ref()
+            .and_then(|textures| textures.get(material))
+            .is_some_and(|textures| textures.draws_both_sides(self.game_shaders, group, decorators_two_sided))
+    }
+
     /// The outputs of the object that owns `material`.
     pub(in crate::app::model_preview) fn outputs_of(&self, material: usize) -> [f32; 4] {
         let object = self
@@ -333,6 +362,56 @@ mod tests {
         preview.materials[0].h2.shield = Some(Dx9Layer::Overshield);
         data.preview = Arc::new(preview);
         assert!(shader_input_names(data, 0).contains(&overshield));
+    }
+
+    /// A material whose game passes draw both sides (Halo CE's `two-sided`,
+    /// a pass culling nothing) is not back-culled, so Inspect picks its back;
+    /// a single-sided one is, and with Game Shaders off every material is.
+    #[test]
+    fn only_a_two_sided_materials_batches_keep_their_backs() {
+        use super::super::dx9::passes::{Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass};
+        use super::super::dx9::stage::Dx9VertexStage;
+        let state = ModelPreviewState::loaded_with_shaders_for_test(
+            "objects\\leaves.render_model",
+            &[(b"soso", "shaders\\leaf"), (b"soso", "shaders\\bark")],
+        );
+        let mut frame = frame_of(&state);
+        let depth = Dx9Depth { compare: Some(Dx9Compare::LessOrEqual), write: true };
+        let mut both = Dx9DrawPass::new(Dx9VertexStage::Default, String::new(), depth);
+        both.cull = Dx9Cull::None;
+        let mut leaf = MaterialTextures::default();
+        leaf.dx9_layers[0].push(both);
+        let mut bark = MaterialTextures::default();
+        bark.dx9_layers[0].push(Dx9DrawPass::new(Dx9VertexStage::Default, String::new(), depth));
+        frame.textures = Some(Arc::new(vec![leaf, bark]));
+        frame.show_backfaces = false;
+        frame.game_shaders = true;
+        let batch_of = |material: u16| {
+            frame.preview.batches.iter().position(|batch| batch.material_index == material).expect("a batch per material")
+        };
+        let (leaf_batch, bark_batch) = (batch_of(0), batch_of(1));
+        assert!(!frame.batch_culls_back(leaf_batch), "a two-sided material's back was culled");
+        assert!(frame.batch_culls_back(bark_batch), "a single-sided material's back was kept");
+        frame.game_shaders = false;
+        assert!(frame.batch_culls_back(leaf_batch), "the slots' own draw culls every material");
+    }
+
+    /// The names the sliders and shaders read are found once for a preview
+    /// and its textures, and found again when either is replaced.
+    #[test]
+    fn shader_inputs_are_found_once_per_preview_and_textures() {
+        let mut state = ModelPreviewState::loaded_with_shaders_for_test(
+            "objects\\elite.render_model",
+            &[(b"shad", "shaders\\overshield")],
+        );
+        let Some(Ok(data)) = state.data.as_mut() else { unreachable!() };
+        let first = shader_input_names(data, 0);
+        assert!(Arc::ptr_eq(&first, &shader_input_names(data, 0)), "found again for the same preview");
+        assert!(data.set_textures(vec![MaterialTextures::default()], false));
+        assert!(!Arc::ptr_eq(&first, &shader_input_names(data, 0)), "kept over new textures");
+        let textured = shader_input_names(data, 0);
+        data.preview = Arc::new((*data.preview).clone());
+        assert!(!Arc::ptr_eq(&textured, &shader_input_names(data, 0)), "kept over a new preview");
     }
 
     /// The Material Editor's hovered material lights the parts it draws,

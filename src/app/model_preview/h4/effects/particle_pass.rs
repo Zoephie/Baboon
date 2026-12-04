@@ -114,20 +114,14 @@ pub(in crate::app::model_preview) unsafe fn draw_h4_particles(
                     "vsMeshVariantList" => {
                         if let Some(model) = model {
                             let [count_and_max, variants @ ..] = &model.variants;
-                            let member = |name: &str| format!("vsMeshVariantList.{name}");
                             state.set_floats(
                                 gl,
                                 pass,
-                                &member("m_meshVariantList_count_maxSize"),
+                                "vsMeshVariantList.m_meshVariantList_count_maxSize",
                                 &count_and_max[..2],
                             );
-                            for (at, variant) in variants.iter().enumerate() {
-                                state.set_floats(
-                                    gl,
-                                    pass,
-                                    &member(&format!("m_meshVariants[{at}].m_data")),
-                                    variant,
-                                );
+                            for (name, variant) in MESH_VARIANTS.iter().zip(variants) {
+                                state.set_floats(gl, pass, name, variant);
                             }
                         }
                         continue;
@@ -200,6 +194,40 @@ pub(in crate::app::model_preview) unsafe fn draw_h4_particles(
     }
 }
 
+/// `vsRenderState.customVerts[n / 2].customVertex{n % 2}`, by register,
+/// spelled once rather than formatted per system per frame.
+const CUSTOM_VERTS: [&str; 10] = [
+    "vsRenderState.customVerts[0].customVertex0",
+    "vsRenderState.customVerts[0].customVertex1",
+    "vsRenderState.customVerts[1].customVertex0",
+    "vsRenderState.customVerts[1].customVertex1",
+    "vsRenderState.customVerts[2].customVertex0",
+    "vsRenderState.customVerts[2].customVertex1",
+    "vsRenderState.customVerts[3].customVertex0",
+    "vsRenderState.customVerts[3].customVertex1",
+    "vsRenderState.customVerts[4].customVertex0",
+    "vsRenderState.customVerts[4].customVertex1",
+];
+
+/// `vsMeshVariantList.m_meshVariants[n].m_data`, likewise.
+const MESH_VARIANTS: [&str; 15] = [
+    "vsMeshVariantList.m_meshVariants[0].m_data",
+    "vsMeshVariantList.m_meshVariants[1].m_data",
+    "vsMeshVariantList.m_meshVariants[2].m_data",
+    "vsMeshVariantList.m_meshVariants[3].m_data",
+    "vsMeshVariantList.m_meshVariants[4].m_data",
+    "vsMeshVariantList.m_meshVariants[5].m_data",
+    "vsMeshVariantList.m_meshVariants[6].m_data",
+    "vsMeshVariantList.m_meshVariants[7].m_data",
+    "vsMeshVariantList.m_meshVariants[8].m_data",
+    "vsMeshVariantList.m_meshVariants[9].m_data",
+    "vsMeshVariantList.m_meshVariants[10].m_data",
+    "vsMeshVariantList.m_meshVariants[11].m_data",
+    "vsMeshVariantList.m_meshVariants[12].m_data",
+    "vsMeshVariantList.m_meshVariants[13].m_data",
+    "vsMeshVariantList.m_meshVariants[14].m_data",
+];
+
 /// `SetMaterialRenderState` (X360 0x83AD5618): `vsRenderState`, member by
 /// member.
 unsafe fn set_render_state(
@@ -211,48 +239,68 @@ unsafe fn set_render_state(
     time: f32,
     vertex_count: u32,
 ) {
+    unsafe {
+        each_render_state_member(render, draw, time, vertex_count, |member, value| {
+            state.set_floats(gl, pass, member, value);
+        });
+    }
+}
+
+/// `vsRenderState`'s members in `SetMaterialRenderState`'s order, each
+/// handed to `visit` by its full uniform name.
+fn each_render_state_member(
+    render: &H4ParticleRender,
+    draw: &H4EmitterDraw,
+    time: f32,
+    vertex_count: u32,
+    mut visit: impl FnMut(&'static str, &[f32]),
+) {
     let [main, appearance, animation] = render.flags.map(|flags| flags as f32);
     let [near_range, near_cutoff] = draw.near;
     let [edge_range, edge_cutoff] = render.edge_fade;
-    let members: Vec<(String, Vec<f32>)> = [
-        (
-            "flags_main_appearance_animation".to_owned(),
-            vec![main, appearance, animation],
-        ),
-        // Third person, at the unzoomed field of view.
-        ("firstPerson_fadeDepthMultiplier".to_owned(), vec![0.0, 1.0]),
-        // `camera offset` is not in the kit's system layout.
-        (
-            "curvature_cameraOffset".to_owned(),
-            vec![render.curvature, 0.0],
-        ),
-        ("uvScrollRate".to_owned(), vec![0.0, 0.0]),
-        // Render seconds, coming round at four hours.
-        ("gameTime".to_owned(), vec![time.rem_euclid(14_400.0)]),
-        ("billboardType".to_owned(), vec![render.billboard as f32]),
-        ("vertexCount".to_owned(), vec![vertex_count as f32]),
-        (
-            "fade.nearRange_nearCutoff_edgeRange_edgeCutoff".to_owned(),
-            vec![near_range.max(1e-4), near_cutoff, edge_range, edge_cutoff],
-        ),
-        ("fade.farRange_farCutoff".to_owned(), NO_FAR_FADE.to_vec()),
-    ]
-    .into_iter()
-    .chain(
-        custom_vert_registers(&render.custom_verts)
-            .iter()
-            .enumerate()
-            .map(|(register, value)| {
-                (
-                    format!("customVerts[{}].customVertex{}", register / 2, register % 2),
-                    value.to_vec(),
-                )
-            }),
-    )
-    .collect();
-    unsafe {
-        for (member, value) in members {
-            state.set_floats(gl, pass, &format!("vsRenderState.{member}"), &value);
+    visit("vsRenderState.flags_main_appearance_animation", &[main, appearance, animation]);
+    // Third person, at the unzoomed field of view.
+    visit("vsRenderState.firstPerson_fadeDepthMultiplier", &[0.0, 1.0]);
+    // `camera offset` is not in the kit's system layout.
+    visit("vsRenderState.curvature_cameraOffset", &[render.curvature, 0.0]);
+    visit("vsRenderState.uvScrollRate", &[0.0, 0.0]);
+    // Render seconds, coming round at four hours.
+    visit("vsRenderState.gameTime", &[time.rem_euclid(14_400.0)]);
+    visit("vsRenderState.billboardType", &[render.billboard as f32]);
+    visit("vsRenderState.vertexCount", &[vertex_count as f32]);
+    visit(
+        "vsRenderState.fade.nearRange_nearCutoff_edgeRange_edgeCutoff",
+        &[near_range.max(1e-4), near_cutoff, edge_range, edge_cutoff],
+    );
+    visit("vsRenderState.fade.farRange_farCutoff", &NO_FAR_FADE);
+    for (name, value) in CUSTOM_VERTS.iter().zip(&custom_vert_registers(&render.custom_verts)) {
+        visit(name, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The spelled-out names are the ones the translated structs give the
+    /// registers, so no member goes unset for a typo.
+    #[test]
+    fn the_spelled_out_member_names_are_the_translated_structs() {
+        for (register, name) in CUSTOM_VERTS.iter().enumerate() {
+            let expected = format!(
+                "vsRenderState.customVerts[{}].customVertex{}",
+                register / 2,
+                register % 2
+            );
+            assert_eq!(*name, expected);
         }
+        for (at, name) in MESH_VARIANTS.iter().enumerate() {
+            assert_eq!(*name, format!("vsMeshVariantList.m_meshVariants[{at}].m_data"));
+        }
+        assert_eq!(
+            CUSTOM_VERTS.len(),
+            custom_vert_registers(&[[[0.0; 2]; 4]; 5]).len(),
+            "a name for every register"
+        );
     }
 }

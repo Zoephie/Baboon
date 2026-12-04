@@ -16,6 +16,7 @@ use super::{
 use crate::app::model_preview::common::image::Image;
 use eframe::glow;
 use eframe::glow::HasContext as _;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 /// Uploaded textures of a geometry, by material then name.
@@ -319,14 +320,15 @@ impl Gen3State {
     }
 
     /// The uploaded name for `uniform` on this draw, a chosen image if it
-    /// animates.
-    pub(super) fn uploaded_key(
+    /// animates. Borrowed for a still map, the usual case, so a draw builds
+    /// no name per texture.
+    pub(super) fn uploaded_key<'u>(
         &self,
         frame: &ModelGpuFrame,
         batch: &RenderModelPreviewBatch,
         material: &Gen3Material,
-        uniform: &str,
-    ) -> String {
+        uniform: &'u str,
+    ) -> Cow<'u, str> {
         let count = material
             .textures
             .iter()
@@ -343,17 +345,17 @@ impl Gen3State {
             && let Some(index) =
                 extension.frame(uniform, frame.function_values_of(object), frame.time, owner)
         {
-            return frame_key(uniform, index);
+            return Cow::Owned(frame_key(uniform, index));
         }
         let animation = material.animations.iter().find(|animation| {
             animation.writes == Gen3Animated::Frame && animation.uniform == uniform
         });
         match animation.filter(|_| count > 0) {
-            Some(animation) => frame_key(
+            Some(animation) => Cow::Owned(frame_key(
                 uniform,
                 animation.frame(count, frame.time, owner, frame.function_values_of(object)),
-            ),
-            None => uniform.to_owned(),
+            )),
+            None => Cow::Borrowed(uniform),
         }
     }
 

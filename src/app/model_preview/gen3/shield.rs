@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use blam_tags::{TagFile, TagStruct};
 
-use super::super::RenderModelPreviewBatch;
+use super::render::{Gen3Batch, Gen3BatchRef};
 use super::super::common::fields::{elements, has_flag};
 use super::super::frame::ModelGpuFrame;
 use super::super::functions::FunctionValues;
@@ -17,7 +17,7 @@ use super::super::gen3::shaders::Gen3Texture;
 use super::super::materials::decode_image;
 use super::super::renderer::RenderCore;
 use super::pipeline::gen3_set_cull;
-use super::shaders::{Gen3Material, Gen3Pass};
+use super::shaders::Gen3Pass;
 use super::state::Gen3State;
 use crate::app::model_preview::common::image::ImageTexels;
 use crate::app::model_preview::common::named_function::NamedFunction;
@@ -373,17 +373,17 @@ pub(crate) fn draws_shield(shield_only: bool, never_shield: bool, decal: bool) -
 pub(in crate::app::model_preview) fn shield_parts(
     core: &RenderCore,
     frame: &ModelGpuFrame,
-) -> Vec<(RenderModelPreviewBatch, Arc<Gen3Material>)> {
+) -> Vec<Gen3Batch> {
     frame
         .shield_batches
         .iter()
-        .filter_map(|&index| frame.preview.batches.get(index))
+        .filter_map(|&index| Gen3BatchRef::new(&frame.preview, index))
         .filter_map(|batch| {
             let index = batch.material_index as usize;
             let material = core.gen3_material(frame, index)?;
             let textures = frame.textures.as_ref()?.get(index)?;
             draws_shield(textures.shield_only, textures.never_shield, material.decal)
-                .then(|| (batch.clone(), Arc::clone(material)))
+                .then(|| (batch, Arc::clone(material)))
         })
         .collect()
 }
@@ -399,7 +399,7 @@ impl Gen3State {
         gl: &glow::Context,
         frame: &ModelGpuFrame,
         slot: usize,
-        parts: &[(RenderModelPreviewBatch, Arc<Gen3Material>)],
+        parts: &[Gen3Batch],
         pass: &Arc<Gen3Pass>,
         mut values: HashMap<&'static str, [f32; 4]>,
     ) {

@@ -154,22 +154,23 @@ pub(in crate::app::model_preview) fn decode_ce_animation(
     // `overlay_animation_apply` write only the nodes the clip animates.
     let beneath = ce_idle_beneath(&animations, animation)
         .map(|idle| ce_inverted_clip(idle).pose(&skeleton, Some(&rest)));
-    let over = |compose: &dyn Fn(&[NodeTransform]) -> blam_tags::Pose| match &beneath {
-        Some(idle) => {
-            let frames = (0..clip.frame_count.max(1) as usize).map(|frame| {
-                compose(&idle.frames[frame % idle.frames.len()])
-                    .frames
-                    .swap_remove(frame)
-            });
-            blam_tags::Pose {
-                frames: frames.collect(),
+    // Each frame composes over that frame of the idle, so only the one row
+    // is composed: building the whole clip per frame to keep a row cost the
+    // clip's length squared.
+    let over = |compose: &dyn Fn(&[NodeTransform], usize) -> Vec<NodeTransform>| {
+        let frames = (0..clip.frame_count.max(1) as usize).map(|frame| match &beneath {
+            Some(idle) if !idle.frames.is_empty() => {
+                compose(&idle.frames[frame % idle.frames.len()], frame)
             }
+            _ => compose(&rest, frame),
+        });
+        blam_tags::Pose {
+            frames: frames.collect(),
         }
-        None => compose(&rest),
     };
     let mut pose = match ce_jma_kind(animation) {
-        JmaKind::Jmo => over(&|base| clip.runtime_overlay_pose(&skeleton, base)),
-        JmaKind::Jmr => over(&|base| clip.replacement_pose(&skeleton, base)),
+        JmaKind::Jmo => over(&|base, frame| clip.runtime_overlay_frame(&skeleton, base, frame)),
+        JmaKind::Jmr => over(&|base, frame| clip.replacement_frame(&skeleton, base, frame)),
         _ => clip.pose(&skeleton, Some(&rest)),
     };
     // Then the unit aims and looks straight ahead.
@@ -183,10 +184,7 @@ pub(in crate::app::model_preview) fn decode_ce_animation(
         };
         let aim = ce_inverted_clip(aim);
         for row in &mut pose.frames {
-            *row = aim
-                .runtime_overlay_pose(&skeleton, row)
-                .frames
-                .swap_remove(frame);
+            *row = aim.runtime_overlay_frame(&skeleton, row, frame);
         }
     }
     Ok(DecodedAnimationPose::new(

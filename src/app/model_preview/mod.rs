@@ -72,6 +72,8 @@ pub(in crate::app) use animation::{
 // Re-exported for the Model Library (`model_browser`), whose worker rasterizes
 // the same geometry with the same flat palette into grid thumbnails.
 pub(in crate::app) use load::build_render_preview;
+// Carried by the overlay worker's message, which `crate::app::shell` defines.
+pub(in crate::app) use load::MergedOverlays;
 // Started by the source loader when a Campaign Evolved install mounts.
 pub(in crate::app) use campaign_evolved::prewarm_ce_mesh_sync_index;
 use common::camera::{

@@ -123,7 +123,10 @@ fn inputs_of(layout: InstanceLayout) -> &'static [InstanceInput] {
     }
 }
 
-/// The layout `game`'s shader reads; Halo 3's for any other.
+/// The layout `game`'s shader reads; Halo 3's for any other. Halo 2
+/// Anniversary's tools feed their decorator shader no instance stream at
+/// all (each placement is drawn with its own constants), so it takes the
+/// fallback too.
 fn layout_of(game: Option<GameId>) -> InstanceLayout {
     match game {
         Some(GameId::HaloReach) => InstanceLayout::Reach,

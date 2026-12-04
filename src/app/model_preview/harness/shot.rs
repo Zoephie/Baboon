@@ -484,7 +484,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     for (name, value) in &options.functions {
         state
             .function_inputs
-            .insert((data.geometry_id, name.clone()), *value);
+            .insert(data.geometry_id, name.clone(), *value);
     }
     let background = preview_background(&if options.light_theme {
         egui::Visuals::light()
@@ -533,7 +533,8 @@ fn paint_shot(
 ) -> Rendered {
     eprintln!("NOTE moves {}", frame.moves());
     unsafe {
-        let framebuffer = shot_framebuffer(gl, width, height);
+        let target = shot_framebuffer(gl, width, height);
+        let framebuffer = target.framebuffer;
         // As the renderer's own targets leave it, so no shot's state says
         // whether the renderer made its targets in it.
         gl.bind_renderbuffer(glow::RENDERBUFFER, None);
@@ -632,6 +633,7 @@ fn paint_shot(
             glow::UNSIGNED_BYTE,
             glow::PixelPackData::Slice(Some(&mut pixels)),
         );
+        target.delete(gl);
         if options.markers.is_some() {
             draw_markers(&mut pixels, &data, &state, rect, frame.bones.as_deref());
         }
@@ -643,9 +645,29 @@ fn paint_shot(
     }
 }
 
+/// A shot's framebuffer and the two renderbuffers it draws into. A sweep
+/// takes hundreds of shots in one context, so each is deleted when read.
+struct ShotTarget {
+    framebuffer: glow::NativeFramebuffer,
+    color: glow::NativeRenderbuffer,
+    depth: glow::NativeRenderbuffer,
+}
+
+impl ShotTarget {
+    /// Deletes the framebuffer and its renderbuffers.
+    unsafe fn delete(self, gl: &glow::Context) {
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.delete_framebuffer(self.framebuffer);
+            gl.delete_renderbuffer(self.color);
+            gl.delete_renderbuffer(self.depth);
+        }
+    }
+}
+
 /// An RGBA8 colour and depth framebuffer of `width` by `height`, bound, as
 /// the window's is to the viewport.
-unsafe fn shot_framebuffer(gl: &glow::Context, width: i32, height: i32) -> glow::NativeFramebuffer {
+unsafe fn shot_framebuffer(gl: &glow::Context, width: i32, height: i32) -> ShotTarget {
     unsafe {
         let color = gl.create_renderbuffer().unwrap();
         gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
@@ -658,7 +680,11 @@ unsafe fn shot_framebuffer(gl: &glow::Context, width: i32, height: i32) -> glow:
         gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
         gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::RENDERBUFFER, Some(depth));
         assert_eq!(gl.check_framebuffer_status(glow::FRAMEBUFFER), glow::FRAMEBUFFER_COMPLETE);
-        framebuffer
+        ShotTarget {
+            framebuffer,
+            color,
+            depth,
+        }
     }
 }
 
@@ -672,7 +698,8 @@ pub(in crate::app::model_preview) unsafe fn paint_frame(
 ) -> Vec<u8> {
     let [width, height] = size;
     unsafe {
-        let framebuffer = shot_framebuffer(gl, width, height);
+        let target = shot_framebuffer(gl, width, height);
+        let framebuffer = target.framebuffer;
         gl.bind_renderbuffer(glow::RENDERBUFFER, None);
         gl.viewport(0, 0, width, height);
         gl.color_mask(true, true, true, true);
@@ -685,6 +712,7 @@ pub(in crate::app::model_preview) unsafe fn paint_frame(
         let mut pixels = vec![0u8; (width * height * 4) as usize];
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
         gl.read_pixels(0, 0, width, height, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut pixels)));
+        target.delete(gl);
         pixels
     }
 }

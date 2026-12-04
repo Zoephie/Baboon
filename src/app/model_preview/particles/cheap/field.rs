@@ -192,8 +192,17 @@ impl CheapField {
     /// triangles each: facing along the velocity, stretched by its speed, or
     /// the screen; coloured by the type's colour, its fade and the packed
     /// lighting. There is no fog to scatter in.
+    #[cfg(test)]
     pub(crate) fn vertices(&self, library: &CheapLibrary, view: &ViewFrame) -> Vec<CheapVertex> {
         let mut vertices = Vec::new();
+        self.each_vertex(library, view, |vertex| vertices.push(vertex));
+        vertices
+    }
+
+    /// [`CheapField::vertices`], each handed to `emit` in order: the draw
+    /// builds its stream straight into a buffer it keeps between frames, as
+    /// the field can hold tens of thousands of corners.
+    pub(crate) fn each_vertex(&self, library: &CheapLibrary, view: &ViewFrame, mut emit: impl FnMut(CheapVertex)) {
         for (index, particle) in self.particles.iter().enumerate() {
             if particle.age.abs() > 1.0 {
                 continue;
@@ -258,9 +267,10 @@ impl CheapField {
                 }
             };
             let corners = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].map(corner);
-            vertices.extend([0, 1, 2, 2, 1, 3].map(|at| corners[at]));
+            for at in [0, 1, 2, 2, 1, 3] {
+                emit(corners[at]);
+            }
         }
-        vertices
     }
 }
 

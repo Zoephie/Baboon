@@ -108,26 +108,96 @@ pub(super) struct CevMeshSyncIndex {
     pub(super) by_model: Vec<(String, Vec<ActorRef>)>,
 }
 
-/// Cache of the mesh-sync index, keyed by the mounted container set's identity
-/// ([`cev_container_set_key`]). Building it scans every package header once
-/// (~5s), so we keep it for the life of the mount rather than rebuilding per
-/// preview.
-static CEV_INDEX_CACHE: LazyLock<Mutex<HashMap<String, Arc<CevMeshSyncIndex>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Cache of the mesh-sync index, one per mounted container set
+/// ([`CevSetCache`]). Building it scans every package header once (~5s), so
+/// we keep it for the life of the mount rather than rebuilding per preview.
+static CEV_INDEX_CACHE: LazyLock<Mutex<CevSetCache<CevMeshSyncIndex>>> =
+    LazyLock::new(Default::default);
 
 /// Every `.uasset` in a mounted container set, found by name without a scan.
 pub(super) struct CevPathIndex {
     /// Lowercased file name (`sk_foo.uasset`) → `(container, entry)`, in the
-    /// order a scan of containers then entries meets them, so the first match
-    /// is the one a linear scan would have found.
+    /// order a scan of containers then entries meets them. Containers mount
+    /// lowest priority first, so the last match is the one that wins, a
+    /// mod's over the game's.
     pub(super) by_file_name: HashMap<String, Vec<(usize, usize)>>,
     /// The mesh-sync assets (lowercased, `/`-separated paths), in scan order.
     pub(super) mesh_sync: Vec<(String, usize, usize)>,
 }
 
-/// Cache of [`CevPathIndex`], keyed like [`CEV_INDEX_CACHE`].
-static CEV_PATH_INDEX_CACHE: LazyLock<Mutex<HashMap<String, Arc<CevPathIndex>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Cache of [`CevPathIndex`], kept like [`CEV_INDEX_CACHE`].
+static CEV_PATH_INDEX_CACHE: LazyLock<Mutex<CevSetCache<CevPathIndex>>> =
+    LazyLock::new(Default::default);
+
+/// One value per mounted container set, keyed by the set's `.utoc` paths and
+/// stamped with their sizes and modified times ([`cev_container_set_key`]).
+///
+/// A set whose files changed (a game update, a mod container rewritten by a
+/// save) replaces its entry instead of adding one beside it, so an index of
+/// files that no longer exist does not stay in memory for the rest of the
+/// session.
+pub(super) struct CevSetCache<T> {
+    entries: HashMap<String, (String, Arc<T>)>,
+}
+
+impl<T> Default for CevSetCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+}
+
+impl<T> CevSetCache<T> {
+    /// The value for `set` if it was built from files stamped `stamp`.
+    pub(super) fn get(&self, set: &str, stamp: &str) -> Option<Arc<T>> {
+        self.entries
+            .get(set)
+            .filter(|(held, _)| held == stamp)
+            .map(|(_, value)| value.clone())
+    }
+
+    /// Keep `value` for `set`, replacing whatever an older stamp built.
+    pub(super) fn put(&mut self, set: String, stamp: String, value: Arc<T>) {
+        self.entries.insert(set, (stamp, value));
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// The cached value for a container set, built by `build` when there is none
+/// for the set's files as they are now. A build that fails caches nothing, so
+/// the next ask tries again. The lock is held through the build, so a second
+/// ask waits for the first build rather than starting its own.
+pub(super) fn cev_cached_for_set<T, E>(
+    cache: &Mutex<CevSetCache<T>>,
+    containers: &[MountedContainer],
+    build: impl FnOnce() -> Result<T, E>,
+) -> Result<Arc<T>, E> {
+    let set = files_set(containers.iter().map(|c| c.utoc_path.as_path()));
+    let stamp = cev_container_set_key(containers);
+    // A build that panicked poisons the lock; the map it guards is still sound.
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(value) = cache.get(&set, &stamp) {
+        return Ok(value);
+    }
+    let value = Arc::new(build()?);
+    cache.put(set, stamp, value.clone());
+    Ok(value)
+}
+
+/// Files by path alone: which set they are, whatever their contents.
+fn files_set<'a>(paths: impl Iterator<Item = &'a std::path::Path>) -> String {
+    paths
+        .map(|path| path.display().to_string())
+        .collect::<Vec<_>>()
+        .join("|")
+}
 
 /// A container set's identity: its `.utoc` paths, with each one's size and
 /// modified time, so a game update that rewrites them makes a new set rather
@@ -196,14 +266,11 @@ pub(super) fn index_ce_paths<'p>(
 
 /// The cached path index for this container set (built on first use).
 pub(super) fn cev_path_index(containers: &[MountedContainer]) -> Arc<CevPathIndex> {
-    let key = cev_container_set_key(containers);
-    let mut cache = CEV_PATH_INDEX_CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    cache
-        .entry(key)
-        .or_insert_with(|| Arc::new(build_ce_path_index(containers)))
-        .clone()
+    let built: Result<_, std::convert::Infallible> =
+        cev_cached_for_set(&CEV_PATH_INDEX_CACHE, containers, || {
+            Ok(build_ce_path_index(containers))
+        });
+    built.unwrap_or_else(|never| match never {})
 }
 
 /// Parse a package's Zen header cheaply — decode only the header prefix (name
@@ -306,19 +373,13 @@ fn build_ce_mesh_sync_index(containers: &[MountedContainer]) -> CevMeshSyncIndex
 
 /// The cached mesh-sync index for this container set (built on first use).
 pub(super) fn cev_mesh_sync_index(containers: &[MountedContainer]) -> Arc<CevMeshSyncIndex> {
-    let key = cev_container_set_key(containers);
     // Held for the whole build, so a preview that asks while the prewarm is
-    // running waits for it instead of scanning every header a second time. A
-    // build that panicked poisons the lock; the map it guards is still sound.
-    let mut cache = CEV_INDEX_CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(idx) = cache.get(&key) {
-        return idx.clone();
-    }
-    let idx = Arc::new(build_ce_mesh_sync_index(containers));
-    cache.insert(key, idx.clone());
-    idx
+    // running waits for it instead of scanning every header a second time.
+    let built: Result<_, std::convert::Infallible> =
+        cev_cached_for_set(&CEV_INDEX_CACHE, containers, || {
+            Ok(build_ce_mesh_sync_index(containers))
+        });
+    built.unwrap_or_else(|never| match never {})
 }
 
 /// Build a Campaign Evolved container set's mesh-sync index in the background

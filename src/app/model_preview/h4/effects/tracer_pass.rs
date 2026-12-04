@@ -20,41 +20,56 @@ fn strip_rows() -> [f32; ROWS_PER_STRIP] {
     std::array::from_fn(|row| row as f32)
 }
 
-/// `vs_tracerOverallState`, member by member, in `SetMaterialState`'s order.
-fn overall_members(draw: &H4TracerDraw) -> Vec<(String, Vec<f32>)> {
-    let member =
-        |name: &str, value: &[f32]| (format!("vs_tracerOverallState.{name}"), value.to_vec());
-    let mut members = vec![
-        member("profileShape", &[draw.shape]),
-        member("ngonSides", &[draw.ngon_sides]),
-        member("appearanceFlags", &[draw.appearance]),
-        member("numProfiles", &[draw.states.len() as f32]),
-        member("percentileStep", &[draw.percentile_step]),
-        member("cappedLength", &[draw.capped_length]),
-        member("offset", &[draw.offset]),
-        member(
-            "localSpaceOffset_gameTime",
-            &[0.0, 0.0, 0.0, draw.game_time],
-        ),
-        member("uvTilingRate", &draw.uv_tiling),
-        member("uvScrollRate", &draw.uv_scroll),
-        member("uvOffset", &draw.uv_offset),
-        member("origin", &draw.origin),
-        member("direction", &draw.direction),
-        member(
-            "fade._originRange_originCutoff_edgeRange_edgeCutoff",
-            &draw.fade,
-        ),
-    ];
-    // `inputs[18]`, the invalid state, is past the 32 registers.
-    members.extend(
-        draw.inputs
-            .iter()
-            .take(18)
-            .enumerate()
-            .map(|(index, value)| member(&format!("inputs[{index}].value"), &[*value])),
+/// `vs_tracerOverallState.inputs[n].value`, spelled once rather than
+/// formatted per tracer per frame. `inputs[18]`, the invalid state, is past
+/// the 32 registers and not sent.
+const INPUTS: [&str; 18] = [
+    "vs_tracerOverallState.inputs[0].value",
+    "vs_tracerOverallState.inputs[1].value",
+    "vs_tracerOverallState.inputs[2].value",
+    "vs_tracerOverallState.inputs[3].value",
+    "vs_tracerOverallState.inputs[4].value",
+    "vs_tracerOverallState.inputs[5].value",
+    "vs_tracerOverallState.inputs[6].value",
+    "vs_tracerOverallState.inputs[7].value",
+    "vs_tracerOverallState.inputs[8].value",
+    "vs_tracerOverallState.inputs[9].value",
+    "vs_tracerOverallState.inputs[10].value",
+    "vs_tracerOverallState.inputs[11].value",
+    "vs_tracerOverallState.inputs[12].value",
+    "vs_tracerOverallState.inputs[13].value",
+    "vs_tracerOverallState.inputs[14].value",
+    "vs_tracerOverallState.inputs[15].value",
+    "vs_tracerOverallState.inputs[16].value",
+    "vs_tracerOverallState.inputs[17].value",
+];
+
+/// `vs_tracerOverallState`, member by member, in `SetMaterialState`'s order,
+/// each handed to `visit` by its full uniform name.
+fn each_overall_member(draw: &H4TracerDraw, mut visit: impl FnMut(&'static str, &[f32])) {
+    visit("vs_tracerOverallState.profileShape", &[draw.shape]);
+    visit("vs_tracerOverallState.ngonSides", &[draw.ngon_sides]);
+    visit("vs_tracerOverallState.appearanceFlags", &[draw.appearance]);
+    visit("vs_tracerOverallState.numProfiles", &[draw.states.len() as f32]);
+    visit("vs_tracerOverallState.percentileStep", &[draw.percentile_step]);
+    visit("vs_tracerOverallState.cappedLength", &[draw.capped_length]);
+    visit("vs_tracerOverallState.offset", &[draw.offset]);
+    visit(
+        "vs_tracerOverallState.localSpaceOffset_gameTime",
+        &[0.0, 0.0, 0.0, draw.game_time],
     );
-    members
+    visit("vs_tracerOverallState.uvTilingRate", &draw.uv_tiling);
+    visit("vs_tracerOverallState.uvScrollRate", &draw.uv_scroll);
+    visit("vs_tracerOverallState.uvOffset", &draw.uv_offset);
+    visit("vs_tracerOverallState.origin", &draw.origin);
+    visit("vs_tracerOverallState.direction", &draw.direction);
+    visit(
+        "vs_tracerOverallState.fade._originRange_originCutoff_edgeRange_edgeCutoff",
+        &draw.fade,
+    );
+    for (name, value) in INPUTS.iter().zip(&draw.inputs) {
+        visit(name, &[*value]);
+    }
 }
 
 /// Draw one tracer, through `material`, into the bound light target.
@@ -93,9 +108,9 @@ pub(in crate::app::model_preview) unsafe fn draw_h4_tracer(
         for (name, ty) in &pass.uniforms {
             match name.as_str() {
                 "vs_tracerOverallState" => {
-                    for (member, value) in overall_members(draw) {
-                        state.set_floats(gl, pass, &member, &value);
-                    }
+                    each_overall_member(draw, |member, value| {
+                        state.set_floats(gl, pass, member, value);
+                    });
                 }
                 "vs_tracerStrip" => {
                     let location = state.location(gl, pass, "vs_tracerStrip.row[0]");
@@ -149,11 +164,12 @@ mod tests {
     /// state is not sent.
     #[test]
     fn the_overall_state_goes_member_by_member() {
-        let members = overall_members(&draw());
+        let mut members = Vec::new();
+        each_overall_member(&draw(), |member, value| members.push((member, value.to_vec())));
         let value = |name: &str| {
             members
                 .iter()
-                .find(|(member, _)| member == &format!("vs_tracerOverallState.{name}"))
+                .find(|(member, _)| *member == format!("vs_tracerOverallState.{name}"))
                 .map(|(_, value)| value.clone())
         };
         assert_eq!(value("numProfiles"), Some(vec![5.0]));

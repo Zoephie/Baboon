@@ -194,3 +194,21 @@ fn a_hidden_vehicle_gun_fires_at_the_vehicles_markers() {
         .expect("the main trigger has a firing effect");
     assert!(lit(&shots, 10.01) > 0.0, "the shot lights the muzzle");
 }
+
+/// The effects a step reads are the object's own and then the spawned ones,
+/// numbered as one list. Reading them in place must number them exactly as
+/// the joined copy did.
+#[test]
+fn spawned_effects_are_numbered_after_the_objects_own_without_a_copy() {
+    let own = [10, 11, 12];
+    let spawned = [20, 21];
+    let list = super::sim::Chained::new(&own, &spawned);
+    let joined: Vec<i32> = own.iter().chain(&spawned).copied().collect();
+    for (index, want) in joined.iter().enumerate() {
+        assert_eq!(list.get(index), Some(want));
+    }
+    assert_eq!(list.get(joined.len()), None);
+    assert_eq!(list.iter().copied().collect::<Vec<_>>(), joined);
+    let none: [i32; 0] = [];
+    assert_eq!(super::sim::Chained::new(&none, &spawned).get(1), Some(&21));
+}

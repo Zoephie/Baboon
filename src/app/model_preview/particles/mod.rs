@@ -7,7 +7,7 @@
 pub(super) mod cheap;
 mod gl;
 pub(in crate::app::model_preview) use cheap::{
-    CHEAP_FLOATS, CheapGl, link_cheap_gl, upload_cheap_render_texture,
+    CheapGl, link_cheap_gl, upload_cheap_render_texture,
 };
 pub(in crate::app::model_preview) use gl::*;
 

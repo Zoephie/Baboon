@@ -251,8 +251,7 @@ impl ObjectFunctions {
             .chain(extra.iter().cloned());
         for name in names {
             let value = inputs
-                .get(&(geometry_id, name.clone()))
-                .copied()
+                .get(geometry_id, &name)
                 .unwrap_or_else(|| self.idle(&name));
             set.insert(name, value);
         }
@@ -260,8 +259,8 @@ impl ObjectFunctions {
         let scripted: FunctionValues = self
             .exports_named()
             .filter_map(|export| {
-                let value = inputs.get(&(geometry_id, export.to_owned()))?;
-                Some((export.to_owned(), *value))
+                let value = inputs.get(geometry_id, export)?;
+                Some((export.to_owned(), value))
             })
             .collect();
         let mut values = set.clone();

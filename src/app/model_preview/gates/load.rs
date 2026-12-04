@@ -249,3 +249,47 @@ fn gate_load() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Every flag name the preview's loaders read from a field over the objects
+/// of [`LOAD_SET`] is in that field's list in at least one of them. A
+/// misspelt or stale name in product code reads unset forever without an
+/// error, which the option gate's own table cannot see.
+#[test]
+fn every_flag_name_the_preview_reads_resolves_in_some_loaded_object() {
+    use super::super::common::fields::name_reads;
+    let mut resolved = std::collections::BTreeSet::new();
+    let mut unresolved = std::collections::BTreeMap::new();
+    let mut loaded = 0;
+    for (_, game, objects) in LOAD_SET {
+        let Some(root) = super::super::harness::kit::kit_root(*game) else {
+            continue;
+        };
+        for (path, extension, group) in *objects {
+            let (_, read) = name_reads::recording(|| kit_preview(&root, *game, path, extension, group));
+            loaded += 1;
+            for (field, option, found) in read {
+                if found {
+                    resolved.insert((field, option));
+                } else {
+                    unresolved
+                        .entry((field, option))
+                        .or_insert_with(|| format!("{game:?} {path}"));
+                }
+            }
+        }
+    }
+    if loaded == 0 {
+        eprintln!("skipping: no editing kit is set");
+        return;
+    }
+    let stale: Vec<String> = unresolved
+        .iter()
+        .filter(|(key, _)| !resolved.contains(*key))
+        .map(|((field, option), first)| format!("{field} / {option} (first in {first})"))
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "flag names no loaded object's field lists:\n{}",
+        stale.join("\n")
+    );
+}

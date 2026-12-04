@@ -36,7 +36,7 @@ pub(in crate::app::model_preview) fn settle_event_effects(
     set: &mut FunctionInputs,
 ) {
     for name in events {
-        if let Some(value) = set.get_mut(&(key, (*name).to_owned()))
+        if let Some(value) = set.get_mut(key, name)
             && *value == STARTING
         {
             *value = 1.0;
@@ -56,7 +56,7 @@ pub(in crate::app::model_preview) fn draw_event_effects(
 ) {
     for name in events {
         if play_row(ui, rows, ButtonIcon::Play, name, "Play this effect") {
-            set.insert((key, (*name).to_owned()), STARTING);
+            set.insert(key, *name, STARTING);
             // It has to be seen off for a frame before it can come on.
             ui.ctx().request_repaint();
         }
@@ -97,7 +97,7 @@ pub(in crate::app::model_preview) fn draw_function_controls(
         .min((row_width - LEAD_WIDTH - 130.0).max(40.0));
     for &name in names {
         let at_rest = functions.idle(name);
-        let mut value = set.get(&(key, name.to_owned())).copied().unwrap_or(at_rest);
+        let mut value = set.get(key, name).unwrap_or(at_rest);
         let row = rows.row(ui, |ui| {
             ui.add_enabled_ui(drawn(name), |ui| {
                 lead_cell(ui, |_| ());
@@ -107,15 +107,14 @@ pub(in crate::app::model_preview) fn draw_function_controls(
         });
         row.response.on_disabled_hover_text(UNREAD);
         if row.inner {
-            set.insert((key, name.to_owned()), value);
+            set.insert(key, name, value);
         }
     }
     for export in exports {
         let computed = values.get(export).copied().unwrap_or(0.0);
-        let held = (key, export.to_owned());
         rows.row(ui, |ui| {
             ui.add_enabled_ui(drawn(export), |ui| {
-                let mut scripted = set.contains_key(&held);
+                let mut scripted = set.contains(key, export);
                 // Set as a script would, its slider moves; otherwise it shows
                 // what the function makes.
                 let toggle = lead_cell(ui, |ui| {
@@ -124,13 +123,13 @@ pub(in crate::app::model_preview) fn draw_function_controls(
                 });
                 if toggle.changed() {
                     if scripted {
-                        set.insert(held.clone(), computed);
+                        set.insert(key, export, computed);
                     } else {
-                        set.remove(&held);
+                        set.remove(key, export);
                     }
                 }
                 name_cell(ui, export, name_width);
-                match set.get_mut(&held) {
+                match set.get_mut(key, export) {
                     Some(value) => {
                         value_slider(ui, value, true);
                     }

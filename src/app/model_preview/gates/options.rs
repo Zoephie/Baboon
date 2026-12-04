@@ -6,9 +6,13 @@ use super::*;
 /// What the code read an option as before reading it by name.
 #[derive(Clone, Copy, Debug)]
 enum Old {
-    /// `value & bit != 0`.
+    /// `value & bit != 0`, read from the field's raw value, so the by-name
+    /// read (the option at the named index) is a second path to the bit.
     Bit(i128),
-    /// `value == n`.
+    /// `value == n`. The engine's by-name enum read compares the same raw
+    /// value with the named option's index, so for these rows the gate
+    /// checks only that the name maps to `n` and that tags holding `n` keep
+    /// the name.
     Value(i128),
     /// A set option whose stored name starts with one of these, as
     /// `read_flag_names` and `starts_with` read it; an option the layout
@@ -26,13 +30,27 @@ struct OptionRow {
     path: &'static str,
     old: Old,
     name: &'static str,
-    /// A control, which must disagree, so the gate shows it can fail.
-    control: bool,
+    /// A control, which must fail in this way, so the gate shows that each
+    /// kind of failure can fire.
+    control: Option<Fails>,
     /// The option is the one after `name`, for one whose own name another
     /// option shares (`... forward/backward` after each kind of loop).
     after: bool,
     /// What older layouts label the option, tried after `name`.
     older: &'static [&'static str],
+}
+
+/// One way a row can fail the gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fails {
+    /// A tag reads one way by number and another by name.
+    Disagree,
+    /// A tag holds the bit, but the field's list has no option of the name.
+    Missing,
+    /// The name is another option than the row's number.
+    Elsewhere,
+    /// The path reaches no tag of the group.
+    NoTags,
 }
 
 impl OptionRow {
@@ -57,7 +75,7 @@ const fn row(
         path,
         old,
         name,
-        control: false,
+        control: None,
         after: false,
         older: &[],
     }
@@ -104,7 +122,7 @@ const H4: (&str, GameId) = ("BLAM_TEST_H4EK", GameId::Halo4);
 const OPTION_ROWS: &[OptionRow] = &[
     // A control: the wrong name for a bit.
     OptionRow {
-        control: true,
+        control: Some(Fails::Elsewhere),
         ..row(
             HCE.0,
             HCE.1,
@@ -112,6 +130,43 @@ const OPTION_ROWS: &[OptionRow] = &[
             "flags",
             Old::Bit(0x1),
             "dies at rest",
+        )
+    },
+    // A control: a name no layout lists, on a bit kit tags set.
+    OptionRow {
+        control: Some(Fails::Missing),
+        ..row(
+            HCE.0,
+            HCE.1,
+            "particle",
+            "flags",
+            Old::Bit(0x1),
+            "no option has this name",
+        )
+    },
+    // A control: a prefix that several set options share, against one of
+    // them by name.
+    OptionRow {
+        control: Some(Fails::Disagree),
+        ..row(
+            H3.0,
+            H3.1,
+            "particle",
+            "appearance flags",
+            Old::Prefix(&["random"]),
+            "random u mirror",
+        )
+    },
+    // A control: a path that reaches nothing.
+    OptionRow {
+        control: Some(Fails::NoTags),
+        ..row(
+            HCE.0,
+            HCE.1,
+            "particle",
+            "no field has this name",
+            Old::Bit(0x1),
+            "can animate backwards",
         )
     },
     // ce::effects
@@ -9496,11 +9551,25 @@ fn read_both(
                 Some(blam_tags::TagOptions::Flags(options)) => options,
                 _ => Vec::new(),
             };
+            // The bit as the raw value holds it; a field with no flags value
+            // falls back to the option list at the bit's index.
+            let raw_bit = |bit: i128| match field.value() {
+                Some(blam_tags::TagFieldData::ByteFlags { value, .. }) => {
+                    Some(i128::from(value) & bit != 0)
+                }
+                Some(blam_tags::TagFieldData::WordFlags { value, .. }) => {
+                    Some(i128::from(value) & bit != 0)
+                }
+                Some(blam_tags::TagFieldData::LongFlags { value, .. }) => {
+                    Some(i128::from(value) & bit != 0)
+                }
+                _ => None,
+            };
             let old = match row.old {
-                Old::Bit(bit) => {
+                Old::Bit(bit) => raw_bit(bit).unwrap_or_else(|| {
                     let index = bit.trailing_zeros() as usize;
                     options.get(index).is_some_and(|option| option.is_set)
-                }
+                }),
                 Old::Prefix(prefixes) => match field.value() {
                     Some(
                         blam_tags::TagFieldData::ByteFlags { names, .. }
@@ -9522,18 +9591,7 @@ fn read_both(
                 },
             };
             let held_raw = match row.old {
-                Old::Bit(bit) => match field.value() {
-                    Some(blam_tags::TagFieldData::ByteFlags { value, .. }) => {
-                        i128::from(value) & bit != 0
-                    }
-                    Some(blam_tags::TagFieldData::WordFlags { value, .. }) => {
-                        i128::from(value) & bit != 0
-                    }
-                    Some(blam_tags::TagFieldData::LongFlags { value, .. }) => {
-                        i128::from(value) & bit != 0
-                    }
-                    _ => true,
-                },
+                Old::Bit(bit) => raw_bit(bit).unwrap_or(true),
                 Old::Value(_) => old,
                 Old::Prefix(_) => false,
             };
@@ -9574,7 +9632,10 @@ fn read_both(
 
 /// G-opt: each option in [`OPTION_ROWS`] reads the same by name as by number
 /// over every tag of its group in its kit, and its name is in the list of
-/// every tag that holds its bit or value. Each control must disagree.
+/// every tag that holds its bit or value. For a bit, "by number" is the raw
+/// value; for an enum value, both reads come down to the raw value, so the
+/// gate checks the name's index and presence. Each control must fail in the
+/// way it names.
 #[test]
 fn gate_options() {
     use crate::core::source::read_tag_from_bytes;
@@ -9663,17 +9724,24 @@ fn gate_options() {
             );
             let first =
                 |list: &Vec<String>| list.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
-            if row.control {
-                if disagree.is_empty() && elsewhere.is_empty() {
+            // The same tests decide a row's failure and a control's, so a
+            // control shows the gate's own check can fire.
+            let fired = |fails: Fails| match fails {
+                Fails::Disagree => !disagree.is_empty(),
+                Fails::Missing => !missing.is_empty(),
+                Fails::Elsewhere => !elsewhere.is_empty(),
+                Fails::NoTags => *tags == 0,
+            };
+            if let Some(expected) = row.control {
+                if !fired(expected) {
                     failures.push(format!(
-                        "control {} {:?} never disagreed",
-                        row.name, row.old
+                        "control {} {} {:?}: never failed as {expected:?}",
+                        row.path, row.name, row.old
                     ));
                 }
-            } else if !disagree.is_empty()
-                || !missing.is_empty()
-                || !elsewhere.is_empty()
-                || *tags == 0
+            } else if [Fails::Disagree, Fails::Missing, Fails::Elsewhere, Fails::NoTags]
+                .into_iter()
+                .any(fired)
             {
                 failures.push(format!(
                     "{game:?} {extension} {} {:?} {:?}: {tags} tags; disagree {} ({}); missing {} ({}); resolves to {elsewhere:?}",

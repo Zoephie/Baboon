@@ -1,6 +1,6 @@
 //! A Halo 4 material resolved for draw, with the screen and hologram materials.
 
-use super::super::super::gen3::materials::gen3_image;
+use super::super::super::gen3::materials::read_gen3_bitmap;
 use super::super::super::materials::{SlotBitmap, cached_bitmap};
 use super::super::super::{
     MaterialTextures, ResolveCaches, TagFile, TagReader, TextureImage, TextureSlot,
@@ -85,7 +85,7 @@ fn screen_material(
             continue;
         }
         let Some((image, texels, mips)) =
-            gen3_image(reader, &texture.bitmap, 0, SamplerKind::Texture2D, caches)
+            read_gen3_bitmap(reader, &texture.bitmap, 0, SamplerKind::Texture2D)
         else {
             continue;
         };
@@ -342,7 +342,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                     _ => SamplerKind::Texture2D,
                 };
                 let Some((image, texels, mips)) =
-                    gen3_image(reader, &texture.bitmap, 0, kind, caches)
+                    read_gen3_bitmap(reader, &texture.bitmap, 0, kind)
                 else {
                     continue;
                 };
@@ -358,7 +358,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                         }
                         (0..count)
                             .filter_map(|at| {
-                                gen3_image(reader, &texture.bitmap, at as i16, kind, caches)
+                                read_gen3_bitmap(reader, &texture.bitmap, at as i16, kind)
                             })
                             .map(|(image, ..)| image)
                             .collect()
@@ -394,7 +394,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
             });
             if let (Some(path), Some(uniform)) = (camo_texture, camo_uniform)
                 && let Some((image, texels, mips)) =
-                    gen3_image(reader, &path, 0, SamplerKind::Texture2D, caches)
+                    read_gen3_bitmap(reader, &path, 0, SamplerKind::Texture2D)
             {
                 // Address 0 (wrap), filter 2 (bilinear).
                 let sampler = Sampler {

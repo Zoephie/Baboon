@@ -96,7 +96,8 @@ fn visible_instances(preview: &RenderModelPreview, state: &ModelPreviewState) ->
     let allowed = allowed.filter_map(|(region, selection)| {
         instances
             .masks
-            .get(&(region.clone(), selection.permutation.clone()))
+            .get(region.as_str())?
+            .get(selection.permutation.as_str())
     });
     chosen.copied().unwrap_or(0) & allowed.fold(0, |mask, permutation| mask | permutation)
 }
@@ -170,6 +171,28 @@ mod tests {
         assert_eq!(visible, [0, 1, 2], "nothing is known yet");
         without_shield_parts(&mut visible, &preview, Some(&textures));
         assert_eq!(visible, [0, 2]);
+    }
+
+    /// The instances drawn are those the variant's group chose and an
+    /// enabled region's selected permutation allows; a disabled region's or
+    /// an unselected permutation's mask allows none.
+    #[test]
+    fn the_selected_permutations_masks_allow_the_variants_instances() {
+        let mut preview = RenderModelPreview::default();
+        preview.instances.variants = vec![0b1111];
+        let masks = &mut preview.instances.masks;
+        masks.entry("hull".to_owned()).or_default().insert("base".to_owned(), 0b0011);
+        masks.entry("hull".to_owned()).or_default().insert("damaged".to_owned(), 0b0100);
+        masks.entry("gun".to_owned()).or_default().insert("base".to_owned(), 0b1000);
+        let mut state = ModelPreviewState { selected_variant: Some(0), ..Default::default() };
+        let select = |enabled: bool, permutation: &str| ModelRegionSelection { enabled, permutation: permutation.to_owned() };
+        state.region_selections.insert("hull".to_owned(), select(true, "base"));
+        state.region_selections.insert("gun".to_owned(), select(false, "base"));
+        assert_eq!(visible_instances(&preview, &state), 0b0011);
+        state.region_selections.insert("gun".to_owned(), select(true, "base"));
+        assert_eq!(visible_instances(&preview, &state), 0b1011);
+        state.region_selections.insert("hull".to_owned(), select(true, "missing"));
+        assert_eq!(visible_instances(&preview, &state), 0b1000);
     }
 
     #[test]

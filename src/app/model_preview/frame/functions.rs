@@ -40,10 +40,18 @@ pub(in crate::app::model_preview) const SLIDER_SOURCES: [SliderSource; 20] = [
 
 /// The names the shaders, lights and effects of `object` read, besides what
 /// its functions import: 0 for the opened object, or an attached one's owner.
+/// Found once for the preview and its textures, which they depend on alone:
+/// every paint asks for them, and finding them walks every feature.
 pub(in crate::app::model_preview) fn shader_input_names(
     data: &ModelPreviewData,
     object: u8,
-) -> Vec<String> {
+) -> std::sync::Arc<[String]> {
+    data.shader_inputs
+        .get_or_find(data, object, || find_shader_input_names(data, object).into())
+}
+
+/// [`shader_input_names`], found afresh.
+fn find_shader_input_names(data: &ModelPreviewData, object: u8) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let textures = data.textures.iter().flat_map(|textures| textures.iter());
     let owned: Vec<&MaterialTextures> = data
@@ -111,12 +119,13 @@ pub(in crate::app::model_preview) fn shader_input_names(
         .into_iter()
         .chain((gen3_shield || overshield).then_some(gen3::pipeline::OVERSHIELD));
     let sourced = sourced.iter().map(String::as_str);
+    let mut seen = std::collections::HashSet::new();
     for name in passes
         .flat_map(|pass| pass.function_inputs())
         .chain(sourced)
         .chain(gate)
     {
-        if !names.iter().any(|known| known == name) {
+        if seen.insert(name) {
             names.push(name.to_owned());
         }
     }
@@ -183,15 +192,16 @@ pub(in crate::app::model_preview) fn function_values_for(
         .then(|| object_function_values(data, set, time))
 }
 
-/// Whether anything on the object changes with time alone.
+/// Whether anything on the object changes with time alone. `functions_move`
+/// is [`object_functions_move`]'s answer, found before any forced value went
+/// into `function_values`.
 pub(in crate::app::model_preview) fn object_moves(
     data: &ModelPreviewData,
-    set: &super::super::functions::FunctionInputs,
-    time: f32,
+    functions_move: bool,
     function_values: Option<&super::super::functions::FunctionValues>,
 ) -> bool {
     own_state_moves(data, function_values)
-        || object_functions_move(data, set, time)
+        || functions_move
         || data.preview.any_feature(|list| list.moves())
         || data
             .textures
@@ -220,19 +230,22 @@ pub(in crate::app::model_preview) fn has_effects(preview: &RenderModelPreview) -
     preview.any_feature(|list| !list.is_empty())
 }
 
-fn object_functions_move(
+/// Whether the opened object's functions or a held weapon's run on by
+/// themselves, read from the values the frame already made: `values` from
+/// [`function_values_for`] (always made where the object has functions) and
+/// `held` from [`attached_values`].
+pub(in crate::app::model_preview) fn object_functions_move(
     data: &ModelPreviewData,
-    set: &super::super::functions::FunctionInputs,
-    time: f32,
+    values: Option<&super::super::functions::FunctionValues>,
+    held: &[(u8, super::super::functions::FunctionValues)],
 ) -> bool {
-    let held = attached_values(data, time);
     let held_move = data
         .attached
         .iter()
-        .zip(&held)
+        .zip(held)
         .any(|(attached, (_, values))| attached.functions.move_at_rest(values));
     held_move
         || data.object_functions.as_ref().is_some_and(|functions| {
-            functions.move_at_rest(&object_function_values(data, set, time))
+            values.is_some_and(|values| functions.move_at_rest(values))
         })
 }

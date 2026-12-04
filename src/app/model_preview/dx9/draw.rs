@@ -29,11 +29,14 @@ use std::rc::Rc;
 /// the pass targets, the frame copy, the gel, bloom and the self shadow. The
 /// core owns it, not a `Dx9Pipeline`, because Halo 3's shadow draws through it.
 pub(in crate::app::model_preview) struct Dx9Gl {
-    /// Linked pass programs. An error records a failure, so it is not
-    /// retried every frame and the material keeps drawing as it did, and the
-    /// panel can say why.
+    /// Linked pass programs, by vertex stage and then by fragment source. An
+    /// error records a failure, so it is not retried every frame and the
+    /// material keeps drawing as it did, and the panel can say why. Keyed in
+    /// two levels so a lookup borrows the pass's fragment rather than copying
+    /// several kilobytes of GLSL into a key, as it runs per pass per batch
+    /// per layer every frame.
     pub(in crate::app::model_preview) pass_programs:
-        HashMap<(Dx9VertexStage, String), Result<Rc<Linked>, String>>,
+        HashMap<Dx9VertexStage, HashMap<String, Result<Rc<Linked>, String>>>,
     pub(in crate::app::model_preview) normalization_cube: Option<glow::NativeTexture>,
     pub(in crate::app::model_preview) texaccum_target: Option<SceneTarget>,
     pub(in crate::app::model_preview) frame_copy: Option<SceneTarget>,
@@ -267,6 +270,16 @@ pub(in crate::app::model_preview) unsafe fn upload_normalization_cube(
     }
 }
 
+impl Dx9Gl {
+    /// `pass`'s program as linking left it, if it has been linked.
+    pub(in crate::app::model_preview) fn pass_program(
+        &self,
+        pass: &Dx9DrawPass,
+    ) -> Option<&Result<Rc<Linked>, String>> {
+        self.pass_programs.get(&pass.stage)?.get(pass.fragment.as_str())
+    }
+}
+
 impl RenderCore {
     fn dx9_passes_of(frame: &ModelGpuFrame, material: usize, layer: Dx9Layer) -> &[Dx9DrawPass] {
         frame
@@ -285,14 +298,15 @@ impl RenderCore {
                 .any(|material| self.dx9_material_ready(frame, material, Dx9Layer::ActiveCamo))
     }
 
-    /// Whether a material's passes stand in for the slots: with game shaders
-    /// on alone, as the passes are the game's shaders. Transparent ones then
-    /// do, and a template with a lightmap layer needs that layer to have
-    /// prepared.
-    pub(in crate::app::model_preview) fn dx9_replaces_slots(
+
+    /// Whether this material's dx9 passes replace the preview's slots, with whether the model is camouflaged worked out
+    /// once by the caller: that walks every material, so a draw that asks
+    /// for each batch takes it once a frame.
+    pub(in crate::app::model_preview) fn dx9_replaces_slots_when(
         &self,
         frame: &ModelGpuFrame,
         material: usize,
+        camouflaged: bool,
     ) -> bool {
         if !frame.game_shaders {
             return false;
@@ -300,7 +314,7 @@ impl RenderCore {
         if self.dx9_material_ready(frame, material, Dx9Layer::Transparent) {
             return true;
         }
-        if self.dx9_camo_on(frame) {
+        if camouflaged {
             return self.dx9_material_ready(frame, material, Dx9Layer::ActiveCamo);
         }
         let lightmap = frame.dx9_lightmap_layer();
@@ -324,12 +338,9 @@ impl RenderCore {
             && !passes.is_empty()
             && (layer != Dx9Layer::Prt
                 || (frame.prt && has_vertex_stream(&frame.preview, VertexStreamKind::Dx9Prt)))
-            && passes.iter().all(|pass| {
-                self.dx9
-                    .pass_programs
-                    .get(&(pass.stage, pass.fragment.clone()))
-                    .is_some_and(Result::is_ok)
-            })
+            && passes
+                .iter()
+                .all(|pass| self.dx9.pass_program(pass).is_some_and(Result::is_ok))
     }
 
     /// Link the dx9 pass programs the frame's materials name: Halo 2's and
@@ -349,8 +360,7 @@ impl RenderCore {
             .iter()
             .flat_map(|material| material.dx9_layers.iter().flatten());
         for pass in passes {
-            let key = (pass.stage, pass.fragment.clone());
-            if !self.dx9.pass_programs.contains_key(&key) {
+            if self.dx9.pass_program(pass).is_none() {
                 // A stage translated from its tag's source carries it whole.
                 let vertex = match &pass.vertex_source {
                     Some(source) => source.to_string(),
@@ -361,9 +371,13 @@ impl RenderCore {
                 let program = linked
                     .map(|program| Rc::new(Linked::new(program)))
                     .inspect_err(|error| eprintln!("model preview: {error}"));
-                self.dx9.pass_programs.insert(key.clone(), program);
+                self.dx9
+                    .pass_programs
+                    .entry(pass.stage)
+                    .or_default()
+                    .insert(pass.fragment.clone(), program);
             }
-            if let Some(Err(error)) = self.dx9.pass_programs.get(&key) {
+            if let Some(Err(error)) = self.dx9.pass_program(pass) {
                 let note = format!("a pass did not link: {error}");
                 self.note(note);
             }
@@ -515,7 +529,8 @@ impl RenderCore {
             };
             let material = batch.material_index as usize;
             if !self.dx9_material_ready(frame, material, layer)
-                || (layer != Dx9Layer::Transparent && !self.passes_replace_slots(frame, material))
+                || (layer != Dx9Layer::Transparent
+                    && !self.passes_replace_slots_when(frame, material, camouflaged))
             {
                 continue;
             }
@@ -540,8 +555,7 @@ impl RenderCore {
                 {
                     continue;
                 }
-                let key = (pass.stage, pass.fragment.clone());
-                let Some(Ok(program)) = self.dx9.pass_programs.get(&key).cloned() else {
+                let Some(Ok(program)) = self.dx9.pass_program(pass).cloned() else {
                     continue;
                 };
                 drew = true;
@@ -841,6 +855,36 @@ mod tests {
     use super::super::super::dx9::passes::{Dx9Blend, Dx9Depth};
     use super::super::super::gl::pass_state::StateCall;
     use super::*;
+
+    /// A pass finds the program linked for its own stage and fragment, and
+    /// not one linked for the same fragment on another stage.
+    #[test]
+    fn a_pass_finds_the_program_of_its_stage_and_fragment() {
+        let depth = Dx9Depth {
+            compare: Some(Dx9Compare::LessOrEqual),
+            write: false,
+        };
+        let mut dx9 = Dx9Gl {
+            pass_programs: HashMap::new(),
+            normalization_cube: None,
+            texaccum_target: None,
+            frame_copy: None,
+            gel_now: None,
+            shadow_map: None,
+            shadow: None,
+        };
+        let pass = Dx9DrawPass::new(Dx9VertexStage::CeMeter, "void main() {}".to_owned(), depth);
+        assert!(dx9.pass_program(&pass).is_none(), "nothing is linked yet");
+        dx9.pass_programs
+            .entry(Dx9VertexStage::CeMeter)
+            .or_default()
+            .insert(pass.fragment.clone(), Err("did not link".to_owned()));
+        assert!(matches!(dx9.pass_program(&pass), Some(Err(error)) if error == "did not link"));
+        let other_stage = Dx9DrawPass::new(Dx9VertexStage::Default, pass.fragment.clone(), depth);
+        assert!(dx9.pass_program(&other_stage).is_none());
+        let other_fragment = Dx9DrawPass::new(Dx9VertexStage::CeMeter, String::new(), depth);
+        assert!(dx9.pass_program(&other_fragment).is_none());
+    }
 
     /// A blended, biased, front-culled pass sets its state in the order the
     /// game's does, with the blend constant's ARGB read as RGBA; a pass that

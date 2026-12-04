@@ -13,6 +13,36 @@ unsafe extern "C" {
     ) -> i32;
     fn CGLCreateContext(format: *mut c_void, share: *mut c_void, context: *mut *mut c_void) -> i32;
     fn CGLSetCurrentContext(context: *mut c_void) -> i32;
+    fn CGLGetCurrentContext() -> *mut c_void;
+    fn CGLDestroyContext(context: *mut c_void) -> i32;
+}
+
+/// The CGL contexts made on one thread. A `glow::Context` is only the entry
+/// points and cannot free the context it was loaded in, so the contexts are
+/// destroyed, with every GL object in them, when the thread that made them
+/// (a test's) ends, rather than kept for the life of the test process.
+struct MadeContexts(Vec<*mut c_void>);
+
+impl Drop for MadeContexts {
+    fn drop(&mut self) {
+        unsafe {
+            CGLSetCurrentContext(std::ptr::null_mut());
+            for context in self.0.drain(..) {
+                CGLDestroyContext(context);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static MADE: std::cell::RefCell<MadeContexts> =
+        const { std::cell::RefCell::new(MadeContexts(Vec::new())) };
+}
+
+/// How many CGL contexts this thread has made and not yet destroyed.
+#[cfg(test)]
+fn live_contexts() -> usize {
+    MADE.with(|made| made.borrow().0.len())
 }
 
 unsafe extern "C" {
@@ -45,6 +75,7 @@ fn headless_gl_loading(recording: bool) -> glow::Context {
             0
         );
         assert_eq!(CGLSetCurrentContext(context), 0);
+        MADE.with(|made| made.borrow_mut().0.push(context));
         glow::Context::from_loader_function(|name| {
             if recording && let Some(shim) = gl_log::checked_shim(name) {
                 return shim;
@@ -328,6 +359,26 @@ mod gl_log {
 mod tests {
     use super::*;
     use glow::HasContext as _;
+
+    /// Each context a thread makes is destroyed when the thread ends, and
+    /// none is current after.
+    #[test]
+    fn dropping_a_threads_contexts_destroys_them_and_leaves_none_current() {
+        let (made, current_after) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let _first = headless_gl();
+                    let _second = headless_gl();
+                    let made = live_contexts();
+                    MADE.with(|made| drop(std::mem::replace(&mut *made.borrow_mut(), MadeContexts(Vec::new()))));
+                    (made, unsafe { CGLGetCurrentContext() }.is_null())
+                })
+                .join()
+                .expect("the thread ran")
+        });
+        assert_eq!(made, 2);
+        assert!(current_after, "a destroyed context is left current");
+    }
 
     /// A draw that samples the texture its framebuffer draws into is a
     /// feedback loop, and the recording context names it; sampling another

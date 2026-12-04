@@ -16,6 +16,31 @@ use super::overlays::{Overlay, hlmt_collision_overlay, hlmt_physics_overlay};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+/// A preview with its collision and physics overlays merged in, by the
+/// worker that built them, and the preview it merged them into.
+pub(in crate::app) struct MergedOverlays {
+    pub(in crate::app) base: Arc<RenderModelPreview>,
+    pub(in crate::app) merged: Arc<RenderModelPreview>,
+}
+
+/// `preview` with `collision` and `physics` appended, and the physics model's
+/// joint limits: what both the worker and the UI's fallback merge.
+fn merge_overlays(
+    preview: &RenderModelPreview,
+    collision: Option<&RenderModelPreview>,
+    physics: Option<&RenderModelPreview>,
+) -> RenderModelPreview {
+    let mut merged = preview.clone();
+    if let Some(overlay) = collision {
+        merge_preview_append(&mut merged, overlay);
+    }
+    if let Some(overlay) = physics {
+        merge_preview_append(&mut merged, overlay);
+        merged.joint_limits = overlay.joint_limits.clone();
+    }
+    merged
+}
+
 impl Baboon {
     /// Start building a loaded `.model` preview's collision/physics overlays
     /// on a worker, once per load.
@@ -45,6 +70,9 @@ impl Baboon {
             return false;
         };
         let geometry_id = data.geometry_id;
+        // Merged on the worker: a deep copy of a big model is a hitch on the
+        // UI thread, which then only swaps the result in.
+        let base = Arc::clone(&data.preview);
         let Some(entry) = kit.entry_for_key(key).cloned() else {
             return false;
         };
@@ -110,13 +138,19 @@ impl Baboon {
                     })
                 };
                 let (collision, physics) = (kept(collision), kept(physics));
+                let merged = (collision.is_some() || physics.is_some()).then(|| {
+                    let merged = merge_overlays(&base, collision.as_ref(), physics.as_ref());
+                    MergedOverlays { base, merged: Arc::new(merged) }
+                });
                 WorkerMessage::ModelOverlaysBuilt {
                     stamp,
                     key,
                     geometry_id,
-                    collision,
-                    physics,
+                    // Merged already; the parts would only be carried along.
+                    collision: None,
+                    physics: None,
                     notes,
+                    merged,
                 }
             },
             move |_| WorkerMessage::ModelOverlaysBuilt {
@@ -126,6 +160,7 @@ impl Baboon {
                 collision: None,
                 physics: None,
                 notes: vec!["the collision and physics overlays: the builder crashed".to_owned()],
+                merged: None,
             },
         );
         true
@@ -262,6 +297,7 @@ impl Baboon {
         collision: Option<RenderModelPreview>,
         physics: Option<RenderModelPreview>,
         notes: Vec<String>,
+        merged: Option<MergedOverlays>,
     ) -> bool {
         let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
             return true;
@@ -300,20 +336,20 @@ impl Baboon {
             if state.overlays_loaded {
                 return true;
             }
+            // The worker merged into the preview shown when it started; one
+            // replaced since (same load, new geometry) would lose what replaced
+            // it, so the overlays are asked for again instead.
+            if merged.as_ref().is_some_and(|merged| !Arc::ptr_eq(&merged.base, &data.preview)) {
+                return true;
+            }
             state.overlays_loaded = true;
             data.notes.extend(notes);
-            if collision.is_none() && physics.is_none() {
-                return false;
-            }
-            let mut merged = (*data.preview).clone();
-            if let Some(overlay) = &collision {
-                merge_preview_append(&mut merged, overlay);
-            }
-            if let Some(overlay) = &physics {
-                merge_preview_append(&mut merged, overlay);
-                merged.joint_limits = overlay.joint_limits.clone();
-            }
-            data.preview = Arc::new(merged);
+            let merged = match merged {
+                Some(merged) => merged.merged,
+                None if collision.is_none() && physics.is_none() => return false,
+                None => Arc::new(merge_overlays(&data.preview, collision.as_ref(), physics.as_ref())),
+            };
+            data.preview = merged;
             data.mesh_id = NEXT_MODEL_GEOMETRY_ID.fetch_add(1, Ordering::Relaxed);
         }
         // The layer filter also consults region selection, so collision-only
@@ -647,13 +683,7 @@ impl Baboon {
                     .carry_function_inputs(geometry_id, data.geometry_id);
                 // Halo 2's, by name. A name only the old weapon had is
                 // carried too, and reads nothing.
-                let carried: Vec<_> = state
-                    .function_inputs
-                    .iter()
-                    .filter(|((id, _), _)| *id == geometry_id)
-                    .map(|((_, name), value)| ((data.geometry_id, name.clone()), *value))
-                    .collect();
-                state.function_inputs.extend(carried);
+                state.function_inputs.carry(geometry_id, data.geometry_id);
             }
             // Halo CE's: the picks its markers were found under, so the
             // panel shows what was loaded and asks for no load again.
@@ -926,7 +956,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        app.handle_model_overlays_built(stamp, key.clone(), current.wrapping_add(1_000_000), Some(overlay()), None, Vec::new());
+        app.handle_model_overlays_built(stamp, key.clone(), current.wrapping_add(1_000_000), Some(overlay()), None, Vec::new(), None);
         let state = &app.views[id].caches.model_previews[&key];
         assert_eq!(state.overlays_pending, Some(current), "the old reply leaves the new request");
         let batches = |app: &Baboon| {
@@ -935,9 +965,55 @@ mod tests {
             data.preview.batches.len()
         };
         let before = batches(&app);
-        app.handle_model_overlays_built(stamp, key.clone(), current, Some(overlay()), None, Vec::new());
+        app.handle_model_overlays_built(stamp, key.clone(), current, Some(overlay()), None, Vec::new(), None);
         assert_eq!(batches(&app), before + 1);
-        app.handle_model_overlays_built(stamp, key.clone(), current, Some(overlay()), None, Vec::new());
+        app.handle_model_overlays_built(stamp, key.clone(), current, Some(overlay()), None, Vec::new(), None);
         assert_eq!(batches(&app), before + 1, "merged once");
+    }
+
+    /// The worker's merged preview is swapped in, not merged again on the UI
+    /// thread, while the preview it merged into is still the one shown; one
+    /// replaced since is left alone and the overlays are asked for again.
+    #[test]
+    fn a_worker_merged_preview_is_swapped_in_only_over_the_preview_it_merged_into() {
+        let kit = crate::app::loose_fixture::LooseKit::new("overlay_merged", "halo3_mcc");
+        let mut app = crate::app::loose_fixture::app();
+        kit.install(&mut app);
+        let key = "objects\\crate.model".to_owned();
+        let active = app.model.active;
+        let (id, stamp) = {
+            let kit = &app.model.kits[active];
+            (kit.id, KitStamp { kit: kit.id, generation: kit.generation })
+        };
+        let state = ModelPreviewState::loaded_empty_for_test(&key);
+        let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+        let (current, shown) = (data.geometry_id, Arc::clone(&data.preview));
+        app.views[id].caches.model_previews.insert(key.clone(), state);
+        let overlay = RenderModelPreview {
+            vertices: vec![Default::default(); 3],
+            indices: vec![0, 1, 2],
+            batches: vec![RenderModelPreviewBatch {
+                layer: ModelPreviewLayer::Collision,
+                index_count: 3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let merged = Arc::new(merge_overlays(&shown, Some(&overlay), None));
+        // Built against a preview that has since been replaced: left alone.
+        let elsewhere = Arc::new((*shown).clone());
+        let stale = MergedOverlays { base: elsewhere, merged: Arc::clone(&merged) };
+        app.handle_model_overlays_built(stamp, key.clone(), current, None, None, Vec::new(), Some(stale));
+        let state = &app.views[id].caches.model_previews[&key];
+        let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+        assert!(Arc::ptr_eq(&data.preview, &shown), "merged over a preview it was not built from");
+        assert!(!state.overlays_loaded, "the overlays would never be asked for again");
+        // Built against the preview shown: swapped in as it came.
+        let fresh = MergedOverlays { base: shown, merged: Arc::clone(&merged) };
+        app.handle_model_overlays_built(stamp, key.clone(), current, None, None, Vec::new(), Some(fresh));
+        let state = &app.views[id].caches.model_previews[&key];
+        let Some(Ok(data)) = state.data.as_ref() else { unreachable!() };
+        assert!(Arc::ptr_eq(&data.preview, &merged), "the worker's merge was not swapped in");
+        assert!(state.overlays_loaded);
     }
 }

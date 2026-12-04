@@ -41,10 +41,11 @@ pub(in crate::app::model_preview) struct H2Bloom {
 }
 
 impl H2Bloom {
+    /// The bloom's program and vertex array, or why they could not be made.
     pub(in crate::app::model_preview) unsafe fn new(
         gl: &glow::Context,
         version: &str,
-    ) -> Option<Self> {
+    ) -> Result<Self, String> {
         unsafe {
             let (vertex, fragment) = (format!("{version}{VERTEX}"), format!("{version}{FRAGMENT}"));
             let stages = [
@@ -52,10 +53,15 @@ impl H2Bloom {
                 (glow::FRAGMENT_SHADER, fragment.as_str()),
             ];
             let program = super::super::gl::link::link(gl, &stages, &[])
-                .map_err(|error| eprintln!("model preview: bloom: {error}"))
-                .ok()?;
-            let vertex_array = gl.create_vertex_array().ok()?;
-            Some(Self {
+                .map_err(|error| format!("the bloom did not link: {error}"))?;
+            let vertex_array = match gl.create_vertex_array() {
+                Ok(vertex_array) => vertex_array,
+                Err(error) => {
+                    gl.delete_program(program);
+                    return Err(format!("the bloom has no vertex array: {error}"));
+                }
+            };
+            Ok(Self {
                 program,
                 vertex_array,
                 surfaces: None,
@@ -178,7 +184,10 @@ fn after_bloom_state(show_backfaces: bool) -> PassState {
 /// bloom layer written to the frame's alpha, and the glow added from it.
 pub(in crate::app::model_preview) unsafe fn draw_h2_bloom(
     core: &mut RenderCore,
-    made: &mut Option<Option<H2Bloom>>,
+    // Made on first use and kept, a failure too: it is not retried every
+    // frame, and its reason goes into the frame's notes each frame, so the
+    // panel says why the frame has no bloom.
+    made: &mut Option<Result<H2Bloom, String>>,
     gl: &glow::Context,
     frame: &ModelGpuFrame,
     slot: usize,
@@ -223,8 +232,11 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_bloom(
                 &H2Binds,
             );
         }
-        if let Some(bloom) = made.get_or_insert_with(|| H2Bloom::new(gl, PASS_GLSL_VERSION)) {
-            bloom.apply(gl, framebuffer, color, size, frame.show_backfaces, core.held_bloom, core.bloom_window);
+        match made.get_or_insert_with(|| H2Bloom::new(gl, PASS_GLSL_VERSION)) {
+            Ok(bloom) => {
+                bloom.apply(gl, framebuffer, color, size, frame.show_backfaces, core.held_bloom, core.bloom_window);
+            }
+            Err(error) => core.note(error.clone()),
         }
     }
 }

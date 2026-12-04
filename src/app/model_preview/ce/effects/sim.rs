@@ -106,6 +106,43 @@ pub(crate) struct CeParticleField {
     system_random: Option<CeRandom>,
 }
 
+/// The object's effects followed by those particles and plays have made,
+/// read in place: one index runs across both, as the effect numbers that
+/// particles, lights and systems carry do. Reading through this instead of a
+/// joined copy keeps each frame step from cloning every effect's locations.
+#[derive(Debug)]
+pub(super) struct Chained<'a, T> {
+    own: &'a [T],
+    spawned: &'a [T],
+}
+
+impl<T> Clone for Chained<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Chained<'_, T> {}
+
+impl<'a, T> Chained<'a, T> {
+    pub(super) fn new(own: &'a [T], spawned: &'a [T]) -> Self {
+        Self { own, spawned }
+    }
+
+    pub(super) fn get(self, index: usize) -> Option<&'a T> {
+        match self.own.get(index) {
+            Some(item) => Some(item),
+            None => self.spawned.get(index - self.own.len()),
+        }
+    }
+
+    pub(super) fn iter(self) -> impl Iterator<Item = &'a T> {
+        self.own.iter().chain(self.spawned)
+    }
+}
+
+type EffectList<'a> = Chained<'a, CeEffectAt>;
+
 /// What an attached effect reads of its object.
 pub(crate) struct CeObjectInputs {
     pub(crate) outputs: [f32; 4],
@@ -210,19 +247,24 @@ impl CeParticleField {
         let mut random = self.random.take().unwrap_or(CeRandom(1));
         self.play_events(effects, plays, &mut random);
         for dt in frame_steps(now, time) {
-            let effects: Vec<CeEffectAt> = effects.iter().chain(&self.spawned).cloned().collect();
+            // The spawned effects are lent out for the step, so the step can
+            // read them while it changes the particles and running effects.
+            let spawned = std::mem::take(&mut self.spawned);
+            let list = EffectList::new(effects, &spawned);
             let ticks = self.owed.run(dt);
             for _ in 0..ticks {
-                self.tick_effects(&effects, &inputs, bones, ground, others, &mut random);
+                self.tick_effects(list, &inputs, bones, ground, others, &mut random);
             }
-            self.frame_parts(
-                &effects,
+            let made = self.frame_parts(
+                list,
                 ground,
                 dt,
                 ticks as f32 * STEP,
                 others,
                 &mut random,
             );
+            self.spawned = spawned;
+            self.adopt_spawned(made, &mut random);
             self.forget_spawned(own);
         }
         self.time = Some(time);
@@ -281,7 +323,7 @@ impl CeParticleField {
     /// lights past their duration let go.
     fn tick_effects(
         &mut self,
-        effects: &[CeEffectAt],
+        effects: EffectList<'_>,
         inputs: &impl Fn(u8) -> CeObjectInputs,
         bones: Option<&[[f32; 4]]>,
         ground: f32,
@@ -326,15 +368,16 @@ impl CeParticleField {
     /// `particle_systems_update` by the frame, then, only when ticks ran,
     /// `particles_update` by them, with the effects what they hit and died
     /// of make. A particle that steps a frame per update steps one per tick.
+    /// Returns the effects particles made, for [`Self::adopt_spawned`].
     fn frame_parts(
         &mut self,
-        effects: &[CeEffectAt],
+        effects: EffectList<'_>,
         ground: f32,
         dt: f32,
         ticked: f32,
         others: usize,
         random: &mut CeRandom,
-    ) {
+    ) -> Vec<CeEffectAt> {
         let mut system_room =
             MOST_SYSTEM_PARTICLES.saturating_sub(self.system_particle_count() + others);
         // Those with no type in a state go.
@@ -350,15 +393,18 @@ impl CeParticleField {
                 })
         });
         // `game_frame` runs `particles_update` only when ticks have.
-        if ticked <= 0.0 {
-            return;
-        }
         let mut made: Vec<CeEffectAt> = Vec::new();
+        if ticked <= 0.0 {
+            return made;
+        }
         self.particles.retain_mut(|particle| {
             if particle.undrawn > MOST_UNDRAWN_FRAMES {
                 return false;
             }
-            let def = &effects[particle.effect].def.particles[particle.def];
+            let Some(effect) = effects.get(particle.effect) else {
+                return false;
+            };
+            let def = &effect.def.particles[particle.def];
             let (fate, collided) = update_particle(particle, def, random, ground, ticked);
             // `particle_effect_new` for what it hit, then what it died of.
             if let (Some(scale), Some(effect)) = (collided, &def.collision_effect) {
@@ -369,6 +415,12 @@ impl CeParticleField {
             }
             fate == Fate::Alive
         });
+        made
+    }
+
+    /// Starts the effects a frame's particles made, after those already
+    /// spawned, up to the cap.
+    fn adopt_spawned(&mut self, made: Vec<CeEffectAt>, random: &mut CeRandom) {
         for effect in made {
             if self.spawned.len() >= MOST_SPAWNED {
                 break;
@@ -442,7 +494,7 @@ impl CeParticleField {
         view: &ViewFrame,
         pixel: impl Fn([f32; 3]) -> f32,
     ) -> Vec<(usize, usize, CePctlQuad)> {
-        let effects = self.all(effects);
+        let effects = EffectList::new(effects, &self.spawned);
         let mut quads = Vec::new();
         let time = self.tick as f32 * STEP;
         let random = self
@@ -465,15 +517,10 @@ impl CeParticleField {
         quads
     }
 
-    /// The object's effects, then those particles have made.
-    fn all(&self, effects: &[CeEffectAt]) -> Vec<CeEffectAt> {
-        effects.iter().chain(&self.spawned).cloned().collect()
-    }
-
     /// The lights effects' parts have made, as `lights_preprocess_scene`
     /// has them now, with the effect and light each came from.
     pub(crate) fn lights(&self, effects: &[CeEffectAt]) -> Vec<(usize, usize, CeLight)> {
-        let effects = self.all(effects);
+        let effects = EffectList::new(effects, &self.spawned);
         self.lights
             .iter()
             .filter_map(|light| {
@@ -502,7 +549,7 @@ impl CeParticleField {
         view: &ViewFrame,
         pixels: impl Fn([f32; 3], f32) -> f32,
     ) -> Vec<CeParticleQuad> {
-        let effects = self.all(effects);
+        let effects = EffectList::new(effects, &self.spawned);
         let mut quads = Vec::new();
         // `render_particles` gives a particle's shader the average radius of
         // its kind drawn with it: sum and count, by effect and kind.

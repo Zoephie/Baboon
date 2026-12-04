@@ -38,7 +38,8 @@ pub(in crate::app::model_preview) struct Gen3State {
     /// The programs by their stages' source: every resolve makes its passes
     /// anew, so a model opened again, or another with the same shaders,
     /// links none again.
-    pub(in crate::app::model_preview) linked: HashMap<(String, String), LinkedPass>,
+    pub(in crate::app::model_preview) linked:
+        super::pipeline::LinkedCache<super::super::gen3::pipeline::Gen3Program>,
     /// The light drawing now, which a game's dynamic lights set for each.
     pub(in crate::app::model_preview) light: Option<PassLight>,
     /// Whether this frame's particles drew any distortion to apply.
@@ -74,6 +75,8 @@ pub(in crate::app::model_preview) struct Gen3State {
     pub(in crate::app::model_preview) shadow_view_projection: Option<[f32; 16]>,
     /// What the game sets in its passes that the shared binder does not.
     pub(in crate::app::model_preview) hooks: Box<dyn super::pipeline::Gen3PassHooks>,
+    /// Each blended batch's middle, which it sorts by.
+    pub(in crate::app::model_preview) centroids: super::pipeline::BatchCentroids,
 }
 
 impl Default for Gen3State {
@@ -97,6 +100,7 @@ impl Default for Gen3State {
             sprite_queue: Default::default(),
             shadow_view_projection: Default::default(),
             hooks: Box::new(super::pipeline::NoPassHooks),
+            centroids: Default::default(),
         }
     }
 }

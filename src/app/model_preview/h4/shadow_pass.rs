@@ -132,16 +132,16 @@ impl H4Game {
             return None;
         }
         unsafe {
-            let stale = self.shadow.as_ref().is_some_and(|targets| {
+            let stale = self.pane.shadow.as_ref().is_some_and(|targets| {
                 targets.map_size != camera.pixels || targets.mask_size != size
             });
-            if stale && let Some(old) = self.shadow.take() {
+            if stale && let Some(old) = self.pane.shadow.take() {
                 old.delete(gl);
             }
-            if self.shadow.is_none() {
-                self.shadow = H4ShadowTargets::new(gl, camera.pixels, size);
+            if self.pane.shadow.is_none() {
+                self.pane.shadow = H4ShadowTargets::new(gl, camera.pixels, size);
             }
-            let targets = self.shadow.as_ref()?;
+            let targets = self.pane.shadow.as_ref()?;
             let (depth, depth_framebuffer, blurs, mask, mask_framebuffer) = (
                 targets.depth,
                 targets.depth_framebuffer,

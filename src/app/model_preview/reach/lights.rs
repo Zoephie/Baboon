@@ -286,9 +286,12 @@ impl ReachLight {
         let mut tint = [1.0; 3];
         if let Some(channel) = self.change_color {
             tint = change_colors.get(channel).copied().unwrap_or([1.0; 3]);
-            if !self.scale_by.is_empty() {
-                intensity *= scale;
-            }
+        }
+        // `light_update_state` scales the intensity of every light on a live
+        // object by its attachment's scale, whether or not it takes a change
+        // colour; the tint is a separate step before it.
+        if !self.scale_by.is_empty() {
+            intensity *= scale;
         }
         let color = [
             color.red * tint[0],
@@ -567,6 +570,69 @@ mod tests {
             cheap: false,
             near_fading: 0.0,
         }
+    }
+
+    /// A constant white colour and a constant intensity of 1.
+    fn white_light_tag() -> ReachLightTag {
+        let mut white = [0u8; 32];
+        white[0] = 1; // Constant, unranged, scalar graph: colour stop 0.
+        white[4..8].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        let mut one = [0u8; 32];
+        one[0] = 1;
+        one[4..8].copy_from_slice(&1.0f32.to_le_bytes());
+        one[8..12].copy_from_slice(&1.0f32.to_le_bytes());
+        let named = |bytes: &[u8; 32]| NamedFunction {
+            input: String::new(),
+            range: String::new(),
+            function: Arc::new(TagFunction::parse(bytes).unwrap()),
+        };
+        ReachLightTag {
+            method: ReachLightMethod::Inline,
+            first_person_only: false,
+            specular: false,
+            frustum: false,
+            end: 5.0,
+            start: 1.0,
+            near_width: 0.0,
+            height_scale: 1.0,
+            field_of_view: 0.0,
+            hotspot: 0.0,
+            falloff_speed: 5.0,
+            near_fading: 0.0,
+            color: named(&white),
+            intensity: named(&one),
+            intensity_scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_scaled_light_without_a_change_colour_still_takes_its_scale() {
+        let light = ReachLight {
+            object: 0,
+            node: 0,
+            position: [0.0; 3],
+            forward: [1.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            only_under: None,
+            scale_by: "power".to_owned(),
+            force_on: false,
+            change_color: None,
+            tag: Arc::new(white_light_tag()),
+        };
+        let mut values = FunctionValues::default();
+        values.insert("power".to_owned(), 0.5);
+        let lit = light
+            .lit(Some(&values), &[[1.0; 3]; 4], None, 0.0)
+            .expect("lit while its scale is on");
+        assert_eq!(lit.color, [0.5; 3], "half its scale, half its light");
+        let tinted = ReachLight {
+            change_color: Some(0),
+            ..light
+        };
+        let lit = tinted
+            .lit(Some(&values), &[[1.0, 0.5, 0.0]; 4], None, 0.0)
+            .expect("lit while its scale is on");
+        assert_eq!(lit.color, [0.5, 0.25, 0.0], "tinted, then scaled");
     }
 
     #[test]

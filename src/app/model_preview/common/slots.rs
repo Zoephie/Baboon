@@ -44,9 +44,58 @@ impl<S: GameSlot> GameSlots<S> {
     }
 }
 
+/// A game's size-keyed surfaces for each of the renderer's slots. One game
+/// serves every pane of a GL context, so surfaces it kept once for all of
+/// them would be rebuilt every frame by two panes of different sizes, and a
+/// texture one pane held would be deleted under it by the other. Unlike
+/// [`GameSlots`], nothing here starts over with the slot's next model: the
+/// surfaces follow the pane's size, not what it shows.
+pub(in crate::app::model_preview) struct SlotSurfaces<T> {
+    slots: Vec<T>,
+}
+
+impl<T> Default for SlotSurfaces<T> {
+    fn default() -> Self {
+        Self { slots: Vec::new() }
+    }
+}
+
+impl<T: Default> SlotSurfaces<T> {
+    /// Trades `current` for `slot`'s own: called once before a slot draws,
+    /// to put its surfaces where the game's draws read them, and once after,
+    /// to put them back.
+    pub(in crate::app::model_preview) fn swap(&mut self, slot: usize, current: &mut T) {
+        if self.slots.len() <= slot {
+            self.slots.resize_with(slot + 1, T::default);
+        }
+        std::mem::swap(&mut self.slots[slot], current);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_slot_keeps_its_own_surfaces_between_its_draws() {
+        let mut surfaces = SlotSurfaces::<Option<[i32; 2]>>::default();
+        let mut current = None;
+        // Slot 0 draws at one size and builds its surfaces.
+        surfaces.swap(0, &mut current);
+        current = Some([640, 480]);
+        surfaces.swap(0, &mut current);
+        // Slot 1, another size, finds none of slot 0's.
+        surfaces.swap(1, &mut current);
+        assert_eq!(current, None, "another slot does not see slot 0's surfaces");
+        current = Some([200, 100]);
+        surfaces.swap(1, &mut current);
+        // Slot 0's next draw finds its own, at its size, still there.
+        surfaces.swap(0, &mut current);
+        assert_eq!(current, Some([640, 480]));
+        surfaces.swap(0, &mut current);
+        surfaces.swap(1, &mut current);
+        assert_eq!(current, Some([200, 100]));
+    }
 
     /// How many times a slot's state has started over.
     #[derive(Default)]

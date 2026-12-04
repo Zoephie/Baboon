@@ -1,6 +1,6 @@
 //! The hologram pass: the screen maps uploaded and the hologram drawn.
 
-use super::super::super::{ModelGpuFrame, RenderCore, RenderModelPreviewBatch, clip_position};
+use super::super::super::{ModelGpuFrame, RenderCore, clip_position};
 use super::super::lighting::h4_frame_values;
 use super::screen::{
     H4Holograms, HologramPicture, IDENTITY_CURVE, hologram_screen, hologram_sphere,
@@ -35,8 +35,8 @@ impl H4Game {
     ) -> Option<glow::NativeTexture> {
         use crate::app::model_preview::gl::target::{ColorTarget, Sampling, Texels};
         unsafe {
-            if self.hologram_window.as_ref().is_none_or(|(_, target)| target.size != size) {
-                let program = match self.hologram_window.take() {
+            if self.pane.hologram_window.as_ref().is_none_or(|(_, target)| target.size != size) {
+                let program = match self.pane.hologram_window.take() {
                     Some((program, old)) => {
                         old.delete(gl);
                         program
@@ -44,9 +44,9 @@ impl H4Game {
                     None => crate::app::model_preview::gl::screen::screen_program(gl, WINDOW_COPY_FRAGMENT)?,
                 };
                 let target = ColorTarget::new(gl, size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED)?;
-                self.hologram_window = Some((program, target));
+                self.pane.hologram_window = Some((program, target));
             }
-            let (program, target) = self.hologram_window.as_ref()?;
+            let (program, target) = self.pane.hologram_window.as_ref()?;
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(target.framebuffer));
             gl.viewport(0, 0, size[0], size[1]);
             gl.disable(glow::BLEND);
@@ -76,7 +76,7 @@ impl H4Game {
         gl: &glow::Context,
         frame: &ModelGpuFrame,
         slot: usize,
-        holograms: &[(RenderModelPreviewBatch, Arc<Gen3Material>)],
+        holograms: &[crate::app::model_preview::gen3::render::Gen3Batch],
         scene: glow::NativeFramebuffer,
         size: [i32; 2],
     ) -> Option<HologramPicture> {
@@ -132,17 +132,18 @@ impl H4Game {
         )?;
         unsafe {
             if self
+                .pane
                 .surfaces
                 .as_ref()
                 .is_none_or(|holograms| holograms.size != size)
             {
-                if let Some(old) = self.surfaces.take() {
+                if let Some(old) = self.pane.surfaces.take() {
                     old.delete(gl);
                 }
-                self.surfaces = H4Holograms::new(gl, size);
+                self.pane.surfaces = H4Holograms::new(gl, size);
             }
             let (color, framebuffer, combined_framebuffer) = {
-                let holograms = self.surfaces.as_ref()?;
+                let holograms = self.pane.surfaces.as_ref()?;
                 (
                     holograms.color,
                     holograms.framebuffer,
@@ -205,20 +206,21 @@ impl H4Game {
             // bloom the whole picture's draw built.
             let vertices = state.empty_array(gl);
             let bloom = if core.held_bloom {
-                let held = self.held_hologram_bloom;
+                let held = self.pane.held_hologram_bloom;
                 let window = core.bloom_window;
                 held.and_then(|held| self.hologram_window_of(gl, vertices, held, window, size, framebuffer))
             } else {
-                if self.hologram_bloom.is_none() {
-                    self.hologram_bloom =
+                if self.pane.hologram_bloom.is_none() {
+                    self.pane.hologram_bloom =
                         super::super::bloom::H4Bloom::new(gl, core.black_flat, core.white_volume);
                 }
                 let settings = H4BloomSettings::hologram(screen.bloom_scale);
                 let bloom = self
+                    .pane
                     .hologram_bloom
                     .as_mut()?
                     .build(gl, vertices, framebuffer, color, size, None, &settings);
-                self.held_hologram_bloom = bloom;
+                self.pane.held_hologram_bloom = bloom;
                 bloom
             };
             // Pass 3, "hologram postbloom": layer 3, by its own blend.
@@ -314,7 +316,7 @@ impl H4Game {
         picture: &HologramPicture,
         size: [i32; 2],
     ) {
-        let Some(combined) = self.surfaces.as_ref().map(|holograms| holograms.combined) else {
+        let Some(combined) = self.pane.surfaces.as_ref().map(|holograms| holograms.combined) else {
             return;
         };
         unsafe {
@@ -374,7 +376,7 @@ impl H4Game {
         size: [i32; 2],
     ) {
         unsafe {
-            let holograms = self.surfaces.as_mut().expect("the hologram surfaces");
+            let holograms = self.pane.surfaces.as_mut().expect("the hologram surfaces");
             if !uploaded_from(holograms.uploaded.as_ref().map(|(known, _)| known), post) {
                 for texture in holograms
                     .uploaded

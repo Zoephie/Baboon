@@ -1,13 +1,10 @@
 //! Halo 4's full camo, drawn after the composite.
 
-use super::super::RenderModelPreviewBatch;
 use super::super::gen3::pipeline::gen3_set_cull;
 use super::super::gen3::render::Gen3Cx;
-use super::super::gen3::shaders::Gen3Material;
 use super::super::renderer::RenderCore;
 use super::render::H4Game;
 use eframe::glow::{self, HasContext};
-use std::sync::Arc;
 
 impl H4Game {
     /// `c_render_active_camo::render_object_callback` for a Halo 4 object,
@@ -23,7 +20,7 @@ impl H4Game {
     pub(super) unsafe fn draw_camo(
         &mut self,
         cx: &mut Gen3Cx<'_>,
-        batches: &[(RenderModelPreviewBatch, Arc<Gen3Material>)],
+        batches: &[super::super::gen3::render::Gen3Batch],
         draw: super::camo::H4CamoDraw,
         size: [i32; 2],
     ) {

@@ -81,10 +81,20 @@ impl H3Game {
         };
         unsafe {
             copies.copy_depth(cx.gl);
-            let on_for = self
-                .slots
-                .of(cx.slot, cx.core.slot_uploads(cx.slot))
-                .vision_on_for(cx.frame.time);
+            let gl = cx.gl;
+            let slot = self.slots.of(cx.slot, cx.core.slot_uploads(cx.slot));
+            let on_for = slot.vision_on_for(cx.frame.time);
+            let mask = slot.vision_mask(
+                cx.frame.geometry_id,
+                || {
+                    let (image, texels, mips) = vision.mask()?;
+                    upload_image_linear(gl, image, *texels, mips.as_deref().map(Vec::as_slice), None)
+                },
+                |old| gl.delete_texture(old),
+            );
+            let Some(mask) = mask else {
+                return;
+            };
             self.draw_vision(
                 cx.gl,
                 cx.state,
@@ -93,6 +103,7 @@ impl H3Game {
                 screen.vision(),
                 on_for,
                 copies.depth_copy,
+                mask,
             );
         }
     }
@@ -155,6 +166,7 @@ impl H3Game {
         amount: f32,
         on_for: f32,
         depth: glow::NativeTexture,
+        mask: glow::NativeTexture,
     ) {
         let constants = vision.constants(amount, on_for);
         let matrix = view_projection(&frame.camera);
@@ -165,13 +177,7 @@ impl H3Game {
             if self.vision_program.is_none() {
                 self.vision_program = screen_program(gl, VISION_FRAGMENT);
             }
-            if self.vision_mask.is_none() {
-                let Some((image, texels, mips)) = vision.mask() else {
-                    return;
-                };
-                self.vision_mask = upload_image_linear(gl, image, *texels, mips.as_deref().map(Vec::as_slice), None);
-            }
-            let (Some(program), Some(mask)) = (self.vision_program, self.vision_mask) else {
+            let Some(program) = self.vision_program else {
                 return;
             };
             let view = camera_view_frame(&frame.camera);

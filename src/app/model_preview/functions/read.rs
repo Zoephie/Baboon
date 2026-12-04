@@ -5,8 +5,85 @@ use blam_tags::{TagFile, TagFunction, TagStruct};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// What the panel has set, by object geometry and input name.
-pub(crate) type FunctionInputs = HashMap<(u64, String), f32>;
+/// What the panel has set, by object geometry and then input name: a lookup
+/// by name borrows it rather than building a key, which every slider, every
+/// frame, would otherwise do.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct FunctionInputs(HashMap<u64, HashMap<String, f32>>);
+
+impl FunctionInputs {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// What is set of `name` for the object of `geometry_id`.
+    pub(crate) fn get(&self, geometry_id: u64, name: &str) -> Option<f32> {
+        self.0.get(&geometry_id)?.get(name).copied()
+    }
+
+    pub(crate) fn get_mut(&mut self, geometry_id: u64, name: &str) -> Option<&mut f32> {
+        self.0.get_mut(&geometry_id)?.get_mut(name)
+    }
+
+    pub(crate) fn contains(&self, geometry_id: u64, name: &str) -> bool {
+        self.get(geometry_id, name).is_some()
+    }
+
+    pub(crate) fn insert(&mut self, geometry_id: u64, name: impl Into<String>, value: f32) {
+        self.0.entry(geometry_id).or_default().insert(name.into(), value);
+    }
+
+    pub(crate) fn remove(&mut self, geometry_id: u64, name: &str) {
+        if let Some(names) = self.0.get_mut(&geometry_id) {
+            names.remove(name);
+            if names.is_empty() {
+                self.0.remove(&geometry_id);
+            }
+        }
+    }
+
+    /// Every input set, over every object.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.0.values().map(HashMap::len).sum()
+    }
+
+    /// The names set for the object of `geometry_id`.
+    pub(crate) fn names_of(&self, geometry_id: u64) -> impl Iterator<Item = &str> {
+        self.0.get(&geometry_id).into_iter().flat_map(|names| names.keys().map(String::as_str))
+    }
+
+    /// Keeps of the object of `geometry_id`'s inputs those `keep` names.
+    pub(crate) fn retain_of(&mut self, geometry_id: u64, mut keep: impl FnMut(&str) -> bool) {
+        if let Some(names) = self.0.get_mut(&geometry_id) {
+            names.retain(|name, _| keep(name));
+            if names.is_empty() {
+                self.0.remove(&geometry_id);
+            }
+        }
+    }
+
+    /// Sets for the object of `to` what is set for `from`, by name, over
+    /// what `to` has of the same names.
+    pub(crate) fn carry(&mut self, from: u64, to: u64) {
+        if from == to {
+            return;
+        }
+        if let Some(names) = self.0.get(&from).cloned() {
+            self.0.entry(to).or_default().extend(names);
+        }
+    }
+}
+
+impl FromIterator<((u64, String), f32)> for FunctionInputs {
+    fn from_iter<I: IntoIterator<Item = ((u64, String), f32)>>(iter: I) -> Self {
+        let mut inputs = Self::new();
+        for ((geometry_id, name), value) in iter {
+            inputs.insert(geometry_id, name, value);
+        }
+        inputs
+    }
+}
 
 /// Every name an object answers to this frame.
 pub(crate) type FunctionValues = HashMap<String, f32>;

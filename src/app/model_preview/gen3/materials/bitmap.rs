@@ -1,25 +1,8 @@
 //! Decoding a gen3 bitmap tag into an image, with its stored mips.
 
-use super::super::super::{ResolveCaches, TagFile, TagReader, TextureImage, decode_image};
+use super::super::super::{TagFile, TagReader, TextureImage, decode_image};
 use super::{Image, ImageTexels, SamplerKind, elements};
 use std::sync::Arc;
-
-/// A bitmap for a pass, and whether `curve` has the card decode it.
-pub(in crate::app::model_preview) fn gen3_image(
-    reader: &TagReader,
-    path: &str,
-    index: i16,
-    kind: SamplerKind,
-    caches: &mut ResolveCaches,
-) -> Option<Gen3Bitmap> {
-    let key = (path.to_owned(), index, kind as usize);
-    if let Some(found) = caches.gen3_images.get(&key) {
-        return found.clone();
-    }
-    let found = read_gen3_bitmap(reader, path, index, kind);
-    caches.gen3_images.insert(key, found.clone());
-    found
-}
 
 /// One image of a bitmap, what its texels mean, and its stored mips: none
 /// for a bitmap built without them, `None` where the levels it stores would
@@ -110,7 +93,21 @@ fn red_only(image: &mut Image) {
     }
 }
 
+/// Image `index` of the bitmap at `path` for a pass, what its texels mean,
+/// and its stored mips: decoded once per load, however many materials,
+/// flares or volumes ask for it (`TagReader::gen3_bitmap`).
 pub(in crate::app::model_preview) fn read_gen3_bitmap(
+    reader: &TagReader,
+    path: &str,
+    index: i16,
+    kind: SamplerKind,
+) -> Option<Gen3Bitmap> {
+    reader.gen3_bitmap(path, index, kind as usize, || {
+        decode_gen3_bitmap(reader, path, index, kind)
+    })
+}
+
+fn decode_gen3_bitmap(
     reader: &TagReader,
     path: &str,
     index: i16,
@@ -188,12 +185,28 @@ mod tests {
             return;
         };
         let reader = TagReader::with_game_shaders(&source, true);
-        let mut caches = ResolveCaches::default();
-        let mut stored = |path: &str| {
-            let (_, _, mips) = gen3_image(&reader, path, 0, SamplerKind::Texture2D, &mut caches).unwrap();
+        let stored = |path: &str| {
+            let (_, _, mips) = read_gen3_bitmap(&reader, path, 0, SamplerKind::Texture2D).unwrap();
             mips.map(|mips| mips.len())
         };
         assert_eq!(stored("objects\\characters\\elite\\bitmaps\\newelitehead_diffuse"), Some(0));
         assert_eq!(stored("objects\\characters\\elite\\bitmaps\\elite_helmet_diffuse"), Some(8));
+    }
+
+    /// With `BLAM_TEST_H3EK`: two asks for one map, as a vehicle's headlight
+    /// flares make, hand back the one decode, which uploads as one texture.
+    #[test]
+    fn a_bitmap_read_twice_in_one_load_is_the_same_image() {
+        let Some(source) = kit_source(GameId::Halo3) else {
+            return;
+        };
+        let reader = TagReader::with_game_shaders(&source, true);
+        let path = "objects\\characters\\elite\\bitmaps\\newelitehead_diffuse";
+        let first = read_gen3_bitmap(&reader, path, 0, SamplerKind::Texture2D);
+        let second = read_gen3_bitmap(&reader, path, 0, SamplerKind::Texture2D);
+        let (Some((first, ..)), Some((second, ..))) = (first, second) else {
+            panic!("the elite's head diffuse reads");
+        };
+        assert!(Arc::ptr_eq(&first, &second));
     }
 }

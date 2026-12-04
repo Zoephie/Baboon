@@ -21,6 +21,12 @@ pub(crate) enum LodRule {
 }
 
 impl LodRule {
+    /// The game's rule, or none where it draws a set's first level alone.
+    /// Halo 2 Anniversary's multiplayer has Halo 4's tag layout and
+    /// postprocess, but its tools' `render_decorators` keeps no detail-level
+    /// renderer: it draws each placement with the set's `Base` model, which
+    /// after the postprocess is the first that loaded (`halo2a_tag_test`
+    /// 0x1408F6A60).
     pub(crate) fn of(game: Option<GameId>) -> Option<Self> {
         match game {
             Some(GameId::HaloReach) => Some(Self::Reach),
@@ -28,6 +34,20 @@ impl LodRule {
             _ => None,
         }
     }
+}
+
+/// Whether `game`'s decorator sets have Reach's layout rather than Halo 3's:
+/// four render model slots, `Base` to `Lod4`, in place of one `render model`;
+/// `render shader` options that open with `billboard + wind + dynamic
+/// lights`; and types placed by `place_randomized_decorator`, which reads
+/// `align random`. Halo 2 Anniversary's multiplayer builds its sets from
+/// Halo 4's `decorator_tag_definitions.cpp` (its postprocess,
+/// `halo2a_tag_test` 0x140881230, is Halo 4's line for line).
+pub(crate) fn has_four_levels(game: Option<GameId>) -> bool {
+    matches!(
+        game,
+        Some(GameId::HaloReach | GameId::Halo4 | GameId::Halo2Amp)
+    )
 }
 
 /// One of the four `Base` to `Lod4` slots, after the postprocess: the model it
@@ -400,6 +420,16 @@ mod tests {
             block_size: 10.0,
             ..Default::default()
         }
+    }
+
+    /// Halo 2 Anniversary's sets name four levels as Halo 4's do, but its
+    /// tools draw only the first, so no rule picks between them.
+    #[test]
+    fn halo_2_anniversary_sets_name_four_levels_and_draw_the_first() {
+        assert!(has_four_levels(Some(GameId::Halo2Amp)));
+        assert!(has_four_levels(Some(GameId::HaloReach)) && has_four_levels(Some(GameId::Halo4)));
+        assert!(!has_four_levels(Some(GameId::Halo3)) && !has_four_levels(None));
+        assert_eq!(LodRule::of(Some(GameId::Halo2Amp)), None);
     }
 
     /// The postprocess's repairs: an end at or short of the last becomes it

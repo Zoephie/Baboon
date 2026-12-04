@@ -1,7 +1,7 @@
 //! Resolving a render method: Reach's references and version update, embedded methods and their maps.
 
-use super::super::super::{ResolveCaches, TagReader, TagStruct};
-use super::bitmap::{Gen3Bitmap, gen3_image, read_gen3_bitmap};
+use super::super::super::{TagReader, TagStruct};
+use super::bitmap::{Gen3Bitmap, read_gen3_bitmap};
 use super::{Gen3Material, Gen3Pass, Gen3Texture, Sampler, SamplerKind};
 use blam_tags::render_method::{
     BitmapAddressMode, BitmapFilterMode, ParameterSource, RenderMethod, RenderMethodDefinition,
@@ -99,7 +99,6 @@ pub(super) fn default_environment_maps(
     reader: &TagReader,
     pass: &Gen3Pass,
     material: &mut Gen3Material,
-    caches: &mut ResolveCaches,
 ) {
     const DEFAULT_CUBE: &str = "shaders\\default_bitmaps\\bitmaps\\default_dynamic_cube_map";
     for (uniform, _) in &pass.textures {
@@ -116,7 +115,7 @@ pub(super) fn default_environment_maps(
             continue;
         }
         let Some((image, texels, mips)) =
-            gen3_image(reader, DEFAULT_CUBE, 0, SamplerKind::Cube, caches)
+            read_gen3_bitmap(reader, DEFAULT_CUBE, 0, SamplerKind::Cube)
         else {
             continue;
         };
