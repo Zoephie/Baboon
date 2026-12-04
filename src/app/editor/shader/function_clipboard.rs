@@ -234,7 +234,12 @@ impl<'a> RowFunctionClipboard<'a> {
             return;
         }
         let copied = ui.data(|data| data.get_temp::<CopiedFunction>(function_clipboard_id()));
-        let paste = self.paste(copied.as_ref());
+        let shape = ui.data(|data| data.get_temp::<TagFunction>(function_shape_clipboard_id()));
+        let paste = if copied_function_is_current(copied.as_ref(), shape.as_ref()) {
+            self.paste(copied.as_ref())
+        } else {
+            Err("The last copy was a graph's shape: use Paste Shape, or Copy Function again")
+        };
         let hover = match &paste {
             Err(reason) => *reason,
             Ok((_, PasteKeeps::Nothing)) => "Replace this row's function with the copied one, input, range and time period included",
@@ -255,12 +260,42 @@ impl<'a> RowFunctionClipboard<'a> {
     }
 }
 
+/// Whether the whole-function copy is still the latest copy. Copy Function
+/// fills both clipboards, but the graph's Copy Shape fills only the shape one;
+/// after a later Copy Shape of something else, Paste Function would paste an
+/// older function than Paste Shape, from two clipboards that had drifted
+/// apart. The last copy wins: the function copy counts only while the shape
+/// clipboard still holds its graph.
+fn copied_function_is_current(copied: Option<&CopiedFunction>, shape: Option<&TagFunction>) -> bool {
+    match (copied, shape) {
+        (Some(copied), Some(shape)) => copied.function.to_bytes() == shape.to_bytes(),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn scalar(value: f32) -> TagFunction {
         TagFunction::parse(&decode_hex(&constant_function_hex(value)).unwrap()).unwrap()
+    }
+
+    /// A later Copy Shape of another graph makes the whole-function copy stale:
+    /// Paste Function then refuses rather than pasting an older function than
+    /// Paste Shape would.
+    #[test]
+    fn a_later_shape_copy_retires_the_function_copy() {
+        let view_of = |function: TagFunction| CopiedFunction {
+            function,
+            input_name: String::new(),
+            range_name: String::new(),
+            time_period: 0.0,
+        };
+        let copied = view_of(scalar(1.0));
+        assert!(copied_function_is_current(Some(&copied), Some(&scalar(1.0))), "Copy Function fills both");
+        assert!(!copied_function_is_current(Some(&copied), Some(&scalar(2.0))), "a later Copy Shape left it current");
+        assert!(copied_function_is_current(Some(&copied), None));
     }
 
     fn color(r: f32, g: f32, b: f32) -> TagFunction {
