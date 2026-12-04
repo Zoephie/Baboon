@@ -1868,12 +1868,46 @@ impl Baboon {
             .is_some_and(|project| project.overlays.remove(&identity).is_some())
     }
 
-    /// Forget every stashed overlay in this kit's project, returning how many
-    /// tags were carrying one.
+    /// Throw away what this kit's project holds for one tag the user is
+    /// discarding: its stashed overlay, and any undo trail adopted from the
+    /// recovery file that has not reached a journal yet. Returns whether there
+    /// was an overlay.
+    ///
+    /// The trail matters because the tag reloads as the game ships it: handed
+    /// that document, `apply_pending_history` would put the discarded edits back
+    /// one Undo away, and capture would carry them on into the file. A rename or
+    /// a delete forgets only the overlay (`forget_campaign_overlay`); a rename
+    /// moves the trail to the new key instead.
+    pub(in crate::app) fn discard_campaign_stash_for(&mut self, kit: usize, key: &str) -> bool {
+        let identity = self
+            .model
+            .entry_for_key_in(kit, key)
+            .and_then(campaign_entry_project_parts)
+            .map(|(identity, ..)| identity);
+        let had_overlay = self.forget_campaign_overlay(kit, key);
+        let restore = &mut self.model.kits[kit].restore;
+        restore.pending_history.remove(key);
+        let staged = restore.pending_history_identity.remove(key);
+        if let Some(project) = self.model.kits[kit].project.active.as_mut() {
+            for identity in identity.iter().chain(staged.iter()) {
+                project.awaiting_restore_history.remove(identity);
+            }
+        }
+        had_overlay
+    }
+
+    /// Forget every stashed overlay in this kit's project, and every adopted undo
+    /// trail not yet in a journal, returning how many tags were carrying an
+    /// overlay. The trails go for the reason [`Self::discard_campaign_stash_for`]
+    /// gives for one tag.
     pub(in crate::app) fn forget_all_campaign_overlays(&mut self, kit: usize) -> usize {
+        let restore = &mut self.model.kits[kit].restore;
+        restore.pending_history.clear();
+        restore.pending_history_identity.clear();
         let Some(project) = self.model.kits[kit].project.active.as_mut() else {
             return 0;
         };
+        project.awaiting_restore_history.clear();
         let count = project.overlays.len();
         project.overlays.clear();
         count
@@ -4244,6 +4278,48 @@ mod tests {
             Some(0.5),
             "one undo back from 0.75"
         );
+    }
+
+    /// Discarding throws away a restarted session's adopted undo trails along with
+    /// the stashed bytes. Left staged, the tag reloaded as the game ships it would
+    /// get the discarded edits back one Undo away, and every capture carried them on
+    /// into the file. Clear Stash drops every trail; discarding one tag drops its own
+    /// and leaves the others.
+    #[test]
+    fn discarding_a_restarted_session_s_stash_drops_its_undo_trails_too() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-discard-history");
+        let stone = kit.identity("objects/stone");
+        let restarted = || {
+            let mut app = kit.app(&["objects/rock", "objects/stone"]);
+            edit_field(&mut app, &key("objects/rock"), FRICTION, "0.5");
+            edit_field(&mut app, &key("objects/stone"), FRICTION, "0.25");
+            app.checkpoint_campaign_project(0, 1.0).unwrap();
+            let mut next = kit.app(&["objects/rock", "objects/stone"]);
+            next.model.kits[0].parsed_tags.clear();
+            autosave_at(&mut next, &ctx(), 2.0);
+            next.stage_awaiting_restore_history(0);
+            assert!(
+                next.model.kits[0].restore.pending_history.contains_key(&key("objects/rock")),
+                "the adopted trail is staged for the tag, so the discard below has one to drop"
+            );
+            next
+        };
+        let trails_in_file =
+            || load_campaign_project(&kit.recovery()).unwrap().history.into_keys().collect::<Vec<_>>();
+
+        let mut cleared = restarted();
+        cleared.clear_campaign_stash(0, &ctx());
+        assert_eq!(trails_in_file(), Vec::<String>::new(), "Clear Stash wrote the trails back");
+        assert!(cleared.model.kits[0].restore.pending_history.is_empty(), "a reload would be handed a trail");
+        assert!(project(&cleared).awaiting_restore_history.is_empty());
+
+        let mut one = restarted();
+        assert!(one.discard_campaign_stash_for(0, &key("objects/rock")), "rock had a stashed overlay");
+        one.checkpoint_campaign_project(0, 3.0).unwrap();
+        assert_eq!(trails_in_file(), vec![stone.clone()], "rock's trail outlived its discard, or stone's went with it");
+        assert!(!one.model.kits[0].restore.pending_history.contains_key(&key("objects/rock")));
+        assert!(one.model.kits[0].restore.pending_history.contains_key(&key("objects/stone")));
     }
 
     /// A checkpoint that overtakes a background write replaces the file instead

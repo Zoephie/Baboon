@@ -20,7 +20,7 @@ impl Baboon {
             .parsed_tags
             .get(key)
             .is_some_and(|document| document.dirty.is_set());
-        let had_overlay = self.forget_campaign_overlay(kit, key);
+        let had_overlay = self.discard_campaign_stash_for(kit, key);
         if !was_dirty && !had_overlay {
             self.model.status = "That tag has no unsaved changes".to_owned();
             return;
@@ -462,7 +462,7 @@ impl Baboon {
                     // captures a dirty tag within a second of the edit, so
                     // without this "Don't Save" cleared a flag while the edited
                     // bytes stayed behind and came back on reopen.
-                    self.forget_campaign_overlay(kit, tag_id);
+                    self.discard_campaign_stash_for(kit, tag_id);
                     self.views[self.model.kits[kit].id].edit_buffers.forget_tag(tag_id);
                     // Declining to save a brand-new tag discards the tag, not
                     // just its edits: nothing backs it but the document the
