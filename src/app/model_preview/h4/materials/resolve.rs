@@ -50,7 +50,7 @@ fn screen_material(
     caches: &mut ResolveCaches,
 ) -> Result<H4ScreenMaterial, String> {
     let tag = reader
-        .load(path, "material", b"mat ")
+        .load(path, "material", *b"mat ")
         .map_err(|error| error.to_string())?;
     let material = Material::from_tag(&tag);
     let shader = match caches.h4.shaders.remove(&material.shader) {
@@ -122,7 +122,7 @@ fn hologram_post(reader: &TagReader, caches: &mut ResolveCaches) -> Option<Arc<H
     }
     let post = (|| {
         let globals = reader
-            .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+            .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
             .ok()?;
         let explicit = elements(globals.root(), "explicit shaders");
         let path = |index: usize| {
@@ -204,7 +204,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
     // Without Game Shaders only the colour map draws: no effect to parse and
     // no pass to translate (see `TagReader::game_shaders`).
     if !reader.game_shaders() {
-        let shader = match reader.load(&material.shader, "material_shader", b"mats") {
+        let shader = match reader.load(&material.shader, "material_shader", *b"mats") {
             Ok(tag) => MaterialShader::from_tag(&tag),
             Err(error) => {
                 return MaterialTextures::failed(format!(
@@ -349,7 +349,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                 // A frame-index function picks among the bitmap's images per draw.
                 let frames: Vec<_> = match texture.frame_index_function {
                     Some(function) => {
-                        let tag = reader.load(&texture.bitmap, "bitmap", b"bitm").ok();
+                        let tag = reader.load(&texture.bitmap, "bitmap", *b"bitm").ok();
                         let count = tag
                             .as_ref()
                             .map_or(0, |tag| elements(tag.root(), "bitmaps*").len());

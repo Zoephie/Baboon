@@ -60,7 +60,7 @@ pub(in crate::app::model_preview) fn read_collider_of(
     let template = movement
         .read_tag_ref_path("template")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "particle_physics", b"pmov").ok());
+        .and_then(|path| reader.load(&path, "particle_physics", *b"pmov").ok());
     let own = elements(movement, "movements");
     let held = template.as_ref().map(|tag| tag.root());
     let collides = |holder: Option<TagStruct<'_>>| {
@@ -371,7 +371,7 @@ pub(super) fn read_turbulence(
     let template = movement
         .read_tag_ref_path("template")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "particle_physics", b"pmov").ok());
+        .and_then(|path| reader.load(&path, "particle_physics", *b"pmov").ok());
     let path = named(movement)
         .or_else(|| template.as_ref().and_then(|tag| named(tag.root())))
         .unwrap_or_else(|| DEFAULT_TURBULENCE.to_owned());

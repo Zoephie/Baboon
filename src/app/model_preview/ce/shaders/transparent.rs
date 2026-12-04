@@ -535,7 +535,7 @@ fn chicago_pass(
 pub(in crate::app::model_preview) fn ce_transparent_passes(
     reader: &TagReader,
     root: TagStruct<'_>,
-    group: &[u8; 4],
+    group: [u8; 4],
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
 ) -> Result<Vec<Dx9DrawPass>, String> {
     ce_transparent_passes_walking(reader, root, group, bitmap, &mut LayerWalk::default())
@@ -584,14 +584,14 @@ impl LayerWalk {
 fn ce_transparent_passes_walking(
     reader: &TagReader,
     root: TagStruct<'_>,
-    group: &[u8; 4],
+    group: [u8; 4],
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
     walk: &mut LayerWalk,
 ) -> Result<Vec<Dx9DrawPass>, String> {
     let Some(directory) = shader_directory(reader) else {
         return Ok(Vec::new());
     };
-    let single = match group {
+    let single = match &group {
         b"sgla" => Some(glass_passes(
             &directory,
             root,
@@ -619,7 +619,7 @@ fn ce_transparent_passes_walking(
     if let Some(passes) = single {
         return passes.map_err(|error| source_error(&directory, &error));
     }
-    if !matches!(group, b"sotr" | b"schi" | b"scex") {
+    if !matches!(&group, b"sotr" | b"schi" | b"scex") {
         return Ok(Vec::new());
     }
     let mut passes = Vec::new();
@@ -643,8 +643,8 @@ fn ce_transparent_passes_walking(
                 );
                 continue;
             }
-            if let Ok(tag) = reader.load(&path, extension, layer_group) {
-                match ce_transparent_passes_walking(reader, tag.root(), layer_group, bitmap, walk) {
+            if let Ok(tag) = reader.load(&path, extension, *layer_group) {
+                match ce_transparent_passes_walking(reader, tag.root(), *layer_group, bitmap, walk) {
                     Ok(layer) => passes.extend(layer),
                     Err(error) => eprintln!("model preview: {path}: {error}"),
                 }
@@ -655,7 +655,7 @@ fn ce_transparent_passes_walking(
         }
     }
     let flags = ShaderFlags::of(root);
-    let pass = match group {
+    let pass = match &group {
         b"sotr" => generic_pass(&directory, root, &flags, bitmap),
         b"schi" => chicago_pass(&directory, root, &flags, "maps", bitmap),
         _ => chicago_pass(&directory, root, &flags, "4 stage maps", bitmap),

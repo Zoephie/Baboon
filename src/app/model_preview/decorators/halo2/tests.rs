@@ -18,7 +18,7 @@ fn a_halo_2_set_builds_its_models_and_sprites() {
         GameId::Halo2,
         "scenarios\\decorators\\dcr_ground\\dcr_ground",
         "decorator_set",
-        b"DECR",
+        *b"DECR",
     );
     assert!(data.notes.is_empty(), "{:?}", data.notes);
     let set = data
@@ -87,7 +87,7 @@ fn every_halo_2_set_reads() {
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let reader = TagReader::with_game_shaders(&source, false);
                 let tag = reader
-                    .load(&reference, "decorator_set", b"DECR")
+                    .load(&reference, "decorator_set", *b"DECR")
                     .map_err(|error| error.to_string())?;
                 let mut notes = Vec::new();
                 let mut set = super::read_halo_2_set(&tag, Some(&reader), &mut notes)?;
@@ -127,7 +127,7 @@ fn a_halo_2_bake_keeps_fades_and_follows_the_light() {
         .load(
             "scenarios\\decorators\\grass\\grass_field\\grass_field",
             "decorator_set",
-            b"DECR",
+            *b"DECR",
         )
         .unwrap();
     let mut set = super::read_halo_2_set(&tag, Some(&reader), &mut Vec::new()).unwrap();

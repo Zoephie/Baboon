@@ -205,7 +205,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
         let (path, attached) = if kind == volume_group {
             (path, true)
         } else if kind == light_group {
-            let Ok(light) = reader.load(&path, "light", b"ligh") else {
+            let Ok(light) = reader.load(&path, "light", *b"ligh") else {
                 continue;
             };
             let named = light
@@ -219,7 +219,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
         } else {
             continue;
         };
-        let Ok(tag) = reader.load(&path, "light_volume", b"MGS2") else {
+        let Ok(tag) = reader.load(&path, "light_volume", *b"MGS2") else {
             continue;
         };
         let glow = glow.get_or_insert_with(|| read_glow(reader));
@@ -270,7 +270,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
         if part.group != volume_group {
             return;
         }
-        let Ok(tag) = reader.load(&part.path, "light_volume", b"MGS2") else {
+        let Ok(tag) = reader.load(&part.path, "light_volume", *b"MGS2") else {
             return;
         };
         let glow = glow.get_or_insert_with(|| read_glow(reader));
@@ -287,7 +287,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
             let (place, node) = part.placed(place, node);
             found.push(H2LightVolume {
                 object: owner,
-                only_under: marker.only_under.clone(),
+                only_under: marker.only_under,
                 node,
                 position: place.position,
                 forward: place.axes[0],
@@ -775,7 +775,7 @@ mod tests {
             let relative = path.strip_prefix(&tags).unwrap().with_extension("");
             let name = relative.to_string_lossy().replace('/', "\\");
             let tag =
-                load_referenced_tag_from_source(&source, &name, "light_volume", b"MGS2").unwrap();
+                load_referenced_tag_from_source(&source, &name, "light_volume", *b"MGS2").unwrap();
             for volume in elements(tag.root(), "volumes") {
                 let Some(read) = read_volume(
                     &crate::app::model_preview::load::TagReader::new(&source),

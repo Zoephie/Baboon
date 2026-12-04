@@ -81,7 +81,7 @@ fn read_light_volume(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Option<CeLightVolume> {
-    let tag = reader.load(path, "light_volume", b"mgs2").ok()?;
+    let tag = reader.load(path, "light_volume", *b"mgs2").ok()?;
     let root = tag.root();
     let frame = read_frame(*elements(root, "frames").first()?);
     let count = root.read_int_any("count").unwrap_or(0).max(0) as usize;
@@ -99,7 +99,7 @@ fn read_light_volume(
         .filter(|path| !path.is_empty())
     {
         Some(map) => {
-            let bitmap = reader.load(&map, "bitmap", b"bitm").ok()?;
+            let bitmap = reader.load(&map, "bitmap", *b"bitm").ok()?;
             let sequence = root.read_int_any("sequence index").unwrap_or(0).max(0) as usize;
             let index = sequence_first_image(&bitmap, sequence);
             Arc::new(decode_image(reader, &map, SamplerKind::Texture2D, index)?)
@@ -172,7 +172,7 @@ impl CeLightVolume {
     pub(crate) fn quads(
         &self,
         outputs: &[f32; 4],
-        active: &[bool; 4],
+        active: [bool; 4],
         bones: Option<&[[f32; 4]]>,
         view: &ViewFrame,
     ) -> Vec<AntennaQuad> {

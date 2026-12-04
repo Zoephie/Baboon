@@ -456,7 +456,7 @@ fn a_reach_skeleton_past_the_old_bone_budget_lists_and_decodes() {
             .read_tag_ref_with_group("render model")
             .expect("render model ref");
         let preview =
-            load_referenced_tag_from_source(&source, &render_rel, "render_model", b"mode")
+            load_referenced_tag_from_source(&source, &render_rel, "render_model", *b"mode")
                 .map_err(|error| error.to_string())
                 .and_then(|tag| build_render_preview(&tag))
                 .expect("render preview");
@@ -853,7 +853,7 @@ fn a_halo_ce_overlay_is_applied_in_the_games_order() {
         "{name} is not an overlay"
     );
     let gbxmodel = object_reference(&object, "model").and_then(|reference| {
-        load_referenced_tag_from_source(&source, &reference, "gbxmodel", b"mod2").ok()
+        load_referenced_tag_from_source(&source, &reference, "gbxmodel", *b"mod2").ok()
     });
     let skeleton =
         blam_tags::extract::animation::ce_skeleton(&animations, &antr, gbxmodel.as_ref());

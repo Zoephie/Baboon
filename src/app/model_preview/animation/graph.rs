@@ -46,7 +46,7 @@ pub(super) fn list_model_animations(
 /// that will not load ends the chain rather than losing the graph's own list.
 pub(super) fn load_graph_chain(source: &TagSource, first: &str) -> Result<Vec<TagFile>, String> {
     let load = |path: &str| {
-        load_referenced_tag_from_source(source, path, "model_animation_graph", b"jmad")
+        load_referenced_tag_from_source(source, path, "model_animation_graph", *b"jmad")
     };
     let mut seen = vec![first.to_owned()];
     let mut chain = vec![load(first).map_err(|error| error.to_string())?];

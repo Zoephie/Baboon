@@ -76,7 +76,7 @@ fn read_lightning(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Option<CeLightning> {
-    let tag = reader.load(path, "lightning", b"elec").ok()?;
+    let tag = reader.load(path, "lightning", *b"elec").ok()?;
     let root = tag.root();
     // `lightning_submit` draws nothing unless the first marker is found; an
     // empty name counts, as the object's origin.

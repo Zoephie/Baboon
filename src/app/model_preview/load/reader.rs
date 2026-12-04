@@ -136,10 +136,10 @@ impl TagReader {
 
     /// Take `tag` as `reference`'s, read in place of its file: a document's
     /// unsaved edits, as the Material Editor holds them.
-    pub(in crate::app::model_preview) fn seed(&self, reference: &str, extension: &str, group: &[u8; 4], tag: Arc<TagFile>) {
+    pub(in crate::app::model_preview) fn seed(&self, reference: &str, extension: &str, group: [u8; 4], tag: Arc<TagFile>) {
         self.read
             .borrow_mut()
-            .insert((reference.to_owned(), extension.to_owned(), *group), Ok(tag));
+            .insert((reference.to_owned(), extension.to_owned(), group), Ok(tag));
     }
 
     /// `reference`'s tag, read the first time it is asked for. A failure is
@@ -148,9 +148,9 @@ impl TagReader {
         &self,
         reference: &str,
         extension: &str,
-        group: &[u8; 4],
+        group: [u8; 4],
     ) -> anyhow::Result<Arc<TagFile>> {
-        let key = (reference.to_owned(), extension.to_owned(), *group);
+        let key = (reference.to_owned(), extension.to_owned(), group);
         if let Some(read) = self.read.borrow().get(&key) {
             return read.clone().map_err(|message| anyhow::anyhow!(message));
         }
@@ -172,9 +172,9 @@ impl TagReader {
         &self,
         reference: &str,
         extension: &str,
-        group: &[u8; 4],
+        group: [u8; 4],
     ) -> anyhow::Result<Arc<TagFile>> {
-        let key = (reference.to_owned(), extension.to_owned(), *group);
+        let key = (reference.to_owned(), extension.to_owned(), group);
         if let Some(read) = self.read.borrow().get(&key) {
             return read.clone().map_err(|message| anyhow::anyhow!(message));
         }
@@ -219,12 +219,12 @@ mod tests {
     fn a_failure_is_read_once_and_fails_the_same_again() {
         let reader = reader();
         let first = reader
-            .load("objects\\missing\\missing", "biped", b"bipd")
+            .load("objects\\missing\\missing", "biped", *b"bipd")
             .unwrap_err()
             .to_string();
         assert_eq!(reader.read.borrow().len(), 1, "the failure is kept");
         let again = reader
-            .load("objects\\missing\\missing", "biped", b"bipd")
+            .load("objects\\missing\\missing", "biped", *b"bipd")
             .unwrap_err()
             .to_string();
         assert_eq!(first, again);
@@ -232,7 +232,7 @@ mod tests {
             format!(
                 "{:#}",
                 reader
-                    .load("objects\\missing\\missing", "biped", b"bipd")
+                    .load("objects\\missing\\missing", "biped", *b"bipd")
                     .unwrap_err()
             ),
             first
@@ -243,12 +243,12 @@ mod tests {
     #[test]
     fn a_one_shot_read_is_not_kept_but_reads_a_seeded_copy() {
         let reader = reader();
-        assert!(reader.load_once("levels\\test\\test", "scenario_structure_bsp", b"sbsp").is_err());
+        assert!(reader.load_once("levels\\test\\test", "scenario_structure_bsp", *b"sbsp").is_err());
         assert!(reader.read.borrow().is_empty(), "a one-shot read was kept");
         let definitions = crate::core::bundled::locate_definitions_root();
         let seeded = Arc::new(TagFile::new(definitions.join("halo3_mcc/scenario_structure_bsp.json")).unwrap());
-        reader.seed("levels\\test\\test", "scenario_structure_bsp", b"sbsp", Arc::clone(&seeded));
-        let read = reader.load_once("levels\\test\\test", "scenario_structure_bsp", b"sbsp").unwrap();
+        reader.seed("levels\\test\\test", "scenario_structure_bsp", *b"sbsp", Arc::clone(&seeded));
+        let read = reader.load_once("levels\\test\\test", "scenario_structure_bsp", *b"sbsp").unwrap();
         assert!(Arc::ptr_eq(&read, &seeded), "the seeded copy was passed over");
     }
 
@@ -263,8 +263,8 @@ mod tests {
             definitions_root: crate::core::bundled::locate_definitions_root(),
         });
         let path = "objects\\characters\\masterchief\\masterchief";
-        let first = reader.load(path, "biped", b"bipd").unwrap();
-        let again = reader.load(path, "biped", b"bipd").unwrap();
+        let first = reader.load(path, "biped", *b"bipd").unwrap();
+        let again = reader.load(path, "biped", *b"bipd").unwrap();
         assert!(Arc::ptr_eq(&first, &again), "read once, handed out twice");
         assert_eq!(reader.read.borrow().len(), 1);
     }

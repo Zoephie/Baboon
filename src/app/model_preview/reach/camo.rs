@@ -27,7 +27,7 @@ pub(crate) struct ReachCamoDraw {
 
 impl ReachCamo {
     pub(crate) fn read(reader: &TagReader) -> Option<Self> {
-        let globals = reader.load("globals\\globals", "globals", b"matg").ok()?;
+        let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
         let root = globals.root();
         let camo = super::super::common::fields::elements(root, "active camo")
             .into_iter()

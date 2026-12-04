@@ -227,7 +227,7 @@ pub(in crate::app::model_preview) fn read_h2_flares(
                     position: place.position,
                     forward: place.axes[0],
                     marker_scale: 1.0,
-                    only_under: marker.only_under.clone(),
+                    only_under: marker.only_under,
                     scale_by: part.effect.scale_by.clone(),
                     change_color,
                     light: None,
@@ -253,7 +253,7 @@ pub(in crate::app::model_preview) fn read_h2_flares(
             place,
             node,
             marker_scale: 1.0,
-            only_under: marker.only_under.clone(),
+            only_under: marker.only_under,
             scale_by: part.effect.scale_by.clone(),
             change_color: None,
             effect: Some(H2EffectLight::new(

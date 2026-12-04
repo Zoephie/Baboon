@@ -44,7 +44,7 @@ fn reach_shield_passes_link() {
         &source,
         "objects\\characters\\spartans\\spartans",
         "model",
-        b"hlmt",
+        *b"hlmt",
     )
     .unwrap();
     let shield = super::super::reach::shield::read_reach_shield(

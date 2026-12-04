@@ -35,8 +35,8 @@ pub(in crate::app::model_preview) fn rebrand_preview_region(
     region_name: &str,
 ) {
     for batch in &mut preview.batches {
-        batch.region_name = region_name.to_owned();
-        batch.permutation_name = "default".to_owned();
+        region_name.clone_into(&mut batch.region_name);
+        "default".clone_into(&mut batch.permutation_name);
     }
     preview.regions = vec![RenderModelPreviewRegion {
         name: region_name.to_owned(),
@@ -97,7 +97,7 @@ pub(super) fn load_scenario(
             // One BSP that will not read leaves the rest showing.
             let read = || {
                 let tag = reader
-                    .load_once(reference, "scenario_structure_bsp", b"sbsp")
+                    .load_once(reference, "scenario_structure_bsp", *b"sbsp")
                     .map_err(|error| format!("Could not load {reference}: {error}"))?;
                 build_sbsp_preview(&tag, true).map_err(|error| format!("{reference}: {error}"))
             };

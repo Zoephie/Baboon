@@ -484,7 +484,7 @@ fn read_screen_shader(
     let path = element
         .read_tag_ref_path("shader effect")
         .filter(|path| !path.is_empty())?;
-    let tag = reader.load(&path, "shader_screen", b"rmss").ok()?;
+    let tag = reader.load(&path, "shader_screen", *b"rmss").ok()?;
     let root = tag.root();
     let layer = ScreenLayer::read(root);
     let order = root.read_int_any("sort order").unwrap_or(0) as i32;
@@ -657,7 +657,7 @@ pub(in crate::app::model_preview) fn read_h3_screen_effects(
         if part.group != group {
             return;
         }
-        let Ok(tag) = reader.load(&part.path, "area_screen_effect", b"sefc") else {
+        let Ok(tag) = reader.load(&part.path, "area_screen_effect", *b"sefc") else {
             return;
         };
         let odst = reader.rules().gen3.screen_object_falloff;
@@ -1046,7 +1046,7 @@ mod tests {
                 ScreenLayer::PreTransparents,
             ),
         ] {
-            let tag = load_referenced_tag_from_source(&source, path, "shader_screen", b"rmss")
+            let tag = load_referenced_tag_from_source(&source, path, "shader_screen", *b"rmss")
                 .expect(path);
             assert_eq!(ScreenLayer::read(tag.root()), layer, "{path}");
             let shader = Gen3ScreenShader {
@@ -1072,7 +1072,7 @@ mod tests {
         };
         let path =
             "objects\\characters\\spartans\\fx\\damage_feedback\\body_damage_screen_distortion";
-        let tag = load_referenced_tag_from_source(&source, path, "area_screen_effect", b"sefc")
+        let tag = load_referenced_tag_from_source(&source, path, "area_screen_effect", *b"sefc")
             .expect(path);
         assert!(!elements(tag.root(), "screen effects").is_empty());
         assert!(

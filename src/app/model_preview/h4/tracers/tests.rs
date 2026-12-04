@@ -336,7 +336,7 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
     };
     let source = super::super::super::particles::loose_kit(&root, crate::core::game::GameId::Halo4);
     let path = "environments\\solo\\m90_sacrifice\\fx\\beams\\parts\\beam_beamhole";
-    let tag = load_referenced_tag_from_source(&source, path, "tracer_system", b"trac").expect(path);
+    let tag = load_referenced_tag_from_source(&source, path, "tracer_system", *b"trac").expect(path);
     let element = elements(tag.root(), "tracers")[0];
     let tracer = read_tracer(
         &crate::app::model_preview::load::TagReader::new(&source),
@@ -403,7 +403,7 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
             }
             let relative = path.strip_prefix(&root).unwrap().with_extension("");
             let relative = relative.to_string_lossy().replace('/', "\\");
-            let tag = load_referenced_tag_from_source(&source, &relative, "tracer_system", b"trac")
+            let tag = load_referenced_tag_from_source(&source, &relative, "tracer_system", *b"trac")
                 .unwrap();
             if !has_flag(tag.root(), "tracer system flags", "point-to-point") {
                 continue;

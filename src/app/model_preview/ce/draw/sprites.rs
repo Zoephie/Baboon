@@ -484,7 +484,7 @@ pub(in crate::app::model_preview) fn ce_groups(
             continue;
         };
         let (outputs, active) = switched(volume.object);
-        let quads = volume.quads(&outputs, &active, bones, view);
+        let quads = volume.quads(&outputs, active, bones, view);
         let draw = CeGroupDraw::Plain {
             quads,
             texture,

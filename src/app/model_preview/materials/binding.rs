@@ -100,7 +100,7 @@ pub(in crate::app::model_preview) fn cached_bitmap(
 }
 
 fn decode_bound_bitmap(reader: &TagReader, binding: &SlotBitmap) -> Option<TextureImage> {
-    let tag = reader.load(&binding.path, "bitmap", b"bitm").ok()?;
+    let tag = reader.load(&binding.path, "bitmap", *b"bitm").ok()?;
     let image =
         decode_thumbnail(&tag, binding.image_index.max(0) as usize, MAX_TEXTURE_EDGE).ok()?;
     Some(TextureImage {

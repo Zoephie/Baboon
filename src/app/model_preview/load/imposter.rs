@@ -63,7 +63,7 @@ pub(super) fn append_imposter(
         .ok_or_else(|| "The imposter needs a loaded editing kit.".to_owned())
         .and_then(|reader| {
             reader
-                .load(&found.path, "imposter_model", b"impo")
+                .load(&found.path, "imposter_model", *b"impo")
                 .map_err(|error| format!("Could not load {}.imposter_model: {error}", found.path))
         })
         .and_then(|tag| build_imposter_preview(&tag));
@@ -358,7 +358,7 @@ mod tests {
             return;
         };
         let path = r"objects\vehicles\covenant\banshee\banshee";
-        let alone = kit_preview(&root, GameId::HaloReach, path, "imposter_model", b"impo");
+        let alone = kit_preview(&root, GameId::HaloReach, path, "imposter_model", *b"impo");
         let preview = &alone.preview;
         assert!(preview.indices.len() / 3 > 100, "{} triangles", preview.indices.len() / 3);
         assert!(preview.regions.iter().any(|region| region.name == "region_00"));
@@ -366,7 +366,7 @@ mod tests {
             preview.batches.iter().filter_map(|batch| batch.flat_color).collect();
         assert!(colors.len() > 4, "{colors:?}");
 
-        let model = kit_preview(&root, GameId::HaloReach, path, "model", b"hlmt");
+        let model = kit_preview(&root, GameId::HaloReach, path, "model", *b"hlmt");
         let imposter = model.preview.imposter.as_ref().expect("an imposter");
         assert_eq!(imposter.missing, None);
         assert_eq!(imposter.triangles, preview.indices.len() / 3);

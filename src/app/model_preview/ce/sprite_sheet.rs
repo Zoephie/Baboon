@@ -114,7 +114,7 @@ pub(in crate::app::model_preview) fn read_sprite_sheet(
     reader: &TagReader,
     bitmap_path: &str,
 ) -> Option<CeSpriteSheet> {
-    let bitmap = reader.load(bitmap_path, "bitmap", b"bitm").ok()?;
+    let bitmap = reader.load(bitmap_path, "bitmap", *b"bitm").ok()?;
     let (sizes, sequences) = read_sheet_layout(&bitmap);
     let used: Vec<usize> = sequences
         .iter()

@@ -417,7 +417,7 @@ fn kit_emitter(root: &std::path::Path, path: &str) -> Arc<Emitter> {
         game: Some(GameId::Halo3),
         definitions_root: crate::core::bundled::locate_definitions_root(),
     };
-    let effect = load_referenced_tag_from_source(&source, path, "effect", b"effe").unwrap();
+    let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").unwrap();
     let event = elements(effect.root(), "events")
         .into_iter()
         .next()
@@ -1397,7 +1397,7 @@ fn kit_reach_swarm_emits_from_a_flattened_plane_with_turbulence() {
         return;
     };
     let path = "fx\\fx_library\\ambient\\nature\\bug_swarm\\fly_swarm";
-    let effect = load_referenced_tag_from_source(&source, path, "effect", b"effe").unwrap();
+    let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").unwrap();
     let systems = elements(effect.root(), "events")
         .into_iter()
         .flat_map(|event| elements(event, "particle systems"));

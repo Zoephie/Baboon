@@ -30,7 +30,7 @@ pub(in crate::app::model_preview) fn read_halo_ce_collection(
         "A detail object collection's sprite plate needs a loaded editing kit.".to_owned()
     })?;
     let bitmap = reader
-        .load(&plate_path, "bitmap", b"bitm")
+        .load(&plate_path, "bitmap", *b"bitm")
         .map_err(|error| format!("Could not load {plate_path}.bitmap: {error}"))?;
     let definition = BitmapDefinition::from_tag(&bitmap);
     let plate = Plate {

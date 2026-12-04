@@ -17,7 +17,7 @@ pub(crate) struct CheapTexels {
 impl CheapTexels {
     /// The top level of a bitmap's first image.
     pub(super) fn read(reader: &TagReader, path: &str) -> Option<Self> {
-        let tag = reader.load(path, "bitmap", b"bitm").ok()?;
+        let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
         let bitmap = blam_tags::bitmap::Bitmap::new(&tag).ok()?;
         let image = bitmap.image(0)?;
         let format = image.format().ok()?;
@@ -94,7 +94,7 @@ pub(crate) struct CheapRenderTexture {
 
 impl CheapRenderTexture {
     fn read(reader: &TagReader, path: &str) -> Option<Self> {
-        let tag = reader.load(path, "bitmap", b"bitm").ok()?;
+        let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
         let bitmap = blam_tags::bitmap::Bitmap::new(&tag).ok()?;
         let image = bitmap.image(0).filter(|image| image.is_array())?;
         let format = image.format().ok()?;
@@ -308,7 +308,7 @@ pub(crate) struct CheapLibrary {
 impl CheapLibrary {
     pub(super) fn read(reader: &TagReader, path: &str) -> Option<Self> {
         let tag = reader
-            .load(path, "cheap_particle_type_library", b"cptl")
+            .load(path, "cheap_particle_type_library", *b"cptl")
             .ok()?;
         let root = tag.root();
         let textures = elements(root, "textures").len();

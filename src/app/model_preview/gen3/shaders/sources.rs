@@ -99,7 +99,7 @@ impl Gen3Sources {
                     return Some(Arc::new(Lines::of(text)));
                 }
                 let tag = reader
-                    .load(&include_tag(dialect, name), "hlsl_include", b"hlsl")
+                    .load(&include_tag(dialect, name), "hlsl_include", *b"hlsl")
                     .ok()?;
                 let data = tag.root().field("include file")?.as_data()?.to_vec();
                 Some(Arc::new(Lines::of(
@@ -216,7 +216,7 @@ impl Gen3Sources {
     ) -> Result<Arc<Gen3Pass>, String> {
         let (vertex, pixel) = self.stages(definition, options, "default", VERTEX_SKINNED, false)?;
         let mut pass = pass_of(vertex, pixel);
-        pass.vertex = SCREEN_VERTEX.to_owned();
+        SCREEN_VERTEX.clone_into(&mut pass.vertex);
         pass.fullscreen = true;
         Ok(Arc::new(pass))
     }

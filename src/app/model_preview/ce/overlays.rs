@@ -19,10 +19,10 @@ pub(in crate::app::model_preview) fn halo1_object_collision_overlay(
         return Ok(None);
     };
     let render = reader
-        .load(&model_reference, "gbxmodel", b"mod2")
+        .load(&model_reference, "gbxmodel", *b"mod2")
         .map_err(|error| format!("Could not load {model_reference}.gbxmodel: {error}"))?;
     let collision = reader
-        .load(&collision_reference, "model_collision_geometry", b"coll")
+        .load(&collision_reference, "model_collision_geometry", *b"coll")
         .map_err(|error| {
             format!("Could not load {collision_reference}.model_collision_geometry: {error}")
         })?;

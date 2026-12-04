@@ -323,7 +323,7 @@ impl CheapEmitterDefinition {
         libraries: &mut HashMap<String, Option<Arc<CheapLibrary>>>,
         maps: &mut HashMap<String, Option<Arc<CheapTexels>>>,
     ) -> Option<Self> {
-        let tag = reader.load(path, "cheap_particle_emitter", b"cpem").ok()?;
+        let tag = reader.load(path, "cheap_particle_emitter", *b"cpem").ok()?;
         let root = tag.root();
         let emitter = CheapEmitterTag::read(root).upgraded();
         let library_path = root

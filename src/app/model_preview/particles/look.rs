@@ -268,7 +268,7 @@ fn read_frames(
 ) -> (Vec<[f32; 4]>, [f32; 4]) {
     let tag = parameter(shader, "base_map")
         .and_then(|base| base.read_tag_ref_path("bitmap"))
-        .and_then(|path| reader.load(&path, "bitmap", b"bitm").ok());
+        .and_then(|path| reader.load(&path, "bitmap", *b"bitm").ok());
     let Some(tag) = tag else {
         return (
             vec![[0.0, 0.0, 1.0, 1.0]],
@@ -340,7 +340,7 @@ fn read_particle_mesh(
     reader: &TagReader,
     path: &str,
 ) -> Option<Vec<Vec<blam_tags::ParticleVertex>>> {
-    let tag = reader.load(path, "particle_model", b"pmdf").ok()?;
+    let tag = reader.load(path, "particle_model", *b"pmdf").ok()?;
     let meshes = blam_tags::particle_model_meshes(&tag, "particle_model").ok()?;
     let triangles = |mesh: &blam_tags::ParticleObjectMesh| {
         mesh.indices
@@ -357,7 +357,7 @@ fn read_particle_mesh(
 }
 
 pub(super) fn read_look(reader: &TagReader, path: &str) -> Option<ParticleLook> {
-    let tag = reader.load(path, "particle", b"prt3").ok()?;
+    let tag = reader.load(path, "particle", *b"prt3").ok()?;
     let root = tag.root();
     let model = match root
         .read_tag_ref_path("Model")
@@ -375,7 +375,7 @@ pub(super) fn read_look(reader: &TagReader, path: &str) -> Option<ParticleLook> 
                 .filter(|model| !model.is_empty())
             {
                 Some(path) => {
-                    let tag = reader.load(&path, "particle_model", b"pmdf").ok()?;
+                    let tag = reader.load(&path, "particle_model", *b"pmdf").ok()?;
                     Some(blam_tags::particle_model_strip(&tag).ok()?)
                 }
                 None => None,

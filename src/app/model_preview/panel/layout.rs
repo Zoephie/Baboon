@@ -629,7 +629,7 @@ mod tests {
             GameId::Halo3,
             "levels\\shared\\decorators\\outskirts_tall_grass\\isolation_deadgrass",
             "decorator_set",
-            b"dctr",
+            *b"dctr",
         );
         let mut state = ModelPreviewState {
             focus: [0.3, -0.2, 0.1],

@@ -308,10 +308,10 @@ pub(super) fn descendants(preview: &RenderModelPreview, node: usize) -> Vec<usiz
 /// A unit's graph, by way of its `.model`.
 pub(super) fn unit_graph(reader: &TagReader, unit: &TagFile) -> Option<Arc<TagFile>> {
     let model = holder_of(unit.root(), "model")?.read_tag_ref_path("model")?;
-    let model = reader.load(&model, "model", b"hlmt").ok()?;
+    let model = reader.load(&model, "model", *b"hlmt").ok()?;
     let graph = model
         .root()
         .read_tag_ref_path("animation")
         .filter(|path| !path.is_empty())?;
-    reader.load(&graph, "model_animation_graph", b"jmad").ok()
+    reader.load(&graph, "model_animation_graph", *b"jmad").ok()
 }

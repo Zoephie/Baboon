@@ -103,7 +103,7 @@ pub(in crate::app::model_preview) fn for_each_attached_part(
     mut visit: impl for<'a> FnMut(EffectPart<'a>),
 ) {
     for object_effect in object_effects(reader, object) {
-        let Ok(effect) = reader.load(&object_effect.path, "effect", b"effe") else {
+        let Ok(effect) = reader.load(&object_effect.path, "effect", *b"effe") else {
             continue;
         };
         let locations = elements(effect.root(), "locations");

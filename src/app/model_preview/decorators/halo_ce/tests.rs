@@ -18,7 +18,7 @@ fn a_halo_ce_collection_stands_its_sprites_on_the_lattice() {
         GameId::HaloCe,
         "effects\\detail_objects\\grass_field\\grass_field",
         "detail_object_collection",
-        b"dobc",
+        *b"dobc",
     );
     let set = data
         .preview
@@ -79,7 +79,7 @@ fn every_halo_ce_collection_reads() {
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let reader = TagReader::with_game_shaders(&source, false);
                 let tag = reader
-                    .load(&reference, "detail_object_collection", b"dobc")
+                    .load(&reference, "detail_object_collection", *b"dobc")
                     .map_err(|error| error.to_string())?;
                 let mut collection = super::read_halo_ce_collection(&tag, Some(&reader))?;
                 collection.instances = super::scatter_halo_ce(&collection, Default::default());

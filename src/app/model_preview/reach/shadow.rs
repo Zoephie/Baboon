@@ -37,7 +37,7 @@ pub(crate) fn reach_shadow_caster(object: &TagFile, model: &TagFile) -> Option<R
         .read_enum_option("lightmap shadow mode")
         .unwrap_or_default();
     let group = object.group().tag.to_be_bytes();
-    casts(&mode, &group).then_some(())?;
+    casts(&mode, group).then_some(())?;
     // `render_third_person_shadows`: the model's own pair, if it sets a slope.
     let root = model.root();
     let slope = root.read_real("shadow slope scale bias").unwrap_or(0.0);
@@ -54,10 +54,10 @@ pub(crate) fn reach_shadow_caster(object: &TagFile, model: &TagFile) -> Option<R
     })
 }
 
-fn casts(mode: &str, group: &[u8; 4]) -> bool {
+fn casts(mode: &str, group: [u8; 4]) -> bool {
     match mode {
-        "default" => matches!(group, b"bipd" | b"vehi"),
-        "always" => !matches!(group, b"eqip" | b"proj" | b"lifi"),
+        "default" => matches!(&group, b"bipd" | b"vehi"),
+        "always" => !matches!(&group, b"eqip" | b"proj" | b"lifi"),
         _ => false,
     }
 }
@@ -312,7 +312,7 @@ mod tests {
             definitions_root: crate::core::bundled::locate_definitions_root(),
         };
         let load = |path: &str, extension: &str, group: &[u8; 4]| {
-            load_referenced_tag_from_source(&source, path, extension, group).unwrap()
+            load_referenced_tag_from_source(&source, path, extension, *group).unwrap()
         };
         let spartan = "objects\\characters\\spartans\\spartans";
         let caster = reach_shadow_caster(
@@ -338,9 +338,9 @@ mod tests {
 
     #[test]
     fn bipeds_and_vehicles_cast_by_default() {
-        assert!(casts("default", b"bipd") && casts("default", b"vehi"));
-        assert!(!casts("default", b"weap") && !casts("default", b"scen"));
-        assert!(casts("always", b"weap") && !casts("always", b"eqip"));
-        assert!(!casts("never", b"bipd") && !casts("blur", b"bipd"));
+        assert!(casts("default", *b"bipd") && casts("default", *b"vehi"));
+        assert!(!casts("default", *b"weap") && !casts("default", *b"scen"));
+        assert!(casts("always", *b"weap") && !casts("always", *b"eqip"));
+        assert!(!casts("never", *b"bipd") && !casts("blur", *b"bipd"));
     }
 }

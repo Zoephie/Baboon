@@ -61,7 +61,7 @@ pub(super) fn append_lod_model(
 fn read_stand_in(reader: Option<&TagReader>, path: &str) -> Result<RenderModelPreview, String> {
     let reader = reader.ok_or("The LOD model needs a loaded editing kit.")?;
     let tag = reader
-        .load(path, "render_model", b"mode")
+        .load(path, "render_model", *b"mode")
         .map_err(|error| format!("Could not load {path}.render_model: {error}"))?;
     let stand_in = build_render_preview(&tag)?;
     if stand_in.batches.is_empty() {
@@ -118,7 +118,7 @@ mod tests {
             return;
         };
         let path = r"objects\vehicles\cov_cruiser\cov_cruiser";
-        let data = kit_preview(&root, GameId::Halo3, path, "model", b"hlmt");
+        let data = kit_preview(&root, GameId::Halo3, path, "model", *b"hlmt");
         let preview = &data.preview;
         let lod = preview.lod_model.as_ref().expect("an LOD model");
         assert!(lod.path.ends_with("cov_cruiser_lod"), "{lod:?}");

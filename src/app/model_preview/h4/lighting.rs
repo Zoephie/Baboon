@@ -215,7 +215,7 @@ pub(in crate::app::model_preview) fn read_h4_color_grading(
     reader: &TagReader,
 ) -> Option<super::super::gen3::materials::Gen3Bitmap> {
     let settings = reader
-        .load("globals\\defaults\\default", "camera_fx_settings", b"cfxs")
+        .load("globals\\defaults\\default", "camera_fx_settings", *b"cfxs")
         .ok()?;
     let grading = settings.root().descend("color_grading")?;
     let path = grading

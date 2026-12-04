@@ -56,7 +56,7 @@ fn read_custom_points(reader: &TagReader, emitter: TagStruct<'_>) -> Vec<CustomP
         .filter(|path| !path.is_empty());
     let tag = path.and_then(|path| {
         reader
-            .load(&path, "particle_emitter_custom_points", b"pecp")
+            .load(&path, "particle_emitter_custom_points", *b"pecp")
             .ok()
     });
     let Some(tag) = tag else {
@@ -304,7 +304,7 @@ pub(in crate::app::model_preview) fn read_movement(
     let template = movement
         .read_tag_ref_path("template")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "particle_physics", b"pmov").ok());
+        .and_then(|path| reader.load(&path, "particle_physics", *b"pmov").ok());
     let own = elements(movement, "movements");
     let movements = if own.is_empty() {
         template

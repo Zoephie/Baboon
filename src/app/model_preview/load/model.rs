@@ -84,7 +84,7 @@ pub(super) fn read_model_render(
         .name_for(group_tag)
         .or_else(|| group_tag_to_extension(group_tag))
         .unwrap_or("render_model");
-    let mut normalized = rel_path.to_owned();
+    let mut normalized = rel_path;
     if let Some(stripped) = normalized.strip_suffix(&format!(".{extension}")) {
         normalized = stripped.to_owned();
     }

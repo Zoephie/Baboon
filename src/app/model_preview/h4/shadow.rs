@@ -43,21 +43,21 @@ pub(crate) fn h4_shadow_caster(object: &TagFile) -> Option<H4ShadowCaster> {
     let mode = holder
         .read_enum_option("lightmap shadow mode")
         .unwrap_or_default();
-    shadow_type(&mode, &object.group().tag.to_be_bytes())
+    shadow_type(&mode, object.group().tag.to_be_bytes())
         .filter(|kind| matches!(kind, 2..=4))
         .map(|kind| H4ShadowCaster { hires: kind == 4 })
 }
 
 /// The shadow type by `lightmap shadow mode` and object group.
-fn shadow_type(mode: &str, group: &[u8; 4]) -> Option<u8> {
+fn shadow_type(mode: &str, group: [u8; 4]) -> Option<u8> {
     match mode {
-        "default" => match group {
+        "default" => match &group {
             b"bipd" | b"vehi" => Some(2),
             b"weap" | b"bloc" => Some(4),
             b"mach" => Some(1),
             _ => None,
         },
-        "always" | "blur" => (!matches!(group, b"eqip" | b"proj" | b"ssce")).then_some(2),
+        "always" | "blur" => (!matches!(&group, b"eqip" | b"proj" | b"ssce")).then_some(2),
         _ => None,
     }
 }
@@ -154,21 +154,21 @@ mod tests {
 
     #[test]
     fn bipeds_vehicles_weapons_and_crates_cast_by_default() {
-        assert_eq!(shadow_type("default", b"bipd"), Some(2));
+        assert_eq!(shadow_type("default", *b"bipd"), Some(2));
         assert_eq!(
-            shadow_type("default", b"weap"),
+            shadow_type("default", *b"weap"),
             Some(4),
             "weapons and crates take the high resolution map"
         );
         assert_eq!(
-            shadow_type("default", b"mach"),
+            shadow_type("default", *b"mach"),
             Some(1),
             "a machine's shadow is dynamic, not this one"
         );
-        assert_eq!(shadow_type("default", b"scen"), None);
-        assert_eq!(shadow_type("always", b"scen"), Some(2));
-        assert_eq!(shadow_type("always", b"eqip"), None);
-        assert_eq!(shadow_type("never", b"bipd"), None);
+        assert_eq!(shadow_type("default", *b"scen"), None);
+        assert_eq!(shadow_type("always", *b"scen"), Some(2));
+        assert_eq!(shadow_type("always", *b"eqip"), None);
+        assert_eq!(shadow_type("never", *b"bipd"), None);
     }
 
     /// The sphere sits in the box: its top on the light plane at clip depth
@@ -222,7 +222,7 @@ mod tests {
             return;
         };
         let load = |path: &str, extension: &str, group: &[u8; 4]| {
-            load_referenced_tag_from_source(&source, path, extension, group).unwrap()
+            load_referenced_tag_from_source(&source, path, extension, *group).unwrap()
         };
         let chief = load(
             "objects\\characters\\storm_masterchief\\storm_masterchief",

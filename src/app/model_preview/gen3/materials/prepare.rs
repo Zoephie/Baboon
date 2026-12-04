@@ -365,7 +365,7 @@ fn bind_pass_textures(
             animation.writes == Gen3Animated::Frame && animation.uniform == *uniform
         });
         let frames = if animated {
-            let tag = reader.load(&path, "bitmap", b"bitm").ok();
+            let tag = reader.load(&path, "bitmap", *b"bitm").ok();
             let count = tag
                 .as_ref()
                 .map_or(0, |tag| elements(tag.root(), "bitmaps*").len());

@@ -153,7 +153,7 @@ fn read_attached_parts(
 )> {
     let mut parts = Vec::new();
     for (trigger, path) in &look.attachments {
-        let Ok(effect) = reader.load(path, "effect", b"effe") else {
+        let Ok(effect) = reader.load(path, "effect", *b"effe") else {
             continue;
         };
         let times = Arc::new(EffectTimes::read(effect.root()));
@@ -166,7 +166,7 @@ fn read_attached_parts(
         }
     }
     let carried = look.carried_systems.as_ref();
-    if let Some(tag) = carried.and_then(|path| reader.load(path, "particle", b"prt3").ok()) {
+    if let Some(tag) = carried.and_then(|path| reader.load(path, "particle", *b"prt3").ok()) {
         let lasting = Arc::new(EffectTimes::lasting());
         for system in elements(tag.root(), "attached particle systems") {
             if let Some(read) = read_system_parts(reader, system) {
@@ -211,7 +211,7 @@ pub(in crate::app::model_preview) fn read_particles(
 ) -> Vec<ParticleSystem> {
     let mut systems = Vec::new();
     for object_effect in object_effects(reader, object) {
-        let Ok(effect) = reader.load(&object_effect.path, "effect", b"effe") else {
+        let Ok(effect) = reader.load(&object_effect.path, "effect", *b"effe") else {
             continue;
         };
         let locations = elements(effect.root(), "locations");

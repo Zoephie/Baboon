@@ -68,7 +68,7 @@ struct ReachLightTag {
 }
 
 fn read_light_tag(reader: &TagReader, path: &str) -> Option<ReachLightTag> {
-    let tag = reader.load(path, "light", b"ligh").ok()?;
+    let tag = reader.load(path, "light", *b"ligh").ok()?;
     let root = tag.root();
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let version = root.read_int_any("version").unwrap_or(4);
@@ -477,7 +477,7 @@ pub(crate) fn read_reach_lights(
                     position: place.position,
                     forward: place.axes[0],
                     up: place.axes[2],
-                    only_under: marker.only_under.clone(),
+                    only_under: marker.only_under,
                     scale_by: scale_by.clone(),
                     force_on,
                     change_color,
@@ -491,7 +491,7 @@ pub(crate) fn read_reach_lights(
                     object: owner,
                     node,
                     position: place.position,
-                    only_under: marker.only_under.clone(),
+                    only_under: marker.only_under,
                     scale_by: scale_by.clone(),
                     secondary_by: secondary_by.clone(),
                     change_color,
@@ -504,7 +504,7 @@ pub(crate) fn read_reach_lights(
 }
 
 fn read_cheap_light(reader: &TagReader, path: &str) -> Option<CheapLight> {
-    let tag = reader.load(path, "cheap_light", b"gldf").ok()?;
+    let tag = reader.load(path, "cheap_light", *b"gldf").ok()?;
     let root = tag.root();
     let function = |name: &str| {
         root.descend(name)

@@ -402,12 +402,12 @@ mod tests {
             .expect("decode shipped Halo 2 tag")
     }
 
-    fn read_h2r_tag(path: &Path, group_tag: &[u8; 4]) -> TagFile {
+    fn read_h2r_tag(path: &Path, group_tag: [u8; 4]) -> TagFile {
         crate::core::source::read_tag_at_path(
             path,
             GameId::from_id(H2_GAME),
             Some(&definitions_root()),
-            u32::from_be_bytes(*group_tag),
+            u32::from_be_bytes(group_tag),
         )
         .expect("read shipped H2R tag")
     }
@@ -591,7 +591,7 @@ mod tests {
             return;
         }
         let preview =
-            build_render_preview(&read_h2r_tag(&path, b"mode")).expect("build H2R render preview");
+            build_render_preview(&read_h2r_tag(&path, *b"mode")).expect("build H2R render preview");
         assert!(!preview.errors.is_empty());
         assert!(preview.errors.iter().all(|error| error.non_critical));
     }
@@ -608,7 +608,7 @@ mod tests {
             );
             return;
         }
-        let preview = build_sbsp_preview(&read_h2r_tag(&path, b"sbsp"), false)
+        let preview = build_sbsp_preview(&read_h2r_tag(&path, *b"sbsp"), false)
             .expect("build H2R structure BSP preview");
         assert!(!preview.errors.is_empty());
         assert!(preview.errors.iter().all(|error| {
@@ -632,7 +632,7 @@ mod tests {
             return;
         }
         let preview =
-            build_render_preview(&read_h2r_tag(&path, b"mode")).expect("build H2R render preview");
+            build_render_preview(&read_h2r_tag(&path, *b"mode")).expect("build H2R render preview");
         assert!(preview.errors.iter().any(|error| {
             error.label.eq_ignore_ascii_case("duplicate triangle")
                 && error.color == [255, 0, 0, 255]
@@ -642,7 +642,7 @@ mod tests {
         let model_path = root.join(crate::core::tag_path::to_relative(
             r"objects\gear\covenant\military\cov_barrier\cov_barrier.model",
         ));
-        let model = read_h2r_tag(&model_path, b"hlmt");
+        let model = read_h2r_tag(&model_path, *b"hlmt");
         let names = TagNameIndex::load_game(&definitions_root(), GameId::from_id(H2_GAME).unwrap())
             .expect("load Halo 2 tag names");
         let source = h2_source(root);

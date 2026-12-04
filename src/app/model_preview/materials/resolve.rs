@@ -127,10 +127,10 @@ pub(in crate::app::model_preview) fn resolve_model_materials(
         };
         caches.references.remove(&material.shader_path.to_ascii_lowercase());
         if let (Some(shader), Some(extension)) = (&shader, material_extension(material, caches)) {
-            reader.seed(&material.shader_path, &extension, &material.shader_group.to_be_bytes(), Arc::clone(shader));
+            reader.seed(&material.shader_path, &extension, material.shader_group.to_be_bytes(), Arc::clone(shader));
         }
         let mut resolved = guarded_resolve(reader, material, caches);
-        resolved.own_dx9_layers = resolved.dx9_layers.clone();
+        resolved.own_dx9_layers.clone_from(&resolved.dx9_layers);
         textures[index] = resolved;
     }
     // Shared again from every material's own passes, the new ones' too.
@@ -167,7 +167,7 @@ fn resolve_one_material(
         ));
     };
     let group = material.shader_group.to_be_bytes();
-    let shader = match reader.load(&material.shader_path, &extension, &group) {
+    let shader = match reader.load(&material.shader_path, &extension, group) {
         Ok(tag) => tag,
         Err(error) => return MaterialTextures::failed(error.to_string()),
     };
@@ -249,8 +249,8 @@ fn resolve_one_material(
     if material.shader_group.to_be_bytes() == *b"rmfl"
         && textures.slots[TextureSlot::AlphaTest as usize].is_none()
     {
-        textures.slots[TextureSlot::AlphaTest as usize] =
-            textures.slots[TextureSlot::Base as usize].clone();
+        let base = textures.slots[TextureSlot::Base as usize].clone();
+        textures.slots[TextureSlot::AlphaTest as usize] = base;
     }
     // `Game::of` calls every tag after Halo 2 `Halo3`, Reach's included.
     if reader.game_shaders() && blam_tags::game::Game::of(&shader) == blam_tags::game::Game::Halo3
@@ -273,7 +273,7 @@ fn resolve_one_material(
 /// `globals`' `rasterizer data`, whose `glow` stands in for a Halo CE or
 /// Halo 2 light volume's bitmap.
 pub(in crate::app::model_preview) fn read_glow(reader: &TagReader) -> Option<Arc<Image>> {
-    let globals = reader.load("globals\\globals", "globals", b"matg").ok()?;
+    let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
     let data = elements(globals.root(), "rasterizer data");
     let path = data
         .first()?
@@ -289,7 +289,7 @@ pub(in crate::app::model_preview) fn decode_image(
     kind: SamplerKind,
     index: usize,
 ) -> Option<Image> {
-    let tag = reader.load(path, "bitmap", b"bitm").ok()?;
+    let tag = reader.load(path, "bitmap", *b"bitm").ok()?;
     if kind == SamplerKind::Texture2D {
         let image = decode_thumbnail(&tag, index, MAX_TEXTURE_EDGE).ok()?;
         return Some(Image::Flat(TextureImage {

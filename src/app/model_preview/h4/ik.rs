@@ -241,7 +241,7 @@ mod tests {
         };
         let names = TagNameIndex::load_game(definitions_root, GameId::Halo4).unwrap();
         let path = "objects\\characters\\storm_masterchief\\storm_masterchief";
-        let tag = load_referenced_tag_from_source(&source, path, "biped", b"bipd").unwrap();
+        let tag = load_referenced_tag_from_source(&source, path, "biped", *b"bipd").unwrap();
         let file = root.join("objects/characters/storm_masterchief/storm_masterchief.biped");
         let entry = TagEntry {
             key: format!("{path}.biped"),

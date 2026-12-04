@@ -17,8 +17,8 @@ pub(in crate::app::model_preview) fn finish_dx9_layers(
     for texture in textures {
         // A pass with no object implementation still has the fallback's.
         if texture.dx9_layers[Dx9Layer::ObjectLightmap as usize].is_empty() {
-            texture.dx9_layers[Dx9Layer::ObjectLightmap as usize] =
-                texture.dx9_layers[Dx9Layer::Lightmap as usize].clone();
+            let lightmap = texture.dx9_layers[Dx9Layer::Lightmap as usize].clone();
+            texture.dx9_layers[Dx9Layer::ObjectLightmap as usize] = lightmap;
         }
         let lit = [Dx9Layer::Lightmap, Dx9Layer::Prt]
             .iter()

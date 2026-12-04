@@ -41,7 +41,7 @@ pub(in crate::app::model_preview) fn reference_shader(
         .entry(path.to_ascii_lowercase())
         .or_insert_with(|| {
             let extension = blam_tags::paths::group_tag_to_extension(*group)?;
-            let tag = reader.load(path, extension, &group.to_be_bytes()).ok()?;
+            let tag = reader.load(path, extension, group.to_be_bytes()).ok()?;
             let mut reference = RenderMethod::from_tag(&tag).ok()?;
             shader_version_update(&mut reference, definition);
             Some(Arc::new(reference))

@@ -111,13 +111,13 @@ pub(in crate::app::model_preview) fn read_h3_vision(
     object: &TagFile,
 ) -> Option<H3Vision> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let path = globals
         .root()
         .read_tag_ref_path("Vision Mode Settings")
         .filter(|path| !path.is_empty())?;
-    let tag = reader.load(&path, "vision_mode", b"vmdx").ok()?;
+    let tag = reader.load(&path, "vision_mode", *b"vmdx").ok()?;
     let root = tag.root();
     let class = vision_class(object);
     let real = |name: String| root.read_real(&name).unwrap_or(0.0);
@@ -165,7 +165,7 @@ pub(in crate::app::model_preview) fn read_h3_motion_blur(
     reader: &TagReader,
 ) -> Option<H3MotionBlur> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let root = globals.root();
     let real = |name: &str| root.read_real(name);
@@ -235,7 +235,7 @@ mod tests {
         };
         let class = |path: &str| {
             let tag =
-                load_referenced_tag_from_source(&source, path, "creature", b"crea").expect(path);
+                load_referenced_tag_from_source(&source, path, "creature", *b"crea").expect(path);
             vision_class(&tag)
         };
         assert_eq!(

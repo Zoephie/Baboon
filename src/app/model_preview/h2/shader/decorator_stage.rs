@@ -16,6 +16,7 @@ use crate::core::hlsl::emit::{Stage, translate};
 use crate::core::hlsl::parse::parse;
 use crate::core::hlsl::pre::Preprocessor;
 use std::sync::Arc;
+use std::fmt::Write as _;
 
 /// A decorator's geometry classification, by what its class draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,7 +79,7 @@ pub(crate) fn decorator_vertex_source(
     slot: DecoratorSlot,
 ) -> Result<Arc<str>, String> {
     let tag = reader
-        .load(path, "vertex_shader", b"vrtx")
+        .load(path, "vertex_shader", *b"vrtx")
         .map_err(|error| format!("{path}: {error}"))?;
     let classifications = tag
         .root()
@@ -110,8 +111,8 @@ fn as_dx9_stage(source: &str) -> String {
         if written {
             source = source.replace(semantic, varying);
         } else {
-            declarations.push_str(&format!("out {kind} {varying};\n"));
-            defaults.push_str(&format!("    {varying} = {default};\n"));
+            let _ = writeln!(declarations, "out {kind} {varying};");
+            let _ = writeln!(defaults, "    {varying} = {default};");
         }
     }
     let main = "void main() {\n";

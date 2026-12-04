@@ -80,7 +80,7 @@ pub(super) fn bitmap_kind(
     if let Some(known) = caches.h4.bitmap_kinds.get(path) {
         return *known;
     }
-    let found = reader.load(path, "bitmap", b"bitm").ok().map(|tag| {
+    let found = reader.load(path, "bitmap", *b"bitm").ok().map(|tag| {
         elements(tag.root(), "bitmaps*")
             .first()
             .and_then(|image| image.field("type"))
@@ -92,7 +92,7 @@ pub(super) fn bitmap_kind(
 
 pub(super) fn read_shader(reader: &TagReader, path: &str) -> Result<H4Shader, String> {
     let tag = reader
-        .load(path, "material_shader", b"mats")
+        .load(path, "material_shader", *b"mats")
         .map_err(|error| error.to_string())?;
     let program = H4ShaderSource::read(reader, path)?.program(&H4_DEFINES)?;
     Ok(H4Shader {

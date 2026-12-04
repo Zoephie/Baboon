@@ -536,7 +536,7 @@ pub(in crate::app::model_preview) fn read_h3_strips(
         } else {
             return;
         };
-        let Ok(tag) = reader.load(&part.path, group_name, code) else {
+        let Ok(tag) = reader.load(&part.path, group_name, *code) else {
             return;
         };
         let (offset, yaw, pitch) = read_part_placement(part.part);
@@ -586,7 +586,7 @@ pub(in crate::app::model_preview) fn read_carried_strips(
     path: &str,
 ) -> Vec<Gen3StripAt> {
     let mut strips = Vec::new();
-    let Ok(effect) = reader.load(path, "effect", b"effe") else {
+    let Ok(effect) = reader.load(path, "effect", *b"effe") else {
         return strips;
     };
     let times = Arc::new(EffectTimes::read(effect.root()));
@@ -599,7 +599,7 @@ pub(in crate::app::model_preview) fn read_carried_strips(
             if group != contrail_group || path.is_empty() {
                 continue;
             }
-            let Ok(tag) = reader.load(&path, "contrail_system", b"cntl") else {
+            let Ok(tag) = reader.load(&path, "contrail_system", *b"cntl") else {
                 continue;
             };
             for element in elements(tag.root(), "contrails") {

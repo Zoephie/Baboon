@@ -52,7 +52,7 @@ fn h2_controllers(reader: &TagReader, movement: TagStruct<'_>) -> Vec<ParticleCo
     let template = movement
         .read_tag_ref_path("template")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "particle_physics", b"pmov").ok());
+        .and_then(|path| reader.load(&path, "particle_physics", *b"pmov").ok());
     let own = elements(movement, "movements");
     let movements = if own.is_empty() {
         template
@@ -151,7 +151,7 @@ pub(in crate::app::model_preview) fn read_h2_look(
     reader: &TagReader,
     path: &str,
 ) -> Option<(ParticleLook, ParticleProperty, ParticleProperty)> {
-    let tag = reader.load(path, "particle", b"prt3").ok()?;
+    let tag = reader.load(path, "particle", *b"prt3").ok()?;
     let root = tag.root();
     let template = root.read_tag_ref_path("shader template")?;
     let (albedo, blend, alpha_test) =
@@ -171,7 +171,7 @@ pub(in crate::app::model_preview) fn read_h2_look(
     let map = parameter(map_name)?
         .read_tag_ref_path("bitmap")
         .filter(|path| !path.is_empty())?;
-    let plate = reader.load(&map, "bitmap", b"bitm").ok()?;
+    let plate = reader.load(&map, "bitmap", *b"bitm").ok()?;
     let flagged = |wanted: &str| has_flag(root, "flags", wanted);
     let first = root
         .read_int_any("first sequence index")
@@ -319,7 +319,7 @@ pub(in crate::app::model_preview) fn read_h2_emitter(
     let movement = emitter
         .read_tag_ref_path("particle physics")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "particle_physics", b"pmov").ok());
+        .and_then(|path| reader.load(&path, "particle_physics", *b"pmov").ok());
     let physics = movement
         .as_ref()
         .and_then(|tag| read_movement(reader, tag.root(), &mut seeds));

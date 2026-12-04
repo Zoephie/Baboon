@@ -45,7 +45,7 @@ fn read_vector(holder: blam_tags::TagStruct<'_>, name: &str) -> Option<[f32; 2]>
 
 impl H4Camo {
     pub(crate) fn read(reader: &TagReader) -> Option<Self> {
-        let globals = reader.load("globals\\globals", "globals", b"matg").ok()?;
+        let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
         let root = globals.root();
         let camo = super::super::common::fields::elements(root, "active camo")
             .into_iter()

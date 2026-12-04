@@ -158,7 +158,7 @@ fn edge_lines(outer: f32, center: f32, inner: f32) -> ([f32; 2], [f32; 2]) {
 
 impl ShieldSettings {
     pub(crate) fn read(reader: &TagReader, path: &str) -> Option<Self> {
-        let tag = reader.load(path, "shield_impact", b"shit").ok()?;
+        let tag = reader.load(path, "shield_impact", *b"shit").ok()?;
         let root = tag.root();
         let real = |name: &str| root.read_real(name).unwrap_or(0.0);
         let flagged = |wanted: &str| has_flag(root, "flags", wanted);
@@ -491,7 +491,7 @@ mod tests {
     }
 
     fn model(source: &TagSource, path: &str) -> TagFile {
-        load_referenced_tag_from_source(source, path, "model", b"hlmt").unwrap()
+        load_referenced_tag_from_source(source, path, "model", *b"hlmt").unwrap()
     }
 
     /// With `BLAM_TEST_HREK`: the Spartan and the Elite take their plain

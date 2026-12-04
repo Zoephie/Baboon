@@ -269,7 +269,7 @@ pub(in crate::app::model_preview) fn read_h3_leaves(
         if found != group || path.is_empty() {
             continue;
         }
-        let Ok(tag) = reader.load(&path, "leaf_system", b"lswd") else {
+        let Ok(tag) = reader.load(&path, "leaf_system", *b"lswd") else {
             continue;
         };
         let root = tag.root();
@@ -279,7 +279,7 @@ pub(in crate::app::model_preview) fn read_h3_leaves(
         else {
             continue;
         };
-        let bitmap = reader.load(&plate, "bitmap", b"bitm").ok();
+        let bitmap = reader.load(&plate, "bitmap", *b"bitm").ok();
         let sprites = bitmap.as_deref().map_or(Vec::new(), leaf_plate_sprites);
         let mut bitmap_index = 0;
         let types: Vec<LeafType> = elements(root, "leaf types")

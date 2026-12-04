@@ -173,7 +173,7 @@ fn block_function(root: TagStruct<'_>, block: &str) -> Option<Arc<TagFunction>> 
 }
 
 pub(crate) fn read_h4_lens_flare(reader: &TagReader, path: &str) -> Option<H4LensFlare> {
-    let tag = reader.load(path, "lens_flare", b"lens").ok()?;
+    let tag = reader.load(path, "lens_flare", *b"lens").ok()?;
     let root = tag.root();
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let flags = H4FlareFlags::read(root);
@@ -397,7 +397,7 @@ pub(crate) fn read_h4_flares(
                 node,
                 position: place.position,
                 forward: place.axes[0],
-                only_under: marker.only_under.clone(),
+                only_under: marker.only_under,
                 scale_by: scale_by.clone(),
                 secondary_by: secondary_by.clone(),
                 change_color,

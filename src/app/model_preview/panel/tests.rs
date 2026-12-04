@@ -518,7 +518,7 @@ fn halo_ce_monitor_collision_overlay_is_drawn() {
         &source,
         r"characters\monitor\monitor",
         "gbxmodel",
-        b"mod2",
+        *b"mod2",
     )
     .unwrap();
     let mut preview = build_render_preview(&render).unwrap();
@@ -1748,10 +1748,10 @@ fn a_shipped_objects_bounding_sphere_holds_its_geometry() {
     for (game, path, extension, group) in cases {
         let Some(root) = kit_root(*game) else { continue };
         let source = crate::app::model_preview::harness::kit::kit_source(*game).unwrap();
-        let tag = crate::app::export::load_referenced_tag_from_source(&source, path, extension, group)
+        let tag = crate::app::export::load_referenced_tag_from_source(&source, path, extension, **group)
             .unwrap_or_else(|error| panic!("{game:?} {path}: {error}"));
         let sphere = super::view_menu::object_bounding_sphere(&tag, Some(*game));
-        let data = kit_preview(&root, *game, path, extension, group);
+        let data = kit_preview(&root, *game, path, extension, **group);
         let mut min = [f32::MAX; 3];
         let mut max = [f32::MIN; 3];
         for vertex in &data.preview.vertices {
@@ -2566,13 +2566,13 @@ fn the_preview_header_never_overlaps_itself() {
         return;
     };
     let path = "objects\\characters\\masterchief\\masterchief";
-    let data = crate::app::model_preview::harness::kit::kit_preview(&root, GameId::Halo3, path, "biped", b"bipd");
+    let data = crate::app::model_preview::harness::kit::kit_preview(&root, GameId::Halo3, path, "biped", *b"bipd");
     let source = TagSource::LooseFolder {
         root: root.clone(),
         game: Some(GameId::Halo3),
         definitions_root: crate::core::bundled::locate_definitions_root(),
     };
-    let tag = TagReader::new(&source).load(path, "biped", b"bipd").unwrap();
+    let tag = TagReader::new(&source).load(path, "biped", *b"bipd").unwrap();
     let entry = TagEntry {
         key: format!("{path}.biped"),
         display_path: format!("{path}.biped"),

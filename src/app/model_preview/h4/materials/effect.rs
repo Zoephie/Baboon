@@ -100,7 +100,7 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
         };
         // A texture array holds the bitmap's images as its layers.
         let frames = if *kind == TextureKind::FlatArray {
-            let tag = reader.load(&texture.bitmap, "bitmap", b"bitm").ok();
+            let tag = reader.load(&texture.bitmap, "bitmap", *b"bitm").ok();
             let count = tag
                 .as_ref()
                 .map_or(1, |tag| elements(tag.root(), "bitmaps*").len().max(1));

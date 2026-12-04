@@ -124,7 +124,7 @@ fn a_hidden_vehicle_gun_fires_at_the_vehicles_markers() {
         GameId::HaloCe,
         "vehicles\\scorpion\\scorpion",
         "vehicle",
-        b"vehi",
+        *b"vehi",
     );
     let firing = &data.preview.ce.firing;
     assert_eq!(firing.len(), 1, "the cannon's triggers are read");

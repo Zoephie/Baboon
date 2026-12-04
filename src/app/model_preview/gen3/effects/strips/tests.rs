@@ -428,7 +428,7 @@ fn looks_of(
     source: &TagSource,
     path: &str,
     group: &str,
-    code: &[u8; 4],
+    code: [u8; 4],
     blocks: &str,
 ) -> Vec<StripLook> {
     let tag = load_referenced_tag_from_source(source, path, group, code).expect(path);
@@ -458,7 +458,7 @@ fn kit_reach_focus_rifle_beams_take_one_texcoord_and_an_angle_fade() {
         &source,
         "objects\\weapons\\rifle\\focus_rifle\\fx\\projectile_3p",
         "beam_system",
-        b"beam",
+        *b"beam",
         "beams",
     );
     use super::super::super::super::particles::ParticleAlbedo;
@@ -479,7 +479,7 @@ fn kit_reach_focus_rifle_beams_take_one_texcoord_and_an_angle_fade() {
         &source,
         "levels\\dlc\\cex_beaver_creek\\fx\\laser_emitter",
         "beam_system",
-        b"beam",
+        *b"beam",
         "beams",
     );
     assert_eq!(
@@ -491,7 +491,7 @@ fn kit_reach_focus_rifle_beams_take_one_texcoord_and_an_angle_fade() {
         &source,
         "cinematics\\050lb_reunited\\fx\\missile_trail",
         "contrail_system",
-        b"cntl",
+        *b"cntl",
         "contrails",
     );
     assert!(
@@ -516,7 +516,7 @@ fn kit_halo_3_beams_keep_their_own_look() {
         &source,
         "objects\\equipment\\autoturret\\fx\\projectile",
         "beam_system",
-        b"beam",
+        *b"beam",
         "beams",
     );
     assert!(!beams.is_empty());

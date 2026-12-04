@@ -293,7 +293,7 @@ pub(crate) fn read_h4_particle_render(
     let bitmap = material
         .first_bitmap
         .as_deref()
-        .and_then(|path| reader.load(path, "bitmap", b"bitm").ok());
+        .and_then(|path| reader.load(path, "bitmap", *b"bitm").ok());
     let plate = bitmap.as_deref().map(BitmapDefinition::from_tag);
     let placement = sprite_placement(
         plate.as_ref(),
@@ -712,7 +712,7 @@ mod tests {
             &source,
             "objects\\equipment\\sprint\\fx\\particles\\equipment_icon",
             "particle",
-            b"prt3",
+            *b"prt3",
         )
         .unwrap();
         let render = read_h4_particle_render(

@@ -20,7 +20,7 @@ pub(in crate::app::model_preview) fn read_effect_light(
     path: &str,
 ) -> Option<CeEffectLightDef> {
     let mut light = read_light_tag(reader, path)?;
-    let tag = reader.load(path, "light", b"ligh").ok()?;
+    let tag = reader.load(path, "light", *b"ligh").ok()?;
     let root = tag.root();
     // Its flags are made 3 whatever the tag's: it is always dynamic.
     light.dynamic = true;

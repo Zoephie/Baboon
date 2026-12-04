@@ -26,7 +26,7 @@ pub(crate) struct CeFlare {
 }
 
 pub(super) fn read_flare(reader: &TagReader, path: &str) -> Option<CeFlare> {
-    let tag = reader.load(path, "lens_flare", b"lens").ok()?;
+    let tag = reader.load(path, "lens_flare", *b"lens").ok()?;
     let root = tag.root();
     let bitmap = root
         .read_tag_ref_path("bitmap")

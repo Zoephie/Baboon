@@ -36,7 +36,7 @@ fn merge_overlays(
     }
     if let Some(overlay) = physics {
         merge_preview_append(&mut merged, overlay);
-        merged.joint_limits = overlay.joint_limits.clone();
+        merged.joint_limits.clone_from(&overlay.joint_limits);
     }
     merged
 }
@@ -416,7 +416,7 @@ impl PreviewLoadSettings {
     fn of(state: &ModelPreviewState) -> Self {
         Self {
             campaign_evolved: super::super::campaign_evolved::CampaignEvolvedLoad::of(
-                &state.campaign_evolved,
+                state.campaign_evolved,
             ),
             scenario_selection: state.scenario_bsp_selection.clone(),
             weapon: state.weapon.clone(),
@@ -525,9 +525,9 @@ impl Baboon {
         settings
             .campaign_evolved
             .loading_into(&mut state.campaign_evolved);
-        state.loaded_scenario_selection = settings.scenario_selection.clone();
-        state.loaded_weapon = settings.weapon.clone();
-        state.loaded_secondary_weapon = settings.secondary_weapon.clone();
+        state.loaded_scenario_selection.clone_from(&settings.scenario_selection);
+        state.loaded_weapon.clone_from(&settings.weapon);
+        state.loaded_secondary_weapon.clone_from(&settings.secondary_weapon);
         state.loaded_game_shaders = settings.game_shaders;
         state.loaded_detail_level = settings.detail_level;
         state.preview_load_id = Some(request_id);

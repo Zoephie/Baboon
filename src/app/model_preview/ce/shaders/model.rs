@@ -190,12 +190,12 @@ pub(super) const LAYER_GROUPS: [(&str, &[u8; 4]); 3] = [
 pub(in crate::app::model_preview) fn ce_model_passes(
     reader: &TagReader,
     root: TagStruct<'_>,
-    group: &[u8; 4],
+    group: [u8; 4],
     flags: &ShaderFlags<'_>,
     common: &mut Option<Result<CeModelCommon, String>>,
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
 ) -> Result<Vec<Dx9DrawPass>, String> {
-    if !matches!(group, b"soso" | b"senv") {
+    if !matches!(&group, b"soso" | b"senv") {
         return Ok(Vec::new());
     }
     let common = common.get_or_insert_with(|| read_common(reader)).clone()?;
@@ -211,7 +211,7 @@ pub(in crate::app::model_preview) fn ce_model_passes(
         let color = root.read_rgb(name);
         [color.red, color.green, color.blue]
     };
-    let pass = if group == b"soso" {
+    let pass = if &group == b"soso" {
         let detail_mask = option_index(
             root,
             "detail mask",

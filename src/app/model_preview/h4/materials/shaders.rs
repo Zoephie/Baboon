@@ -52,7 +52,7 @@ pub(crate) struct H4ShaderSource {
 impl H4ShaderSource {
     pub(crate) fn read(reader: &TagReader, path: &str) -> Result<Self, String> {
         let tag = reader
-            .load(path, "material_shader", b"mats")
+            .load(path, "material_shader", *b"mats")
             .map_err(|error| format!("{path}: {error}"))?;
         let mut files = HashMap::new();
         let mut main = None;
@@ -383,7 +383,7 @@ mod tests {
         };
         let folder = root.join("shaders/material_shaders/fx");
         let source = TagSource::LooseFolder {
-            root: root.clone(),
+            root,
             game: Some(GameId::Halo4),
             definitions_root: crate::core::test_kits::definitions().to_path_buf(),
         };

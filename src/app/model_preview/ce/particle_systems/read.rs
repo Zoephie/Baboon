@@ -173,7 +173,7 @@ fn read_physics(reader: &TagReader, holder: TagStruct<'_>) -> Option<PointPhysic
     let path = holder
         .read_tag_ref_path("point physics")
         .filter(|path| !path.is_empty())?;
-    let tag = reader.load(&path, "point_physics", b"pphy").ok()?;
+    let tag = reader.load(&path, "point_physics", *b"pphy").ok()?;
     Some(PointPhysics::read(&tag))
 }
 
@@ -181,7 +181,7 @@ pub(in crate::app::model_preview) fn read_pctl_def(
     reader: &TagReader,
     path: &str,
 ) -> Option<CePctlDef> {
-    let tag = reader.load(path, "particle_system", b"pctl").ok()?;
+    let tag = reader.load(path, "particle_system", *b"pctl").ok()?;
     let root = tag.root();
     let mut sheets: Vec<Arc<CeSpriteSheet>> = Vec::new();
     let mut sheet_paths: Vec<String> = Vec::new();

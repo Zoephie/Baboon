@@ -149,12 +149,12 @@ fn every_transparent_shader_links_with_its_stage() {
             let relative = path.strip_prefix(&tags).unwrap().with_extension("");
             let relative = relative.to_string_lossy().replace('/', "\\");
             let tag =
-                load_referenced_tag_from_source(&source, &relative, extension, group).unwrap();
+                load_referenced_tag_from_source(&source, &relative, extension, **group).unwrap();
             shaders += 1;
             let passes = ce_transparent_passes(
                 &crate::app::model_preview::load::TagReader::new(&source),
                 tag.root(),
-                group,
+                **group,
                 &mut |_, kind| match kind {
                     SamplerKind::Cube => Some(Arc::new(Image::Cube {
                         size: 1,
@@ -272,7 +272,7 @@ fn an_eye_shader_reads_its_blink_from_an_object_function() {
         &source,
         "characters\\marine\\shaders\\eyes_charles",
         "shader_model",
-        b"soso",
+        *b"soso",
     )
     .unwrap();
     let animation = read_map_animation(tag.root(), 0, [1.0; 2], [0.0; 2], 0.0);

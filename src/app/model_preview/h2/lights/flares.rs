@@ -115,7 +115,7 @@ impl H2FlareAt {
 }
 
 pub(super) fn read_h2_flare(reader: &TagReader, path: &str) -> Option<H2Flare> {
-    let tag = reader.load(path, "lens_flare", b"lens").ok()?;
+    let tag = reader.load(path, "lens_flare", *b"lens").ok()?;
     let root = tag.root();
     let bitmap = root
         .read_tag_ref_path("bitmap")

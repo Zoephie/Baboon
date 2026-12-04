@@ -148,7 +148,7 @@ pub(super) fn decode_held_animation(
     let (jmad, animation) = (&chain[graph], &animations[graph]);
     let skeleton = Skeleton::from_tag(jmad);
     let render_tag = tag_ref_path(&root, "render model").and_then(|reference| {
-        load_referenced_tag_from_source(source, &reference, "render_model", b"mode").ok()
+        load_referenced_tag_from_source(source, &reference, "render_model", *b"mode").ok()
     });
     let object_space =
         blam_tags::extract::animation::additional_node_data_is_object_space(animation);

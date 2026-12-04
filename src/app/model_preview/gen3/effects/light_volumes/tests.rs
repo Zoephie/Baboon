@@ -343,7 +343,7 @@ fn what_a_property_reads_besides_its_place() {
     let modified = Gen3VolumeProperty {
         adds: Some(true),
         modifier_input: Gen3VolumeInput::EffectA,
-        ..unranged.clone()
+        ..unranged
     };
     assert!(modified.reads_more_than_its_place());
     let unmodified = Gen3VolumeProperty {
@@ -431,7 +431,7 @@ fn kit_reach_volumes_read_circular_depth_fade_and_lod() {
         return;
     };
     let first = |path: &str| {
-        let tag = load_referenced_tag_from_source(&source, path, "light_volume_system", b"ltvl")
+        let tag = load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl")
             .expect(path);
         read_definition(
             &crate::app::model_preview::load::TagReader::new(&source),
@@ -465,7 +465,7 @@ fn kit_halo_3_volumes_keep_their_map() {
     };
     let path = "objects\\characters\\masterchief\\fx\\flashlight";
     let tag =
-        load_referenced_tag_from_source(&source, path, "light_volume_system", b"ltvl").expect(path);
+        load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl").expect(path);
     let volume = read_definition(
         &crate::app::model_preview::load::TagReader::new(&source),
         elements(tag.root(), "light_volumes")[0],
@@ -530,7 +530,7 @@ fn kit_halo_4_volumes_draw_through_their_material() {
     let source = super::super::super::super::particles::loose_kit(&root, GameId::Halo4);
     let path = "objects\\vehicles\\covenant\\turrets\\plasma_turret\\fx\\tripod_light_volume";
     let tag =
-        load_referenced_tag_from_source(&source, path, "light_volume_system", b"ltvl").expect(path);
+        load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl").expect(path);
     let volume = read_definition(
         &crate::app::model_preview::load::TagReader::new(&source),
         elements(tag.root(), "light_volumes")[0],
@@ -572,7 +572,7 @@ fn kit_halo_4_volumes_draw_through_their_material() {
             let relative = path.strip_prefix(&root).unwrap().with_extension("");
             let relative = relative.to_string_lossy().replace('/', "\\");
             let tag =
-                load_referenced_tag_from_source(&source, &relative, "light_volume_system", b"ltvl")
+                load_referenced_tag_from_source(&source, &relative, "light_volume_system", *b"ltvl")
                     .unwrap();
             for element in elements(tag.root(), "light_volumes") {
                 match read_definition(

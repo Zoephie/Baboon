@@ -25,7 +25,7 @@ fn h3_pass_inputs() {
         GameId::Halo3
     };
     let source = TagSource::LooseFolder {
-        root: root.clone().into(),
+        root: root.into(),
         game: Some(game),
         definitions_root: crate::core::bundled::locate_definitions_root(),
     };
@@ -262,7 +262,7 @@ fn h4_sweep() {
     let mut note = |kind: &str, tag: &str, what: &str, error: &str| {
         let key: String = format!("{kind} {}", error.chars().take(140).collect::<String>());
         if *seen
-            .entry(key.clone())
+            .entry(key)
             .and_modify(|count| *count += 1)
             .or_insert(1)
             == 1

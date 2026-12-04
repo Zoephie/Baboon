@@ -39,7 +39,7 @@ impl Gen3Sources {
             attributes: Vec::new(),
         };
         let mut pass = pass_of(vertex, pixel);
-        pass.vertex = SCREEN_VERTEX.to_owned();
+        SCREEN_VERTEX.clone_into(&mut pass.vertex);
         pass.fullscreen = true;
         Ok(Arc::new(pass))
     }

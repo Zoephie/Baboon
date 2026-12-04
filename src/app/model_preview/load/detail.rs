@@ -181,7 +181,7 @@ mod tests {
                     detail_level,
                     ..Default::default()
                 };
-                kit_preview_with(&root, game, path, extension, group, &settings).preview
+                kit_preview_with(&root, game, path, extension, *group, &settings).preview
             };
             let highest = at(None);
             let levels = highest.detail_levels.clone().expect("levels of detail");

@@ -91,7 +91,7 @@ pub(crate) fn read_h4_shield(reader: &TagReader, model: &TagFile) -> Option<Arc<
 /// the game's reversed depth, here the preview's window depth to world units.
 pub(crate) fn h4_shield_pass(reader: &TagReader, technique: usize) -> Result<Gen3Pass, String> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .map_err(|error| error.to_string())?;
     let explicit = elements(globals.root(), "explicit shaders");
     let entry = explicit.get(SHIELD_IMPACT).ok_or("no explicit shader 61")?;
@@ -127,7 +127,7 @@ mod tests {
     use crate::core::source::TagSource;
 
     fn model(source: &TagSource, path: &str) -> TagFile {
-        load_referenced_tag_from_source(source, path, "model", b"hlmt").unwrap()
+        load_referenced_tag_from_source(source, path, "model", *b"hlmt").unwrap()
     }
 
     /// The Chief and the Elite take their live `shield` sections' impacts,

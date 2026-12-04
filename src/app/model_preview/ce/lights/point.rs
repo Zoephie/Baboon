@@ -81,7 +81,7 @@ pub(super) fn baked_colors(mut lower: [f32; 4], mut upper: [f32; 4]) -> ([f32; 4
 
 /// A `light` tag as tool's postprocess leaves it, placed nowhere yet.
 pub(super) fn read_light_tag(reader: &TagReader, path: &str) -> Option<CeLight> {
-    let light = reader.load(path, "light", b"ligh").ok()?;
+    let light = reader.load(path, "light", *b"ligh").ok()?;
     let root = light.root();
     let flare_path = root
         .read_tag_ref_path("lens flare")

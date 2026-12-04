@@ -212,7 +212,7 @@ pub(crate) fn h4_light_program(
     physical: bool,
 ) -> Option<crate::core::hlsl::parse::Program> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let index = if physical {
         POINT_PHYSICALLY_CORRECT

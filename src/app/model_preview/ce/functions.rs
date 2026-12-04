@@ -482,7 +482,7 @@ mod tests {
             &source,
             "weapons\\plasma rifle\\plasma rifle",
             "weapon",
-            b"weap",
+            *b"weap",
         )
         .unwrap();
         let functions = read_ce_object_functions(&tag).unwrap();
@@ -500,7 +500,7 @@ mod tests {
             return;
         };
         let biped = |path: &str| {
-            let tag = load_referenced_tag_from_source(&source, path, "biped", b"bipd").unwrap();
+            let tag = load_referenced_tag_from_source(&source, path, "biped", *b"bipd").unwrap();
             read_ce_object_functions(&tag).unwrap()
         };
         let rest = |objects: &CeObjectFunctions, time| objects.outputs(&objects.inputs, time);
@@ -508,7 +508,7 @@ mod tests {
             &source,
             "characters\\cyborg\\cyborg",
             "biped",
-            b"bipd",
+            *b"bipd",
         )
         .unwrap();
         // Only the shield hit reads an output, the second, off one input.

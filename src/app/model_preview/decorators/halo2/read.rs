@@ -146,7 +146,7 @@ fn read_vertex(element: TagStruct<'_>) -> RawVertex {
 
 /// The sprites of the base map `shader`'s `parameters` name.
 fn read_plate(reader: &TagReader, shader: &str) -> Option<Plate> {
-    let shader = reader.load(shader, "shader", b"shad").ok()?;
+    let shader = reader.load(shader, "shader", *b"shad").ok()?;
     let parameters = elements(shader.root(), "parameters");
     let path = parameters
         .iter()
@@ -154,7 +154,7 @@ fn read_plate(reader: &TagReader, shader: &str) -> Option<Plate> {
         .read_tag_ref_path("bitmap")
         .map(|path| path.trim().to_owned())
         .filter(|path| !path.is_empty())?;
-    let bitmap = reader.load(&path, "bitmap", b"bitm").ok()?;
+    let bitmap = reader.load(&path, "bitmap", *b"bitm").ok()?;
     let definition = BitmapDefinition::from_tag(&bitmap);
     let size = definition.images.first().map_or([0.0; 2], |image| {
         [f32::from(image.width), f32::from(image.height)]

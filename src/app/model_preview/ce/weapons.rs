@@ -296,7 +296,7 @@ pub(in crate::app::model_preview) fn list_ce_weapons(
     object: &TagFile,
 ) -> Vec<CeEquippable> {
     object_reference(object, "animation graph")
-        .and_then(|graph| reader.load(&graph, "model_animations", b"antr").ok())
+        .and_then(|graph| reader.load(&graph, "model_animations", *b"antr").ok())
         .map_or_else(Vec::new, |graph| equippable_of(reader, &graph))
 }
 
@@ -307,7 +307,7 @@ fn equippable_of(reader: &TagReader, graph: &TagFile) -> Vec<CeEquippable> {
     let mut equippable: Vec<_> = loose_weapon_paths(root)
         .into_iter()
         .filter_map(|path| {
-            let weapon = reader.load(&path, "weapon", b"weap").ok()?;
+            let weapon = reader.load(&path, "weapon", *b"weap").ok()?;
             let label = weapon.root().read_string("label")?;
             let class = weapon_hold(graph, &label)?.class;
             Some(CeEquippable {
@@ -333,7 +333,7 @@ pub(in crate::app::model_preview) fn biped_weapons(
     known: Option<&[CeEquippable]>,
 ) -> Option<CeBipedWeapons> {
     let graph = object_reference(object, "animation graph")
-        .and_then(|graph| reader.load(&graph, "model_animations", b"antr").ok())?;
+        .and_then(|graph| reader.load(&graph, "model_animations", *b"antr").ok())?;
     let equippable = known.map(<[_]>::to_vec);
     // The held weapon's label: from the list, or, before one, its own tag.
     let label = chosen.and_then(|path| match &equippable {
@@ -342,7 +342,7 @@ pub(in crate::app::model_preview) fn biped_weapons(
             .find(|weapon| weapon.path == path)
             .map(|weapon| weapon.label.clone()),
         None => reader
-            .load(path, "weapon", b"weap")
+            .load(path, "weapon", *b"weap")
             .ok()?
             .root()
             .read_string("label"),
@@ -407,7 +407,7 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
     path: &str,
     preview: &mut RenderModelPreview,
 ) -> Option<CeAttachedObject> {
-    let weapon = reader.load(path, "weapon", b"weap").ok()?;
+    let weapon = reader.load(path, "weapon", *b"weap").ok()?;
     let name = tag_path::name(path).to_owned();
     // Its functions and change colors are Game Shaders' alone
     // (`TagReader::game_shaders`).
@@ -431,7 +431,7 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
     // grip, the pair the unit's animations name for its label.
     let label = weapon.root().read_string("label").unwrap_or_default();
     let hold = object_reference(object, "animation graph")
-        .and_then(|graph| reader.load(&graph, "model_animations", b"antr").ok())
+        .and_then(|graph| reader.load(&graph, "model_animations", *b"antr").ok())
         .and_then(|graph| weapon_hold(&graph, &label))
         .unwrap_or_default();
     let parent = MarkerFrame::find(preview, &hold.hand);
@@ -447,7 +447,7 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
         let held = attached_marker_frame(&origin, &parent, &MarkerFrame::ORIGIN);
         return Some(attached_object(Vec::new(), held.into(), true));
     };
-    let render = reader.load(&model, "gbxmodel", b"mod2").ok()?;
+    let render = reader.load(&model, "gbxmodel", *b"mod2").ok()?;
     let mut attached = build_render_preview(&render).ok()?;
     let forced = read_ce_forced_permutation(&weapon);
     if forced != 0 {
@@ -739,7 +739,7 @@ mod tests {
             return;
         };
         let graph = |path: &str| {
-            load_referenced_tag_from_source(&source, path, "model_animations", b"antr").unwrap()
+            load_referenced_tag_from_source(&source, path, "model_animations", *b"antr").unwrap()
         };
         let hold = |path: &str, label: &str| weapon_hold(&graph(path), label);
         let hand = |path: &str, label: &str| hold(path, label).map(|hold| hold.hand);
@@ -773,7 +773,7 @@ mod tests {
             &source,
             "characters\\cyborg\\cyborg",
             "biped",
-            b"bipd",
+            *b"bipd",
         )
         .unwrap();
         let marine = graph("characters\\marine\\marine");

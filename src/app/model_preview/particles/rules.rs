@@ -319,7 +319,7 @@ fn chained_parameter(
     let path = holder
         .read_tag_ref_path("template")
         .filter(|path| !path.is_empty() && depth > 0)?;
-    let template = reader.load(&path, "particle_physics", b"pmov").ok()?;
+    let template = reader.load(&path, "particle_physics", *b"pmov").ok()?;
     chained_parameter(reader, template.root(), kind, id, seeds, depth - 1)
 }
 

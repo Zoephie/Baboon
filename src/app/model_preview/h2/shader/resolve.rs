@@ -108,8 +108,8 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
         .is_some_and(|template| template.alpha_tested)
         && textures.slots[TextureSlot::AlphaTest as usize].is_none()
     {
-        textures.slots[TextureSlot::AlphaTest as usize] =
-            textures.slots[TextureSlot::Base as usize].clone();
+        let base = textures.slots[TextureSlot::Base as usize].clone();
+        textures.slots[TextureSlot::AlphaTest as usize] = base;
     }
     // Without the template, what the shader authors still resolves; what is
     // lost is the defaults, the same as a render method without its definition.
@@ -210,12 +210,12 @@ fn prepare_h2_camo_passes(
         .h2
         .camo_shader
         .get_or_insert_with(|| {
-            let globals = reader.load("globals\\globals", "globals", b"matg").ok()?;
+            let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
             let root = globals.root();
             let path = root
                 .descend("rasterizer data[0]")?
                 .read_tag_ref_path("global shader")?;
-            reader.load(&path, "shader", b"shad").ok()
+            reader.load(&path, "shader", *b"shad").ok()
         })
         .clone();
     // A kit without the global camo shader draws no camo passes, which is
@@ -282,7 +282,7 @@ fn prepare_h2_passes(
         return Ok(Vec::new());
     };
     let load =
-        |path: &str, extension: &str, group: &[u8; 4]| reader.load(path, extension, group).ok();
+        |path: &str, extension: &str, group: &[u8; 4]| reader.load(path, extension, *group).ok();
     // A decorator's lightmap pass (`lightmap\\decorator`) has one
     // implementation, which the decorator renderer draws, where an object's
     // takes the second or third.
@@ -400,7 +400,7 @@ fn cached_h2_template(
         return cached.clone();
     }
     let loaded = reader
-        .load(path, "shader_template", b"stem")
+        .load(path, "shader_template", *b"stem")
         .ok()
         .map(|template| {
             let mut parameters = HashMap::new();

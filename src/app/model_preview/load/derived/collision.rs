@@ -75,7 +75,7 @@ pub(super) fn append_collision_jms(
         }) {
             &mut cells[index].3
         } else {
-            cells.push((region_name.clone(), permutation_name.clone(), surface, Vec::new()));
+            cells.push((region_name, permutation_name, surface, Vec::new()));
             &mut cells.last_mut().expect("just pushed collision cell").3
         };
         for (source, position) in source_vertices.into_iter().zip(positions) {

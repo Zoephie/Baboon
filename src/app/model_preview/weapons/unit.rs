@@ -292,7 +292,7 @@ pub(in crate::app::model_preview) fn list_unit_weapons(
     let mut found: Vec<_> = loose_weapon_paths(root)
         .into_iter()
         .filter_map(|path| {
-            let weapon = reader.load(&path, "weapon", b"weap").ok()?;
+            let weapon = reader.load(&path, "weapon", *b"weap").ok()?;
             let class = string_id_in(&weapon, "weapon class");
             let kind = string_id_in(&weapon, "weapon name");
             accepts(&graph, &class, &kind).then(|| {

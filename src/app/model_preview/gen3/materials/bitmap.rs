@@ -113,7 +113,7 @@ fn decode_gen3_bitmap(
     index: i16,
     kind: SamplerKind,
 ) -> Option<Gen3Bitmap> {
-    let tag = reader.load(path, "bitmap", b"bitm").ok();
+    let tag = reader.load(path, "bitmap", *b"bitm").ok();
     // `render_method_submit`: an index past the last image takes the last.
     let images = tag
         .as_ref()

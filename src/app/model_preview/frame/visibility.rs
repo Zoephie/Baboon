@@ -208,7 +208,7 @@ mod tests {
         assert!(marker_active(&of("f_hull", "base"), &selections));
         assert!(!marker_active(&of("f_hull", "minor"), &selections));
         assert!(!marker_active(&of("hull", "base"), &selections));
-        let mut off = selections.clone();
+        let mut off = selections;
         off.get_mut("f_hull").unwrap().enabled = false;
         assert!(!marker_active(&of("f_hull", "base"), &off));
     }

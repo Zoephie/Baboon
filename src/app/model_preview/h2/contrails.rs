@@ -126,7 +126,7 @@ fn read_state(reader: &TagReader, state: TagStruct<'_>) -> Option<PointState> {
     let physics = state
         .read_tag_ref_path("physics")
         .filter(|path| !path.is_empty());
-    let physics = physics.and_then(|path| reader.load(&path, "point_physics", b"pphy").ok());
+    let physics = physics.and_then(|path| reader.load(&path, "point_physics", *b"pphy").ok());
     Some(PointState {
         duration: [duration.lower, duration.upper],
         transition: [transition.lower, transition.upper],
@@ -176,7 +176,7 @@ pub(in crate::app::model_preview) fn read_h2_contrails(
         if kind != group || path.is_empty() {
             continue;
         }
-        let Ok(tag) = reader.load(&path, "contrail", b"cont") else {
+        let Ok(tag) = reader.load(&path, "contrail", *b"cont") else {
             continue;
         };
         let root = tag.root();
@@ -278,7 +278,7 @@ struct RunningContrail {
 }
 
 /// `contrail_point_scaled_range`, with `flag` the scale flag of the lower bound.
-fn scaled_range(bounds: [f32; 2], scaled: &[bool; 6], flag: usize, scale: f32, random: f32) -> f32 {
+fn scaled_range(bounds: [f32; 2], scaled: [bool; 6], flag: usize, scale: f32, random: f32) -> f32 {
     let lower = bounds[0] * if scaled[flag] { scale } else { 1.0 };
     let delta = (bounds[1] - bounds[0]) * if scaled[flag + 1] { scale } else { 1.0 };
     lower + random * delta
@@ -297,7 +297,7 @@ fn step_point(point: &mut Point, states: &[PointState], dt: f32, random: &mut u3
             let state = &states[point.state as usize];
             scaled_range(
                 state.duration,
-                &state.scaled,
+                state.scaled,
                 0,
                 point.scale,
                 next_random(random),
@@ -310,7 +310,7 @@ fn step_point(point: &mut Point, states: &[PointState], dt: f32, random: &mut u3
             let state = &states[point.state as usize];
             scaled_range(
                 state.transition,
-                &state.scaled,
+                state.scaled,
                 2,
                 point.scale,
                 next_random(random),
@@ -757,13 +757,13 @@ mod tests {
     #[test]
     fn a_range_is_scaled_only_where_the_tag_says() {
         let plain = [false; 6];
-        assert_eq!(scaled_range([1.0, 3.0], &plain, 0, 0.5, 0.5), 2.0);
+        assert_eq!(scaled_range([1.0, 3.0], plain, 0, 0.5, 0.5), 2.0);
         let lower = [true, false, false, false, false, false];
-        assert_eq!(scaled_range([1.0, 3.0], &lower, 0, 0.5, 0.5), 1.5);
+        assert_eq!(scaled_range([1.0, 3.0], lower, 0, 0.5, 0.5), 1.5);
         let delta = [false, true, false, false, false, false];
-        assert_eq!(scaled_range([1.0, 3.0], &delta, 0, 0.5, 0.5), 1.5);
+        assert_eq!(scaled_range([1.0, 3.0], delta, 0, 0.5, 0.5), 1.5);
         assert_eq!(
-            scaled_range([1.0, 3.0], &lower, 2, 0.5, 0.5),
+            scaled_range([1.0, 3.0], lower, 2, 0.5, 0.5),
             2.0,
             "the transition's flags are its own"
         );

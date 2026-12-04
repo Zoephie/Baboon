@@ -144,7 +144,7 @@ fn driver_of(reader: &TagReader, object: &TagFile, liquid: &str) -> Option<Strin
             if kind != group || path.is_empty() {
                 return None;
             }
-            let effect = reader.load(&path, "effect", b"effe").ok()?;
+            let effect = reader.load(&path, "effect", *b"effe").ok()?;
             let events = elements(effect.root(), "events");
             let found = events
                 .iter()
@@ -187,7 +187,7 @@ pub(in crate::app::model_preview) fn read_h2_liquids(
     }
     let glow = read_glow(reader);
     for path in paths {
-        let Ok(tag) = reader.load(&path, "liquid", b"tdtl") else {
+        let Ok(tag) = reader.load(&path, "liquid", *b"tdtl") else {
             continue;
         };
         let root = tag.root();

@@ -880,7 +880,7 @@ mod tests {
             .or_default()
             .insert(pass.fragment.clone(), Err("did not link".to_owned()));
         assert!(matches!(dx9.pass_program(&pass), Some(Err(error)) if error == "did not link"));
-        let other_stage = Dx9DrawPass::new(Dx9VertexStage::Default, pass.fragment.clone(), depth);
+        let other_stage = Dx9DrawPass::new(Dx9VertexStage::Default, pass.fragment, depth);
         assert!(dx9.pass_program(&other_stage).is_none());
         let other_fragment = Dx9DrawPass::new(Dx9VertexStage::CeMeter, String::new(), depth);
         assert!(dx9.pass_program(&other_fragment).is_none());

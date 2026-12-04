@@ -148,7 +148,7 @@ pub(in crate::app::model_preview) fn read_reach_screen_noise(
     reader: &TagReader,
 ) -> Option<super::super::gen3::materials::Gen3Bitmap> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let defaults = elements(globals.root(), "default bitmaps");
     let noise = defaults.get(REACH_SCREEN_NOISE_BITMAP)?;

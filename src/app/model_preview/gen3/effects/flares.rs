@@ -255,7 +255,7 @@ pub(in crate::app::model_preview) fn read_h3_flare(
     reader: &TagReader,
     path: &str,
 ) -> Option<Gen3Flare> {
-    let tag = reader.load(path, "lens_flare", b"lens").ok()?;
+    let tag = reader.load(path, "lens_flare", *b"lens").ok()?;
     let root = tag.root();
     if has_flag(root, "flags", "only render in first person") {
         return None;

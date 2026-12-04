@@ -220,7 +220,7 @@ pub(in crate::app::model_preview) fn object_effects(
     let mut named = Vec::new();
     collect_event_effects(object.root(), &mut named);
     let model = object_reference(object, "model")
-        .and_then(|path| reader.load(&path, "model", b"hlmt").ok());
+        .and_then(|path| reader.load(&path, "model", *b"hlmt").ok());
     if let Some(model) = &model {
         collect_event_effects(model.root(), &mut named);
     }

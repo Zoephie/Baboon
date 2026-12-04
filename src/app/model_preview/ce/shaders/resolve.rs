@@ -103,8 +103,8 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
                 xbox_channel_order: has("multipurpose map uses OG Xbox channel order"),
             };
             if !has("not alpha-tested") && !has("alpha-blended decal") {
-                textures.slots[TextureSlot::AlphaTest as usize] =
-                    textures.slots[TextureSlot::Base as usize].clone();
+                let base = textures.slots[TextureSlot::Base as usize].clone();
+                textures.slots[TextureSlot::AlphaTest as usize] = base;
             }
         }
         b"senv" => {
@@ -141,17 +141,17 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
     // in the preview's footer, or it just looks as it would anyway.
     let mut source_error = None;
     textures.dx9_layers[Dx9Layer::Lightmap as usize] =
-        ce_model_passes(reader, root, &group, &flags, &mut common, &mut bitmap)
+        ce_model_passes(reader, root, group, &flags, &mut common, &mut bitmap)
             .unwrap_or_else(|error| {
                 source_error = Some(error);
                 Vec::new()
             });
-    let transparent = ce_transparent_passes(reader, root, &group, &mut bitmap)
+    let transparent = ce_transparent_passes(reader, root, group, &mut bitmap)
         .unwrap_or_else(|error| {
             source_error.get_or_insert(error);
             Vec::new()
         });
-    textures.game_shaders_error = source_error.clone();
+    textures.game_shaders_error.clone_from(&source_error);
     if matches!(&group, b"soso" | b"senv") {
         let settings = caches
             .ce
@@ -209,7 +209,7 @@ fn expand_ce_digits(
             .copied()
             .unwrap_or_else(|| {
                 reader
-                    .load(&numeric.map, "bitmap", b"bitm")
+                    .load(&numeric.map, "bitmap", *b"bitm")
                     .ok()
                     .and_then(|tag| {
                         blam_tags::bitmap::Bitmap::new(&tag)
@@ -270,7 +270,7 @@ fn ce_image_index(
     }
     let count = *counts.entry(path.to_owned()).or_insert_with(|| {
         reader
-            .load(path, "bitmap", b"bitm")
+            .load(path, "bitmap", *b"bitm")
             .ok()
             .and_then(|tag| {
                 blam_tags::bitmap::Bitmap::new(&tag)

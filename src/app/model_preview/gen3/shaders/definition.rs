@@ -84,7 +84,7 @@ pub(crate) struct Gen3Definition {
 pub(crate) fn read_h3_definition(reader: &TagReader, path: &str) -> Option<Gen3Definition> {
     let dialect = RenderMethodDialect::of(&reader.source);
     let tag = reader
-        .load(path, "render_method_definition", b"rmdf")
+        .load(path, "render_method_definition", *b"rmdf")
         .ok()?;
     let root = tag.root();
     let function = |holder: TagStruct<'_>, name: &str| {

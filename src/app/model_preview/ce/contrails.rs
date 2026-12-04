@@ -138,7 +138,7 @@ fn read_state(reader: &TagReader, state: TagStruct<'_>) -> PointState {
     let physics = state
         .read_tag_ref_path("physics")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "point_physics", b"pphy").ok())
+        .and_then(|path| reader.load(&path, "point_physics", *b"pphy").ok())
         .map(|tag| PointPhysics::read(&tag));
     let color = |name: &str| {
         let [red, green, blue, alpha] = argb(state, name);
@@ -208,7 +208,7 @@ pub(in crate::app::model_preview) fn sequence_ranges(bitmap: &TagFile) -> Vec<[u
 }
 
 fn read_contrail(reader: &TagReader, path: &str) -> Option<CeContrailDef> {
-    let tag = reader.load(path, "contrail", b"cont").ok()?;
+    let tag = reader.load(path, "contrail", *b"cont").ok()?;
     let root = tag.root();
     let states: Vec<PointState> = elements(root, "point states")
         .into_iter()
@@ -224,7 +224,7 @@ fn read_contrail(reader: &TagReader, path: &str) -> Option<CeContrailDef> {
         .read_tag_ref_path("bitmap")
         .filter(|path| !path.is_empty());
     let (sequences, images) = match &bitmap_path {
-        Some(path) => match reader.load(path, "bitmap", b"bitm") {
+        Some(path) => match reader.load(path, "bitmap", *b"bitm") {
             Ok(bitmap) => {
                 let sequences = sequence_ranges(&bitmap);
                 let count = elements(bitmap.root(), "bitmaps").len();
@@ -844,7 +844,7 @@ mod tests {
                 GameId::HaloCe,
                 "vehicles\\banshee\\banshee",
                 "vehicle",
-                b"vehi",
+                *b"vehi",
                 &settings,
             );
             let markers: Vec<[f32; 3]> = data.preview.ce.contrails[0]

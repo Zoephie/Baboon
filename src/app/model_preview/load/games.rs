@@ -459,7 +459,8 @@ pub(in crate::app::model_preview) fn resolve_own_shader(
             // `decorator_tex` alpha-tests its base map at 128, and the decal
             // templates blend by its alpha: a decorator cuts out on it.
             if material.h2.decorator.is_some() && textures.slots[super::super::TextureSlot::AlphaTest as usize].is_none() {
-                textures.slots[super::super::TextureSlot::AlphaTest as usize] = textures.slots[super::super::TextureSlot::Base as usize].clone();
+                let base = textures.slots[super::super::TextureSlot::Base as usize].clone();
+                textures.slots[super::super::TextureSlot::AlphaTest as usize] = base;
             }
             Some(textures)
         }

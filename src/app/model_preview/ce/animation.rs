@@ -15,7 +15,7 @@ pub(in crate::app::model_preview) fn load_object_animations(
 ) -> Result<TagFile, String> {
     let reference = object_reference(object, "animation graph")
         .ok_or("This object references no model_animations.")?;
-    load_referenced_tag_from_source(source, &reference, "model_animations", b"antr")
+    load_referenced_tag_from_source(source, &reference, "model_animations", *b"antr")
         .map_err(|error| error.to_string())
 }
 
@@ -129,7 +129,7 @@ pub(in crate::app::model_preview) fn decode_ce_animation(
         .get(animation_index)
         .ok_or("The graph no longer lists this animation.")?;
     let gbxmodel = object_reference(object, "model").and_then(|reference| {
-        load_referenced_tag_from_source(source, &reference, "gbxmodel", b"mod2").ok()
+        load_referenced_tag_from_source(source, &reference, "gbxmodel", *b"mod2").ok()
     });
     // The extractor's skeleton: a graph that lists no nodes of its own
     // animates its gbxmodel's, when their node list checksums agree.
@@ -211,7 +211,7 @@ mod tests {
             return;
         };
         let path = "characters\\cyborg\\cyborg";
-        let object = load_referenced_tag_from_source(&source, path, "biped", b"bipd").unwrap();
+        let object = load_referenced_tag_from_source(&source, path, "biped", *b"bipd").unwrap();
         let antr = load_object_animations(&source, &object).unwrap();
         let animations = CeAnimations::new(&antr);
         let index = |name: &str| {

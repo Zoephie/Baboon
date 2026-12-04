@@ -14,7 +14,7 @@ pub(in crate::app::model_preview) fn hlmt_collision_overlay(
         return Ok(None);
     };
     let collision = reader
-        .load(&reference, "collision_model", b"coll")
+        .load(&reference, "collision_model", *b"coll")
         .map_err(|error| format!("Could not load {reference}.collision_model: {error}"))?;
     let skeleton = model_skeleton(&reader.source, model_tag);
     let built = build_collision_preview(&collision, skeleton.as_ref().map(|s| s.nodes()));
@@ -42,7 +42,7 @@ pub(in crate::app::model_preview) fn hlmt_physics_overlay(
         return Ok(None);
     };
     let physics = reader
-        .load(&reference, "physics_model", b"phmo")
+        .load(&reference, "physics_model", *b"phmo")
         .map_err(|error| format!("Could not load {reference}.physics_model: {error}"))?;
     let skeleton = model_skeleton(&reader.source, model_tag);
     let built = build_physics_preview(&physics, skeleton.as_ref().map(|s| s.nodes()));

@@ -228,7 +228,7 @@ impl CeParticleField {
             self.systems.clear();
             self.spawned.clear();
             // Plays made before the restart are not made again.
-            self.played = plays.counts.clone();
+            self.played.clone_from(&plays.counts);
             self.system_random = Some(CeRandom::seeded(0x5eed_4321));
             self.tick = 0;
             self.owed = CeTicks::default();

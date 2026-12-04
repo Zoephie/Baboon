@@ -282,7 +282,7 @@ pub(in crate::app::model_preview) fn read_h3_light_volumes(
         if part.group != volume_group {
             return;
         }
-        let Ok(tag) = reader.load(&part.path, "light_volume_system", b"ltvl") else {
+        let Ok(tag) = reader.load(&part.path, "light_volume_system", *b"ltvl") else {
             return;
         };
         let (offset, yaw, pitch) = read_part_placement(part.part);

@@ -61,7 +61,7 @@ pub(in crate::app::model_preview) fn kit_preview(
     game: GameId,
     path: &str,
     extension: &str,
-    group: &[u8; 4],
+    group: [u8; 4],
 ) -> ModelPreviewData {
     kit_preview_with(
         root,
@@ -79,7 +79,7 @@ pub(in crate::app::model_preview) fn kit_preview_with(
     game: GameId,
     path: &str,
     extension: &str,
-    group: &[u8; 4],
+    group: [u8; 4],
     settings: &PreviewLoadSettings,
 ) -> ModelPreviewData {
     let root = root.as_ref();
@@ -100,7 +100,7 @@ pub(in crate::app::model_preview) fn kit_preview_with(
     let entry = TagEntry {
         key: key.clone(),
         display_path: key.clone(),
-        group_tag: u32::from_be_bytes(*group),
+        group_tag: u32::from_be_bytes(group),
         group_name: Some(extension.to_owned()),
         location: TagEntryLocation::LooseFile(root.join(key.replace('\\', "/"))),
     };

@@ -227,7 +227,7 @@ pub(in crate::app::model_preview) fn read_cloth<
         ..
     } = *cx;
     for path in cloth_tags(object) {
-        let Ok(tag) = reader.load(&path, "cloth", b"clwd") else {
+        let Ok(tag) = reader.load(&path, "cloth", *b"clwd") else {
             continue;
         };
         let root = tag.root();

@@ -1073,13 +1073,13 @@ fn set(tag: &mut TagFile, path: &str, input: &str) {
         .unwrap_or_else(|error| panic!("{path} = {input}: {error}"));
 }
 
-fn reference(tag: &mut TagFile, path: &str, group: &[u8; 4], name: &str) {
+fn reference(tag: &mut TagFile, path: &str, group: [u8; 4], name: &str) {
     let mut root = tag.root_mut();
     root.field_path_mut(path)
         .unwrap_or_else(|| panic!("{path} resolves"))
         .set(blam_tags::TagFieldData::TagReference(
             blam_tags::TagReferenceData {
-                group_tag_and_name: Some((u32::from_be_bytes(*group), name.to_owned())),
+                group_tag_and_name: Some((u32::from_be_bytes(group), name.to_owned())),
             },
         ))
         .unwrap_or_else(|error| panic!("{path}: {error:?}"));
@@ -1272,7 +1272,7 @@ fn a_halo_ce_object_previews_the_gbxmodel_it_names() {
     reference(
         &mut scenery,
         "object/model",
-        b"mod2",
+        *b"mod2",
         "objects\\thing\\thing",
     );
     assert_eq!(
@@ -1299,7 +1299,7 @@ fn a_halo_ce_object_previews_the_gbxmodel_it_names() {
     reference(
         &mut scenery,
         "object/model",
-        b"mod2",
+        *b"mod2",
         "objects\\thing\\missing",
     );
     let error = load(&scenery, "objects/thing/thing.scenery", Some(&source))

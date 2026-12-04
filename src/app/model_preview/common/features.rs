@@ -542,7 +542,7 @@ mod tests {
             };
             for (path, extension, group) in *objects {
                 let data = crate::app::model_preview::harness::kit::kit_preview(
-                    &root, *game, path, extension, group,
+                    &root, *game, path, extension, **group,
                 );
                 loaded.push((format!("{game:?} {path}"), data));
             }
@@ -683,7 +683,7 @@ mod tests {
             crate::core::game::GameId::HaloReach,
             path,
             "biped",
-            b"bipd",
+            *b"bipd",
         );
         let shown = |permutation: &str| {
             let mut state = ModelPreviewState::default();

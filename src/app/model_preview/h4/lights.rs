@@ -125,7 +125,7 @@ fn read_rgb(holder: TagStruct<'_>, name: &str) -> [f32; 3] {
 }
 
 fn read_light_tag(reader: &TagReader, path: &str) -> Option<H4LightTag> {
-    let tag = reader.load(path, "light", b"ligh").ok()?;
+    let tag = reader.load(path, "light", *b"ligh").ok()?;
     let root = tag.root().descend("Midnight_Light_Parameters")?;
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let is = |name: &str, option: &str| root.field(name).is_some_and(|field| field.enum_is(option));
@@ -573,7 +573,7 @@ pub(crate) fn read_h4_lights(
                     position: place.position,
                     forward: place.axes[0],
                     up: place.axes[2],
-                    only_under: marker.only_under.clone(),
+                    only_under: marker.only_under,
                     scale_by: scale_by.clone(),
                     force_on,
                     change_color,
@@ -588,7 +588,7 @@ pub(crate) fn read_h4_lights(
                     object: owner,
                     node,
                     position: place.position,
-                    only_under: marker.only_under.clone(),
+                    only_under: marker.only_under,
                     scale_by: scale_by.clone(),
                     secondary_by: secondary_by.clone(),
                     change_color,
@@ -601,7 +601,7 @@ pub(crate) fn read_h4_lights(
 }
 
 fn read_cheap_light(reader: &TagReader, path: &str) -> Option<H4CheapLight> {
-    let tag = reader.load(path, "cheap_light", b"gldf").ok()?;
+    let tag = reader.load(path, "cheap_light", *b"gldf").ok()?;
     let root = tag.root();
     let function = |name: &str| {
         root.descend(name)

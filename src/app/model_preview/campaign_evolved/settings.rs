@@ -28,7 +28,7 @@ impl Default for CampaignEvolvedState {
 
 impl CampaignEvolvedState {
     /// Whether the cached preview was built with what is set now.
-    pub(in crate::app) fn loaded_as_set(&self) -> bool {
+    pub(in crate::app) fn loaded_as_set(self) -> bool {
         self.loaded_high_detail == self.high_detail
     }
 }
@@ -40,7 +40,7 @@ pub(in crate::app) struct CampaignEvolvedLoad {
 }
 
 impl CampaignEvolvedLoad {
-    pub(in crate::app) fn of(state: &CampaignEvolvedState) -> Self {
+    pub(in crate::app) fn of(state: CampaignEvolvedState) -> Self {
         Self {
             high_detail: state.high_detail,
         }

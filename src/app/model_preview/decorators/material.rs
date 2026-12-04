@@ -206,7 +206,7 @@ fn texture_of(
 /// `rasterizer_globals`' default bitmap `index`.
 fn default_bitmap(reader: &TagReader, index: usize) -> Option<String> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let defaults = elements(globals.root(), "default bitmaps");
     defaults

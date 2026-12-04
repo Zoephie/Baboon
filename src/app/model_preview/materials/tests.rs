@@ -36,7 +36,7 @@ fn loose_source(tags_root: PathBuf, game: &str) -> TagSource {
 /// Load a render_model and turn it into the preview's material list, the same
 /// way the preview loader does.
 fn model_materials(source: &TagSource, rel: &str) -> Option<Vec<RenderModelPreviewMaterial>> {
-    let tag = load_referenced_tag_from_source(source, rel, "render_model", b"mode").ok()?;
+    let tag = load_referenced_tag_from_source(source, rel, "render_model", *b"mode").ok()?;
     let model = blam_tags::render_model::RenderModel::from_tag(&tag).ok()?;
     Some(
         model
@@ -336,17 +336,17 @@ fn detail_tiling_comes_from_the_shaders_animator() {
 }
 
 /// One classic shader, resolved the way the preview resolves a material.
-fn resolve_classic(source: &TagSource, path: &str, group: &[u8; 4]) -> MaterialTextures {
+fn resolve_classic(source: &TagSource, path: &str, group: [u8; 4]) -> MaterialTextures {
     resolve_classic_in(source, None, path, group)
 }
 
 /// [`resolve_classic`], in a kit whose root the kit names as `kit_root`.
-fn resolve_classic_in(source: &TagSource, kit_root: Option<PathBuf>, path: &str, group: &[u8; 4]) -> MaterialTextures {
+fn resolve_classic_in(source: &TagSource, kit_root: Option<PathBuf>, path: &str, group: [u8; 4]) -> MaterialTextures {
     resolve_model_textures(
         source, kit_root,
         &[RenderModelPreviewMaterial {
             shader_path: path.to_owned(),
-            shader_group: u32::from_be_bytes(*group),
+            shader_group: u32::from_be_bytes(group),
             ce: Default::default(),
             h2: Default::default(),
             object: 0,
@@ -370,7 +370,7 @@ fn halo_ce_game_shaders_say_when_the_kits_shader_source_is_missing() {
     };
     let tread = |root: PathBuf| {
         let source = loose_source(root, "haloce_mcc");
-        resolve_classic(&source, r"vehicles\scorpion\shaders\tread_left", b"soso")
+        resolve_classic(&source, r"vehicles\scorpion\shaders\tread_left", *b"soso")
     };
     let animated = |textures: &MaterialTextures| {
         textures
@@ -431,8 +431,8 @@ fn halo_ce_game_shaders_read_the_shader_source_from_the_kits_root() {
     }
     let source = loose_source(link, "haloce_mcc");
     let tread = r"vehicles\scorpion\shaders\tread_left";
-    let named = resolve_classic_in(&source, Some(root), tread, b"soso");
-    let beside = resolve_classic(&source, tread, b"soso");
+    let named = resolve_classic_in(&source, Some(root), tread, *b"soso");
+    let beside = resolve_classic(&source, tread, *b"soso");
     std::fs::remove_dir_all(&elsewhere).unwrap();
     assert_eq!(named.game_shaders_error, None, "found in the kit's root");
     let error = beside.game_shaders_error.expect("not beside its tags folder");
@@ -451,7 +451,7 @@ fn halo_ce_shaders_resolve_as_the_engine_composes_them() {
 
     // The cyborg's armor: every map, its detail masked by the reflection
     // channel in Xbox order, tiled ten times, alpha tested on the base.
-    let armor = resolve_classic(&source, r"characters\cyborg\shaders\armor", b"soso");
+    let armor = resolve_classic(&source, r"characters\cyborg\shaders\armor", *b"soso");
     assert_eq!(armor.error, None);
     for slot in [
         TextureSlot::Base,
@@ -477,7 +477,7 @@ fn halo_ce_shaders_resolve_as_the_engine_composes_them() {
     assert!(armor.get(TextureSlot::Bump).is_none());
 
     // `not alpha tested`: the same resolver must leave the alpha slot empty.
-    let metal = resolve_classic(&source, r"scenery\c_metalwide\shaders\c_metal", b"soso");
+    let metal = resolve_classic(&source, r"scenery\c_metalwide\shaders\c_metal", *b"soso");
     assert!(metal.get(TextureSlot::Base).is_some());
     assert!(
         metal.get(TextureSlot::AlphaTest).is_none(),
@@ -489,7 +489,7 @@ fn halo_ce_shaders_resolve_as_the_engine_composes_them() {
     let teleporter = resolve_classic(
         &source,
         r"scenery\teleporter_base\shaders\teleporter_base",
-        b"senv",
+        *b"senv",
     );
     assert!(teleporter.get(TextureSlot::Base).is_some());
     assert!(teleporter.get(TextureSlot::AlphaTest).is_some());
@@ -497,14 +497,14 @@ fn halo_ce_shaders_resolve_as_the_engine_composes_them() {
     assert_eq!(teleporter.detail.mask, 0);
 
     // A chicago shader draws through its pass, not through the slots.
-    let shield = resolve_classic(&source, r"characters\cyborg\shaders\light shield", b"schi");
+    let shield = resolve_classic(&source, r"characters\cyborg\shaders\light shield", *b"schi");
     assert!(shield.error.is_none());
     assert!(shield.slots.iter().all(Option::is_none));
     assert_eq!(shield.dx9_layers[Dx9Layer::Transparent as usize].len(), 1);
     // `smet` is Halo 4's `structure_meta` in the cross-game extension table;
     // the kit's own names make it `shader_transparent_meter`, so the shader
     // loads rather than being reported as a missing file.
-    let meter = resolve_classic(&source, r"vehicles\warthog\shaders\meter engine", b"smet");
+    let meter = resolve_classic(&source, r"vehicles\warthog\shaders\meter engine", *b"smet");
     assert!(meter.error.is_none(), "{:?}", meter.error);
     assert_eq!(meter.dx9_layers[Dx9Layer::Transparent as usize].len(), 1);
 }
@@ -531,9 +531,9 @@ fn a_halo_ce_permutation_picks_the_image_and_wraps() {
         };
         resolve_model_textures(&source, None, &[material], true).remove(0)
     };
-    let shader = load_referenced_tag_from_source(&source, path, "shader_model", b"soso").unwrap();
+    let shader = load_referenced_tag_from_source(&source, path, "shader_model", *b"soso").unwrap();
     let base = shader.root().read_tag_ref_path("base map").unwrap();
-    let tag = load_referenced_tag_from_source(&source, &base, "bitmap", b"bitm").unwrap();
+    let tag = load_referenced_tag_from_source(&source, &base, "bitmap", *b"bitm").unwrap();
     let count = blam_tags::bitmap::Bitmap::new(&tag).unwrap().len();
     assert!(count > 1, "{base} holds {count}");
     let slot = |textures: &MaterialTextures| {
@@ -572,7 +572,7 @@ fn halo_2_shaders_resolve_parameters_over_template_defaults() {
     let chief = resolve_classic(
         &source,
         r"objects\characters\masterchief\shaders\masterchief",
-        b"shad",
+        *b"shad",
     );
     assert_eq!(chief.error, None);
     assert!(
@@ -595,7 +595,7 @@ fn halo_2_shaders_resolve_parameters_over_template_defaults() {
     let shoulder = resolve_classic(
         &source,
         r"objects\characters\brute\shaders\brute_shoulder_armor",
-        b"shad",
+        *b"shad",
     );
     assert_eq!(
         shoulder
@@ -610,7 +610,7 @@ fn halo_2_shaders_resolve_parameters_over_template_defaults() {
     let shotgun = resolve_classic(
         &source,
         r"objects\weapons\rifle\shotgun\shaders\shotgun_primary",
-        b"shad",
+        *b"shad",
     );
     assert!(
         shotgun.get(TextureSlot::AlphaTest).is_some(),
@@ -796,7 +796,7 @@ fn kit_an_arrays_layers_are_whole_chains_apart() {
         panic!("the render texture should decode as layers");
     };
     assert_eq!((width, height, depth), (64, 64, 14));
-    let tag = load_referenced_tag_from_source(&source, path, "bitmap", b"bitm").unwrap();
+    let tag = load_referenced_tag_from_source(&source, path, "bitmap", *b"bitm").unwrap();
     let bitmap = blam_tags::bitmap::Bitmap::new(&tag).unwrap();
     let image = bitmap.image(0).unwrap();
     let pixels = image.pixel_bytes().unwrap();
@@ -922,7 +922,7 @@ fn resolving_one_material_again_gives_what_the_whole_model_did() {
     for (game, path, extension, group, limit) in cases {
         let Some(source) = kit_source(game) else { continue };
         let Some(root) = kit_root(game) else { continue };
-        let data = crate::app::model_preview::harness::kit::kit_preview(&root, game, path, extension, group);
+        let data = crate::app::model_preview::harness::kit::kit_preview(&root, game, path, extension, *group);
         let materials = &data.preview.materials;
         let whole = resolve_model_textures(&source, None, materials, true);
         let mut caches = resolve_caches(&source);

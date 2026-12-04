@@ -965,7 +965,7 @@ fn kit_halo_4s_type_table_matches_the_shipped_type_texture() {
         &source,
         "fx\\cheap_particles\\global_type_texture",
         "bitmap",
-        b"bitm",
+        *b"bitm",
     )
     .unwrap();
     let bitmap = blam_tags::bitmap::Bitmap::new(&tag).unwrap();
@@ -1008,7 +1008,7 @@ fn kit_the_type_table_matches_the_shipped_type_texture() {
     .expect("the library");
     assert_eq!(library.types.len(), 60);
     let tag =
-        load_referenced_tag_from_source(&source, "globals\\global_type_texture", "bitmap", b"bitm")
+        load_referenced_tag_from_source(&source, "globals\\global_type_texture", "bitmap", *b"bitm")
             .unwrap();
     let bitmap = blam_tags::bitmap::Bitmap::new(&tag).unwrap();
     let image = bitmap.image(0).unwrap();
@@ -1047,7 +1047,7 @@ fn kit_an_electrical_fire_reads_its_postprocessed_sparks() {
         return;
     };
     let path = "levels\\solo\\m52\\fx\\city_damage_fx\\building_electrical_fire";
-    let object = load_referenced_tag_from_source(&source, path, "effect_scenery", b"efsc").unwrap();
+    let object = load_referenced_tag_from_source(&source, path, "effect_scenery", *b"efsc").unwrap();
     let marker = RenderModelPreviewMarker {
         name: "marker".to_owned(),
         node_index: 0,
@@ -1126,7 +1126,7 @@ fn kit_space_junk_emits_from_its_up_vector() {
         return;
     };
     let path = "levels\\solo\\m45\\fx\\space_junk_huge";
-    let object = load_referenced_tag_from_source(&source, path, "effect_scenery", b"efsc").unwrap();
+    let object = load_referenced_tag_from_source(&source, path, "effect_scenery", *b"efsc").unwrap();
     let marker = RenderModelPreviewMarker {
         name: "marker".to_owned(),
         node_index: 0,

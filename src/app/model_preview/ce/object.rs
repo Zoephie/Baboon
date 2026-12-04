@@ -59,7 +59,7 @@ pub(in crate::app::model_preview) fn read_ce_object_features(
     let own =
         CeObjectMarkers::of_markers(&preview.markers, &preview.regions, picks, CeMarker::ORIGIN);
     let held = attached.and_then(|held| {
-        let weapon = reader.load(&held.path, "weapon", b"weap").ok()?;
+        let weapon = reader.load(&held.path, "weapon", *b"weap").ok()?;
         let markers =
             CeObjectMarkers::of_markers(&held.markers, &preview.regions, picks, held.origin);
         Some((weapon, markers, held.hidden))
@@ -172,7 +172,7 @@ pub(in crate::app::model_preview) fn load_ce_object(
     let reference =
         object_reference(model_tag, "model").ok_or("This object references no gbxmodel.")?;
     let render = reader
-        .load(&reference, "gbxmodel", b"mod2")
+        .load(&reference, "gbxmodel", *b"mod2")
         .map_err(|error| format!("Could not load {reference}.gbxmodel: {error}"))?;
     let mut preview = build_render_preview_at(&render, settings.detail_level)?;
     if preview.batches.is_empty() {

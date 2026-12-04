@@ -22,7 +22,7 @@ fn halo_4_objects_bring_their_antennas_and_cloth() {
         GameId::Halo4,
         "objects\\vehicles\\human\\storm_warthog\\storm_warthog",
         "vehicle",
-        b"vehi",
+        *b"vehi",
     );
     assert!(!warthog.preview.antennas.is_empty(), "{:?}", warthog.notes);
     let lasky = kit_preview(
@@ -30,7 +30,7 @@ fn halo_4_objects_bring_their_antennas_and_cloth() {
         GameId::Halo4,
         "objects\\characters\\storm_lasky\\storm_lasky",
         "biped",
-        b"bipd",
+        *b"bipd",
     );
     assert!(lasky.preview.antennas.is_empty());
     let flag = kit_preview(
@@ -38,7 +38,7 @@ fn halo_4_objects_bring_their_antennas_and_cloth() {
         GameId::Halo4,
         "objects\\weapons\\multiplayer\\flag\\flag",
         "weapon",
-        b"weap",
+        *b"weap",
     );
     assert!(!flag.preview.cloth.is_empty(), "{:?}", flag.notes);
     let chief = kit_preview(
@@ -46,7 +46,7 @@ fn halo_4_objects_bring_their_antennas_and_cloth() {
         GameId::Halo4,
         "objects\\characters\\storm_masterchief\\storm_masterchief",
         "biped",
-        b"bipd",
+        *b"bipd",
     );
     assert!(chief.preview.antennas.is_empty() && chief.preview.cloth.is_empty());
 }
@@ -57,7 +57,7 @@ fn has_colors(
     game: GameId,
     path: &str,
     extension: &str,
-    group: &[u8; 4],
+    group: [u8; 4],
 ) -> bool {
     let data = kit_preview(root, game, path, extension, group);
     data.change_colors.iter().any(|channel| !channel.is_empty())
@@ -71,13 +71,13 @@ fn only_a_halo_ce_object_has_change_colors() {
         return;
     };
     let path = "characters\\cyborg\\cyborg";
-    assert!(has_colors(&root, GameId::HaloCe, path, "biped", b"bipd"));
+    assert!(has_colors(&root, GameId::HaloCe, path, "biped", *b"bipd"));
     assert!(!has_colors(
         &root,
         GameId::HaloCe,
         path,
         "gbxmodel",
-        b"mod2"
+        *b"mod2"
     ));
 }
 
@@ -88,8 +88,8 @@ fn only_a_halo_2_object_has_change_colors() {
         return;
     };
     let path = "objects\\characters\\brute\\brute";
-    assert!(has_colors(&root, GameId::Halo2, path, "biped", b"bipd"));
-    assert!(!has_colors(&root, GameId::Halo2, path, "model", b"hlmt"));
+    assert!(has_colors(&root, GameId::Halo2, path, "biped", *b"bipd"));
+    assert!(!has_colors(&root, GameId::Halo2, path, "model", *b"hlmt"));
 }
 
 /// With `BLAM_TEST_H3EK`: a vehicle's built-in gun is an `extension of
@@ -101,7 +101,7 @@ fn a_halo_3_vehicle_brings_in_its_extension_weapons_attachments() {
         return;
     };
     let path = "objects\\weapons\\turret\\machinegun_turret\\machinegun_turret";
-    let data = kit_preview(&root, GameId::Halo3, path, "vehicle", b"vehi");
+    let data = kit_preview(&root, GameId::Halo3, path, "vehicle", *b"vehi");
     // The weapon's `firing` light, attached with the primary scale
     // `illumination`; the vehicle has none of its own.
     let firing = data
@@ -122,7 +122,7 @@ fn kit_reach_warthog_hangs_its_antenna_straight() {
         return;
     };
     let path = "objects\\vehicles\\human\\warthog\\warthog";
-    let data = kit_preview(&root, GameId::HaloReach, path, "vehicle", b"vehi");
+    let data = kit_preview(&root, GameId::HaloReach, path, "vehicle", *b"vehi");
     let antennas = &data.preview.antennas;
     assert_eq!(antennas.len(), 1);
     let antenna = &antennas[0];
@@ -167,7 +167,7 @@ fn kit_reach_scorpion_brings_its_cannons_antennas() {
         return;
     };
     let path = "objects\\vehicles\\human\\scorpion\\scorpion";
-    let data = kit_preview(&root, GameId::HaloReach, path, "vehicle", b"vehi");
+    let data = kit_preview(&root, GameId::HaloReach, path, "vehicle", *b"vehi");
     let antennas = &data.preview.antennas;
     assert_eq!(antennas.len(), 2, "short_antenna and medium_antenna");
     assert!(antennas.iter().all(|antenna| antenna.has_spring()));
@@ -189,7 +189,7 @@ fn kit_reach_marine_antenna_goes_with_its_backpack() {
         return;
     };
     let path = "objects\\characters\\marine\\marine";
-    let data = kit_preview(&root, GameId::HaloReach, path, "biped", b"bipd");
+    let data = kit_preview(&root, GameId::HaloReach, path, "biped", *b"bipd");
     let antennas = &data.preview.antennas;
     assert_eq!(antennas.len(), 1);
     let under = antennas[0]
@@ -206,7 +206,7 @@ fn kit_reach_flag_hangs_from_all_ten_markers() {
         return;
     };
     let path = "objects\\weapons\\multiplayer\\flag\\flag";
-    let data = kit_preview(&root, GameId::HaloReach, path, "weapon", b"weap");
+    let data = kit_preview(&root, GameId::HaloReach, path, "weapon", *b"weap");
     let cloths = &data.preview.cloth;
     assert_eq!(cloths.len(), 1);
     assert_eq!(cloths[0].game(), super::super::cloth::ClothGame::Reach);
@@ -238,13 +238,13 @@ fn kit_halo_3_cloth_and_antennas_stay_halo_3s() {
         return;
     };
     let path = "objects\\weapons\\multiplayer\\flag\\flag";
-    let data = kit_preview(&root, GameId::Halo3, path, "weapon", b"weap");
+    let data = kit_preview(&root, GameId::Halo3, path, "weapon", *b"weap");
     let cloths = &data.preview.cloth;
     assert_eq!(cloths.len(), 1);
     assert_eq!(cloths[0].game(), super::super::cloth::ClothGame::Halo3);
     assert!(cloths[0].pinned_vertices().len() <= 6);
     let path = "objects\\vehicles\\warthog\\warthog";
-    let data = kit_preview(&root, GameId::Halo3, path, "vehicle", b"vehi");
+    let data = kit_preview(&root, GameId::Halo3, path, "vehicle", *b"vehi");
     assert!(!data.preview.antennas.is_empty());
     assert!(
         data.preview
@@ -263,7 +263,7 @@ fn halo_2_effects_bring_their_lens_flares_and_light_volumes() {
         return;
     };
     let path = "objects\\weapons\\melee\\energy_blade\\energy_blade";
-    let sword = kit_preview(&root, GameId::Halo2, path, "weapon", b"weap");
+    let sword = kit_preview(&root, GameId::Halo2, path, "weapon", *b"weap");
     let flares = sword
         .preview
         .h2
@@ -272,7 +272,7 @@ fn halo_2_effects_bring_their_lens_flares_and_light_volumes() {
         .filter(|flare| flare.effect_part().is_some());
     assert!(flares.count() > 0, "the blade's effects' lens flares");
     let path = "objects\\weapons\\support_high\\flak_cannon\\projectiles\\flak_bolt\\flak_bolt";
-    let bolt = kit_preview(&root, GameId::Halo2, path, "projectile", b"proj");
+    let bolt = kit_preview(&root, GameId::Halo2, path, "projectile", *b"proj");
     let volumes = bolt
         .preview
         .h2
@@ -294,7 +294,7 @@ fn a_flag_restarted_late_starts_settled() {
         GameId::HaloCe,
         "weapons\\flag\\flag",
         "weapon",
-        b"weap",
+        *b"weap",
     );
     let flags = &data.preview.ce.flags;
     assert!(!flags.is_empty(), "the flag weapon's flag");
@@ -317,7 +317,7 @@ fn a_flag_moves_only_on_frames_a_tick_runs() {
         GameId::HaloCe,
         "weapons\\flag\\flag",
         "weapon",
-        b"weap",
+        *b"weap",
     );
     let flags = &data.preview.ce.flags;
     let mut field = super::super::ce::flags::CeFlagField::default();
@@ -344,7 +344,7 @@ fn a_halo_3_child_object_has_its_own_change_colors() {
         GameId::Halo3,
         "objects\\vehicles\\scorpion\\scorpion",
         "vehicle",
-        b"vehi",
+        *b"vehi",
     );
     let colored = data
         .attached
@@ -373,7 +373,7 @@ fn an_attached_object_answers_the_names_its_effects_read() {
         GameId::Halo3,
         "objects\\vehicles\\warthog\\warthog",
         "vehicle",
-        b"vehi",
+        *b"vehi",
     );
     let name = "warthog_chaingun_illumination";
     assert!(
@@ -412,8 +412,8 @@ fn a_model_opened_alone_brings_its_variants_children() {
     ];
     for (game, path) in kits {
         let Some(root) = kit_root(game) else { continue };
-        let model = kit_preview(&root, game, path, "model", b"hlmt");
-        let vehicle = kit_preview(&root, game, path, "vehicle", b"vehi");
+        let model = kit_preview(&root, game, path, "model", *b"hlmt");
+        let vehicle = kit_preview(&root, game, path, "vehicle", *b"vehi");
         assert!(!model.attached.is_empty(), "{path}: the model's children");
         let owners = |data: &ModelPreviewData| {
             data.attached
@@ -441,7 +441,7 @@ fn children_of_one_name_keep_their_regions_apart() {
         GameId::Halo3,
         "objects\\vehicles\\phantom\\phantom",
         "vehicle",
-        b"vehi",
+        *b"vehi",
     );
     let mut names: Vec<&str> = data
         .preview
@@ -463,7 +463,7 @@ fn a_lights_own_lens_flare_comes_with_it() {
     let path = "objects\\levels\\solo\\070_waste\\cov_portable_light\\cov_portable_light";
     for game in [GameId::Halo3, GameId::Halo3Odst] {
         let Some(root) = kit_root(game) else { continue };
-        let data = kit_preview(&root, game, path, "device_machine", b"mach");
+        let data = kit_preview(&root, game, path, "device_machine", *b"mach");
         let from_lights = data
             .preview
             .gen3
@@ -483,7 +483,7 @@ fn a_halo_3_light_alone_counts_as_an_effect() {
         return;
     };
     let path = "objects\\levels\\solo\\030_outskirts\\hog_light\\hog_light";
-    let data = kit_preview(&root, GameId::Halo3, path, "scenery", b"scen");
+    let data = kit_preview(&root, GameId::Halo3, path, "scenery", *b"scen");
     assert_eq!(data.preview.h3.lights.len(), 1);
     assert!(super::super::frame::has_effects(&data.preview));
 }
@@ -501,7 +501,7 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
         GameId::HaloCe,
         "characters\\cyborg\\cyborg",
         "biped",
-        b"bipd",
+        *b"bipd",
     );
     let preview = &data.preview;
     let mut off_the_root = 0;
@@ -533,7 +533,7 @@ fn a_halo_ce_part_sorts_from_its_centroid_on_its_heaviest_node() {
     }
     assert!(off_the_root > 0, "some part rides a node past the root");
     let chief = "objects\\characters\\masterchief\\masterchief";
-    let data = kit_preview(&h3, GameId::Halo3, chief, "biped", b"bipd");
+    let data = kit_preview(&h3, GameId::Halo3, chief, "biped", *b"bipd");
     assert!(
         data.preview
             .batches
@@ -564,7 +564,7 @@ fn a_played_firing_effect_runs_once_on_the_held_weapon() {
         GameId::HaloCe,
         "characters\\cyborg\\cyborg",
         "biped",
-        b"bipd",
+        *b"bipd",
         &settings,
     );
     let effects = &data.preview.ce.effects;
@@ -643,7 +643,7 @@ fn a_preview_knows_its_game() {
         GameId::HaloCe,
         "characters\\cyborg\\cyborg",
         "biped",
-        b"bipd",
+        *b"bipd",
     );
     assert_eq!(cyborg.preview.game, Some(GameId::HaloCe));
     assert_eq!(cyborg.preview.generation, Some(Game::Halo1));
@@ -652,7 +652,7 @@ fn a_preview_knows_its_game() {
         GameId::Halo2,
         "objects\\weapons\\melee\\energy_blade\\energy_blade",
         "weapon",
-        b"weap",
+        *b"weap",
     );
     assert_eq!(blade.preview.game, Some(GameId::Halo2));
     assert_eq!(blade.preview.generation, Some(Game::Halo2));
@@ -662,7 +662,7 @@ fn a_preview_knows_its_game() {
             GameId::HaloReach,
             "objects\\characters\\spartans\\spartans",
             "biped",
-            b"bipd",
+            *b"bipd",
         );
         assert_eq!(spartan.preview.game, Some(GameId::HaloReach));
         assert_eq!(spartan.preview.generation, Some(Game::Halo3));
@@ -689,7 +689,7 @@ fn firing_the_held_rifle_lights_its_muzzle_flash() {
         GameId::HaloCe,
         "characters\\cyborg\\cyborg",
         "biped",
-        b"bipd",
+        *b"bipd",
         &settings,
     );
     let preview = &data.preview;
@@ -749,7 +749,7 @@ fn a_played_event_effect_does_not_loop() {
         GameId::HaloCe,
         "characters\\cyborg\\cyborg",
         "biped",
-        b"bipd",
+        *b"bipd",
         &settings,
     );
     let effects = &data.preview.ce.effects;
@@ -808,7 +808,7 @@ fn particle_systems_make_only_what_the_shared_array_has_room_for() {
         GameId::HaloCe,
         "scenery\\emitters\\steam jets\\steam jets",
         "scenery",
-        b"scen",
+        *b"scen",
     );
     let systems = &data.preview.ce.particle_systems;
     let on = |_: u8| ([1.0; 4], [true; 4], [[1.0; 3]; 4]);
@@ -831,7 +831,7 @@ fn a_reach_object_whose_screen_effect_adds_noise_reads_the_composite_noise_map()
         return;
     };
     let path = "objects\\levels\\solo\\m45\\m45_corvette_holo_globe\\m45_corvette_holo_globe";
-    let globe = kit_preview(&root, GameId::HaloReach, path, "scenery", b"scen");
+    let globe = kit_preview(&root, GameId::HaloReach, path, "scenery", *b"scen");
     assert!(
         globe
             .preview
@@ -911,7 +911,7 @@ fn without_game_shaders_an_object_reads_no_effects_or_functions() {
                 game_shaders,
                 ..Default::default()
             };
-            kit_preview_with(&root, game, path, extension, group, &settings)
+            kit_preview_with(&root, game, path, extension, *group, &settings)
         };
         let (on, off) = (load(true), load(false));
         let what = format!("{game:?} {path}");

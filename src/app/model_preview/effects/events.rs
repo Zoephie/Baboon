@@ -45,7 +45,7 @@ pub(super) fn with_nested_effects(
     for _ in 0..MOST_NESTING {
         let mut nested = Vec::new();
         for outer in &effects[level.clone()] {
-            let Ok(tag) = reader.load(&outer.path, "effect", b"effe") else {
+            let Ok(tag) = reader.load(&outer.path, "effect", *b"effe") else {
                 continue;
             };
             let locations = elements(tag.root(), "locations");

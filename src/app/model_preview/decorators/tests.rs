@@ -17,7 +17,7 @@ fn a_halo_3_set_lays_its_types_on_the_ground() {
         GameId::Halo3,
         "levels\\shared\\decorators\\outskirts_tall_grass\\isolation_deadgrass",
         "decorator_set",
-        b"dctr",
+        *b"dctr",
     );
     assert!(data.notes.is_empty(), "{:?}", data.notes);
     let set = data
@@ -58,7 +58,7 @@ fn a_new_layout_lays_the_patch_out_again_in_place() {
         GameId::Halo3,
         "levels\\shared\\decorators\\outskirts_tall_grass\\isolation_deadgrass",
         "decorator_set",
-        b"dctr",
+        *b"dctr",
     );
     let (mesh, textures) = (data.mesh_id, data.textures_id);
     super::relayout(&mut data, super::Layout::default());
@@ -117,7 +117,7 @@ fn every_set_reads(game: GameId) {
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let reader = TagReader::with_game_shaders(&source, false);
             let tag = reader
-                .load(&reference, "decorator_set", b"dctr")
+                .load(&reference, "decorator_set", *b"dctr")
                 .map_err(|error| error.to_string())?;
             let mut notes = Vec::new();
             super::read_decorator_set(&tag, Some(&reader), &mut notes).map(|set| (set, notes))
@@ -156,7 +156,7 @@ fn strips_disagree(
     set: &super::DecoratorSet,
 ) -> Option<String> {
     let reader = TagReader::with_game_shaders(source, false);
-    let tag = reader.load(reference, "decorator_set", b"dctr").ok()?;
+    let tag = reader.load(reference, "decorator_set", *b"dctr").ok()?;
     let root = tag.root();
     let names = ["render model", "Base", "Lod2", "Lod3", "Lod4"];
     let paths: Vec<String> = names
@@ -169,7 +169,7 @@ fn strips_disagree(
     // A further level draws the nearest's subparts, whatever it names them.
     let mut subparts: Option<Vec<Option<usize>>> = None;
     for path in paths {
-        let Ok(tag) = reader.load(&path, "render_model", b"mode") else {
+        let Ok(tag) = reader.load(&path, "render_model", *b"mode") else {
             continue;
         };
         let Some(geometry) = blam_tags::render_model::extract_decorator_subparts(&tag) else {
@@ -219,7 +219,7 @@ fn reach_levels_read_as_the_postprocess_leaves_them() {
     };
     let reader = TagReader::with_game_shaders(&source, false);
     let tag = reader
-        .load("levels\\shared\\decorators\\grass_arid\\grass_arid", "decorator_set", b"dctr")
+        .load("levels\\shared\\decorators\\grass_arid\\grass_arid", "decorator_set", *b"dctr")
         .unwrap();
     let mut notes = Vec::new();
     let set = super::read_decorator_set(&tag, Some(&reader), &mut notes).unwrap();
@@ -250,7 +250,7 @@ fn halo_4_levels_read_as_the_tag_has_them() {
         .load(
             "levels\\multi\\ca_gore_valley\\decorators\\ca_longbow_juniper_bush\\ca_longbow_juniper_bush",
             "decorator_set",
-            b"dctr",
+            *b"dctr",
         )
         .unwrap();
     let mut notes = Vec::new();
@@ -284,7 +284,7 @@ fn a_halo_2_anniversary_set_opens_through_its_level_slots() {
     for path in walk(root, "decorator_set").into_iter().take(8) {
         let relative = path.strip_prefix(root).unwrap().with_extension("");
         let reference = relative.to_string_lossy().replace('/', "\\");
-        let tag = reader.load(&reference, "decorator_set", b"dctr").unwrap();
+        let tag = reader.load(&reference, "decorator_set", *b"dctr").unwrap();
         let names_a_model = super::read::LEVEL_FIELDS.iter().any(|slot| {
             tag.root()
                 .read_tag_ref_path(slot)
@@ -334,7 +334,7 @@ fn reach_types_that_align_at_random_tumble() {
     };
     let reader = TagReader::with_game_shaders(&source, false);
     let read = |path: &str| {
-        let tag = reader.load(path, "decorator_set", b"dctr").unwrap();
+        let tag = reader.load(path, "decorator_set", *b"dctr").unwrap();
         let mut set = super::read_decorator_set(&tag, Some(&reader), &mut Vec::new()).unwrap();
         set.placements = super::scatter(&set, super::Layout::default());
         set

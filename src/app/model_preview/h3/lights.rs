@@ -292,7 +292,7 @@ impl H3Light {
 }
 
 fn read_h3_light(reader: &TagReader, path: &str) -> Option<H3LightTag> {
-    let tag = reader.load(path, "light", b"ligh").ok()?;
+    let tag = reader.load(path, "light", *b"ligh").ok()?;
     let root = tag.root();
     if has_flag(root, "flags", "render first person only") {
         return None;

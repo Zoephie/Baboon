@@ -302,7 +302,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     } else {
         ("render_model", b"mode")
     };
-    let tag = load_referenced_tag_from_source(source, &shot.model, extension, group).unwrap();
+    let tag = load_referenced_tag_from_source(source, &shot.model, extension, *group).unwrap();
     let entry = TagEntry {
         key: format!("{}.{extension}", shot.model),
         display_path: format!("{}.{extension}", shot.model),
@@ -448,7 +448,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
         state.scale = scale;
     }
     state.weapon = settings.weapon.clone();
-    state.secondary_weapon = settings.secondary_weapon.clone();
+    state.secondary_weapon = settings.secondary_weapon;
     if let Some(clip) = &options.clip {
         animation::pose_for_shot(source, &entry, &mut data, &mut state, clip);
     }
@@ -1284,7 +1284,7 @@ fn without_game_shaders_no_game_pass_draws() {
         let TagSource::LooseFolder { root, .. } = &source else {
             unreachable!()
         };
-        let data = super::kit::kit_preview(root, game, model, "vehicle", b"vehi");
+        let data = super::kit::kit_preview(root, game, model, "vehicle", *b"vehi");
         let textures = materials::resolve_model_textures(&source, None, &data.preview.materials, true);
         assert!(
             textures.iter().any(|texture| {

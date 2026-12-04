@@ -67,7 +67,7 @@ pub(in crate::app::model_preview) fn read_decorator_set(
         if path.is_empty() {
             continue;
         }
-        match reader.load(&path, "render_model", b"mode") {
+        match reader.load(&path, "render_model", *b"mode") {
             Ok(model) => match read_meshes(&model, &types, &mut subparts, notes) {
                 Ok(meshes) => {
                     valid[slot] = true;
@@ -163,10 +163,10 @@ fn read_detail_levels(
 /// outside a level that names its own (`update_current_performance_throttles`).
 fn decorator_fade_scale(reader: &TagReader) -> Option<f32> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let path = globals.root().read_tag_ref_path("default performance throttles")?;
-    let throttles = reader.load(path.trim(), "performance_throttles", b"perf").ok()?;
+    let throttles = reader.load(path.trim(), "performance_throttles", *b"perf").ok()?;
     elements(throttles.root(), "Performance Throttles")
         .first()?
         .read_real("decorator fade dist scale")
@@ -176,12 +176,12 @@ fn decorator_fade_scale(reader: &TagReader) -> Option<f32> {
 /// pixel, which `rasterizer_stipple_initialize` writes into the stencil.
 fn read_stipple(reader: &TagReader) -> Option<Stipple> {
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
     let path = elements(globals.root(), "default bitmaps")
         .get(STIPPLE_BITMAP)?
         .read_tag_ref_path("default bitmaps")?;
-    let tag = reader.load(path.trim(), "bitmap", b"bitm").ok()?;
+    let tag = reader.load(path.trim(), "bitmap", *b"bitm").ok()?;
     let bitmap = blam_tags::bitmap::Bitmap::new(&tag).ok()?;
     let image = bitmap.image(0)?;
     let (width, height) = (image.width(), image.height());

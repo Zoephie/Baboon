@@ -52,7 +52,7 @@ fn read_flag(
     markers: &CeObjectMarkers,
     preview: &mut RenderModelPreview,
 ) -> Option<CeFlagAt> {
-    let tag = reader.load(path, "flag", b"flag").ok()?;
+    let tag = reader.load(path, "flag", *b"flag").ok()?;
     let root = tag.root();
     let width = root.read_int_any("width").unwrap_or(0);
     let height = root.read_int_any("height").unwrap_or(0);
@@ -74,7 +74,7 @@ fn read_flag(
     let physics_path = root
         .read_tag_ref_path("physics")
         .filter(|path| !path.is_empty())?;
-    let physics = reader.load(&physics_path, "point_physics", b"pphy").ok()?;
+    let physics = reader.load(&physics_path, "point_physics", *b"pphy").ok()?;
     let attachments: Vec<FlagAttachment> = elements(root, "attachment points")
         .iter()
         .map(|point| {

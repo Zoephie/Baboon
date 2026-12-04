@@ -40,13 +40,13 @@ pub(crate) const WIND_STEP: f32 = 1.0 / 30.0;
 impl WindDefinition {
     /// The globals' default wind, if the kit has one that reads.
     pub(in crate::app::model_preview) fn default_for(reader: &TagReader) -> Option<Self> {
-        let globals = reader.load("globals\\globals", "globals", b"matg").ok()?;
+        let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
         let path = globals
             .root()
             .read_tag_ref_path("default wind settings")?
             .trim()
             .to_owned();
-        let wind = reader.load(&path, "wind", b"wind").ok()?;
+        let wind = reader.load(&path, "wind", *b"wind").ok()?;
         Some(Self::read(&wind, path))
     }
 

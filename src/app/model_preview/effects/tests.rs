@@ -457,7 +457,7 @@ fn only_reach_effects_keep_their_durations() {
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(game) else {
             continue;
         };
-        let effect = load_referenced_tag_from_source(&source, path, "effect", b"effe").unwrap();
+        let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").unwrap();
         assert_eq!(
             effect.root().field("looping sounds").is_none(),
             baked,

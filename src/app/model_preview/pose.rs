@@ -1362,8 +1362,8 @@ mod tests {
         use crate::app::model_preview::load::TagReader;
         use crate::app::model_preview::{ModelPreviewState, pose_beneath};
         let (root, source) = (kit_root(game)?, kit_source(game)?);
-        let physics = TagReader::new(&source).load(path, "physics_model", b"phmo").ok()?;
-        let data = kit_preview(&root, game, path, "render_model", b"mode");
+        let physics = TagReader::new(&source).load(path, "physics_model", *b"phmo").ok()?;
+        let data = kit_preview(&root, game, path, "render_model", *b"mode");
         let base = pose_beneath(&data, &ModelPreviewState::default());
         let limits = resolve_limits(&data.preview.nodes, &read_joint_limits(&physics, Some(game)));
         Some((data.preview.nodes.clone(), base, limits))
@@ -1568,7 +1568,7 @@ mod tests {
         let mut edit = PoseEdit::default();
         edit.set_scale(1, 2.0);
         assert!(edit.is_posed());
-        let mut matrices = base.clone();
+        let mut matrices = base;
         apply(&nodes, &mut matrices, &edit);
         assert!(near(matrices[0].translation(), [0.0; 3]));
         assert!(near(matrices[1].translation(), [1.0, 0.0, 0.0]));
@@ -1636,7 +1636,7 @@ mod tests {
         edit.turn_by(1, Some(&bind[0].clone()), quarter);
         // Beneath, the root turns a quarter about up too.
         let root_turn = swing([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
-        let mut matrices: Vec<Matrix4> = bind.clone();
+        let mut matrices: Vec<Matrix4> = bind;
         let mut animated = PoseEdit::default();
         animated.turn_by(0, None, root_turn);
         apply(&nodes, &mut matrices, &animated);
@@ -1682,7 +1682,7 @@ mod tests {
             GameId::Halo3,
             "objects\\characters\\masterchief\\masterchief",
             "render_model",
-            b"mode",
+            *b"mode",
         );
         let mut state = ModelPreviewState::default();
         state.pose.follow(data.geometry_id);
@@ -1836,7 +1836,7 @@ mod tests {
             GameId::Halo3,
             "objects\\characters\\masterchief\\masterchief",
             "render_model",
-            b"mode",
+            *b"mode",
         );
         let mut state = ModelPreviewState::default();
         state.pose.follow(data.geometry_id);
@@ -1968,7 +1968,7 @@ mod tests {
             .load(
                 "objects\\characters\\masterchief\\masterchief",
                 "physics_model",
-                b"phmo",
+                *b"phmo",
             )
             .unwrap();
         let limits = read_joint_limits(&physics, Some(GameId::Halo3));
@@ -1984,7 +1984,7 @@ mod tests {
             GameId::Halo3,
             "objects\\characters\\masterchief\\masterchief",
             "render_model",
-            b"mode",
+            *b"mode",
         );
         let nodes = &data.preview.nodes;
         let resolved = resolve_limits(nodes, &limits);
@@ -2044,7 +2044,7 @@ mod tests {
             offset: [0.0, 0.0, 0.5],
             ..Default::default()
         };
-        let mut posed = base.clone();
+        let mut posed = base;
         apply(&nodes, &mut posed, &edit);
         for (index, node) in posed.iter().take(3).enumerate() {
             assert!(near(node.translation(), [index as f32, 0.0, 0.5]));
@@ -2147,7 +2147,7 @@ mod tests {
             .load(
                 "objects\\characters\\masterchief\\masterchief",
                 "physics_model",
-                b"phmo",
+                *b"phmo",
             )
             .unwrap();
         let data = kit_preview(
@@ -2155,7 +2155,7 @@ mod tests {
             GameId::Halo3,
             "objects\\characters\\masterchief\\masterchief",
             "render_model",
-            b"mode",
+            *b"mode",
         );
         let nodes = &data.preview.nodes;
         let limits = resolve_limits(nodes, &read_joint_limits(&physics, Some(GameId::Halo3)));
@@ -2253,7 +2253,7 @@ mod tests {
             .load(
                 "objects\\characters\\masterchief\\masterchief",
                 "physics_model",
-                b"phmo",
+                *b"phmo",
             )
             .unwrap();
         let data = kit_preview(
@@ -2261,7 +2261,7 @@ mod tests {
             GameId::Halo3,
             "objects\\characters\\masterchief\\masterchief",
             "render_model",
-            b"mode",
+            *b"mode",
         );
         let nodes = &data.preview.nodes;
         let limits = resolve_limits(nodes, &read_joint_limits(&physics, Some(GameId::Halo3)));
@@ -2316,7 +2316,7 @@ mod tests {
             .load(
                 "objects\\characters\\masterchief\\masterchief",
                 "physics_model",
-                b"phmo",
+                *b"phmo",
             )
             .unwrap();
         let data = kit_preview(
@@ -2324,7 +2324,7 @@ mod tests {
             GameId::Halo3,
             "objects\\characters\\masterchief\\masterchief",
             "render_model",
-            b"mode",
+            *b"mode",
         );
         let nodes = &data.preview.nodes;
         let limits = resolve_limits(nodes, &read_joint_limits(&physics, Some(GameId::Halo3)));

@@ -12,7 +12,7 @@ pub(crate) fn h4_flare_pass(
 ) -> Result<super::super::super::gen3::shaders::Gen3Pass, String> {
     use crate::core::hlsl::emit::Stage;
     let globals = reader
-        .load("globals\\rasterizer_globals", "rasterizer_globals", b"rasg")
+        .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .map_err(|error| error.to_string())?;
     let explicit = elements(globals.root(), "explicit shaders");
     let entry = explicit.get(LENS_FLARE).ok_or("no explicit shader 46")?;

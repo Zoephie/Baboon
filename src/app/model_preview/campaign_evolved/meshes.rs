@@ -20,6 +20,7 @@ use blam_tags::iostore::zen::FZenPackageHeader;
 use blam_tags::jms::{UeMeshPart, UeStaticPart, UeWorldPart};
 use std::io::Cursor;
 use std::sync::Arc;
+use std::fmt::Write as _;
 
 /// A Campaign Evolved model's skeleton and Unreal render geometry, resolved
 /// the one way both its preview and its JMS export need.
@@ -140,7 +141,7 @@ pub(super) fn resolve_ce_model_meshes(
         // Say why when meshes were found but none would read.
         let mut error = "No UE meshes resolved for this model.".to_owned();
         for why in &meshes.skipped {
-            error.push_str(&format!("\n{why}"));
+            let _ = write!(error, "\n{why}");
         }
         return Err(error);
     }
@@ -499,7 +500,7 @@ pub(super) fn cev_effective_materials(
     let mut mats = default_materials.to_vec();
     for (slot, over) in overrides {
         if let Some(pos) = mats.iter().position(|m| m.eq_ignore_ascii_case(slot)) {
-            mats[pos] = over.clone();
+            mats[pos].clone_from(over);
         }
         // A slot name that matches no default import means a renamed slot we
         // can't position without the mesh slot array; skip rather than misalign

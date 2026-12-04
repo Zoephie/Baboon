@@ -232,7 +232,7 @@ fn gate_load() {
         let mut snapshot = String::new();
         for (path, extension, group) in *objects {
             let started = std::time::Instant::now();
-            let data = kit_preview(&root, *game, path, extension, group);
+            let data = kit_preview(&root, *game, path, extension, **group);
             let loaded = started.elapsed();
             // Each line names its object, so a report says whose field moved.
             let object = path.rsplit('\\').next().unwrap_or(path);
@@ -268,7 +268,7 @@ fn every_flag_name_the_preview_reads_resolves_in_some_loaded_object() {
             continue;
         };
         for (path, extension, group) in *objects {
-            let (_, read) = name_reads::recording(|| kit_preview(&root, *game, path, extension, group));
+            let (_, read) = name_reads::recording(|| kit_preview(&root, *game, path, extension, **group));
             loaded += 1;
             for (field, option, found) in read {
                 if found {

@@ -393,7 +393,7 @@ fn a_reach_graph_reads_its_slots_from_the_any_set() {
         return;
     };
     let spartan = "objects\\characters\\spartans\\spartans";
-    let graph = load_referenced_tag_from_source(&source, spartan, "model_animation_graph", b"jmad")
+    let graph = load_referenced_tag_from_source(&source, spartan, "model_animation_graph", *b"jmad")
         .unwrap();
     let entries = graph_entries(&graph);
     let ar = entries.iter().find(|entry| {
@@ -422,7 +422,7 @@ fn a_reach_graph_reads_its_slots_from_the_any_set() {
         rifle.is_some_and(|entry| entry.has_idle),
         "the rifle class idles under any"
     );
-    let unit = load_referenced_tag_from_source(&source, spartan, "biped", b"bipd").unwrap();
+    let unit = load_referenced_tag_from_source(&source, spartan, "biped", *b"bipd").unwrap();
     let reader = crate::app::model_preview::load::TagReader::new(&source);
     // The load lists none: the picker asks once it opens.
     assert!(unit_weapons(&reader, &unit, None).equippable.is_none());

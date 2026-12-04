@@ -86,7 +86,7 @@ pub(in crate::app::model_preview) fn build_frame(
             .uses_textures()
             .then(|| data.textures.clone())
             .flatten(),
-        bones: skinning_rows.clone().map(Arc::new),
+        bones: skinning_rows.map(Arc::new),
         game_shaders: state.game_shaders,
         default_lights: state.default_lights,
         active_camo: state.active_camo,

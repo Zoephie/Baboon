@@ -13,7 +13,7 @@ pub(in crate::app::model_preview) fn read_shield_settings(
     reader: &TagReader,
     path: &str,
 ) -> Option<Arc<Gen3ShieldSettings>> {
-    let tag = reader.load(path, "shield_impact", b"shit").ok()?;
+    let tag = reader.load(path, "shield_impact", *b"shit").ok()?;
     let root = tag.root();
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let tinted = |color: &str, intensity: &str| {

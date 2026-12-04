@@ -26,7 +26,7 @@ use crate::core::game::GameId;
 fn bitmap(game: GameId, path: &str) -> Option<TagFile> {
     let source = kit_source(game)?;
     Some(
-        load_referenced_tag_from_source(&source, path, "bitmap", b"bitm")
+        load_referenced_tag_from_source(&source, path, "bitmap", *b"bitm")
             .unwrap_or_else(|error| panic!("{path}: {error}")),
     )
 }

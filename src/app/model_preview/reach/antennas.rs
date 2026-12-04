@@ -33,7 +33,7 @@ fn read_reach_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
 ) -> Option<Antenna> {
     /// What `antenna_postprocess` (0x84C26A00) floors a total length at.
     const SHORTEST: f32 = 1e-4;
-    let tag = reader.load(path, "antenna", b"ant!").ok()?;
+    let tag = reader.load(path, "antenna", *b"ant!").ok()?;
     let root = tag.root();
     let name = root
         .read_string_id("attachment marker name")
@@ -48,7 +48,7 @@ fn read_reach_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
     let bitmap_path = root
         .read_tag_ref_path("bitmaps")
         .filter(|path| !path.is_empty())?;
-    let bitmap = reader.load(&bitmap_path, "bitmap", b"bitm").ok()?;
+    let bitmap = reader.load(&bitmap_path, "bitmap", *b"bitm").ok()?;
     let texel_scale = root.read_real("texel to world width scale").unwrap_or(0.0);
     // `falloff pixels`, `cutoff pixels`, `LOD color`, `angles` and `vector to
     // next` are read by nothing that draws or moves it.
@@ -104,7 +104,7 @@ fn read_reach_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
     let physics = root
         .read_tag_ref_path("physics")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "point_physics", b"pphy").ok())
+        .and_then(|path| reader.load(&path, "point_physics", *b"pphy").ok())
         .map(|tag| crate::app::model_preview::common::point_physics::PointPhysics::read(&tag));
     let reach = AntennaSpring {
         strength: root.read_real("spring strength coefficient").unwrap_or(0.0),

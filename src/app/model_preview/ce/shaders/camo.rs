@@ -26,7 +26,7 @@ pub(in crate::app::model_preview) fn read_ce_camo_settings(
     reader: &TagReader,
 ) -> Option<CeCamoSettings> {
     let directory = shader_directory(reader)?;
-    let globals = reader.load("globals\\globals", "globals", b"matg").ok()?;
+    let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
     let root = globals.root();
     let data = root.descend("rasterizer data[0]")?;
     let tint = data.read_rgb("tint color");

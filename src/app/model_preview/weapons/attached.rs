@@ -88,7 +88,7 @@ pub(in crate::app::model_preview) fn read_extension_weapons<
         else {
             continue;
         };
-        let Ok(weapon) = reader.load(&path, "weapon", b"weap") else {
+        let Ok(weapon) = reader.load(&path, "weapon", *b"weap") else {
             continue;
         };
         let object = super::super::common::fields::object_block(&weapon, "bounding radius");

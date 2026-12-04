@@ -55,10 +55,10 @@ fn child_model(
 ) -> Option<(Arc<TagFile>, Arc<TagFile>, Option<ModelVariantPreview>)> {
     let extension = blam_tags::paths::group_tag_to_extension(entry.group)?;
     let object = reader
-        .load(&entry.path, extension, &entry.group.to_be_bytes())
+        .load(&entry.path, extension, entry.group.to_be_bytes())
         .ok()?;
     let model = holder_of(object.root(), "model")?.read_tag_ref_path("model")?;
-    let model = reader.load(&model, "model", b"hlmt").ok()?;
+    let model = reader.load(&model, "model", *b"hlmt").ok()?;
     let chosen = object_variant(&object, &model, &entry.child_variant);
     Some((object, model, chosen))
 }
@@ -107,7 +107,7 @@ pub(in crate::app::model_preview) fn attach_variant_objects(
             continue;
         };
         let render = child_tag.root().read_tag_ref_path("render model");
-        let render = render.and_then(|path| reader.load(&path, "render_model", b"mode").ok());
+        let render = render.and_then(|path| reader.load(&path, "render_model", *b"mode").ok());
         let Some(attached) = render.and_then(|render| build_render_preview(&render).ok()) else {
             continue;
         };

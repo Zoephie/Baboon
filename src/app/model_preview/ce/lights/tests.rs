@@ -317,7 +317,7 @@ fn a_hidden_gun_lights_where_it_is_held_and_fires_on_its_vehicle() {
         GameId::HaloCe,
         "vehicles\\warthog\\warthog",
         "vehicle",
-        b"vehi",
+        *b"vehi",
     );
     let ce = &data.preview.ce;
     let gun = ce

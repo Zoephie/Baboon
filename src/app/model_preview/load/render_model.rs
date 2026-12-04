@@ -66,7 +66,7 @@ pub(in crate::app::model_preview) fn preview_model_tag(
         return Ok(None);
     }
     let reference = object_reference(tag, "model").ok_or("This object references no model.")?;
-    load_referenced_tag_from_source(source, &reference, "model", b"hlmt")
+    load_referenced_tag_from_source(source, &reference, "model", *b"hlmt")
         .map(Some)
         .map_err(|error| format!("Could not load {reference}.model: {error}"))
 }

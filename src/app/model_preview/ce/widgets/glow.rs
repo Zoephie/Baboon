@@ -136,7 +136,7 @@ fn read_glow(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Option<CeGlow> {
-    let tag = reader.load(path, "glow", b"glw!").ok()?;
+    let tag = reader.load(path, "glow", *b"glw!").ok()?;
     let root = tag.root();
     let name = root.read_string("attachment marker").unwrap_or_default();
     // `glow_update` asks for 5; with none found it reads the first slot,
@@ -158,7 +158,7 @@ fn read_glow(
     let bitmap_path = root
         .read_tag_ref_path("texture")
         .filter(|path| !path.is_empty())?;
-    let bitmap = reader.load(&bitmap_path, "bitmap", b"bitm").ok()?;
+    let bitmap = reader.load(&bitmap_path, "bitmap", *b"bitm").ok()?;
     if !bitmap
         .root()
         .field("type")

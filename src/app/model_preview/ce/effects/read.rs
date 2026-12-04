@@ -194,7 +194,7 @@ fn read_particle_def(
     path: &str,
     cache: &mut CeEffectCache,
 ) -> Option<CeParticleDef> {
-    let tag = reader.load(path, "particle", b"part").ok()?;
+    let tag = reader.load(path, "particle", *b"part").ok()?;
     let root = tag.root();
     let flags = ParticleFlags::read(root);
     let bitmap_path = root
@@ -276,7 +276,7 @@ fn read_particle_def(
     let physics = root
         .read_tag_ref_path("physics")
         .filter(|path| !path.is_empty())
-        .and_then(|path| reader.load(&path, "point_physics", b"pphy").ok())
+        .and_then(|path| reader.load(&path, "point_physics", *b"pphy").ok())
         .map(|tag| PointPhysics::read(&tag));
     Some(CeParticleDef {
         flags,
@@ -431,7 +431,7 @@ fn read_effect_def(
     path: &str,
     cache: &mut CeEffectCache,
 ) -> Option<CeEffectDef> {
-    let tag = reader.load(path, "effect", b"effe").ok()?;
+    let tag = reader.load(path, "effect", *b"effe").ok()?;
     let root = tag.root();
     let index = |name: &str| usize::try_from(root.read_int_any(name).unwrap_or(-1)).ok();
     let locations = elements(root, "locations")

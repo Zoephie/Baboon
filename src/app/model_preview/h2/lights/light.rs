@@ -109,7 +109,7 @@ pub(super) fn read_h2_light(
     reader: &TagReader,
     path: &str,
 ) -> Option<H2LightRead> {
-    let tag = reader.load(path, "light", b"ligh").ok()?;
+    let tag = reader.load(path, "light", *b"ligh").ok()?;
     let root = tag.root();
     let flag = |option: &str| has_flag(root, "flags", option);
     if !light_can_shine(root) {

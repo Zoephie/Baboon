@@ -163,11 +163,10 @@ impl ModelGpuSlot {
     ) -> Result<Self, String> {
         unsafe {
             let vertex_array = gl
-                .create_vertex_array()
-                .map_err(|error| error.to_string())?;
-            let vertex_buffer = gl.create_buffer().map_err(|error| error.to_string())?;
-            let prt_buffer = gl.create_buffer().map_err(|error| error.to_string())?;
-            let index_buffer = gl.create_buffer().map_err(|error| error.to_string())?;
+                .create_vertex_array()?;
+            let vertex_buffer = gl.create_buffer()?;
+            let prt_buffer = gl.create_buffer()?;
+            let index_buffer = gl.create_buffer()?;
             gl.bind_vertex_array(Some(vertex_array));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertex_buffer));
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(index_buffer));
@@ -175,9 +174,8 @@ impl ModelGpuSlot {
             gl.bind_vertex_array(None);
 
             let grid_vertex_array = gl
-                .create_vertex_array()
-                .map_err(|error| error.to_string())?;
-            let grid_vertex_buffer = gl.create_buffer().map_err(|error| error.to_string())?;
+                .create_vertex_array()?;
+            let grid_vertex_buffer = gl.create_buffer()?;
             gl.bind_vertex_array(Some(grid_vertex_array));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(grid_vertex_buffer));
             bind_preview_vertex_layout(gl, program)?;

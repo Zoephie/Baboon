@@ -21,11 +21,11 @@ pub(in crate::app::model_preview) fn attach_weapon(
     ik: Option<&UnitWeapons>,
     preview: &mut RenderModelPreview,
 ) -> Option<AttachedObject> {
-    let weapon = reader.load(path, "weapon", b"weap").ok()?;
+    let weapon = reader.load(path, "weapon", *b"weap").ok()?;
     let model = holder_of(weapon.root(), "model")?.read_tag_ref_path("model")?;
-    let model = reader.load(&model, "model", b"hlmt").ok()?;
+    let model = reader.load(&model, "model", *b"hlmt").ok()?;
     let render = model.root().read_tag_ref_path("render model")?;
-    let render = reader.load(&render, "render_model", b"mode").ok()?;
+    let render = reader.load(&render, "render_model", *b"mode").ok()?;
     let attached = build_render_preview(&render).ok()?;
     let rules = reader.rules();
     let own_hand = rules

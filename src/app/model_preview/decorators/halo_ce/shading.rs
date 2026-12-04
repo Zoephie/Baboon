@@ -133,7 +133,9 @@ fn clamped_colors(vertex: &str) -> String {
 /// pass's first, `s0`.
 fn pixel_reading(pixel: &str, vertex: &str) -> Result<String, String> {
     let mut pixel = pixel.to_owned();
-    for line in pixel.clone().lines() {
+    // The lines are read from a snapshot: the loop rewrites `pixel` as it goes.
+    let source = pixel.clone();
+    for line in source.lines() {
         let Some((width, name)) = line
             .strip_prefix("in vec")
             .and_then(|rest| rest.split_once(' '))

@@ -98,7 +98,7 @@ impl CeAntenna {
 }
 
 fn read_antenna(reader: &TagReader, path: &str, markers: &CeObjectMarkers) -> Option<CeAntenna> {
-    let tag = reader.load(path, "antenna", b"ant!").ok()?;
+    let tag = reader.load(path, "antenna", *b"ant!").ok()?;
     let root = tag.root();
     let name = root
         .read_string("attachment marker name")
@@ -110,7 +110,7 @@ fn read_antenna(reader: &TagReader, path: &str, markers: &CeObjectMarkers) -> Op
     let bitmap_path = root
         .read_tag_ref_path("bitmaps")
         .filter(|path| !path.is_empty())?;
-    let bitmap = reader.load(&bitmap_path, "bitmap", b"bitm").ok()?;
+    let bitmap = reader.load(&bitmap_path, "bitmap", *b"bitm").ok()?;
     let mut image_index = None;
     let mut segments = Vec::new();
     for vertex in elements(root, "vertices") {
