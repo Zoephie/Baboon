@@ -1914,11 +1914,29 @@ impl Baboon {
         };
     }
 
+    /// Whether this kit's recovery file must not be written at all: it could be
+    /// neither read nor moved aside when the project was adopted, so it holds
+    /// stashed edits nobody has in memory and any write would delete them. Every
+    /// path that writes the recovery file asks this -- the autosave tick and every
+    /// checkpoint (tab close, kit switch, export, clear stash, project open) -- so
+    /// none of them can be the one that forgets. Cleared only when the project is
+    /// adopted again, on the next source load.
+    fn recovery_write_blocked(&self, kit: usize) -> bool {
+        self.model.kits[kit]
+            .project
+            .active
+            .as_ref()
+            .is_some_and(|project| !project.recovery_writable)
+    }
+
     pub(in crate::app) fn checkpoint_campaign_project(
         &mut self,
         kit: usize,
         now: f64,
     ) -> Result<bool, String> {
+        if self.recovery_write_blocked(kit) {
+            return Ok(false);
+        }
         let Some(snapshot) = self.capture_campaign_project(kit, now)? else {
             return Ok(false);
         };
@@ -2007,16 +2025,9 @@ impl Baboon {
             ctx.request_repaint_after(std::time::Duration::from_millis(750));
             return;
         }
-        // A recovery file that is unreadable and unmovable holds bytes nobody has
-        // in memory; every write would be a deletion, so none is attempted. The
-        // wait is not re-armed short: this only clears when the kit's project is
-        // adopted again, which happens on the next source load.
-        if due
-            && self.model.kits[kit]
-                .project.active
-                .as_ref()
-                .is_some_and(|project| !project.recovery_writable)
-        {
+        // The wait is not re-armed short: the block only clears when the kit's
+        // project is adopted again, which happens on the next source load.
+        if due && self.recovery_write_blocked(kit) {
             return;
         }
         if due {
@@ -4364,6 +4375,51 @@ mod tests {
             real_of(&next.model.kits[0].parsed_tags[&key("objects/rock")].tag, FRICTION),
             Some(0.5)
         );
+    }
+
+    /// A recovery file that could be neither read nor moved aside holds stashed edits
+    /// nobody has in memory. The autosave tick always refused to write it; every
+    /// checkpoint -- tab close, kit switch, export, clear stash, project open -- wrote
+    /// it anyway, a full rewrite. Each writer now asks the same question.
+    ///
+    /// The state is set as adoption leaves it on `SetAside::Blocked`; that a failed
+    /// move gives `Blocked` is `a_recovery_file_that_cannot_be_moved_shuts_autosave_rather_than_writing`.
+    #[test]
+    fn a_blocked_recovery_file_is_written_by_no_checkpoint() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-blocked-checkpoint");
+        let mut app = kit.app(&["objects/rock"]);
+        // What was left at the recovery path: a real recovery database holding a
+        // stashed edit, from a version this build cannot read -- one of the files
+        // adoption could not take. A write would succeed, and replace its rows.
+        let recovery = kit.recovery();
+        save_campaign_project(
+            &recovery,
+            &snapshot_of(vec![overlay("tag:stashed", b"the only copy")]),
+            None,
+            ProjectScope::Session,
+        )
+        .unwrap();
+        Connection::open(&recovery)
+            .unwrap()
+            .execute("UPDATE project SET version = 99 WHERE id = 1", [])
+            .unwrap();
+        let before = fs::read(&recovery).unwrap();
+        app.model.kits[0].project.active =
+            Some(ActiveCampaignProject::fresh(recovery.clone(), 0.0));
+        app.model.kits[0].project.active.as_mut().unwrap().recovery_writable = false;
+        edit_field(&mut app, &key("objects/rock"), FRICTION, "0.5");
+        let untouched = |why: &str| {
+            assert!(fs::read(&recovery).unwrap() == before, "{why} wrote over the unreadable recovery file");
+        };
+
+        assert_eq!(app.checkpoint_campaign_project(0, 2.0), Ok(false), "nothing was written");
+        untouched("a checkpoint");
+        autosave_at(&mut app, &egui::Context::default(), 10.0);
+        untouched("the autosave tick");
+        app.clear_campaign_stash(0, &ctx());
+        untouched("clearing the stash");
+        let _ = fs::remove_file(&recovery);
     }
 
     #[test]
