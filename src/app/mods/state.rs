@@ -265,6 +265,18 @@ mod tests {
     }
 }
 
+/// The question a project open asks when this workspace's recovery file holds
+/// stashed edits the project lacks. The project itself waits in
+/// `KitProject::held_open`; this only shows what is at stake and sends the
+/// answer.
+pub(in crate::app) struct OpenProjectConfirm {
+    pub(in crate::app) kit: KitId,
+    /// The project file being opened, for the question.
+    pub(in crate::app) project: String,
+    /// The stashed tags the project lacks, as `(logical path, differs)`.
+    pub(in crate::app) lacking: Vec<(String, bool)>,
+}
+
 pub(in crate::app) struct ClearStashConfirm {
     pub(in crate::app) kit: KitId,
     pub(in crate::app) stashed: Vec<String>,

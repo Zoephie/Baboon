@@ -5685,6 +5685,20 @@ mod tests {
                 &["Clear unsaved modifications?"],
             ),
             case(
+                "open_project_confirm",
+                &["dialog:OpenProjectConfirm"],
+                &["mods/open_project_confirm.rs"],
+                container_kit,
+                |h| {
+                    h.app.dialogs.open(crate::app::mods::OpenProjectConfirm {
+                        kit: active_id(h),
+                        project: "/no/such/smoke.baboon".to_owned(),
+                        lacking: vec![(CE_TAG.to_owned(), false), (CE_TAG.to_owned(), true)],
+                    });
+                },
+                &["Keep this workspace's stashed modifications?"],
+            ),
+            case(
                 "container_dump_confirm",
                 &["dialog:ContainerDumpConfirm"],
                 &["export/container_dump_confirm.rs"],

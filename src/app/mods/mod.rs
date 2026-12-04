@@ -25,6 +25,7 @@ pub(in crate::app) mod mod_export_window;
 pub(in crate::app) mod exported_mod_window;
 pub(in crate::app) mod overwrite_confirm;
 pub(in crate::app) mod clear_stash_confirm;
+pub(in crate::app) mod open_project_confirm;
 pub(in crate::app) mod in_place;
 pub(in crate::app) mod export;
 pub(in crate::app) use export::*;
@@ -72,6 +73,9 @@ pub(in crate::app) enum ModsCommand {
     ExportInstead { kit: KitId },
     /// Throw away the workspace's stashed project changes.
     ClearStash { kit: KitId },
+    /// The answer to a project open held because the recovery file holds
+    /// stashed edits the project lacks.
+    ResolveProjectOpen { kit: KitId, choice: ProjectOpenChoice },
     /// Write the reviewed changes as a mod at `output`.
     WriteReviewedMod {
         kit: KitId,
@@ -111,6 +115,14 @@ impl Baboon {
                 // closed while the confirmation was up.
                 if let Some(index) = self.model.resolve_kit(kit) {
                     self.clear_campaign_stash(index, &ctx);
+                }
+            }
+            ModsCommand::ResolveProjectOpen { kit, choice } => {
+                // A workspace closed while the question was up took its held
+                // open with it.
+                if let Some(index) = self.model.resolve_kit(kit) {
+                    let now = ctx.input(|input| input.time);
+                    self.resolve_project_open(index, choice, now, &ctx);
                 }
             }
             ModsCommand::WriteReviewedMod {

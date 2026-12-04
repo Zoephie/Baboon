@@ -505,6 +505,126 @@ pub(in crate::app) struct PendingCampaignProject {
     pub(in crate::app) snapshot: Option<CampaignProjectSnapshot>,
 }
 
+/// A project open held for the user's answer, because this workspace's
+/// recovery file holds stashed edits the project does not. Nothing adopts or
+/// writes the recovery file while it waits (`ensure_campaign_project` stands
+/// aside); [`ModsCommand::ResolveProjectOpen`] carries the answer.
+pub(in crate::app) struct HeldProjectOpen {
+    pub(in crate::app) path: PathBuf,
+    pub(in crate::app) snapshot: CampaignProjectSnapshot,
+    /// What the recovery file held when the open was held.
+    pub(in crate::app) recovery: CampaignProjectSnapshot,
+}
+
+/// What the user chose for a recovery file whose stash an opened project lacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum ProjectOpenChoice {
+    /// Add the stash's tags to the project; the project wins where both have one.
+    Merge,
+    /// Keep the recovery file under a dated name, and open the project as it is.
+    SetAside,
+    /// Do not open the project; the workspace adopts its recovery file as usual.
+    Cancel,
+}
+
+/// A project about to be opened, with what was decided about the recovery file
+/// it replaces.
+struct OpenedProject {
+    path: PathBuf,
+    snapshot: CampaignProjectSnapshot,
+    /// False when the recovery file must never be written: see
+    /// `recovery_write_blocked`.
+    recovery_writable: bool,
+    /// Added to the status line, after what was restored.
+    note: Option<String>,
+}
+
+/// What opening a project has to do about the recovery file it would replace.
+#[derive(Debug)]
+enum RecoveryBeforeOpen {
+    /// Nothing there, or nothing there the project lacks: open over it.
+    Clear,
+    /// It could not be read, and is now kept at this path.
+    SetAside(PathBuf),
+    /// It could not be read and could not be moved: open, but never write it.
+    Blocked,
+    /// It holds stashed edits the project lacks: ask first.
+    Ask(CampaignProjectSnapshot),
+}
+
+/// Look at the recovery file an opened project would replace. Opening used to
+/// overwrite it unread: every stashed edit the project lacked was deleted, and
+/// a file adoption would have set aside as unreadable was written over.
+fn recovery_before_open(
+    path: &Path,
+    source_root: Option<&Path>,
+    project: &CampaignProjectSnapshot,
+    now: f64,
+) -> RecoveryBeforeOpen {
+    if !path.is_file() {
+        return RecoveryBeforeOpen::Clear;
+    }
+    match load_campaign_project_upgrading(path) {
+        Ok((recovery, _)) if source_root.is_none_or(|root| recovery.source_path == root) => {
+            if stash_the_project_lacks(&recovery, project).is_empty() {
+                RecoveryBeforeOpen::Clear
+            } else {
+                RecoveryBeforeOpen::Ask(recovery)
+            }
+        }
+        // Unreadable, or recorded for another source: what adoption does.
+        _ => match set_recovery_file_aside(path, now) {
+            SetAside::Nothing => RecoveryBeforeOpen::Clear,
+            SetAside::Moved(kept) => RecoveryBeforeOpen::SetAside(kept),
+            SetAside::Blocked => RecoveryBeforeOpen::Blocked,
+        },
+    }
+}
+
+/// The recovery file's stashed tags that the project does not have, or has
+/// with different bytes, as `(logical path, differs)`, sorted.
+pub(in crate::app) fn stash_the_project_lacks(
+    recovery: &CampaignProjectSnapshot,
+    project: &CampaignProjectSnapshot,
+) -> Vec<(String, bool)> {
+    let mut lacking: Vec<(String, bool)> = recovery
+        .overlays
+        .iter()
+        .filter_map(|(identity, overlay)| match project.overlays.get(identity) {
+            None => Some((overlay.logical_path.clone(), false)),
+            Some(theirs) if theirs.digest != overlay.digest => {
+                Some((overlay.logical_path.clone(), true))
+            }
+            Some(_) => None,
+        })
+        .collect();
+    lacking.sort();
+    lacking
+}
+
+/// Add the recovery file's stash to an opened project: every tag the project
+/// lacks, with its undo trail, and the folders it made. Where both have a tag
+/// the project's copy stays. Returns how many tags were added.
+fn merge_stash_into_project(
+    project: &mut CampaignProjectSnapshot,
+    recovery: CampaignProjectSnapshot,
+) -> usize {
+    let CampaignProjectSnapshot { overlays, history, folders, .. } = recovery;
+    let mut added = 0;
+    for (identity, overlay) in overlays {
+        if project.overlays.contains_key(&identity) {
+            continue;
+        }
+        if let Some(trail) = history.get(&identity) {
+            project.history.entry(identity.clone()).or_insert_with(|| trail.clone());
+        }
+        project.overlays.insert(identity, overlay);
+        added += 1;
+    }
+    project.folders.extend(folders);
+    added
+}
+
 /// Where a Campaign Evolved kit autosaves its recovery project.
 ///
 /// Derived from the mounted source so two Campaign Evolved kits recover to
@@ -535,6 +655,13 @@ enum SetAside {
 /// fails means the directory will not accept our writes either, so `Blocked`
 /// turns autosave off rather than gamble.
 fn set_recovery_file_aside(path: &Path, now: f64) -> SetAside {
+    move_recovery_file_aside(path, now, "unreadable")
+}
+
+/// [`set_recovery_file_aside`], naming the kept file for `why` it was moved:
+/// `unreadable`, or `kept` when the user chose to keep a readable stash aside
+/// rather than merge it into a project they opened.
+fn move_recovery_file_aside(path: &Path, now: f64, why: &str) -> SetAside {
     if !path.is_file() {
         return SetAside::Nothing;
     }
@@ -555,7 +682,7 @@ fn set_recovery_file_aside(path: &Path, now: f64) -> SetAside {
             format!("-{attempt}")
         };
         let candidate =
-            path.with_file_name(format!("{stem}-unreadable-{stamp}{suffix}{extension}"));
+            path.with_file_name(format!("{stem}-{why}-{stamp}{suffix}{extension}"));
         // A name already taken means another file was set aside in the same
         // second, and its bytes are nobody's to throw away. On Windows `rename`
         // refuses one; on unix it *replaces* the destination, so the name has to
@@ -1415,8 +1542,11 @@ impl Baboon {
     }
 
     fn ensure_campaign_project(&mut self, kit: usize, now: f64) {
+        // A held project open is deciding what becomes of the recovery file;
+        // adopting it now would settle the question behind the user's back.
         if !self.model.current_source_is_campaign_project_capable(kit)
             || self.model.kits[kit].project.active.is_some()
+            || self.model.kits[kit].project.held_open.is_some()
         {
             return;
         }
@@ -2347,6 +2477,129 @@ impl Baboon {
             return;
         };
         let project_path = pending.path;
+        let root = self.model.kits[kit]
+            .source
+            .as_ref()
+            .map(|source| source.source.root_path().to_path_buf());
+        let recovery_path = campaign_recovery_path(root.as_deref());
+        match recovery_before_open(&recovery_path, root.as_deref(), &snapshot, now) {
+            RecoveryBeforeOpen::Clear => {
+                self.open_campaign_project_snapshot(
+                    kit,
+                    OpenedProject { path: project_path, snapshot, recovery_writable: true, note: None },
+                    now,
+                    ctx,
+                );
+            }
+            RecoveryBeforeOpen::SetAside(kept) => {
+                let note = format!(
+                    "The workspace's previous stash could not be read; it is kept at {}.",
+                    kept.display()
+                );
+                self.open_campaign_project_snapshot(
+                    kit,
+                    OpenedProject { path: project_path, snapshot, recovery_writable: true, note: Some(note) },
+                    now,
+                    ctx,
+                );
+            }
+            RecoveryBeforeOpen::Blocked => {
+                let note = format!(
+                    "The workspace's previous stash at {} could not be read or moved, so it is not written: autosave is off until it is repaired or deleted.",
+                    recovery_path.display()
+                );
+                self.open_campaign_project_snapshot(
+                    kit,
+                    OpenedProject { path: project_path, snapshot, recovery_writable: false, note: Some(note) },
+                    now,
+                    ctx,
+                );
+            }
+            RecoveryBeforeOpen::Ask(recovery) => {
+                let lacking = stash_the_project_lacks(&recovery, &snapshot);
+                let project = project_path.display().to_string();
+                self.model.kits[kit].project.held_open =
+                    Some(HeldProjectOpen { path: project_path, snapshot, recovery });
+                self.dialogs.open(OpenProjectConfirm {
+                    kit: self.model.kits[kit].id,
+                    project,
+                    lacking,
+                });
+            }
+        }
+    }
+
+    /// Answer a held project open (`HeldProjectOpen`).
+    pub(in crate::app) fn resolve_project_open(
+        &mut self,
+        kit: usize,
+        choice: ProjectOpenChoice,
+        now: f64,
+        ctx: &egui::Context,
+    ) {
+        let Some(held) = self.model.kits[kit].project.held_open.take() else {
+            return;
+        };
+        let HeldProjectOpen { path, mut snapshot, recovery } = held;
+        match choice {
+            ProjectOpenChoice::Merge => {
+                let added = merge_stash_into_project(&mut snapshot, recovery);
+                let note = format!("Added {added} stashed modification(s) from this workspace.");
+                self.open_campaign_project_snapshot(
+                    kit,
+                    OpenedProject { path: path, snapshot, recovery_writable: true, note: Some(note) },
+                    now,
+                    ctx,
+                );
+            }
+            ProjectOpenChoice::SetAside => {
+                let recovery_path = campaign_recovery_path(
+                    self.model.kits[kit]
+                        .source
+                        .as_ref()
+                        .map(|source| source.source.root_path()),
+                );
+                let (writable, note) = match move_recovery_file_aside(&recovery_path, now, "kept") {
+                    SetAside::Nothing => (true, None),
+                    SetAside::Moved(kept) => (
+                        true,
+                        Some(format!("This workspace's previous stash is kept at {}.", kept.display())),
+                    ),
+                    SetAside::Blocked => (
+                        false,
+                        Some(format!(
+                            "This workspace's previous stash at {} could not be moved, so it is not written: autosave is off until it is moved or deleted.",
+                            recovery_path.display()
+                        )),
+                    ),
+                };
+                self.open_campaign_project_snapshot(
+                    kit,
+                    OpenedProject { path: path, snapshot, recovery_writable: writable, note: note },
+                    now,
+                    ctx,
+                );
+            }
+            ProjectOpenChoice::Cancel => {
+                self.ensure_campaign_project(kit, now);
+                self.model.status = format!(
+                    "Did not open {}; this workspace's stashed modifications are kept",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    /// Open a project as this kit's project: register its new tags, restore its
+    /// tabs and undo trails, and make it the project the recovery file follows.
+    fn open_campaign_project_snapshot(
+        &mut self,
+        kit: usize,
+        opened: OpenedProject,
+        now: f64,
+        ctx: &egui::Context,
+    ) {
+        let OpenedProject { path: project_path, snapshot, recovery_writable, note } = opened;
         self.adopt_project_container_folders(kit, snapshot.folders.clone());
 
         let mut identity_to_key = HashMap::<String, String>::new();
@@ -2443,6 +2696,7 @@ impl Baboon {
         let mut project =
             ActiveCampaignProject::imported(recovery_path, project_path, &snapshot, now);
         project.captured_revisions = restored_revisions;
+        project.recovery_writable = recovery_writable;
         let tabs = snapshot.tabs.len();
         let stashed = snapshot.overlays.len();
         self.model.kits[kit].project.active = Some(project);
@@ -2454,12 +2708,16 @@ impl Baboon {
             self.model.status = format!("Opened the project, but its recovery file failed: {error}");
             return;
         }
-        self.model.status = if missing == 0 {
+        let restored = if missing == 0 {
             format!("Restored Campaign Evolved project ({tabs} tab(s), {stashed} modified tag(s))")
         } else {
             format!(
                 "Restored Campaign Evolved project; skipped {missing} missing or incompatible item(s)"
             )
+        };
+        self.model.status = match note {
+            Some(note) => format!("{restored}. {note}"),
+            None => restored,
         };
     }
 
@@ -2526,6 +2784,9 @@ pub(in crate::app) struct KitProject {
     pub(in crate::app) active: Option<ActiveCampaignProject>,
     /// Project contents staged until this kit's source finishes mounting.
     pub(in crate::app) pending: Option<PendingCampaignProject>,
+    /// A project open waiting on the user, because the recovery file holds
+    /// stashed edits the project lacks.
+    pub(in crate::app) held_open: Option<HeldProjectOpen>,
 }
 
 impl Model {
@@ -4320,6 +4581,137 @@ mod tests {
         assert_eq!(trails_in_file(), vec![stone.clone()], "rock's trail outlived its discard, or stone's went with it");
         assert!(!one.model.kits[0].restore.pending_history.contains_key(&key("objects/rock")));
         assert!(one.model.kits[0].restore.pending_history.contains_key(&key("objects/stone")));
+    }
+
+    /// Opening a project used to replace the recovery file unread. Now it looks
+    /// first: nothing there, or nothing the project lacks, opens straight over it;
+    /// a stashed tag the project lacks, or has in another version, asks; an
+    /// unreadable file is kept aside as adoption keeps it.
+    #[test]
+    fn opening_a_project_looks_at_the_recovery_file_first() {
+        let root = Path::new("/the/source");
+        let path = recovery_path("before-open");
+        let mut project = snapshot_of(vec![overlay("a", b"same")]);
+        project.source_path = root.to_path_buf();
+        let save = |overlays| {
+            let mut recovery = snapshot_of(overlays);
+            recovery.source_path = root.to_path_buf();
+            save_campaign_project(&path, &recovery, None, ProjectScope::Session).unwrap();
+        };
+        let _ = fs::remove_file(&path);
+        assert!(matches!(recovery_before_open(&path, Some(root), &project, 1.0), RecoveryBeforeOpen::Clear));
+
+        save(vec![overlay("a", b"same")]);
+        assert!(matches!(recovery_before_open(&path, Some(root), &project, 1.0), RecoveryBeforeOpen::Clear));
+
+        save(vec![overlay("a", b"same"), overlay("b", b"only stashed")]);
+        let RecoveryBeforeOpen::Ask(recovery) = recovery_before_open(&path, Some(root), &project, 1.0) else {
+            panic!("a stashed tag the project lacks did not ask");
+        };
+        assert_eq!(stash_the_project_lacks(&recovery, &project), [("b".to_owned(), false)]);
+
+        save(vec![overlay("a", b"a newer edit")]);
+        let RecoveryBeforeOpen::Ask(recovery) = recovery_before_open(&path, Some(root), &project, 1.0) else {
+            panic!("a stashed tag the project has in another version did not ask");
+        };
+        assert_eq!(stash_the_project_lacks(&recovery, &project), [("a".to_owned(), true)]);
+
+        fs::write(&path, b"not a project").unwrap();
+        let RecoveryBeforeOpen::SetAside(kept) = recovery_before_open(&path, Some(root), &project, 1.0) else {
+            panic!("an unreadable recovery file was not kept aside");
+        };
+        assert_eq!(fs::read(&kept).unwrap(), b"not a project");
+        assert!(!path.exists());
+        let _ = fs::remove_file(&kept);
+    }
+
+    /// The question and each answer, end to end: a workspace whose recovery file
+    /// stashes rock and stone opens a project that has only stone.
+    #[test]
+    fn opening_a_project_over_a_stash_it_lacks_asks_and_does_what_was_answered() {
+        let _session = session_file_lock();
+        let kit = CeKit::new("project-open-over-stash");
+        let rock = kit.identity("objects/rock");
+        let stone = kit.identity("objects/stone");
+        let user = kit.root.join("stone-only.baboon");
+        {
+            let mut app = kit.app(&["objects/rock", "objects/stone"]);
+            edit_field(&mut app, &key("objects/stone"), FRICTION, "0.25");
+            save_user_project(&mut app, &user);
+            edit_field(&mut app, &key("objects/rock"), FRICTION, "0.5");
+            app.checkpoint_campaign_project(0, 3.0).unwrap();
+        }
+        let stashed_bytes = fs::read(kit.recovery()).unwrap();
+        let overlays_in = |path: &Path| {
+            let mut ids: Vec<String> = load_campaign_project(path).unwrap().overlays.into_keys().collect();
+            ids.sort();
+            ids
+        };
+        assert_eq!(overlays_in(&kit.recovery()), [rock.clone(), stone.clone()]);
+        assert_eq!(overlays_in(&user), [stone.clone()]);
+
+        let opening = || {
+            let mut app = kit.app(&["objects/rock", "objects/stone"]);
+            app.model.kits[0].parsed_tags.clear();
+            app.model.kits[0].project.active = None;
+            app.model.kits[0].project.pending = Some(PendingCampaignProject {
+                path: user.clone(),
+                snapshot: Some(load_campaign_project(&user).unwrap()),
+            });
+            app.apply_pending_campaign_project(0, 4.0, &ctx());
+            let confirm = app.dialogs.get::<OpenProjectConfirm>().expect("the question");
+            assert_eq!(confirm.lacking.len(), 1, "{:?}", confirm.lacking);
+            assert!(confirm.lacking[0].0.contains("rock") && !confirm.lacking[0].1, "{:?}", confirm.lacking);
+            // While it waits, nothing adopts or writes the recovery file.
+            autosave_at(&mut app, &ctx(), 10.0);
+            assert!(app.model.kits[0].project.active.is_none(), "the recovery file was adopted under the question");
+            assert!(fs::read(kit.recovery()).unwrap() == stashed_bytes, "the recovery file changed under the question");
+            app
+        };
+        let answer = |app: &mut Baboon, choice| {
+            let kit = app.model.kits[0].id;
+            app.apply_mods_command(ModsCommand::ResolveProjectOpen { kit, choice }, &ctx());
+        };
+
+        // Merge: the project gains rock, keeps its own stone, and the recovery
+        // file follows it.
+        let mut merged = opening();
+        answer(&mut merged, ProjectOpenChoice::Merge);
+        let mut ids: Vec<&String> = project(&merged).overlays.keys().collect();
+        ids.sort();
+        assert_eq!(ids, [&rock, &stone]);
+        assert_eq!(project(&merged).project_path.as_deref(), Some(user.as_path()));
+        assert_eq!(overlays_in(&kit.recovery()), [rock.clone(), stone.clone()]);
+
+        // Keep Aside: the stash is kept whole under a dated name, and the project
+        // opens as it is.
+        fs::write(kit.recovery(), &stashed_bytes).unwrap();
+        let mut kept = opening();
+        answer(&mut kept, ProjectOpenChoice::SetAside);
+        let kept_file = fs::read_dir(kit.recovery().parent().unwrap())
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .find(|path| {
+                path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+                    name.starts_with(kit.recovery().file_stem().unwrap().to_str().unwrap())
+                        && name.contains("-kept-")
+                })
+            })
+            .expect("the stash kept aside");
+        assert!(fs::read(&kept_file).unwrap() == stashed_bytes, "the kept stash is not the stash");
+        assert_eq!(overlays_in(&kit.recovery()), [stone.clone()]);
+        let _ = fs::remove_file(&kept_file);
+
+        // Don't Open: the workspace adopts its own stash, and the project is not
+        // its save target.
+        fs::write(kit.recovery(), &stashed_bytes).unwrap();
+        let mut cancelled = opening();
+        answer(&mut cancelled, ProjectOpenChoice::Cancel);
+        let mut ids: Vec<&String> = project(&cancelled).overlays.keys().collect();
+        ids.sort();
+        assert_eq!(ids, [&rock, &stone]);
+        assert!(project(&cancelled).project_path.is_none());
+        assert!(fs::read(kit.recovery()).unwrap() == stashed_bytes);
     }
 
     /// A checkpoint that overtakes a background write replaces the file instead

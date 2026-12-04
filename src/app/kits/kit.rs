@@ -496,6 +496,7 @@ impl Baboon {
             project: KitProject {
                 active: None,
                 pending: pending_project,
+                held_open: None,
             },
             ..Kit::empty(id, self.model.default_names.clone())
         };
