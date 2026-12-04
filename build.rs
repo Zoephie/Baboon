@@ -232,6 +232,9 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
             if target.is_file() {
                 let mut permissions = fs::metadata(&target)?.permissions();
                 if permissions.readonly() {
+                    // Windows refuses to replace a read-only file; the file is
+                    // overwritten next, so the wider Unix permissions don't matter.
+                    #[allow(clippy::permissions_set_readonly_false)]
                     permissions.set_readonly(false);
                     fs::set_permissions(&target, permissions)?;
                 }

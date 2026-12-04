@@ -72,6 +72,15 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+# The audit's agreed lints (2026-12-04), beyond clippy's defaults. CI runs clippy with
+# -D warnings, so these fail the build too.
+[lints.clippy]
+redundant_clone = "warn"
+assigning_clones = "warn"
+format_push_string = "warn"
+trivially_copy_pass_by_ref = "warn"
+needless_pass_by_value = "warn"
+
 [profile.test]
 opt-level = 1
 debug = false
