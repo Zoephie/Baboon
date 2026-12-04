@@ -155,11 +155,46 @@ pub(in crate::app::model_preview) fn rotate_view_vector(
     pitch: f32,
     vector: [f32; 3],
 ) -> [f32; 3] {
-    let (sy, cy) = yaw.sin_cos();
-    let x = vector[0] * cy - vector[1] * sy;
-    let y = vector[0] * sy + vector[1] * cy;
-    let (sp, cp) = pitch.sin_cos();
-    [x, y * cp - vector[2] * sp, y * sp + vector[2] * cp]
+    ViewRotation::new(yaw, pitch).apply(vector)
+}
+
+/// [`rotate_view_vector`] with its sines and cosines taken once, for turning
+/// many vectors by the same view.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app::model_preview) struct ViewRotation {
+    yaw: (f32, f32),
+    pitch: (f32, f32),
+}
+
+impl ViewRotation {
+    pub(in crate::app::model_preview) fn new(yaw: f32, pitch: f32) -> Self {
+        Self { yaw: yaw.sin_cos(), pitch: pitch.sin_cos() }
+    }
+
+    pub(in crate::app::model_preview) fn apply(&self, vector: [f32; 3]) -> [f32; 3] {
+        let ((sy, cy), (sp, cp)) = (self.yaw, self.pitch);
+        let x = vector[0] * cy - vector[1] * sy;
+        let y = vector[0] * sy + vector[1] * cy;
+        [x, y * cp - vector[2] * sp, y * sp + vector[2] * cp]
+    }
+}
+
+/// [`PreviewCamera::to_view`] with the camera's rotation taken once.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app::model_preview) struct ViewTransform {
+    center: [f32; 3],
+    scale: f32,
+    rotation: ViewRotation,
+}
+
+impl ViewTransform {
+    pub(in crate::app::model_preview) fn apply(&self, point: [f32; 3]) -> [f32; 3] {
+        self.rotation.apply([
+            (point[0] - self.center[0]) * self.scale,
+            (point[1] - self.center[1]) * self.scale,
+            (point[2] - self.center[2]) * self.scale,
+        ])
+    }
 }
 
 /// View → world: the exact inverse of [`rotate_view_vector`] (un-pitch, then
@@ -267,11 +302,16 @@ impl PreviewCamera {
     /// and rotated, x to the right, y into the screen (the depth, smaller
     /// nearer) and z up.
     pub(in crate::app::model_preview) fn to_view(&self, point: [f32; 3]) -> [f32; 3] {
-        self.rotate_vector([
-            (point[0] - self.center[0]) * self.scale,
-            (point[1] - self.center[1]) * self.scale,
-            (point[2] - self.center[2]) * self.scale,
-        ])
+        self.view_transform().apply(point)
+    }
+
+    /// [`Self::to_view`] for many points: the rotation is taken once.
+    pub(in crate::app::model_preview) fn view_transform(&self) -> ViewTransform {
+        ViewTransform {
+            center: self.center,
+            scale: self.scale,
+            rotation: ViewRotation::new(self.yaw, self.pitch),
+        }
     }
 
     /// Screen points per view-space unit at depth 0.

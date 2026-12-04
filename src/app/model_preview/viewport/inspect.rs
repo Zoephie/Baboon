@@ -58,8 +58,79 @@ fn skinned_position(position: [f32; 3], indices: [f32; 4], weights: [f32; 4], ro
 /// away are passed over, as the picture leaves them out; collision and
 /// physics draw both sides, so theirs never are. A physics model's outline
 /// (index pairs, not faces) is never picked.
-pub(in crate::app::model_preview) fn face_under(
+#[cfg(test)]
+fn face_under(
     preview: &RenderModelPreview,
+    batches: &[usize],
+    camera: &PreviewCamera,
+    rows: Option<&[[f32; 4]]>,
+    pointer: Pos2,
+    cull_backs: bool,
+) -> Option<InspectedFace> {
+    let placed = PlacedMesh::new(preview, batches, camera, rows);
+    face_under_placed(preview, &placed, batches, camera, rows, pointer, cull_backs)
+}
+
+/// The mesh in view space for one view and pose: every vertex placed once, and
+/// each batch's bounds there. A pointer moving over a still view picks against
+/// this rather than placing the mesh again, and passes over every batch whose
+/// bounds its ray misses.
+struct PlacedMesh {
+    positions: Vec<[f32; 3]>,
+    /// By batch index; `None` for a batch not drawn or with no faces.
+    bounds: Vec<Option<([f32; 3], [f32; 3])>>,
+}
+
+impl PlacedMesh {
+    fn new(preview: &RenderModelPreview, batches: &[usize], camera: &PreviewCamera, rows: Option<&[[f32; 4]]>) -> Self {
+        let view = camera.view_transform();
+        let positions: Vec<[f32; 3]> = preview
+            .vertices
+            .iter()
+            .map(|vertex| view.apply(skinned_position(vertex.position, vertex.node_indices, vertex.node_weights, rows)))
+            .collect();
+        let mut bounds = vec![None; preview.batches.len()];
+        for &batch_index in batches {
+            let Some(batch) = preview.batches.get(batch_index) else {
+                continue;
+            };
+            let start = batch.index_start as usize;
+            let end = (start + batch.index_count as usize).min(preview.indices.len());
+            let corners = preview.indices.get(start..end).unwrap_or_default().iter().filter_map(|&index| positions.get(index as usize));
+            bounds[batch_index] = corners.fold(None, |found: Option<([f32; 3], [f32; 3])>, point| {
+                let (low, high) = found.unwrap_or((*point, *point));
+                Some((std::array::from_fn(|axis| low[axis].min(point[axis])), std::array::from_fn(|axis| high[axis].max(point[axis]))))
+            });
+        }
+        Self { positions, bounds }
+    }
+}
+
+/// Whether the line `origin + direction * t`, for `t` at least `near`, passes
+/// through the box `low..high` (the slab test).
+fn line_meets_box(origin: [f32; 3], direction: [f32; 3], near: f32, (low, high): ([f32; 3], [f32; 3])) -> bool {
+    let (mut enter, mut leave) = (near, f32::INFINITY);
+    for axis in 0..3 {
+        if direction[axis].abs() <= f32::EPSILON {
+            if origin[axis] < low[axis] || origin[axis] > high[axis] {
+                return false;
+            }
+            continue;
+        }
+        let a = (low[axis] - origin[axis]) / direction[axis];
+        let b = (high[axis] - origin[axis]) / direction[axis];
+        enter = enter.max(a.min(b));
+        leave = leave.min(a.max(b));
+        if enter > leave {
+            return false;
+        }
+    }
+    true
+}
+
+fn face_under_placed(
+    preview: &RenderModelPreview,
+    placed: &PlacedMesh,
     batches: &[usize],
     camera: &PreviewCamera,
     rows: Option<&[[f32; 4]]>,
@@ -72,22 +143,19 @@ pub(in crate::app::model_preview) fn face_under(
     // in a close-up -- where the GPU clips and draws them; a ray hit is clipped
     // at the near plane the same way.
     let (origin, direction, near) = camera.pointer_ray(pointer);
-    // Each vertex placed in view space once, the first time a face needs it.
-    let mut placed: Vec<Option<[f32; 3]>> = vec![None; preview.vertices.len()];
-    let mut place = |index: u32| -> Option<[f32; 3]> {
-        let slot = placed.get_mut(index as usize)?;
-        Some(*slot.get_or_insert_with(|| {
-            let vertex = &preview.vertices[index as usize];
-            let point = skinned_position(vertex.position, vertex.node_indices, vertex.node_weights, rows);
-            camera.to_view(point)
-        }))
-    };
+    let place = |index: u32| placed.positions.get(index as usize).copied();
     let mut nearest: Option<(f32, usize, [u32; 3])> = None;
     for &batch_index in batches {
         let Some(batch) = preview.batches.get(batch_index) else {
             continue;
         };
         if batch.outline == BatchOutline::Lines {
+            continue;
+        }
+        let Some(Some(bounds)) = placed.bounds.get(batch_index) else {
+            continue;
+        };
+        if !line_meets_box(origin, direction, near, *bounds) {
             continue;
         }
         let cull = cull_backs && !is_overlay(batch.layer);
@@ -153,7 +221,8 @@ fn ray_hit(origin: [f32; 3], direction: [f32; 3], a: [f32; 3], b: [f32; 3], c: [
 }
 
 /// What a pick was made against: the mesh, the batches drawn, the view,
-/// the pose (hashed) and the pointer. The same again finds the same face.
+/// the pose (hashed) and the pointer, to the whole point (a sub-point move
+/// finds the same face). The same again finds the same face.
 #[derive(Clone, PartialEq)]
 struct PickKey {
     mesh: u64,
@@ -161,8 +230,23 @@ struct PickKey {
     view: [u32; 12],
     perspective: bool,
     cull_backs: bool,
-    pointer: Pos2,
+    pointer: [i32; 2],
     pose: u64,
+}
+
+impl PickKey {
+    /// Everything the placed mesh depends on: all but the pointer and culling.
+    fn placement(&self) -> (u64, &[usize], [u32; 12], bool, u64) {
+        (self.mesh, &self.batches, self.view, self.perspective, self.pose)
+    }
+}
+
+/// The placed mesh of the last pick, and the key it was placed for.
+#[derive(Clone)]
+struct LastPlacement {
+    key: PickKey,
+    counts: (usize, usize),
+    placed: std::sync::Arc<PlacedMesh>,
 }
 
 /// The last pick, its key, and when it was made.
@@ -177,7 +261,7 @@ struct LastPick {
 /// put: an animation repaints every frame, but its outline needs no more.
 const POSE_REPICK_SECONDS: f64 = 0.1;
 
-/// [`face_under`], made again only when something it depends on changed:
+/// The face under the pointer ([`face_under_placed`]), made again only when something it depends on changed:
 /// a still pointer over a still model costs nothing, and a playing
 /// animation repicks a few times a second rather than every frame.
 #[allow(clippy::too_many_arguments)]
@@ -209,7 +293,7 @@ pub(in crate::app::model_preview) fn face_under_cached(
         .map(f32::to_bits),
         perspective: camera.perspective,
         cull_backs,
-        pointer,
+        pointer: [pointer.x.round() as i32, pointer.y.round() as i32],
         pose: pose.finish(),
     };
     let now = ui.input(|input| input.time);
@@ -220,7 +304,22 @@ pub(in crate::app::model_preview) fn face_under_cached(
             return last.face;
         }
     }
-    let face = face_under(preview, batches, camera, rows, pointer, cull_backs);
+    // The mesh is placed again only when the view, pose or batches moved; a
+    // pointer moving over a still view reuses it.
+    let placement_id = id.with("placed");
+    // The counts too: a mesh id names its geometry, but a guard this cheap
+    // keeps a reused id from picking against another mesh's placement.
+    let counts = (preview.vertices.len(), preview.indices.len());
+    let reused = ui
+        .data(|data| data.get_temp::<LastPlacement>(placement_id))
+        .filter(|last| last.key.placement() == key.placement() && last.counts == counts)
+        .map(|last| last.placed);
+    let placed = reused.unwrap_or_else(|| {
+        let placed = std::sync::Arc::new(PlacedMesh::new(preview, batches, camera, rows));
+        ui.data_mut(|data| data.insert_temp(placement_id, LastPlacement { key: key.clone(), counts, placed: placed.clone() }));
+        placed
+    });
+    let face = face_under_placed(preview, &placed, batches, camera, rows, pointer, cull_backs);
     ui.data_mut(|data| data.insert_temp(id, LastPick { key, face, at: now }));
     face
 }
@@ -463,6 +562,51 @@ mod tests {
         // The pointer moved: picked again at once.
         assert_eq!(pick(1.21, &preview, &moved, egui::pos2(101.0, 100.0)), Some(1));
         assert_eq!(pick(1.22, &empty, &moved, middle), None);
+        // A move of less than a point finds the same face.
+        assert_eq!(pick(1.23, &preview, &moved, egui::pos2(102.0, 100.0)), Some(1));
+        assert_eq!(pick(1.24, &empty, &moved, egui::pos2(102.3, 99.8)), Some(1));
+    }
+
+    /// A pointer moving over a still view picks against the mesh as it was
+    /// placed for that view: the vertices are not placed again. Moved away
+    /// under the same mesh id, they are still found where they were placed.
+    #[test]
+    fn a_pointer_move_reuses_the_placed_mesh() {
+        let preview = two_squares();
+        let mut gone = two_squares();
+        gone.vertices.iter_mut().for_each(|vertex| vertex.position[0] += 1000.0);
+        let camera = camera(false);
+        let context = egui::Context::default();
+        let id = egui::Id::NULL.with("inspect");
+        let pick = |time: f64, preview: &RenderModelPreview, pointer: Pos2| {
+            let mut found = None;
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let mut output = context.run_ui(input, |ui| {
+                found = face_under_cached(ui, id, 1, preview, &[0, 1], &camera, None, pointer, false);
+            });
+            output.textures_delta.clear();
+            found.map(|face| face.batch)
+        };
+        assert_eq!(pick(1.0, &preview, egui::pos2(100.0, 100.0)), Some(1));
+        assert_eq!(pick(1.1, &gone, egui::pos2(101.0, 100.0)), Some(1), "the mesh was placed again");
+        // The premise: placed afresh, the moved vertices are nowhere near.
+        assert_eq!(face_under(&gone, &[0, 1], &camera, None, egui::pos2(101.0, 100.0), false), None);
+    }
+
+    /// The slab test: a box ahead on the line is met, one beside it is not, and
+    /// one wholly nearer than the near plane is not.
+    #[test]
+    fn a_line_meets_only_the_boxes_it_passes_through() {
+        let (origin, direction) = ([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let ahead = ([-1.0, 5.0, -1.0], [1.0, 6.0, 1.0]);
+        let beside = ([2.0, 5.0, -1.0], [3.0, 6.0, 1.0]);
+        let behind = ([-1.0, -6.0, -1.0], [1.0, -5.0, 1.0]);
+        assert!(line_meets_box(origin, direction, f32::NEG_INFINITY, ahead));
+        assert!(!line_meets_box(origin, direction, f32::NEG_INFINITY, beside));
+        assert!(line_meets_box(origin, direction, f32::NEG_INFINITY, behind));
+        assert!(!line_meets_box(origin, direction, 0.0, behind));
+        // Slanted, as a perspective ray is.
+        assert!(line_meets_box(origin, [0.5, 1.0, 0.0], 0.0, ([2.0, 5.0, -1.0], [3.0, 6.0, 1.0])));
     }
 
     /// Culling passes over the render model's faces turned away, as the picture
