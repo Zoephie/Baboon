@@ -2008,6 +2008,19 @@ fn draw_h2_value_prefixed_text_edit(
 /// Decode a referenced bitmap into a small thumbnail texture, cached in egui
 /// memory keyed by ref path (Phase 4.2). `Some(None)` is cached for refs that
 /// fail to load/decode so the decode isn't retried every frame.
+/// A shader row's bitmap thumbnail: being decoded on a worker, or the texture
+/// it became (`None` if it would not decode). Shared, so the worker's result
+/// lands in the slot the frame holds.
+#[derive(Clone)]
+enum ShaderThumb {
+    Decoding(std::sync::Arc<std::sync::Mutex<Option<Option<egui::ColorImage>>>>),
+    Ready(Option<egui::TextureHandle>),
+}
+
+/// The thumbnail for `open_ref`, or `None` while it decodes. The decode (a tag
+/// read, a bitmap decode and a downscale per bitmap row) runs on a worker: in
+/// the draw it stalled the first frame of every shader shown, several rows
+/// each in Simplified, where at-default rows show their defaults.
 fn shader_bitmap_thumbnail(
     ui: &Ui,
     edit: &FieldEditContext<'_>,
@@ -2019,41 +2032,75 @@ fn shader_bitmap_thumbnail(
     // different games. Without the root, whichever workspace decoded first won
     // and the other showed its thumbnail.
     let cache_id = egui::Id::unique(("shader_bitmap_thumb", edit.tags_root, group_tag, open_ref));
-    if let Some(cached) = ui.data(|d| d.get_temp::<Option<egui::TextureHandle>>(cache_id)) {
-        return cached;
+    match ui.data(|d| d.get_temp::<ShaderThumb>(cache_id)) {
+        Some(ShaderThumb::Ready(texture)) => return texture,
+        Some(ShaderThumb::Decoding(slot)) => {
+            let done = slot.lock().ok().and_then(|mut slot| slot.take());
+            let image = done?;
+            let texture = image.map(|image| {
+                ui.ctx().load_texture(format!("shader_thumb:{group_tag}:{open_ref}"), image, egui::TextureOptions::LINEAR)
+            });
+            ui.data_mut(|d| d.insert_temp(cache_id, ShaderThumb::Ready(texture.clone())));
+            return texture;
+        }
+        None => {}
     }
-    let decoded = decode_shader_bitmap_thumbnail(ui.ctx(), edit, group_tag, open_ref);
-    ui.data_mut(|d| d.insert_temp(cache_id, decoded.clone()));
-    decoded
+    let Some(job) = shader_bitmap_job(edit, group_tag, open_ref) else {
+        ui.data_mut(|d| d.insert_temp(cache_id, ShaderThumb::Ready(None)));
+        return None;
+    };
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (written, ctx) = (slot.clone(), ui.ctx().clone());
+    crate::app::shell::worker::spawn_background("Decoding a shader bitmap thumbnail", move || {
+        let image = job.decode();
+        if let Ok(mut written) = written.lock() {
+            *written = Some(image);
+        }
+        ctx.request_repaint();
+    });
+    ui.data_mut(|d| d.insert_temp(cache_id, ShaderThumb::Decoding(slot)));
+    None
 }
 
-fn decode_shader_bitmap_thumbnail(
-    ctx: &egui::Context,
-    edit: &FieldEditContext<'_>,
+/// What a worker needs to decode a shader row's bitmap thumbnail.
+struct ShaderBitmapJob {
+    path: std::path::PathBuf,
+    game: Option<crate::core::game::GameId>,
+    definitions_root: Option<std::path::PathBuf>,
     group_tag: u32,
-    open_ref: &str,
-) -> Option<egui::TextureHandle> {
+}
+
+fn shader_bitmap_job(edit: &FieldEditContext<'_>, group_tag: u32, open_ref: &str) -> Option<ShaderBitmapJob> {
     let root = edit.tags_root?;
     let ext = blam_tags::paths::group_tag_to_extension(group_tag)?;
-    let path = blam_tags::paths::resolve_tag_path(root, open_ref, ext);
-    // Use the source-aware loader so classic (Halo CE / Halo 2) bitmaps decode
-    // too — they need a JSON layout, not the plain `TagFile::read`.
-    let tag =
-        crate::core::source::read_tag_at_path(&path, edit.game, edit.definitions_root, group_tag)
-            .ok()?;
-    let data = build_bitmap_preview(&tag, 0, 0).ok()?;
-    // Cap at 256px: drawn small inline (GPU downscales) and at native size in the
-    // hover preview popup, matching Foundation's 256px help-popup image.
-    let (rgba, w, h) = downscale_rgba(&data.rgba, data.width, data.height, 256);
-    if w == 0 || h == 0 {
-        return None;
+    Some(ShaderBitmapJob {
+        path: blam_tags::paths::resolve_tag_path(root, open_ref, ext),
+        game: edit.game,
+        definitions_root: edit.definitions_root.map(std::path::Path::to_path_buf),
+        group_tag,
+    })
+}
+
+impl ShaderBitmapJob {
+    fn decode(&self) -> Option<egui::ColorImage> {
+        // Use the source-aware loader so classic (Halo CE / Halo 2) bitmaps decode
+        // too — they need a JSON layout, not the plain `TagFile::read`.
+        let tag = crate::core::source::read_tag_at_path(
+            &self.path,
+            self.game,
+            self.definitions_root.as_deref(),
+            self.group_tag,
+        )
+        .ok()?;
+        let data = build_bitmap_preview(&tag, 0, 0).ok()?;
+        // Cap at 256px: drawn small inline (GPU downscales) and at native size in the
+        // hover preview popup, matching Foundation's 256px help-popup image.
+        let (rgba, w, h) = downscale_rgba(&data.rgba, data.width, data.height, 256);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
     }
-    let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
-    Some(ctx.load_texture(
-        format!("shader_thumb:{group_tag}:{open_ref}"),
-        image,
-        egui::TextureOptions::LINEAR,
-    ))
 }
 
 /// Nearest-neighbour downscale of an RGBA8 image to fit within `max` px.
@@ -3657,6 +3704,40 @@ mod tests {
     use super::*;
     use crate::app::browser::draw_entry;
     use crate::app::editor::fields::with_test_edit_context;
+
+    /// A row's bitmap thumbnail is not decoded in the draw: the first frame
+    /// gets none, and a later one the texture the worker made. Needs a Halo 3
+    /// kit's `tags` folder in `BLAM_TEST_H3EK`.
+    #[test]
+    fn a_shader_rows_thumbnail_is_decoded_off_the_draw() {
+        let tags: &'static std::path::Path = Box::leak(crate::core::test_kits::h3ek_tags().into_boxed_path());
+        if !tags.join("shaders/default_bitmaps/bitmaps/alpha_grey50.bitmap").is_file() {
+            eprintln!("skipping: set BLAM_TEST_H3EK to a Halo 3 kit's tags folder");
+            return;
+        }
+        with_test_edit_context(|edit| {
+            edit.tags_root = Some(tags);
+            let ctx = egui::Context::default();
+            let group = u32::from_be_bytes(*b"bitm");
+            let reference = r"shaders\default_bitmaps\bitmaps\alpha_grey50";
+            let mut found = Vec::new();
+            let started = std::time::Instant::now();
+            loop {
+                let mut thumb = None;
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    thumb = shader_bitmap_thumbnail(ui, edit, group, reference);
+                });
+                output.textures_delta.clear();
+                found.push(thumb.is_some());
+                if thumb.is_some() || started.elapsed() > std::time::Duration::from_secs(10) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(found.first(), Some(&false), "the first frame decoded in the draw");
+            assert_eq!(found.last(), Some(&true), "the worker's thumbnail never arrived");
+        });
+    }
 
     #[test]
     fn shader_function_groups_reclaim_missing_previews_and_fit_in_split_views() {
