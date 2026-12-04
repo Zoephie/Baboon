@@ -139,9 +139,28 @@ pub(in crate::app) fn build_material_tag_editor_model(
     }
 
     // Overrides of parameters the shader doesn't declare: the game ignores
-    // them, and Clear removes them.
+    // them, and Clear removes them. That can only be said of a shader that
+    // was read: one that did not load declares nothing here, and calling
+    // every override unused (with a Clear that deletes it) would be wrong.
+    // Its overrides are listed as they are instead.
+    let shader_known = shader_path.is_empty() || shader_tag.is_some();
+    if !shader_known && !overrides.is_empty() {
+        let rows = overrides
+            .iter()
+            .map(|own| {
+                shader_plain_value_row(
+                    own.parsed.name.clone(),
+                    String::new(),
+                    describe_value(&own.parsed),
+                    Some(type_label(own.parsed.kind).to_owned()),
+                )
+            })
+            .collect();
+        sections.push(ShaderEditorSection { title: "SAVED PARAMETERS".to_owned(), option_name: String::new(), rows });
+    }
     let unused_parameters = overrides
         .iter()
+        .filter(|_| shader_known)
         .filter(|own| !declared.iter().any(|parameter| parameter.parsed.name == own.parsed.name))
         .map(|own| {
             let mut rows = vec![shader_plain_value_row(
@@ -206,13 +225,15 @@ fn material_shader_row(shader_path: &str) -> ShaderGridRow {
     ShaderGridRow {
         label: "material shader".to_owned(),
         default_cell: None,
-        value_cell: shader_value_cell(shown),
+        value_cell: shader_value_cell(shown.clone()),
         parameter_type: Some("tag reference".to_owned()),
         is_overridden: true,
         function: None,
         edit: Some(ShaderRowEdit {
             path: "material shader".to_owned(),
-            current: shader_path.to_owned(),
+            // As shown: a reference is committed as `path.extension` (or
+            // `NONE`), and a bare path is refused by the reference parser.
+            current: shown,
             kind: ShaderRowEditKind::StructuralRef {
                 group_tag: u32::from_be_bytes(*b"mats"),
                 extension: "material_shader",
@@ -222,6 +243,14 @@ fn material_shader_row(shader_path: &str) -> ShaderGridRow {
         create_anim_op: None,
         constant_function_view: None,
         template: None,
+    }
+}
+
+/// A reference as the grid commits it: `path.extension`, or `NONE` for none.
+fn reference_input(path: Option<&str>, extension: &str) -> String {
+    match path.filter(|path| !path.is_empty()) {
+        Some(path) => format!("{path}.{extension}"),
+        None => "NONE".to_owned(),
     }
 }
 
@@ -509,10 +538,13 @@ fn value_row(
             row.is_overridden = own.is_some();
             row.edit = Some(ShaderRowEdit {
                 path: own.map(|own| field_path(own.index, "bitmap")).unwrap_or_default(),
-                current: own
-                    .and_then(|own| own.parsed.bitmap.clone())
-                    .or_else(|| default.bitmap.clone())
-                    .unwrap_or_default(),
+                // With its extension, as the render method grid's bitmap rows
+                // write it: a bare path is not a reference the applier takes.
+                current: reference_input(
+                    own.and_then(|own| own.parsed.bitmap.as_deref())
+                        .or(default.bitmap.as_deref()),
+                    "bitmap",
+                ),
                 kind: ShaderRowEditKind::BitmapRef {
                     group_tag: u32::from_be_bytes(*b"bitm"),
                     create: own.is_none().then(|| create_target(parameter, "bitmap")),
@@ -644,6 +676,16 @@ fn function_value_row(
     row
 }
 
+/// A flags field's whole stored mask, or `None` for a value that isn't flags.
+fn flags_mask(value: Option<TagFieldData>) -> Option<u64> {
+    Some(match value? {
+        TagFieldData::ByteFlags { value, .. } => u64::from(value),
+        TagFieldData::WordFlags { value, .. } => u64::from(value),
+        TagFieldData::LongFlags { value, .. } => value as u32 as u64,
+        _ => return None,
+    })
+}
+
 /// The material's own fields, under its parameters.
 fn property_rows(root: &TagStruct<'_>) -> Vec<ShaderGridRow> {
     let mut rows = Vec::new();
@@ -657,10 +699,15 @@ fn property_rows(root: &TagStruct<'_>) -> Vec<ShaderGridRow> {
                 rows.push(shader_enum_value_row(clean_field_name(name), String::new(), current, options, path));
             }
             Some(blam_tags::TagOptions::Flags(options)) => {
-                let raw = options
-                    .iter()
-                    .filter(|option| option.is_set)
-                    .fold(0u64, |mask, option| mask | (1u64 << option.bit));
+                // The stored mask, unnamed bits included: a click writes
+                // `current ^ bit`, so a mask rebuilt from the named options
+                // alone would clear every set bit the schema has no name for.
+                let raw = flags_mask(field.value()).unwrap_or_else(|| {
+                    options
+                        .iter()
+                        .filter(|option| option.is_set)
+                        .fold(0u64, |mask, option| mask | (1u64 << option.bit))
+                });
                 let labels: Vec<String> = options.iter().map(|option| option.name.to_owned()).collect();
                 let mut row = shader_plain_value_row(
                     clean_field_name(name),
@@ -702,4 +749,60 @@ fn property_rows(root: &TagStruct<'_>) -> Vec<ShaderGridRow> {
         }
     }
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The grid's reference edits carry the extension the reference parser
+    /// needs, as the render method grid's do.
+    #[test]
+    fn material_reference_edits_carry_their_extension() {
+        let row = material_shader_row("shaders\\lit");
+        assert_eq!(row.edit.unwrap().current, "shaders\\lit.material_shader");
+        assert_eq!(material_shader_row("").edit.unwrap().current, "NONE");
+        assert_eq!(reference_input(Some("textures\\a"), "bitmap"), "textures\\a.bitmap");
+        assert_eq!(reference_input(Some(""), "bitmap"), "NONE");
+        assert_eq!(reference_input(None, "bitmap"), "NONE");
+        assert!(crate::core::document::value::parse_tag_reference_in_game(
+            "shaders\\lit.material_shader",
+            Some(crate::core::game::GameId::Halo4),
+        )
+        .is_ok());
+    }
+
+    /// A material whose shader cannot be read lists its overrides as they
+    /// are, not as unused parameters with a Clear that deletes them.
+    #[test]
+    fn overrides_of_a_shader_that_did_not_load_are_not_called_unused() {
+        let mut tag = blam_tags::TagFile::new(crate::app::loose_fixture::definition("halo4_mcc", "material")).unwrap();
+        crate::core::document::apply::apply_field_edit_in_game(
+            &mut tag,
+            "material shader",
+            "shaders\\missing.material_shader",
+            Some(crate::core::game::GameId::Halo4),
+        )
+        .unwrap();
+        crate::core::document::apply::add_block_element(&mut tag, PARAMETERS).unwrap();
+        let model = build_material_tag_editor_model(&tag, u32::from_be_bytes(*b"mat "), None, &mut H2TemplateCache::default())
+            .unwrap();
+        assert!(model.unused_parameters.is_empty());
+        assert!(model.sections.iter().any(|section| section.title == "SAVED PARAMETERS"));
+    }
+
+    /// A material flags row carries the stored mask, unnamed bits included,
+    /// so clicking a named flag keeps them.
+    #[test]
+    fn a_material_flags_row_keeps_bits_the_schema_does_not_name() {
+        let mut tag = blam_tags::TagFile::new(crate::app::loose_fixture::definition("halo4_mcc", "material")).unwrap();
+        crate::core::document::apply::apply_field_edit(&mut tag, "flags", "129").unwrap();
+        let rows = property_rows(&tag.root());
+        let edit = rows
+            .iter()
+            .filter_map(|row| row.edit.as_ref())
+            .find(|edit| matches!(edit.kind, ShaderRowEditKind::Flags(_)) && edit.path.starts_with("flags#"))
+            .expect("the material has a flags row");
+        assert_eq!(edit.current, "129", "bit 7 has no name but is set");
+    }
 }

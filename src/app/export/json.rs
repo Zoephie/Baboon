@@ -15,22 +15,23 @@ pub(in crate::app) fn export_tag_json(
     Ok(format!("Wrote JSON {}", output.display()))
 }
 
+/// Dump every tag under `rel_path` of a loose kit. Read through the kit's own
+/// source, which knows its game: a classic (Halo CE, Halo 2) tag cannot be
+/// parsed without one.
 pub(in crate::app) fn export_loose_folder_json(
-    root: &Path,
+    source: &TagSource,
     rel_path: &Path,
     names: &TagNameIndex,
     output: &Path,
 ) -> anyhow::Result<String> {
+    let TagSource::LooseFolder { root, .. } = source else {
+        anyhow::bail!("Dump Folder JSON reads a loose folder of tags");
+    };
     let entries = scan_folder_subtree_entries(root, rel_path, names)?;
     if entries.is_empty() {
         anyhow::bail!("no tag files found in {}", root.join(rel_path).display());
     }
-    let source = TagSource::LooseFolder {
-        root: root.to_path_buf(),
-        game: None,
-        definitions_root: PathBuf::new(),
-    };
-    export_tag_json_entries(&source, &entries, output)
+    export_tag_json_entries(source, &entries, output)
 }
 
 pub(in crate::app) fn export_tag_json_entries(
@@ -177,5 +178,37 @@ mod tests {
         let import_info = resolve_import_info_struct(&tag, root).expect("root import info block");
 
         assert!(import_info.field("files").is_some());
+    }
+
+    /// A classic tag parses only against its game's profile, so a folder
+    /// of a Halo 2 kit dumps through the kit's own source and writes JSON.
+    /// `BLAM_TEST_H2EK` to the kit's tags folder.
+    #[test]
+    fn a_halo_2_kit_folder_dumps_its_tags_to_json() {
+        let kit = crate::core::test_kits::h2ek_tags();
+        let tag = kit.join("globals").join("collision.damage_effect");
+        if !tag.is_file() {
+            eprintln!("skipped: set BLAM_TEST_H2EK to a Halo 2 editing kit's tags folder");
+            return;
+        }
+        let root = crate::core::test_kits::unique_temp_dir("h2_folder_json");
+        std::fs::create_dir_all(root.join("globals")).unwrap();
+        std::fs::copy(&tag, root.join("globals").join("collision.damage_effect")).unwrap();
+        let output = root.join("out");
+        let source = TagSource::LooseFolder {
+            root: root.clone(),
+            game: Some(crate::core::game::GameId::Halo2),
+            definitions_root: crate::core::bundled::locate_definitions_root(),
+        };
+        let status = export_loose_folder_json(
+            &source,
+            Path::new("globals"),
+            &TagNameIndex::load_game(&crate::core::bundled::locate_definitions_root(), crate::core::game::GameId::Halo2)
+                .expect("the bundled Halo 2 names"),
+            &output,
+        )
+        .unwrap();
+        assert!(status.starts_with("Wrote 1 JSON"), "{status}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -86,7 +86,7 @@ pub(in crate::app) fn dump_shipped_container_tags(
                         if cancel.load(Ordering::Relaxed) {
                             break;
                         }
-                        match write_shipped_entry(source, entry, output) {
+                        match catching_panics(|| write_shipped_entry(source, entry, output)) {
                             Ok(Some(size)) => {
                                 written.fetch_add(1, Ordering::Relaxed);
                                 bytes.fetch_add(size, Ordering::Relaxed);
@@ -107,10 +107,18 @@ pub(in crate::app) fn dump_shipped_container_tags(
                 })
             })
             .collect();
+        // Each tag's panic is caught where it is written, so a join error is
+        // a crash outside one; it is still a failure, never a silent loss.
         handles
             .into_iter()
-            .filter_map(|handle| handle.join().ok())
-            .flatten()
+            .flat_map(|handle| {
+                handle.join().unwrap_or_else(|panic| {
+                    vec![format!(
+                        "an extraction worker crashed: {}",
+                        crate::app::shell::worker::panic_detail(panic.as_ref())
+                    )]
+                })
+            })
             .collect()
     });
 
@@ -146,6 +154,18 @@ pub(in crate::app) fn dump_shipped_container_tags(
     })
 }
 
+/// Run one tag's write, a panic in it (a bad memory-mapped `.ucas` read)
+/// turned into that tag's failure, so the rest of its worker's share is still
+/// written and counted.
+fn catching_panics(write: impl FnOnce() -> anyhow::Result<Option<u64>>) -> anyhow::Result<Option<u64>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)).unwrap_or_else(|panic| {
+        Err(anyhow::anyhow!(
+            "reading it crashed: {}",
+            crate::app::shell::worker::panic_detail(panic.as_ref())
+        ))
+    })
+}
+
 /// `Ok(None)` when no shipped pack carries this tag; otherwise the byte count.
 fn write_shipped_entry(
     source: &TagSource,
@@ -168,4 +188,19 @@ fn write_shipped_entry(
     }
     fs::write(&path, &bytes).with_context(|| format!("failed to write {}", path.display()))?;
     Ok(Some(bytes.len() as u64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tag whose read panics is one failure with the panic in it, and the
+    /// writes after it in the same worker still run.
+    #[test]
+    fn a_tag_whose_read_panics_is_counted_as_failed() {
+        let crashed = catching_panics(|| panic!("ucas read out of range"));
+        let message = format!("{:#}", crashed.unwrap_err());
+        assert!(message.contains("ucas read out of range"), "{message}");
+        assert_eq!(catching_panics(|| Ok(Some(4))).unwrap(), Some(4));
+    }
 }

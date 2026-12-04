@@ -287,7 +287,7 @@ pub(in crate::app) fn draw_material_editor_section(
     let documents = state.material_live.documents.clone();
     let Some(mut editor_state) = state.material_editor.clone() else {
         // Closed: what it held and left clean goes.
-        if kit.held_documents.values().any(|holders| holders.contains(&model.key)) {
+        if kit.holds_clean_document_for(&model.key) {
             cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::Release {
                 kit: kit_id,
                 preview: model.key.clone(),
@@ -348,7 +348,7 @@ pub(in crate::app) fn draw_material_editor_section(
         // "None": the dropdown alone, and the shaders it held and left
         // clean let go.
         let Some(material) = picked else {
-            if kit.held_documents.values().any(|holders| holders.contains(&model.key)) {
+            if kit.holds_clean_document_for(&model.key) {
                 cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::Release {
                     kit: kit_id,
                     preview: model.key.clone(),
@@ -715,7 +715,9 @@ fn draw_shader_reference_row(
                     }));
                 }
                 if let Some(state) = picker {
-                    cx.open_dialog(TagReferencePickerWindow { state, kit: kit.id, shader_switch: Some(target) });
+                    // The pick writes the render model's slots by their own
+                    // paths, not this field's, so there is no layout to hold.
+                    cx.open_dialog(TagReferencePickerWindow { state, kit: kit.id, shader_switch: Some(target), opened_at: None });
                 }
                 if let Some(request) = open {
                     cx.send(ReferencesCommand::Open(request));

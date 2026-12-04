@@ -51,9 +51,24 @@ impl Baboon {
             return;
         }
 
+        // The tag as it was, so the fix is an undo step of its own like any
+        // other edit; without it Undo either took the fix back together with
+        // the edit before it, or could not take it back at all.
+        let before = doc.tag.write_to_bytes().ok();
         let report = fix_tag_dependencies_in_tag(&mut doc.tag, &root, &names, &index);
         if report.fixed > 0 {
+            if let Some(before) = before {
+                doc.journal.end_edit_window();
+                doc.journal.begin_edit(&PreEditBytes(before), "Fix Tag Dependencies");
+                doc.journal.end_edit_window();
+            }
             doc.dirty.touch();
+            // A draft still holding a fixed field's old path would write it
+            // back when committed; and previews drawn from the old references
+            // go.
+            let (index, kit_id) = (self.model.active, self.model.kits[self.model.active].id);
+            self.views[kit_id].edit_buffers.forget_tag(&key);
+            self.invalidate_tag_caches_in(index, &key);
         }
         let status = report.status();
         self.kit_tools.terminal
@@ -252,14 +267,16 @@ impl Baboon {
                     }));
                 }
 
-                // A thread that panicked loses the tags it had taken. They are
+                // A thread that panicked loses the tags it had taken, and a tag
+                // that could not be read contributes no references. Both are
                 // counted instead of vanishing, so the index is reported (and
-                // not saved) as incomplete.
+                // not saved) as incomplete: anything referenced only by such a
+                // tag would otherwise show as unreferenced with no warning.
                 for handle in handles {
                     if let Ok(results) = handle.join() {
-                        answered += results.len();
                         for (key, deps) in results {
                             if let Some(deps) = deps {
+                                answered += 1;
                                 index.set_tag_dependencies(key, deps);
                             }
                         }
@@ -277,6 +294,15 @@ impl Baboon {
             index: ReverseDependencyIndex::default(),
             missing: entry_total,
         });
+    }
+}
+
+/// A tag's bytes from before an edit made in place, for its undo step.
+struct PreEditBytes(Vec<u8>);
+
+impl crate::core::document::journal::JournalDocument for PreEditBytes {
+    fn snapshot_bytes(&self) -> Option<Vec<u8>> {
+        Some(self.0.clone())
     }
 }
 

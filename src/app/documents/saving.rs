@@ -49,19 +49,24 @@ impl Baboon {
     pub(in crate::app) fn handle_chimp_level_progress(
         &mut self,
         kit: KitId,
+        job_id: u64,
         phase: ChimpLevelPhase,
         done: usize,
         total: usize,
     ) -> bool {
         if !self.model.kits.iter().any(|existing| existing.id == kit) {
-            self.chimp.chimp_level_job = None;
+            if self.chimp.chimp_level_job.as_ref().is_some_and(|job| job.id == job_id) {
+                self.chimp.chimp_level_job = None;
+            }
             return true;
         }
         let Some(job) = self.chimp.chimp_level_job.as_mut() else {
             return false;
         };
-        if job.kit != kit {
-            return false;
+        // Only the current job's own progress: another export's would make
+        // the bar jump between the two.
+        if job.id != job_id || job.kit != kit {
+            return true;
         }
         // A new phase restarts the clock: an estimate carried over from reading
         // cells would describe work that is already finished.
@@ -494,6 +499,7 @@ impl Baboon {
                     self.dialogs.open(OverwriteConfirm {
                         kit: self.model.active_kit_id(),
                         key,
+                        dont_ask: false,
                     });
                 }
                 ContainerSaveRoute::OverwriteInPlace => {
@@ -640,6 +646,20 @@ impl Baboon {
             )));
         }
         self.model.kits[self.model.active].set_tag_references(&entry.key, Some(dependencies));
+        // The field-value index answers from what it read when it was built;
+        // a save bumps no generation, so it is told about the new values here.
+        let kit = &mut self.model.kits[self.model.active];
+        let blob = kit.parsed_tags.get(&entry.key).map(|doc| {
+            let mut blob = String::new();
+            crate::app::search::collect_searchable_text(&doc.tag.root(), &mut blob, 0);
+            blob
+        });
+        match blob {
+            Some(blob) => kit.field_index.refresh_tag(&entry.key, blob),
+            // Saved from a document under another key (Save As): rebuild
+            // rather than answer with stale or missing text.
+            None => kit.field_index.invalidate(),
+        }
     }
 
     pub(in crate::app) fn save_current_tag_as(&mut self) {
@@ -768,8 +788,13 @@ impl Baboon {
 
     /// The display path of a tag other than `except` that is open with unsaved
     /// edits and lives at `path`.
+    ///
+    /// Either file may not exist: the output is often new, and an open tag
+    /// whose file was deleted holds the only copy of its edits. Comparing only
+    /// paths that canonicalize let Save As write over such a tag and then drop
+    /// its document unasked.
     fn modified_tag_open_at(&self, path: &Path, except: &str) -> Option<String> {
-        let target = std::fs::canonicalize(path).ok()?;
+        let target = comparable_path(path)?;
         self.model.kits[self.model.active]
             .parsed_tags
             .iter()
@@ -777,7 +802,7 @@ impl Baboon {
             .filter_map(|(key, _)| self.model.entry_for_key(key))
             .find(|entry| match &entry.location {
                 TagEntryLocation::LooseFile(open) => {
-                    std::fs::canonicalize(open).is_ok_and(|open| open == target)
+                    comparable_path(open).is_some_and(|open| same_comparable_path(&open, &target))
                 }
                 _ => false,
             })
@@ -785,10 +810,52 @@ impl Baboon {
     }
 }
 
+/// `path` with its folder canonicalized, for comparing paths that may not
+/// exist yet (or any more). The file itself is canonicalized when it exists;
+/// otherwise its name is kept as given under the canonical folder, or the
+/// path is taken as it is when the folder is gone too.
+fn comparable_path(path: &Path) -> Option<PathBuf> {
+    if let Ok(path) = std::fs::canonicalize(path) {
+        return Some(path);
+    }
+    let name = path.file_name()?;
+    Some(match path.parent().map(std::fs::canonicalize) {
+        Some(Ok(parent)) => parent.join(name),
+        _ => path.to_path_buf(),
+    })
+}
+
+/// Whether two [`comparable_path`]s name one file. Windows and macOS
+/// disks ignore letter case, and a missing file's name is only as given.
+fn same_comparable_path(a: &Path, b: &Path) -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+    } else {
+        a == b
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::chimp::ChimpLevelJob;
+
+    /// An open tag whose file was deleted holds the only copy of its edits,
+    /// so Save As onto its path must see it as an open modified tag.
+    #[test]
+    fn save_as_onto_a_deleted_modified_tag_is_caught() {
+        use crate::app::loose_fixture::{LooseKit, app};
+        let kit = LooseKit::new("save-as-missing", "halo3_mcc");
+        let path = kit.write_mcc("crate", "model", |_| {});
+        let mut app = app();
+        kit.install(&mut app);
+        let key = kit.open(&mut app, "crate.model");
+        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().dirty.touch();
+        std::fs::remove_file(&path).unwrap();
+        assert!(app.modified_tag_open_at(&path, "another tag").is_some());
+        assert!(app.modified_tag_open_at(&path, &key).is_none(), "the tag being saved is not its own clash");
+    }
+
     use crate::app::documents::saving::new_tag_output_path_from_dialog;
     use crate::app::kits::loading::persist_entry_index_changes;
     use std::path::{Path, PathBuf};
@@ -858,6 +925,20 @@ mod tests {
         app.handle_chimp_level_export_finished(7, Ok("Exported level".to_owned()));
         assert!(app.chimp.chimp_level_job.is_none());
         assert_eq!(app.model.status, "Exported level");
+    }
+
+    /// Progress names its job: a superseded export of the same kit still
+    /// running must not move the current export's bar.
+    #[test]
+    fn a_level_exports_progress_moves_only_its_own_jobs_bar() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        app.chimp.chimp_level_job = Some(ChimpLevelJob::for_test(7, kit));
+        app.handle_chimp_level_progress(kit, 6, ChimpLevelPhase::ReadingCells, 40, 50);
+        assert_eq!(app.chimp.chimp_level_job.as_ref().unwrap().done, 0, "an older job's progress");
+        app.handle_chimp_level_progress(kit, 7, ChimpLevelPhase::ReadingCells, 3, 50);
+        let job = app.chimp.chimp_level_job.as_ref().unwrap();
+        assert_eq!((job.done, job.total), (3, 50));
     }
 
     /// A plain Save leaves nothing for the periodic refresh to find, and the

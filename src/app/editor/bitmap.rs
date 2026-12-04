@@ -164,11 +164,19 @@ pub(in crate::app) fn draw_bitmap_preview(
     // this thread; turning them into pixels happens off it. Until the image
     // asked for lands, the one decoded before stays on screen, so stepping
     // images or playing a sequence across pages does not flash a spinner.
+    // A decode started before the tag was edited reads bytes that are no
+    // longer the tag's: drop it, and start again from the current bytes.
+    if preview.decoding.is_some() && preview.decoding_stamp != Some(stamp) {
+        preview.decoding = None;
+        preview.decoding_for = None;
+        preview.decoding_stamp = None;
+    }
     if let Some(receiver) = &preview.decoding {
         match receiver.try_recv() {
             Ok(result) => {
                 preview.decoded = Some(result);
                 preview.decoded_for = preview.decoding_for.take();
+                preview.decoded_stamp = preview.decoding_stamp.take();
                 preview.decoding = None;
                 preview.texture_dirty = true;
             }
@@ -176,12 +184,17 @@ pub(in crate::app) fn draw_bitmap_preview(
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 preview.decoded = Some(Err("The bitmap decode stopped unexpectedly".to_owned()));
                 preview.decoded_for = preview.decoding_for.take();
+                preview.decoded_stamp = preview.decoding_stamp.take();
                 preview.decoding = None;
             }
         }
     }
     let wanted = (preview.image_index, preview.mip_index);
-    if preview.decoding.is_none() && (preview.decoded.is_none() || preview.decoded_for != Some(wanted)) {
+    if preview.decoding.is_none()
+        && (preview.decoded.is_none()
+            || preview.decoded_for != Some(wanted)
+            || preview.decoded_stamp != Some(stamp))
+    {
         match extract_bitmap_level(tag, wanted.0, wanted.1) {
             Ok(level) => {
                 let (sender, receiver) = std::sync::mpsc::channel();
@@ -193,10 +206,12 @@ pub(in crate::app) fn draw_bitmap_preview(
                 );
                 preview.decoding = Some(receiver);
                 preview.decoding_for = Some(wanted);
+                preview.decoding_stamp = Some(stamp);
             }
             Err(error) => {
                 preview.decoded = Some(Err(error.to_string()));
                 preview.decoded_for = Some(wanted);
+                preview.decoded_stamp = Some(stamp);
             }
         }
     }
@@ -208,8 +223,71 @@ pub(in crate::app) fn draw_bitmap_preview(
         return;
     }
 
+    // A failed decode draws only its error below, without the image and mip
+    // steppers, which need a decoded image's counts. Offer a way to the other
+    // images and mips from the tag itself, or one bad image would trap the
+    // tab on it.
+    if matches!(preview.decoded, Some(Err(_))) {
+        draw_bitmap_error_selection(ui, tag, preview);
+    }
     let sprites = tag_sequences(preview, tag, stamp);
     draw_bitmap_preview_data(ui, ctx, &entry.key, preview, true, "Bitmap", sprites.as_deref());
+}
+
+/// Image and mip steppers for a bitmap whose selected image failed to
+/// decode, counted from the tag rather than from a decode.
+fn draw_bitmap_error_selection(ui: &mut Ui, tag: &TagFile, preview: &mut BitmapPreviewState) {
+    let image_count = Bitmap::new(tag).map_or(0, |bitmap| bitmap.len());
+    let mip_count = Bitmap::new(tag)
+        .ok()
+        .and_then(|bitmap| bitmap.image(preview.image_index.min(image_count.saturating_sub(1))).map(|image| (image.mipmap_levels() as usize).max(1)))
+        .unwrap_or(1);
+    if image_count <= 1 && mip_count <= 1 {
+        return;
+    }
+    ui.horizontal(|ui| {
+        if image_count > 1 {
+            if ui.add_enabled(preview.image_index > 0, egui::Button::new("◀")).clicked() {
+                step_bitmap_selection(preview, -1, 0, image_count, mip_count);
+            }
+            ui.label(format!("Image {} of {image_count}", preview.image_index.min(image_count - 1) + 1));
+            if ui.add_enabled(preview.image_index + 1 < image_count, egui::Button::new("▶")).clicked() {
+                step_bitmap_selection(preview, 1, 0, image_count, mip_count);
+            }
+        }
+        if mip_count > 1 {
+            if ui.add_enabled(preview.mip_index > 0, egui::Button::new("◀")).clicked() {
+                step_bitmap_selection(preview, 0, -1, image_count, mip_count);
+            }
+            ui.label(format!("Mip {} of {mip_count}", preview.mip_index.min(mip_count - 1) + 1));
+            if ui.add_enabled(preview.mip_index + 1 < mip_count, egui::Button::new("▶")).clicked() {
+                step_bitmap_selection(preview, 0, 1, image_count, mip_count);
+            }
+        }
+    });
+}
+
+/// Move the selected image or mip by one, within the counts. Changing image
+/// starts at its largest mip, as the decoded header's stepper does.
+fn step_bitmap_selection(
+    preview: &mut BitmapPreviewState,
+    image_step: isize,
+    mip_step: isize,
+    image_count: usize,
+    mip_count: usize,
+) {
+    if image_step != 0 {
+        preview.image_index = preview
+            .image_index
+            .saturating_add_signed(image_step)
+            .min(image_count.saturating_sub(1));
+        preview.mip_index = 0;
+    } else {
+        preview.mip_index = preview
+            .mip_index
+            .saturating_add_signed(mip_step)
+            .min(mip_count.saturating_sub(1));
+    }
 }
 
 /// Render an already-decoded RGBA preview with the same controls and canvas as
@@ -1195,6 +1273,48 @@ mod tests {
     use crate::app::editor::bitmap::build_bitmap_preview;
     use eframe::egui;
     use std::path::PathBuf;
+
+    /// An edit moves the document revision, and the selected image is read
+    /// again rather than the decode from before the edit staying on screen.
+    #[test]
+    fn an_edited_bitmap_is_decoded_again() {
+        let tag = TagFile::new(crate::app::loose_fixture::definition("halo3_mcc", "bitmap")).unwrap();
+        let entry = TagEntry {
+            key: "bitmap_redecode_test".to_owned(), display_path: "ui/test.bitmap".to_owned(),
+            group_tag: u32::from_be_bytes(*b"bitm"), group_name: Some("bitmap".to_owned()),
+            location: crate::core::source::TagEntryLocation::LooseFile(PathBuf::from("test.bitmap")),
+        };
+        let mut preview = BitmapPreviewState {
+            decoded: Some(Ok(BitmapPreviewData {
+                width: 1, height: 1, image_count: 1, mip_count: 1,
+                format_name: "a8r8g8b8".to_owned(), type_name: "2D texture".to_owned(),
+                rgba: vec![255; 4],
+            })),
+            decoded_for: Some((0, 0)),
+            decoded_stamp: Some((1, 0)),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            draw_bitmap_preview(ui, &ctx, &tag, &entry, &mut preview, (1, 1));
+        });
+        assert_eq!(preview.decoded_stamp, Some((1, 1)));
+        assert!(matches!(preview.decoded, Some(Err(_))), "the edited tag (now empty) was read again");
+    }
+
+    /// From an image that failed to decode, the steppers still move to the
+    /// others, and a new image starts at its largest mip.
+    #[test]
+    fn a_failed_image_can_be_stepped_away_from() {
+        let mut preview = BitmapPreviewState { image_index: 2, mip_index: 3, ..Default::default() };
+        step_bitmap_selection(&mut preview, -1, 0, 3, 5);
+        assert_eq!((preview.image_index, preview.mip_index), (1, 0));
+        step_bitmap_selection(&mut preview, 1, 0, 3, 5);
+        step_bitmap_selection(&mut preview, 1, 0, 3, 5);
+        assert_eq!(preview.image_index, 2, "stops at the last image");
+        step_bitmap_selection(&mut preview, 0, 1, 3, 5);
+        assert_eq!(preview.mip_index, 1);
+    }
 
     #[test]
     fn bitmap_header_extract_dispatches_the_engines_available_options() {

@@ -135,14 +135,28 @@ impl Baboon {
             Some(TagSource::IoStoreContainerSet { root, .. }) => root.clone(),
             _ => return,
         };
+        // A preview that cannot resolve is recorded as failed for its clip,
+        // and leaves the status line alone: an idle player asks for its
+        // preview by itself, and would otherwise ask (and overwrite the
+        // status) every frame for as long as the tab is open.
+        let fail = |app: &mut Self, tab_key: String, reason: String| {
+            match (request.preview, request.clip.clone()) {
+                (true, Some(clip)) => app.audio.fail_preview(
+                    crate::app::audio::SoundOwner { kit: kit_id, key: tab_key },
+                    clip,
+                    reason,
+                ),
+                _ => app.model.status = reason,
+            }
+        };
         let Some(binding) =
             self.ce_sound_binding_for_ref(kit_index, request.group_tag, &request.reference)
         else {
-            self.model.status = format!("{} not found in mounted containers", request.label);
+            fail(self, tab_key, format!("{} not found in mounted containers", request.label));
             return;
         };
         if binding.is_empty() {
-            self.model.status = format!("{} has no audio bound", request.label);
+            fail(self, tab_key, format!("{} has no audio bound", request.label));
             return;
         }
 
@@ -155,6 +169,7 @@ impl Baboon {
         if !request.extract {
             // Play the first permutation, matching the loose-folder player.
             let Some(first) = media.into_iter().next() else {
+                fail(self, tab_key, format!("{} has no audio for {language}", request.label));
                 return;
             };
             self.audio.pending.push_back(crate::app::audio::SoundRequest {
@@ -629,6 +644,18 @@ mod tests {
                 Some("material name^".to_owned()),
             ]
         );
+    }
+
+    /// Two fields of one name export two identical headers: each maps to its
+    /// own field, in order, rather than both to the first.
+    #[test]
+    fn repeated_headers_map_to_repeated_fields_in_order() {
+        let columns = vec![
+            ("scale".to_owned(), "scale#2".to_owned()),
+            ("scale".to_owned(), "scale#5".to_owned()),
+        ];
+        let mapped = map_tsv_header_to_fields("scale\tscale\tscale", &columns);
+        assert_eq!(mapped, vec![Some("scale#2".to_owned()), Some("scale#5".to_owned()), None]);
     }
 
     fn outcome(path: &str, input: &str, result: Result<(), String>) -> FieldEditOutcome {

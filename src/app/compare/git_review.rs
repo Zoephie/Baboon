@@ -335,6 +335,26 @@ fn local_status(repo: &Path, groups: &GroupHierarchy) -> Result<Vec<GitReviewFil
     Ok(files)
 }
 
+/// Passed to Git for the throwaway index. With `core.splitIndex` on, Git
+/// writing the scratch index could write a new `sharedindex.*` file into the
+/// repository's own `.git`; with it off, the whole index goes into the file
+/// `GIT_INDEX_FILE` names and the repository stays untouched.
+const SCRATCH_NO_SPLIT_INDEX: [&str; 2] = ["-c", "core.splitIndex=false"];
+
+/// The throwaway index and its path list, deleted on drop so a failing or
+/// panicking step never leaves them in the temp folder.
+struct ScratchIndexFiles {
+    index: PathBuf,
+    list: PathBuf,
+}
+
+impl Drop for ScratchIndexFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.index);
+        let _ = std::fs::remove_file(&self.list);
+    }
+}
+
 /// `(from, to)` for each unstaged move among `files`; none if Git can't say.
 fn local_moves(repo: &Path, files: &[GitReviewFile]) -> Vec<(String, String)> {
     let removed = files.iter().any(|file| file.status.starts_with('D'));
@@ -361,11 +381,13 @@ fn local_moves(repo: &Path, files: &[GitReviewFile]) -> Vec<(String, String)> {
         .map_or(0, |time| time.as_nanos());
     let scratch = std::env::temp_dir()
         .join(format!("baboon-git-review-{}-{serial}-{stamp}.index", std::process::id()));
+    // Both scratch files go when this returns, panics included.
+    let guard = ScratchIndexFiles { index: scratch.clone(), list: scratch.with_extension("paths") };
     if std::fs::copy(repo.join(index), &scratch).is_err() {
         return Vec::new();
     }
     // The paths go in a file, as a command line can't hold thousands.
-    let list = scratch.with_extension("paths");
+    let list = guard.list.clone();
     let found = (|| {
         if !new.is_empty() {
             let mut paths = Vec::new();
@@ -377,14 +399,17 @@ fn local_moves(repo: &Path, files: &[GitReviewFile]) -> Vec<(String, String)> {
             let from_file = format!("--pathspec-from-file={}", list.display());
             git_output_with_index(
                 repo,
-                &["add", "--intent-to-add", &from_file, "--pathspec-file-nul"],
+                &[SCRATCH_NO_SPLIT_INDEX[0], SCRATCH_NO_SPLIT_INDEX[1], "add", "--intent-to-add", &from_file, "--pathspec-file-nul"],
                 Some(&scratch),
             )?;
         }
-        git_output_with_index(repo, &["diff", "--name-status", "-M", "HEAD"], Some(&scratch))
+        git_output_with_index(
+            repo,
+            &[SCRATCH_NO_SPLIT_INDEX[0], SCRATCH_NO_SPLIT_INDEX[1], "diff", "--name-status", "-M", "HEAD"],
+            Some(&scratch),
+        )
     })();
-    let _ = std::fs::remove_file(&scratch);
-    let _ = std::fs::remove_file(&list);
+    drop(guard);
     let Ok(text) = found else {
         return Vec::new();
     };
@@ -908,7 +933,7 @@ impl Baboon {
             self.model.status = format!("Cannot open deleted tag {}", native_git_display_path(path));
             return;
         }
-        let key = file_entry_key(&absolute);
+        let mut key = file_entry_key(&absolute);
         if self.model.kits[kit].entry_for_key(&key).is_none() {
             let new_entry = self.model.kits[kit].source.as_ref().and_then(|source| {
                 let TagSource::LooseFolder { root, .. } = &source.source else {
@@ -925,11 +950,19 @@ impl Baboon {
                 );
                 return;
             };
-            let folder_seeds = self.model.kits[kit].folder_seeds();
-            if let Some(source) = self.model.kits[kit].source.as_mut() {
-                source.upsert_entry(entry, &folder_seeds);
+            // The entry is keyed by the path as the disk spells it, which can
+            // differ from Git's spelling (a case-only rename on a
+            // case-insensitive disk). Open that key, not the one built from
+            // Git's text, or the tab opens on a key with no entry; and if the
+            // kit already has the disk-spelled entry, add no second one.
+            key = entry.key.clone();
+            if self.model.kits[kit].entry_for_key(&key).is_none() {
+                let folder_seeds = self.model.kits[kit].folder_seeds();
+                if let Some(source) = self.model.kits[kit].source.as_mut() {
+                    source.upsert_entry(entry, &folder_seeds);
+                }
+                self.model.kits[kit].generation = self.model.kits[kit].generation.wrapping_add(1);
             }
-            self.model.kits[kit].generation = self.model.kits[kit].generation.wrapping_add(1);
         }
         self.focus_kit(kit);
         self.select_entry(key, ctx.clone());
@@ -1368,6 +1401,43 @@ R100	tags/c.weapon	tags/d.weapon
         assert_eq!(app.model.kits[0].selected_key, Some(entry.key));
         assert_eq!(app.model.kits[0].generation, generation, "no entry was added");
         assert_eq!(app.model.kits[0].source.as_ref().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn a_tag_git_spells_in_other_letter_case_opens_on_the_kits_own_entry() {
+        use crate::app::loose_fixture::{LooseKit, app as test_app};
+        let kit = LooseKit::new("git-review-case", "halo3_mcc");
+        kit.write_mcc("objects\\rifle", "weapon", |_| {});
+        if !kit.root.join("OBJECTS").join("RIFLE.weapon").is_file() {
+            eprintln!("skipping: the temp folder's disk is case-sensitive");
+            return;
+        }
+        let mut app = test_app();
+        kit.install(&mut app);
+        let root = kit.root.parent().expect("the kit folder").to_path_buf();
+        app.views[app.model.kits[0].id].git_review.repo_root = Some(root.clone());
+        app.views[app.model.kits[0].id].git_review.tags_prefix = "tags/".to_owned();
+
+        app.open_git_review_file(0, "tags/OBJECTS/RIFLE.weapon", &egui::Context::default());
+
+        let selected = app.model.kits[0].selected_key.clone().expect("the tag opened");
+        assert!(
+            app.model.kits[0].entry_for_key(&selected).is_some(),
+            "the opened key {selected} must name an entry the kit has"
+        );
+        assert_eq!(app.model.kits[0].source.as_ref().unwrap().entries.len(), 1, "no second entry");
+    }
+
+    #[test]
+    fn the_scratch_index_files_are_removed_when_their_guard_drops() {
+        let base = std::env::temp_dir().join(format!("baboon-scratch-guard-{}.index", std::process::id()));
+        let guard = ScratchIndexFiles { index: base.clone(), list: base.with_extension("paths") };
+        fs::write(&guard.index, b"index").unwrap();
+        fs::write(&guard.list, b"paths").unwrap();
+        drop(guard);
+        assert!(!base.exists());
+        assert!(!base.with_extension("paths").exists());
+        assert_eq!(SCRATCH_NO_SPLIT_INDEX, ["-c", "core.splitIndex=false"]);
     }
 
     #[test]

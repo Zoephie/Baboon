@@ -283,90 +283,51 @@ fn h2_push_direct_field_row(
     if let Some(mut row) = h2_shader_row_from_field(tag_struct, field, &path, "", names) {
         if path_prefix.is_empty() {
             row.label = h2_standard_field_label(field_name).to_owned();
-            h2_apply_standard_field_widget(field_name, &mut row);
+            h2_apply_standard_field_widget(&field, &mut row);
         }
         rows.push(row);
     }
 }
 
-fn h2_apply_standard_field_widget(field_name: &str, row: &mut ShaderGridRow) {
+/// The standard fields' option lists, read from the field's schema. They were
+/// written out here, and drifted: `specular type` lacked `shiny`, so a tag
+/// holding it showed a bare `3` and `shiny` could not be picked.
+fn h2_apply_standard_field_widget(field: &TagField<'_>, row: &mut ShaderGridRow) {
+    if !matches!(field.name(), "flags" | "specular type" | "lightmap type" | "shader LOD bias") {
+        return;
+    }
     let Some(edit) = row.edit.as_mut() else {
         return;
     };
-    match field_name {
-        "flags" => {
-            edit.kind = ShaderRowEditKind::Flags(vec![
-                "water".to_owned(),
-                "sort first".to_owned(),
-                "no active camo".to_owned(),
-            ]);
+    match field.options() {
+        Some(blam_tags::TagOptions::Enum { names, current }) => {
+            let options: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+            row.value_cell.text = current
+                .and_then(|index| usize::try_from(index).ok())
+                .and_then(|index| options.get(index).cloned())
+                .unwrap_or_else(|| edit.current.clone());
+            edit.kind = ShaderRowEditKind::Enum(options);
+        }
+        Some(blam_tags::TagOptions::Flags(options)) => {
+            edit.kind = ShaderRowEditKind::Flags(schema_flag_labels(&options));
             row.value_cell.text = edit.current.clone();
             row.parameter_type = Some("flags".to_owned());
         }
-        "specular type" => {
-            edit.kind = ShaderRowEditKind::Enum(vec![
-                "none".to_owned(),
-                "default shiny".to_owned(),
-                "dull".to_owned(),
-            ]);
-            row.value_cell.text =
-                h2_enum_display_value(&edit.current, &["none", "default shiny", "dull"]);
-        }
-        "lightmap type" => {
-            edit.kind = ShaderRowEditKind::Enum(vec![
-                "diffuse".to_owned(),
-                "default specular".to_owned(),
-                "dull specular".to_owned(),
-                "shiny specular".to_owned(),
-            ]);
-            row.value_cell.text = h2_enum_display_value(
-                &edit.current,
-                &[
-                    "diffuse",
-                    "default specular",
-                    "dull specular",
-                    "shiny specular",
-                ],
-            );
-        }
-        "shader LOD bias" => {
-            edit.kind = ShaderRowEditKind::Enum(vec![
-                "none".to_owned(),
-                "4x size".to_owned(),
-                "2x size".to_owned(),
-                "1/2 size".to_owned(),
-                "1/4 size".to_owned(),
-                "never".to_owned(),
-                "cinematic".to_owned(),
-                "lowest".to_owned(),
-            ]);
-            row.value_cell.text = h2_enum_display_value(
-                &edit.current,
-                &[
-                    "none",
-                    "4x size",
-                    "2x size",
-                    "1/2 size",
-                    "1/4 size",
-                    "never",
-                    "cinematic",
-                    "lowest",
-                ],
-            );
-        }
-        _ => {}
+        None => {}
     }
 }
 
-fn h2_enum_display_value(current: &str, options: &[&str]) -> String {
-    current
-        .trim()
-        .parse::<usize>()
-        .ok()
-        .and_then(|index| options.get(index).copied())
-        .unwrap_or(current)
-        .to_owned()
+/// A flags field's labels by bit: entry `n` names bit `n`, empty for a bit
+/// the schema leaves unnamed.
+fn schema_flag_labels(options: &[blam_tags::TagFlagOption<'_>]) -> Vec<String> {
+    let count = options.iter().map(|option| option.bit as usize + 1).max().unwrap_or(0);
+    let mut labels = vec![String::new(); count];
+    for option in options {
+        labels[option.bit as usize] = option.name.to_owned();
+    }
+    labels
 }
+
 
 fn h2_standard_field_label(field_name: &str) -> &str {
     match field_name {
@@ -1872,11 +1833,10 @@ fn h2_shader_row_from_field(
                 .read_int_any(field.name())
                 .unwrap_or_default()
                 .to_string(),
-            kind: ShaderRowEditKind::Flags(vec![
-                "water".to_owned(),
-                "sort first".to_owned(),
-                "no active camo".to_owned(),
-            ]),
+            kind: ShaderRowEditKind::Flags(match field.options() {
+                Some(blam_tags::TagOptions::Flags(options)) => schema_flag_labels(&options),
+                _ => Vec::new(),
+            }),
         })
     });
     let value_kind = if is_none_like_value(&formatted) {
@@ -2801,9 +2761,10 @@ mod tests {
             shader_row_edit_path_and_kind(&model, "dynamic_light_specular_type"),
             Some(("specular type".to_owned(), "enum"))
         );
+        // The schema's own names, not a hand-written list.
         assert_eq!(
             shader_row_value_text_for_test(&model, "dynamic_light_specular_type").as_deref(),
-            Some("default shiny")
+            Some("default")
         );
         assert_eq!(
             shader_row_value_text_for_test(&model, "lightmap_type").as_deref(),
@@ -2811,7 +2772,7 @@ mod tests {
         );
         assert_eq!(
             shader_row_value_text_for_test(&model, "shader_lod_bias").as_deref(),
-            Some("4x size")
+            Some("4 times size")
         );
         let standard = model
             .sections
@@ -2830,6 +2791,36 @@ mod tests {
             .find(|row| row.label == "lightmap_type")
             .unwrap();
         assert_eq!(lightmap.default_cell.as_ref().unwrap().text, "diffuse");
+    }
+
+    /// A specular type the old hand-written list lacked (`shiny`, 3) shows
+    /// by name and is on offer.
+    #[test]
+    fn h2ek_shader_standard_enums_offer_every_schema_option() {
+        let mut tag = h2_classic_shader_tag();
+        apply_field_edit(&mut tag, "specular type", "3").unwrap();
+        let model = build_h2ek_shader_editor_model(
+            &tag,
+            &h2_shader_entry(u32::from_be_bytes(*b"shad")),
+            &TagNameIndex::default(),
+            None,
+            &mut H2TemplateCache::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            shader_row_value_text_for_test(&model, "dynamic_light_specular_type").as_deref(),
+            Some("shiny")
+        );
+        let row = model
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .find(|row| row.label == "dynamic_light_specular_type")
+            .unwrap();
+        let Some(ShaderRowEditKind::Enum(options)) = row.edit.as_ref().map(|edit| &edit.kind) else {
+            panic!("an enum row");
+        };
+        assert_eq!(options, &["none", "default", "dull", "shiny"]);
     }
 
     #[test]

@@ -185,6 +185,10 @@ pub(in crate::app) struct TagCompatUiState {
     pub(in crate::app) fields: Vec<CompatFieldRow>,
     last_query: Option<(usize, bool, String)>,
     last_group: Option<(usize, String, bool)>,
+    /// The source and target games a focus asked for when the database has
+    /// no rows for that pair. The window says so and shows nothing, rather
+    /// than answering for whichever pair was selected before.
+    pub(in crate::app) unavailable_pair: Option<(String, String)>,
 }
 
 impl Default for TagCompatUiState {
@@ -202,6 +206,7 @@ impl Default for TagCompatUiState {
             fields: Vec::new(),
             last_query: None,
             last_group: None,
+            unavailable_pair: None,
         }
     }
 }
@@ -234,14 +239,28 @@ impl TagCompatUiState {
     /// Point the window at a specific pair and group — the hook the import and
     /// conversion dialogs use so "what transfers for this group?" lands on the
     /// answer rather than on a search box.
-    pub(in crate::app) fn focus(&mut self, source_game: &str, target_game: &str, group: &str) {
-        if let Some(index) = self
+    ///
+    /// Returns whether the database covers the pair. When it does not, the
+    /// window shows that instead of rows: the link promised this group in
+    /// this direction, and another pair's rows would answer a different
+    /// question.
+    pub(in crate::app) fn focus(&mut self, source_game: &str, target_game: &str, group: &str) -> bool {
+        let Some(index) = self
             .pairs
             .iter()
             .position(|pair| pair.source_game == source_game && pair.target_game == target_game)
-        {
-            self.pair = index;
-        }
+        else {
+            self.unavailable_pair = Some((source_game.to_owned(), target_game.to_owned()));
+            self.search = group.to_owned();
+            self.selected_group = None;
+            self.groups.clear();
+            self.fields.clear();
+            self.last_query = None;
+            self.last_group = None;
+            return false;
+        };
+        self.pair = index;
+        self.unavailable_pair = None;
         // A focused group is one the caller already knows is interesting, so
         // show all of it rather than only its losses.
         self.losses_only = false;
@@ -249,6 +268,7 @@ impl TagCompatUiState {
         self.selected_group = Some(group.to_owned());
         self.last_query = None;
         self.last_group = None;
+        true
     }
 
     pub(in crate::app) fn refresh(&mut self) {
@@ -688,6 +708,25 @@ mod tests {
         state.losses_only = true;
         render(&mut state);
         assert!(state.fields.is_empty(), "sound_looping loses nothing");
+    }
+
+    /// A pair the database does not cover is said to be missing, and no other
+    /// pair's rows stand in for it.
+    #[test]
+    fn focusing_a_pair_without_data_shows_nothing_rather_than_another_pair() {
+        let mut state = loaded();
+        state.focus("haloreach_mcc", "haloce_evolved", "model_animation_graph");
+        state.refresh();
+        assert!(!state.fields.is_empty());
+        assert!(!state.focus("halo3_mcc", "haloce_evolved", "model_animation_graph"));
+        assert_eq!(
+            state.unavailable_pair,
+            Some(("halo3_mcc".to_owned(), "haloce_evolved".to_owned()))
+        );
+        assert!(state.groups.is_empty() && state.fields.is_empty());
+        assert!(state.selected_group.is_none());
+        assert!(state.focus("haloreach_mcc", "haloce_evolved", "model_animation_graph"));
+        assert!(state.unavailable_pair.is_none());
     }
 
     /// The reverse direction is a different question with a different answer, and

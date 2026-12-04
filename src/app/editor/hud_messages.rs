@@ -222,11 +222,13 @@ impl Baboon {
         {
             return Ok(());
         }
-        if ops
-            .block_ops
-            .iter()
-            .any(|op| op.path == "messages" || op.path == "message elements")
-        {
+        // The generic block editor names a block by its resolvable path,
+        // `messages#N`, so the ordinal is dropped before comparing: matching
+        // the bare name alone let Tag Fields reorder the prompts unchecked.
+        if ops.block_ops.iter().any(|op| {
+            let path = crate::core::document::apply::path_without_field_ordinals(&op.path);
+            path == "messages" || path == "message elements"
+        }) {
             return Err(EXPERT_REQUIRED.to_owned());
         }
         let Some(mut list) = self.model.kits[index]
@@ -346,6 +348,22 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    /// The Tag Fields block editor sends the block's resolvable path, with
+    /// its field ordinal. The lock has to hold for that spelling too.
+    #[test]
+    fn hud_index_safety_blocks_a_reorder_named_by_the_resolvable_path() {
+        let (_kit, mut app, global, _mission) = fixture();
+        let before = rows(&app, &global);
+        let mut ops = reorder();
+        ops.block_ops[0].path = "messages#2".into();
+        assert!(app.check_hud_ops(0, &global, &ops).is_err());
+        assert!(
+            app.apply_doc_ops(0, &global, "Reorder", ops, UndoStep::Own)
+                .is_none()
+        );
+        assert_eq!(rows(&app, &global), before);
     }
 
     #[test]

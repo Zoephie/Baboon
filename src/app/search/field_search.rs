@@ -94,18 +94,26 @@ pub(in crate::app) fn run_field_value_search(
     Ok(matches)
 }
 
+///
+/// Each field takes one column. Two fields of one name export two identical
+/// headers, so the nth such header maps to the nth such field; matching each
+/// to the first wrote the second column over the first field and never wrote
+/// the second.
 pub(in crate::app) fn map_tsv_header_to_fields(
     header_line: &str,
     columns: &[(String, String)],
 ) -> Vec<Option<String>> {
+    let mut taken = vec![false; columns.len()];
     header_line
         .split('\t')
         .map(|raw| {
             let clean = raw.trim();
-            columns
+            let index = columns
                 .iter()
-                .find(|(col_clean, _)| col_clean.eq_ignore_ascii_case(clean))
-                .map(|(_, full)| full.clone())
+                .enumerate()
+                .position(|(index, (col_clean, _))| !taken[index] && col_clean.eq_ignore_ascii_case(clean))?;
+            taken[index] = true;
+            Some(columns[index].1.clone())
         })
         .collect()
 }

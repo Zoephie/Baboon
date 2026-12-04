@@ -483,6 +483,7 @@ fn draw_strings_frame(
     view: &mut StringListView,
 ) {
     let list = &cache.list;
+    row_clipboard::mark_visible(ui.ctx());
     // Halo CE's syntax has no glyphs; its renderer still reads `|n`.
     let syntax = list.storage.text_syntax(text_syntax(edit.definitions_root, game));
     let editable = edit.editable;
@@ -1224,7 +1225,12 @@ fn draw_table_contents(
                     if rect.is_positive() && rect.is_finite() {
                         let offset = ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32);
                         row_painter.extend(egui::Shape::dashed_line_with_offset(&[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()], egui::Stroke::new(1.6, active.border_color()), &[6.0], &[6.0], offset));
-                        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                        // The marching border animates only while the window
+                        // has focus; copy mode can stay on indefinitely, and
+                        // 30 repaints a second behind another window is waste.
+                        if ctx.input(|input| input.focused) {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+                        }
                     }
                 }
                 if let Some(heights) = &heights {
@@ -2754,6 +2760,22 @@ fn apply_actions(
         actions.paste = None;
         actions.insert = false;
         actions.insert_below = false;
+    }
+    // String drafts are keyed by row index, so an insert or a removal under a
+    // draft still holding a change (a refused one stays after its cell loses
+    // focus) would move it onto another string, and the next Enter would write
+    // it there. Drag-drop, group rename and row paste refuse the same way.
+    let structural = actions.add || actions.insert || actions.insert_below || actions.duplicate
+        || actions.remove || actions.group_add.is_some() || actions.group_duplicate.is_some();
+    if structural && edit.buffers.has_changed_prefix(&format!("{}|strings|", edit.tag_key)) {
+        set_status(edit, "Finish or cancel the current string edit before adding, inserting, duplicating or deleting strings.".to_owned());
+        actions.add = false;
+        actions.insert = false;
+        actions.insert_below = false;
+        actions.duplicate = false;
+        actions.remove = false;
+        actions.group_add = None;
+        actions.group_duplicate = None;
     }
     let count = list.entries.len();
     if row_clipboard::cut(_ui.ctx()).is_some_and(|active| edit.string_row_document.as_ref() == Some(&active.source))
@@ -5509,6 +5531,32 @@ mod tests {
                 let mut view = StringListView { selected: BTreeSet::from([0]), ..StringListView::default() };
                 apply_actions(ui, &list, &syntax, true, edit, &mut view, remove());
                 assert_eq!(edit.string_list_ops.iter().map(|op| op.edit.clone()).collect::<Vec<_>>(), vec![StringListEdit::Remove { indices: vec![0] }]);
+            });
+        });
+    }
+
+    #[test]
+    fn a_structural_action_waits_for_a_held_string_draft() {
+        let list = list_of(&[("a", "A"), ("b", "B"), ("c", "C")]);
+        let syntax = text_syntax(None, Some(GameId::Halo3));
+        let ctx = egui::Context::default();
+        crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            crate::app::editor::fields::with_test_edit_context(|edit| {
+                // A refused draft on row 2, left behind when its cell lost focus.
+                let key = format!("{}|strings|2|0", edit.tag_key);
+                let draft = edit.buffers.draft_mut_exact(&key, "C");
+                draft.text = "C with a refused edit".to_owned();
+                draft.changed = true;
+                for actions in [
+                    ToolbarActions { remove: true, ..ToolbarActions::default() },
+                    ToolbarActions { add: true, ..ToolbarActions::default() },
+                    ToolbarActions { duplicate: true, ..ToolbarActions::default() },
+                    ToolbarActions { insert: true, ..ToolbarActions::default() },
+                ] {
+                    let mut view = StringListView { selected: BTreeSet::from([0]), ..StringListView::default() };
+                    apply_actions(ui, &list, &syntax, true, edit, &mut view, actions);
+                    assert!(edit.string_list_ops.is_empty(), "a structural edit moved the rows under the draft");
+                }
             });
         });
     }

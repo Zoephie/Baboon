@@ -151,6 +151,12 @@ pub(in crate::app) struct BitmapPreviewState {
     pub(in crate::app) decoded_for: Option<(usize, usize)>,
     /// The image and mip `decoding` is of.
     pub(in crate::app) decoding_for: Option<(usize, usize)>,
+    /// The document id and revision `decoded` was read from. An edit (an
+    /// image deleted or added, its format or size changed, pixels pasted)
+    /// moves the revision, and the selected image is decoded again.
+    pub(in crate::app) decoded_stamp: Option<(u64, u64)>,
+    /// The document id and revision `decoding` was read from.
+    pub(in crate::app) decoding_stamp: Option<(u64, u64)>,
     pub(in crate::app) texture: Option<egui::TextureHandle>,
     pub(in crate::app) checker_texture: Option<egui::TextureHandle>,
     pub(in crate::app) texture_dirty: bool,
@@ -229,6 +235,8 @@ impl Default for BitmapPreviewState {
             decoding: None,
             decoded_for: None,
             decoding_for: None,
+            decoded_stamp: None,
+            decoding_stamp: None,
             texture: None,
             checker_texture: None,
             texture_dirty: true,

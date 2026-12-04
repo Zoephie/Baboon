@@ -353,6 +353,7 @@ fn draw_tag_compat_body(ui: &mut Ui, state: &mut TagCompatUiState) -> Option<Tag
     }
 
     let mut request = None;
+    let pair_before = state.pair;
     ui.horizontal(|ui| {
         let current = state.pairs[state.pair].label();
         crate::app::ui_kit::ValueComboBox::from_id_salt("tag_compat_pair")
@@ -384,6 +385,20 @@ fn draw_tag_compat_body(ui: &mut Ui, state: &mut TagCompatUiState) -> Option<Tag
         });
     });
     ui.add_space(6.0);
+
+    // Picking a pair answers the question a focus could not.
+    if state.pair != pair_before {
+        state.unavailable_pair = None;
+    }
+    if let Some((source, target)) = &state.unavailable_pair {
+        ui.label(
+            RichText::new(format!(
+                "There is no compatibility data for {source} to {target}. Pick a pair above to browse another."
+            ))
+            .color(subtle_dark()),
+        );
+        return request;
+    }
 
     state.refresh();
 

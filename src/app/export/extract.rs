@@ -115,10 +115,10 @@ impl Baboon {
         let Some(source_data) = self.model.source() else {
             return;
         };
-        let TagSource::LooseFolder { root, .. } = &source_data.source else {
+        if !matches!(source_data.source, TagSource::LooseFolder { .. }) {
             return;
-        };
-        let root = root.clone();
+        }
+        let source = source_data.source.clone();
         let names = source_data.names.clone();
         let Some(output) = rfd::FileDialog::new()
             .set_title("Dump Folder JSON")
@@ -129,7 +129,7 @@ impl Baboon {
         self.model.status = format!("Dumping JSON for folder {label}");
         let tx = self.tx.clone();
         spawn_export(&tx, &ctx, move || {
-            export_loose_folder_json(&root, &rel_path, &names, &output)
+            export_loose_folder_json(&source, &rel_path, &names, &output)
                 .map_err(|e| e.to_string())
         });
     }
@@ -527,7 +527,8 @@ impl Baboon {
                 progress_ctx.request_repaint();
             };
             // This reads memory-mapped `.ucas` partitions across several
-            // threads; a panic in there ends the job, not the application.
+            // threads; a panic reading one tag is that tag's failure, and one
+            // anywhere else ends the job, not the application.
             let result = dump_shipped_container_tags(&source, &entries, &output, &cancel, &progress)
                 .map_err(|error| error.to_string());
             WorkerMessage::ContainerDumpFinished { stamp, result }
@@ -747,11 +748,7 @@ impl Baboon {
             };
             self.model.status = format!("Loading {}", entry.display_path);
             match read_entry(&source, &entry) {
-                Ok(tag) => {
-                    self.model.kits[self.model.active]
-                        .parsed_tags
-                        .insert(key.to_owned(), TagDocument::clean(tag));
-                }
+                Ok(tag) => self.insert_read_document(self.model.active, key, tag),
                 Err(error) => {
                     self.model.status = format!("Could not load {}: {error:#}", entry.display_path);
                     return;

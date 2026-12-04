@@ -634,7 +634,14 @@ pub(in crate::app) fn byte_to_float(value: u8) -> f32 {
 }
 
 pub(in crate::app) fn format_pc_float(value: f32) -> String {
-    let mut text = format!("{:.7}", value.clamp(0.0, 1.0));
+    format_float_trimmed(value.clamp(0.0, 1.0))
+}
+
+/// `value` to seven places with trailing zeros dropped, unclamped: a color
+/// channel field may hold values outside 0..1, which must show and commit as
+/// they are.
+pub(in crate::app) fn format_float_trimmed(value: f32) -> String {
+    let mut text = format!("{value:.7}");
     while text.contains('.') && text.ends_with('0') {
         text.pop();
     }

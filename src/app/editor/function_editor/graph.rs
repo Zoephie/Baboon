@@ -367,12 +367,11 @@ pub(super) fn draw_foundation_graph_with_preview(
     );
     let rect = egui::Rect::from_min_size(allocated.min, size);
     let response = ui.interact(rect, allocation_response.id, sense);
-    if ui.rect_contains_pointer(rect.intersect(ui.clip_rect())) {
-        let wheel = ui.input_mut(|input| {
-            let wheel = input.smooth_scroll_delta.y;
-            input.smooth_scroll_delta.y = 0.0;
-            wheel
-        });
+    // The shared viewport rule: only a wheel gesture that began on the graph
+    // zooms it. One that started as panel scrolling keeps scrolling the panel
+    // as graphs pass under the cursor, which every function field's inline
+    // preview does while the tag's fields are scrolled.
+    if let Some(wheel) = crate::app::editor::viewport_wheel_zoom(ui, &response) {
         view.zoom_percent = (view.zoom_percent + wheel * 0.2).clamp(50.0, 100.0);
     }
     let viewport = rect.shrink2(FUNCTION_PLOT_INSET);
@@ -424,6 +423,15 @@ pub(super) fn draw_foundation_graph_with_preview(
             None
         };
     let point_selection = (*selected_graph, *selected_point);
+    // Where the context menu was opened, for "Add point". By the frame its
+    // item is clicked, the press is on the menu, not the graph, so the
+    // graph's pointer position is gone by then.
+    let menu_position_id = response.id.with("context_menu_position");
+    if response.secondary_clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        ui.data_mut(|data| data.insert_temp(menu_position_id, pos));
+    }
     if response.secondary_clicked() || (response.clicked() && hovered_segment.is_some()) {
         ui.data_mut(|data| data.insert_temp(segment_id, hovered_segment));
         if let Some((graph, _)) = hovered_segment {
@@ -573,7 +581,9 @@ pub(super) fn draw_foundation_graph_with_preview(
             changed = true;
         }
     }
-    let menu_position = response.interact_pointer_pos().unwrap_or(plot.center());
+    let menu_position = ui
+        .data(|data| data.get_temp::<egui::Pos2>(menu_position_id))
+        .unwrap_or(plot.center());
     context_menu(&response, |ui| {
         let clipboard_id = function_shape_clipboard_id();
         // "Shape": the whole function, input and range included, is copied
@@ -1234,7 +1244,9 @@ mod tests {
                 egui::Area::new(egui::Id::unique("interactive_graph_controls_test"))
                     .fixed_pos(egui::Pos2::ZERO)
                     .show(ctx, |ui| {
+                        crate::app::editor::begin_wheel_gesture(ui.ctx());
                         draw_foundation_graph_with_view(ui, editor, true, &mut 0, &mut 0, view);
+                        crate::app::editor::end_wheel_gesture(ui.ctx());
                     });
             },
         )
@@ -1308,6 +1320,39 @@ mod tests {
             vec![egui::Event::PointerMoved(egui::pos2(600.0, 500.0)), wheel()],
         );
         assert_eq!(view.zoom_percent, zoom);
+    }
+
+    /// A wheel gesture that began as panel scrolling keeps scrolling the
+    /// panel when a graph slides under the cursor: the graph does not zoom
+    /// or swallow it.
+    #[test]
+    fn panel_scrolling_that_reaches_a_graph_is_not_taken_for_zoom() {
+        let ctx = egui::Context::default();
+        let mut editor =
+            TagFunctionEditor::parse(&decode_hex(&constant_function_hex(0.0)).unwrap()).unwrap();
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
+        let mut view = FunctionGraphView::default();
+        let wheel = || egui::Event::MouseWheel { source: egui::MouseWheelSource::Unknown,
+            phase: egui::TouchPhase::Move,
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -100.0),
+            modifiers: egui::Modifiers::NONE,
+        };
+        interactive_graph_frame(&ctx, &mut editor, &mut view, vec![]);
+        interactive_graph_frame(
+            &ctx,
+            &mut editor,
+            &mut view,
+            vec![egui::Event::PointerMoved(egui::pos2(600.0, 500.0)), wheel()],
+        );
+        let zoom = view.zoom_percent;
+        interactive_graph_frame(
+            &ctx,
+            &mut editor,
+            &mut view,
+            vec![egui::Event::PointerMoved(egui::pos2(200.0, 100.0)), wheel()],
+        );
+        assert_eq!(view.zoom_percent, zoom, "the panel's gesture stays the panel's");
     }
 
     #[test]

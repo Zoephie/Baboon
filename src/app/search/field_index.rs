@@ -34,6 +34,20 @@ impl FieldValueIndex {
         self.building = false;
     }
 
+    /// Replace one tag's blob after it was saved: a save bumps no
+    /// generation, so without this the index kept answering with the tag's
+    /// old values for the rest of the session. An empty blob drops the tag.
+    /// Nothing to do while the index is not built.
+    pub(in crate::app) fn refresh_tag(&mut self, key: &str, blob: String) {
+        if !self.ready {
+            return;
+        }
+        self.blobs.retain(|(existing, _)| existing != key);
+        if !blob.is_empty() {
+            self.blobs.push((key.to_owned(), blob));
+        }
+    }
+
     /// Drop the index (called on source reload).
     pub(in crate::app) fn invalidate(&mut self) {
         self.ready = false;
@@ -90,6 +104,18 @@ mod tests {
         index.invalidate();
         assert!(!index.is_ready_for(1));
         assert!(index.query("rifle", 10).is_empty());
+    }
+
+    /// A saved tag answers with its new values, not the ones indexed before.
+    #[test]
+    fn a_refreshed_tag_answers_with_its_new_values() {
+        let mut index = FieldValueIndex::default();
+        index.install(1, vec![("a".to_owned(), "old value".to_owned())]);
+        index.refresh_tag("a", "new value".to_owned());
+        assert!(index.query("old", 10).is_empty());
+        assert_eq!(index.query("new", 10).len(), 1);
+        index.refresh_tag("a", String::new());
+        assert!(index.query("value", 10).is_empty(), "an empty blob drops the tag");
     }
 
     #[test]

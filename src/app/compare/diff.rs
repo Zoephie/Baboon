@@ -56,8 +56,9 @@ fn align_by_identity(
         .collect();
     let matched_b: HashSet<usize> = matched.values().copied().collect();
 
-    // Walked in the edited tag's order, so the diff reads the way the tag now
-    // does, with removals shown at the point they were taken from.
+    // Walked in the base tag's order (`a` is the base), with each added
+    // element placed just before the first base element that now follows it,
+    // and removals shown at the point they were taken from.
     let mut pairs = Vec::new();
     let mut next_b = 0usize;
     for (ai, _) in a.iter().enumerate() {
@@ -70,7 +71,10 @@ fn align_by_identity(
                     next_b += 1;
                 }
                 pairs.push((Some(ai), Some(bi)));
-                next_b = bi + 1;
+                // A reordered element can match an earlier edited index than
+                // the cursor has already passed. Moving the cursor back would
+                // emit the added elements in between a second time.
+                next_b = next_b.max(bi + 1);
             }
             None => pairs.push((Some(ai), None)),
         }
@@ -389,6 +393,53 @@ pub(in crate::app) fn pair_block_elements(
     }
 }
 
+/// The fields of `a` and `b` to compare with each other, then those only `a`
+/// has and those only `b` has.
+///
+/// Two tags of one layout pair by position. When the layouts differ, pairing
+/// by position misaligns everything after the first difference, so fields
+/// pair by name instead, the nth field of a name with the nth of that name.
+fn paired_fields<'x, 'y>(
+    a: &TagStruct<'x>,
+    b: &TagStruct<'y>,
+) -> (Vec<(TagField<'x>, TagField<'y>)>, Vec<TagField<'x>>, Vec<TagField<'y>>) {
+    let same_layout = a.fields_all().map(|field| field.name()).eq(b.fields_all().map(|field| field.name()));
+    if same_layout {
+        return (a.fields_all().zip(b.fields_all()).collect(), Vec::new(), Vec::new());
+    }
+    // (name, occurrence) for each field of `b`, to its field.
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let mut in_b: HashMap<(&str, usize), TagField<'y>> = HashMap::new();
+    for field in b.fields_all() {
+        let occurrence = seen.entry(field.name()).or_default();
+        in_b.insert((field.name(), *occurrence), field);
+        *occurrence += 1;
+    }
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    let mut paired = Vec::new();
+    let mut only_a = Vec::new();
+    for field in a.fields_all() {
+        let occurrence = seen.entry(field.name()).or_default();
+        let key = (field.name(), *occurrence);
+        *occurrence += 1;
+        match in_b.remove(&key) {
+            Some(other) => paired.push((field, other)),
+            None => only_a.push(field),
+        }
+    }
+    // What is left of `b`, in its own order.
+    let mut only_b: Vec<TagField<'y>> = Vec::new();
+    let mut seen: HashMap<&str, usize> = HashMap::new();
+    for field in b.fields_all() {
+        let occurrence = seen.entry(field.name()).or_default();
+        if in_b.contains_key(&(field.name(), *occurrence)) {
+            only_b.push(field);
+        }
+        *occurrence += 1;
+    }
+    (paired, only_a, only_b)
+}
+
 fn diff_structs(
     a: &TagStruct<'_>,
     b: &TagStruct<'_>,
@@ -398,7 +449,23 @@ fn diff_structs(
     out: &mut Vec<TagFieldDiff>,
     limit: usize,
 ) {
-    for (fa, fb) in a.fields_all().zip(b.fields_all()) {
+    let (paired, only_a, only_b) = paired_fields(a, b);
+    // Fields one layout has and the other does not: a struct version bump,
+    // or an older tool's tag against an upgraded one. Said once each, rather
+    // than read against whatever field happens to sit at their position.
+    for (field, in_base) in only_a.iter().map(|f| (f, true)).chain(only_b.iter().map(|f| (f, false))) {
+        if out.len() > limit {
+            return;
+        }
+        let (side, other) = ("in this tag's layout", "not in the other tag's layout");
+        out.push(TagFieldDiff {
+            path: append_field_path(path, field.name()),
+            base_path: in_base.then(|| append_field_path(base_path, field.name())),
+            a: if in_base { side } else { other }.to_owned(),
+            b: if in_base { other } else { side }.to_owned(),
+        });
+    }
+    for (fa, fb) in paired {
         if out.len() > limit {
             return;
         }
@@ -702,6 +769,24 @@ mod tests {
             pairs.iter().all(|(x, y)| x.is_some() && y.is_some()),
             "a pure reorder adds and removes nothing: {pairs:?}"
         );
+    }
+
+    /// A reorder together with an insertion must still list the added element
+    /// once: a later base element matching an earlier edited index may not
+    /// move the cursor back over additions already emitted.
+    #[test]
+    fn a_reorder_with_an_insertion_lists_the_added_element_once() {
+        let a = ids(&["a", "b"]);
+        let b = ids(&["b", "c", "a"]);
+        let pairs = align_by_identity(&a, &b).expect("aligns");
+        let added: Vec<_> = pairs.iter().filter(|p| p.0.is_none()).collect();
+        assert_eq!(added, vec![&(None, Some(1))], "{pairs:?}");
+        let mut matched: Vec<(usize, usize)> = pairs
+            .iter()
+            .filter_map(|(x, y)| Some(((*x)?, (*y)?)))
+            .collect();
+        matched.sort();
+        assert_eq!(matched, vec![(0, 2), (1, 0)]);
     }
 
     /// Identities have to be trustworthy on both sides. Anonymous or repeated

@@ -1605,6 +1605,14 @@ impl AudioState {
         }
     }
 
+    /// Record that `owner`'s preview of `clip` has nothing to show, and why,
+    /// for a request resolved outside the audio layer (a Campaign Evolved
+    /// reference that did not resolve). The player asks again for any clip
+    /// with no preview recorded, so without this it asked every frame.
+    pub(in crate::app) fn fail_preview(&mut self, owner: SoundOwner, clip: String, reason: String) {
+        self.previews.insert(owner, Preview { clip, state: PreviewState::Failed(reason) });
+    }
+
     /// The requesting tab's preview, for its player.
     pub(super) fn preview_for(&self, owner: &SoundOwner) -> Option<&Preview> {
         self.previews.get(owner)
@@ -1716,12 +1724,32 @@ impl AudioState {
                 return;
             }
             SoundAction::Stop => {
-                if let Some(voice) = self.voice.as_mut() {
+                // Only what the requesting tab started: a Stop from one tab
+                // must not stop, rewind or cancel another tab's sound.
+                let mut stopped = false;
+                if self.voice_is_requesters()
+                    && let Some(voice) = self.voice.as_mut()
+                {
                     voice.stop();
+                    stopped = true;
                 }
-                self.wwise_deferred = None; // cancel a play waiting on a load
-                self.play_request += 1; // and a decode still running
-                self.status = Some("stopped".to_owned());
+                // Cancel a play waiting on a load,
+                if self
+                    .wwise_deferred
+                    .as_ref()
+                    .is_some_and(|(_, _, owner, _)| *owner == self.request_owner)
+                {
+                    self.wwise_deferred = None;
+                    stopped = true;
+                }
+                // and a decode still running.
+                if self.decode_owner == self.request_owner {
+                    self.play_request += 1;
+                    stopped = true;
+                }
+                if stopped {
+                    self.status = Some("stopped".to_owned());
+                }
                 return;
             }
             SoundAction::PlayInline {

@@ -137,7 +137,7 @@ mod tests {
         app.run_string_transfer(stamp, &key, false, Some(0), &export).unwrap();
         let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
         let syntax = crate::app::editor::string_list::text_syntax(None, Some(GameId::Halo3));
-        assert!(plan_string_import(&list, Some(0), "unused", &export, &syntax).unwrap().edits.is_empty());
+        assert!(crate::app::export::string_transfer::plan_text_import(&list, &[(0, export.clone())], crate::app::export::string_transfer::ImportMode::Amend, &syntax).unwrap().edits.is_empty());
         let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
         let disk_path = kit.path("ui\\messages.multilingual_unicode_string_list");
         let disk_before = fs::read(&disk_path).unwrap();
@@ -334,7 +334,7 @@ impl Baboon {
         if !self.model.kits[kit].parsed_tags.contains_key(key) {
             let Some(source) = self.model.source() else { return; };
             match read_entry(&source.source, &entry) {
-                Ok(tag) => { self.model.kits[kit].parsed_tags.insert(key.to_owned(), TagDocument::clean(tag)); }
+                Ok(tag) => self.insert_read_document(kit, key, tag),
                 Err(error) => { self.model.status = format!("Could not read strings: {error:#}"); return; }
             }
         }
@@ -402,11 +402,7 @@ impl Baboon {
                 write_file(&paths[0].1, &export_csv(&list, language, &syntax)?)?;
                 1
             } else {
-                let files: Vec<_> = paths.iter().map(|(language, path)| {
-                    export_text(&list, *language, &syntax).map(|text| (path, encode_text(&text)))
-                }).collect::<Result<_, _>>()?;
-                for (path, bytes) in files { write_file(path, &bytes)?; }
-                paths.len()
+                write_text_files(&list, &paths, &syntax)?
             };
             return Ok(format!("Exported {files} strings file(s) to {}", path.display()));
         }
@@ -461,7 +457,9 @@ impl Baboon {
                     .map(|(key, document)| (key.clone(), document.id, document.dirty.revision())).collect()
             } else { Vec::new() };
             let source_session = kit.source_session;
-            self.model.active = index;
+            // Bring the workspace's tab forward with it, as every other
+            // kit-stamped command does.
+            self.focus_kit(index);
             self.submit_terminal_command(command, ctx.clone());
             if !self.kit_tools.terminal.running { return Err(self.model.status.clone()); }
             if import {
@@ -498,7 +496,9 @@ impl Baboon {
             match read_entry(&source.source, entry) {
                 Ok(tag) => {
                     if tag.write_to_bytes().ok() != document.tag.write_to_bytes().ok() {
-                        self.model.kits[index].parsed_tags.insert(key.clone(), TagDocument::clean(tag));
+                        // As any clean document the file changed under: stamped
+                        // anew, its banner cleared, its previews dropped.
+                        self.adopt_rewritten_tag(index, &key, tag);
                         self.views[pending.kit].edit_buffers.retain(|draft, _| !draft.starts_with(&format!("{key}|")));
                         reloaded += 1;
                     }

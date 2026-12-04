@@ -41,6 +41,10 @@ pub(in crate::app) struct MaterialColorPopup {
     string_list_colour: Option<StringListColourWrite>,
     /// Tag key that owns the write_path. Used by draw_color_popup to route the edit.
     tag_key: String,
+    /// Some channel of the colour it opened on lay outside 0..1 and shows
+    /// clamped. OK without picking another colour then writes nothing, or it
+    /// would rewrite those channels as their clamped values.
+    opened_out_of_range: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -84,6 +88,7 @@ pub(in crate::app) struct ColorFieldWrite {
 
 impl MaterialColorPopup {
     pub(in crate::app) fn new(title: &str, red: f32, green: f32, blue: f32, alpha: f32) -> Self {
+        let opened_out_of_range = [red, green, blue, alpha].iter().any(|channel| !(0.0..=1.0).contains(channel));
         let red = red.clamp(0.0, 1.0);
         let green = green.clamp(0.0, 1.0);
         let blue = blue.clamp(0.0, 1.0);
@@ -120,6 +125,7 @@ impl MaterialColorPopup {
             function_draft_color: None,
             string_list_colour: None,
             tag_key: String::new(),
+            opened_out_of_range,
         }
     }
 
@@ -195,6 +201,12 @@ impl MaterialColorPopup {
         self.tag_key = tag_key.into();
         self.create_h2_shader_param_op = Some(op);
         self
+    }
+
+    /// Whether OK returns a colour to an open function editor's draft (and
+    /// not to the tag): such a picker belongs to the editor that opened it.
+    pub(in crate::app) fn writes_function_draft(&self) -> bool {
+        self.function_draft_color.as_ref().is_some_and(|write| write.inline.is_none())
     }
 
     pub(in crate::app) fn with_function_draft_color(
@@ -546,6 +558,15 @@ impl MaterialColorPopup {
         self.channels() != self.original_color
     }
 
+    /// What OK writes: the draft, except for a colour that opened out of
+    /// range and was left as it was, which writes nothing.
+    pub(in crate::app) fn ok_result(&self) -> Option<ColorPopupResult> {
+        if self.opened_out_of_range && !self.picked_another() {
+            return None;
+        }
+        self.draft_result()
+    }
+
     /// Pick `red`, `green` and `blue`, as dragging the picker would.
     #[cfg(test)]
     pub(in crate::app) fn pick_for_test(&mut self, red: f32, green: f32, blue: f32) {
@@ -608,7 +629,7 @@ pub(in crate::app) fn draw_color_popup(
                         close = true;
                     }
                     if editable && icon_text_button(ui, ButtonIcon::Confirm, "OK", true).clicked() {
-                        result = color.draft_result();
+                        result = color.ok_result();
                         close = true;
                     }
                 });
@@ -1852,6 +1873,18 @@ mod tests {
         }
         drop(frame);
         assert!(popup.is_none());
+    }
+
+    /// A colour that opened out of 0..1 and was left alone writes nothing
+    /// on OK, rather than its clamped channels; a picked colour still writes.
+    #[test]
+    fn ok_on_an_untouched_out_of_range_color_writes_nothing() {
+        let mut popup = MaterialColorPopup::new("tint", 2.0, 0.5, 0.0, 1.0).with_write("a tag", "tint");
+        assert!(popup.ok_result().is_none());
+        popup.pick_for_test(0.25, 0.5, 0.0);
+        assert!(popup.ok_result().is_some());
+        assert_eq!(format_float_trimmed(2.5), "2.5");
+        assert_eq!(format_pc_float(2.5), "1");
     }
 
     #[test]

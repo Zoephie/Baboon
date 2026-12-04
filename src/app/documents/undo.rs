@@ -24,7 +24,7 @@ impl Baboon {
             return;
         };
         if self.refuse_while_reloading(&key) { return; }
-        if self.step_linked_replace(false) || self.step_linked_string_rows(false) { return; }
+        if self.step_linked_replace(&key, false) || self.step_linked_string_rows(&key, false) { return; }
         let restored = self.model.kits[self.model.active]
             .parsed_tags
             .get_mut(&key)
@@ -51,7 +51,7 @@ impl Baboon {
             return;
         };
         if self.refuse_while_reloading(&key) { return; }
-        if self.step_linked_replace(true) || self.step_linked_string_rows(true) { return; }
+        if self.step_linked_replace(&key, true) || self.step_linked_string_rows(&key, true) { return; }
         let restored = self.model.kits[self.model.active]
             .parsed_tags
             .get_mut(&key)

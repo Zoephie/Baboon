@@ -807,9 +807,13 @@ fn elements_to_tsv<'a>(
     out
 }
 
-/// Leaf scalar columns of a block element as `(clean name, full stored name)`
+/// Leaf scalar columns of a block element as `(clean name, path segment)`
 /// pairs — the inverse of [`block_to_tsv`]'s header, used by TSV import to map a
 /// pasted column header back to the field path segment to write.
+///
+/// The segment is the resolvable `name#ordinal` the editor itself writes. The
+/// stored name alone resolves to the first sibling of that name, and a name
+/// whose markup reads as path grammar (`[range]`, `#help`) can fail to resolve.
 pub(in crate::app) fn block_leaf_columns(block: &TagBlock<'_>) -> Vec<(String, String)> {
     let Some(first) = block.element(0) else {
         return Vec::new();
@@ -819,7 +823,12 @@ pub(in crate::app) fn block_leaf_columns(block: &TagBlock<'_>) -> Vec<(String, S
         .filter(|field| {
             field.as_block().is_none() && field.as_struct().is_none() && field.value().is_some()
         })
-        .map(|field| (clean_field_name(field.name()), field.name().to_owned()))
+        .map(|field| {
+            (
+                clean_field_name(field.name()),
+                crate::core::document::value::append_field_path_for("", &field),
+            )
+        })
         .collect()
 }
 

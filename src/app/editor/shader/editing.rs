@@ -82,7 +82,45 @@ pub(super) fn reset_op_for_row(row: &ShaderGridRow) -> Option<BlockOp> {
     ) {
         return None;
     }
+    // A sampler field is one setting of the bitmap parameter: deleting the
+    // element would take its bitmap, its other sampler settings and every
+    // transform with it. It resets in place (`sampler_field_reset`).
+    if sampler_field_reset(row).is_some() {
+        return None;
+    }
     shader_parameter_delete_op_from_field_path(&row_edit.path)
+}
+
+/// The sampler fields of a bitmap parameter element, which each row edits on
+/// its own.
+const SAMPLER_FIELDS: [&str; 5] = [
+    "bitmap filter mode",
+    "bitmap address mode",
+    "bitmap address mode x",
+    "bitmap address mode y",
+    "bitmap extern RTT mode",
+];
+
+/// For a sampler row, writing its default option back into that one field.
+fn sampler_field_reset(row: &ShaderGridRow) -> Option<PendingFieldEdit> {
+    if !row.is_overridden {
+        return None;
+    }
+    let edit = row.edit.as_ref()?;
+    let ShaderRowEditKind::Enum(options) = &edit.kind else {
+        return None;
+    };
+    let leaf = edit.path.rsplit('/').next()?;
+    let leaf = leaf.split_once('#').map_or(leaf, |(name, _)| name);
+    if !SAMPLER_FIELDS.contains(&leaf) {
+        return None;
+    }
+    let default = row.default_cell.as_ref()?.text.as_str();
+    let index = options
+        .iter()
+        .position(|option| option == default)
+        .or_else(|| default.parse::<usize>().ok())?;
+    Some(PendingFieldEdit { path: edit.path.clone(), input: index.to_string() })
 }
 
 pub(in crate::app) enum ShaderFunctionReset {
@@ -118,6 +156,9 @@ fn apply_shader_clear(
 pub(in crate::app) fn shader_function_default_edit(
     row: &ShaderGridRow,
 ) -> Option<ShaderFunctionReset> {
+    if let Some(reset) = sampler_field_reset(row) {
+        return Some(ShaderFunctionReset::Field(reset));
+    }
     if let Some(ShaderRowEdit {
         kind: ShaderRowEditKind::CreateFunctionScalar { target },
         ..
@@ -4922,6 +4963,26 @@ mod tests {
         assert_eq!(&out[4..8], &blue);
         // malformed input yields an empty image.
         assert_eq!(downscale_rgba(&[], 4, 2, 2).1, 0);
+    }
+
+    /// Resetting one sampler field writes that field's default; it does not
+    /// delete the bitmap parameter with its bitmap and transforms.
+    #[test]
+    fn resetting_a_sampler_field_writes_its_default_instead_of_deleting_the_parameter() {
+        let mut row = empty_shader_grid_row();
+        row.default_cell = Some(cell("bilinear"));
+        row.is_overridden = true;
+        row.edit = Some(ShaderRowEdit {
+            path: "parameters[2]/bitmap filter mode".to_owned(),
+            current: "0".to_owned(),
+            kind: ShaderRowEditKind::Enum(vec!["trilinear".to_owned(), "point".to_owned(), "bilinear".to_owned()]),
+        });
+        assert!(reset_op_for_row(&row).is_none(), "no delete of parameters[2]");
+        let Some(ShaderFunctionReset::Field(edit)) = shader_function_default_edit(&row) else {
+            panic!("a sampler row resets its own field");
+        };
+        assert_eq!(edit.path, "parameters[2]/bitmap filter mode");
+        assert_eq!(edit.input, "2");
     }
 
     #[test]

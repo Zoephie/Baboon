@@ -13,6 +13,11 @@ pub(in crate::app) struct TagReferencePickerWindow {
     /// Opened over a Material Editor's shader reference: the pick switches
     /// the shader of every render model slot naming it, as typing one does.
     pub(in crate::app) shader_switch: Option<ShaderSwitchTarget>,
+    /// The tag's layout stamp when the picker opened. The field path has
+    /// element indices in it, and the window is not modal: once the tag's
+    /// blocks change shape the path can name another element, so the pick is
+    /// refused rather than written there.
+    pub(in crate::app) opened_at: Option<(u64, u64)>,
 }
 
 /// The render model slots a Material Editor's shader reference writes.
@@ -80,6 +85,7 @@ impl Dialog for TagReferencePickerWindow {
                 kit: self.kit,
                 tag_key: self.state.tag_key.clone(),
                 field_path: self.state.field_path.clone(),
+                opened_at: self.opened_at,
                 input,
             });
             return false;
@@ -323,6 +329,12 @@ impl Dialog for FunctionPopupWindow {
             });
         }
         self.send_draft(cx);
+        if self.popup.is_none() {
+            // The colour picker this editor opened has nowhere to send its
+            // colour now: left open, its pick went to whichever function
+            // editor was open next, another field's or another tag's.
+            cx.send(EditorCommand::CloseFunctionDraftColorPicker);
+        }
         self.popup.is_some()
     }
 }
@@ -354,6 +366,9 @@ pub(in crate::app) enum EditorCommand {
         target: FunctionDraftColorTarget,
         argb: u32,
     },
+    /// Close a colour picker opened for a function editor's draft, as that
+    /// editor closes or another replaces it.
+    CloseFunctionDraftColorPicker,
     /// The color picker a live function popup opened shows `argb` for
     /// `target`, not yet picked (`None`: shows nothing now).
     FunctionDraftColorPreview {
@@ -396,6 +411,8 @@ pub(in crate::app) enum EditorCommand {
         kit: KitId,
         tag_key: String,
         field_path: String,
+        /// The tag's layout stamp when the picker opened, if known.
+        opened_at: Option<(u64, u64)>,
         input: String,
     },
 }
@@ -491,8 +508,19 @@ impl Baboon {
                 kit,
                 tag_key,
                 field_path,
+                opened_at,
                 input,
-            } => self.apply_picked_tag_reference(kit, &tag_key, &field_path, input),
+            } => self.apply_picked_tag_reference(kit, &tag_key, &field_path, opened_at, input),
+            EditorCommand::CloseFunctionDraftColorPicker => {
+                let owned_by_function_editor = self
+                    .dialogs
+                    .get::<ColorPopupWindow>()
+                    .and_then(|window| window.popup.as_ref())
+                    .is_some_and(MaterialColorPopup::writes_function_draft);
+                if owned_by_function_editor {
+                    self.dialogs.close::<ColorPopupWindow>();
+                }
+            }
             EditorCommand::FunctionDraftColorPreview { target, argb } => {
                 if let Some(popup) = self
                     .dialogs
@@ -518,13 +546,26 @@ impl Baboon {
         true
     }
 
-    fn apply_picked_tag_reference(&mut self, kit: KitId, tag_key: &str, field_path: &str, input: String) {
+    fn apply_picked_tag_reference(
+        &mut self,
+        kit: KitId,
+        tag_key: &str,
+        field_path: &str,
+        opened_at: Option<(u64, u64)>,
+        input: String,
+    ) {
         let Some(kit) = self.model.kit_index(kit) else {
             self.model.status = "The tag being edited is no longer open".to_owned();
             return;
         };
-        if !self.model.kits[kit].parsed_tags.contains_key(tag_key) {
+        let Some(doc) = self.model.kits[kit].parsed_tags.get(tag_key) else {
             self.model.status = "The tag being edited is no longer open".to_owned();
+            return;
+        };
+        // As for the color and function popups: an element added or removed
+        // while the picker was open can shift the path onto another element.
+        if opened_at.is_some_and(|stamp| stamp != doc.layout_stamp()) {
+            self.model.status = "Change tag reference: the tag's blocks changed while the picker was open, so nothing was written. Open it again.".to_owned();
             return;
         }
         let ops = DeferredOps {
@@ -544,5 +585,53 @@ impl Baboon {
                 .insert_clean(format!("{tag_key}|{field_path}"), input);
             self.invalidate_tag_caches_in(kit, tag_key);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::loose_fixture::{LooseKit, app};
+
+    /// A colour picker a function editor opened closes with that editor, so
+    /// its pick can never land in the next editor's draft. A picker that
+    /// writes the tag itself stays.
+    #[test]
+    fn a_function_editors_colour_picker_closes_with_it() {
+        let mut app = app();
+        let kit_id = app.model.kits[0].id;
+        let ctx = egui::Context::default();
+        let picker = MaterialColorPopup::new("color", 1.0, 0.5, 0.0, 1.0)
+            .with_function_draft_color(FunctionDraftColorTarget::Logical(0), 0xff);
+        app.dialogs.open(ColorPopupWindow { popup: Some(picker), kit: kit_id, opened_at: None, live: None });
+        app.apply_editor_command(EditorCommand::CloseFunctionDraftColorPicker, &ctx);
+        assert!(app.dialogs.get::<ColorPopupWindow>().is_none());
+
+        let field = MaterialColorPopup::new("tint", 1.0, 0.5, 0.0, 1.0).with_write("a tag", "tint");
+        app.dialogs.open(ColorPopupWindow { popup: Some(field), kit: kit_id, opened_at: None, live: None });
+        app.apply_editor_command(EditorCommand::CloseFunctionDraftColorPicker, &ctx);
+        assert!(app.dialogs.get::<ColorPopupWindow>().is_some(), "a field's picker is not the editor's");
+    }
+
+    /// A pick made after the tag's blocks changed shape is refused: its path
+    /// could now name another element.
+    #[test]
+    fn a_reference_pick_after_the_blocks_changed_is_refused() {
+        let kit = LooseKit::new("picker-stale-layout", "halo3_mcc");
+        kit.write_mcc("crate", "model", |_| {});
+        let mut app = app();
+        kit.install(&mut app);
+        let key = kit.open(&mut app, "crate.model");
+        let kit_id = app.model.kits[0].id;
+        let (id, revision) = app.model.kits[0].parsed_tags[&key].layout_stamp();
+        app.apply_picked_tag_reference(
+            kit_id,
+            &key,
+            "render model",
+            Some((id, revision.wrapping_add(1))),
+            "objects\\crate.render_model".to_owned(),
+        );
+        assert!(app.model.status.contains("blocks changed"), "{}", app.model.status);
+        assert!(!app.model.kits[0].parsed_tags[&key].dirty.is_set(), "nothing was written");
     }
 }

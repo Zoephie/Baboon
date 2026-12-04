@@ -373,7 +373,7 @@ pub(in crate::app) fn draw_field(
     // rows, and container headers scroll just as scalar value rows do.
     let scroll_here = edit.field_nav.is_some()
         && ui
-            .data(|d| d.get_temp::<String>(field_jump_target_id()))
+            .data(|d| d.get_temp::<String>(field_jump_target_id(edit.tag_key)))
             .as_deref()
             == Some(field_path);
     if scroll_here {
@@ -383,9 +383,9 @@ pub(in crate::app) fn draw_field(
         );
         ui.scroll_to_rect(target, Some(egui::Align::Center));
         ui.data_mut(|d| {
-            d.remove::<String>(field_jump_target_id());
-            if d.get_temp::<String>(jump_target_id()).as_deref() == Some(field_path) {
-                d.remove::<String>(jump_target_id());
+            d.remove::<String>(field_jump_target_id(edit.tag_key));
+            if d.get_temp::<String>(jump_target_id(edit.tag_key)).as_deref() == Some(field_path) {
+                d.remove::<String>(jump_target_id(edit.tag_key));
             }
         });
         ui.ctx().request_repaint();
@@ -465,7 +465,7 @@ pub(in crate::app) fn draw_field(
             });
             if scroll_here {
                 ui.scroll_to_rect(framed.response.rect, Some(egui::Align::Center));
-                ui.data_mut(|d| d.remove::<String>(field_jump_target_id()));
+                ui.data_mut(|d| d.remove::<String>(field_jump_target_id(edit.tag_key)));
                 ui.ctx().request_repaint();
             }
         } else {
@@ -678,7 +678,7 @@ pub(super) fn draw_injected_explanation_row(
     }
     let scroll_here = edit.field_nav.is_some()
         && ui
-            .data(|data| data.get_temp::<String>(field_jump_target_id()))
+            .data(|data| data.get_temp::<String>(field_jump_target_id(edit.tag_key)))
             .as_deref()
             == Some(path.as_str());
     if scroll_here {
@@ -688,9 +688,9 @@ pub(super) fn draw_injected_explanation_row(
         );
         ui.scroll_to_rect(target, Some(egui::Align::Center));
         ui.data_mut(|data| {
-            data.remove::<String>(field_jump_target_id());
-            if data.get_temp::<String>(jump_target_id()).as_deref() == Some(path.as_str()) {
-                data.remove::<String>(jump_target_id());
+            data.remove::<String>(field_jump_target_id(edit.tag_key));
+            if data.get_temp::<String>(jump_target_id(edit.tag_key)).as_deref() == Some(path.as_str()) {
+                data.remove::<String>(jump_target_id(edit.tag_key));
             }
         });
         ui.ctx().request_repaint();
@@ -1601,7 +1601,18 @@ pub(in crate::app) fn element_labels(
     type Rules = Option<Arc<blam_tags::element_label::ElementLabels>>;
     static CACHE: OnceLock<Mutex<std::collections::HashMap<(std::path::PathBuf, GameId), Rules>>> =
         OnceLock::new();
-    let (root, game) = (definitions_root?, game?);
+    let game = game?;
+    // A source with no definitions folder of its own (a Campaign Evolved
+    // mount, a monolithic cache) labels by the bundled definitions, as the
+    // group hierarchy does, rather than labelling nothing.
+    let bundled;
+    let root = match definitions_root {
+        Some(root) => root,
+        None => {
+            bundled = crate::core::bundled::locate_definitions_root();
+            bundled.as_path()
+        }
+    };
     let mut cache = CACHE
         .get_or_init(Default::default)
         .lock()
@@ -2011,10 +2022,13 @@ pub(super) fn breadcrumb_for_path(path: &str) -> String {
     blam_tags::TagFieldPath::parse(path).breadcrumb()
 }
 
-/// egui-memory key holding the block path that a pending "jump to parent" should
-/// scroll into view on the next frame.
-pub(in crate::app) fn jump_target_id() -> egui::Id {
-    egui::Id::unique("foundation_jump_to_block")
+/// egui-memory key holding the block path that a pending jump into `tag_key`
+/// should scroll into view on the next frame.
+///
+/// Keyed by the tag, so a pane showing another tag with a block at the same
+/// path neither scrolls to it nor consumes the request meant for this one.
+pub(in crate::app) fn jump_target_id(tag_key: &str) -> egui::Id {
+    egui::Id::unique(("foundation_jump_to_block", tag_key))
 }
 
 /// A parent or index-reference jump belongs to the exact tag pane that initiated it. Matching
@@ -2072,8 +2086,8 @@ fn block_jump_opens_path(target: &str, candidate: &str) -> bool {
 /// egui-memory key holding the exact (indexed) field path that a pending
 /// reference-jump should scroll into view and pulse on the next frame. Consumed
 /// by [`draw_field`] when it draws the matching leaf.
-pub(in crate::app) fn field_jump_target_id() -> egui::Id {
-    egui::Id::unique("foundation_jump_to_field")
+pub(in crate::app) fn field_jump_target_id(tag_key: &str) -> egui::Id {
+    egui::Id::unique(("foundation_jump_to_field", tag_key))
 }
 
 /// Whether the block clipboard can paste into the block/array whose header is
@@ -2159,7 +2173,7 @@ pub(in crate::app) fn draw_foundation_block_control(
         if let Some(path) = data.get_temp::<String>(parent_jump_id) {
             (parent_jump_id, Some(path))
         } else {
-            (jump_target_id(), data.get_temp::<String>(jump_target_id()))
+            (jump_target_id(tag_key), data.get_temp::<String>(jump_target_id(tag_key)))
         }
     });
     if pending_jump
@@ -3481,6 +3495,13 @@ pub(in crate::app) fn draw_foundation_block_index_row(
             // render offscreen destinations, even when selection is unchanged.
             let jump_id = parent_block_jump_id(edit.view_scope, edit.tag_key);
             ui.data_mut(|d| d.insert_temp(jump_id, target_block_path.to_owned()));
+            // The target can sit in an element of an ancestor block other than
+            // the one shown (a squad's initial task in `ai objectives[1]` while
+            // `ai objectives` shows element 0): select those elements too, or
+            // the jump never lands and its request holds the headers open.
+            for (ancestor, index) in crate::app::references::ancestor_block_indices(target_block_path) {
+                set_block_selected_index(ui, edit, &ancestor, index);
+            }
             set_block_selected_index(ui, edit, target_block_path, current as usize);
             ui.ctx().request_repaint();
         }
@@ -3583,6 +3604,28 @@ mod tests {
                     "the following field gets an 8pt gap: blocks={blocks}, open={open}");
             }
         }
+    }
+
+    /// A block jump queued for one tag is taken only by that tag's pane: a
+    /// pane showing another tag with a block at the same path leaves it.
+    #[test]
+    fn a_block_jump_for_another_tag_is_left_for_that_tags_pane() {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| data.insert_temp(jump_target_id("other"), "block_0".to_owned()));
+        let draw = |tag_key: &'static str| {
+            crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                let _ = draw_foundation_block_control(ui, "Block", "0. entry", 0, 1,
+                    None, true, true, "jump", tag_key, "block_0", 0,
+                    true, None, false, PasteGate::Empty, None, |_| "0. entry".to_owned(), |_| {});
+            });
+        };
+        draw("this");
+        assert!(
+            ctx.data(|data| data.get_temp::<String>(jump_target_id("other")).is_some()),
+            "another tag's pane must not consume the jump"
+        );
+        draw("other");
+        assert!(ctx.data(|data| data.get_temp::<String>(jump_target_id("other")).is_none()));
     }
 
     #[test]

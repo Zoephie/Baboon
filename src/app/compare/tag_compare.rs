@@ -354,18 +354,32 @@ pub(in crate::app) enum TagCompareGitUpdate {
     Revision(Result<TagDiffResults, String>),
 }
 
+/// Which of a Compare window's two Git reads a job is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagCompareGitSlot {
+    /// A page of the tag's history.
+    History,
+    /// A comparison: HEAD, or a commit against its parent.
+    Compare,
+}
+
 /// Run a Compare window Git read on a worker. A new job supersedes the one
-/// before it, whose result is then dropped when it lands.
+/// before it in its slot, whose result is then dropped when it lands; a
+/// history page and a comparison do not supersede each other.
 fn run_tag_compare_git(
     cx: &Ctx,
     state: &mut TagDiffState,
+    slot: TagCompareGitSlot,
     job: impl FnOnce() -> TagCompareGitUpdate + Send + 'static,
 ) {
     // Numbered across windows, so a window closed and reopened on another
     // tag cannot take the previous one's result.
     static REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let request = REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    state.git_pending = Some(request);
+    match slot {
+        TagCompareGitSlot::History => state.git_history.pending = Some(request),
+        TagCompareGitSlot::Compare => state.git_pending = Some(request),
+    }
     cx.spawn(
         move || WorkerMessage::TagCompareGit {
             request,
@@ -388,10 +402,13 @@ impl Baboon {
         let Some(state) = self.dialogs.get_mut::<TagDiffState>() else {
             return false;
         };
-        if state.git_pending != Some(request) {
+        if state.git_history.pending == Some(request) {
+            state.git_history.pending = None;
+        } else if state.git_pending == Some(request) {
+            state.git_pending = None;
+        } else {
             return false;
         }
-        state.git_pending = None;
         let update = match update {
             Ok(update) => update,
             Err(error) => {
@@ -580,7 +597,7 @@ impl Dialog for TagDiffState {
             state.git_history.loaded = true;
             if let Some(path) = current_path.clone() {
                 let tags_root = tags_root.to_path_buf();
-                run_tag_compare_git(cx, state, move || TagCompareGitUpdate::History {
+                run_tag_compare_git(cx, state, TagCompareGitSlot::History, move || TagCompareGitUpdate::History {
                     append: false,
                     result: git_tag_history(&tags_root, &path, 0),
                 });
@@ -859,6 +876,10 @@ impl Dialog for TagDiffState {
                                     if changed {
                                         state.results = None;
                                         state.error = None;
+                                        // A comparison still reading was asked
+                                        // for under the old source; landing
+                                        // now it would show under the new one.
+                                        state.git_pending = None;
                                     }
                                 }
                             });
@@ -1128,7 +1149,7 @@ impl Dialog for TagDiffState {
                     if let Some(error) = &state.git_history.error {
                         ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
                     } else if state.git_history.loaded
-                        && state.git_pending.is_none()
+                        && state.git_history.pending.is_none()
                         && state.git_history.commits.is_empty()
                     {
                         ui.label(
@@ -1137,7 +1158,7 @@ impl Dialog for TagDiffState {
                         );
                     }
                 }
-                if state.git_pending.is_some() {
+                if state.git_pending.is_some() || state.git_history.pending.is_some() {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(RichText::new("Reading Git…").color(subtle_dark()));
@@ -1205,12 +1226,17 @@ impl Dialog for TagDiffState {
         }
         if let Some((skip, path)) = older_commits {
             let tags_root = tags_root.to_path_buf();
-            run_tag_compare_git(cx, state, move || TagCompareGitUpdate::History {
+            run_tag_compare_git(cx, state, TagCompareGitSlot::History, move || TagCompareGitUpdate::History {
                 append: true,
                 result: git_tag_history(&tags_root, &path, skip),
             });
         }
         compare |= had_results && selection_changed;
+        // A comparison asked for under the old selection would land under
+        // the new one's labels.
+        if selection_changed {
+            state.git_pending = None;
+        }
         if compare {
             state.results = None;
             // A comparison asked for afresh starts with its entries closed.
@@ -1237,7 +1263,7 @@ impl Dialog for TagDiffState {
                 if let (Some(_), Some(path), Some(group)) = (a, current_path.clone(), group) {
                     let tags_root = tags_root.to_path_buf();
                     let definitions_root = definitions_root.map(Path::to_path_buf);
-                    run_tag_compare_git(cx, state, move || {
+                    run_tag_compare_git(cx, state, TagCompareGitSlot::Compare, move || {
                         TagCompareGitUpdate::Head(
                             git_tag_bytes(&tags_root, &path, "HEAD").and_then(|bytes| {
                                 crate::core::source::read_tag_from_bytes(
@@ -1262,7 +1288,7 @@ impl Dialog for TagDiffState {
                     let tags_root = tags_root.to_path_buf();
                     let definitions_root = definitions_root.map(Path::to_path_buf);
                     let names = cx.model.kits[diff_kit].names.clone();
-                    run_tag_compare_git(cx, state, move || {
+                    run_tag_compare_git(cx, state, TagCompareGitSlot::Compare, move || {
                         TagCompareGitUpdate::Revision(git_revision_comparison(
                             &tags_root,
                             &path,
@@ -1535,6 +1561,45 @@ mod tests {
         let state = app.dialogs.get::<TagDiffState>().unwrap();
         assert_eq!(state.git_history.commits[0].subject, "new");
         assert_eq!(state.git_pending, None);
+    }
+
+    /// A history page and a comparison wait in slots of their own: a page
+    /// that lands while a comparison is reading is still shown, and the
+    /// comparison is still awaited.
+    #[test]
+    fn a_history_page_and_a_comparison_do_not_supersede_each_other() {
+        let mut app = Baboon::for_test();
+        app.dialogs.open(TagDiffState {
+            kit: app.model.kits[0].id,
+            a_key: "file:a.weapon".to_owned(),
+            source: TagCompareSource::GitHistory,
+            b_kit: None,
+            b_key: None,
+            b_path: None,
+            comparison_kit_root: None,
+            git_history: GitHistoryState { pending: Some(3), ..GitHistoryState::default() },
+            error: None,
+            view: DiffViewState::default(),
+            results: None,
+            git_pending: Some(4),
+        });
+        app.handle_tag_compare_git(3, Ok(TagCompareGitUpdate::History {
+            append: true,
+            result: Ok((
+                vec![GitHistoryCommit {
+                    hash: "older".to_owned(),
+                    short_hash: "older".to_owned(),
+                    date: String::new(),
+                    author: String::new(),
+                    subject: "older".to_owned(),
+                }],
+                false,
+            )),
+        }));
+        let state = app.dialogs.get::<TagDiffState>().unwrap();
+        assert_eq!(state.git_history.commits.len(), 1, "the page was not dropped");
+        assert_eq!(state.git_history.pending, None);
+        assert_eq!(state.git_pending, Some(4), "the comparison is still awaited");
     }
 
     #[test]

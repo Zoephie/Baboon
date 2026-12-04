@@ -379,6 +379,30 @@ const BITMAP_FLAG_FILTER: i16 = 0x01;
 const BITMAP_FLAG_ADDRESS: i16 = 0x02;
 const BITMAP_FLAG_ADDRESS_X: i16 = 0x04;
 const BITMAP_FLAG_ADDRESS_Y: i16 = 0x08;
+/// The bit of `bitmap flags` that lets the parameter's own extern mode
+/// apply (blam-tags `render_method::bake`, bit 4). Without it the field is
+/// written and ignored.
+const BITMAP_FLAG_EXTERN: i16 = 0x10;
+
+/// The "extern mode" menu item of the bitmap parameter at `pidx`, whose
+/// `bitmap flags` hold `current_flags`. Turning it on or off sets or clears
+/// the flag together with the field, as the sampler overrides do.
+fn extern_mode_item(edit_prefix: &str, pidx: usize, current_flags: i16, enabled: bool) -> ShaderContextItem {
+    let flag_path = append_field_path(edit_prefix, &format!("parameters[{pidx}]/bitmap flags"));
+    let field_path = append_field_path(edit_prefix, &format!("parameters[{pidx}]/bitmap extern RTT mode"));
+    let edits = |flags: i16, mode: &str| {
+        ShaderContextAction::FieldEdits(vec![
+            PendingFieldEdit { path: flag_path.clone(), input: flags.to_string() },
+            PendingFieldEdit { path: field_path.clone(), input: mode.to_owned() },
+        ])
+    };
+    ShaderContextItem {
+        label: "extern mode".to_owned(),
+        disable: enabled.then(|| edits(current_flags & !BITMAP_FLAG_EXTERN, "0")),
+        confirm_disable: true,
+        action: edits(current_flags | BITMAP_FLAG_EXTERN, "1"),
+    }
+}
 
 pub(in crate::app) struct BitmapSamplerOverride {
     menu_label: &'static str,
@@ -597,23 +621,9 @@ pub(in crate::app) fn shader_bitmap_row(
         }
         {
             if let Some(pidx) = param_index {
-                let field_path = append_field_path(
-                    edit_prefix,
-                    &format!("parameters[{pidx}]/bitmap extern RTT mode"),
-                );
-                items.push(ShaderContextItem {
-                    label: "extern mode".to_owned(),
-                    disable: instance.and_then(|inst| inst.bitmap_extern_mode).map(|_| {
-                        ShaderContextAction::FieldEdits(vec![PendingFieldEdit {
-                            path: field_path.clone(), input: "0".to_owned(),
-                        }])
-                    }),
-                    confirm_disable: true,
-                    action: ShaderContextAction::FieldEdits(vec![PendingFieldEdit {
-                        path: field_path,
-                        input: "1".to_owned(),
-                    }]),
-                });
+                let enabled = instance.is_some_and(|inst| inst.bitmap_extern_mode.is_some())
+                    || current_flags & BITMAP_FLAG_EXTERN != 0;
+                items.push(extern_mode_item(edit_prefix, pidx, current_flags, enabled));
             } else {
                 items.push(ShaderContextItem {
                     label: "extern mode".to_owned(),
@@ -627,6 +637,10 @@ pub(in crate::app) fn shader_bitmap_row(
                             ShaderParamInitialField {
                                 field: "bitmap".to_owned(),
                                 input: bitmap_input.clone(),
+                            },
+                            ShaderParamInitialField {
+                                field: "bitmap flags".to_owned(),
+                                input: BITMAP_FLAG_EXTERN.to_string(),
                             },
                             ShaderParamInitialField {
                                 field: "bitmap extern RTT mode".to_owned(),
@@ -1798,10 +1812,11 @@ pub(in crate::app) fn shader_function_grid_text(function: &TagFunction) -> Strin
             format_shader_float(compact.exponent),
             function_sample_summary(function)
         ),
+        // `raw` is the unparsed compact alone, without the header.
         FunctionKind::Unsupported { header, raw } => format!(
             "{:?}: {} bytes",
             header.function_type,
-            raw.len().saturating_sub(32)
+            raw.len()
         ),
     }
 }
@@ -1833,6 +1848,30 @@ pub(in crate::app) fn function_points_summary(points: &[(f32, f32); 4]) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The extern mode only applies with its `bitmap flags` bit: turning it
+    /// on sets the bit with the field, and turning it off clears both, other
+    /// bits kept.
+    #[test]
+    fn extern_mode_sets_and_clears_its_flag_with_the_field() {
+        let inputs = |action: &ShaderContextAction| match action {
+            ShaderContextAction::FieldEdits(edits) => {
+                edits.iter().map(|edit| (edit.path.clone(), edit.input.clone())).collect::<Vec<_>>()
+            }
+            _ => panic!("field edits"),
+        };
+        let off = extern_mode_item("", 2, 0x03, false);
+        assert!(off.disable.is_none());
+        assert_eq!(inputs(&off.action), vec![
+            ("parameters[2]/bitmap flags".to_owned(), "19".to_owned()),
+            ("parameters[2]/bitmap extern RTT mode".to_owned(), "1".to_owned()),
+        ]);
+        let on = extern_mode_item("", 2, 0x13, true);
+        assert_eq!(inputs(on.disable.as_ref().unwrap()), vec![
+            ("parameters[2]/bitmap flags".to_owned(), "3".to_owned()),
+            ("parameters[2]/bitmap extern RTT mode".to_owned(), "0".to_owned()),
+        ]);
+    }
     use crate::app::editor::{
         constant_color_function_hex, extract_constant_color, shader_function_grid_text,
     };

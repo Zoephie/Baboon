@@ -308,18 +308,14 @@ impl Baboon {
                     self.model.status = "Could not close while unsaved workspace data remains".to_owned();
                     return;
                 }
-                if let Some(session) = self.current_session_state() {
-                    // A session file that will not save (an unwritable prefs
-                    // folder, a full disk) is not worth keeping the app open
-                    // for: returning here made every later close take the same
-                    // path, and the window could only be killed. The next launch
-                    // starts without the session; the user's tags are already
-                    // resolved by now.
-                    if let Err(error) = save_last_session(&session) {
-                        eprintln!("Closing without saving the session: {error}");
-                    }
-                } else {
-                    clear_last_session();
+                // A session file that will not save (an unwritable prefs
+                // folder, a full disk) is not worth keeping the app open
+                // for: returning here made every later close take the same
+                // path, and the window could only be killed. The next launch
+                // starts without the session; the user's tags are already
+                // resolved by now.
+                if let Err(error) = self.write_session_for_exit() {
+                    eprintln!("Closing without saving the session: {error}");
                 }
                 self.documents.allow_app_close_once = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1644,6 +1640,26 @@ mod tests {
         assert!(outside.is_file());
         assert!(app.model.status.contains("outside the loaded tags folder"), "{}", app.model.status);
         assert!(tab_open(&app, &key) && is_dirty(&app, &key));
+    }
+
+    /// Closing while a kit is still loading keeps the session file: that
+    /// kit has nothing to record yet, and the file still describes it.
+    #[test]
+    fn closing_while_a_kit_loads_keeps_the_session_file() {
+        let _session = crate::app::loose_fixture::session_file_lock();
+        let mut app = Baboon::for_test();
+        app.model.kits[0].requested_path = Some(std::path::PathBuf::from("still-loading"));
+        assert!(app.any_kit_still_loading());
+        let path = crate::app::shell::session::last_session_path();
+        let _ = std::fs::remove_file(&path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, b"{\"kits\":[]}").unwrap();
+        app.execute_close_action(PendingCloseAction::CloseApp, &egui::Context::default());
+        let kept = path.exists();
+        let _ = std::fs::remove_file(&path);
+        assert!(kept, "the previous session was deleted");
     }
 
     /// A session file that will not save does not keep the app open: every

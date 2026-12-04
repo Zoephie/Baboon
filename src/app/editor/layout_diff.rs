@@ -264,8 +264,10 @@ pub(in crate::app) fn layout_notice_text(diff: &LayoutDiff) -> String {
     }
 }
 
-fn open_id(tag_key: &str) -> egui::Id {
-    egui::Id::unique(("layout_diff_window", tag_key))
+/// Whether the window is open, per kit and tag: a tag key is only unique
+/// within its kit, and the same key open in two kits is two tags.
+fn open_id(kit: crate::app::KitId, tag_key: &str) -> egui::Id {
+    egui::Id::unique(("layout_diff_window", kit, tag_key))
 }
 
 /// Draw the notice as a warning badge over the bottom right of the header's
@@ -275,13 +277,16 @@ fn open_id(tag_key: &str) -> egui::Id {
 pub(in crate::app) fn draw_layout_badge(
     ui: &mut Ui,
     icon_rect: egui::Rect,
+    kit: crate::app::KitId,
     tag_key: &str,
     diff: &LayoutDiff,
     game: GameId,
 ) {
     let size = 16.0;
     let rect = egui::Rect::from_min_size(icon_rect.right_bottom() - Vec2::splat(size - 2.0), Vec2::splat(size));
-    let response = ui.interact(rect, open_id(tag_key).with("badge"), Sense::click());
+    // The badge's own id is the pane's: the same tag open in two panes draws
+    // two badges, which must not share one.
+    let response = ui.interact(rect, ui.scope_id().with(("layout_diff_badge", tag_key)), Sense::click());
     let fill = if response.hovered() {
         read_only_badge().gamma_multiply(1.25)
     } else {
@@ -315,24 +320,33 @@ pub(in crate::app) fn draw_layout_badge(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if response.clicked() {
-        ui.data_mut(|data| data.insert_temp(open_id(tag_key), true));
+        ui.data_mut(|data| data.insert_temp(open_id(kit, tag_key), true));
     }
 }
 
 /// The window, while it's open for `tag_key`.
 pub(in crate::app) fn draw_layout_diff_window(
     ctx: &egui::Context,
+    kit: crate::app::KitId,
     tag_key: &str,
     title: &str,
     report: &LayoutReport,
     game: GameId,
     preview: &FieldPreview<'_>,
 ) {
-    let id = open_id(tag_key);
+    let id = open_id(kit, tag_key);
     let mut open = ctx.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
     if !open {
         return;
     }
+    // Each pane showing the tag asks for the window; it is one window, drawn
+    // by the first of them each pass, or egui would see its id twice.
+    let pass = ctx.cumulative_pass_nr();
+    let drawn_id = id.with("drawn_pass");
+    if ctx.data(|data| data.get_temp::<u64>(drawn_id)) == Some(pass) {
+        return;
+    }
+    ctx.data_mut(|data| data.insert_temp(drawn_id, pass));
     egui::Window::new(format!("Layout differences: {title}"))
         .id(id.with("window"))
         .default_size([640.0, 520.0])

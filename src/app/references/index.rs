@@ -12,7 +12,12 @@ impl Baboon {
         index: ReverseDependencyIndex,
         missing: usize,
     ) -> bool {
-        let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
+        // A stale build (the source reloaded while it ran) owns none of the
+        // kit's build state: the reload reset it, and a newer build may now be
+        // running with its own flags and its own record of edits made during
+        // it. Clearing those here would drop the newer build's edits from the
+        // index it saves.
+        let Some(kit_index) = self.model.resolve_stamp(stamp) else {
             return true;
         };
         // The build is over whether or not its result is still wanted.
@@ -26,9 +31,6 @@ impl Baboon {
                 .references_changed_during_build,
         );
         self.dialogs.close::<IndexingNotice>();
-        if self.model.resolve_stamp(stamp).is_none() {
-            return true;
-        }
         // The build read every tag before it started returning; a tag saved,
         // refreshed, created or deleted since then was read as it was. Those
         // changes are laid over the result, or replacing the index (and the
@@ -61,8 +63,8 @@ impl Baboon {
             source.reverse_dependencies = Some(index);
             self.model.status = if missing > 0 {
                 format!(
-                    "Reference index built without {missing} tag(s): a reader crashed on them. \
-                     Rebuild it to try again."
+                    "Reference index built without {missing} tag(s): they could not be read. \
+                     Tags referenced only by them may show as unreferenced. Rebuild it to try again."
                 )
             } else if paired_entry_index_build {
                 format!("Tag and reference indexes complete: {n} tags")
@@ -388,6 +390,41 @@ mod tests {
         app.handle_reverse_dependencies_built(stamp, ReverseDependencyIndex::default(), 3);
 
         assert!(app.model.status.contains("without 3 tag"), "{}", app.model.status);
+    }
+
+    /// A build from before a reload must not touch the newer build's state:
+    /// its running flag and the edits recorded while it runs.
+    #[test]
+    fn a_stale_reference_build_leaves_the_newer_builds_state_alone() {
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(LoadedSourceData {
+            label: "test".to_owned(),
+            source: TagSource::SingleFile {
+                path: PathBuf::from("a.model"),
+            },
+            names: TagNameIndex::default(),
+            game: None,
+            entries: Vec::new().into(),
+            tree: TagTree::default(),
+            group_tree: TagTree::default(),
+            all_entries: Vec::new(),
+            reverse_dependencies: None,
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: false,
+            chosen_kit_layout: None,
+        });
+        let stale = app.model.kit_stamp();
+        app.model.kits[0].generation += 1;
+        let jobs = &mut app.model.kits[0].index_jobs;
+        jobs.building_references = true;
+        jobs.references_changed_during_build.insert("file:saved.model".to_owned(), None);
+
+        app.handle_reverse_dependencies_built(stale, ReverseDependencyIndex::default(), 0);
+
+        let jobs = &app.model.kits[0].index_jobs;
+        assert!(jobs.building_references, "the newer build is still running");
+        assert!(jobs.references_changed_during_build.contains_key("file:saved.model"));
     }
 
     #[test]

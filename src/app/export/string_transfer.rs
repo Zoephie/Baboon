@@ -281,6 +281,17 @@ pub(in crate::app) fn transfer_paths(list: &StringList, language: Option<usize>,
     Ok(paths)
 }
 
+/// Write one strings text file per `(language, path)`. Every language is
+/// rendered before the first file is written, so a string that cannot be
+/// represented leaves no partial set behind.
+pub(in crate::app) fn write_text_files(list: &StringList, paths: &[(usize, PathBuf)], syntax: &TextSyntax) -> Result<usize, String> {
+    let files: Vec<_> = paths.iter().map(|(language, path)| {
+        string_lists::export_text(list, *language, syntax).map(|text| (path, string_lists::encode_text(&text)))
+    }).collect::<Result<_, _>>()?;
+    for (path, bytes) in &files { write_file(path, bytes)?; }
+    Ok(files.len())
+}
+
 pub(in crate::app) fn transfer_import_plan(list: &StringList, paths: &[(usize, PathBuf)], options: StringTransferOptions, syntax: &TextSyntax) -> Result<StringImportPlan, String> {
     let mode = options.mode.ok_or("Choose Amend or Replace before importing")?;
     match options.format {

@@ -404,6 +404,16 @@ fn transport_from_another_tab_does_not_move_this_tab_s_sound() {
     });
     audio.process(None, &ctx);
     assert_eq!(audio.playback(Some(&a)).unwrap().position, 0.5);
+
+    // A Stop from the other tab neither stops nor rewinds this tab's sound.
+    audio.pending.push_back(SoundRequest {
+        owner: Some(b.clone()),
+        clip: None,
+        preview: false,
+        action: SoundAction::Stop,
+    });
+    audio.process(None, &ctx);
+    assert_eq!(audio.playback(Some(&a)).unwrap().position, 0.5);
 }
 
 /// cpal's Windows backend keeps one device enumerator for the whole process,

@@ -1433,7 +1433,7 @@ impl Baboon {
         self.search.pending_find_jump = None;
         self.navigate_to_field(ctx, &hit.tag_key, &hit.field_path);
         if hit.kind != FindTargetKind::Value {
-            ctx.data_mut(|data| data.insert_temp(jump_target_id(), hit.field_path));
+            ctx.data_mut(|data| data.insert_temp(jump_target_id(&hit.tag_key), hit.field_path));
         }
     }
 }
@@ -1475,6 +1475,28 @@ mod tests {
         app.search.find.close();
         app.apply_worker_message(WorkerMessage::FindAllProgress { stamp, request_id, processed: 3, total: 3 }, &ctx);
         assert_eq!(app.model.status, "Find: 1 match; 2 tags could not be read", "late progress cannot overwrite status after Find closes");
+    }
+
+    /// An All Tags result that lands after a switch to another kit is not
+    /// shown, but it ends the search it answered: Find stayed "in progress"
+    /// and, back on the first kit, never searched again.
+    #[test]
+    fn a_search_answered_for_another_kit_still_ends() {
+        let mut app = Baboon::for_test();
+        let ctx = egui::Context::default();
+        app.open_find();
+        app.search.find.within = FindWithin::AllTags;
+        app.search.find.query = "needle".into();
+        app.search.find.all_requested = true;
+        app.search.find.searching = true;
+        app.search.find.all_signature = Some("kit a".into());
+        let mut stamp = app.model.kit_stamp();
+        stamp.generation = stamp.generation.wrapping_add(1);
+        let request_id = app.search.find.all_request_id;
+        app.apply_worker_message(WorkerMessage::FindAllFinished { stamp, request_id, unreadable: 0,
+            occurrences: Vec::new() }, &ctx);
+        assert!(!app.search.find.searching);
+        assert_eq!(app.search.find.all_signature, None, "the next refresh searches again");
     }
 
     /// Two kits of the same shape are still two kits. Find's "All Tags"

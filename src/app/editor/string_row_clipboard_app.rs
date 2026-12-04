@@ -189,13 +189,15 @@ impl Baboon {
     /// Return true when a linked step handled (or deliberately blocked) undo.
     /// A closed/reloaded peer dissolves the link; the surviving local history
     /// remains a normal undo/redo history, as requested.
-    pub(in crate::app) fn step_linked_string_rows(&mut self, redo: bool) -> bool {
+    /// `key` is the document Undo or Redo resolved (a claiming window's tag
+    /// before the selected tab), so a linked move only steps when it is the
+    /// tag the user is stepping.
+    pub(in crate::app) fn step_linked_string_rows(&mut self, key: &str, redo: bool) -> bool {
         let index = self.model.active;
-        let Some(key) = self.model.kits[index].selected_key.as_ref() else { return false; };
         let Some(doc) = self.model.kits[index].parsed_tags.get(key) else { return false; };
         let stack = if redo { doc.journal.stacks().1 } else { doc.journal.stacks().0 };
         let Some(step) = stack.last().map(|step| step.id) else { return false; };
-        let address = RowDocument { kit: self.model.kits[index].id, key: key.clone(), id: doc.id };
+        let address = RowDocument { kit: self.model.kits[index].id, key: key.to_owned(), id: doc.id };
         let Some(link_index) = self.editor.string_row_links.iter().position(|link| link.redo == redo && (0..2).any(|i| link.documents[i] == address && link.steps[i] == step)) else { return false; };
         let link = self.editor.string_row_links[link_index].clone();
         let Some(indices) = link.documents.iter().map(|doc| doc.resolve(&self.model)).collect::<Option<Vec<_>>>() else {
@@ -389,6 +391,24 @@ mod tests {
         app.undo_current_tag();
         assert_eq!(list(&app, &a), before_a);
         assert_eq!(list(&app, &b), before_b);
+    }
+
+    /// Undo steps the document a window claims. A linked move on the selected
+    /// tab is not that document's history and must stay put.
+    #[test]
+    fn undo_with_a_claimed_document_leaves_the_selected_tabs_linked_move_alone() {
+        let (mut app, _kit, ctx, a, b) = fixture();
+        copy(&mut app, &ctx, &a, &[0], true);
+        paste(&mut app, &ctx, &b, &[0], PasteMode::Above);
+        app.apply_doc_ops(0, &b, "Later edit", DeferredOps { string_list_ops: vec![crate::core::document::ops::StringListOp {
+            game: Some(GameId::Halo3), edit: StringListEdit::SetText { index: 0, language: 0, text: "Later".to_owned() }
+        }], ..Default::default() }, UndoStep::Own);
+        app.model.kits[0].selected_key = Some(a.clone());
+        let kit_id = app.model.kits[0].id;
+        crate::app::documents::claim_history_target(&app.egui_ctx, kit_id, &b);
+        app.undo_current_tag();
+        assert_eq!(list(&app, &a).entries.len(), 2, "the selected tab's linked move stays");
+        assert_ne!(list(&app, &b).entries[0].texts[0].as_deref(), Some("Later"), "the claimed tag stepped back");
     }
 
     #[test]

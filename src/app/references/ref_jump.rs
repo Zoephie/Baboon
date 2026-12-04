@@ -78,7 +78,9 @@ impl Baboon {
         });
         self.references.pending_ref_jump = None;
         match hit {
-            Some(reference) => self.navigate_to_field(ctx, &jump.tag_key, &reference.field_path),
+            // The jump lands in the kit it was queued from, which need not be
+            // the active one by the time the referrer has loaded.
+            Some(reference) => self.navigate_to_field_in(ctx, jump.kit, &jump.tag_key, &reference.field_path),
             None => {
                 self.model.status = format!(
                     "Could not locate the referencing field in {}",
@@ -113,9 +115,9 @@ impl Baboon {
     ) {
         // Scroll the exact leaf field into view next frame, plus the enclosing
         // block header as a fallback for non-value leaves.
-        ctx.data_mut(|data| data.insert_temp(field_jump_target_id(), field_path.to_owned()));
+        ctx.data_mut(|data| data.insert_temp(field_jump_target_id(tag_key), field_path.to_owned()));
         if let Some(block) = parent_block_path(field_path) {
-            ctx.data_mut(|data| data.insert_temp(jump_target_id(), block));
+            ctx.data_mut(|data| data.insert_temp(jump_target_id(tag_key), block));
         }
         self.references.field_nav = Some(FieldNav {
             kit,

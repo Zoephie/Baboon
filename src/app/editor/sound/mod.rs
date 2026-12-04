@@ -783,6 +783,7 @@ pub(super) fn draw_sound_language_picker(
         // "default".
         let before = current;
         let label = shown.map_or("default", |choice| choice.label.as_str()).to_owned();
+        let mut picked = false;
         ui.push_id("sound_language", |ui| {
             fixed_width_icon_text_dropdown_button(ui, ButtonIcon::Localization, &label, 120.0, |ui| {
                 for choice in languages {
@@ -792,6 +793,7 @@ pub(super) fn draw_sound_language_picker(
                         })
                         .inner;
                     if response.clicked() {
+                        picked = true;
                         ui.close();
                     }
                     if let Some(reason) = &choice.unavailable_reason {
@@ -806,11 +808,33 @@ pub(super) fn draw_sound_language_picker(
                 languages.iter().filter(|choice| choice.available).count(),
                 languages.len()
             ));
-        if selected != before {
+        let commit = if picked {
+            selected != before
+        } else {
+            fallback_language_differs(before.as_deref(), selected.as_deref())
+        };
+        if commit {
             edit.sound_play_request
                 .push_back(super::audio::SoundAction::SetLanguage(selected));
         }
     }
+}
+
+/// Whether the picker's fallback names a different language from the shared
+/// choice, so that it has to be committed.
+///
+/// Two panes drawn together (a Halo 2 sound beside a Halo 3 one in a split
+/// view) spell English differently: Halo 2 stores it as `None`, FMOD as
+/// `"english"`. Compared as written, each pane re-committed its own spelling
+/// every frame, and every commit reset the audio banks. Letter case is ignored
+/// for the same reason. A language the user picks is committed as picked.
+fn fallback_language_differs(before: Option<&str>, fallback: Option<&str>) -> bool {
+    let key = |value: Option<&str>| {
+        value
+            .map(str::to_ascii_lowercase)
+            .filter(|language| language != "english")
+    };
+    key(before) != key(fallback)
 }
 
 /// A status line that reports a failure, which [`draw_sound_errors`] shows on
@@ -3093,6 +3117,17 @@ pub(in crate::app) fn draw_material_effects_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// English spelled as `None` by one game and `"english"` by another, or
+    /// in another letter case, is the same language: no pane re-commits it.
+    #[test]
+    fn english_spelled_two_ways_is_not_recommitted_as_a_fallback() {
+        assert!(!fallback_language_differs(None, Some("english")));
+        assert!(!fallback_language_differs(Some("english"), None));
+        assert!(!fallback_language_differs(Some("English"), Some("english")));
+        assert!(fallback_language_differs(Some("french"), None));
+        assert!(fallback_language_differs(None, Some("german")));
+    }
 
     /// The installed-language list is a per-second question, not a per-frame one,
     /// and both callers read the same cached answer (WP07c-02).

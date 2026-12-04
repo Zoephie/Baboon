@@ -191,7 +191,10 @@ impl Baboon {
             }
             ExportCommand::SaveStringTransferTags { stamp, key, all } => {
                 if let Some(index) = self.model.resolve_stamp(stamp) {
-                    self.model.active = index;
+                    // The window is modeless, so its workspace may be behind
+                    // another tab; focus it whole, or the next Ctrl+S lands
+                    // in a game the user is not looking at.
+                    self.focus_kit(index);
                     let keys = if all { self.model.kits[index].parsed_tags.iter().filter(|(_, doc)| doc.dirty.is_set()).map(|(key, _)| key.clone()).collect() } else { vec![key] };
                     for key in keys {
                         if let Err(error) = self.save_tag_by_key(&key) { self.model.status = error; break; }

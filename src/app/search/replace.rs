@@ -59,7 +59,14 @@ fn field_requires_expert(tag: &TagFile, docs: Option<&DefDocs>, path: &str) -> R
         address.index = None;
         let field = node.field_path(&address.to_string()).ok_or("A matching field no longer exists. Run Find again.")?;
         let plan = plans.plan(&node);
-        let field_plan = plan.fields.get(field.ordinal()).ok_or("The matching field definition changed. Run Find again.")?;
+        // The plan has one entry per visible field (`fields()` skips pads and
+        // explanations), while `ordinal()` counts every field. Index the plan
+        // by the field's position among the visible ones, or a struct with
+        // padding reads another field's flags or runs off the end.
+        let visible = node.fields().position(|candidate| candidate.ordinal() == field.ordinal());
+        let field_plan = visible
+            .and_then(|visible| plan.fields.get(visible))
+            .ok_or("The matching field definition changed. Run Find again.")?;
         hidden |= field_plan.hidden;
         if index + 1 == path.segments.len() { return Ok(hidden || field_plan.read_only); }
         node = if let Some(index) = segment.index {
@@ -777,11 +784,8 @@ impl Baboon {
 
     /// All peers must have this action at the top. Stage every restored tag
     /// before moving any journal, so a failed undo cannot partially apply.
-    pub(in crate::app) fn step_linked_replace(&mut self, redo: bool) -> bool {
+    pub(in crate::app) fn step_linked_replace(&mut self, key: &str, redo: bool) -> bool {
         let kit = &self.model.kits[self.model.active];
-        let Some(key) = &kit.selected_key else {
-            return false;
-        };
         let Some(doc) = kit.parsed_tags.get(key) else {
             return false;
         };
@@ -909,6 +913,23 @@ impl Baboon {
 mod tests {
     use super::*;
     use crate::app::loose_fixture::LooseKit;
+
+    /// A struct with padding before a field must still find that field's
+    /// plan: the plan lists visible fields, the ordinal counts them all.
+    #[test]
+    fn the_expert_gate_finds_every_visible_field_past_padding() {
+        let tag = TagFile::new(crate::app::loose_fixture::definition("halo3_mcc", "weapon")).unwrap();
+        let root = tag.root();
+        let visible: Vec<_> = root.fields().collect();
+        assert!(
+            root.fields_all().count() > visible.len(),
+            "the weapon root needs padding for this test to mean anything"
+        );
+        for field in visible {
+            let path = crate::core::document::value::append_field_path_for("", &field);
+            assert!(field_requires_expert(&tag, None, &path).is_ok(), "{path}");
+        }
+    }
 
     fn halo2_keywords_fixture() -> (Baboon, LooseKit, egui::Context, String) {
             let fixture = LooseKit::new("h2-keyword-repro", "halo2_mcc");

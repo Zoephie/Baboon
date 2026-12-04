@@ -93,13 +93,13 @@ fn body_documentation(
     }
     mark_find_render_cell(ui, edit.tag_key, &doc_path);
     if ui
-        .data(|data| data.get_temp::<String>(field_jump_target_id()))
+        .data(|data| data.get_temp::<String>(field_jump_target_id(edit.tag_key)))
         .as_deref()
         == Some(doc_path.as_str())
     {
         ui.scroll_to_cursor(Some(egui::Align::Center));
         ui.data_mut(|data| {
-            data.remove::<String>(field_jump_target_id());
+            data.remove::<String>(field_jump_target_id(edit.tag_key));
         });
     }
     Frame::NONE

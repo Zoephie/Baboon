@@ -106,7 +106,7 @@ impl Baboon {
         if let Some(block_path) = find_filter_block_jump {
             // The pane's own workspace: side by side, it need not be active.
             self.navigate_to_field_in(ctx, kit, &key, &block_path);
-            ctx.data_mut(|data| data.insert_temp(jump_target_id(), block_path));
+            ctx.data_mut(|data| data.insert_temp(jump_target_id(&key), block_path));
             changed = true;
         }
         // Model preview work starts only after the pane has drawn its shell,
@@ -247,7 +247,7 @@ pub(in crate::app) fn draw_tag_body(
                 expert_mode: cx.model.prefs.expert_mode,
                 game,
             };
-            draw_layout_diff_window(ctx, &key, &title, &report, game, &preview);
+            draw_layout_diff_window(ctx, kit.id, &key, &title, &report, game, &preview);
         }
     }
 
@@ -387,7 +387,7 @@ pub(in crate::app) fn draw_tag_body(
     // takes the target; the glow that follows (2.5 s, renewed by each Find
     // keystroke) is drawn where the field already is.
     let navigating = (field_nav.is_some_and(|nav| nav.kit == kit_id && nav.tag_key == key)
-        && ui.ctx().data(|data| data.get_temp::<String>(field_jump_target_id()).is_some()))
+        && ui.ctx().data(|data| data.get_temp::<String>(field_jump_target_id(&key)).is_some()))
         || ui.ctx().data(|data| data.get_temp::<String>(parent_block_jump_id(scope, &key)).is_some());
     let editing = pane_has_focus(ui);
     let row_heights = view.row_heights.entry(format!("{scope}\u{1f}{key}")).or_default();
@@ -708,6 +708,9 @@ pub(in crate::app) fn draw_tag_body(
         let inputs = fields::string_editors::string_editors(definitions_root, source.and_then(|source| source.game))
             .and_then(|editors| editors.built_in_function_menu());
         let popup = popup.with_function_inputs(inputs);
+        // This editor replaces any open one, whose colour picker would
+        // otherwise send its pick to this editor's draft.
+        cx.send(EditorCommand::CloseFunctionDraftColorPicker);
         cx.open_dialog(FunctionPopupWindow {
             popup: Some(popup),
             kit: kit_id,
@@ -725,7 +728,7 @@ pub(in crate::app) fn draw_tag_body(
     // the field renderers, which are shared by every pane and know no kit:
     // they are stamped with this pane's here.
     if let Some(state) = tag_reference_picker {
-        cx.open_dialog(TagReferencePickerWindow { state, kit: kit_id, shader_switch: None });
+        cx.open_dialog(TagReferencePickerWindow { state, kit: kit_id, shader_switch: None, opened_at: Some(layout_stamp) });
     }
     if let Some(mut confirm) = block_confirm {
         confirm.kit = Some(kit_id);
@@ -900,7 +903,7 @@ fn draw_responsive_tag_header(
                             icon_rect,
                         );
                         if let Some((report, game)) = &layout_diff {
-                            draw_layout_badge(ui, icon_rect, &key, &report.diff, *game);
+                            draw_layout_badge(ui, icon_rect, cx.model.kits[kit_index].id, &key, &report.diff, *game);
                         }
 
                         ui.vertical(|ui| {

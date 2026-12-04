@@ -91,6 +91,17 @@ impl Baboon {
                     .push(TerminalLineEntry::new(message.clone()));
                 trim_terminal_lines(&mut self.kit_tools.terminal.lines);
                 self.kit_tools.terminal.scroll_to_bottom = true;
+                // A Material Editor waiting on this shader would ask for it
+                // again every frame and start another read each time. It
+                // shows the failure instead, until the user picks again.
+                let kit_id = self.model.kits[index].id;
+                for preview in self.views[kit_id].caches.model_previews.values_mut() {
+                    for document in preview.material_live.documents.values_mut() {
+                        if document.as_ref().is_ok_and(|held| *held == key) {
+                            *document = Err(message.clone());
+                        }
+                    }
+                }
                 self.model.status = message;
             }
         }
@@ -153,6 +164,30 @@ mod tests {
         let line = &app.kit_tools.terminal.lines.last().expect("a terminal line").text;
         assert_eq!(line, "Could not load objects/broken.model: truncated");
         assert_eq!(app.model.status, *line);
+    }
+
+    /// A shader the Material Editor holds that fails to load is recorded as
+    /// failed, so the editor shows the error instead of asking again.
+    #[test]
+    fn a_held_shader_that_fails_to_load_is_recorded_for_the_material_editor() {
+        let mut app = Baboon::for_test();
+        let kit = app.model.kits[0].id;
+        let shader = "objects/broken.shader".to_owned();
+        app.model.kits[0].hold_document(&shader, "objects/a.render_model");
+        let material = crate::app::model_preview::material_editor::MaterialKey::new(0, "objects\\broken");
+        app.views[kit]
+            .caches
+            .model_previews
+            .entry("objects/a.render_model".to_owned())
+            .or_default()
+            .material_live
+            .documents
+            .insert(material.clone(), Ok(shader.clone()));
+
+        app.handle_tag_loaded(kit, shader, Err("truncated".to_owned()));
+
+        let documents = &app.views[kit].caches.model_previews["objects/a.render_model"].material_live.documents;
+        assert!(matches!(&documents[&material], Err(message) if message.contains("truncated")));
     }
 
     /// A loose kit with one real tag file, so a document can be stamped with
@@ -284,6 +319,7 @@ mod tests {
         app.model.kits[0].parsed_tags.insert(key.clone(), document);
 
         let fresh = reimported(&file);
+        app.views[app.model.kits[0].id].blam.run_session = app.model.kits[0].source_session;
         app.handle_blam_import_finished(stamp, Vec::new(), vec![(entry, fresh)]);
 
         let root = file.parent().unwrap().parent().unwrap().to_path_buf();
@@ -302,6 +338,29 @@ mod tests {
     /// A clean document is replaced, and the replacement is stamped with the file
     /// it came from: an un-stamped document is never compared against disk again,
     /// so every later outside change goes unnoticed.
+    /// A document opened from a fresh read carries its file's stamp, so the
+    /// disk-change check watches it, and no banner from before survives.
+    #[test]
+    fn a_document_opened_from_a_read_is_stamped_and_its_banner_cleared() {
+        let (mut app, key, file) = kit_with_one_tag("read-stamp");
+        let stamp = DiskStamp::of_file(&file).ok();
+        app.model.kits[0].disk.notices.insert(key.clone(), DiskNotice::Changed(stamp.unwrap()));
+        let tag = TagFile::read(&file).expect("the tag reads");
+        app.insert_read_document(0, &key, tag);
+
+        let root = file.parent().unwrap().parent().unwrap().to_path_buf();
+        let _ = crate::core::source::remove_test_index_source(
+            crate::core::game::GameId::Halo3.as_str(),
+            &root,
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        let held = &app.model.kits[0].parsed_tags[&key];
+        assert!(!held.dirty.is_set());
+        assert_eq!(held.disk, stamp, "the document carries its file's stamp");
+        assert!(!app.model.kits[0].disk.notices.contains_key(&key));
+    }
+
     #[test]
     fn a_reimport_replaces_a_clean_bitmap_and_stamps_it() {
         let (mut app, key, file) = kit_with_one_tag("clean");
@@ -469,11 +528,7 @@ impl Baboon {
             return RewrittenTag::NotOpen;
         };
         let dirty = document.dirty.is_set();
-        // A container tag has no loose file, and keeps `None`.
-        let disk = self.model.entry_for_key_in(kit, key).and_then(|entry| match &entry.location {
-            TagEntryLocation::LooseFile(path) => DiskStamp::of_file(path).ok(),
-            _ => None,
-        });
+        let disk = self.loose_disk_stamp(kit, key);
         if dirty {
             if let Some(now) = disk {
                 self.model.kits[kit].disk.notices.insert(key.to_owned(), DiskNotice::Changed(now));
@@ -486,6 +541,27 @@ impl Baboon {
         self.model.kits[kit].disk.forget(key);
         self.invalidate_tag_caches_in(kit, key);
         RewrittenTag::Reloaded
+    }
+
+    /// The loose file's stamp now, which a document read from it records so
+    /// the disk-change check can tell when the file moves on. A container tag
+    /// has no loose file, and gets `None`.
+    fn loose_disk_stamp(&self, kit: usize, key: &str) -> Option<DiskStamp> {
+        self.model.entry_for_key_in(kit, key).and_then(|entry| match &entry.location {
+            TagEntryLocation::LooseFile(path) => DiskStamp::of_file(path).ok(),
+            _ => None,
+        })
+    }
+
+    /// Open `tag`, just read for `key`, as a clean document, the way a tag
+    /// opened from the browser is: stamped with its file, so a later change
+    /// on disk is noticed, and with no stale banner. Inserted bare, a document
+    /// had no stamp and the disk-change check passed it over for good.
+    pub(in crate::app) fn insert_read_document(&mut self, kit: usize, key: &str, tag: TagFile) {
+        let mut document = TagDocument::clean(tag);
+        document.disk = self.loose_disk_stamp(kit, key);
+        self.model.kits[kit].parsed_tags.insert(key.to_owned(), document);
+        self.model.kits[kit].disk.notices.remove(key);
     }
 
     pub(in crate::app) fn invalidate_tag_caches_in(&mut self, kit: usize, key: &str) {

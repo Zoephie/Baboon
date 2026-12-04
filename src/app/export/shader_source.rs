@@ -113,7 +113,7 @@ pub(in crate::app) fn extract_hlsl_include_source(
     entry: &TagEntry,
     output: &Path,
 ) -> anyhow::Result<String> {
-    let output_path = write_hlsl_include_source(source, entry, output)?;
+    let output_path = write_hlsl_include_source(source, entry, output, &Default::default())?;
     Ok(format!("Extracted HLSL include {}", output_path.display()))
 }
 
@@ -123,9 +123,17 @@ pub(in crate::app) fn extract_hlsl_include_entries(
     output: &Path,
 ) -> anyhow::Result<String> {
     fs::create_dir_all(output)?;
+    // The source files the dotted names stand for; an older unsuffixed tag
+    // that would land on one of them keeps its own name instead.
+    let named: std::collections::HashSet<PathBuf> = entries
+        .iter()
+        .filter(|entry| is_hlsl_include_tag(entry))
+        .filter(|entry| hlsl_include_names_its_source(&entry.display_path))
+        .filter_map(|entry| hlsl_include_source_relative_path(&entry.display_path).ok())
+        .collect();
     export_each(
         entries.iter().filter(|entry| is_hlsl_include_tag(entry)),
-        |entry| write_hlsl_include_source(source, entry, output).map(|_| 1),
+        |entry| write_hlsl_include_source(source, entry, output, &named).map(|_| 1),
     )
     .finish(
         "no HLSL includes found",
@@ -143,6 +151,7 @@ fn write_hlsl_include_source(
     source: &TagSource,
     entry: &TagEntry,
     output: &Path,
+    named: &std::collections::HashSet<PathBuf>,
 ) -> anyhow::Result<PathBuf> {
     if !is_hlsl_include_group(entry.group_tag) {
         anyhow::bail!(
@@ -158,8 +167,11 @@ fn write_hlsl_include_source(
         anyhow::bail!("hlsl_include include file data is empty");
     }
 
-    let relative_path = hlsl_include_source_relative_path(&entry.display_path)
+    let mut relative_path = hlsl_include_source_relative_path(&entry.display_path)
         .map_err(|refused| anyhow::anyhow!("{}: {refused}", entry.display_path))?;
+    if !hlsl_include_names_its_source(&entry.display_path) && named.contains(&relative_path) {
+        relative_path.set_extension("hlsl_include");
+    }
     let output_path = output.join(relative_path);
     if let Some(parent) = output_path.parent() {
         fs::create_dir_all(parent)?;
@@ -192,6 +204,37 @@ fn material_shader_source_relative_path(
     shader_source_relative_path(shader_path, index, "fx")
 }
 
+/// The source-file extensions shipped `hlsl_include` tags carry in their
+/// names, with the dot turned into an underscore: `global_fx` is `global.fx`,
+/// `decorators_hlsl` is `decorators.hlsl`, `postprocess_registers_h` is
+/// `postprocess_registers.h`.
+const HLSL_INCLUDE_SOURCE_SUFFIXES: [&str; 3] = ["fx", "hlsl", "h"];
+
+/// The source file name a tag's stem stands for, if it ends in one of
+/// [`HLSL_INCLUDE_SOURCE_SUFFIXES`] after an underscore.
+fn hlsl_include_source_file_name(stem: &str) -> Option<String> {
+    let (base, suffix) = stem.rsplit_once('_')?;
+    (!base.is_empty()
+        && HLSL_INCLUDE_SOURCE_SUFFIXES
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(suffix)))
+    .then(|| format!("{base}.{suffix}"))
+}
+
+/// Whether a tag path names its source file through a known suffix.
+fn hlsl_include_names_its_source(display_path: &str) -> bool {
+    let name = crate::core::tag_path::name(display_path);
+    match crate::core::tag_path::split_extension(name) {
+        Some((stem, extension)) if extension.eq_ignore_ascii_case("hlsl_include") => {
+            hlsl_include_source_file_name(stem).is_some()
+        }
+        _ => false,
+    }
+}
+
+/// Where an `hlsl_include` tag's source goes: under the file name the tag was
+/// built from, so the `#include` lines in the extracted files find each other.
+/// A name with no known source suffix gets `.hlsl`.
 fn hlsl_include_source_relative_path(display_path: &str) -> Result<PathBuf, UnsafePath> {
     let mut relative = shader_source_relative_path(display_path, 0, "hlsl")?;
     if relative
@@ -199,7 +242,16 @@ fn hlsl_include_source_relative_path(display_path: &str) -> Result<PathBuf, Unsa
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("hlsl_include"))
     {
-        relative.set_extension("hlsl");
+        let source_name = relative
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(hlsl_include_source_file_name);
+        match source_name {
+            Some(name) => relative.set_file_name(name),
+            None => {
+                relative.set_extension("hlsl");
+            }
+        }
     }
     Ok(relative)
 }
@@ -326,5 +378,18 @@ mod tests {
             hlsl_include_source_relative_path(r"rasterizer\hlsl\ssao"),
             Ok(rel(&["rasterizer", "hlsl", "ssao.hlsl"]))
         );
+    }
+
+    #[test]
+    fn a_shipped_hlsl_include_is_written_under_its_source_file_name() {
+        for (tag, file) in [
+            (r"shaders\global_fx.hlsl_include", "global.fx"),
+            (r"shaders\decorators_hlsl.hlsl_include", "decorators.hlsl"),
+            (r"shaders\postprocess_registers_h.hlsl_include", "postprocess_registers.h"),
+        ] {
+            assert_eq!(hlsl_include_source_relative_path(tag), Ok(rel(&["shaders", file])));
+            assert!(hlsl_include_names_its_source(tag));
+        }
+        assert!(!hlsl_include_names_its_source(r"shaders\albedo.hlsl_include"));
     }
 }

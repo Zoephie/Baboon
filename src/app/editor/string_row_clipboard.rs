@@ -190,23 +190,50 @@ pub(in crate::app) fn insert_active(ctx: &egui::Context) -> bool {
     })
 }
 
+const VISIBLE_ID: &str = "string row clipboard visible";
+
+/// Record that a string list was drawn this pass. The copy-mode clipboard
+/// check runs only while one is on screen: copy mode can last as long as the
+/// user likes, and polling the OS clipboard on a timer with no list visible
+/// kept the whole app from ever going idle.
+pub(in crate::app) fn mark_visible(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(VISIBLE_ID), pass));
+}
+
+/// Whether a string list was drawn this pass or the one before. The check runs
+/// before the panes draw, so the previous pass is the one that says.
+fn list_visible(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| data.get_temp::<u64>(egui::Id::unique(VISIBLE_ID)))
+        .is_some_and(|drawn| drawn + 1 >= pass)
+}
+
 pub(in crate::app) fn refresh_cut(model: &Model, ctx: &egui::Context) -> bool {
     if let Some(active) = active(ctx) {
         let valid = model.kit_index(active.source.kit)
             .and_then(|index| model.kits[index].parsed_tags.get(&active.source.key))
             .is_some_and(|doc| doc.id == active.source.id && doc.dirty.revision() == active.revision);
         if !valid && active.cutting { cancel_cut(ctx); return true; }
+        if !list_visible(ctx) { return false; }
         let now = ctx.input(|input| input.time);
         let check_id = egui::Id::unique("string cut clipboard check");
+        // Coming back to the window is when another program is most likely to
+        // have replaced the clipboard, so check then without waiting.
+        let refocused = ctx.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(true))));
         let next = ctx.data(|data| data.get_temp::<f64>(check_id)).unwrap_or_default();
-        if now >= next {
+        if now >= next || refocused {
             ctx.data_mut(|data| data.insert_temp(check_id, now + 0.25));
             if let Some((text, html)) = read(ctx) {
                 let same = html.as_deref().and_then(decode).is_some_and(|(data, visible)| visible == text && data == active.data);
                 if !same { cancel_mode(ctx); }
             }
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        // Without focus nothing here can change the clipboard but another
+        // program, and regaining focus checks at once.
+        if ctx.input(|input| input.focused) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
     }
     false
 }
@@ -536,6 +563,14 @@ pub(in crate::app) fn replace_ops(list: &StringList, rows: Vec<StringEntry>, gam
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_copy_mode_clipboard_check_waits_for_a_visible_string_list() {
+        let ctx = egui::Context::default();
+        assert!(!list_visible(&ctx), "no string list has been drawn");
+        mark_visible(&ctx);
+        assert!(list_visible(&ctx));
+    }
 
     fn list(classic: bool, names: &[&str]) -> StringList {
         let path = crate::core::bundled::locate_definitions_root().join(if classic { "haloce_mcc/unicode_string_list.json" } else { "halo3_mcc/multilingual_unicode_string_list.json" });

@@ -410,7 +410,9 @@ pub(in crate::app) fn draw_foundation_color_row(
     };
     let parts = channels
         .iter()
-        .map(|(label, channel)| ((*label).to_owned(), format_pc_float(*channel)))
+        // Unclamped: every channel's text is committed together when any one
+        // is edited, so a clamped text would rewrite an out-of-range channel.
+        .map(|(label, channel)| ((*label).to_owned(), format_float_trimmed(*channel)))
         .collect::<Vec<_>>();
     let swatch = Color32::from_rgb(
         float_channel_to_u8(r),

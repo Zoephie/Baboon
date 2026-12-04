@@ -40,6 +40,10 @@ pub(in crate::app) struct GitHistoryState {
     pub(in crate::app) has_more: bool,
     pub(in crate::app) loaded: bool,
     pub(in crate::app) error: Option<String>,
+    /// The history page this window is waiting on, if any. Kept apart from
+    /// the comparison's read (`TagDiffState::git_pending`): one slot for both
+    /// let a Compare drop a page still loading, and a page drop a compare.
+    pub(in crate::app) pending: Option<u64>,
 }
 
 /// The launch tag stays fixed while the comparison source and tag are chosen.
@@ -61,7 +65,8 @@ pub(in crate::app) struct TagDiffState {
     /// Which side is on the left, and which entries are open.
     pub(in crate::app) view: DiffViewState,
     pub(in crate::app) results: Option<TagDiffResults>,
-    /// The Git read this window is waiting on, if any.
+    /// The Git comparison (HEAD or a commit) this window is waiting on, if
+    /// any. History pages wait in `git_history.pending`.
     pub(in crate::app) git_pending: Option<u64>,
 }
 
