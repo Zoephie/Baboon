@@ -1,6 +1,7 @@
 use super::*;
 use crate::core::bundled::locate_definitions_root;
 use super::test_support::{Frame, Panel, checkbox_position, key, named_panel, set_display, string_list_tag, text, text_position};
+use super::test_support::{find_snapshot, string_list_tag_with_ids};
 
 #[test]
 fn a_find_range_inside_a_character_selects_nothing_rather_than_panicking() {
@@ -167,14 +168,7 @@ fn string_find_reveals_language_highlights_and_filters_without_changing_checks()
     panel.ctx.data_mut(|data| data.insert_temp(view_id, view));
     let hit = FindOccurrence { tag_key: key.to_owned(), field_path: String::new(), text: "Trouver".into(), range: 0..7,
         kind: FindTargetKind::StringText { index: 1, language: 1 } };
-    let snapshot = Arc::new(FindRenderSnapshot {
-        query: "Trouver".to_owned(), match_case: false, whole_word: false, active: Some(hit.clone()),
-        matching_cells: Arc::new([(key.to_owned(), String::new(), hit.kind)].into_iter().collect()),
-        string_context: Some(StringFindContext { selected: BTreeSet::new(), kit: KitId(1), tag_key: key.to_owned(), scope: "test".to_owned(),
-            game: Some(GameId::Halo3), definitions_root: None, language: 0,
-            languages: vec!["English".to_owned(), "Japanese".to_owned()], has_ids: true, editor_active: true }),
-        filter_results: true,
-    });
+    let snapshot = find_snapshot("Trouver", key, hit.kind, Some(hit.clone()), &["English", "Japanese"]);
     panel.ctx.data_mut(|data| {
         data.insert_temp(find_render_snapshot_id(), snapshot);
         data.insert_temp(string_find_jump_id("test", key), hit);
@@ -620,10 +614,7 @@ fn filtered_group_rename_updates_hidden_members_too() {
     set_display(&panel,true,StringSort::Index,false,&[]);
     let tag_key="strings.multilingual_unicode_string_list";
     let kind=FindTargetKind::StringText {index:2,language:0};
-    let snapshot=Arc::new(FindRenderSnapshot {query:"Message".into(),match_case:false,whole_word:false,active:None,
-        matching_cells:Arc::new([(tag_key.to_owned(),String::new(),kind)].into_iter().collect()),
-        string_context:Some(StringFindContext {selected:BTreeSet::new(),kit:KitId(1),tag_key:tag_key.into(),scope:"test".into(),
-            game:Some(GameId::Halo3),definitions_root:None,language:0,languages:vec!["English".into()],has_ids:true,editor_active:true}),filter_results:true});
+    let snapshot = find_snapshot("Message", tag_key, kind, None, &["English"]);
     panel.ctx.data_mut(|data|data.insert_temp(find_render_snapshot_id(),snapshot));
     begin_group_rename(&mut panel,"A");
     panel.frame(vec![text("New")]);
@@ -946,13 +937,7 @@ fn grouped_find_reveals_hits_and_checkboxes_only_select_matching_members() {
     let key = "strings.multilingual_unicode_string_list";
     let hit = FindOccurrence { tag_key: key.to_owned(), field_path: String::new(), text: "Message text".into(),
         range: 0..7, kind: FindTargetKind::StringText { index: 2, language: 0 } };
-    let snapshot = Arc::new(FindRenderSnapshot {
-        query: "Message".to_owned(), match_case: false, whole_word: false, active: Some(hit.clone()),
-        matching_cells: Arc::new([(key.to_owned(),String::new(),hit.kind)].into_iter().collect()),
-        string_context: Some(StringFindContext { selected: BTreeSet::new(), kit: KitId(1), tag_key: key.to_owned(), scope: "test".to_owned(),
-            game: Some(GameId::Halo3), definitions_root: None, language: 0,
-            languages: vec!["English".to_owned()], has_ids: true, editor_active: true }), filter_results: true,
-    });
+    let snapshot = find_snapshot("Message", key, hit.kind, Some(hit.clone()), &["English"]);
     panel.ctx.data_mut(|data| { data.insert_temp(find_render_snapshot_id(),snapshot);
         data.insert_temp(string_find_jump_id("test",key),hit); });
     panel.frame(vec![]);
@@ -2185,9 +2170,9 @@ fn markup_the_game_wont_read_is_warned_about_but_still_saves() {
 fn a_halo4_edit_pairs_the_bindings_it_adds() {
     let path = locate_definitions_root().join("halo4_mcc/multilingual_unicode_string_list.json");
     let mut tag = TagFile::new(path).unwrap();
-    let mut texts = vec![None; 17];
-    texts[0] = Some("{cui:listing.prop_item_count+1}".to_owned());
-    let entry = StringEntry { id: Some("a".to_owned()), texts };
+    let mut entry = strings::read_string_list(&tag).unwrap().new_entry();
+    entry.texts[0] = Some("{cui:listing.prop_item_count+1}".to_owned());
+    entry.id = Some("a".to_owned());
     strings::apply_string_list_edits(&mut tag, Some(GameId::Halo4), &[StringListEdit::Insert { at: 0, entries: vec![entry] }]).unwrap();
     // The tool rebuilds Halo 4's pairs from the text, as it does Reach's,
     // so no binding the editor writes is left without its pair.
@@ -2350,17 +2335,7 @@ fn a_read_only_list_takes_no_typing() {
 }
 
 fn list_of(texts: &[(&str, &str)]) -> StringList {
-    let mut tag = string_list_tag(&[]);
-    let entries = texts
-        .iter()
-        .map(|(id, text)| {
-            let mut texts = vec![None; 12];
-            texts[0] = Some((*text).to_owned());
-            StringEntry { id: Some((*id).to_owned()), texts }
-        })
-        .collect();
-    strings::apply_string_list_edits(&mut tag, None, &[StringListEdit::Insert { at: 0, entries }]).unwrap();
-    strings::read_string_list(&tag).unwrap()
+    strings::read_string_list(&string_list_tag_with_ids(texts)).unwrap()
 }
 
 #[test]
