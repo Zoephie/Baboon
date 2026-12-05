@@ -135,7 +135,7 @@ fn cev_decode_metahuman_table(
     let sctx = blam_tags::iostore::unversioned::ExportContext::new(&[]);
     let props = blam_tags::iostore::unversioned::read_userdefined_struct_layout(
         cev_export0_bytes(&sbytes, &shdr).ok_or_else(|| no_export(struct_basename))?,
-        &shdr.name_map.copy_raw_names(),
+        shdr.name_map.names(),
         &usmap,
         shdr.export_map
             .first()
@@ -151,7 +151,7 @@ fn cev_decode_metahuman_table(
             .map_err(|error| format!("{table_basename}: {error}"))?;
     blam_tags::iostore::unversioned::read_datatable(
         cev_export0_bytes(&dbytes, &dhdr).ok_or_else(|| no_export(table_basename))?,
-        &dhdr.name_map.copy_raw_names(),
+        dhdr.name_map.names(),
         &usmap,
         struct_name,
         dhdr.export_map

@@ -326,6 +326,50 @@ fn move_key<V>(map: &mut HashMap<String, V>, old: &str, new: &str) {
 /// [`Baboon::reread_rekeyed_tag`].
 #[must_use = "a read in flight for the old key has to be asked again under the new one"]
 pub(in crate::app) fn rekey_tag_in_kit(kit: &mut Kit, view: &mut KitView, old: &str, new: &str) -> Option<bool> {
+    rekey_tags_in_kit(kit, view, &[(old, new)]).pop().flatten()
+}
+
+/// [`rekey_tag_in_kit`] for several tags at once, in order, returning each
+/// one's read in flight. The keyword sidecar is rekeyed, saved and reindexed
+/// once for the lot, and the shared caches dropped and the generation moved
+/// once: a folder renamed in letter case moves every tag in it, and doing
+/// each alone scanned the whole sidecar and rebuilt its index once per tag.
+#[must_use = "a read in flight for an old key has to be asked again under the new one"]
+pub(in crate::app) fn rekey_tags_in_kit(
+    kit: &mut Kit,
+    view: &mut KitView,
+    moves: &[(&str, &str)],
+) -> Vec<Option<bool>> {
+    let in_flight: Vec<Option<bool>> =
+        moves.iter().map(|&(old, new)| carry_tag_state(kit, view, old, new)).collect();
+    if moves.iter().all(|(old, new)| old == new) {
+        return in_flight;
+    }
+    kit.keywords.rekey_tags(moves.iter().copied());
+    kit.keywords.save_if_dirty();
+
+    // Both are keyed by the path of the tag being *referred to*, not by the tag
+    // holding the reference — so a renamed render-method definition leaves a
+    // cached hit under a path that no longer resolves. They are pure caches, so
+    // dropping them costs one re-resolve and cannot be wrong.
+    view.caches.forget_render_methods();
+    view.caches.h2_templates = H2TemplateCache::default();
+
+    // `modified_tags` maps keys to entries, so it has to be rebuilt; its
+    // signature holds the generation moved below, which sees to that.
+
+    // Last, and what makes the rest visible: the browser's memoised filter, the
+    // deletable-key set and the field-value index are all keyed on the
+    // generation, so without this the browser keeps answering with the old key.
+    kit.generation = kit.generation.wrapping_add(1);
+    kit.field_index.invalidate();
+    in_flight
+}
+
+/// The per-key half of [`rekey_tags_in_kit`]: everything filed under `old`
+/// alone, which each tag moves for itself. Keywords and the kit-wide caches
+/// are left to the caller, to do once for every tag moved.
+fn carry_tag_state(kit: &mut Kit, view: &mut KitView, old: &str, new: &str) -> Option<bool> {
     view.browser.remap_tag_selection(|key| (key == old).then(|| new.to_owned()));
     if old == new {
         return None;
@@ -364,9 +408,6 @@ pub(in crate::app) fn rekey_tag_in_kit(kit: &mut Kit, view: &mut KitView, old: &
     view.edit_buffers.forget_tag(old);
     view.forget_row_heights(old);
 
-    kit.keywords.rekey_tag(old, new);
-    kit.keywords.save_if_dirty();
-
     if kit.selected_key.as_deref() == Some(old) {
         kit.selected_key = Some(new.to_owned());
     }
@@ -397,22 +438,6 @@ pub(in crate::app) fn rekey_tag_in_kit(kit: &mut Kit, view: &mut KitView, old: &
             new.clone_into(&mut staged.key);
         }
     }
-
-    // Both are keyed by the path of the tag being *referred to*, not by the tag
-    // holding the reference — so a renamed render-method definition leaves a
-    // cached hit under a path that no longer resolves. They are pure caches, so
-    // dropping them costs one re-resolve and cannot be wrong.
-    view.caches.forget_render_methods();
-    view.caches.h2_templates = H2TemplateCache::default();
-
-    // `modified_tags` maps keys to entries, so it has to be rebuilt; its
-    // signature holds the generation moved below, which sees to that.
-
-    // Last, and what makes the rest visible: the browser's memoised filter, the
-    // deletable-key set and the field-value index are all keyed on the
-    // generation, so without this the browser keeps answering with the old key.
-    kit.generation = kit.generation.wrapping_add(1);
-    kit.field_index.invalidate();
     in_flight
 }
 
@@ -1273,6 +1298,40 @@ mod tests {
         assert_ne!(kit.generation, before);
     }
 
+    /// Rekeying several tags at once leaves the kit as rekeying each in turn
+    /// does, but moves the generation once.
+    #[test]
+    fn a_batched_rekey_matches_one_rekey_per_tag() {
+        const OTHER: &str = "ublock:pakchunk0:objects/weapons/pistol";
+        let moves = [(OLD, NEW), (BYSTANDER, OTHER)];
+        let (mut each, mut each_view) = kit_with_state();
+        let each_in_flight: Vec<Option<bool>> = moves
+            .iter()
+            .map(|&(old, new)| rekey_tag_in_kit(&mut each, &mut each_view, old, new))
+            .collect();
+        let (mut batch, mut batch_view) = kit_with_state();
+        let before = batch.generation;
+        let batch_in_flight = rekey_tags_in_kit(&mut batch, &mut batch_view, &moves);
+
+        assert_eq!(batch_in_flight, each_in_flight);
+        assert_eq!(batch.generation, before.wrapping_add(1), "one generation for the lot");
+        let sorted_keys = |kit: &Kit| {
+            let mut keys: Vec<String> = kit.parsed_tags.keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(sorted_keys(&batch), sorted_keys(&each));
+        for key in [OLD, NEW, BYSTANDER, OTHER] {
+            assert_eq!(batch.keywords.keywords(key), each.keywords.keywords(key), "{key}");
+            assert_eq!(batch.loading_tags.contains(key), each.loading_tags.contains(key), "{key}");
+        }
+        assert_eq!(batch.selected_key, each.selected_key);
+        assert_eq!(batch.open_tabs, each.open_tabs);
+        assert_eq!(panes(&batch_view), panes(&each_view));
+        let staged = |kit: &Kit| kit.restore.pending_restore_tags.iter().map(|tag| tag.key.clone()).collect::<Vec<_>>();
+        assert_eq!(staged(&batch), staged(&each));
+    }
+
     /// The document is carried, not rebuilt. A rename that re-registered the tag
     /// would produce a document that is equally present and has quietly lost the
     /// unsaved edits and the undo stack that made it worth keeping open.
@@ -1508,6 +1567,7 @@ mod tests {
             modified_tags: _,
             deletable_keys: _,
             deletable_keys_generation: _,
+            deletable_provenance: _,
             folder_browsers: _,
             // A renamed current tag is followed to its new row.
             followed_item: _,

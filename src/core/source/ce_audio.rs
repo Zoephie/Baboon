@@ -312,8 +312,8 @@ pub fn resolve_sound_binding(
         .and_then(|range| bytes.get(range)) else {
             continue;
         };
-        let names = header.name_map.copy_raw_names();
-        let Ok(cooked) = read_event_cooked_data(body, &names, usmap) else {
+        let names = header.name_map.names();
+        let Ok(cooked) = read_event_cooked_data(body, names, usmap) else {
             continue;
         };
 

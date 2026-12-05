@@ -748,8 +748,9 @@ pub(in crate::app) fn new_container_template_for(
             rel_path,
         });
     }
-    let usmap = meteorite_usmap()?;
-    if blam_tags::iostore::asset::tag_package::is_bare_group(group_name, &usmap) {
+    let usmap = blam_tags::iostore::object::usmap::Usmap::meteorite_shared()
+        .ok_or_else(|| "Could not load the Unreal mappings".to_owned())?;
+    if blam_tags::iostore::asset::tag_package::is_bare_group(group_name, usmap) {
         return Ok(NewContainerTemplate::Derived {
             group: group_name.to_owned(),
         });
@@ -759,25 +760,6 @@ pub(in crate::app) fn new_container_template_for(
          {group_name} wrapper cannot be derived because the group carries Unreal properties \
          that name other packages"
     ))
-}
-
-/// The embedded Campaign Evolved Unreal mappings, parsed once per process.
-///
-/// It is 2.4 MB, and new_container_template_for parsed it on every call. That
-/// includes the stashed-overlay adoption, which retried every frame for an
-/// overlay it could not place, so one such overlay reparsed it every frame.
-pub(in crate::app) fn meteorite_usmap()
--> Result<std::sync::Arc<blam_tags::iostore::object::usmap::Usmap>, String> {
-    static USMAP: std::sync::OnceLock<
-        Result<std::sync::Arc<blam_tags::iostore::object::usmap::Usmap>, String>,
-    > = std::sync::OnceLock::new();
-    USMAP
-        .get_or_init(|| {
-            blam_tags::iostore::object::usmap::Usmap::meteorite()
-                .map(std::sync::Arc::new)
-                .map_err(|error| format!("Could not load the Unreal mappings: {error}"))
-        })
-        .clone()
 }
 
 /// The `.uasset` bytes to seed a new tag's package with, cloned or derived.
@@ -829,12 +811,13 @@ pub(in crate::app) fn new_container_template_bytes(
             }),
         NewContainerTemplate::Derived { group } => {
             // The cached parse: this runs on every save of a derived tag.
-            let usmap = meteorite_usmap()?;
+            let usmap = blam_tags::iostore::object::usmap::Usmap::meteorite_shared()
+                .ok_or_else(|| "Could not load the Unreal mappings".to_owned())?;
             // A derived wrapper is a valid template of its own group, so it goes
             // through the same writer path a cloned one does: that path rewrites
             // an identity this already has, and finds nothing to strip.
             blam_tags::iostore::asset::tag_package::build_bare_tag_package(
-                group, package, tag_len, &usmap,
+                group, package, tag_len, usmap,
             )
             .map(|(bytes, _store)| bytes)
             .map_err(|error| format!("Could not derive a {group} wrapper: {error}"))
@@ -979,7 +962,7 @@ impl NewTagDialog {
         };
         // Parsed once per process: this runs on every group change, a mouse
         // wheel step over the group button included.
-        let Ok(usmap) = meteorite_usmap() else {
+        let Some(usmap) = blam_tags::iostore::object::usmap::Usmap::meteorite_shared() else {
             return;
         };
         let shipped = model
@@ -987,7 +970,7 @@ impl NewTagDialog {
             .and_then(|index| model.kits[index].source.as_ref())
             .map(|source| shipped_count_of_group(source, group.group_tag))
             .unwrap_or(0);
-        let verdict = group_authorability(&group.name, shipped, &usmap);
+        let verdict = group_authorability(&group.name, shipped, usmap);
         self.authorability = Some((verdict.authorable(), verdict.summary()));
     }
 

@@ -558,7 +558,7 @@ pub(super) fn asset_grid_order(
     pane: &FolderBrowserState,
     entries: &[TagEntry],
     entries_signature: Option<u64>,
-) -> std::sync::Arc<Vec<usize>> {
+) -> std::sync::Arc<[usize]> {
     use std::hash::{Hash, Hasher};
     let key = entries_signature.map(|signature| {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -578,7 +578,7 @@ pub(super) fn asset_grid_order(
     // re-sorted each other's grid every frame.
     let id = egui::Id::unique(("asset_grid_order", kit, pane_key));
     if let Some(key) = key
-        && let Some((cached, order)) = ui.data(|data| data.get_temp::<(u64, std::sync::Arc<Vec<usize>>)>(id))
+        && let Some((cached, order)) = ui.data(|data| data.get_temp::<(u64, std::sync::Arc<[usize]>)>(id))
         && cached == key
     {
         return order;
@@ -600,7 +600,7 @@ pub(super) fn asset_grid_order(
         }),
         BrowserSort::Type => order.sort_by_cached_key(|&index| type_sort_key(&entries[index])),
     }
-    let order = std::sync::Arc::new(order);
+    let order: std::sync::Arc<[usize]> = std::sync::Arc::from(order);
     if let Some(key) = key {
         ui.data_mut(|data| data.insert_temp(id, (key, order.clone())));
     }
@@ -724,10 +724,10 @@ pub(in crate::app) fn draw_folder_asset_grid(
 fn asset_grid_rows(
     ui: &Ui,
     pane_key: &str,
-    order: &Arc<Vec<usize>>,
+    order: &Arc<[usize]>,
     visible: &[&TagEntry],
 ) -> Arc<Vec<(String, String)>> {
-    type Cached = (Arc<Vec<usize>>, Arc<Vec<(String, String)>>);
+    type Cached = (Arc<[usize]>, Arc<Vec<(String, String)>>);
     let id = egui::Id::unique(("asset_grid_rows", pane_key));
     if let Some((cached, rows)) = ui.data(|data| data.get_temp::<Cached>(id))
         && Arc::ptr_eq(&cached, order)

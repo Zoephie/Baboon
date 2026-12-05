@@ -688,7 +688,7 @@ mod tests {
             let Ok(payloads) = read_payloads(&header, &bytes) else {
                 continue;
             };
-            let names = header.name_map.copy_raw_names();
+            let names = header.name_map.names();
             parse += started.elapsed().as_secs_f64();
 
             let started = Instant::now();
@@ -700,7 +700,7 @@ mod tests {
             classes += started.elapsed().as_secs_f64();
 
             let started = Instant::now();
-            let resolver = world.resolver(&header, &bytes, &names);
+            let resolver = world.resolver(&header, &bytes, names);
             let bulk: Vec<(i64, i64)> = header
                 .bulk_data
                 .iter()
@@ -716,7 +716,7 @@ mod tests {
                 if let Some(class) = class.as_deref() {
                     let _ = read_export_in(
                         payload,
-                        &names,
+                        names,
                         world.usmap(),
                         class,
                         entry.object_flags,

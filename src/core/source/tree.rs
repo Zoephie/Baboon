@@ -1872,6 +1872,51 @@ mod tests {
         assert_eq!(order, ["a", "B", "b2", "c"]);
     }
 
+    /// Several entries upserted at once leave the lists and both trees as
+    /// upserting each in turn does.
+    #[test]
+    fn upserting_entries_at_once_matches_one_at_a_time() {
+        let entry = |name: &str| TagEntry {
+            key: format!("ublock:{name}"),
+            display_path: name.to_owned(),
+            group_tag: u32::from_be_bytes(*b"hlmt"),
+            group_name: Some("model".to_owned()),
+            location: TagEntryLocation::LooseFile(PathBuf::from(name)),
+        };
+        let source = || LoadedSourceData {
+            source: TagSource::SingleFile {
+                path: PathBuf::from("x"),
+            },
+            ..loose_source(
+                Path::new("/unused"),
+                None,
+                vec![entry("objects/a"), entry("objects/c")],
+                Vec::new(),
+            )
+        };
+        fn flatten(nodes: &[TagTreeNode], out: &mut Vec<(String, Vec<usize>)>) {
+            for node in nodes {
+                out.push((node.rel_path.to_string_lossy().into_owned(), node.entries.clone()));
+                flatten(&node.children, out);
+            }
+        }
+        let shape = |source: &LoadedSourceData| {
+            let order: Vec<String> = source.entries.iter().map(|e| e.display_path.clone()).collect();
+            let (mut tree, mut groups) = (Vec::new(), Vec::new());
+            flatten(&source.tree.children, &mut tree);
+            flatten(&source.group_tree.children, &mut groups);
+            (order, source.tree.entries.clone(), tree, groups)
+        };
+        let added = [entry("objects/B"), entry("weapons/b2"), entry("objects/c")];
+        let mut each = source();
+        for entry in added.clone() {
+            each.upsert_entry(entry, &[]);
+        }
+        let mut batch = source();
+        batch.upsert_entries(added, &[]);
+        assert_eq!(shape(&batch), shape(&each));
+    }
+
     /// A tag that cannot be opened (locked by another program, or unreadable)
     /// is left out of a scan, and a refresh keeps the entry it already had
     /// rather than counting it deleted; it used to fail both outright.

@@ -42,8 +42,10 @@ pub(crate) struct Edited {
     /// but noted at the document's stamp all the same, so the work is not
     /// redone (and fails the same way) until the document changes again.
     /// Shared, as several jobs of one preview read the same file and a
-    /// render model's bytes run to megabytes.
-    pub(crate) bytes: Option<Arc<[u8]>>,
+    /// render model's bytes run to megabytes. An `Arc<Vec<u8>>` rather than
+    /// an `Arc<[u8]>`: the bytes are written out as a `Vec`, which an
+    /// `Arc<[u8]>` would copy once more.
+    pub(crate) bytes: Option<Arc<Vec<u8>>>,
 }
 
 /// An open tag document as [`ReadFiles::edits_out_of_date`] compares it.
@@ -83,7 +85,7 @@ pub(crate) fn record_reads(files: &ReadFiles) -> Recording {
 
 /// Called by the loose tag reader for each file it opens. Returns the
 /// unsaved edits to read instead, when the recording carries them.
-pub(crate) fn note_read(path: &Path) -> Option<Arc<[u8]>> {
+pub(crate) fn note_read(path: &Path) -> Option<Arc<Vec<u8>>> {
     RECORDING.with(|recording| {
         let files = recording.borrow().as_ref().map(ReadFiles::clone)?;
         let key = file_key(path);

@@ -233,21 +233,17 @@ impl KeywordStore {
         }
     }
 
-    /// Carry a tag's keywords to its new key after a rename.
+    /// Carry tags' keywords to their new keys after renames, in order.
     ///
     /// The sidecar outlives the session, so a rename that skipped this would
     /// leave the keywords filed under a key nothing resolves any more — the tag
     /// would silently lose them, and keyword browsing would list a path that no
-    /// longer exists. Any keywords already at `new_key` are merged rather than
+    /// longer exists. Any keywords already at a new key are merged rather than
     /// replaced, because the destination may be a path that was in use before.
-    pub(crate) fn rekey_tag(&mut self, old_key: &str, new_key: &str) {
-        self.rekey_tags([(old_key, new_key)]);
-    }
-
-    /// [`Self::rekey_tag`] for many renames, in order: one pass over the
-    /// sidecar to find their spellings, and one reindex. A folder move
-    /// renames every tag in it, and doing each alone scanned the whole
-    /// sidecar and rebuilt its index once per tag.
+    ///
+    /// One pass over the sidecar finds every rename's spellings, and there is
+    /// one reindex: a folder move renames every tag in it, and doing each
+    /// alone scanned the whole sidecar and rebuilt its index once per tag.
     pub(crate) fn rekey_tags<'a>(&mut self, moves: impl IntoIterator<Item = (&'a str, &'a str)>) {
         let mut index = self.spellings_index();
         let mut changed = false;
@@ -947,7 +943,7 @@ mod tests {
         store.remove("file:C:\\Kit\\tags\\objects\\brute\\brute.model", "wip");
         assert_eq!(store.count_in_kit("wip", Some(root)), 1);
         assert!(store.by_tag.keys().all(|key| !key.ends_with("brute.model") || key.contains("Other")));
-        store.rekey_tag(live, "file:C:\\Kit\\tags\\objects\\brute\\renamed.collision_model");
+        store.rekey_tags([(live, "file:C:\\Kit\\tags\\objects\\brute\\renamed.collision_model")]);
         assert!(store.keywords(live).is_empty());
         assert_eq!(store.count_in_kit("needs work", Some(root)), 1);
     }

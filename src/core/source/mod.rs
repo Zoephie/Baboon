@@ -677,6 +677,35 @@ impl LoadedSourceData {
     /// inserted in the middle. Everywhere else `entries` is the full list and
     /// stays sorted.
     pub fn upsert_entry(&mut self, entry: TagEntry, pending_folders: &[String]) {
+        self.upsert_entries([entry], pending_folders);
+    }
+
+    /// [`Self::upsert_entry`] for several entries, in order, with the trees
+    /// rebuilt once for the lot rather than once per entry.
+    pub fn upsert_entries(&mut self, entries: impl IntoIterator<Item = TagEntry>, pending_folders: &[String]) {
+        let mut placed = false;
+        for entry in entries {
+            self.place_entry(entry);
+            placed = true;
+        }
+        if !placed {
+            return;
+        }
+        if matches!(self.source, TagSource::LooseFolder { .. }) {
+            self.group_tree = build_group_tree(if self.all_entries.is_empty() {
+                &self.entries
+            } else {
+                &self.all_entries
+            });
+        } else {
+            self.rebuild_trees(pending_folders);
+        }
+    }
+
+    /// [`Self::upsert_entry`]'s lists, the loaded folder tree and the entry
+    /// index, without rebuilding the group tree (or, outside a loose folder,
+    /// the folder tree).
+    fn place_entry(&mut self, entry: TagEntry) {
         let key = entry.key.clone();
         if let TagSource::LooseFolder { root, .. } = &self.source {
             let index = match self.entries.iter().position(|existing| existing.key == key) {
@@ -704,11 +733,6 @@ impl LoadedSourceData {
                     let _ = upsert_entry_index_row(game, root, &entry);
                 }
             }
-            self.group_tree = build_group_tree(if self.all_entries.is_empty() {
-                &self.entries
-            } else {
-                &self.all_entries
-            });
             return;
         }
         self.entries.retain(|existing| existing.key != key);
@@ -717,7 +741,6 @@ impl LoadedSourceData {
             self.all_entries.retain(|existing| existing.key != key);
             insert_entry_sorted(&mut self.all_entries, entry);
         }
-        self.rebuild_trees(pending_folders);
     }
 
     /// Remove the entry with `key` from both lists, both trees and the on-disk

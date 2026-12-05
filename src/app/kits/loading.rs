@@ -1412,12 +1412,13 @@ impl Baboon {
             return;
         }
         let KitMut { kit, view } = self.kit_and_view(kit_index);
-        let mut rereads = Vec::new();
-        for (old, new) in &moves {
-            if let Some(reload) = crate::app::tag_ops::rename_in_place::rekey_tag_in_kit(kit, view, old, new) {
-                rereads.push((new.clone(), reload));
-            }
-        }
+        let pairs: Vec<(&str, &str)> = moves.iter().map(|(old, new)| (old.as_str(), new.as_str())).collect();
+        let in_flight = crate::app::tag_ops::rename_in_place::rekey_tags_in_kit(kit, view, &pairs);
+        let rereads: Vec<(String, bool)> = moves
+            .iter()
+            .zip(in_flight)
+            .filter_map(|((_, new), reload)| Some((new.clone(), reload?)))
+            .collect();
         for (new, reload) in rereads {
             self.reread_rekeyed_tag(kit_index, &new, reload, ctx);
         }

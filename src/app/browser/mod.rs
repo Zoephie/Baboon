@@ -414,6 +414,9 @@ pub(in crate::app) struct KitBrowser {
     /// much to repeat for every frame the browser draws.
     pub(in crate::app) deletable_keys: std::sync::Arc<HashSet<String>>,
     pub(in crate::app) deletable_keys_generation: Option<u64>,
+    /// The container provenance `deletable_keys` was last resolved from,
+    /// read again only when a file it comes from moves.
+    pub(in crate::app) deletable_provenance: crate::app::tag_ops::delete::ProvenanceCache,
     /// A tag or folder waiting to be revealed in this kit's tree. Per kit:
     /// one kit's reveal, waiting on folder loads, must not stop another from
     /// following its active tab, and it goes when the kit closes.
