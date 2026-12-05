@@ -11,7 +11,7 @@ use super::super::gen3::render::Gen3Batch;
 use super::super::gen3::render::Gen3Cx;
 use super::super::gen3::shadow::shadow_casters;
 use super::super::gen3::state::Gen3State;
-use super::super::gl::target::{Made, Sampling, Texels};
+use super::super::gl::target::{Sampling, ShadowLayout, ShadowTargets, Texels};
 use super::super::renderer::RenderCore;
 use super::pass_hooks::h4_matrix;
 use super::render::H4Game;
@@ -34,69 +34,15 @@ const VERTICAL_FRAGMENT: &str = include_str!("shaders/shadow_vertical.frag");
 const APPLY_FRAGMENT: &str = include_str!("shaders/shadow_apply.frag");
 
 /// The depth map, its two blurs, and the mask, kept between frames.
-pub(in crate::app::model_preview) struct H4ShadowTargets {
-    map_size: i32,
-    depth: glow::NativeTexture,
-    depth_framebuffer: glow::NativeFramebuffer,
-    blurs: [(glow::NativeTexture, glow::NativeFramebuffer); 2],
-    mask_size: [i32; 2],
-    mask: glow::NativeTexture,
-    mask_framebuffer: glow::NativeFramebuffer,
-}
+pub(in crate::app::model_preview) type H4ShadowTargets = ShadowTargets<2>;
 
-impl H4ShadowTargets {
-    unsafe fn new(gl: &glow::Context, map_size: i32, mask_size: [i32; 2]) -> Option<Self> {
-        let mut made = Made::new(gl);
-        unsafe {
-            let square = [map_size, map_size];
-            let depth = made.depth(
-                square,
-                Texels::DEPTH24,
-                Sampling::NEAREST,
-                glow::DEPTH_ATTACHMENT,
-            )?;
-            // Both blurs read filtered: the vertical one, and the apply.
-            let mut blur = || made.color(square, Texels::RG32F, Sampling::LINEAR_CLAMPED);
-            let [first, second] = [blur()?, blur()?];
-            let mask = made.color(mask_size, Texels::RGBA8, Sampling::NEAREST_CLAMPED)?;
-            let framebuffers = [
-                depth.framebuffer,
-                first.framebuffer,
-                second.framebuffer,
-                mask.framebuffer,
-            ];
-            if !made.complete(&framebuffers) {
-                return None;
-            }
-            made.keep();
-            Some(Self {
-                map_size,
-                depth: depth.texture,
-                depth_framebuffer: depth.framebuffer,
-                blurs: [
-                    (first.texture, first.framebuffer),
-                    (second.texture, second.framebuffer),
-                ],
-                mask_size,
-                mask: mask.texture,
-                mask_framebuffer: mask.framebuffer,
-            })
-        }
-    }
-
-    pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
-        unsafe {
-            gl.delete_framebuffer(self.depth_framebuffer);
-            gl.delete_texture(self.depth);
-            for (texture, framebuffer) in self.blurs {
-                gl.delete_framebuffer(framebuffer);
-                gl.delete_texture(texture);
-            }
-            gl.delete_framebuffer(self.mask_framebuffer);
-            gl.delete_texture(self.mask);
-        }
-    }
-}
+/// The depth point sampled; both blurs read filtered (the vertical one, and
+/// the apply); the mask point sampled and clamped.
+const LAYOUT: ShadowLayout = ShadowLayout {
+    map: Sampling::NEAREST,
+    extra: (Texels::RG32F, Sampling::LINEAR_CLAMPED),
+    mask: Sampling::NEAREST_CLAMPED,
+};
 
 impl H4Game {
     /// The object's shadow into its mask, if it casts one: the mask, or none.
@@ -139,23 +85,18 @@ impl H4Game {
             .try_into()
             .ok()?;
         unsafe {
-            let stale = self.pane.shadow.as_ref().is_some_and(|targets| {
-                targets.map_size != camera.pixels || targets.mask_size != size
-            });
-            if stale && let Some(old) = self.pane.shadow.take() {
-                old.delete(gl);
-            }
-            if self.pane.shadow.is_none() {
-                self.pane.shadow = H4ShadowTargets::new(gl, camera.pixels, size);
-            }
+            H4ShadowTargets::ensure(&mut self.pane.shadow, gl, camera.pixels, size, LAYOUT);
             let targets = self.pane.shadow.as_ref()?;
-            let (depth, depth_framebuffer, blurs, mask, mask_framebuffer) = (
-                targets.depth,
-                targets.depth_framebuffer,
-                targets.blurs,
-                targets.mask,
-                targets.mask_framebuffer,
+            let (depth, depth_framebuffer, mask, mask_framebuffer) = (
+                targets.map.texture,
+                targets.map.framebuffer,
+                targets.mask.texture,
+                targets.mask.framebuffer,
             );
+            let blurs = targets
+                .extra
+                .each_ref()
+                .map(|blur| (blur.texture, blur.framebuffer));
             if self.shadow_programs.is_none() {
                 self.shadow_programs = Some(
                     [HORIZONTAL_FRAGMENT, VERTICAL_FRAGMENT, APPLY_FRAGMENT]
