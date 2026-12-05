@@ -2,10 +2,11 @@
 
 use super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::{
-    Gen3Bitmap, MarkerFrame, ObjectAttachment, OcclusionOffset, SamplerKind, attached, elements, has_flag, object_attachments, part_markers, read_gen3_bitmap,
+    Gen3Bitmap, MarkerFrame, ObjectAttachment, OcclusionOffset, SamplerKind, attached, elements, has_flag, object_attachments, read_gen3_bitmap,
     rotation_function, tag_function_at,
 };
 use blam_tags::{TagFile, TagFunction, TagStruct};
+use crate::app::model_preview::common::attached::{Placement, placed_at_markers};
 use crate::app::model_preview::common::flares::bitmap_aspect;
 use crate::app::model_preview::common::view::ViewFrame;
 use std::sync::Arc;
@@ -387,14 +388,18 @@ pub(crate) fn read_h4_flares(
         let Some(flare) = flare.filter(|flare| !flare.flags.first_person_only) else {
             continue;
         };
-        for marker in part_markers(markers, &name, false) {
-            let (place, node) = frame(&marker);
+        for Placement {
+            place,
+            node,
+            only_under,
+        } in placed_at_markers(markers, &name, &frame)
+        {
             flares.push(H4FlareAt {
                 object: owner,
                 node,
                 position: place.position,
                 forward: place.axes[0],
-                only_under: marker.only_under,
+                only_under,
                 scale_by: scale_by.clone(),
                 secondary_by: secondary_by.clone(),
                 change_color,

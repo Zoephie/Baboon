@@ -103,6 +103,38 @@ pub(in crate::app::model_preview) fn object_attachments(
         .collect()
 }
 
+/// Where one attachment hangs: a marker's frame and node, and the region it
+/// shows only under.
+pub(in crate::app::model_preview) struct Placement {
+    pub(in crate::app::model_preview) place: crate::app::model_preview::common::marker::MarkerFrame,
+    pub(in crate::app::model_preview) node: usize,
+    pub(in crate::app::model_preview) only_under: Option<(String, String)>,
+}
+
+/// An attachment on `name`, placed at each of its markers as `part_markers`
+/// finds them (`root` the object's origin when it has no marker of the
+/// name), each framed by `frame`.
+pub(in crate::app::model_preview) fn placed_at_markers(
+    markers: &[crate::app::model_preview::RenderModelPreviewMarker],
+    name: &str,
+    frame: &impl Fn(&crate::app::model_preview::RenderModelPreviewMarker) -> (
+        crate::app::model_preview::common::marker::MarkerFrame,
+        usize,
+    ),
+) -> Vec<Placement> {
+    crate::app::model_preview::effects::part_markers(markers, name, false)
+        .into_iter()
+        .map(|marker| {
+            let (place, node) = frame(&marker);
+            Placement {
+                place,
+                node,
+                only_under: marker.only_under,
+            }
+        })
+        .collect()
+}
+
 /// What an attached object brings, renamed after it when it has a name, so
 /// its owner's panel can tell its effects apart.
 pub(in crate::app::model_preview) fn named<T: Attached>(

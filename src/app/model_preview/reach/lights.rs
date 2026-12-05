@@ -10,13 +10,14 @@ use blam_tags::{TagFile, TagFunction};
 use super::super::common::fields::{has_flag, has_flag_labelled};
 use super::super::common::named_function::{NamedFunction, tag_function_at};
 use super::super::common::view::posed_on;
-use super::super::effects::part_markers;
 use super::super::functions::FunctionValues;
 use super::super::functions::object_value;
 use super::super::gen3::lights::SHADOWS_AND_GELS;
 use super::super::{RenderModelPreviewMarker, TagReader};
 use crate::app::model_preview::common::attached::attached;
-use crate::app::model_preview::common::attached::{ObjectAttachment, object_attachments};
+use crate::app::model_preview::common::attached::{
+    ObjectAttachment, Placement, object_attachments, placed_at_markers,
+};
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{cross, unit_unless_under_micro};
 
@@ -474,15 +475,19 @@ pub(crate) fn read_reach_lights(
             else {
                 continue;
             };
-            for marker in part_markers(markers, &name, false) {
-                let (place, node) = frame(&marker);
+            for Placement {
+                place,
+                node,
+                only_under,
+            } in placed_at_markers(markers, &name, &frame)
+            {
                 lights.push(ReachLight {
                     object: owner,
                     node,
                     position: place.position,
                     forward: place.axes[0],
                     up: place.axes[2],
-                    only_under: marker.only_under,
+                    only_under,
                     scale_by: scale_by.clone(),
                     force_on,
                     change_color,
@@ -490,13 +495,17 @@ pub(crate) fn read_reach_lights(
                 });
             }
         } else if let Some(read) = read_cheap_light(reader, &path) {
-            for marker in part_markers(markers, &name, false) {
-                let (place, node) = frame(&marker);
+            for Placement {
+                place,
+                node,
+                only_under,
+            } in placed_at_markers(markers, &name, &frame)
+            {
                 cheap.push(CheapLight {
                     object: owner,
                     node,
                     position: place.position,
-                    only_under: marker.only_under,
+                    only_under,
                     scale_by: scale_by.clone(),
                     secondary_by: secondary_by.clone(),
                     change_color,
