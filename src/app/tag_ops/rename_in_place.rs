@@ -606,7 +606,7 @@ pub(in crate::app) fn apply_container_rename_source_state(
         let packages = Arc::make_mut(packages);
         packages.remove(request.old_package, request.container);
         packages.insert(
-            request.new_package.to_ascii_lowercase(),
+            request.new_package.to_owned(),
             request.container,
             request.new_uasset_path.to_owned(),
         );

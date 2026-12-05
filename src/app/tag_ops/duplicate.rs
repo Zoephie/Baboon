@@ -556,7 +556,7 @@ fn apply_container_duplicate_source_state(
             .ok_or("Duplicate completed with an invalid container destination path")?;
         Arc::make_mut(index).insert(index_key, target_container, ubulk_path.to_owned());
         Arc::make_mut(packages).insert(
-            package.to_ascii_lowercase(),
+            package.to_owned(),
             target_container,
             uasset_path.to_owned(),
         );
