@@ -139,7 +139,7 @@ fn draw_chimp_property_block(
             .enumerate()
             .filter(|(index, _)| !existing.contains(&(*index as u32)))
             .map(|(_, (property, array_index, _))| {
-                (property.name.as_str(), *array_index, &property.ty)
+                (&*property.name, *array_index, &property.ty)
             })
             .collect();
         if !omitted.is_empty() {
@@ -2090,7 +2090,7 @@ mod tests {
             for ((name, slot, ty), (property, array_index, _)) in catalog.iter().zip(&schema) {
                 assert_eq!(
                     (name.as_str(), slot.array_index, ty),
-                    (property.name.as_str(), *array_index, &property.ty)
+                    (&*property.name, *array_index, &property.ty)
                 );
             }
         }

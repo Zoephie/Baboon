@@ -158,7 +158,7 @@ pub(super) fn synthetic_usmap() -> Usmap {
     let property = |index: u16, name: &str, ty: PropertyType| UsmapProperty {
         schema_index: index,
         array_dim: 1,
-        name: name.to_owned(),
+        name: name.into(),
         ty,
     };
     usmap.register_struct(
