@@ -25,6 +25,12 @@ impl NamedFunction {
     }
 }
 
+/// The function under `holder`'s struct `name`, at its `function` field:
+/// how Halo 2's light volumes and liquids hold theirs.
+pub(in crate::app::model_preview) fn function_of(holder: TagStruct<'_>, name: &str) -> Option<TagFunction> {
+    tag_function_at(&holder.descend(name)?, "function")
+}
+
 /// The `mapping_function` `name` under `holder`, as the engine's function:
 /// a later engine's blob, a Halo 2 byte block, or Halo 2's laid-out fields.
 pub(in crate::app::model_preview) fn tag_function_at(
