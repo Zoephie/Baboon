@@ -52,7 +52,7 @@ fn a_damaged_optional_table_is_an_error_not_an_empty_one() {
 
 #[test]
 fn a_project_beside_a_mod_is_saved_as_its_sidecar() {
-    let dir = std::env::temp_dir().join(format!("baboon-sidecar-scope-{}", std::process::id()));
+    let dir = crate::core::test_kits::unique_temp_path("sidecar-scope");
     fs::create_dir_all(&dir).unwrap();
     let sidecar = dir.join("mod_P.baboon");
     assert_eq!(project_scope_for(&sidecar), ProjectScope::Session);
@@ -140,22 +140,6 @@ fn a_dotted_container_tag_answers_to_its_old_identity_too() {
         entry("levels/v1.3/bitmaps/rock"),
     ]));
     assert_eq!(found(&app, "6269746d:levels/v1"), None);
-}
-
-/// The revision has to keep climbing across a save, or a cache that saw
-/// revision 1, watched the document be saved and then edited again, would
-/// see revision 1 once more and skip work it needed to do.
-#[test]
-fn a_dirty_revision_never_repeats() {
-    let mut dirty = Dirty::default();
-    assert!(!dirty.is_set());
-    dirty.touch();
-    let first = dirty.revision();
-    dirty.clear();
-    assert!(!dirty.is_set());
-    dirty.touch();
-    assert!(dirty.is_set());
-    assert_ne!(dirty.revision(), first);
 }
 
 fn overlay(identity: &str, bytes: &[u8]) -> CampaignProjectOverlay {
@@ -439,14 +423,7 @@ fn snapshot_of(overlays: Vec<CampaignProjectOverlay>) -> CampaignProjectSnapshot
 /// the scenario rewrote both.
 #[test]
 fn a_save_rewrites_only_the_overlays_whose_bytes_changed() {
-    let path = std::env::temp_dir().join(format!(
-        "baboon-project-diff-{}-{}.baboon",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let path = crate::core::test_kits::unique_temp_path("project-diff").with_extension("baboon");
     let first = snapshot_of(vec![overlay("a", b"one"), overlay("b", b"two")]);
     save_campaign_project(&path, &first, None, ProjectScope::Session).unwrap();
 
@@ -703,14 +680,7 @@ fn the_autosave_fingerprint_notices_a_folder_only_change() {
 /// also goes through the version 1 upgrade on the way in.)
 #[test]
 fn a_project_written_before_the_folders_table_still_opens() {
-    let path = std::env::temp_dir().join(format!(
-        "baboon-project-v1-{}-{}.baboon",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let path = crate::core::test_kits::unique_temp_path("project-v1").with_extension("baboon");
     // The v1 schema, written literally — no `folders` table.
     let connection = Connection::open(&path).unwrap();
     connection
@@ -768,14 +738,7 @@ fn a_project_written_before_the_folders_table_still_opens() {
 
 #[test]
 fn campaign_project_round_trips_binary_overlays_and_tab_order() {
-    let path = std::env::temp_dir().join(format!(
-        "baboon-project-{}-{}.baboon",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let path = crate::core::test_kits::unique_temp_path("project").with_extension("baboon");
     let overlay = CampaignProjectOverlay {
         identity: "12345678:objects/test".to_owned(),
         group_tag: 0x1234_5678,
@@ -2894,10 +2857,7 @@ fn a_recovery_file_from_a_newer_version_is_preserved_not_replaced() {
 #[test]
 fn a_recovery_file_that_cannot_be_moved_shuts_autosave_rather_than_writing() {
     use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!(
-        "baboon-recovery-locked-{}",
-        std::process::id()
-    ));
+    let dir = crate::core::test_kits::unique_temp_path("recovery-locked");
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("campaign_evolved_recovery-locked.baboon");
     fs::write(&path, b"stashed edits").unwrap();

@@ -1300,7 +1300,7 @@ fn fix_ported_dependencies_job(
     }
     let definitions_root = locate_definitions_root();
     let schema = game
-        .map(|game| definitions_root.join(game.as_str()).join("tag_dependency_list.json"))
+        .map(|game| crate::core::bundled::dependency_schema_path(&definitions_root, game.as_str()))
         .filter(|path| path.is_file());
     let (mut fixed, mut tags, mut unresolved, mut ambiguous) = (0, 0, 0, 0);
     let mut lines = Vec::new();
@@ -1881,7 +1881,7 @@ fn apply_copy_import(
     let needles = rewrite_reference_needles(&rewrites);
     let definitions_root = locate_definitions_root();
     let schema = game
-        .map(|game| definitions_root.join(game.as_str()).join("tag_dependency_list.json"))
+        .map(|game| crate::core::bundled::dependency_schema_path(&definitions_root, game.as_str()))
         .filter(|path| path.is_file());
 
     let mut transaction = Transaction::for_kit(root)?;

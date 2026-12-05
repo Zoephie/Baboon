@@ -35,6 +35,34 @@ impl IndexJobs {
     }
 }
 
+/// Run `load` on a worker and land its result in `kit` as
+/// `WorkerMessage::SourceLoaded`, remembering `recent_path` on success.
+///
+/// Through `spawn_worker`: a loader that panicked used to send nothing,
+/// leaving the kit reserved for this load ("starting up") for good.
+pub(in crate::app) fn spawn_source_load(
+    tx: &Sender<WorkerMessage>,
+    ctx: &egui::Context,
+    kit: KitId,
+    recent_path: Option<PathBuf>,
+    load: impl FnOnce() -> Result<LoadedSourceData, String> + Send + 'static,
+) {
+    spawn_worker(
+        tx,
+        ctx,
+        move || WorkerMessage::SourceLoaded {
+            kit,
+            result: load().map(Box::new),
+            recent_path,
+        },
+        move |error| WorkerMessage::SourceLoaded {
+            kit,
+            result: Err(format!("Loading failed: {error}")),
+            recent_path: None,
+        },
+    );
+}
+
 impl Baboon {
     /// Applies `WorkerMessage::SourceLoaded`, including source reset and follow-up index work.
     pub(in crate::app) fn handle_source_loaded(
@@ -523,8 +551,8 @@ impl Baboon {
         self.begin_load_single_path(path, ctx);
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
+    /// Loads the tag file at `path` into a reserved kit on a worker; the
+    /// result lands through `handle_source_loaded`.
     pub(in crate::app) fn begin_load_single_path(&mut self, path: PathBuf, ctx: &egui::Context) {
         if self.open_kit_for(&path) {
             self.model.info(format!("Switched to {}", path.display()));
@@ -534,25 +562,9 @@ impl Baboon {
         let kit = self.model.active_kit_id();
         let names = self.model.default_names.clone();
         self.model.info(format!("Loading {}", path.display()));
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            ctx,
-            move || {
-                let result = load_single_file(path, &names).map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result: result.map(Box::new),
-                    recent_path: None,
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, ctx, kit, None, move || {
+            load_single_file(path, &names).map_err(|e| e.to_string())
+        });
     }
 
     pub(in crate::app) fn begin_load_folder(&mut self, ctx: egui::Context) {
@@ -565,8 +577,8 @@ impl Baboon {
         self.begin_load_folder_path(path, ctx);
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
+    /// Loads the folder at `path` into a reserved kit on a worker; the result
+    /// lands through `handle_source_loaded`.
     pub(in crate::app) fn begin_load_folder_path(&mut self, path: PathBuf, ctx: egui::Context) {
         // A UE5 `Paks` directory (Halo: Campaign Evolved) is mounted as a
         // container set rather than walked as loose files.
@@ -606,26 +618,10 @@ impl Baboon {
             None => format!("Indexing {}", folder_info.scan_root.display()),
         });
         let recent_path = clean_recent_path(&path);
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            &ctx,
-            move || {
-                let result = load_folder(&path, &names, &definitions_root, &ek_folder_aliases)
-                    .map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result: result.map(Box::new),
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, &ctx, kit, Some(recent_path), move || {
+            load_folder(&path, &names, &definitions_root, &ek_folder_aliases)
+                .map_err(|e| e.to_string())
+        });
     }
 
     /// The profile that chose `path` as its tags folder, if any. Read from the
@@ -655,8 +651,8 @@ impl Baboon {
         self.begin_load_monolithic_path(path, ctx);
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
+    /// Loads the cache file at `path` into a reserved kit on a worker; the
+    /// result lands through `handle_source_loaded`.
     pub(in crate::app) fn begin_load_monolithic_path(&mut self, path: PathBuf, ctx: &egui::Context) {
         if self.open_kit_for(&path) {
             self.model.info(format!("Switched to {}", path.display()));
@@ -667,25 +663,9 @@ impl Baboon {
         let names = self.model.default_names.clone();
         self.model.info(format!("Opening {}", path.display()));
         let recent_path = clean_recent_path(&path);
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            ctx,
-            move || {
-                let result = load_monolithic_blob_index(&path, &names).map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result: result.map(Box::new),
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
+            load_monolithic_blob_index(&path, &names).map_err(|e| e.to_string())
+        });
     }
 
     pub(in crate::app) fn begin_load_iostore_container(&mut self, ctx: &egui::Context) {
@@ -716,26 +696,10 @@ impl Baboon {
         let pak_root = self.model.campaign_evolved_pak_root();
         self.model.info(format!("Mounting {}", path.display()));
         let recent_path = clean_recent_path(&path);
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            ctx,
-            move || {
-                let result = load_iostore_container(path, pak_root, &names, &definitions_root)
-                    .map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result: result.map(Box::new),
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
+            load_iostore_container(path, pak_root, &names, &definitions_root)
+                .map_err(|e| e.to_string())
+        });
     }
 
     /// Mount every container in `paks_dir` as one merged set. `requested` is the folder the user
@@ -758,26 +722,10 @@ impl Baboon {
         let definitions_root = locate_definitions_root();
         self.model.info(format!("Mounting containers in {}", paks_dir.display()));
         let recent_path = clean_recent_path(requested);
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            ctx,
-            move || {
-                let result = load_iostore_container_set(paks_dir, &names, &definitions_root)
-                    .map_err(|e| e.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result: result.map(Box::new),
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
+            load_iostore_container_set(paks_dir, &names, &definitions_root)
+                .map_err(|e| e.to_string())
+        });
     }
 
     pub(in crate::app) fn load_recent_folder(&mut self, path: PathBuf, ctx: egui::Context) {
@@ -915,8 +863,7 @@ impl Baboon {
         self.begin_scan_all_entries_with_label(ctx, "Indexing tags...");
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
+    /// Scans the active kit's folder; see [`Self::begin_scan_all_entries_in`].
     pub(in crate::app) fn begin_scan_all_entries_with_label(
         &mut self,
         ctx: &egui::Context,
@@ -1134,8 +1081,6 @@ impl Baboon {
         kit.generation = new_generation;
     }
 
-    /// Starts source work off the UI thread and reports completion through `WorkerMessage`.
-    /// Captured source identity prevents stale results from replacing newer state.
     /// The per-frame refresh check, for every kit whose refresh is due. Only
     /// the active kit used to be checked, so a kit beside it in a split view
     /// never refreshed, though its folder watch asked for it.
@@ -1442,11 +1387,11 @@ impl Baboon {
             // with unloaded descendants clamps the scroll area back to the top.
             let rebuilt = (|| -> Result<_, String> {
                 let mut rebuild = MaterializedFolderRefresh::new(root, &source.all_entries);
-                let tree = rebuild.tree(Path::new(""), &source.tree, true)?;
+                let tree = rebuild.tree(Path::new(""), &source.tree)?;
                 let mut panes = Vec::new();
                 for (key, pane) in &browser.folder_browsers {
                     let tree = if root.join(&pane.rel_path).exists() {
-                        rebuild.tree(&pane.rel_path, &pane.tree, true)?
+                        rebuild.tree(&pane.rel_path, &pane.tree)?
                     } else {
                         TagTree::default()
                     };
@@ -1583,13 +1528,13 @@ impl<'a> MaterializedFolderRefresh<'a> {
         Ok(tree)
     }
 
-    fn tree(&mut self, folder: &Path, previous: &TagTree, direct_entries: bool) -> Result<TagTree, String> {
+    /// `folder`'s tree with its own tags, re-expanding the folders `previous`
+    /// had loaded.
+    fn tree(&mut self, folder: &Path, previous: &TagTree) -> Result<TagTree, String> {
         let mut loaded = LoadedFolderFlags::default();
         loaded.remember(&previous.children);
         let mut tree = self.directories(folder)?;
-        if direct_entries || !previous.entries.is_empty() {
-            tree.entries = self.direct_entries(folder);
-        }
+        tree.entries = self.direct_entries(folder);
         self.restore(&mut tree.children, &loaded)?;
         Ok(tree)
     }
@@ -1850,7 +1795,7 @@ mod tests {
         }
         let entries = kit.entries();
         let mut rebuild = MaterializedFolderRefresh::new(&root, &entries);
-        let tree = rebuild.tree(Path::new(""), &TagTree::default(), true).expect("list the folders");
+        let tree = rebuild.tree(Path::new(""), &TagTree::default()).expect("list the folders");
         assert_eq!(tree.children.len(), 2);
         for node in &tree.children {
             let listed = rebuild.direct_entries(&node.rel_path);
@@ -2211,14 +2156,7 @@ mod tests {
     /// to move the generation the panes rebuild on.
     #[test]
     fn a_finished_scan_moves_the_kit_generation() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-scan-generation-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("scan-generation");
         std::fs::create_dir_all(&root).unwrap();
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
@@ -2342,14 +2280,7 @@ mod tests {
     /// and start another scan, which landed empty and started another.
     #[test]
     fn an_empty_folder_is_scanned_once() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-empty-scan-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("empty-scan");
         std::fs::create_dir_all(&root).unwrap();
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
@@ -2395,14 +2326,7 @@ mod tests {
     /// started a scan nobody asked for.
     #[test]
     fn a_scan_builds_its_own_kits_reference_index_not_the_focused_ones() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-scan-kit-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("scan-kit");
         std::fs::create_dir_all(&root).unwrap();
         let loose = |root: &Path| LoadedSourceData {
             label: "test".to_owned(),

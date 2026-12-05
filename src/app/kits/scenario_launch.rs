@@ -264,28 +264,55 @@ fn inline_comment(line: &str) -> Option<&str> {
     None
 }
 
+/// `executable` run from the kit root with the kit's tool options.
+fn scenario_tool_command(context: &ScenarioLaunchContext, executable: &Path) -> Command {
+    let mut process = Command::new(executable);
+    for (option, folder) in &context.tool_options {
+        process.arg(option).arg(folder);
+    }
+    process.current_dir(&context.kit_root);
+    process
+}
+
 impl Baboon {
+    /// The launch context of the scenario at `key` in the active kit, or
+    /// `None` with the reason already reported.
+    fn scenario_launch_context_for(&mut self, key: &str) -> Option<ScenarioLaunchContext> {
+        let Some(source) = self.model.source() else {
+            self.model.warning("Scenario launching requires a loaded editing kit");
+            return None;
+        };
+        let Some(entry) = self.model.entry_for_key(key) else {
+            self.model.warning("The scenario tag is no longer in the source");
+            return None;
+        };
+        match scenario_launch_context(source, entry) {
+            Ok(context) => Some(context),
+            Err(error) => {
+                self.model.error(error);
+                None
+            }
+        }
+    }
 
-
-
+    /// Save the scenario at `key` if it has unsaved edits, so the tool reads
+    /// what the user sees. `false` (reported) when that save failed.
+    fn save_scenario_before_launch(&mut self, key: &str) -> bool {
+        let dirty = self.model.kits[self.model.active]
+            .parsed_tags
+            .get(key)
+            .is_some_and(|document| document.dirty.is_set());
+        if dirty
+            && let Err(error) = self.save_tag_by_key(key) {
+                self.model.error(format!("Could not save scenario before launch: {error}"));
+                return false;
+            }
+        true
+    }
 
     pub(in crate::app) fn launch_scenario_in_sapien(&mut self, key: &str) {
-        let context = {
-            let Some(source) = self.model.source() else {
-                self.model.warning("Scenario launching requires a loaded editing kit");
-                return;
-            };
-            let Some(entry) = self.model.entry_for_key(key) else {
-                self.model.warning("The scenario tag is no longer in the source");
-                return;
-            };
-            match scenario_launch_context(source, entry) {
-                Ok(context) => context,
-                Err(error) => {
-                    self.model.error(error);
-                    return;
-                }
-            }
+        let Some(context) = self.scenario_launch_context_for(key) else {
+            return;
         };
         if !context.game.sapien_takes_scenario_argument() {
             self.model.warning("Opening a scenario directly in Sapien is not supported for this editing kit");
@@ -297,23 +324,12 @@ impl Baboon {
             return;
         }
 
-        let dirty = self.model.kits[self.model.active]
-            .parsed_tags
-            .get(key)
-            .is_some_and(|document| document.dirty.is_set());
-        if dirty
-            && let Err(error) = self.save_tag_by_key(key) {
-                self.model.error(format!("Could not save scenario before launch: {error}"));
-                return;
-            }
-
-        let mut process = Command::new(&executable);
-        for (option, folder) in &context.tool_options {
-            process.arg(option).arg(folder);
+        if !self.save_scenario_before_launch(key) {
+            return;
         }
-        process
-            .arg(&context.scenario_file)
-            .current_dir(&context.kit_root);
+
+        let mut process = scenario_tool_command(&context, &executable);
+        process.arg(&context.scenario_file);
         match crate::app::shell::worker::spawn_detached(&mut process) {
             Ok(_) => {
                 self.model.info(format!("Launched Sapien for {}", context.scenario_path));
@@ -324,25 +340,9 @@ impl Baboon {
         }
     }
 
-
-
     pub(in crate::app) fn launch_scenario_in_tag_test(&mut self, key: &str) {
-        let context = {
-            let Some(source) = self.model.source() else {
-                self.model.warning("Scenario launching requires a loaded editing kit");
-                return;
-            };
-            let Some(entry) = self.model.entry_for_key(key) else {
-                self.model.warning("The scenario tag is no longer in the source");
-                return;
-            };
-            match scenario_launch_context(source, entry) {
-                Ok(context) => context,
-                Err(error) => {
-                    self.model.error(error);
-                    return;
-                }
-            }
+        let Some(context) = self.scenario_launch_context_for(key) else {
+            return;
         };
         let executable_name = tag_test_executable_for_game(Some(context.game));
         let executable = context.kit_root.join(executable_name);
@@ -351,15 +351,9 @@ impl Baboon {
             return;
         }
 
-        let dirty = self.model.kits[self.model.active]
-            .parsed_tags
-            .get(key)
-            .is_some_and(|document| document.dirty.is_set());
-        if dirty
-            && let Err(error) = self.save_tag_by_key(key) {
-                self.model.error(format!("Could not save scenario before launch: {error}"));
-                return;
-            }
+        if !self.save_scenario_before_launch(key) {
+            return;
+        }
 
         let startup_file = context.kit_root.join("init.txt");
         let command = scenario_startup_command(context.game, &context.scenario_path);
@@ -367,11 +361,7 @@ impl Baboon {
             self.model.error(error);
             return;
         }
-        let mut process = Command::new(&executable);
-        for (option, folder) in &context.tool_options {
-            process.arg(option).arg(folder);
-        }
-        process.current_dir(&context.kit_root);
+        let mut process = scenario_tool_command(&context, &executable);
         match crate::app::shell::worker::spawn_detached(&mut process) {
             Ok(_) => {
                 self.model.info(format!(
@@ -458,7 +448,6 @@ fn scenario_launchable(source: &LoadedSourceData, entry: &TagEntry, tool: Scenar
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn loaded_source(root: PathBuf, game: &str) -> LoadedSourceData {
         LoadedSourceData {
@@ -514,7 +503,7 @@ mod tests {
     /// within a second the answer comes from memory, not from another stat.
     #[test]
     fn scenario_header_readiness_is_not_restatted_every_frame() {
-        let kit_root = std::env::temp_dir().join(format!("baboon-scenario-ready-{}", std::process::id()));
+        let kit_root = crate::core::test_kits::unique_temp_path("scenario-ready");
         let tags_root = kit_root.join("tags");
         std::fs::create_dir_all(&tags_root).unwrap();
         let tag_test = kit_root.join(tag_test_executable_for_game(Some(GameId::Halo3)));
@@ -722,14 +711,7 @@ mod tests {
 
     #[test]
     fn startup_file_is_created_and_atomically_replaced() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-scenario-init-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("scenario-init");
         fs::create_dir_all(&root).unwrap();
         let path = root.join("init.txt");
         update_scenario_startup_file(&path, "game_start levels\\first").unwrap();

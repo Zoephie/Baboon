@@ -166,6 +166,38 @@ impl Routed {
     }
 }
 
+/// A conversion report's files sorted into what couldn't port, what lost
+/// fields, how many came across complete, and which went by way of the games
+/// between. Paths are as `in_kit` puts them.
+struct Tally {
+    cant_port: Vec<CantPort>,
+    losses: Vec<FieldLoss>,
+    complete: usize,
+    routed: Vec<Routed>,
+}
+
+impl Tally {
+    fn of(files: &[FolderConversionFileResult], in_kit: impl Fn(&str) -> String) -> Self {
+        let mut tally = Tally { cant_port: Vec::new(), losses: Vec::new(), complete: 0, routed: Vec::new() };
+        for file in files {
+            tally.routed.extend(Routed::of(file));
+            match file.status {
+                FolderConversionFileStatus::Failed => tally.cant_port.push(CantPort {
+                    path: in_kit(&file.source),
+                    why: file.detail.clone(),
+                }),
+                _ if !file.left_behind.is_empty() => tally.losses.push(FieldLoss {
+                    path: in_kit(&file.source),
+                    fields: file.left_behind.clone(),
+                    output: file.output.clone(),
+                }),
+                _ => tally.complete += 1,
+            }
+        }
+        tally
+    }
+}
+
 /// How far apart two games' engines are, which sets how the Tag
 /// Compatibility banner warns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -768,21 +800,11 @@ fn stage_conversion_job(job: StageJob) -> Result<Staged, String> {
         };
         tag_path::join(&above, source)
     };
-    for file in &report.files {
-        staged.routed.extend(Routed::of(file));
-        match file.status {
-            FolderConversionFileStatus::Failed => staged.cant_port.push(CantPort {
-                path: in_kit(&file.source),
-                why: file.detail.clone(),
-            }),
-            _ if !file.left_behind.is_empty() => staged.losses.push(FieldLoss {
-                path: in_kit(&file.source),
-                fields: file.left_behind.clone(),
-                output: file.output.clone(),
-            }),
-            _ => staged.complete += 1,
-        }
-    }
+    let tally = Tally::of(&report.files, in_kit);
+    staged.cant_port = tally.cant_port;
+    staged.losses = tally.losses;
+    staged.complete = tally.complete;
+    staged.routed = tally.routed;
     let converted = report.converted_count() > 0;
     staged.picked = if !converted {
         None
@@ -1047,21 +1069,11 @@ fn include_job(job: &IncludeJob) -> Result<Included, String> {
     let in_kit = |source: &str| {
         source.split_once(tag_path::SEPARATOR).map_or(source, |(_, rest)| rest).to_owned()
     };
-    for file in &report?.files {
-        included.routed.extend(Routed::of(file));
-        match file.status {
-            FolderConversionFileStatus::Failed => included.cant_port.push(CantPort {
-                path: in_kit(&file.source),
-                why: file.detail.clone(),
-            }),
-            _ if !file.left_behind.is_empty() => included.losses.push(FieldLoss {
-                path: in_kit(&file.source),
-                fields: file.left_behind.clone(),
-                output: file.output.clone(),
-            }),
-            _ => included.complete += 1,
-        }
-    }
+    let tally = Tally::of(&report?.files, in_kit);
+    included.cant_port = tally.cant_port;
+    included.losses = tally.losses;
+    included.complete = tally.complete;
+    included.routed = tally.routed;
     Ok(included)
 }
 

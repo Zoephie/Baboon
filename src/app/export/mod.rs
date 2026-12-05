@@ -41,7 +41,6 @@ pub(super) use references::*;
 pub(super) use scripts::*;
 pub(super) use shader_source::*;
 pub(in crate::app) use sound_extract::*;
-pub(in crate::app) use extract::*;
 
 /// What a batch export over many tags managed.
 pub(super) struct BatchExport {

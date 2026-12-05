@@ -1,6 +1,6 @@
 //! Confirm and recoverably delete a loose folder, without rebuilding the tag set.
 use super::*;
-use super::folder_rename::outside_referrer_keys;
+use super::folder_rename::outside_referrer_paths;
 
 pub(in crate::app) struct DeleteFolderConfirm {
     kit: KitId,
@@ -47,11 +47,7 @@ fn referrers(model: &Model, confirm: &DeleteFolderConfirm) -> Option<Vec<String>
     if confirm.entries.is_empty() { return Some(Vec::new()); }
     let kit = model.kit_index(confirm.kit)?;
     let source = model.kits[kit].source.as_ref()?;
-    let keys = outside_referrer_keys(&confirm.entries, source.reverse_dependencies.as_ref()?, &source.names);
-    let mut paths: Vec<_> = source.full_entry_set().iter().filter(|entry| keys.contains(&entry.key))
-        .map(|entry| entry.display_path.clone()).collect();
-    paths.sort_by_cached_key(|path| crate::core::source::natural_key(path));
-    Some(paths)
+    outside_referrer_paths(source, &confirm.entries, &source.names)
 }
 
 impl Dialog for DeleteFolderConfirm {

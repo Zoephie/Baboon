@@ -201,7 +201,8 @@ impl Model {
         let template = match &overlay.copied_from {
             // A copy is wrapped in its source's own `.uasset`, wherever this
             // mount put it. Without the source there is no wrapper that is
-            // right for it, so it waits rather than take on a donor's bindings.
+            // right for it, so it is not restored (`Failed`) rather than take
+            // on a donor's bindings.
             Some(source) => match self
                 .campaign_entry_for_identity(kit, source)
                 .map(|entry| entry.location)

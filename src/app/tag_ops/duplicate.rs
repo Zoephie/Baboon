@@ -138,21 +138,6 @@ pub(in crate::app) fn duplicate_display_path(source_display: &str, leaf: &str) -
     tag_path::join(parent, &file)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::app) enum NameOperationRoute {
-    Rename,
-    SaveAsOverlay,
-    InPlaceDuplicateConfirmation,
-}
-
-pub(in crate::app) fn name_operation_route(operation: TagNameOperation) -> NameOperationRoute {
-    match operation {
-        TagNameOperation::Rename => NameOperationRoute::Rename,
-        TagNameOperation::SaveAsOverlay => NameOperationRoute::SaveAsOverlay,
-        TagNameOperation::Duplicate => NameOperationRoute::InPlaceDuplicateConfirmation,
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) struct DuplicateDialogParts {
     pub(in crate::app) prefill: String,
@@ -398,7 +383,9 @@ fn container_duplicate_paths(
         .strip_suffix(".ubulk")
         .map(|stem| format!("{stem}.uasset"))
         .ok_or("Destination path is not a .ubulk")?;
-    let package = container_rel_to_package_path_for_duplicate(&uasset)?;
+    // `uasset` always carries its extension here, so this cannot refuse.
+    let package = super::container_rel_to_package_path(&uasset)
+        .ok_or("Container asset path has no supported extension")?;
     Ok(ContainerDuplicatePaths {
         package,
         uasset,
@@ -409,14 +396,6 @@ fn container_duplicate_paths(
         // the user's case, which the pak's index needs.
         display: duplicate_display_path(source_display, &destination_leaf.to_ascii_lowercase()),
     })
-}
-
-fn container_rel_to_package_path_for_duplicate(rel: &str) -> Result<String, String> {
-    let no_extension = rel
-        .strip_suffix(".uasset")
-        .or_else(|| rel.strip_suffix(".ubulk"))
-        .ok_or("Container asset path has no supported extension")?;
-    Ok(format!("/Game/{}", super::strip_content_root(no_extension)))
 }
 
 fn container_logical_path(rel_path: &str) -> Option<String> {
@@ -541,10 +520,6 @@ pub(in crate::app) fn container_index_for_utoc(
     containers
         .iter()
         .position(|target| target.utoc_path == target_utoc)
-}
-
-fn clear_container_duplicate_running(running: &mut HashSet<KitId>, kit: KitId) {
-    running.remove(&kit);
 }
 
 /// Where a container duplicate landed: the container written into, the new
@@ -1130,7 +1105,7 @@ impl Baboon {
         let kit_index = self.model.kit_index(stamp.kit);
         let completion =
             classify_container_duplicate_completion(result.is_ok(), kit_index.is_some());
-        clear_container_duplicate_running(&mut self.tag_ops.container_duplicate_running, stamp.kit);
+        self.tag_ops.container_duplicate_running.remove(&stamp.kit);
         if completion == ContainerDuplicateCompletion::Failed {
             if let Err(failure) = &result {
                 self.model.error(failure.message.clone());
@@ -1746,22 +1721,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_operation_routes_are_distinct_and_preserve_existing_paths() {
-        assert_eq!(
-            name_operation_route(TagNameOperation::Duplicate),
-            NameOperationRoute::InPlaceDuplicateConfirmation
-        );
-        assert_eq!(
-            name_operation_route(TagNameOperation::SaveAsOverlay),
-            NameOperationRoute::SaveAsOverlay
-        );
-        assert_eq!(
-            name_operation_route(TagNameOperation::Rename),
-            NameOperationRoute::Rename
-        );
-    }
-
-    #[test]
     fn duplicate_bytes_keep_stored_bytes_and_do_not_mutate_document_state() {
         let stored = b"stored bytes with original layout";
         assert_eq!(select_duplicate_bytes(stored, None).unwrap(), stored);
@@ -2095,7 +2054,7 @@ mod tests {
             chosen_kit_layout: None,
         };
 
-        crate::app::tag_ops::new_tag::register_created_tag_in_source(&mut source, new_entry.clone(), &[]);
+        source.upsert_entry(new_entry.clone(), &[]);
 
         assert_eq!(source.entries.len(), 2);
         assert!(

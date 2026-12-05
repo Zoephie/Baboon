@@ -43,6 +43,22 @@ pub(super) fn encoded_offset_parts(encoded: u32) -> Result<(usize, u64), String>
     ))
 }
 
+/// The little-endian `u16` at `at` in `bytes`. Callers check the length
+/// first; a short slice panics, as indexing it would.
+pub(super) fn le_u16(bytes: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes(bytes[at..at + 2].try_into().expect("two bytes"))
+}
+
+/// The little-endian `u32` at `at` in `bytes`; see [`le_u16`].
+pub(super) fn le_u32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"))
+}
+
+/// The little-endian `u64` at `at` in `bytes`; see [`le_u16`].
+pub(super) fn le_u64(bytes: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
+}
+
 pub(super) fn read_u32(memory: &dyn RuntimeMemory, address: u64) -> Result<u32, String> {
     let bytes = memory.read(address, 4)?;
     Ok(u32::from_le_bytes(

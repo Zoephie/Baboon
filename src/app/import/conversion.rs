@@ -13,8 +13,36 @@ use std::fmt::Write as _;
 // Re-exported, not merely imported: the `app` module pulls this one in with
 // `use conversion::*`, and the handlers, dialogs and document state all reach the
 // conversion types through that one path. A private `use` would resolve here and
-// nowhere else.
-pub(in crate::app) use blam_tags::convert::*;
+// nowhere else. Named rather than globbed, so the engine's whole convert module
+// does not land in every `use super::*` of the app.
+pub(in crate::app) use blam_tags::convert::{
+    CONVERSION_PROFILES,
+    ConversionIssueKind,
+    GameTagIndex,
+    LossPolicy,
+    NativeTemplateIndex,
+    TagConversionDraft,
+    TagConversionReport,
+    TemplateSource,
+    analyze_conversion,
+    apply_editing_kit_mcc_header,
+    conversion_pair_supported,
+    conversion_routes,
+    converted_group,
+    normalize_conversion_path,
+    prepare_companion_outputs,
+};
+// Only tests reach these.
+#[cfg(test)]
+pub(in crate::app) use blam_tags::convert::{
+    CAMPAIGN_EVOLVED_PARENT,
+    collect_reference_values,
+    is_enum_type,
+    is_flags_type,
+    is_real_scalar,
+    is_string_id_type,
+    real_field_value,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum FolderConversionFileStatus {
@@ -701,9 +729,8 @@ pub(in crate::app) fn run_folder_conversion_job(
             // a file whose extension disagrees with its own group header is one
             // the destination's tools will not open.
             output.set_extension(&draft.target_extension);
-            let dependency_schema = definitions_root
-                .join(&job.target_game)
-                .join("tag_dependency_list.json");
+            let dependency_schema =
+                crate::core::bundled::dependency_schema_path(&definitions_root, &job.target_game);
             let companion_outputs = prepare_companion_outputs(
                 &mut draft,
                 &output,
@@ -1639,15 +1666,7 @@ mod tests {
     #[test]
     fn a_run_told_to_keep_a_tag_does_not_write_over_it() {
         let definitions = locate_definitions_root();
-        let unique = format!(
-            "baboon_replace_policy_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
+        let root = crate::core::test_kits::unique_temp_path("replace_policy");
         let source_root = root.join("source_tags");
         let source_folder = source_root.join("characters/jackal");
         let target_tags = root.join("target_tags");
@@ -1731,15 +1750,7 @@ mod tests {
     #[test]
     fn folder_conversion_recurses_overwrites_and_continues_after_failure() {
         let definitions = locate_definitions_root();
-        let unique = format!(
-            "baboon_folder_conversion_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
+        let root = crate::core::test_kits::unique_temp_path("folder_conversion");
         let source_root = root.join("source_tags");
         let source_folder = source_root.join("characters/jackal");
         let target_tags = root.join("target_tags");
@@ -1841,15 +1852,7 @@ mod tests {
     #[test]
     fn a_folder_run_writes_a_renamed_class_under_its_new_name() {
         let definitions = locate_definitions_root();
-        let unique = format!(
-            "baboon_renamed_class_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let root = std::env::temp_dir().join(unique);
+        let root = crate::core::test_kits::unique_temp_path("renamed_class");
         let source_root = root.join("source_tags");
         let source_folder = source_root.join("fx");
         let target_tags = root.join("target_tags");
@@ -2109,14 +2112,7 @@ mod tests {
             .map(|entry| entry.key.clone())
             .collect();
 
-        let target_tags = std::env::temp_dir().join(format!(
-            "baboon_cache_import_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let target_tags = crate::core::test_kits::unique_temp_path("cache_import");
         fs::create_dir_all(&target_tags).unwrap();
         let templates_root = Some(crate::core::test_kits::hrek_tags()).filter(|root| root.is_dir());
 
@@ -2248,7 +2244,6 @@ mod tests {
             }
         }
         let _ = fs::remove_dir_all(&target_tags);
-        let _ = folder_keys;
         // With nothing written there is nothing to read references from, and
         // the check below would pass over an empty list.
         if written.is_empty() {

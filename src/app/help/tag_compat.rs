@@ -168,14 +168,8 @@ pub(in crate::app) struct CompatFieldRow {
     pub(in crate::app) detail: String,
 }
 
-enum CompatDatabase {
-    Unloaded,
-    Loaded(Connection),
-    Failed(String),
-}
-
 pub(in crate::app) struct TagCompatUiState {
-    database: CompatDatabase,
+    database: LazyDatabase,
     pub(in crate::app) pairs: Vec<CompatPair>,
     pub(in crate::app) pair: usize,
     pub(in crate::app) losses_only: bool,
@@ -194,7 +188,7 @@ pub(in crate::app) struct TagCompatUiState {
 impl Default for TagCompatUiState {
     fn default() -> Self {
         Self {
-            database: CompatDatabase::Unloaded,
+            database: LazyDatabase::Unloaded,
             pairs: Vec::new(),
             pair: 0,
             // A reader opens this to find out what they will lose. Thirty
@@ -213,14 +207,11 @@ impl Default for TagCompatUiState {
 
 impl TagCompatUiState {
     pub(in crate::app) fn error(&self) -> Option<&str> {
-        match &self.database {
-            CompatDatabase::Failed(error) => Some(error),
-            _ => None,
-        }
+        self.database.error()
     }
 
     pub(in crate::app) fn ensure_loaded(&mut self, docs_root: &Path) {
-        if !matches!(self.database, CompatDatabase::Unloaded) {
+        if !matches!(self.database, LazyDatabase::Unloaded) {
             return;
         }
         let path = docs_root.join(TAG_COMPAT_FILE);
@@ -228,11 +219,11 @@ impl TagCompatUiState {
             Ok(connection) => match query_pairs(&connection) {
                 Ok(pairs) => {
                     self.pairs = pairs;
-                    CompatDatabase::Loaded(connection)
+                    LazyDatabase::Loaded(connection)
                 }
-                Err(error) => CompatDatabase::Failed(error),
+                Err(error) => LazyDatabase::Failed(error),
             },
-            Err(error) => CompatDatabase::Failed(error),
+            Err(error) => LazyDatabase::Failed(error),
         };
     }
 
@@ -278,7 +269,7 @@ impl TagCompatUiState {
         });
         if !unchanged {
             let query = (self.pair, self.losses_only, self.search.clone());
-            let CompatDatabase::Loaded(connection) = &self.database else {
+            let LazyDatabase::Loaded(connection) = &self.database else {
                 return;
             };
             let Some(pair) = self.pairs.get(self.pair) else {
@@ -298,7 +289,7 @@ impl TagCompatUiState {
                     }
                 }
                 Err(error) => {
-                    self.database = CompatDatabase::Failed(error);
+                    self.database = LazyDatabase::Failed(error);
                     return;
                 }
             }
@@ -315,7 +306,7 @@ impl TagCompatUiState {
         }
         let group = group.to_owned();
         let key = (self.pair, group.clone(), self.losses_only);
-        let CompatDatabase::Loaded(connection) = &self.database else {
+        let LazyDatabase::Loaded(connection) = &self.database else {
             return;
         };
         let Some(pair) = self.pairs.get(self.pair) else {
@@ -326,7 +317,7 @@ impl TagCompatUiState {
                 self.fields = fields;
                 self.last_group = Some(key);
             }
-            Err(error) => self.database = CompatDatabase::Failed(error),
+            Err(error) => self.database = LazyDatabase::Failed(error),
         }
     }
 

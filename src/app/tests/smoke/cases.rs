@@ -1072,7 +1072,6 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                     name: "smoke".to_owned(),
                     group_tag: u32::from_be_bytes(*b"weap"),
                     group_name: "weapon".to_owned(),
-                    extension: "weapon".to_owned(),
                     tag: Some(fixture::new_tag_for("haloce_evolved", "weapon")),
                     mode: ImportMode::Native {
                         comparison: None,

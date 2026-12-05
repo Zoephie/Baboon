@@ -191,3 +191,24 @@ impl TagDocument {
         };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The revision has to keep climbing across a save, or a cache that saw
+    /// revision 1, watched the document be saved and then edited again, would
+    /// see revision 1 once more and skip work it needed to do.
+    #[test]
+    fn a_dirty_revision_never_repeats() {
+        let mut dirty = Dirty::default();
+        assert!(!dirty.is_set());
+        dirty.touch();
+        let first = dirty.revision();
+        dirty.clear();
+        assert!(!dirty.is_set());
+        dirty.touch();
+        assert!(dirty.is_set());
+        assert_ne!(dirty.revision(), first);
+    }
+}

@@ -72,137 +72,11 @@ fn prepare_shortcut_startup(executable: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(test)]
-mod bitmap_reimport_tests {
-    use super::*;
-
-    #[test]
-    fn halo2_bitmap_reimport_waits_before_source_recovery_or_tool_start() {
-        let fixture = crate::app::loose_fixture::LooseKit::new("h2-reimport-confirm", "halo2_mcc");
-        fixture.write_mcc("ui/example", "bitmap", |_| {});
-        let mut app = Baboon::for_test();
-        fixture.install(&mut app);
-        let ctx = egui::Context::default();
-        let key = fixture.key("ui/example.bitmap");
-        let data = app.model.kit_layout_for(app.model.active).unwrap().data;
-        app.begin_reimport_bitmap(key.clone(), &ctx.clone());
-        let prompt = app.dialogs.get::<BitmapReimportConfirm>().expect("Halo 2 needs approval");
-        assert_eq!(prompt.key, key);
-        assert_eq!(prompt.data_folder, data.join("ui"));
-        assert!(!app.kit_tools.terminal.running);
-        assert!(app.kit_tools.terminal.lines.is_empty());
-        assert!(!data.join("ui/example.tif").exists(), "Source recovery must wait for approval");
-
-        // Cancel removes the approval; even a later confirm command cannot run it.
-        app.dialogs.close::<BitmapReimportConfirm>();
-        app.confirm_reimport_bitmap(&ctx);
-        assert!(!app.kit_tools.terminal.running);
-        assert!(!data.join("ui/example.tif").exists());
-
-        // Approval of another folder cannot authorize the current folder.
-        app.reimport_bitmap_with_confirmation(key, &ctx.clone(), Some(&data.join("other")));
-        assert_eq!(app.dialogs.get::<BitmapReimportConfirm>().unwrap().data_folder, data.join("ui"));
-        assert!(!app.kit_tools.terminal.running);
-
-        // Preconditions are checked again when Proceed is applied.
-        app.kit_tools.terminal.running = true;
-        app.confirm_reimport_bitmap(&ctx);
-        assert!(app.dialogs.get::<BitmapReimportConfirm>().is_none());
-        assert_eq!(app.model.status, "A command is already running");
-        assert!(app.kit_tools.terminal.lines.is_empty());
-        assert!(!data.join("ui/example.tif").exists());
-    }
-
-    #[test]
-    fn halo2_reimport_confirmation_has_explicit_proceed_and_cancel() {
-        for (label, expected) in [("Cancel", false), ("Reimport Folder", true)] {
-            let ctx = egui::Context::default();
-            Baboon::configure_context(&ctx);
-            let mut choice = None;
-            let mut frame = |events| crate::app::run_ui_test(&ctx,
-                egui::RawInput { events, ..Default::default() }, |ui| {
-                    choice = draw_bitmap_reimport_confirmation(ui.ctx(), Path::new("H2EK/data/ui"));
-                });
-            frame(vec![]);
-            let output = frame(vec![]);
-            let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) if text.galley.text() == label =>
-                    Some(text.pos + text.galley.rect.center().to_vec2()),
-                _ => None,
-            }).expect(label);
-            for pressed in [true, false] {
-                frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
-                    pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default(),
-                }]);
-            }
-            assert_eq!(choice, Some(expected));
-        }
-    }
-}
-
-#[cfg(test)]
-mod shortcut_tests {
-    use super::*;
-
-    #[test]
-    fn shortcut_recognizes_all_supported_tool_executables() {
-        for game in GameId::ALL {
-            if let Some(name) = game.tag_test_executable() {
-                assert_eq!(shortcut_startup_file(Path::new(name)), Some("init.txt"));
-            }
-        }
-        assert_eq!(shortcut_startup_file(Path::new("TAG_TEST.EXE")), Some("init.txt"));
-        assert_eq!(shortcut_startup_file(Path::new("SAPIEN.EXE")), Some("editor_init.txt"));
-        assert_eq!(shortcut_startup_file(Path::new("blender.exe")), None);
-        assert_eq!(shortcut_startup_file(Path::new("not_tag_test.exe")), None);
-    }
-
-    #[test]
-    fn readded_shortcut_clears_its_own_init_and_preserves_other_settings() {
-        for (exe, init, other) in [("halo3_tag_test.exe", "init.txt", "editor_init.txt"),
-            ("sapien.exe", "editor_init.txt", "init.txt")] {
-            let root = std::env::temp_dir().join(format!("baboon-shortcut-init-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(&root).unwrap();
-            let executable = root.join(exe);
-            fs::write(&executable, []).unwrap();
-            let original = b"; game_start commented\r\ndebug_objects 1\r\ngame_start levels\\old ; note\r\nmap_name old\r\n";
-            fs::write(root.join(init), original).unwrap();
-            fs::write(root.join(other), original).unwrap();
-            // The cleanup a launch runs first, called on its own: launching
-            // these empty executables for real started Wine on Unix and
-            // deleted the folder from under it.
-            prepare_shortcut_startup(&executable).unwrap();
-            assert_eq!(fs::read(root.join(init)).unwrap(), b"; game_start commented\r\ndebug_objects 1\r\n; note\r\n");
-            assert_eq!(fs::read(root.join(other)).unwrap(), original);
-            fs::remove_dir_all(root).unwrap();
-        }
-    }
-
-    #[test]
-    fn shortcut_cleanup_leaves_unrelated_apps_and_missing_init_files_alone() {
-        let root = std::env::temp_dir().join(format!("baboon-shortcut-init-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        prepare_shortcut_startup(&root.join("sapien.exe")).unwrap();
-        assert!(!root.join("editor_init.txt").exists());
-        let original = b"game_start levels\\keep\n";
-        fs::write(root.join("init.txt"), original).unwrap();
-        prepare_shortcut_startup(&root.join("blender.exe")).unwrap();
-        assert_eq!(fs::read(root.join("init.txt")).unwrap(), original);
-        fs::write(root.join("init.txt"), [0xff]).unwrap();
-        assert!(prepare_shortcut_startup(&root.join("tag_test.exe")).is_err());
-        assert_eq!(fs::read(root.join("init.txt")).unwrap(), [0xff]);
-        fs::remove_dir_all(root).unwrap();
-    }
-}
-
 /// What a refused edit or tool run in a read-only editing kit says.
 pub(in crate::app) const READ_ONLY_KIT_MESSAGE: &str =
     "This editing kit is read-only. Change its Editing Kit settings to enable editing.";
 
 impl Baboon {
-
-
-
 
     pub(in crate::app) fn refuse_read_only_edit(&mut self, kit_index: usize) -> bool {
         if self.model.editing_kit_is_read_only(kit_index) {
@@ -213,17 +87,9 @@ impl Baboon {
         }
     }
 
-
-
-
-
-
-
     pub(in crate::app) fn launch_sapien(&mut self) {
         self.launch_kit_tool("Sapien", "sapien.exe");
     }
-
-
 
     pub(in crate::app) fn launch_tag_test(&mut self) {
         self.launch_kit_tool("tag_test", self.model.tag_test_executable());
@@ -477,5 +343,128 @@ impl Model {
             .custom_editing_kit_profiles
             .iter()
             .any(|profile| profile.is_read_only_for(kit.profile.as_ref(), root.as_deref()))
+    }
+}
+
+#[cfg(test)]
+mod bitmap_reimport_tests {
+    use super::*;
+
+    #[test]
+    fn halo2_bitmap_reimport_waits_before_source_recovery_or_tool_start() {
+        let fixture = crate::app::loose_fixture::LooseKit::new("h2-reimport-confirm", "halo2_mcc");
+        fixture.write_mcc("ui/example", "bitmap", |_| {});
+        let mut app = Baboon::for_test();
+        fixture.install(&mut app);
+        let ctx = egui::Context::default();
+        let key = fixture.key("ui/example.bitmap");
+        let data = app.model.kit_layout_for(app.model.active).unwrap().data;
+        app.begin_reimport_bitmap(key.clone(), &ctx.clone());
+        let prompt = app.dialogs.get::<BitmapReimportConfirm>().expect("Halo 2 needs approval");
+        assert_eq!(prompt.key, key);
+        assert_eq!(prompt.data_folder, data.join("ui"));
+        assert!(!app.kit_tools.terminal.running);
+        assert!(app.kit_tools.terminal.lines.is_empty());
+        assert!(!data.join("ui/example.tif").exists(), "Source recovery must wait for approval");
+
+        // Cancel removes the approval; even a later confirm command cannot run it.
+        app.dialogs.close::<BitmapReimportConfirm>();
+        app.confirm_reimport_bitmap(&ctx);
+        assert!(!app.kit_tools.terminal.running);
+        assert!(!data.join("ui/example.tif").exists());
+
+        // Approval of another folder cannot authorize the current folder.
+        app.reimport_bitmap_with_confirmation(key, &ctx.clone(), Some(&data.join("other")));
+        assert_eq!(app.dialogs.get::<BitmapReimportConfirm>().unwrap().data_folder, data.join("ui"));
+        assert!(!app.kit_tools.terminal.running);
+
+        // Preconditions are checked again when Proceed is applied.
+        app.kit_tools.terminal.running = true;
+        app.confirm_reimport_bitmap(&ctx);
+        assert!(app.dialogs.get::<BitmapReimportConfirm>().is_none());
+        assert_eq!(app.model.status, "A command is already running");
+        assert!(app.kit_tools.terminal.lines.is_empty());
+        assert!(!data.join("ui/example.tif").exists());
+    }
+
+    #[test]
+    fn halo2_reimport_confirmation_has_explicit_proceed_and_cancel() {
+        for (label, expected) in [("Cancel", false), ("Reimport Folder", true)] {
+            let ctx = egui::Context::default();
+            Baboon::configure_context(&ctx);
+            let mut choice = None;
+            let mut frame = |events| crate::app::run_ui_test(&ctx,
+                egui::RawInput { events, ..Default::default() }, |ui| {
+                    choice = draw_bitmap_reimport_confirmation(ui.ctx(), Path::new("H2EK/data/ui"));
+                });
+            frame(vec![]);
+            let output = frame(vec![]);
+            let pos = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label =>
+                    Some(text.pos + text.galley.rect.center().to_vec2()),
+                _ => None,
+            }).expect(label);
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                    pos, pressed, button: egui::PointerButton::Primary, modifiers: Default::default(),
+                }]);
+            }
+            assert_eq!(choice, Some(expected));
+        }
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_recognizes_all_supported_tool_executables() {
+        for game in GameId::ALL {
+            if let Some(name) = game.tag_test_executable() {
+                assert_eq!(shortcut_startup_file(Path::new(name)), Some("init.txt"));
+            }
+        }
+        assert_eq!(shortcut_startup_file(Path::new("TAG_TEST.EXE")), Some("init.txt"));
+        assert_eq!(shortcut_startup_file(Path::new("SAPIEN.EXE")), Some("editor_init.txt"));
+        assert_eq!(shortcut_startup_file(Path::new("blender.exe")), None);
+        assert_eq!(shortcut_startup_file(Path::new("not_tag_test.exe")), None);
+    }
+
+    #[test]
+    fn readded_shortcut_clears_its_own_init_and_preserves_other_settings() {
+        for (exe, init, other) in [("halo3_tag_test.exe", "init.txt", "editor_init.txt"),
+            ("sapien.exe", "editor_init.txt", "init.txt")] {
+            let root = std::env::temp_dir().join(format!("baboon-shortcut-init-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&root).unwrap();
+            let executable = root.join(exe);
+            fs::write(&executable, []).unwrap();
+            let original = b"; game_start commented\r\ndebug_objects 1\r\ngame_start levels\\old ; note\r\nmap_name old\r\n";
+            fs::write(root.join(init), original).unwrap();
+            fs::write(root.join(other), original).unwrap();
+            // The cleanup a launch runs first, called on its own: launching
+            // these empty executables for real started Wine on Unix and
+            // deleted the folder from under it.
+            prepare_shortcut_startup(&executable).unwrap();
+            assert_eq!(fs::read(root.join(init)).unwrap(), b"; game_start commented\r\ndebug_objects 1\r\n; note\r\n");
+            assert_eq!(fs::read(root.join(other)).unwrap(), original);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn shortcut_cleanup_leaves_unrelated_apps_and_missing_init_files_alone() {
+        let root = std::env::temp_dir().join(format!("baboon-shortcut-init-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        prepare_shortcut_startup(&root.join("sapien.exe")).unwrap();
+        assert!(!root.join("editor_init.txt").exists());
+        let original = b"game_start levels\\keep\n";
+        fs::write(root.join("init.txt"), original).unwrap();
+        prepare_shortcut_startup(&root.join("blender.exe")).unwrap();
+        assert_eq!(fs::read(root.join("init.txt")).unwrap(), original);
+        fs::write(root.join("init.txt"), [0xff]).unwrap();
+        assert!(prepare_shortcut_startup(&root.join("tag_test.exe")).is_err());
+        assert_eq!(fs::read(root.join("init.txt")).unwrap(), [0xff]);
+        fs::remove_dir_all(root).unwrap();
     }
 }

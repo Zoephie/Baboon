@@ -72,8 +72,8 @@ pub(in crate::app) struct ImportTagDialog {
     pub(in crate::app) folder_rel: String,
     pub(in crate::app) name: String,
     pub(in crate::app) group_tag: u32,
+    /// The group's name, which is also the tag's extension.
     pub(in crate::app) group_name: String,
-    pub(in crate::app) extension: String,
     /// The parsed imported tag; `take()`n when the user confirms.
     pub(in crate::app) tag: Option<TagFile>,
     /// How this file has to be landed.

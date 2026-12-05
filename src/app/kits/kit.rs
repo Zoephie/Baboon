@@ -232,7 +232,6 @@ impl Kit {
     /// Whether this kit is an empty workspace rather than a loaded source.
     /// A lone empty kit is hidden by the kit strip, so an unloaded Baboon
     /// looks exactly as it did when it was single-source.
-    #[allow(dead_code)]
     pub(in crate::app) fn is_empty_workspace(&self) -> bool {
         self.source.is_none()
     }
@@ -271,16 +270,6 @@ impl Kit {
 }
 
 impl Baboon {
-
-    #[allow(dead_code)]
-    pub(in crate::app) fn kit_mut(&mut self, id: KitId) -> Option<&mut Kit> {
-        self.model.kits.iter_mut().find(|kit| kit.id == id)
-    }
-
-    #[allow(dead_code)]
-    pub(in crate::app) fn active_kit_mut(&mut self) -> &mut Kit {
-        &mut self.model.kits[self.model.active]
-    }
 
     /// Focus the kit a piece of navigation state belongs to, before acting on
     /// it. Navigation names tags by key, and a key only means something within
@@ -324,7 +313,6 @@ impl Baboon {
     }
 
     /// Allocate the next never-reused kit id.
-    #[allow(dead_code)]
     pub(in crate::app) fn next_kit_id(&mut self) -> KitId {
         let id = KitId(self.model.next_kit_id);
         self.model.next_kit_id = self.model.next_kit_id.wrapping_add(1);
@@ -464,8 +452,8 @@ impl Baboon {
     }
 
     /// Install a freshly loaded source into the active kit, replacing whatever
-    /// it held. Multi-kit loading (add-a-kit rather than replace) arrives with
-    /// the kit strip; until then this preserves single-source behavior.
+    /// it held. A worker's load reaches it through `handle_source_loaded`,
+    /// which makes the kit the load was started for active around the call.
     pub(in crate::app) fn install_loaded_source(&mut self, source: LoadedSourceData) {
         // Something opened: what is open from now on is the session.
         self.shell.unrestored_session_kept = false;
@@ -750,25 +738,14 @@ pub(in crate::app) fn scan_still_wanted(flag: &std::sync::atomic::AtomicBool) ->
 }
 
 impl Model {
-    /// Look a kit up by its stable id. Unused while `kits` holds a single
-    /// workspace; these are the entry points the kit strip, per-kit worker
-    /// routing, and the layout trees resolve through once more than one kit
-    /// can be resident.
-    #[allow(dead_code)]
+    /// Look a kit up by its stable id: the entry point the kit strip, per-kit
+    /// worker routing and the layout trees resolve through.
     pub(in crate::app) fn kit_index(&self, id: KitId) -> Option<usize> {
         self.kits.iter().position(|kit| kit.id == id)
     }
 
-    #[allow(dead_code)]
     pub(in crate::app) fn kit(&self, id: KitId) -> Option<&Kit> {
         self.kits.iter().find(|kit| kit.id == id)
-    }
-
-    /// The active kit. Infallible: `kits` is never empty and `active` is
-    /// always a valid index into it.
-    #[allow(dead_code)]
-    pub(in crate::app) fn active_kit(&self) -> &Kit {
-        &self.kits[self.active]
     }
 
     pub(in crate::app) fn active_kit_id(&self) -> KitId {
@@ -1196,12 +1173,12 @@ mod tests {
                 .insert_clean(format!("{key}|name"), "x".to_owned());
         }
 
-        KitMut::new(&mut kit, &mut view).drop_documents_except(Some("kept"));
+        KitMut::new(&mut kit, &mut view).drop_document("closed");
         assert_eq!(view.caches.model_previews.keys().collect::<Vec<_>>(), ["kept"]);
         assert_eq!(view.caches.bitmap_previews.keys().collect::<Vec<_>>(), ["kept"]);
         assert_eq!(kit.loading_tags.iter().collect::<Vec<_>>(), ["kept"]);
 
-        KitMut::new(&mut kit, &mut view).drop_document("kept");
+        KitMut::new(&mut kit, &mut view).drop_all_documents();
         assert!(view.caches.model_previews.is_empty());
         assert!(view.caches.bitmap_previews.is_empty());
         assert!(kit.loading_tags.is_empty());

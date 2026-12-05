@@ -361,8 +361,8 @@ impl<'a> KitMut<'a> {
         }
     }
 
-    /// [`Self::drop_document`] for every document except `keep`.
-    pub(in crate::app) fn drop_documents_except(&mut self, keep: Option<&str>) {
+    /// [`Self::drop_document`] for every document, and every draft.
+    pub(in crate::app) fn drop_all_documents(&mut self) {
         let keys: HashSet<String> = self
             .kit
             .parsed_tags
@@ -372,32 +372,14 @@ impl<'a> KitMut<'a> {
             .chain(self.view.caches.model_previews.keys())
             .chain(self.view.find_filter_applied.keys())
             .chain(self.view.browser.folder_browsers.keys())
-            .filter(|key| Some(key.as_str()) != keep)
-            // What the kept document holds stays with it.
-            .filter(|key| {
-                keep.is_none_or(|keep| {
-                    self.kit.held_documents.get(key.as_str()).is_none_or(|holders| !holders.contains(keep))
-                })
-            })
             .cloned()
             .collect();
         for key in &keys {
             self.drop_document(key);
         }
         // Drafts are keyed "<tag>|<field>", including ones for tags that were
-        // never loaded, so they are trimmed by prefix rather than by key.
-        match keep {
-            None => self.view.edit_buffers.clear(),
-            Some(keep) => {
-                let kept: Vec<String> = std::iter::once(keep.to_owned())
-                    .chain(self.kit.held_documents.keys().cloned())
-                    .map(|key| format!("{key}|"))
-                    .collect();
-                self.view
-                    .edit_buffers
-                    .retain(|draft, _| kept.iter().any(|prefix| draft.starts_with(prefix.as_str())));
-            }
-        }
+        // never loaded, so they all go rather than only those of dropped keys.
+        self.view.edit_buffers.clear();
     }
 
     /// Rewrite every open tag key through `map`, after a move or rename has

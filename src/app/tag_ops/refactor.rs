@@ -144,9 +144,6 @@ impl Baboon {
         );
     }
 
-    /// Tags that reference `entry` (its "parents"), via the reverse-dependency
-    /// index. `None` when no index is available (non-folder source or not yet
-    /// scanned).
     /// Open the rename/move dialog for a tag, pre-listing the tags that
     /// reference it (which will be rewritten on apply).
     pub(in crate::app) fn open_rename_tag(&mut self, key: &str) {
@@ -326,9 +323,7 @@ impl Baboon {
         else {
             return;
         };
-        if duplicate::name_operation_route(operation)
-            == duplicate::NameOperationRoute::InPlaceDuplicateConfirmation
-        {
+        if matches!(operation, TagNameOperation::Duplicate) {
             self.begin_duplicate_tag();
             return;
         }
@@ -439,8 +434,10 @@ impl Baboon {
         self.start_tag_rename_job(root, entry, new_rel, "Renaming tag");
     }
 
-    /// Starts a filesystem refactoring transaction from a captured source snapshot.
-    /// Progress and the final replacement tree are applied only through worker messages.
+    /// Moves the tag at `key` to another folder. A tag inside a pak opens the
+    /// rename dialog with its whole path editable (a move there is a rename to
+    /// a different parent); a loose tag asks for a destination folder in this
+    /// kit and starts a rename job that rewrites every reference to it.
     pub(in crate::app) fn begin_move_tag(&mut self, key: &str) {
         // Every branch writes into the kit; the container one is refused again
         // by the rename it opens.
@@ -1056,11 +1053,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
         })
     });
     let dependency_schema_path = game
-        .map(|game| {
-            locate_definitions_root()
-                .join(game.as_str())
-                .join("tag_dependency_list.json")
-        })
+        .map(|game| crate::core::bundled::dependency_schema_path(&locate_definitions_root(), game.as_str()))
         .filter(|path| path.is_file());
     let rewrite_source = TagSource::LooseFolder {
         root: root.clone(),
@@ -1297,7 +1290,7 @@ pub(in crate::app) fn copy_items_to_free_targets_in(
         definitions_root: locate_definitions_root(),
     };
     let dependency_schema_path = game
-        .map(|game| locate_definitions_root().join(game.as_str()).join("tag_dependency_list.json"))
+        .map(|game| crate::core::bundled::dependency_schema_path(&locate_definitions_root(), game.as_str()))
         .filter(|path| path.is_file());
     let rewrite_result = rewrite_references_in_entries(
         &rewrite_source,

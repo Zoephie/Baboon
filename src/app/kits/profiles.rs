@@ -2,6 +2,7 @@
 //! command line, and finding or asking for the kit's folder.
 
 use super::*;
+use super::loading::spawn_source_load;
 
 impl Baboon {
     /// Open the built-in kit for `shortcut`'s game. Returns false when nothing
@@ -40,7 +41,7 @@ impl Baboon {
         } else {
             self.begin_load_editing_kit_layout(
                 layout,
-                shortcut.game.as_str(),
+                shortcut.game,
                 shortcut.game.display_name().to_owned(),
                 None,
                 false,
@@ -123,7 +124,7 @@ impl Baboon {
         self.model.kits[self.model.active].restore.pending_launch_tags = Some(launch.tag_paths);
         self.begin_load_editing_kit_layout(
             layout,
-            shortcut.game.as_str(),
+            shortcut.game,
             shortcut.game.display_name().to_owned(),
             None,
             false,
@@ -205,9 +206,18 @@ impl Baboon {
             return true;
         }
         let chosen_folders = profile.has_chosen_folders();
+        // Profiles keep the game id they were saved with; one this build does
+        // not know has no definitions to load against.
+        let Some(game) = GameId::from_id(&profile.game) else {
+            self.model.warning(format!(
+                "{} is for a game this version of Baboon does not know ({})",
+                profile.name, profile.game
+            ));
+            return true;
+        };
         self.begin_load_editing_kit_layout(
             layout,
-            &profile.game.clone(),
+            game,
             profile.name.clone(),
             Some(EditingKitProfileIdentity {
                 id: profile.id,
@@ -227,18 +237,12 @@ impl Baboon {
     pub(in crate::app) fn begin_load_editing_kit_layout(
         &mut self,
         layout: EditingKitLayout,
-        game: &str,
+        game: GameId,
         label: String,
         profile: Option<EditingKitProfileIdentity>,
         chosen_folders: bool,
         ctx: &egui::Context,
     ) {
-        // Profiles keep the game id they were saved with; one this build does
-        // not know has no definitions to load against.
-        let Some(game) = GameId::from_id(game) else {
-            self.model.warning(format!("{label} is for a game this version of Baboon does not know ({game})"));
-            return;
-        };
         let chosen_layout = chosen_folders.then(|| KitLayout {
             root: layout.root.clone(),
             tags: layout.tags.clone(),
@@ -303,30 +307,14 @@ impl Baboon {
         let tags_root = layout.tags;
         let recent_path = identity_path;
         self.model.info(format!("Indexing {} as {game}", tags_root.display()));
-        // Through `spawn_worker`: a loader that panicked used to send nothing,
-        // leaving the kit reserved for this load ("starting up") for good.
-        spawn_worker(
-            &tx,
-            ctx,
-            move || {
-                let result = load_editing_kit_layout(tags_root, label, game, &names, &definitions_root)
-                    .map(|mut source| {
-                        source.chosen_kit_layout = chosen_layout;
-                        source
-                    })
-                    .map_err(|error| error.to_string());
-                WorkerMessage::SourceLoaded {
-                    kit,
-                    result: result.map(Box::new),
-                    recent_path: Some(recent_path),
-                }
-            },
-            move |error| WorkerMessage::SourceLoaded {
-                kit,
-                result: Err(format!("Loading failed: {error}")),
-                recent_path: None,
-            },
-        );
+        spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
+            load_editing_kit_layout(tags_root, label, game, &names, &definitions_root)
+                .map(|mut source| {
+                    source.chosen_kit_layout = chosen_layout;
+                    source
+                })
+                .map_err(|error| error.to_string())
+        });
     }
 
     pub(in crate::app) fn choose_editing_kit_path(&mut self, shortcut: EditingKitShortcut) {

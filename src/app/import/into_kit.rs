@@ -48,10 +48,9 @@ pub(in crate::app) fn other_kits(model: &Model, from: usize) -> Vec<OtherKit> {
     };
     let own = source.source.loose_root().map(Path::to_path_buf);
     let games = std::iter::once(game).chain(
-        CONVERSION_PROFILES
-            .iter()
-            .filter(|target| **target != game.as_str() && conversion_pair_supported(game.as_str(), target))
-            .filter_map(|target| GameId::from_id(target)),
+        blam_tags::convert::conversion_targets_for(game.as_str())
+            .into_iter()
+            .filter_map(GameId::from_id),
     );
     let mut kits: Vec<OtherKit> = Vec::new();
     for game in games {

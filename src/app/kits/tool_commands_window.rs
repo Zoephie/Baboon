@@ -357,7 +357,6 @@ fn draw_selected_tool_command(
     ran
 }
 
-
 /// The combo entry that leaves an optional enum off the command.
 const NO_ENUM_VALUE: &str = "(none)";
 
@@ -368,7 +367,7 @@ fn draw_tool_command_arg(
     command: &ToolCommand,
     arg: &ToolCommandArg,
 ) {
-    let key = tool_arg_key("", arg);
+    let key = arg.name.clone();
     let mut value = values
         .get(&key)
         .cloned()

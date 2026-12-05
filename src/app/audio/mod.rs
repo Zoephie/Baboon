@@ -135,8 +135,9 @@ pub(super) enum SoundAction {
         tags_root: Option<PathBuf>,
     },
     /// Play encoded audio stored *inline* in the tag (classic Halo CE/H2).
-    /// `chunk_offsets` are H2 per-chunk byte offsets into `bytes` (each chunk is
-    /// an independent stream, concatenated on decode); empty = one stream (CE).
+    /// `chunk_offsets` are H2 per-chunk byte offsets into `bytes`: Opus chunks
+    /// are one stream, other codecs are decoded per chunk and joined; empty =
+    /// one stream (CE).
     PlayInline {
         bytes: Vec<u8>,
         codec: InlineCodec,
@@ -253,12 +254,7 @@ impl<'a> SoundRequests<'a> {
     }
 
     pub(in crate::app) fn push_back(&mut self, action: SoundAction) {
-        self.queue.push_back(SoundRequest {
-            owner: self.owner.clone(),
-            clip: None,
-            preview: false,
-            action,
-        });
+        self.push(action, None, false);
     }
 
     /// Whether a play for `clip` from this tab is already queued.
@@ -270,31 +266,26 @@ impl<'a> SoundRequests<'a> {
 
     /// Queue a play for one of the tab's clips.
     pub(in crate::app) fn play_clip(&mut self, action: SoundAction, clip: String) {
-        self.queue.push_back(SoundRequest {
-            owner: self.owner.clone(),
-            clip: Some(clip),
-            preview: false,
-            action,
-        });
+        self.push(action, Some(clip), false);
     }
 
     /// Queue an action about one of the tab's clips (its region) without
     /// playing it.
     pub(in crate::app) fn push_for_clip(&mut self, action: SoundAction, clip: String) {
-        self.queue.push_back(SoundRequest {
-            owner: self.owner.clone(),
-            clip: Some(clip),
-            preview: false,
-            action,
-        });
+        self.push(action, Some(clip), false);
     }
 
     /// Queue a decode of one of the tab's clips for its waveform alone.
     pub(in crate::app) fn preview_clip(&mut self, action: SoundAction, clip: String) {
+        self.push(action, Some(clip), true);
+    }
+
+    /// Queue `action` from this tab, about `clip` if it names one.
+    fn push(&mut self, action: SoundAction, clip: Option<String>, preview: bool) {
         self.queue.push_back(SoundRequest {
             owner: self.owner.clone(),
-            clip: Some(clip),
-            preview: true,
+            clip: clip,
+            preview: preview,
             action,
         });
     }
@@ -887,7 +878,7 @@ pub(super) struct AudioState {
     /// Shared with the decode workers, which hold the lock only to fetch a
     /// media file's bytes and decode after releasing it.
     pub(super) ce_media: Arc<Mutex<crate::core::source::ce_audio::CeMediaStore>>,
-    /// Current playback volume (linear, 0.0..=1.0). Held here so it survives
+    /// Current playback volume (linear, `0.0..=VOLUME_LIMIT`). Held here so it survives
     /// before the engine is lazily created and seeds it on first play.
     volume: Volume,
     /// Selected localized language (`None` = default/primary), applied when
@@ -1565,7 +1556,7 @@ impl AudioState {
         });
     }
 
-    /// The current playback volume (linear, 0.0..=1.0), for the UI slider.
+    /// The current playback volume (linear, `0.0..=VOLUME_LIMIT`), for the UI slider.
     pub(super) fn volume(&self) -> f32 {
         self.volume.0
     }

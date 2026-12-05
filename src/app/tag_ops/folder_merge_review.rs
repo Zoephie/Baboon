@@ -12,20 +12,27 @@ pub(in crate::app) struct MergeControl {
     state: AtomicU8,
 }
 impl MergeControl {
+    /// Neither cancelled nor applying: the operation is scanning or in review.
+    const IDLE: u8 = 0;
+    /// Cancelled before it began to apply; nothing will be written.
+    const CANCELLED: u8 = 1;
+    /// Applying: too late to cancel.
+    const APPLYING: u8 = 2;
+
     pub fn cancelled(&self) -> bool {
-        self.state.load(Ordering::SeqCst) == 1
+        self.state.load(Ordering::SeqCst) == Self::CANCELLED
     }
     pub fn is_applying(&self) -> bool {
-        self.state.load(Ordering::SeqCst) == 2
+        self.state.load(Ordering::SeqCst) == Self::APPLYING
     }
     pub fn cancel(&self) {
         let _ = self
             .state
-            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst);
+            .compare_exchange(Self::IDLE, Self::CANCELLED, Ordering::SeqCst, Ordering::SeqCst);
     }
     pub fn begin_apply(&self) -> Result<(), String> {
         self.state
-            .compare_exchange(0, 2, Ordering::SeqCst, Ordering::SeqCst)
+            .compare_exchange(Self::IDLE, Self::APPLYING, Ordering::SeqCst, Ordering::SeqCst)
             .map(|_| ())
             .map_err(|_| "Folder operation cancelled; no files changed".into())
     }

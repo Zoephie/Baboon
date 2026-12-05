@@ -460,19 +460,7 @@ impl ActiveCampaignProject {
         now: f64,
     ) -> Self {
         Self {
-            recovery_path,
-            project_path: None,
-            saved_digests: None,
             overlays: snapshot.overlays.clone(),
-            captured_revisions: HashMap::new(),
-            pending_digests: None,
-            last_saved_fingerprint: Vec::new(),
-            next_autosave_at: now + CAMPAIGN_PROJECT_AUTOSAVE_SECS,
-            failed_writes: 0,
-            revision: 0,
-            save_in_flight: None,
-            write_lock: Arc::new(Mutex::new(())),
-            latest_write_revision: Arc::new(AtomicU64::new(0)),
             pending_new_overlays: snapshot
                 .overlays
                 .values()
@@ -483,7 +471,7 @@ impl ActiveCampaignProject {
             // list is opened elsewhere and asynchronously, so none of these is
             // in a document yet.
             awaiting_restore_history: snapshot.history.clone(),
-            recovery_writable: true,
+            ..Self::fresh(recovery_path, now)
         }
     }
 

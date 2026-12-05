@@ -72,7 +72,15 @@ pub(in crate::app) struct NewTagDialog {
     /// Cached rather than computed per frame because answering it parses the
     /// game's whole mapping table; it is refreshed when the group or the game
     /// changes, which is the only time it can move.
-    pub(in crate::app) authorability: Option<(bool, String)>,
+    pub(in crate::app) authorability: Option<Authorability>,
+}
+
+/// Whether New Tag's selected Campaign Evolved group can be created, and the
+/// note shown under the picker either way.
+#[derive(Clone, Debug)]
+pub(in crate::app) struct Authorability {
+    pub(in crate::app) authorable: bool,
+    pub(in crate::app) summary: String,
 }
 
 /// New Folder for loose and container sources, or Rename Folder for a pending

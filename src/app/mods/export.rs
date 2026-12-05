@@ -6,6 +6,18 @@ use crate::app::tag_ops::new_tag::new_container_template_bytes;
 use crate::app::tag_ops::duplicate::resolve_source_uasset;
 use std::fmt::Write as _;
 
+/// Create the directory a mod's files are about to be written into.
+///
+/// This is what creates the game's `~mods` on a first export: the default
+/// destination is inside it, and nothing else in the app makes it.
+pub(in crate::app) fn ensure_export_directory(output: &Path) -> Result<(), String> {
+    let Some(directory) = output.parent() else {
+        return Ok(());
+    };
+    fs::create_dir_all(directory)
+        .map_err(|error| format!("Could not create {}: {error}", directory.display()))
+}
+
 impl Baboon {
     /// Open the review of what Export Mod would write.
     ///
@@ -881,14 +893,7 @@ mod tests {
         // The one behaviour that must survive the destination change: a first
         // export into a `Paks` folder that has never had a mod in it makes
         // `~mods` rather than failing.
-        let paks = std::env::temp_dir().join(format!(
-            "baboon-export-dir-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let paks = crate::core::test_kits::unique_temp_path("export-dir");
         fs::create_dir_all(&paks).expect("a Paks folder to export into");
         let mods = default_mod_export_folder(&paks);
         assert!(!mods.exists(), "the fixture starts without a ~mods folder");
@@ -994,7 +999,7 @@ mod tests {
 
     fn mount() -> Option<crate::core::source::LoadedSourceData> {
         let paks = paks()?;
-        let defs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
+        let defs = crate::core::test_kits::definitions();
         let names = crate::core::format::TagNameIndex::load_from_definitions(&defs);
         Some(
             crate::core::source::load_iostore_container_set(paks, &names, &defs)
@@ -1146,7 +1151,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(!sample.is_empty(), "the mount enumerated container tags");
 
-        let output = std::env::temp_dir().join(format!("baboon-dump-{}", std::process::id()));
+        let output = crate::core::test_kits::unique_temp_path("dump");
         let _ = std::fs::remove_dir_all(&output);
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let report = crate::app::export::container_dump::dump_shipped_container_tags(
@@ -1214,7 +1219,7 @@ mod tests {
             .cloned()
             .collect::<Vec<_>>();
         assert!(!sample.is_empty());
-        let output = std::env::temp_dir().join(format!("baboon-dump-cancel-{}", std::process::id()));
+        let output = crate::core::test_kits::unique_temp_path("dump-cancel");
         let _ = std::fs::remove_dir_all(&output);
         // Already cancelled: every worker breaks on its first check, so nothing is
         // read and the run is still a reported outcome rather than an error.
@@ -1233,9 +1238,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&output);
     }
 
-    /// Exporting a mod over an installed copy of itself: the whole sequence the
-    /// export performs, on a copy of a real mod container so nothing in the install
-    /// is touched.
+    /// The primitives an export over an installed copy of itself relies on:
+    /// load the container, release its partition, write over it in place and
+    /// reopen it, on a copy of a real mod container so nothing in the install
+    /// is touched. It does not drive the export's own sequence (lease, staging,
+    /// unmap, swap); `write_reviewed_mod` is not called here.
     ///
     /// The mount holds the only reference to each archive — which is what lets the
     /// mapping be released at all — and the container has to come back readable
@@ -1251,7 +1258,7 @@ mod tests {
             eprintln!("skipping: no mod container in this Paks folder to copy");
             return;
         };
-        let scratch = std::env::temp_dir().join(format!("baboon-remount-{}", std::process::id()));
+        let scratch = crate::core::test_kits::unique_temp_path("remount");
         let _ = std::fs::remove_dir_all(&scratch);
         std::fs::create_dir_all(&scratch).expect("scratch dir");
         let target = scratch.join("copied_mod_P.utoc");
@@ -1262,7 +1269,7 @@ mod tests {
             }
         }
 
-        let defs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
+        let defs = crate::core::test_kits::definitions();
         let names = crate::core::format::TagNameIndex::load_from_definitions(&defs);
         // Mounted against the real Paks, as the app does: an override container ships
         // no directory index, so only the containers it overrides can name its chunks.

@@ -324,13 +324,7 @@ impl Baboon {
             .ok_or("This tag is not stored as a .ubulk")?;
         let (source, ..) = campaign_entry_project_parts(&entry)
             .ok_or("This tag has no project identity to copy it from")?;
-        let group_name = entry
-            .group_name
-            .clone()
-            .unwrap_or_else(|| format_group_tag(entry.group_tag));
-        let extension = tag_path::split_extension(&entry.display_path)
-            .map(|(_, ext)| ext.to_owned())
-            .unwrap_or_else(|| group_name.clone());
+        let (group_name, extension) = group_name_and_extension(&entry);
         let package = new_container_package(new_rel, &group_name);
         let copy_entry = TagEntry {
             key: new_tag_entry_key(&package),
@@ -358,12 +352,7 @@ impl Baboon {
             .get(key)
             .ok_or("Load the tag before saving it as a copy")?;
         let original_clean = !document.dirty.is_set();
-        let bytes = document
-            .tag
-            .write_to_bytes()
-            .map_err(|error| format!("Could not serialize the tag: {error}"))?;
-        let copy = TagFile::read_from_bytes(&bytes)
-            .map_err(|error| format!("Could not re-read the copied tag: {error}"))?;
+        let copy = copy_tag(&document.tag)?;
         let copy_key = copy_entry.key.clone();
         let display = copy_entry.display_path.clone();
         self.register_in_memory_tag(copy_entry, copy);
@@ -400,27 +389,19 @@ impl Baboon {
         if new_rel.is_empty() {
             return Err("Enter a tag path (e.g. objects\\foo\\bar)".to_owned());
         }
-        let group_name = entry
-            .group_name
-            .clone()
-            .unwrap_or_else(|| format_group_tag(entry.group_tag));
-        let extension = tag_path::split_extension(&entry.display_path)
-            .map(|(_, ext)| ext.to_owned())
-            .unwrap_or_else(|| group_name.clone());
+        let (group_name, extension) = group_name_and_extension(&entry);
 
         if duplicate {
             // `TagFile` is not `Clone`; a round-trip through its own bytes is
             // how a document is copied, and it is exactly what Save would have
             // written anyway.
-            let bytes = self.model.kits[self.model.active]
-                .parsed_tags
-                .get(key)
-                .ok_or("Load the tag before copying it")?
-                .tag
-                .write_to_bytes()
-                .map_err(|error| format!("Could not serialize the tag: {error}"))?;
-            let copy = TagFile::read_from_bytes(&bytes)
-                .map_err(|error| format!("Could not re-read the copied tag: {error}"))?;
+            let copy = copy_tag(
+                &self.model.kits[self.model.active]
+                    .parsed_tags
+                    .get(key)
+                    .ok_or("Load the tag before copying it")?
+                    .tag,
+            )?;
             // A copy of a Save As copy wears the same shipped tag's wrapper; a
             // fresh donor would drop the bindings it was made to keep.
             if let NewContainerTemplate::Copy { .. } = &template {
@@ -543,7 +524,7 @@ impl Baboon {
         let key = entry.key.clone();
         let folder_seeds = self.model.kits[self.model.active].folder_seeds();
         if let Some(source) = self.source_mut() {
-            register_created_tag_in_source(source, entry, &folder_seeds);
+            source.upsert_entry(entry, &folder_seeds);
         }
         self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
         // Keyed by entry, so a stale index would answer searches without the
@@ -674,41 +655,6 @@ pub(in crate::app) fn container_wrapper_path(
         return Some((resolved.container, resolved.rel_path));
     }
     Some((container, swapped))
-}
-
-/// Walk up from a resolved `Paks` directory to the folder a user would have
-/// picked to open it.
-///
-/// Sessions written before the chosen folder was recorded hold the inner path,
-/// and restoring from it remembers *that* as a recent folder -- so "Paks"
-/// reappeared after every restart however often it was removed. Walking up
-/// while the parent still resolves to the same directory undoes that without
-/// assuming a particular layout.
-pub(in crate::app) fn install_root_for_paks(paks_dir: &Path) -> PathBuf {
-    // The two layouts `find_paks_dir` looks for directly, in its own order.
-    // Probing it instead would walk too far: it also *searches* four levels
-    // down, so distant ancestors resolve to this same directory and the walk
-    // would climb out of the install entirely.
-    for suffix in [
-        ["Meteorite", "Content", "Paks"].as_slice(),
-        ["Content", "Paks"].as_slice(),
-    ] {
-        let mut candidate = paks_dir;
-        let matched = suffix.iter().rev().all(|expected| {
-            let hit = candidate
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case(expected));
-            if hit && let Some(parent) = candidate.parent() {
-                candidate = parent;
-            }
-            hit
-        });
-        if matched {
-            return candidate.to_path_buf();
-        }
-    }
-    paks_dir.to_path_buf()
 }
 
 /// Normalize a user-entered container tag path into its container-relative
@@ -858,19 +804,33 @@ pub(in crate::app) fn container_rel_to_package_path(rel: &str) -> Option<String>
 
 /// Strip a container's content root (`Meteorite/Content/`, or a bare
 /// `Content/`) however it is capitalised, leaving the rest untouched.
+/// A copy of `tag` through its own bytes, which are exactly what Save would
+/// write (`TagFile` is not `Clone`).
+fn copy_tag(tag: &TagFile) -> Result<TagFile, String> {
+    let bytes = tag
+        .write_to_bytes()
+        .map_err(|error| format!("Could not serialize the tag: {error}"))?;
+    TagFile::read_from_bytes(&bytes)
+        .map_err(|error| format!("Could not re-read the copied tag: {error}"))
+}
+
+/// `entry`'s group name (its tag in letters when unnamed) and the extension
+/// its display path carries, which falls back to the group name.
+fn group_name_and_extension(entry: &TagEntry) -> (String, String) {
+    let group_name = entry
+        .group_name
+        .clone()
+        .unwrap_or_else(|| format_group_tag(entry.group_tag));
+    let extension = tag_path::split_extension(&entry.display_path)
+        .map_or_else(|| group_name.clone(), |(_, ext)| ext.to_owned());
+    (group_name, extension)
+}
+
 pub(in crate::app) fn strip_content_root(rel: &str) -> &str {
     ["Meteorite/Content/", "Content/"]
         .into_iter()
         .find_map(|prefix| crate::core::tag_path::strip_prefix_ignore_ascii_case(rel, prefix))
         .unwrap_or(rel)
-}
-
-pub(in crate::app) fn register_created_tag_in_source(
-    source: &mut LoadedSourceData,
-    entry: TagEntry,
-    pending_folders: &[String],
-) {
-    source.upsert_entry(entry, pending_folders);
 }
 
 impl NewTagDialog {
@@ -966,7 +926,10 @@ impl NewTagDialog {
             .map(|source| shipped_count_of_group(source, group.group_tag))
             .unwrap_or(0);
         let verdict = group_authorability(&group.name, shipped, usmap);
-        self.authorability = Some((verdict.authorable(), verdict.summary()));
+        self.authorability = Some(Authorability {
+            authorable: verdict.authorable(),
+            summary: verdict.summary(),
+        });
     }
 
     /// Ask where to write the new tag, under the loaded tags folder.
@@ -1465,32 +1428,6 @@ mod tests {
             pick_container_template(entries.iter(), group_tag_of("collision_model")).is_none(),
             "an unsaved tag has no .uasset to donate"
         );
-    }
-
-    /// A session written before the chosen folder was recorded holds the
-    /// resolved `Paks` directory. Restoring from it put that directory back
-    /// into the recents list on every launch, which is how "Paks" kept
-    /// reappearing however often it was removed.
-    #[test]
-    fn a_paks_directory_walks_back_up_to_the_opened_folder() {
-        let root = crate::core::test_kits::unique_temp_path("paks");
-        let paks = root.join("Meteorite").join("Content").join("Paks");
-        std::fs::create_dir_all(&paks).unwrap();
-        // `find_paks_dir` needs a container present to recognise the folder.
-        std::fs::write(paks.join("pakchunk0-WinGDK.utoc"), []).unwrap();
-
-        assert_eq!(super::install_root_for_paks(&paks), root);
-        // Already the opened folder: nothing to strip.
-        assert_eq!(super::install_root_for_paks(&root), root);
-        // The shorter layout the resolver also accepts.
-        assert_eq!(
-            super::install_root_for_paks(&root.join("Content").join("Paks")),
-            root
-        );
-        // An unfamiliar layout is left exactly as it is rather than guessed at.
-        let odd = root.join("somewhere").join("Paks");
-        assert_eq!(super::install_root_for_paks(&odd), odd);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

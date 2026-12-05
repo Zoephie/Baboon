@@ -49,7 +49,7 @@ pub(in crate::app) struct ImportFeature {
     /// Copy to Another Kit asked for a kit that is still loading: Import
     /// Tags opens in it once the load lands.
     pub(in crate::app) pending_copy: Option<(KitId, PendingCopy)>,
-    /// The last same-game import, while it can still be undone.
+    /// The last port, same-game or converted, while it can still be undone.
     pub(in crate::app) undo: Option<ImportUndo>,
     /// Undo Import is running.
     pub(in crate::app) undoing: bool,
@@ -83,10 +83,10 @@ pub(in crate::app) enum ImportCommand {
     /// Port Tags, another game's tags, Include These: convert the tags
     /// they reference too.
     IncludeConversion,
-    /// Take the last same-game import back.
+    /// Take the last port back.
     UndoImport,
-    /// Port Tags: pick where the tags go. A folder of another kit of this
-    /// game moves the port to that kit.
+    /// Port Tags: pick a folder of this kit as the destination. A folder
+    /// outside it is refused.
     BrowsePortDestination,
     /// Port Tags, afterwards: point the ported tags' missing references at
     /// tags of the same name and type elsewhere in the kit.

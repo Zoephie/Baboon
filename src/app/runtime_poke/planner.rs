@@ -33,11 +33,11 @@ pub(super) fn validate_runtime_tag_entry(memory: &dyn RuntimeMemory, tag: &Runti
     let entry = memory
         .read(tag.entry_address, TAG_ENTRY_ROOT_OFFSET as usize)
         .map_err(|error| format!("{RUNTIME_CACHE_STALE}: {error}"))?;
-    let salt = u16::from_le_bytes(entry[0..2].try_into().unwrap());
+    let salt = le_u16(&entry, 0);
     let group_offset = TAG_ENTRY_GROUP_OFFSET as usize;
     let name_offset = TAG_ENTRY_NAME_OFFSET as usize;
-    let group_tag = u32::from_le_bytes(entry[group_offset..group_offset + 4].try_into().unwrap());
-    let name_pointer = u64::from_le_bytes(entry[name_offset..name_offset + 8].try_into().unwrap());
+    let group_tag = le_u32(&entry, group_offset);
+    let name_pointer = le_u64(&entry, name_offset);
     if (u32::from(salt) << 16) != tag.handle & 0xffff_0000
         || group_tag != tag.group_tag
         || name_pointer != tag.name_pointer
@@ -736,15 +736,15 @@ impl Planner<'_> {
             return Err(format!("structural edit cannot be poked at {path}"));
         }
         let descriptor = self.memory.read(descriptor_address, 12)?;
-        let live_count = u32::from_le_bytes(descriptor[0..4].try_into().unwrap()) as usize;
+        let live_count = le_u32(&descriptor, 0) as usize;
         if live_count != before_len {
             return Err(format!("stale live block count at {path}"));
         }
         if before_len == 0 {
             return Ok(());
         }
-        let encoded_data = u32::from_le_bytes(descriptor[4..8].try_into().unwrap());
-        let encoded_definition = u32::from_le_bytes(descriptor[8..12].try_into().unwrap());
+        let encoded_data = le_u32(&descriptor, 4);
+        let encoded_definition = le_u32(&descriptor, 8);
         let data_address = self.memory.resolve_offset(encoded_data)?;
         let definition_address = self.memory.resolve_offset(encoded_definition)?;
         self.memory
@@ -1089,13 +1089,13 @@ pub(super) fn root_data_address(
     expected_size: usize,
 ) -> Result<u64, String> {
     let descriptor = memory.read(tag.root_descriptor, 12)?;
-    let count = u32::from_le_bytes(descriptor[0..4].try_into().unwrap());
+    let count = le_u32(&descriptor, 0);
     if count != 1 {
         return Err("load a mission first (root tag block is unavailable)".to_owned());
     }
-    let data = memory.resolve_offset(u32::from_le_bytes(descriptor[4..8].try_into().unwrap()))?;
+    let data = memory.resolve_offset(le_u32(&descriptor, 4))?;
     let definition =
-        memory.resolve_offset(u32::from_le_bytes(descriptor[8..12].try_into().unwrap()))?;
+        memory.resolve_offset(le_u32(&descriptor, 8))?;
     memory
         .read(definition, 1)
         .map_err(|_| "root block definition is unreadable".to_owned())?;

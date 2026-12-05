@@ -55,7 +55,6 @@ impl Baboon {
             .map(str::to_owned)
             .or_else(|| group_tag_to_extension(group_tag).map(str::to_owned))
             .unwrap_or_else(|| format_group_tag(group_tag));
-        let extension = group_name.clone();
         let (profile_verdicts, mode) = self.model.classify_import_source(group_tag, &tag);
         let name = picked
             .file_stem()
@@ -69,7 +68,6 @@ impl Baboon {
             name,
             group_tag,
             group_name,
-            extension,
             tag: Some(tag),
             mode,
             profile_verdicts,
@@ -109,8 +107,6 @@ impl Baboon {
             }
         }
     }
-
-
 
     /// Apply the pending import: validate the schema gate, resolve the target
     /// path against existing tags, and either overwrite an existing tag's
@@ -191,7 +187,6 @@ impl Baboon {
         let logical = tag_path::join(&folder, &leaf);
         let group_tag = dialog.group_tag;
         let group_name = dialog.group_name.clone();
-        let extension = dialog.extension.clone();
         // In Convert mode the converted draft is what lands, not the file that
         // was picked — the picked bytes are the wrong shape, which is the whole
         // reason the mode exists. Worked on in place: the dialog keeps it until
@@ -226,7 +221,7 @@ impl Baboon {
         let new_entry = if existing.is_some() {
             None
         } else {
-            match self.new_container_tag_entry(&logical, group_tag, &group_name, &extension) {
+            match self.new_container_tag_entry(&logical, group_tag, &group_name, &group_name) {
                 Ok(entry) => Some(entry),
                 Err(error) => {
                     if let Some(dialog) = self.dialogs.get_mut::<ImportTagDialog>() {
@@ -269,7 +264,7 @@ impl Baboon {
         } else if let Some(entry) = new_entry {
             self.register_in_memory_tag(entry, tag);
             self.dialogs.close::<ImportTagDialog>();
-            self.model.info(format!("Imported {logical}.{extension} (unsaved)"));
+            self.model.info(format!("Imported {logical}.{group_name} (unsaved)"));
         }
     }
 
@@ -288,7 +283,6 @@ impl Baboon {
         self.model.info(format!("Imported over {label} (unsaved)"));
     }
 
-
     /// Resolve the pending "discard unsaved edits?" import confirmation.
     pub(in crate::app) fn apply_import_discard(&mut self) {
         let Some(pending) = self.dialogs.close::<PendingImport>() else {
@@ -302,23 +296,30 @@ impl Baboon {
     }
 }
 
-/// Compare an imported tag's embedded layout against one profile's shipped JSON
-/// definition for its group. `None` if that profile ships no schema for the
-/// group, or the schema cannot be built.
 /// Why a Native import with no definition to compare against is refused.
 pub(in crate::app) const NO_NATIVE_SCHEMA: &str =
     "Campaign Evolved does not define this group, so the tag cannot be checked and is not imported.";
 
+/// A fresh tag of `group_tag` built from `game`'s shipped JSON definition.
+/// `None` if that profile ships no schema for the group, or the schema cannot
+/// be built.
+fn profile_schema_tag(game: &str, group_tag: u32) -> Option<TagFile> {
+    let group = load_new_tag_groups(game)
+        .ok()?
+        .into_iter()
+        .find(|g| g.group_tag == group_tag)?;
+    TagFile::new(&group.schema_path).ok()
+}
+
+/// Compare an imported tag's embedded layout against one profile's shipped JSON
+/// definition for its group. `None` if that profile ships no schema for the
+/// group, or the schema cannot be built.
 pub(in crate::app) fn compare_import_against_profile(
     game: &str,
     group_tag: u32,
     imported: &TagFile,
 ) -> Option<blam_tags::LayoutComparison> {
-    let group = load_new_tag_groups(game)
-        .ok()?
-        .into_iter()
-        .find(|g| g.group_tag == group_tag)?;
-    let expected = TagFile::new(&group.schema_path).ok()?;
+    let expected = profile_schema_tag(game, group_tag)?;
     Some(blam_tags::compare_root_layout(&expected, imported))
 }
 
@@ -329,11 +330,7 @@ pub(in crate::app) fn compare_import_against_profile(
 /// `model_animation_graph` and a Campaign Evolved one declare identical root
 /// structs and diverge four structs down.
 pub(in crate::app) fn profile_fit(game: &str, group_tag: u32, imported: &TagFile) -> Option<ProfileFit> {
-    let group = load_new_tag_groups(game)
-        .ok()?
-        .into_iter()
-        .find(|g| g.group_tag == group_tag)?;
-    let expected = TagFile::new(&group.schema_path).ok()?;
+    let expected = profile_schema_tag(game, group_tag)?;
     if expected.header.group_tag != imported.header.group_tag {
         return Some(ProfileFit::WrongGroup);
     }
@@ -537,7 +534,6 @@ mod tests {
                 name: "retry".to_owned(),
                 group_tag: u32::from_be_bytes(*b"weap"),
                 group_name: "weapon".to_owned(),
-                extension: "weapon".to_owned(),
                 tag: Some(tag),
                 mode: ImportMode::Native { comparison, import_anyway: false },
                 profile_verdicts: Vec::new(),
@@ -633,7 +629,7 @@ mod tests {
     // struct graph. These tests pin the hole and that it is now closed.
 
     fn definitions() -> std::path::PathBuf {
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions")
+        crate::core::test_kits::definitions().to_path_buf()
     }
 
     fn definition(game: &str, group: &str) -> std::path::PathBuf {
@@ -937,9 +933,13 @@ mod tests {
             return;
         }
         let definitions = locate_definitions_root();
-        let mut graphs = Vec::new();
-        collect_graphs(root, &mut graphs);
-        graphs.sort();
+        let graphs: Vec<_> = blam_tags::convert::walk_files(root)
+            .into_iter()
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("model_animation_graph"))
+            })
+            .collect();
         assert!(!graphs.is_empty(), "HREK should ship animation graphs");
 
         let mut converted = 0usize;
@@ -970,23 +970,6 @@ mod tests {
             failures.len(),
             graphs.len(),
         );
-    }
-
-    fn collect_graphs(directory: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_graphs(&path, out);
-            } else if path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("model_animation_graph"))
-            {
-                out.push(path);
-            }
-        }
     }
 
     /// A Halo Reach `model` converts, even though Campaign Evolved has no
@@ -1055,9 +1038,10 @@ mod tests {
             .map(|group| group.name)
             .collect();
 
-        let mut files = Vec::new();
-        collect_all(root, &mut files);
-        files.sort();
+        let files: Vec<_> = blam_tags::convert::walk_files(root)
+            .into_iter()
+            .filter(|path| path.extension().is_some())
+            .collect();
 
         let mut converted = 0usize;
         let mut skipped_group = 0usize;
@@ -1106,19 +1090,5 @@ mod tests {
             "{} group(s) failed to convert",
             failures.len()
         );
-    }
-
-    fn collect_all(directory: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                collect_all(&path, out);
-            } else if path.extension().is_some() {
-                out.push(path);
-            }
-        }
     }
 }

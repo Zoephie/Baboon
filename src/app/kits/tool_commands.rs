@@ -223,8 +223,8 @@ pub(in crate::app) fn effective_arg_value(
     arg: &ToolCommandArg,
     values: &HashMap<String, String>,
 ) -> String {
-    let key = tool_arg_key("", arg);
-    let value = values.get(&key).map(String::as_str).unwrap_or("").trim();
+    // Values are keyed by the argument's name.
+    let value = values.get(&arg.name).map(String::as_str).unwrap_or("").trim();
     if value.is_empty() {
         return default_arg_value(arg);
     }
@@ -241,14 +241,6 @@ pub(in crate::app) fn default_arg_value(arg: &ToolCommandArg) -> String {
         arg.values.first().cloned().unwrap_or_default()
     } else {
         String::new()
-    }
-}
-
-pub(in crate::app) fn tool_arg_key(command_name: &str, arg: &ToolCommandArg) -> String {
-    if command_name.is_empty() {
-        arg.name.clone()
-    } else {
-        format!("{command_name}:{}", arg.name)
     }
 }
 

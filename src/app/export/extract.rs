@@ -58,22 +58,15 @@ impl Baboon {
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_export_json(&mut self, key: &str, ctx: &egui::Context) {
-        let Some((source, entry)) = self.model.export_context(key) else {
-            return;
-        };
-        let default_name = format!("{}.json", tag_file_stem(&entry));
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Dump Tag JSON")
-            .set_file_name(&default_name)
-            .save_file()
-        else {
-            return;
-        };
-        self.model.info(format!("Dumping JSON for {}", entry.display_path));
-        let tx = self.tx.clone();
-        spawn_export(&tx, ctx, move || {
-            export_tag_json(&source, &entry, &output).map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |entry| Picker::SaveFile { title: "Dump Tag JSON", name: format!("{}.json", tag_file_stem(entry)) },
+            |entry| format!("Dumping JSON for {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                export_tag_json(source, entry, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
@@ -138,40 +131,29 @@ impl Baboon {
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_extract_raw(&mut self, key: &str, ctx: &egui::Context) {
-        let Some((source, entry)) = self.model.export_context(key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Raw Tag")
-            .set_file_name(tag_file_name(&entry).as_str())
-            .save_file()
-        else {
-            return;
-        };
-        self.model.info(format!("Extracting raw tag {}", entry.display_path));
-        let tx = self.tx.clone();
-        spawn_export(&tx, ctx, move || {
-            extract_raw_tag(&source, &entry, &output).map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |entry| Picker::SaveFile { title: "Extract Raw Tag", name: tag_file_name(entry) },
+            |entry| format!("Extracting raw tag {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_raw_tag(source, entry, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_extract_bitmap(&mut self, key: &str, ctx: &egui::Context) {
-        let Some((source, entry)) = self.model.export_context(key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Bitmap Images")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.info(format!("Extracting bitmap {}", entry.display_path));
-        let tx = self.tx.clone();
-        spawn_export(&tx, ctx, move || {
-            extract_bitmap_images(&source, &entry, &output).map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract Bitmap Images" },
+            |entry| format!("Extracting bitmap {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_bitmap_images(source, entry, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Recovers the color plates of `keys` into a folder the user picks,
@@ -559,46 +541,36 @@ impl Baboon {
         target: blam_tags::game::Game,
         ctx: &egui::Context,
     ) {
-        let Some((source, entry)) = self.model.export_context(key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Geometry")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.info(format!("Extracting geometry from {}", entry.display_path));
-        let tx = self.tx.clone();
-        spawn_export(&tx, ctx, move || {
-            extract_geometry_for_entry(&source, &entry, &output, target)
-                .map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract Geometry" },
+            |entry| format!("Extracting geometry from {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_geometry_for_entry(source, entry, output, target)
+                    .map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_extract_import_info(&mut self, key: &str, ctx: &egui::Context) {
-        let Some((source, entry)) = self.model.export_context(key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Import Info")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.info(format!("Extracting import info from {}", entry.display_path));
-        let tx = self.tx.clone();
-        let is_model = entry.group_tag == u32::from_be_bytes(*b"hlmt");
-        spawn_export(&tx, ctx, move || {
-            if is_model {
-                extract_import_info_for_model_entry(&source, &entry, &output)
-            } else {
-                extract_import_info_for_entry(&source, &entry, &output)
-            }
-            .map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract Import Info" },
+            |entry| format!("Extracting import info from {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                let is_model = entry.group_tag == u32::from_be_bytes(*b"hlmt");
+                if is_model {
+                    extract_import_info_for_model_entry(source, entry, output)
+                } else {
+                    extract_import_info_for_entry(source, entry, output)
+                }
+                .map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
@@ -609,21 +581,16 @@ impl Baboon {
         target: blam_tags::game::Game,
         ctx: &egui::Context,
     ) {
-        let Some((source, entry)) = self.model.export_context(key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Animations")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.info(format!("Extracting animations from {}", entry.display_path));
-        let tx = self.tx.clone();
-        spawn_export(&tx, ctx, move || {
-            extract_animations_for_entry(&source, &entry, &output, target)
-                .map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract Animations" },
+            |entry| format!("Extracting animations from {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_animations_for_entry(source, entry, output, target)
+                    .map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
@@ -633,21 +600,16 @@ impl Baboon {
         key: &str,
         ctx: &egui::Context,
     ) {
-        let Some((source, entry)) = self.model.export_context(key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Source Shaders")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.info(format!("Extracting source shaders from {}", entry.display_path));
-        let tx = self.tx.clone();
-        spawn_export(&tx, ctx, move || {
-            extract_material_shader_sources(&source, &entry, &output)
-                .map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract Source Shaders" },
+            |entry| format!("Extracting source shaders from {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_material_shader_sources(source, entry, output)
+                    .map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
@@ -690,20 +652,15 @@ impl Baboon {
             self.model.warning("Script extraction is only available for Campaign Evolved");
             return;
         }
-        let Some((source, entry)) = self.model.export_context(key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract Scripts")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.info(format!("Extracting scripts from {}", entry.display_path));
-        let tx = self.tx.clone();
-        spawn_export(&tx, ctx, move || {
-            extract_scenario_scripts(&source, &entry, &output).map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract Scripts" },
+            |entry| format!("Extracting scripts from {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_scenario_scripts(source, entry, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Replace a scenario's `source files` block from a folder of `.hsc` files.
@@ -771,20 +728,15 @@ impl Baboon {
     /// Starts potentially expensive source or export work off the UI thread.
     /// The worker owns cloned inputs and reports status without mutating UI state.
     pub(in crate::app) fn begin_extract_hlsl_include_source(&mut self, key: &str, ctx: &egui::Context) {
-        let Some((source, entry)) = self.model.export_context(key) else {
-            return;
-        };
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Extract HLSL Include")
-            .pick_folder()
-        else {
-            return;
-        };
-        self.model.info(format!("Extracting HLSL include from {}", entry.display_path));
-        let tx = self.tx.clone();
-        spawn_export(&tx, ctx, move || {
-            extract_hlsl_include_source(&source, &entry, &output).map_err(|e| e.to_string())
-        });
+        self.spawn_entry_export(
+            key,
+            |_| Picker::Folder { title: "Extract HLSL Include" },
+            |entry| format!("Extracting HLSL include from {}", entry.display_path),
+            ctx,
+            move |source, entry, output| {
+                extract_hlsl_include_source(source, entry, output).map_err(|e| e.to_string())
+            },
+        );
     }
 
     /// Starts potentially expensive source or export work off the UI thread.
@@ -815,20 +767,49 @@ impl Baboon {
             extract_hlsl_include_entries(&source, &entries, &output).map_err(|e| e.to_string())
         });
     }
-
-
 }
 
-/// Create the directory a mod's files are about to be written into.
-///
-/// This is what creates the game's `~mods` on a first export: the default
-/// destination is inside it, and nothing else in the app makes it.
-pub(in crate::app) fn ensure_export_directory(output: &Path) -> Result<(), String> {
-    let Some(directory) = output.parent() else {
-        return Ok(());
-    };
-    fs::create_dir_all(directory)
-        .map_err(|error| format!("Could not create {}: {error}", directory.display()))
+/// Where a single-tag export asks to write: a file it suggests a name for, or
+/// a folder.
+enum Picker {
+    SaveFile { title: &'static str, name: String },
+    Folder { title: &'static str },
+}
+
+impl Picker {
+    /// Ask the user; `None` when they cancel.
+    fn pick(self) -> Option<PathBuf> {
+        match self {
+            Picker::SaveFile { title, name } => rfd::FileDialog::new()
+                .set_title(title)
+                .set_file_name(&name)
+                .save_file(),
+            Picker::Folder { title } => rfd::FileDialog::new().set_title(title).pick_folder(),
+        }
+    }
+}
+
+impl Baboon {
+    /// Export the tag at `key`: ask where with `picker`, say `status`, then run
+    /// `job` off the UI thread with its own copies of the source and entry.
+    fn spawn_entry_export(
+        &mut self,
+        key: &str,
+        picker: impl FnOnce(&TagEntry) -> Picker,
+        status: impl FnOnce(&TagEntry) -> String,
+        ctx: &egui::Context,
+        job: impl FnOnce(&TagSource, &TagEntry, &Path) -> Result<String, String> + Send + 'static,
+    ) {
+        let Some((source, entry)) = self.model.export_context(key) else {
+            return;
+        };
+        let Some(output) = picker(&entry).pick() else {
+            return;
+        };
+        self.model.info(status(&entry));
+        let tx = self.tx.clone();
+        spawn_export(&tx, ctx, move || job(&source, &entry, &output));
+    }
 }
 
 /// The entries an extraction covers, resolved by one function so the count shown

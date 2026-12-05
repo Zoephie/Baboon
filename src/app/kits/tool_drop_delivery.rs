@@ -749,14 +749,7 @@ mod tests {
                     let _ = std::fs::remove_dir_all(&self.0);
                 }
             }
-            let kit = std::env::temp_dir().join(format!(
-                "baboon-hit-test-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
+            let kit = crate::core::test_kits::unique_temp_path("hit-test");
             std::fs::create_dir_all(&kit).expect("kit folder");
             let _cleanup = RemoveOnDrop(kit.clone());
             let sapien = kit.join("sapien.exe");

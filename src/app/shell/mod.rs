@@ -12,7 +12,8 @@ use crate::app::kits::{
     profile_location, remove_unreferenced_custom_icon, resolve_custom_icon_path, tag_tree_id,
     validate_custom_icon_source, validate_kit_layout,
 };
-use crate::app::tag_ops::{DuplicateBackupPaths, install_root_for_paks};
+use crate::app::tag_ops::DuplicateBackupPaths;
+use crate::core::source::install_root_for_paks;
 use crate::app::mods::{ClearStashConfirm, TagHistory};
 use crate::app::import::{
     BLAM_KEY, BLAM_TITLE, BlamLogKind, FolderConversionReport, ImportSourceFacts,

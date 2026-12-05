@@ -59,466 +59,463 @@ pub(in crate::app) struct DiffDraw<'a> {
     pub(in crate::app) scope: &'a str,
 }
 
-impl Baboon {
-    /// Split a diff path into the element it belongs to and the field within
-    /// it, so changes can be grouped under one heading per element.
-    ///
-    /// Changes nest -- `weapons[2]/triggers[0]/barrels[1]/damage` -- and the
-    /// innermost element is the one worth heading, with the whole chain shown
-    /// so it is unambiguous which one it is.
-    fn split_element_path(path: &str) -> (&str, &str) {
-        match path.rfind(']') {
-            Some(end) => {
-                let field = &path[end + 1..];
-                (&path[..=end], field.strip_prefix('/').unwrap_or(field))
-            }
-            None => ("", path),
+/// Split a diff path into the element it belongs to and the field within
+/// it, so changes can be grouped under one heading per element.
+///
+/// Changes nest -- `weapons[2]/triggers[0]/barrels[1]/damage` -- and the
+/// innermost element is the one worth heading, with the whole chain shown
+/// so it is unambiguous which one it is.
+fn split_element_path(path: &str) -> (&str, &str) {
+    match path.rfind(']') {
+        Some(end) => {
+            let field = &path[end + 1..];
+            (&path[..=end], field.strip_prefix('/').unwrap_or(field))
         }
+        None => ("", path),
     }
+}
 
-    /// One section per changed element, in the order the tag has them, each
-    /// carrying the rows that belong to it so its panes can be filtered to just
-    /// those. A single filter over every row made each section render the
-    /// ancestors of every *other* section too -- a block that merely contained a
-    /// change appeared as though it were one.
-    fn build_diff_sections(rows: &[TagFieldDiff]) -> Vec<DiffSection> {
-        let mut sections: Vec<DiffSection> = Vec::new();
-        // Each element's section, wherever it was opened: the diff walks
-        // fields in declaration order and recurses, so a field after a nested
-        // block comes back to an element whose section is no longer the last,
-        // and merging only into the last opened a second section for it.
-        let mut by_element: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for row in rows {
-            let (element, _) = Self::split_element_path(&row.path);
-            let base_element = row
-                .base_path
-                .as_deref()
-                .map(|path| Self::split_element_path(path).0.to_owned());
-            let label = if Self::split_element_path(&row.path).1.is_empty() {
-                if row.b.is_empty() {
-                    row.a.clone()
-                } else {
-                    row.b.clone()
-                }
+/// One section per changed element, in the order the tag has them, each
+/// carrying the rows that belong to it so its panes can be filtered to just
+/// those. A single filter over every row made each section render the
+/// ancestors of every *other* section too -- a block that merely contained a
+/// change appeared as though it were one.
+fn build_diff_sections(rows: &[TagFieldDiff]) -> Vec<DiffSection> {
+    let mut sections: Vec<DiffSection> = Vec::new();
+    // Each element's section, wherever it was opened: the diff walks
+    // fields in declaration order and recurses, so a field after a nested
+    // block comes back to an element whose section is no longer the last,
+    // and merging only into the last opened a second section for it.
+    let mut by_element: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for row in rows {
+        let (element, _) = split_element_path(&row.path);
+        let base_element = row
+            .base_path
+            .as_deref()
+            .map(|path| split_element_path(path).0.to_owned());
+        let label = if split_element_path(&row.path).1.is_empty() {
+            if row.b.is_empty() {
+                row.a.clone()
             } else {
-                String::new()
-            };
-            // What happened to the element as a whole, from the row that is
-            // about the element rather than about a field inside it.
-            let kind = if Self::split_element_path(&row.path).1.is_empty() {
-                if row.a.is_empty() {
-                    ModExportChange::New
-                } else if row.b.is_empty() {
-                    ModExportChange::Unresolved
-                } else {
-                    ModExportChange::Modified
-                }
+                row.b.clone()
+            }
+        } else {
+            String::new()
+        };
+        // What happened to the element as a whole, from the row that is
+        // about the element rather than about a field inside it.
+        let kind = if split_element_path(&row.path).1.is_empty() {
+            if row.a.is_empty() {
+                ModExportChange::New
+            } else if row.b.is_empty() {
+                ModExportChange::Unresolved
             } else {
                 ModExportChange::Modified
-            };
-            // An added or removed element is reported with all of its
-            // contents, and those rows sit underneath it. They are already
-            // shown by that element's own pane, so they must not each open a
-            // section of their own -- doing so rendered a removed element's
-            // fields as a before/after split against whatever index had
-            // shifted into their place, inventing changes the diff never
-            // reported.
-            if let Some(last) = sections.last_mut()
-                && matches!(
-                    last.kind,
-                    ModExportChange::New | ModExportChange::Unresolved
-                )
-                && row.path.starts_with(last.element.as_str())
-            {
-                last.rows.push(row.clone());
-                continue;
             }
-            match by_element.get(element).and_then(|&at| sections.get_mut(at)) {
-                Some(section) => {
-                    if section.label.is_empty() && !label.is_empty() {
-                        section.label = label;
-                        section.kind = kind;
-                    }
-                    section.rows.push(row.clone());
-                }
-                None => {
-                    by_element.insert(element.to_owned(), sections.len());
-                    sections.push(DiffSection {
-                        element: element.to_owned(),
-                        base_element,
-                        label,
-                        kind,
-                        rows: vec![row.clone()],
-                        filter: Default::default(),
-                    });
-                }
-            }
-        }
-        for section in &mut sections {
-            section.filter = std::sync::Arc::new(Self::diff_field_filter(&section.rows));
-        }
-        sections
-    }
-
-    /// Arrange the sections into the shape of the tag, so a change is shown
-    /// inside the containers that hold it rather than under a path.
-    ///
-    /// Keyed on each section's container path -- its element path without the
-    /// final `[n]` -- split at `/`. An unbranching chain of containers is
-    /// merged into one title: four nested boxes around a single changed dword
-    /// is depth without information.
-    fn build_diff_tree(sections: Vec<DiffSection>) -> DiffNode {
-        #[cfg(test)]
-        tests::TREES_BUILT.with(|built| built.set(built.get() + 1));
-        let mut root = DiffNode::default();
-        for section in sections {
-            let (container, _) = Self::split_element_index(&section.element);
-            let mut node = &mut root;
-            for segment in container.split('/').filter(|s| !s.is_empty()) {
-                let existing = node
-                    .children
-                    .iter()
-                    .position(|child| child.title == segment);
-                let index = match existing {
-                    Some(index) => index,
-                    None => {
-                        node.children.push(DiffNode {
-                            title: segment.to_owned(),
-                            ..DiffNode::default()
-                        });
-                        node.children.len() - 1
-                    }
-                };
-                node = &mut node.children[index];
-            }
-            node.sections.push(section);
-        }
-        root.collapse_chains();
-        root
-    }
-
-    /// Split `zone set pvs[3]` into the block it names and the element index.
-    ///
-    /// A reader wants to know which block changed and which element of it, not
-    /// to parse an indexed path.
-    fn split_element_index(element: &str) -> (&str, Option<usize>) {
-        let Some(open) = element.rfind('[') else {
-            return (element, None);
-        };
-        let index = element[open + 1..]
-            .trim_end_matches(']')
-            .parse::<usize>()
-            .ok();
-        match index {
-            Some(index) => (&element[..open], Some(index)),
-            None => (element, None),
-        }
-    }
-
-    /// Which fields a diff touched, as the editor's own field filter.
-    ///
-    /// Canonical (index-free) paths, so one filter serves both sides: deleting
-    /// an element shifts indices, but `zone set pvs/structure bsp mask` names
-    /// the same field whether it sits at element 3 or 4.
-    fn diff_field_filter(rows: &[TagFieldDiff]) -> FieldFilter {
-        let mut visible_paths = HashSet::new();
-        for row in rows {
-            for path in [Some(&row.path), row.base_path.as_ref()]
-                .into_iter()
-                .flatten()
-            {
-                let canonical = strip_node_indices(path);
-                // Ancestors too: a container has to render for what is inside
-                // it to be reachable.
-                let mut prefix = canonical.as_str();
-                loop {
-                    visible_paths.insert(prefix.to_owned());
-                    match prefix.rfind('/') {
-                        Some(cut) => prefix = &prefix[..cut],
-                        None => break,
-                    }
-                }
-            }
-        }
-        FieldFilter { visible_paths }
-    }
-
-    /// Render one side of a diff through the real field editor, read-only.
-    ///
-    /// This is the editor's own renderer, not an imitation of it: values are
-    /// formatted, enums named and references resolved exactly as they are when
-    /// editing, which is what makes the change inspectable rather than merely
-    /// visible.
-    fn draw_diff_side(
-        ui: &mut Ui,
-        tag: &blam_tags::TagFile,
-        path: &str,
-        filter: &std::sync::Arc<FieldFilter>,
-        draw: DiffDraw<'_>,
-    ) {
-        let DiffDraw { names, group_tag, game, definitions_root, expert_mode, scope } = draw;
-        // The editor collects deferred edits as it draws. Nothing here is
-        // editable, so they are collected into locals and dropped.
-        let mut sinks = EditSinks::default();
-        let root = tag.root();
-        let Some(target) = (if path.is_empty() {
-            Some(root)
         } else {
-            root.descend(path)
-        }) else {
-            ui.label(
-                RichText::new("not present on this side")
-                    .color(subtle_dark())
-                    .small(),
-            );
-            return;
+            ModExportChange::Modified
         };
-        let filter_action = FieldFilterAction::Apply(filter.clone());
-        let mut edit = FieldEditContext::read_only(&mut sinks, scope, scope);
-        edit.expand_all = Some(true);
-        edit.nested_default = NestedDefault::Expanded;
-        edit.group_tag = group_tag;
-        edit.root = Some(root);
-        edit.game = game;
-        edit.definitions_root = definitions_root;
-        edit.names = Some(names);
-        edit.field_filter = Some(&filter_action);
-        draw_struct_fields_inline(ui, target, crate::app::editor::FieldScope { names, depth: 0, expert_mode, path_prefix: path }, &mut edit);
-    }
-
-    /// One tag's differences, each shown through the real field editor with
-    /// the shipped value on the left and the edited one on the right.
-    ///
-    /// Rendered per changed element rather than as one whole-tag view: the
-    /// editor shows a block one element at a time behind its instance
-    /// selector, so changes spanning elements 3 and 7 could never both be on
-    /// screen. Each changed element gets its own section, which is what makes
-    /// the whole change visible at once.
-    fn draw_mod_export_diff(ui: &mut Ui, diff: &ModRowDiff, draw: DiffDraw<'_>) {
-        if let Some(error) = diff.error.as_deref() {
-            ui.label(RichText::new(error).color(removed_text()).small());
-            return;
+        // An added or removed element is reported with all of its
+        // contents, and those rows sit underneath it. They are already
+        // shown by that element's own pane, so they must not each open a
+        // section of their own -- doing so rendered a removed element's
+        // fields as a before/after split against whatever index had
+        // shifted into their place, inventing changes the diff never
+        // reported.
+        if let Some(last) = sections.last_mut()
+            && matches!(
+                last.kind,
+                ModExportChange::New | ModExportChange::Unresolved
+            )
+            && row.path.starts_with(last.element.as_str())
+        {
+            last.rows.push(row.clone());
+            continue;
         }
-        if diff.rows.is_empty() {
-            ui.label(
-                RichText::new("No differences from the shipped tag.")
-                    .color(subtle_dark())
-                    .small(),
-            );
-            return;
-        }
-        let tree = diff.view.get_or_init(|| {
-            let mut sections = Self::build_diff_sections(&diff.rows);
-            // A new tag has nothing to compare against, so every element in it
-            // was added: drawn as modified, each one got a "not present" pane
-            // beside the one with its contents.
-            if diff.base.is_none() {
-                for section in &mut sections {
-                    section.kind = ModExportChange::New;
+        match by_element.get(element).and_then(|&at| sections.get_mut(at)) {
+            Some(section) => {
+                if section.label.is_empty() && !label.is_empty() {
+                    section.label = label;
+                    section.kind = kind;
                 }
+                section.rows.push(row.clone());
             }
-            Self::build_diff_tree(sections)
-        });
-        Self::draw_diff_node(ui, tree, 0, diff, draw);
-        if diff.truncated {
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("More differences than can be listed here.")
-                    .color(subtle_dark())
-                    .small(),
-            );
-        }
-    }
-
-    /// How many elements a block has on one side, for the block a change sits
-    /// in.
-    ///
-    /// It is the one fact the element panes cannot convey -- a pane shows the
-    /// element that went, not that the block went from six to five -- and it is
-    /// the first thing a reader checks.
-    fn block_len(tag: &blam_tags::TagFile, container: &str) -> Option<usize> {
-        let (parent, name) = match container.rsplit_once('/') {
-            Some((parent, name)) => (parent, name),
-            None => ("", container),
-        };
-        let root = tag.root();
-        let owner = if parent.is_empty() {
-            root
-        } else {
-            root.descend(parent)?
-        };
-        owner
-            .fields_all()
-            .find(|field| field.name() == name)?
-            .as_block()
-            .map(|block| block.len())
-    }
-
-    /// `6 \u{2192} 5`, when a container's element count changed.
-    fn block_count_change(diff: &ModRowDiff, node: &DiffNode) -> Option<String> {
-        let section = node.sections.first()?;
-        let (container, _) = Self::split_element_index(&section.element);
-        let base_container = section
-            .base_element
-            .as_deref()
-            .map(|element| Self::split_element_index(element).0)
-            .unwrap_or(container);
-        let before = Self::block_len(diff.base.as_ref()?, base_container)?;
-        let after = Self::block_len(diff.edited.as_ref()?, container)?;
-        (before != after).then(|| format!("{before} \u{2192} {after}"))
-    }
-
-    /// One container and everything that changed inside it.
-    fn draw_diff_node(ui: &mut Ui, node: &DiffNode, depth: usize, diff: &ModRowDiff, draw: DiffDraw<'_>) {
-        let scope = draw.scope;
-        for section in &node.sections {
-            Self::draw_diff_section(ui, section, diff, draw);
-        }
-        for child in &node.children {
-            // The editor's own container chrome, so a block in the review looks
-            // like the block it is.
-            let title = match Self::block_count_change(diff, child) {
-                Some(counts) => format!("{}  {counts}", child.title),
-                None => child.title.clone(),
-            };
-            draw_foundation_group(
-                ui,
-                &title,
-                ("diff_node", scope, child.title.as_str()),
-                depth,
-                true,
-                None,
-                |ui| {
-                    Self::draw_diff_node(ui, child, depth + 1, diff, draw);
-                },
-            );
-        }
-    }
-
-    /// One changed element, inside whatever container is already drawn around it.
-    fn draw_diff_section(ui: &mut Ui, section: &DiffSection, diff: &ModRowDiff, draw: DiffDraw<'_>) {
-        let scope = draw.scope;
-        let DiffSection {
-            element,
-            base_element,
-            label,
-            kind,
-            filter,
-            ..
-        } = section;
-        let (kind, element, base_element, label) =
-            (*kind, element.clone(), base_element.clone(), label.clone());
-        ui.add_space(6.0);
-        if !element.is_empty() {
-            // `Unresolved` stands in for "gone", the only way an element leaves.
-            // `Unchanged` is a whole-tag verdict and never labels an element,
-            // so it reads as a plain change here rather than inventing a marker.
-            let (marker, heading) = match kind {
-                ModExportChange::New => ("+", added_text()),
-                ModExportChange::Unresolved => ("-", removed_text()),
-                ModExportChange::Modified | ModExportChange::Unchanged | ModExportChange::Checking => {
-                    ("~", modified_text())
-                }
-            };
-            // The container above already names the block, so this only has to
-            // say which element of it, and what happened to it.
-            let (_, index) = Self::split_element_index(&element);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(marker).color(heading).monospace().strong());
-                if let Some(index) = index {
-                    ui.label(RichText::new(format!("element {index}")).color(heading));
-                }
-                if !label.is_empty() {
-                    let detail = label
-                        .split_once(" — ")
-                        .map(|(_, rest)| rest)
-                        .unwrap_or(label.as_str());
-                    if detail != format!("element {}", index.unwrap_or_default()) {
-                        ui.label(RichText::new(detail).color(heading).small());
-                    }
-                }
-            });
-        }
-        // Only a modified element has two sides worth comparing. An
-        // element that was added or removed exists on one side only, and a
-        // half-width pane beside an empty twin says less than one full
-        // pane in the colour of what happened.
-        let available = ui.available_width();
-        let half = ((available - 16.0) / 2.0).max(160.0);
-        let pane = |ui: &mut Ui, width: f32, before: bool, title: &str| {
-            let (wash, accent) = if before {
-                (removed_wash(), removed_text())
-            } else {
-                (added_wash(), added_text())
-            };
-            ui.allocate_ui_with_layout(
-                Vec2::new(width, 0.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_width(width);
-                    Frame::NONE
-                        .fill(wash)
-                        .stroke(Stroke::new(1.0_f32, accent.gamma_multiply(0.5)))
-                        // A 6-point inset: egui counts the stroke as padding.
-                        .inner_margin(egui::Margin::symmetric(5, 5))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(title).color(accent).small());
-                            // Scrolled within its own pane: an editor row is
-                            // wider than half a dialog, and without this the
-                            // window grows to fit it every frame.
-                            crate::app::ScrollArea::horizontal()
-                                .id_salt((title, &element))
-                                // Fill the pane's width, but only as tall as
-                                // what is in it.
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    let (tag, path, side) = if before {
-                                        (
-                                            diff.base.as_ref(),
-                                            base_element.as_deref().unwrap_or(&element),
-                                            "before",
-                                        )
-                                    } else {
-                                        (diff.edited.as_ref(), element.as_str(), "after")
-                                    };
-                                    match tag {
-                                        Some(tag) => Self::draw_diff_side(
-                                            ui,
-                                            tag,
-                                            path,
-                                            filter,
-                                            DiffDraw { scope: &format!("{scope}|{side}"), ..draw },
-                                        ),
-                                        None => {
-                                            ui.label(
-                                                RichText::new("not present")
-                                                    .color(subtle_dark())
-                                                    .small(),
-                                            );
-                                        }
-                                    }
-                                });
-                        });
-                },
-            );
-        };
-        match kind {
-            ModExportChange::New => pane(ui, available, false, "added"),
-            ModExportChange::Unresolved => pane(ui, available, true, "removed"),
-            ModExportChange::Modified | ModExportChange::Unchanged | ModExportChange::Checking => {
-                ui.horizontal_top(|ui| {
-                    pane(ui, half, true, "before");
-                    // Not a separator: in a horizontal layout it stretches
-                    // to the panel's whole remaining height, which left a
-                    // screen of empty space under two short panes. The two
-                    // washes already read as two panes.
-                    ui.add_space(4.0);
-                    pane(ui, half, false, "after");
+            None => {
+                by_element.insert(element.to_owned(), sections.len());
+                sections.push(DiffSection {
+                    element: element.to_owned(),
+                    base_element,
+                    label,
+                    kind,
+                    rows: vec![row.clone()],
+                    filter: Default::default(),
                 });
             }
         }
     }
+    for section in &mut sections {
+        section.filter = std::sync::Arc::new(diff_field_filter(&section.rows));
+    }
+    sections
+}
 
+/// Arrange the sections into the shape of the tag, so a change is shown
+/// inside the containers that hold it rather than under a path.
+///
+/// Keyed on each section's container path -- its element path without the
+/// final `[n]` -- split at `/`. An unbranching chain of containers is
+/// merged into one title: four nested boxes around a single changed dword
+/// is depth without information.
+fn build_diff_tree(sections: Vec<DiffSection>) -> DiffNode {
+    #[cfg(test)]
+    tests::TREES_BUILT.with(|built| built.set(built.get() + 1));
+    let mut root = DiffNode::default();
+    for section in sections {
+        let (container, _) = split_element_index(&section.element);
+        let mut node = &mut root;
+        for segment in container.split('/').filter(|s| !s.is_empty()) {
+            let existing = node
+                .children
+                .iter()
+                .position(|child| child.title == segment);
+            let index = match existing {
+                Some(index) => index,
+                None => {
+                    node.children.push(DiffNode {
+                        title: segment.to_owned(),
+                        ..DiffNode::default()
+                    });
+                    node.children.len() - 1
+                }
+            };
+            node = &mut node.children[index];
+        }
+        node.sections.push(section);
+    }
+    root.collapse_chains();
+    root
+}
+
+/// Split `zone set pvs[3]` into the block it names and the element index.
+///
+/// A reader wants to know which block changed and which element of it, not
+/// to parse an indexed path.
+fn split_element_index(element: &str) -> (&str, Option<usize>) {
+    let Some(open) = element.rfind('[') else {
+        return (element, None);
+    };
+    let index = element[open + 1..]
+        .trim_end_matches(']')
+        .parse::<usize>()
+        .ok();
+    match index {
+        Some(index) => (&element[..open], Some(index)),
+        None => (element, None),
+    }
+}
+
+/// Which fields a diff touched, as the editor's own field filter.
+///
+/// Canonical (index-free) paths, so one filter serves both sides: deleting
+/// an element shifts indices, but `zone set pvs/structure bsp mask` names
+/// the same field whether it sits at element 3 or 4.
+fn diff_field_filter(rows: &[TagFieldDiff]) -> FieldFilter {
+    let mut visible_paths = HashSet::new();
+    for row in rows {
+        for path in [Some(&row.path), row.base_path.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            let canonical = strip_node_indices(path);
+            // Ancestors too: a container has to render for what is inside
+            // it to be reachable.
+            let mut prefix = canonical.as_str();
+            loop {
+                visible_paths.insert(prefix.to_owned());
+                match prefix.rfind('/') {
+                    Some(cut) => prefix = &prefix[..cut],
+                    None => break,
+                }
+            }
+        }
+    }
+    FieldFilter { visible_paths }
+}
+
+/// Render one side of a diff through the real field editor, read-only.
+///
+/// This is the editor's own renderer, not an imitation of it: values are
+/// formatted, enums named and references resolved exactly as they are when
+/// editing, which is what makes the change inspectable rather than merely
+/// visible.
+fn draw_diff_side(
+    ui: &mut Ui,
+    tag: &blam_tags::TagFile,
+    path: &str,
+    filter: &std::sync::Arc<FieldFilter>,
+    draw: DiffDraw<'_>,
+) {
+    let DiffDraw { names, group_tag, game, definitions_root, expert_mode, scope } = draw;
+    // The editor collects deferred edits as it draws. Nothing here is
+    // editable, so they are collected into locals and dropped.
+    let mut sinks = EditSinks::default();
+    let root = tag.root();
+    let Some(target) = (if path.is_empty() {
+        Some(root)
+    } else {
+        root.descend(path)
+    }) else {
+        ui.label(
+            RichText::new("not present on this side")
+                .color(subtle_dark())
+                .small(),
+        );
+        return;
+    };
+    let filter_action = FieldFilterAction::Apply(filter.clone());
+    let mut edit = FieldEditContext::read_only(&mut sinks, scope, scope);
+    edit.expand_all = Some(true);
+    edit.nested_default = NestedDefault::Expanded;
+    edit.group_tag = group_tag;
+    edit.root = Some(root);
+    edit.game = game;
+    edit.definitions_root = definitions_root;
+    edit.names = Some(names);
+    edit.field_filter = Some(&filter_action);
+    draw_struct_fields_inline(ui, target, crate::app::editor::FieldScope { names, depth: 0, expert_mode, path_prefix: path }, &mut edit);
+}
+
+/// One tag's differences, each shown through the real field editor with
+/// the shipped value on the left and the edited one on the right.
+///
+/// Rendered per changed element rather than as one whole-tag view: the
+/// editor shows a block one element at a time behind its instance
+/// selector, so changes spanning elements 3 and 7 could never both be on
+/// screen. Each changed element gets its own section, which is what makes
+/// the whole change visible at once.
+fn draw_mod_export_diff(ui: &mut Ui, diff: &ModRowDiff, draw: DiffDraw<'_>) {
+    if let Some(error) = diff.error.as_deref() {
+        ui.label(RichText::new(error).color(removed_text()).small());
+        return;
+    }
+    if diff.rows.is_empty() {
+        ui.label(
+            RichText::new("No differences from the shipped tag.")
+                .color(subtle_dark())
+                .small(),
+        );
+        return;
+    }
+    let tree = diff.view.get_or_init(|| {
+        let mut sections = build_diff_sections(&diff.rows);
+        // A new tag has nothing to compare against, so every element in it
+        // was added: drawn as modified, each one got a "not present" pane
+        // beside the one with its contents.
+        if diff.base.is_none() {
+            for section in &mut sections {
+                section.kind = ModExportChange::New;
+            }
+        }
+        build_diff_tree(sections)
+    });
+    draw_diff_node(ui, tree, 0, diff, draw);
+    if diff.truncated {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("More differences than can be listed here.")
+                .color(subtle_dark())
+                .small(),
+        );
+    }
+}
+
+/// How many elements a block has on one side, for the block a change sits
+/// in.
+///
+/// It is the one fact the element panes cannot convey -- a pane shows the
+/// element that went, not that the block went from six to five -- and it is
+/// the first thing a reader checks.
+fn block_len(tag: &blam_tags::TagFile, container: &str) -> Option<usize> {
+    let (parent, name) = match container.rsplit_once('/') {
+        Some((parent, name)) => (parent, name),
+        None => ("", container),
+    };
+    let root = tag.root();
+    let owner = if parent.is_empty() {
+        root
+    } else {
+        root.descend(parent)?
+    };
+    owner
+        .fields_all()
+        .find(|field| field.name() == name)?
+        .as_block()
+        .map(|block| block.len())
+}
+
+/// `6 \u{2192} 5`, when a container's element count changed.
+fn block_count_change(diff: &ModRowDiff, node: &DiffNode) -> Option<String> {
+    let section = node.sections.first()?;
+    let (container, _) = split_element_index(&section.element);
+    let base_container = section
+        .base_element
+        .as_deref()
+        .map(|element| split_element_index(element).0)
+        .unwrap_or(container);
+    let before = block_len(diff.base.as_ref()?, base_container)?;
+    let after = block_len(diff.edited.as_ref()?, container)?;
+    (before != after).then(|| format!("{before} \u{2192} {after}"))
+}
+
+/// One container and everything that changed inside it.
+fn draw_diff_node(ui: &mut Ui, node: &DiffNode, depth: usize, diff: &ModRowDiff, draw: DiffDraw<'_>) {
+    let scope = draw.scope;
+    for section in &node.sections {
+        draw_diff_section(ui, section, diff, draw);
+    }
+    for child in &node.children {
+        // The editor's own container chrome, so a block in the review looks
+        // like the block it is.
+        let title = match block_count_change(diff, child) {
+            Some(counts) => format!("{}  {counts}", child.title),
+            None => child.title.clone(),
+        };
+        draw_foundation_group(
+            ui,
+            &title,
+            ("diff_node", scope, child.title.as_str()),
+            depth,
+            true,
+            None,
+            |ui| {
+                draw_diff_node(ui, child, depth + 1, diff, draw);
+            },
+        );
+    }
+}
+
+/// One changed element, inside whatever container is already drawn around it.
+fn draw_diff_section(ui: &mut Ui, section: &DiffSection, diff: &ModRowDiff, draw: DiffDraw<'_>) {
+    let scope = draw.scope;
+    let DiffSection {
+        element,
+        base_element,
+        label,
+        kind,
+        filter,
+        ..
+    } = section;
+    let (kind, element, base_element, label) =
+        (*kind, element.clone(), base_element.clone(), label.clone());
+    ui.add_space(6.0);
+    if !element.is_empty() {
+        // `Unresolved` stands in for "gone", the only way an element leaves.
+        // `Unchanged` is a whole-tag verdict and never labels an element,
+        // so it reads as a plain change here rather than inventing a marker.
+        let (marker, heading) = match kind {
+            ModExportChange::New => ("+", added_text()),
+            ModExportChange::Unresolved => ("-", removed_text()),
+            ModExportChange::Modified | ModExportChange::Unchanged | ModExportChange::Checking => {
+                ("~", modified_text())
+            }
+        };
+        // The container above already names the block, so this only has to
+        // say which element of it, and what happened to it.
+        let (_, index) = split_element_index(&element);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(marker).color(heading).monospace().strong());
+            if let Some(index) = index {
+                ui.label(RichText::new(format!("element {index}")).color(heading));
+            }
+            if !label.is_empty() {
+                let detail = label
+                    .split_once(" — ")
+                    .map(|(_, rest)| rest)
+                    .unwrap_or(label.as_str());
+                if detail != format!("element {}", index.unwrap_or_default()) {
+                    ui.label(RichText::new(detail).color(heading).small());
+                }
+            }
+        });
+    }
+    // Only a modified element has two sides worth comparing. An
+    // element that was added or removed exists on one side only, and a
+    // half-width pane beside an empty twin says less than one full
+    // pane in the colour of what happened.
+    let available = ui.available_width();
+    let half = ((available - 16.0) / 2.0).max(160.0);
+    let pane = |ui: &mut Ui, width: f32, before: bool, title: &str| {
+        let (wash, accent) = if before {
+            (removed_wash(), removed_text())
+        } else {
+            (added_wash(), added_text())
+        };
+        ui.allocate_ui_with_layout(
+            Vec2::new(width, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(width);
+                Frame::NONE
+                    .fill(wash)
+                    .stroke(Stroke::new(1.0_f32, accent.gamma_multiply(0.5)))
+                    // A 6-point inset: egui counts the stroke as padding.
+                    .inner_margin(egui::Margin::symmetric(5, 5))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(title).color(accent).small());
+                        // Scrolled within its own pane: an editor row is
+                        // wider than half a dialog, and without this the
+                        // window grows to fit it every frame.
+                        crate::app::ScrollArea::horizontal()
+                            .id_salt((title, &element))
+                            // Fill the pane's width, but only as tall as
+                            // what is in it.
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                let (tag, path, side) = if before {
+                                    (
+                                        diff.base.as_ref(),
+                                        base_element.as_deref().unwrap_or(&element),
+                                        "before",
+                                    )
+                                } else {
+                                    (diff.edited.as_ref(), element.as_str(), "after")
+                                };
+                                match tag {
+                                    Some(tag) => draw_diff_side(
+                                        ui,
+                                        tag,
+                                        path,
+                                        filter,
+                                        DiffDraw { scope: &format!("{scope}|{side}"), ..draw },
+                                    ),
+                                    None => {
+                                        ui.label(
+                                            RichText::new("not present")
+                                                .color(subtle_dark())
+                                                .small(),
+                                        );
+                                    }
+                                }
+                            });
+                    });
+            },
+        );
+    };
+    match kind {
+        ModExportChange::New => pane(ui, available, false, "added"),
+        ModExportChange::Unresolved => pane(ui, available, true, "removed"),
+        ModExportChange::Modified | ModExportChange::Unchanged | ModExportChange::Checking => {
+            ui.horizontal_top(|ui| {
+                pane(ui, half, true, "before");
+                // Not a separator: in a horizontal layout it stretches
+                // to the panel's whole remaining height, which left a
+                // screen of empty space under two short panes. The two
+                // washes already read as two panes.
+                ui.add_space(4.0);
+                pane(ui, half, false, "after");
+            });
+        }
+    }
 }
 
 /// Review what Export Mod is about to write, and where.
@@ -818,7 +815,7 @@ impl Dialog for ModExportDialog {
                             if expandable && expanded {
                                 ui.indent(("mod_export_diff", index), |ui| {
                                     match dialog.diffs.get(&row.identity) {
-                                        Some(diff) => Baboon::draw_mod_export_diff(
+                                        Some(diff) => draw_mod_export_diff(
                                             ui,
                                             diff,
                                             DiffDraw {
@@ -1046,7 +1043,7 @@ impl Dialog for ModExportDialog {
         if export {
             let included: HashSet<String> =
                 self.included().map(|row| row.identity.clone()).collect();
-            let output = self.destination().join(format!("{}.utoc", self.stem()));
+            let output = self.output_utoc();
             cx.send(ModsCommand::WriteReviewedMod {
                 kit,
                 name: self.name.clone(),
@@ -1164,7 +1161,7 @@ mod tests {
             b: "2".to_owned(),
         };
         let rows = vec![row("flags"), row("blocks[0]/value"), row("scale")];
-        let sections = Baboon::build_diff_sections(&rows);
+        let sections = build_diff_sections(&rows);
         let shape: Vec<_> = sections.iter().map(|s| (s.element.as_str(), s.rows.len())).collect();
         assert_eq!(shape, vec![("", 2), ("blocks[0]", 1)]);
     }
@@ -1204,7 +1201,7 @@ mod tests {
             rows.push(row(&format!("zone sets[5]/{field}"), None, "", "0"));
         }
 
-        let sections = Baboon::build_diff_sections(&rows);
+        let sections = build_diff_sections(&rows);
         let kinds: Vec<_> = sections
             .iter()
             .map(|s| (s.element.as_str(), s.kind, s.rows.len()))
@@ -1218,7 +1215,7 @@ mod tests {
             ],
         );
 
-        let tree = Baboon::build_diff_tree(sections);
+        let tree = build_diff_tree(sections);
         // The two top-level field changes stay at the root; each block holds
         // only its own changed element.
         assert_eq!(tree.sections.len(), 1);
@@ -1246,7 +1243,7 @@ mod tests {
             rows: Vec::new(),
             filter: Default::default(),
         };
-        let tree = Baboon::build_diff_tree(vec![section]);
+        let tree = build_diff_tree(vec![section]);
         assert_eq!(tree.children.len(), 1);
         let chain = &tree.children[0];
         // Intermediate containers keep their element index -- it is the only
@@ -1317,16 +1314,16 @@ mod tests {
     #[test]
     fn an_element_path_splits_into_its_block_and_index() {
         assert_eq!(
-            Baboon::split_element_index("zone set pvs[3]"),
+            split_element_index("zone set pvs[3]"),
             ("zone set pvs", Some(3))
         );
         // Nested: the chain stays, so it is clear which block is meant.
         assert_eq!(
-            Baboon::split_element_index("weapons[2]/triggers[0]"),
+            split_element_index("weapons[2]/triggers[0]"),
             ("weapons[2]/triggers", Some(0))
         );
         // Not an element at all.
-        assert_eq!(Baboon::split_element_index("flags"), ("flags", None));
+        assert_eq!(split_element_index("flags"), ("flags", None));
     }
 
     /// Changes nest, and the innermost element is the one worth heading. The
@@ -1334,17 +1331,17 @@ mod tests {
     #[test]
     fn a_diff_path_splits_into_its_element_and_field() {
         assert_eq!(
-            Baboon::split_element_path("weapons[2]/triggers[0]/barrels[1]/damage"),
+            split_element_path("weapons[2]/triggers[0]/barrels[1]/damage"),
             ("weapons[2]/triggers[0]/barrels[1]", "damage")
         );
         // A row about the element itself -- added, removed or moved -- has no
         // field part, which is how the renderer tells the two apart.
         assert_eq!(
-            Baboon::split_element_path("vehicle palette[3]"),
+            split_element_path("vehicle palette[3]"),
             ("vehicle palette[3]", "")
         );
         // A field at the top level of the tag belongs to no element.
-        assert_eq!(Baboon::split_element_path("flags"), ("", "flags"));
+        assert_eq!(split_element_path("flags"), ("", "flags"));
     }
 
     /// The name becomes three file names in a folder the user never types, so
@@ -1403,12 +1400,12 @@ mod tests {
     /// filter those rows describe.
     #[test]
     fn each_section_keeps_the_filter_its_rows_describe() {
-        let sections = Baboon::build_diff_sections(&rows());
+        let sections = build_diff_sections(&rows());
         assert!(sections.len() >= 3);
         for section in &sections {
             assert_eq!(
                 section.filter.visible_paths,
-                Baboon::diff_field_filter(&section.rows).visible_paths,
+                diff_field_filter(&section.rows).visible_paths,
                 "{}",
                 section.element
             );
@@ -1433,7 +1430,7 @@ mod tests {
         for _ in 0..3 {
             let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    Baboon::draw_mod_export_diff(
+                    draw_mod_export_diff(
                         ui,
                         &diff,
                         DiffDraw {
