@@ -1175,15 +1175,7 @@ mod tests {
     #[test]
     fn fix_dependencies_uses_the_completed_scan_without_rescanning() {
         // An empty folder on disk: a rescan would find nothing.
-        let root = std::env::temp_dir().join(format!(
-            "baboon-fix-deps-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::core::test_kits::unique_temp_dir("fix-deps");
         let known = TagEntry {
             key: "file:objects/a.model".to_owned(),
             display_path: "objects\\a.model".to_owned(),

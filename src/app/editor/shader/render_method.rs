@@ -366,7 +366,7 @@ mod tests {
         let defs = crate::core::test_kits::definitions();
         let mut tag = TagFile::new(defs.join("haloreach_mcc/shader.json")).unwrap();
         assert!(shader_editor_model_failure(&tag, None).contains("no editing kit"));
-        let root = std::env::temp_dir().join(format!("baboon-shader-fallback-{}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_path("shader-fallback");
         let source = TagSource::LooseFolder {
             root,
             game: Some(crate::core::game::GameId::HaloReach),

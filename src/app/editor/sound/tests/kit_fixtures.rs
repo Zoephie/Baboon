@@ -642,7 +642,7 @@ fn ce_extract_writes_wav_and_raw_ogg() {
     assert!(!rows.is_empty(), "CE tag should have permutations");
 
     // Decoded WAV.
-    let wav_dir = std::env::temp_dir().join("baboon_ce_extract_wav");
+    let wav_dir = crate::core::test_kits::unique_temp_path("ce-extract-wav");
     let _ = std::fs::remove_dir_all(&wav_dir);
 
     let items = build_extract_items(&tag, &rows, RowSource { h2: None, language: None, sound_rel: None, multi_pr: false }, &wav_dir, false);
@@ -664,7 +664,7 @@ fn ce_extract_writes_wav_and_raw_ogg() {
     assert!(wav.len() > 44, "wav should carry samples");
 
     // Raw .ogg passthrough should be byte-identical to the inline samples.
-    let ogg_dir = std::env::temp_dir().join("baboon_ce_extract_ogg");
+    let ogg_dir = crate::core::test_kits::unique_temp_path("ce-extract-ogg");
     let _ = std::fs::remove_dir_all(&ogg_dir);
     let items = build_extract_items(&tag, &rows, RowSource { h2: None, language: None, sound_rel: None, multi_pr: false }, &ogg_dir, true);
     audio.run_extract(
@@ -708,7 +708,7 @@ fn bank_extract_writes_wav() {
     let tag = blam_tags::TagFile::read(&tag_path).expect("read sound tag");
     let rows = sound_permutation_rows_for_game(&tag, None, Some(GameId::Halo3));
     assert!(!rows.is_empty());
-    let dir = std::env::temp_dir().join("baboon_bank_extract");
+    let dir = crate::core::test_kits::unique_temp_path("bank-extract");
     let _ = std::fs::remove_dir_all(&dir);
     let items = build_extract_items(&tag, &rows, RowSource { h2: None, language: None, sound_rel: None, multi_pr: false }, &dir, false);
     let mut audio = super::audio::AudioState::default();

@@ -1121,11 +1121,9 @@ fn each_reference_cell_takes_a_dropped_tag() {
 /// tags, then press Enter. Returns what the list showed once typed and
 /// the field edits the cell committed.
 fn pick_in(kind: ShaderRowEditKind, game: GameId, typed: &str) -> (Vec<String>, Vec<String>) {
-    let root = std::env::temp_dir().join(format!(
-        "baboon-shader-completion-{}-{}",
-        std::process::id(),
-        typed.replace('\\', "-")
-    ));
+    // Removed on drop, so a failed unwrap below does not leave it behind.
+    let guard = crate::core::test_kits::guarded_temp_dir("shader-completion");
+    let root = guard.path();
     for (folder, file) in [
         ("objects/rifle", "rifle.bitmap"),
         ("objects/rifle", "rifle.weapon"),

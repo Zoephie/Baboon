@@ -453,11 +453,7 @@ mod tests {
     }
 
     fn scratch_root(name: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("baboon-{name}-{}-{nanos}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_dir(name);
         std::fs::create_dir_all(root.join("objects")).unwrap();
         root
     }

@@ -159,7 +159,7 @@ fn ce_extraction_writes_one_wav_per_permutation_flat() {
     }
 
     // From the browser: the same layout, under the kit's data folder.
-    let root = std::env::temp_dir().join("baboon-sound-synthetic");
+    let root = crate::core::test_kits::unique_temp_path("sound-synthetic");
     let layout = KitLayout {
         root: root.clone(),
         tags: root.join("tags"),
@@ -187,7 +187,7 @@ fn ce_extraction_writes_one_wav_per_permutation_flat() {
 #[test]
 fn a_ce_sound_extracts_under_data_whatever_language_is_picked() {
     let tag = ce_sound(1, 32);
-    let root = std::env::temp_dir().join("baboon-sound-synthetic-language");
+    let root = crate::core::test_kits::unique_temp_path("sound-synthetic-language");
     let layout = KitLayout {
         root: root.clone(),
         tags: root.join("tags"),

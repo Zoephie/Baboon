@@ -2428,16 +2428,7 @@ fn h2_classic_shader_tag() -> TagFile {
 }
 
 fn assert_h2_write_atomic_verifies(tag: &TagFile, name: &str) {
-    let mut path = std::env::temp_dir();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    path.push(format!(
-        "baboon_{name}_{}_{}.shader",
-        std::process::id(),
-        stamp
-    ));
+    let path = crate::core::test_kits::unique_temp_path(name).with_extension("shader");
     let _ = fs::remove_file(&path);
     tag.write_atomic(&path).unwrap_or_else(|error| {
         panic!(
@@ -2530,14 +2521,7 @@ fn seed_halo2_wrapped_function_byte_block_for_test(
 /// only when the file changes.
 #[test]
 fn the_h2_shader_grid_reads_its_template_once_per_change() {
-    let root = std::env::temp_dir().join(format!(
-        "baboon-h2-template-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = crate::core::test_kits::unique_temp_path("h2-template");
     std::fs::create_dir_all(root.join("shaders")).unwrap();
     let template_path = root.join("shaders/test.shader_template");
     std::fs::write(&template_path, b"not a template").unwrap();
