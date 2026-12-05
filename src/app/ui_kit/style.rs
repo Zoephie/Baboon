@@ -1341,34 +1341,22 @@ pub(in crate::app) fn json_syntax_colors() -> JsonSyntaxColors {
 
 // Bitmap channel buttons.
 
-/// A bitmap channel toggle when on: its 40% fill and its icon colour. The
-/// premultiplied values are deliberate: `from_rgba_unmultiplied` converts
-/// saturated colours through linear space, which looks much brighter than a
-/// restrained UI fill.
+/// A bitmap channel toggle when on: its 40% fill and its outline, from the
+/// `bitmap.channel.*` tokens. The built-in fills are written premultiplied
+/// at 40% (`#FF000066` is `(102, 0, 0, 102)`): `from_rgba_unmultiplied`
+/// converts saturated colours through linear space, which looks much
+/// brighter than a restrained UI fill. Any icon but the four channels gets
+/// nothing.
 pub(in crate::app) fn bitmap_channel_colors(icon: ButtonIcon) -> (Color32, Color32) {
-    match icon {
-        ButtonIcon::ChannelRed => (
-            Color32::from_rgba_premultiplied(102, 0, 0, 102),
-            Color32::from_rgb(255, 0, 0),
-        ),
-        ButtonIcon::ChannelGreen => (
-            Color32::from_rgba_premultiplied(0, 102, 0, 102),
-            Color32::from_rgb(0, 255, 0),
-        ),
-        ButtonIcon::ChannelBlue => (
-            Color32::from_rgba_premultiplied(0, 0, 102, 102),
-            Color32::from_rgb(0, 0, 255),
-        ),
-        ButtonIcon::ChannelAlpha if is_dark_mode() => (
-            Color32::from_rgba_premultiplied(102, 102, 102, 102),
-            Color32::WHITE,
-        ),
-        ButtonIcon::ChannelAlpha => (
-            Color32::from_rgba_premultiplied(0, 0, 0, 102),
-            Color32::BLACK,
-        ),
-        _ => (Color32::TRANSPARENT, Color32::TRANSPARENT),
-    }
+    use themes::Token as T;
+    let (fill, border) = match icon {
+        ButtonIcon::ChannelRed => (T::BitmapChannelRedBackground, T::BitmapChannelRedBorder),
+        ButtonIcon::ChannelGreen => (T::BitmapChannelGreenBackground, T::BitmapChannelGreenBorder),
+        ButtonIcon::ChannelBlue => (T::BitmapChannelBlueBackground, T::BitmapChannelBlueBorder),
+        ButtonIcon::ChannelAlpha => (T::BitmapChannelAlphaBackground, T::BitmapChannelAlphaBorder),
+        _ => return (Color32::TRANSPARENT, Color32::TRANSPARENT),
+    };
+    (themes::color(fill), themes::color(border))
 }
 
 // Statuses. Every error, warning and success message shares one of three
@@ -1547,9 +1535,10 @@ pub(in crate::app) struct KeywordPillColours {
     pub(in crate::app) text: Color32,
 }
 
-/// A keyword pill's colours: its colour tints the fill and border and
-/// colours the dot, a darker version of each colour for dark mode. No colour
-/// is grey, so every pill has the same dot and border.
+/// A keyword pill's colours: its colour's `keyword.*` token tints the fill
+/// and border and colours the dot (the built-in dark theme's hues are darker
+/// than the light ones'). No colour is grey, so every pill has the same dot
+/// and border.
 pub(in crate::app) fn keyword_pill_colours(
     colour: Option<crate::core::keyword_catalog::KeywordColour>,
 ) -> KeywordPillColours {
@@ -1565,26 +1554,17 @@ pub(in crate::app) fn keyword_pill_colours(
     let background = editor_bg();
     let colour = colour.unwrap_or(K::Grey);
     let dark = is_dark_mode();
-    let hue = match (colour, dark) {
-        (K::Red, false) => Color32::from_rgb(238, 120, 120),
-        (K::Orange, false) => Color32::from_rgb(238, 170, 112),
-        (K::Yellow, false) => Color32::from_rgb(230, 208, 104),
-        (K::Green, false) => Color32::from_rgb(112, 212, 112),
-        (K::Teal, false) => Color32::from_rgb(104, 214, 186),
-        (K::Blue, false) => Color32::from_rgb(120, 170, 238),
-        (K::Purple, false) => Color32::from_rgb(170, 136, 238),
-        (K::Pink, false) => Color32::from_rgb(236, 128, 200),
-        (K::Grey, false) => Color32::from_rgb(172, 172, 172),
-        (K::Red, true) => Color32::from_rgb(204, 72, 72),
-        (K::Orange, true) => Color32::from_rgb(204, 128, 64),
-        (K::Yellow, true) => Color32::from_rgb(192, 170, 64),
-        (K::Green, true) => Color32::from_rgb(72, 172, 72),
-        (K::Teal, true) => Color32::from_rgb(64, 172, 140),
-        (K::Blue, true) => Color32::from_rgb(72, 132, 204),
-        (K::Purple, true) => Color32::from_rgb(132, 98, 204),
-        (K::Pink, true) => Color32::from_rgb(192, 72, 142),
-        (K::Grey, true) => Color32::from_rgb(128, 128, 128),
-    };
+    let hue = themes::color(match colour {
+        K::Red => themes::Token::KeywordRed,
+        K::Orange => themes::Token::KeywordOrange,
+        K::Yellow => themes::Token::KeywordYellow,
+        K::Green => themes::Token::KeywordGreen,
+        K::Teal => themes::Token::KeywordTeal,
+        K::Blue => themes::Token::KeywordBlue,
+        K::Purple => themes::Token::KeywordPurple,
+        K::Pink => themes::Token::KeywordPink,
+        K::Grey => themes::Token::KeywordGrey,
+    });
     if dark {
         KeywordPillColours {
             fill: mix(background, hue, 0.32),

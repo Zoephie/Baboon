@@ -378,4 +378,31 @@ the rule it follows. Example themes are in
 | `search.match.background` | Highlight behind a search match. | `#FFDC46` | `#FFDC46` | `#FFDC46` | nothing; nothing |
 | `search.match.active.background` | Highlight behind the current search match. | `#FFA826` | `#FFA826` | `#FFA826` | nothing; nothing |
 | `search.match.text` | Text of a highlighted search match. | `#000000` | `#000000` | `#000000` | nothing; nothing |
+
+### Keywords
+
+| Token | Where it appears | Dark | Light | Classic Light | Follows (dark; light) |
+|---|---|---|---|---|---|
+| `keyword.red` | A keyword pill in the red Manage Keywords colour: its dot, and the tint of its fill, border and text. | `#CC4848` | `#EE7878` | `#EE7878` | nothing; nothing |
+| `keyword.orange` | A keyword pill in the orange Manage Keywords colour: its dot, and the tint of its fill, border and text. | `#CC8040` | `#EEAA70` | `#EEAA70` | nothing; nothing |
+| `keyword.yellow` | A keyword pill in the yellow Manage Keywords colour: its dot, and the tint of its fill, border and text. | `#C0AA40` | `#E6D068` | `#E6D068` | nothing; nothing |
+| `keyword.green` | A keyword pill in the green Manage Keywords colour: its dot, and the tint of its fill, border and text. | `#48AC48` | `#70D470` | `#70D470` | nothing; nothing |
+| `keyword.teal` | A keyword pill in the teal Manage Keywords colour: its dot, and the tint of its fill, border and text. | `#40AC8C` | `#68D6BA` | `#68D6BA` | nothing; nothing |
+| `keyword.blue` | A keyword pill in the blue Manage Keywords colour: its dot, and the tint of its fill, border and text. | `#4884CC` | `#78AAEE` | `#78AAEE` | nothing; nothing |
+| `keyword.purple` | A keyword pill in the purple Manage Keywords colour: its dot, and the tint of its fill, border and text. | `#8462CC` | `#AA88EE` | `#AA88EE` | nothing; nothing |
+| `keyword.pink` | A keyword pill in the pink Manage Keywords colour: its dot, and the tint of its fill, border and text. | `#C0488E` | `#EC80C8` | `#EC80C8` | nothing; nothing |
+| `keyword.grey` | A keyword pill with no colour, or the grey Manage Keywords colour: its dot, and the tint of its fill, border and text. | `#808080` | `#ACACAC` | `#ACACAC` | nothing; nothing |
+
+### Bitmap channels
+
+| Token | Where it appears | Dark | Light | Classic Light | Follows (dark; light) |
+|---|---|---|---|---|---|
+| `bitmap.channel.red.background` | Fill of the bitmap viewer's Red channel button when it is on. | `#FF000066` | `#FF000066` | `#FF000066` | nothing; nothing |
+| `bitmap.channel.red.border` | Outline of the bitmap viewer's Red channel button when it is on. | `#FF0000` | `#FF0000` | `#FF0000` | nothing; nothing |
+| `bitmap.channel.green.background` | Fill of the bitmap viewer's Green channel button when it is on. | `#00FF0066` | `#00FF0066` | `#00FF0066` | nothing; nothing |
+| `bitmap.channel.green.border` | Outline of the bitmap viewer's Green channel button when it is on. | `#00FF00` | `#00FF00` | `#00FF00` | nothing; nothing |
+| `bitmap.channel.blue.background` | Fill of the bitmap viewer's Blue channel button when it is on. | `#0000FF66` | `#0000FF66` | `#0000FF66` | nothing; nothing |
+| `bitmap.channel.blue.border` | Outline of the bitmap viewer's Blue channel button when it is on. | `#0000FF` | `#0000FF` | `#0000FF` | nothing; nothing |
+| `bitmap.channel.alpha.background` | Fill of the bitmap viewer's Alpha channel button when it is on. | `#FFFFFF66` | `#00000066` | `#00000066` | nothing; nothing |
+| `bitmap.channel.alpha.border` | Outline of the bitmap viewer's Alpha channel button when it is on. | `#FFFFFF` | `#000000` | `#000000` | nothing; nothing |
 <!-- tokens:end -->

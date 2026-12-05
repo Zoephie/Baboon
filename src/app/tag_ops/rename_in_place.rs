@@ -1533,6 +1533,8 @@ mod tests {
             pending_restore_active_chimp_package: _,
             // Not addressed by a tag key at all; consumed once the source lands.
             pending_restore_folders: _,
+            pending_restore_layout: _,
+            pending_restore_selected: _,
             pending_restore_bitmap_library: _,
             pending_restore_model_library: _,
             pending_launch_tags: _,
