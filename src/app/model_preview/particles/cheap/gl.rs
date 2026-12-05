@@ -42,6 +42,11 @@ impl CheapGl {
     /// premultiplied sprites write it.
     /// `exposures` are the exposure and the self-illumination exposure the
     /// colour runs between by alpha: Halo 4's two, or Reach's one twice.
+    ///
+    /// # Safety
+    ///
+    /// `gl` must be current on this thread, and the program, buffers and
+    /// textures this holds made in it and alive.
     pub(in crate::app::model_preview) unsafe fn draw(
         &self,
         gl: &glow::Context,
@@ -71,6 +76,12 @@ impl CheapGl {
     }
 }
 
+/// The cheap particle draw for the linked `main` program.
+///
+/// # Safety
+///
+/// `gl` must be current on this thread and `main` linked in it; what it makes
+/// is the caller's to delete in the same context.
 pub(in crate::app::model_preview) unsafe fn link_cheap_gl(
     gl: &glow::Context,
     main: glow::NativeProgram,

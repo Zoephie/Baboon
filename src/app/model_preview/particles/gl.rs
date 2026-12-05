@@ -175,6 +175,12 @@ pub(in crate::app::model_preview) struct ParticleLight<'a> {
 }
 
 impl ParticleGl {
+    /// Draws the particles.
+    ///
+    /// # Safety
+    ///
+    /// `gl` must be current on this thread, and the program, buffers and
+    /// textures this holds made in it and alive.
     pub(in crate::app::model_preview) unsafe fn draw(
         &self,
         gl: &glow::Context,
@@ -279,6 +285,12 @@ impl ParticleGl {
     }
 }
 
+/// The particle draw for the linked `main` program.
+///
+/// # Safety
+///
+/// `gl` must be current on this thread and `main` linked in it; what it makes
+/// is the caller's to delete in the same context.
 pub(in crate::app::model_preview) unsafe fn gen3_particle_gl(
     gl: &glow::Context,
     main: glow::NativeProgram,

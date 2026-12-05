@@ -67,6 +67,14 @@ pub(in crate::app::model_preview) struct Gen3Cx<'a> {
 /// Where the gen3 games differ inside the shared pipeline
 /// ([`Gen3State::draw`]). Each default is what a game without the stage
 /// does: Halo 3's and ODST's, whose own differences are the self shadow.
+///
+/// # Safety
+///
+/// Every `unsafe fn` hook here makes GL calls: call it only on the thread
+/// whose GL context `cx.gl` names is current, with every handle in `cx` (and
+/// in `self`) made in that context and not yet deleted. Draw ranges are
+/// checked where they are built (`model_draw_range`) and uploads pass Rust
+/// slices, so nothing else is asked of the caller.
 pub(in crate::app::model_preview) trait Gen3Game {
     /// What the game sets in its passes that the shared binder does not.
     fn pass_hooks(&self) -> Box<dyn Gen3PassHooks> {
