@@ -84,10 +84,24 @@ pub(in crate::app) struct DrawnTag<'a> {
     pub(in crate::app) source_game: Option<GameId>,
 }
 
+/// The shader grid built for one revision of a document, kept so it is not
+/// rebuilt every frame. A failed build is kept too, with its reason, so a
+/// definition that does not load is not retried every frame.
+#[derive(Clone)]
+pub(in crate::app) struct ShaderModelMemo {
+    pub(in crate::app) revision: DrawRevision,
+    pub(in crate::app) model: Option<Arc<ShaderEditorModel>>,
+    pub(in crate::app) failure: Option<Arc<str>>,
+}
+
+/// Shader grid memos by tag key, dropped with their document.
+pub(in crate::app) type ShaderModelCache = HashMap<String, ShaderModelMemo>;
+
 /// What a shader or material page keeps between frames: the render-method
 /// caches the shader grid is built from, and the grid's open colour and
 /// function popups.
 pub(in crate::app) struct ShaderPageState<'a> {
+    pub(in crate::app) shader_models: &'a mut ShaderModelCache,
     pub(in crate::app) rmdf_cache: &'a mut RenderMethodDefinitionCache,
     pub(in crate::app) rmop_cache: &'a mut RenderMethodOptionCache,
     pub(in crate::app) shader_templates: &'a mut ShaderTemplateCache,
@@ -328,7 +342,7 @@ fn draw_tag_fields_scroll(
     is_object_family: bool,
     is_shaderish: bool,
 ) {
-    let DrawnTag { tag, entry, names, .. } = drawn;
+    let DrawnTag { tag, entry, .. } = drawn;
     let TagPageMode { expert_mode, own_pane } = mode;
     let scroll_height = ui.available_height().max(0.0);
     if is_shaderish {
@@ -366,9 +380,9 @@ fn draw_tag_fields_scroll(
     if !own_pane {
         draw_group_summaries(ui, tag, entry, edit);
         if is_object_family {
-            draw_inherited_object_fields(ui, tag.root(), names, expert_mode, edit);
+            draw_inherited_object_fields(ui, tag.root(), edit);
         } else {
-            draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+            draw_struct_fields(ui, tag.root(), 0, "", edit);
         }
         return;
     }
@@ -388,9 +402,9 @@ fn draw_tag_fields_scroll(
             scroll_during_drag(ui);
             draw_group_summaries(ui, tag, entry, edit);
             if is_object_family {
-                draw_inherited_object_fields(ui, tag.root(), names, expert_mode, edit);
+                draw_inherited_object_fields(ui, tag.root(), edit);
             } else {
-                draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+                draw_struct_fields(ui, tag.root(), 0, "", edit);
             }
         });
     ui.spacing_mut().scroll = previous_scroll;
@@ -489,6 +503,87 @@ fn draw_group_summaries(ui: &mut Ui, tag: &TagFile, entry: &TagEntry, edit: &mut
 const TAG_FIELD_SCROLL_MIN_WIDTH: f32 = 980.0;
 
 #[cfg(test)]
+mod scroll_during_drag_tests {
+    use super::*;
+
+    /// How far a scroll area scrolled under a mouse wheel turned while a drag
+    /// from outside it is held over it.
+    fn scroll_while_dragging(take_wheel: bool, payload: bool, edge: bool) -> f32 {
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|style| style.scroll_animation = egui::style::ScrollAnimation::none());
+        let mut time = 0.0;
+        let mut offset = 0.0;
+        let mut frame = |events: Vec<egui::Event>, offset: &mut f32| {
+            time += 1.0 / 60.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 400.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::app::run_ui_test(&ctx, input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    // The drag starts above the scroll area, as one from the
+                    // browser starts outside the editor.
+                    let (_, source) = ui.allocate_exact_size(egui::vec2(100.0, 60.0), egui::Sense::drag());
+                    if payload { source.dnd_set_drag_payload(7_u32); }
+                    let output = crate::app::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        if take_wheel {
+                            scroll_during_drag(ui);
+                        }
+                        for row in 0..200 {
+                            ui.label(format!("row {row}"));
+                        }
+                    });
+                    *offset = output.state.clamped_offset().y;
+                });
+            });
+        };
+        let source = egui::pos2(50.0, 30.0);
+        let over = egui::pos2(300.0, if edge { 350.0 } else { 200.0 });
+        for _ in 0..3 {
+            frame(vec![egui::Event::PointerMoved(source)], &mut offset);
+        }
+        frame(
+            vec![egui::Event::PointerButton { pos: source, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }],
+            &mut offset,
+        );
+        for step in 1..=6 {
+            frame(vec![egui::Event::PointerMoved(source + (over - source) * step as f32 / 6.0)], &mut offset);
+        }
+        for _ in 0..10 {
+            frame(
+                if edge { Vec::new() } else { vec![egui::Event::MouseWheel { source: egui::MouseWheelSource::Unknown,
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -40.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: egui::Modifiers::NONE,
+                }] },
+                &mut offset,
+            );
+        }
+        offset
+    }
+
+    /// The wheel scrolls the tag editor while a tag is dragged over it. egui
+    /// (0.36 and later) stops scroll areas taking the wheel during any drag, so a field
+    /// below the fold couldn't be reached to drop on.
+    #[test]
+    fn the_wheel_scrolls_while_a_tag_is_dragged() {
+        assert_eq!(scroll_while_dragging(false, true, false), 0.0, "control: egui ignores the wheel mid-drag");
+        assert!(scroll_while_dragging(true, true, false) > 0.0, "the editor takes it");
+    }
+
+    #[test]
+    fn edge_scrolling_requires_dragged_content_rather_than_a_window_or_control() {
+        assert_eq!(scroll_while_dragging(true, false, true), 0.0,
+            "moving a window or control near the edge must not scroll the pane");
+        assert!(scroll_while_dragging(true, true, true) > 0.0,
+            "dragging content to the edge still scrolls");
+    }
+}
+
+#[cfg(test)]
 mod responsive_page_tests {
     use super::*;
 
@@ -498,6 +593,7 @@ mod responsive_page_tests {
         let names = TagNameIndex::default();
         let drawn = DrawnTag { tag, revision: DrawRevision::default(), entry, names: &names, source: None, source_game: None };
         let mut state = ShaderPageState {
+            shader_models: &mut HashMap::new(),
             rmdf_cache: &mut HashMap::new(),
             rmop_cache: &mut HashMap::new(),
             shader_templates: &mut ShaderTemplateCache::default(),
@@ -719,6 +815,9 @@ pub(in crate::app) struct EditorFeature {
 pub(in crate::app) struct EditorCaches {
     pub(in crate::app) bitmap_previews: HashMap<String, BitmapPreviewState>,
     pub(in crate::app) model_previews: HashMap<String, ModelPreviewState>,
+    /// Each open shader's grid, built once per revision; forgotten with the
+    /// document and carried by a rename.
+    pub(in crate::app) shader_models: ShaderModelCache,
     /// Source-local render-method definition cache; `None` is a cached miss.
     pub(in crate::app) rmdf_cache: RenderMethodDefinitionCache,
     /// Source-local render-method option cache; `None` is a cached miss.

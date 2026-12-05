@@ -586,16 +586,16 @@ fn draw_chimp_pak_files(ui: &mut Ui, view: &mut ChimpView, world: &World, kit: K
             for row in range {
                 let file = &world.pak_files()[indices[row]];
                 let active = file.active_provider();
-                let mut label = file.path.clone();
+                let mut label = file.name.clone();
                 if file.providers.len() > 1 {
                     label.push_str("  ⧉");
                 }
-                let response = ui.selectable_label(selected.as_deref() == Some(&file.path), label);
+                let response = ui.selectable_label(selected.as_deref() == Some(&file.name), label);
                 let response = if let Some(provider) = active {
                     response.on_hover_ui(|ui| {
                         ui.label(format!(
                             "{}\n{}\n{} provider(s)",
-                            file.path,
+                            file.name,
                             world.pak_containers()[provider.container].path.display(),
                             file.providers.len()
                         ));
@@ -604,7 +604,7 @@ fn draw_chimp_pak_files(ui: &mut Ui, view: &mut ChimpView, world: &World, kit: K
                     response
                 };
                 if response.clicked() {
-                    view.selected_file = Some(file.path.clone());
+                    view.selected_file = Some(file.name.clone());
                 }
             }
         });
@@ -629,7 +629,7 @@ fn draw_chimp_file(ui: &mut Ui, cx: &Ctx, view: &ChimpView, kit_index: usize) {
         return;
     };
     let container = &world.pak_containers()[provider.container];
-    ui.heading(&file.path);
+    ui.heading(&file.name);
     ui.label(
         RichText::new(format!(
             "{} • {} provider(s)",
@@ -649,7 +649,7 @@ fn draw_chimp_file(ui: &mut Ui, cx: &Ctx, view: &ChimpView, kit_index: usize) {
     if ui.button("Extract file…").clicked() {
         cx.send(ChimpCommand::ExtractPakFile {
             kit,
-            path: file.path.clone(),
+            path: file.name.clone(),
         });
     }
 }
@@ -796,12 +796,12 @@ fn draw_chimp_folder_node(
         if file.providers.len() > 1 {
             label.push_str("  ⧉");
         }
-        let response = ui.selectable_label(selected_file == Some(file.path.as_str()), label);
+        let response = ui.selectable_label(selected_file == Some(file.name.as_str()), label);
         let response = if let Some(provider) = file.active_provider() {
             response.on_hover_ui(|ui| {
                 ui.label(format!(
                     "{}\n{}\n{} provider(s)",
-                    file.path,
+                    file.name,
                     world.pak_containers()[provider.container].path.display(),
                     file.providers.len()
                 ));
@@ -810,7 +810,7 @@ fn draw_chimp_folder_node(
             response
         };
         if response.clicked() {
-            clicked = Some(ChimpTreeClick::File(file.path.clone()));
+            clicked = Some(ChimpTreeClick::File(file.name.clone()));
         }
     });
     clicked

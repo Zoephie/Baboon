@@ -21,7 +21,7 @@ pub(in crate::app) fn draw_material_tag(
     edit: &mut FieldEditContext<'_>,
 ) {
     let DrawnTag { tag, revision: document_revision, entry, names, source, .. } = drawn;
-    let ShaderPageState { rmdf_cache, rmop_cache, shader_templates, h2_templates, color_popup, function_popup } =
+    let ShaderPageState { shader_models, rmdf_cache, rmop_cache, shader_templates, h2_templates, color_popup, function_popup } =
         shader_state;
     let is_shader = uses_shader_grid(entry, &bundled_group_hierarchy(edit.game));
     let is_material = is_material_tag(entry);
@@ -36,16 +36,15 @@ pub(in crate::app) fn draw_material_tag(
                 // building it parses the tag's render method and walks its
                 // definition and options into rows. A failed build is kept
                 // too, so a definition that does not load is not retried
-                // every frame.
-                let memo = egui::Id::unique(("shader_editor_model", document_revision.document));
-                // A failed build keeps the reason with it, read once, for the
-                // fallback's note.
-                let cached = ui.ctx().data(|data| {
-                    data.get_temp::<(DrawRevision, Option<Arc<ShaderEditorModel>>, Option<Arc<str>>)>(memo)
-                });
+                // every frame. Kept by tag key in the kit's caches, so it goes
+                // with the document.
+                let cached = shader_models
+                    .get(&entry.key)
+                    .filter(|memo| memo.revision == document_revision)
+                    .map(|memo| (memo.model.clone(), memo.failure.clone()));
                 let (model, failure) = match cached {
-                    Some((revision, model, failure)) if revision == document_revision => (model, failure),
-                    _ => {
+                    Some(hit) => hit,
+                    None => {
                         let model =
                             build_material_tag_editor_model(tag, entry.group_tag, source, h2_templates, edit.docs)
                                 .or_else(|| build_h2ek_shader_editor_model(tag, entry, names, source, h2_templates))
@@ -65,9 +64,14 @@ pub(in crate::app) fn draw_material_tag(
                         SHADER_MODELS_BUILT.with(|built| built.set(built.get() + 1));
                         let failure = (model.is_none() && !is_material)
                             .then(|| Arc::<str>::from(shader_editor_model_failure(tag, source)));
-                        ui.ctx().data_mut(|data| {
-                            data.insert_temp(memo, (document_revision, model.clone(), failure.clone()))
-                        });
+                        shader_models.insert(
+                            entry.key.clone(),
+                            ShaderModelMemo {
+                                revision: document_revision,
+                                model: model.clone(),
+                                failure: failure.clone(),
+                            },
+                        );
                         (model, failure)
                     }
                 };
@@ -100,7 +104,7 @@ pub(in crate::app) fn draw_material_tag(
                 };
                 ui.label(RichText::new(why).color(subtle_dark()));
                 ui.add_space(4.0);
-                draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+                draw_struct_fields(ui, tag.root(), 0, "", edit);
                 return;
             }
             // A shader-like tag without a grid of its own (Halo 4's
@@ -108,20 +112,12 @@ pub(in crate::app) fn draw_material_tag(
             // a summary of its template; like every tag, it stays editable.
             draw_material_template_summary(ui, tag, names, color_popup);
             ui.add_space(2.0);
-            draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+            draw_struct_fields(ui, tag.root(), 0, "", edit);
         });
 }
 
 pub(in crate::app) fn clean_field_name(name: &str) -> String {
     blam_tags::clean_field_name(name).into_owned()
-}
-
-pub(in crate::app) fn clean_field_name_basic(name: &str) -> String {
-    name.replace(['*', '!'], "")
-        .replace(['#', ':'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 /// Canonical form of a field PATH (or a single field name): each `/`-segment
@@ -142,12 +138,10 @@ pub(in crate::app) fn clean_type_name(type_name: &str) -> String {
     type_name.replace('_', " ")
 }
 
+/// A block opened by default: `material parameters`, whatever markup its
+/// definition name carries (the engine strips it).
 pub(in crate::app) fn is_priority_section(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "material parameters" | "material parameters*"
-    )
+    blam_tags::clean_field_name(name).eq_ignore_ascii_case("material parameters")
 }
 
 pub(in crate::app) fn is_material_parameters_field(name: &str) -> bool {
@@ -315,6 +309,16 @@ mod tests {
         assert_eq!(parse_hex_channels::<4>("#01ABFF"), None);
         assert_eq!(parse_hex_channels::<3>("#01ABZZ"), None);
         assert_eq!(parse_rgb_hex("#01AB"), Err("Use #RRGGBB or RRGGBB".to_owned()));
+    }
+
+    #[test]
+    fn the_priority_section_is_found_under_any_markup() {
+        assert!(is_priority_section("material parameters"));
+        assert!(is_priority_section("Material Parameters*"));
+        assert!(is_priority_section("material parameters#the shader's parameters"));
+        assert!(is_priority_section("material parameters!"));
+        assert!(!is_priority_section("parameters"));
+        assert!(!is_priority_section("material parameters extra"));
     }
     use crate::app::editor::material::clean_field_key;
     use crate::app::editor::{H2TemplateCache, canonical_field_path, clean_field_name, format_rgb_hex, parse_rgb_hex, strip_node_indices};
@@ -487,6 +491,7 @@ mod tests {
         let mut rmdf_cache = HashMap::new();
         let mut rmop_cache = HashMap::new();
         let mut h2_templates = H2TemplateCache::default();
+        let mut shader_models = ShaderModelCache::default();
         // A shader whose grid actually builds, so the path measured is the
         // H3+ one rather than the raw-field fallback.
         let (tag, entry) = walkdir::WalkDir::new(root.join("shaders"))
@@ -517,7 +522,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         ctx.set_fonts(crate::app::foundation_fonts());
-        let mut draw = |revision: DrawRevision| {
+        let mut draw = |revision: DrawRevision, shader_models: &mut ShaderModelCache| {
             let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     crate::app::editor::fields::with_test_edit_context(
@@ -533,6 +538,7 @@ mod tests {
                                     source_game: None,
                                 },
                                 &mut ShaderPageState {
+                                    shader_models,
                                     rmdf_cache: &mut rmdf_cache,
                                     rmop_cache: &mut rmop_cache,
                                     shader_templates: &mut ShaderTemplateCache::default(),
@@ -550,26 +556,21 @@ mod tests {
         };
         SHADER_MODELS_BUILT.with(|built| built.set(0));
         for _ in 0..3 {
-            draw(DrawRevision { document: 7, edit: 1, ..DrawRevision::default() });
+            draw(DrawRevision { document: 7, edit: 1, ..DrawRevision::default() }, &mut shader_models);
         }
         assert_eq!(SHADER_MODELS_BUILT.with(std::cell::Cell::get), 1);
-        let memo = ctx.data(|data| {
-            data.get_temp::<(DrawRevision, Option<Arc<ShaderEditorModel>>, Option<Arc<str>>)>(egui::Id::unique((
-                "shader_editor_model",
-                7u64,
-            )))
-        });
         assert!(
-            memo.is_some_and(|(_, model, _)| model.is_some()),
-            "the grid was drawn"
+            shader_models.get(&entry.key).is_some_and(|memo| memo.model.is_some()),
+            "the grid was drawn, and its memo is kept under the tag's key"
         );
-        draw(DrawRevision { document: 7, edit: 2, ..DrawRevision::default() });
+        assert_eq!(shader_models.len(), 1, "one memo per tag, not per frame");
+        draw(DrawRevision { document: 7, edit: 2, ..DrawRevision::default() }, &mut shader_models);
         assert_eq!(
             SHADER_MODELS_BUILT.with(std::cell::Cell::get),
             2,
             "an edit rebuilds it"
         );
-        draw(DrawRevision { document: 7, edit: 2, kit_generation: 0, render_method_epoch: 1 });
+        draw(DrawRevision { document: 7, edit: 2, kit_generation: 0, render_method_epoch: 1 }, &mut shader_models);
         assert_eq!(
             SHADER_MODELS_BUILT.with(std::cell::Cell::get),
             3,

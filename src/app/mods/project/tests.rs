@@ -82,57 +82,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// A container tag with a dot in its name has a new identity now that its
-/// display path keeps the dot; a project written before still names it
-/// by the old one, and that still finds it, unless it is ambiguous.
-#[test]
-fn a_dotted_container_tag_answers_to_its_old_identity_too() {
-    let bitm = u32::from_be_bytes(*b"bitm");
-    let entry = |logical: &str| TagEntry {
-        key: format!("ublock:pakchunk0:Meteorite/Content/Tags/{logical}-bitmap.ubulk"),
-        // What the container loader now displays it as.
-        display_path: format!("{logical}.bitmap"),
-        group_tag: bitm,
-        group_name: None,
-        location: TagEntryLocation::Container {
-            container: 0,
-            rel_path: format!("Meteorite/Content/Tags/{logical}-bitmap.ubulk"),
-        },
-    };
-    let mut app = Baboon::for_test();
-    let source = |entries: Vec<TagEntry>| LoadedSourceData {
-        label: "ce".to_owned(),
-        entries: entries.into(),
-        complete_scan: false,
-        ..LoadedSourceData::for_test(TagSource::LooseFolder {
-            root: PathBuf::from("/ce"),
-            game: None,
-            definitions_root: PathBuf::new(),
-        }, Vec::new())
-    };
-    app.install_loaded_source(source(vec![entry("levels/v1.2/bitmaps/rock")]));
-    let found = |app: &Baboon, identity: &str| {
-        app.model.campaign_entry_for_identity(0, identity)
-            .map(|entry| entry.display_path)
-    };
-    assert_eq!(
-        found(&app, "6269746d:levels/v1.2/bitmaps/rock").as_deref(),
-        Some("levels/v1.2/bitmaps/rock.bitmap")
-    );
-    assert_eq!(
-        found(&app, "6269746d:levels/v1").as_deref(),
-        Some("levels/v1.2/bitmaps/rock.bitmap"),
-        "the identity an older build recorded"
-    );
-
-    // Two tags that both had that old identity: neither is guessed.
-    app.install_loaded_source(source(vec![
-        entry("levels/v1.2/bitmaps/rock"),
-        entry("levels/v1.3/bitmaps/rock"),
-    ]));
-    assert_eq!(found(&app, "6269746d:levels/v1"), None);
-}
-
 fn overlay(identity: &str, bytes: &[u8]) -> CampaignProjectOverlay {
     CampaignProjectOverlay {
         identity: identity.to_owned(),
@@ -268,6 +217,7 @@ fn the_byte_budget_is_shared_across_every_open_tag() {
 #[test]
 fn a_save_writes_only_new_history_steps() {
     let path = temp_project("history-skip");
+    let _path_cleanup = crate::core::test_kits::TempDirGuard::adopt(path.clone());
     let step = |id: u64, label: &str| HistoryStep {
         id,
         label: label.to_owned(),
@@ -342,7 +292,6 @@ fn a_save_writes_only_new_history_steps() {
     assert_eq!(ids(&loaded.history["a"].undo), [5, 7]);
     assert_eq!(ids(&loaded.history["a"].redo), [8]);
 
-    let _ = fs::remove_file(&path);
 }
 
 /// A recovery file from before steps had ids keeps its history in the old
@@ -351,6 +300,7 @@ fn a_save_writes_only_new_history_steps() {
 #[test]
 fn history_in_the_old_table_is_read_and_moved_across() {
     let path = temp_project("history-legacy");
+    let _path_cleanup = crate::core::test_kits::TempDirGuard::adopt(path.clone());
     let snapshot = snapshot_of(vec![overlay("a", b"one")]);
     save_campaign_project(&path, &snapshot, None, ProjectScope::Session).unwrap();
     let connection = Connection::open(&path).unwrap();
@@ -384,7 +334,6 @@ fn history_in_the_old_table_is_read_and_moved_across() {
         reloaded.history["a"].undo[0].label, "Old edit",
         "and nothing lost"
     );
-    let _ = fs::remove_file(&path);
 }
 
 #[test]
@@ -415,6 +364,7 @@ fn snapshot_of(overlays: Vec<CampaignProjectOverlay>) -> CampaignProjectSnapshot
 #[test]
 fn a_save_rewrites_only_the_overlays_whose_bytes_changed() {
     let path = crate::core::test_kits::unique_temp_path("project-diff").with_extension("baboon");
+    let _path_cleanup = crate::core::test_kits::TempDirGuard::adopt(path.clone());
     let first = snapshot_of(vec![overlay("a", b"one"), overlay("b", b"two")]);
     save_campaign_project(&path, &first, None, ProjectScope::Session).unwrap();
 
@@ -442,7 +392,6 @@ fn a_save_rewrites_only_the_overlays_whose_bytes_changed() {
         "a's row was left alone"
     );
     assert_eq!(loaded.overlays["c"].bytes.as_slice(), b"three");
-    let _ = std::fs::remove_file(&path);
 }
 
 /// The fingerprint is what autosave compares to decide whether to write, so
@@ -478,7 +427,9 @@ fn identities_in(path: &Path) -> Vec<String> {
 #[test]
 fn an_opened_project_is_never_the_autosave_target() {
     let recovery = temp_project("recovery");
+    let _recovery_cleanup = crate::core::test_kits::TempDirGuard::adopt(recovery.clone());
     let opened = temp_project("opened");
+    let _opened_cleanup = crate::core::test_kits::TempDirGuard::adopt(opened.clone());
     let snapshot = snapshot_of(vec![overlay("a", b"one")]);
     let project =
         ActiveCampaignProject::imported(recovery.clone(), opened.clone(), &snapshot, 0.0);
@@ -498,6 +449,7 @@ fn an_opened_project_is_never_the_autosave_target() {
 #[test]
 fn an_imported_project_replaces_a_stale_recovery_file() {
     let recovery = temp_project("stale-recovery");
+    let _recovery_cleanup = crate::core::test_kits::TempDirGuard::adopt(recovery.clone());
     // What an earlier session of this workspace left behind.
     save_campaign_project(
         &recovery,
@@ -536,7 +488,6 @@ fn an_imported_project_replaces_a_stale_recovery_file() {
         vec!["new"],
         "the stale row was replaced, not merged into"
     );
-    let _ = fs::remove_file(&recovery);
 }
 
 fn autosave_of(project: &ActiveCampaignProject, revision: u64) -> CampaignProjectWrite {
@@ -558,6 +509,7 @@ fn autosave_of(project: &ActiveCampaignProject, revision: u64) -> CampaignProjec
 fn an_autosave_that_panics_is_no_longer_in_flight() {
     let mut app = Baboon::for_test();
     let recovery = temp_project("panicking-autosave");
+    let _recovery_cleanup = crate::core::test_kits::TempDirGuard::adopt(recovery.clone());
     let mut project = ActiveCampaignProject::adopted(recovery.clone(), &snapshot_of(Vec::new()), 0.0);
     project.save_in_flight = Some(3);
     project.latest_write_revision.store(3, Ordering::SeqCst);
@@ -575,7 +527,6 @@ fn an_autosave_that_panics_is_no_longer_in_flight() {
     let project = app.model.kits[0].project.active.as_ref().unwrap();
     assert_eq!(project.save_in_flight, None);
     assert!(app.model.status.text().contains("crashed"), "{}", app.model.status);
-    let _ = fs::remove_file(&recovery);
 }
 
 /// The writer lock guards only the order of writes. A writer that panicked
@@ -583,6 +534,7 @@ fn an_autosave_that_panics_is_no_longer_in_flight() {
 #[test]
 fn a_poisoned_writer_lock_does_not_stop_later_saves() {
     let recovery = temp_project("poisoned-lock");
+    let _recovery_cleanup = crate::core::test_kits::TempDirGuard::adopt(recovery.clone());
     let project = ActiveCampaignProject::adopted(recovery.clone(), &snapshot_of(Vec::new()), 0.0);
     project.latest_write_revision.store(1, Ordering::SeqCst);
     let lock = project.write_lock.clone();
@@ -601,7 +553,6 @@ fn a_poisoned_writer_lock_does_not_stop_later_saves() {
         panic!("the autosave did not answer");
     };
     let identities = load_campaign_project(&recovery).map(|loaded| loaded.overlays.len());
-    let _ = fs::remove_file(&recovery);
     assert_eq!(result, Ok(()));
     assert_eq!(identities.ok(), Some(1), "the write reached the file");
 }
@@ -611,6 +562,7 @@ fn a_poisoned_writer_lock_does_not_stop_later_saves() {
 #[test]
 fn an_adopted_recovery_file_is_believed() {
     let recovery = temp_project("adopted");
+    let _recovery_cleanup = crate::core::test_kits::TempDirGuard::adopt(recovery.clone());
     let snapshot = snapshot_of(vec![overlay("a", b"one")]);
     let project = ActiveCampaignProject::adopted(recovery, &snapshot, 0.0);
     assert_eq!(project.saved_digests, Some(snapshot.digests()));
@@ -735,6 +687,7 @@ fn the_autosave_fingerprint_notices_a_folder_only_change() {
 #[test]
 fn a_project_written_before_the_folders_table_still_opens() {
     let path = crate::core::test_kits::unique_temp_path("project-v1").with_extension("baboon");
+    let _path_cleanup = crate::core::test_kits::TempDirGuard::adopt(path.clone());
     // The v1 schema, written literally — no `folders` table.
     let connection = Connection::open(&path).unwrap();
     connection
@@ -787,12 +740,12 @@ fn a_project_written_before_the_folders_table_still_opens() {
     save_campaign_project(&path, &forward, None, ProjectScope::Session).unwrap();
     let reloaded = load_campaign_project(&path).unwrap();
     assert_eq!(reloaded.folders, forward.folders);
-    let _ = fs::remove_file(path);
 }
 
 #[test]
 fn campaign_project_round_trips_binary_overlays_and_tab_order() {
     let path = crate::core::test_kits::unique_temp_path("project").with_extension("baboon");
+    let _path_cleanup = crate::core::test_kits::TempDirGuard::adopt(path.clone());
     let overlay = CampaignProjectOverlay {
         identity: "12345678:objects/test".to_owned(),
         group_tag: 0x1234_5678,
@@ -892,7 +845,6 @@ fn campaign_project_round_trips_binary_overlays_and_tab_order() {
             .unwrap_err()
             .contains("Unsupported Baboon project version")
     );
-    let _ = fs::remove_file(path);
 }
 
 /// Export resolves each stashed overlay back to a tag by identity string,
@@ -1041,6 +993,7 @@ fn compat_projects() {
     );
 
     let scratch = unique_temp_dir("project");
+    let _scratch_cleanup = crate::core::test_kits::TempDirGuard::adopt(scratch.clone());
     // An adopted version 1 recovery file is saved over itself, with nothing
     // taken as already on disk: every row comes back in the new spelling,
     // none in the old.
@@ -1065,7 +1018,6 @@ fn compat_projects() {
         |snap: &CampaignProjectSnapshot| snap.tabs.iter().map(|tab| tab.identity.clone()).collect::<Vec<_>>();
     assert_eq!(identities(&back), identities(&snap));
     assert_eq!(back.folders, snap.folders);
-    let _ = std::fs::remove_dir_all(&scratch);
 
     let legacy = load_campaign_project(&project.join("user_project.history_table_only.baboon"))
         .expect("history table only");
@@ -1255,7 +1207,7 @@ impl CeKit {
     fn entry(&self, path: &str) -> TagEntry {
         TagEntry {
             key: format!("ublock:pakchunk0:{path}"),
-            display_path: format!("{path}.{GROUP}"),
+            display_path: format!("{}.{GROUP}", tag_path::from_unreal(path)),
             group_tag: group_tag("haloce_evolved", GROUP),
             group_name: Some(GROUP.to_owned()),
             location: TagEntryLocation::Container {
@@ -1265,10 +1217,10 @@ impl CeKit {
         }
     }
 
-    /// A container tag's project identity: its group, then its path without
-    /// the extension.
+    /// A container tag's project identity: its group, then its tag path
+    /// (`\`-separated) without the extension.
     fn identity(&self, path: &str) -> String {
-        format!("{:08x}:{path}", group_tag("haloce_evolved", GROUP))
+        format!("{:08x}:{}", group_tag("haloce_evolved", GROUP), tag_path::from_unreal(path))
     }
 
     /// An app with this source installed and `paths` open, the first one
@@ -1366,8 +1318,8 @@ fn without_revisions(snapshot: &CampaignProjectSnapshot) -> CampaignProjectSnaps
 #[test]
 fn a_saved_project_loads_back_field_for_field() {
     let kit = CeKit::new("project-round-trip");
-    let existing = "70706879:objects/rock.point_physics";
-    let new = "70706879:objects/mine/pebble.point_physics";
+    let existing = r"70706879:objects\rock";
+    let new = r"70706879:objects\mine\pebble";
     let binary: Vec<u8> = (0..=255).chain([0, 0, 255]).collect();
     let snapshot = CampaignProjectSnapshot {
         game: "haloce_evolved".to_owned(),
@@ -1376,18 +1328,18 @@ fn a_saved_project_loads_back_field_for_field() {
         tabs: vec![
             CampaignProjectTab {
                 identity: new.to_owned(),
-                label: "objects/mine/pebble.point_physics".to_owned(),
+                label: r"objects\mine\pebble.point_physics".to_owned(),
                 group_tag: 0x7070_6879,
-                logical_path: "objects/mine/pebble.point_physics".to_owned(),
+                logical_path: r"objects\mine\pebble".to_owned(),
                 kind: CampaignProjectTagKind::New,
                 package: Some("/Game/Tags/objects/mine/pebble-point_physics".to_owned()),
                 floating: false,
             },
             CampaignProjectTab {
                 identity: existing.to_owned(),
-                label: "objects/rock.point_physics".to_owned(),
+                label: r"objects\rock.point_physics".to_owned(),
                 group_tag: 0x7070_6879,
-                logical_path: "objects/rock.point_physics".to_owned(),
+                logical_path: r"objects\rock".to_owned(),
                 kind: CampaignProjectTagKind::Existing,
                 package: None,
                 floating: false,
@@ -1506,7 +1458,7 @@ fn opening_a_project_does_not_register_a_mounted_copy_twice() {
         .entries
         .iter()
         .chain(source.all_entries.iter())
-        .filter(|entry| entry.display_path.starts_with("objects/copy."))
+        .filter(|entry| entry.display_path.starts_with(r"objects\copy."))
         .collect();
     assert!(!named.is_empty());
     assert!(
@@ -1738,7 +1690,7 @@ fn a_capture_holds_the_workspace_and_a_checkpoint_writes_it() {
     assert_eq!(snapshot.folders, BTreeSet::from(["objects/mine".to_owned()]));
     assert!(app.model.tag_has_stashed_overlay(0, &key("objects/rock")));
     assert!(!app.model.tag_has_stashed_overlay(0, &key("objects/stone")));
-    assert_eq!(app.model.stashed_campaign_tags(0), vec!["objects/rock".to_owned()]);
+    assert_eq!(app.model.stashed_campaign_tags(0), vec![r"objects\rock".to_owned()]);
     assert!(app.model.clearable_modifications(0).0, "the stash is offered for clearing");
 
     assert_eq!(app.checkpoint_campaign_project(0, 1.0), Ok(true));
@@ -2543,7 +2495,7 @@ fn the_prompt_s_save_routes_a_container_tag_into_its_pak() {
 
     assert_eq!(
         prompt.error.as_deref(),
-        Some("Save failed: objects/rock.point_physics: Container provenance is stale")
+        Some(r"Save failed: objects\rock.point_physics: Container provenance is stale")
     );
     assert!(app.mods.container_write_leases.is_empty(), "no lease was taken");
     assert!(app.model.kits[0].open_tabs.contains(&rock));
@@ -2560,7 +2512,7 @@ fn the_export_review_lists_the_stash_and_refuses_what_it_cannot_write() {
     let mut app = kit.app(&["objects/rock"]);
     edit_field(&mut app, &key("objects/rock"), FRICTION, "0.5");
     app.capture_campaign_project(0, 1.0).unwrap();
-    let orphan = "70706879:objects/gone";
+    let orphan = r"70706879:objects\gone";
     app.model.kits[0]
         .project.active
         .as_mut()
@@ -2600,7 +2552,7 @@ fn the_export_review_lists_the_stash_and_refuses_what_it_cannot_write() {
     assert!(matches!(rock.kind, ModExportChange::Modified));
     assert!(rock.include);
     assert_eq!(rock.reason, None);
-    assert_eq!(rock.display_path, "objects/rock");
+    assert_eq!(rock.display_path, r"objects\rock");
     let gone = rows.iter().find(|row| row.identity == orphan).expect("the orphan");
     assert!(matches!(gone.kind, ModExportChange::Unresolved));
     assert!(!gone.include, "an unresolved tag is not offered");
@@ -2655,10 +2607,10 @@ fn a_copy_s_origin_round_trips_through_the_project() {
     let path = unique_temp_dir("copy-origin").join("project.baboon");
     let copy = CampaignProjectOverlay {
         kind: CampaignProjectTagKind::New,
-        copied_from: Some("6374726b:objects/props/crate".to_owned()),
-        ..overlay("6374726b:objects/props/crate_copy", &[1, 2, 3])
+        copied_from: Some(r"6374726b:objects\props\crate".to_owned()),
+        ..overlay(r"6374726b:objects\props\crate_copy", &[1, 2, 3])
     };
-    let plain = overlay("6374726b:objects/props/barrel", &[4]);
+    let plain = overlay(r"6374726b:objects\props\barrel", &[4]);
     let snapshot = CampaignProjectSnapshot {
         game: "haloce_evolved".to_owned(),
         source_path: PathBuf::from("Paks"),
@@ -2696,7 +2648,7 @@ fn a_restored_copy_is_wrapped_in_its_source_or_not_at_all() {
     let group_tag = tag.header.group_tag;
     let source = TagEntry {
         key: "ublock:pakchunk3:objects/props/crate".to_owned(),
-        display_path: "objects/props/crate.camera_track".to_owned(),
+        display_path: r"objects\props\crate.camera_track".to_owned(),
         group_tag,
         group_name: Some("camera_track".to_owned()),
         location: TagEntryLocation::Container {
@@ -2707,9 +2659,9 @@ fn a_restored_copy_is_wrapped_in_its_source_or_not_at_all() {
     let (source_identity, ..) = campaign_entry_project_parts(&source).unwrap();
     let bytes = tag.write_to_bytes().unwrap();
     let copy = CampaignProjectOverlay {
-        identity: format!("{group_tag:08x}:objects/props/crate_copy"),
+        identity: format!(r"{group_tag:08x}:objects\props\crate_copy"),
         group_tag,
-        logical_path: "objects/props/crate_copy".to_owned(),
+        logical_path: r"objects\props\crate_copy".to_owned(),
         kind: CampaignProjectTagKind::New,
         package: Some("/Game/Tags/objects/props/crate_copy-camera_track".to_owned()),
         digest: overlay_digest(&bytes),

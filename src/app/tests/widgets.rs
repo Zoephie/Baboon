@@ -134,7 +134,6 @@ fn the_welcome_screen_does_not_validate_kit_layouts_while_it_paints() {
         "the checked lookup is how a launch names a kit; it still walks the root and \
          answered {checked:?}"
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -607,14 +606,7 @@ fn editing_kit_menu_uses_each_shortcut_once_in_reverse_engine_order() {
 
 #[test]
 fn editing_kit_menu_filters_invalid_built_ins_without_reordering_valid_ones() {
-    let root = std::env::temp_dir().join(format!(
-        "baboon-visible-kits-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = crate::core::test_kits::guarded_temp_dir("visible-kits");
     let h2 = root.join("h2");
     let h4 = root.join("h4");
     let invalid = root.join("h3");
@@ -633,19 +625,11 @@ fn editing_kit_menu_filters_invalid_built_ins_without_reordering_valid_ones() {
         .map(|shortcut| shortcut.game.as_str())
         .collect::<Vec<_>>();
     assert_eq!(games, vec!["halo4_mcc", "halo2_mcc"]);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
 fn shared_menu_entries_put_custom_profiles_first_in_creation_order() {
-    let root = std::env::temp_dir().join(format!(
-        "baboon-menu-order-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = crate::core::test_kits::guarded_temp_dir("menu-order");
     let h2 = root.join("h2");
     std::fs::create_dir_all(h2.join("tags")).unwrap();
     let profiles = vec![
@@ -691,7 +675,6 @@ fn shared_menu_entries_put_custom_profiles_first_in_creation_order() {
         EditingKitMenuEntry::BuiltIn(shortcut) if shortcut.game == GameId::Halo2
     ));
     assert_eq!(entries.len(), 3);
-    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]
@@ -897,17 +880,8 @@ for width in [220.0, 720.0] {
     };
     let response = frame(&mut filter, Vec::new());
     let pos = egui::pos2(response.rect.right() - 10.0, response.rect.center().y);
-    let pointer = |pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: Default::default(),
-    };
-    frame(
-        &mut filter,
-        vec![egui::Event::PointerMoved(pos), pointer(true)],
-    );
-    let cleared = frame(&mut filter, vec![pointer(false)]);
+    frame(&mut filter, vec![egui::Event::PointerMoved(pos), primary(pos, true)]);
+    let cleared = frame(&mut filter, vec![primary(pos, false)]);
     assert!(filter.is_empty());
     assert!(cleared.changed(), "clearing must notify the filter cache");
     assert!(ctx.memory(|memory| memory.focused()).is_some());
@@ -963,15 +937,6 @@ fn frame(
     rect
 }
 
-fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
-    egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    }
-}
-
 /// The reported interaction: grab the handle, drag it, let go. The window must
 /// not be rescaled until the release, however many frames the drag spans.
 #[test]
@@ -988,7 +953,7 @@ fn the_scale_is_applied_when_the_drag_ends_not_while_it_lasts() {
         &ctx,
         &mut pending,
         &mut live,
-        vec![button(start, true)],
+        vec![primary(start, true)],
         Some(start),
     );
 
@@ -1015,7 +980,7 @@ fn the_scale_is_applied_when_the_drag_ends_not_while_it_lasts() {
         &ctx,
         &mut pending,
         &mut live,
-        vec![button(end, false)],
+        vec![primary(end, false)],
         Some(end),
     );
     assert_eq!(
@@ -1043,14 +1008,14 @@ fn a_click_on_the_track_is_not_swallowed() {
         &ctx,
         &mut pending,
         &mut live,
-        vec![button(at, true)],
+        vec![primary(at, true)],
         Some(at),
     );
     frame(
         &ctx,
         &mut pending,
         &mut live,
-        vec![button(at, false)],
+        vec![primary(at, false)],
         Some(at),
     );
 

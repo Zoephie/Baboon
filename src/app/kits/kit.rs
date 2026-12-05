@@ -50,7 +50,7 @@ pub(in crate::app) struct Kit {
     /// This kit's tag-name index: the source's own names merged over the
     /// application defaults. Per-kit because group and field naming differs
     /// between games, and split view renders two kits in the same frame.
-    pub(in crate::app) names: TagNameIndex,
+    pub(in crate::app) names: Arc<TagNameIndex>,
 
     // --- Open documents ---
     /// Parsed documents keyed by the stable [`TagEntry::key`] identity.
@@ -146,7 +146,7 @@ impl Kit {
         Self {
             id,
             source: None,
-            names,
+            names: Arc::new(names),
             parsed_tags: HashMap::new(),
             loading_tags: HashSet::new(),
             disk: DiskWatch::default(),
@@ -497,7 +497,7 @@ impl Baboon {
             source: Some(source),
             generation,
             source_session,
-            names,
+            names: Arc::new(names),
             requested_path,
             profile,
             restore,
@@ -722,6 +722,13 @@ pub(in crate::app) struct IndexJobs {
     /// give up: its result would be refused by the stamp check anyway, and a
     /// first scan of a large kit keeps every core busy until it ends.
     pub(in crate::app) scan_cancel: Option<ScanCancel>,
+    /// A full scan was wanted while a folder refactor ran: one that started,
+    /// or one that finished, in which case its result was dropped. It runs
+    /// once the refactor ends. A refactor owns the catalog and the old-to-new
+    /// tab map; a scan installed under it listed the folder halfway through
+    /// the move and moved the generation, so the refactor's own completion
+    /// looked stale and open panes were left at deleted paths.
+    pub(in crate::app) scan_after_refactor: bool,
 }
 
 /// Asks a loose-folder scan on a worker to stop once nothing wants its result.
@@ -814,7 +821,7 @@ impl Model {
     /// that belongs to one kit and stays open while another is focused.
     /// `None` once the kit is closed.
     pub(in crate::app) fn names_of(&self, id: KitId) -> Option<&TagNameIndex> {
-        self.kit_index(id).map(|index| &self.kits[index].names)
+        self.kit_index(id).map(|index| &*self.kits[index].names)
     }
 
     /// Whether any kit holds unsaved edits.
@@ -1173,6 +1180,14 @@ mod tests {
                 .insert(key.to_owned(), ModelPreviewState::default());
             view.caches.bitmap_previews
                 .insert(key.to_owned(), BitmapPreviewState::default());
+            view.caches.shader_models.insert(
+                key.to_owned(),
+                crate::app::editor::ShaderModelMemo {
+                    revision: crate::app::editor::DrawRevision::default(),
+                    model: None,
+                    failure: None,
+                },
+            );
             kit.loading_tags.insert(key.to_owned());
             view.edit_buffers
                 .insert_clean(format!("{key}|name"), "x".to_owned());
@@ -1181,11 +1196,17 @@ mod tests {
         KitMut::new(&mut kit, &mut view).drop_document("closed");
         assert_eq!(view.caches.model_previews.keys().collect::<Vec<_>>(), ["kept"]);
         assert_eq!(view.caches.bitmap_previews.keys().collect::<Vec<_>>(), ["kept"]);
+        assert_eq!(
+            view.caches.shader_models.keys().collect::<Vec<_>>(),
+            ["kept"],
+            "a closed shader's grid goes with it"
+        );
         assert_eq!(kit.loading_tags.iter().collect::<Vec<_>>(), ["kept"]);
 
         KitMut::new(&mut kit, &mut view).drop_all_documents();
         assert!(view.caches.model_previews.is_empty());
         assert!(view.caches.bitmap_previews.is_empty());
+        assert!(view.caches.shader_models.is_empty());
         assert!(kit.loading_tags.is_empty());
     }
 }

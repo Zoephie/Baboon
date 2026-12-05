@@ -9,7 +9,8 @@ pub(in crate::app) fn draw_foundation_array(
     scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let FieldScope { names, depth, path_prefix, .. } = scope;
+    let FieldScope { depth, path_prefix } = scope;
+    let names = edit.names();
     let count = array.len();
     let sel = block_selected_index(ui, edit, path_prefix, count);
     let selected_label = if count == 0 {

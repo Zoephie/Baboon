@@ -79,12 +79,14 @@ impl Baboon {
             self.settle_restored_kit(kit);
             return true;
         };
-        // The loader's active-kit helpers need its destination temporarily,
-        // but completion must not select a workspace tab or dismiss Home.
+        // `install_loaded_source` and the session restore still act on the
+        // active kit, so it points at the destination for the install; the
+        // rest of the install is addressed to `index`. Completion must not
+        // select a workspace tab or dismiss Home.
         let focused = self.model.active_kit_id();
         self.model.active = index;
         let loaded = result.is_ok();
-        let repaint = self.install_source_load_result(kit, result, recent_path, ctx);
+        let repaint = self.install_source_load_result(index, kit, result, recent_path, ctx);
         if let Some(index) = self.model.kit_index(focused) {
             self.model.active = index;
         }
@@ -96,8 +98,12 @@ impl Baboon {
         repaint
     }
 
+    /// Install a finished load into kit `index`. What this does itself is
+    /// addressed to `index`; `install_loaded_source` and the session restore
+    /// still act on the active kit, which the caller points at `index`.
     fn install_source_load_result(
         &mut self,
+        index: usize,
         kit: KitId,
         result: Result<LoadedSourceData, String>,
         recent_path: Option<PathBuf>,
@@ -113,10 +119,9 @@ impl Baboon {
         };
         // Check the outgoing project to disk before its source is replaced, and
         // refuse the switch if that fails rather than losing its edits.
-        let outgoing = self.model.active;
-        if self.model.current_source_is_campaign_project_capable(outgoing)
+        if self.model.current_source_is_campaign_project_capable(index)
             && let Err(error) =
-                self.checkpoint_campaign_project(outgoing, ctx.input(|input| input.time))
+                self.checkpoint_campaign_project(index, ctx.input(|input| input.time))
         {
             self.model.error(format!(
                 "Could not switch sources because the Campaign Evolved project checkpoint failed: {error}"
@@ -129,7 +134,7 @@ impl Baboon {
         // it, not before, or it would be wiped on the way in.
         let runtime_source_changed =
             loaded.source.is_container_set()
-                || self.model.kits[self.model.active]
+                || self.model.kits[index]
                     .source
                     .as_ref()
                     .is_some_and(|source| {
@@ -147,18 +152,17 @@ impl Baboon {
         self.install_loaded_source(loaded);
         // Every tag of the kit's old source is gone; another kit's popups
         // are not.
-        let kit = self.model.kits[self.model.active].id;
         self.close_tag_popups(kit, |_| true);
-        self.apply_loaded_source_identity(self.model.active, game);
+        self.apply_loaded_source_identity(index, game);
         if let Some((key, tag)) = initial_tag {
-            let mut kit = self.kit_and_view(self.model.active);
+            let mut kit = self.kit_and_view(index);
             kit.kit.parsed_tags.insert(key.clone(), TagDocument::clean(tag));
             kit.open_tag_pane(&key);
         }
-        let installed = self.model.active;
+        let installed = index;
         self.apply_pending_campaign_project(installed, ctx.input(|input| input.time), ctx);
         self.refresh_favorite_entries_for(installed);
-        self.model.kits[self.model.active].generation = self.model.kits[self.model.active].generation.wrapping_add(1);
+        self.model.kits[installed].generation = self.model.kits[installed].generation.wrapping_add(1);
         let campaign_evolved = self.model.kits[installed]
             .source
             .as_ref()
@@ -182,23 +186,22 @@ impl Baboon {
         // A fresh source for this kit: none of its old index work applies.
         // Other kits' jobs are theirs, and are left running.
         self.model.kits[installed].index_jobs = IndexJobs::default();
-        let loose_folder_source = self.model.source().is_some_and(|source| {
+        let installed_source = self.model.kits[installed].source.as_ref();
+        let loose_folder_source = installed_source.is_some_and(|source| {
             source.game.is_some() && source.source.is_loose_folder()
         });
-        let has_cached_entries = self
-            .model.source()
-            .is_some_and(|source| !source.all_entries.is_empty());
+        let has_cached_entries = installed_source.is_some_and(|source| !source.all_entries.is_empty());
         if loose_folder_source {
             if has_cached_entries {
-                self.begin_refresh_entry_index(&ctx.clone());
+                self.begin_refresh_entry_index_in(installed, &ctx.clone());
             } else {
-                self.begin_scan_all_entries(&ctx.clone());
+                self.begin_scan_all_entries_in(installed, &ctx.clone(), "Indexing tags...");
             }
         } else {
             self.schedule_next_entry_index_refresh(installed, ctx);
         }
         self.finish_pending_session_restore(&ctx.clone());
-        self.finish_pending_command_line_launch(&ctx.clone());
+        self.finish_pending_command_line_launch(installed, &ctx.clone());
         false
     }
 
@@ -255,6 +258,13 @@ impl Baboon {
             self.model.kits[kit_index].scanning_entries = false;
             self.model.kits[kit_index].index_jobs.entry_progress = None;
             self.model.kits[kit_index].index_jobs.scan_cancel = None;
+            if self.tag_ops.folder_refactor.is_some() {
+                // As a refresh does: a refactor owns the catalog. The scan
+                // runs again, over the folder as the refactor leaves it.
+                self.model.kits[kit_index].index_jobs.scan_after_refactor = true;
+                self.close_indexing_notice_when_idle();
+                return true;
+            }
             if self.model.resolve_stamp(stamp).is_none() {
                 // Whatever asked for the whole folder still needs it, now as
                 // the folder stands.
@@ -322,38 +332,6 @@ impl Baboon {
                 let kit = &mut self.model.kits[kit_index];
                 self.model.status = Status::error(format!("Scan failed: {e}"));
                 kit.index_jobs.scan_failed = Some((kit.generation, e));
-            }
-        }
-        false
-    }
-
-    pub(in crate::app) fn handle_folder_extractables_loaded(
-        &mut self,
-        stamp: KitStamp,
-        rel_path: &Path,
-        label: &str,
-        result: Result<Vec<TagEntry>, String>,
-    ) -> bool {
-        // Over whatever became of its source, as a full scan is.
-        if let Some(kit_index) = self.model.resolve_kit(stamp.kit) {
-            self.model.kits[kit_index].scanning_entries = false;
-            self.model.kits[kit_index].index_jobs.entry_progress = None;
-            self.model.kits[kit_index].index_jobs.scan_cancel = None;
-        }
-        let Some(kit_index) = self.model.resolve_stamp(stamp) else {
-            self.model.warning(format!("The {label} folder changed while it was loading; load it again."));
-            return true;
-        };
-        match result {
-            Ok(entries) => {
-                let count = entries.len();
-                self.install_folder_extractables(kit_index, rel_path, entries);
-                self.model.info(format!(
-                    "Loaded the entire {label} folder: {count} tag(s) available for extraction"
-                ));
-            }
-            Err(error) => {
-                self.model.error(format!("Could not load the entire {label} folder: {error}"))
             }
         }
         false
@@ -859,13 +837,6 @@ impl Baboon {
         Ok(true)
     }
 
-    /// Trigger a background full recursive scan of a LooseFolder source so
-    /// that Groups mode and search work without needing to expand every tree
-    /// node first. No-op if already scanning or source is not a LooseFolder.
-    pub(in crate::app) fn begin_scan_all_entries(&mut self, ctx: &egui::Context) {
-        self.begin_scan_all_entries_with_label(ctx, "Indexing tags...");
-    }
-
     /// Scans the active kit's folder; see [`Self::begin_scan_all_entries_in`].
     pub(in crate::app) fn begin_scan_all_entries_with_label(
         &mut self,
@@ -875,7 +846,11 @@ impl Baboon {
         self.begin_scan_all_entries_in(self.model.active, ctx, label);
     }
 
-    /// Scan `kit_index`'s folder, which need not be the focused kit: the Model
+    /// Trigger a background full recursive scan of `kit_index`'s loose folder,
+    /// so that Groups mode and search work without expanding every tree node
+    /// first. No-op if already scanning or the source is not a loose folder.
+    ///
+    /// The kit need not be the focused one: the Model
     /// and Bitmap Libraries ask for their own kit's scan. They used to call the
     /// active-kit version, which scanned whichever kit had focus and left
     /// theirs waiting for a scan it had recorded as requested.
@@ -895,6 +870,12 @@ impl Baboon {
         let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
             return; // monolithic/single-file already have all entries
         };
+        if self.tag_ops.folder_refactor.is_some() {
+            // Starting moves the generation, which makes the refactor's
+            // completion look stale; it starts once the refactor ends.
+            self.model.kits[kit_index].index_jobs.scan_after_refactor = true;
+            return;
+        }
         let names = source.names.clone();
         let tx = self.tx.clone();
         let kit = &mut self.model.kits[kit_index];
@@ -948,15 +929,12 @@ impl Baboon {
         );
     }
 
-    /// Recursively materialize one loose browser folder for the bulk extract
-    /// menu. A completed global index can satisfy this immediately; otherwise
-    /// the same progress-reporting scanner used by indexing runs on a worker.
-    pub(in crate::app) fn begin_load_folder_extractables(
-        &mut self,
-        rel_path: PathBuf,
-        label: String,
-        ctx: &egui::Context,
-    ) {
+    /// Load the complete tag list for the bulk Extract menu, which offers
+    /// this only while the catalogue is incomplete. A complete catalogue is
+    /// installed at once; otherwise the progress-reporting scan that indexing
+    /// uses runs on a worker. This scans paths and types; extraction reads the
+    /// payloads.
+    pub(in crate::app) fn begin_load_extraction_catalog(&mut self, ctx: &egui::Context) {
         let kit_index = self.model.active;
         if self.model.kits[kit_index].scanning_entries {
             self.model.warning("A folder scan is already running");
@@ -965,86 +943,16 @@ impl Baboon {
         let Some(source) = self.model.kits[kit_index].source.as_ref() else {
             return;
         };
-        let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
+        if source.source.loose_root().is_none() {
             return;
-        };
-
-        // The shared Extract menu asks for the tags root when the complete
-        // catalogue is missing, so single and multiple selections become ready
-        // together. This scans paths/types; payloads are read by extraction.
-        if rel_path.as_os_str().is_empty() && !source.complete_scan {
+        }
+        if !source.complete_scan {
             self.begin_scan_all_entries_with_label(ctx, "Loading Folder...");
             return;
         }
-        if source.complete_scan {
-            let entries = source
-                .all_entries
-                .iter()
-                .filter(|entry| crate::core::source::entry_is_beneath_folder(entry, &rel_path))
-                .cloned()
-                .collect();
-            self.install_folder_extractables(kit_index, &rel_path, entries);
-            self.model.info(format!("Loaded the entire {label} folder for extraction"));
-            return;
-        }
-
-        let names = source.names.clone();
-        let tx = self.tx.clone();
-        let kit = &mut self.model.kits[kit_index];
-        kit.generation = kit.generation.wrapping_add(1);
-        let stamp = KitStamp {
-            kit: kit.id,
-            generation: kit.generation,
-        };
-        let progress_label = format!("Loading the entire {label} folder for extraction...");
-        kit.scanning_entries = true;
-        let (cancel, abandoned) = ScanCancel::new();
-        kit.index_jobs.scan_cancel = Some(cancel);
-        kit.index_jobs.entry_progress = Some(EntryIndexProgressState {
-            label: progress_label.clone(),
-            processed: 0,
-            total: 0,
-            matched: 0,
-        });
-        self.model.info(progress_label);
-        let progress_ctx = ctx.clone();
-        let worker_path = rel_path.clone();
-        let worker_label = label.clone();
-        spawn_worker(
-            &self.tx,
-            ctx,
-            move || {
-                let result = scan_folder_subtree_entries_with_progress(
-                    &root,
-                    &worker_path,
-                    &names,
-                    move |progress| {
-                        scan_still_wanted(&abandoned)?;
-                        let _ = tx.send(WorkerMessage::EntryIndexScanProgress {
-                            stamp,
-                            processed: progress.processed,
-                            total: progress.total,
-                            matched: progress.matched,
-                        });
-                        progress_ctx.request_repaint();
-                        Ok(())
-                    },
-                )
-                .map_err(|error| error.to_string());
-                WorkerMessage::FolderExtractablesLoaded {
-                    stamp,
-                    rel_path: worker_path,
-                    label: worker_label,
-                    result,
-                }
-            },
-            move |error| WorkerMessage::FolderExtractablesLoaded {
-                stamp,
-                rel_path,
-                label,
-                result: Err(error),
-            },
-        );
+        let entries = source.all_entries.iter().cloned().collect();
+        self.install_folder_extractables(kit_index, Path::new(""), entries);
+        self.model.info("Loaded the entire Tags folder for extraction");
     }
 
     /// Merge a recursively-scanned scope into the lazy entry list and replace
@@ -1090,6 +998,11 @@ impl Baboon {
     pub(in crate::app) fn maybe_refresh_entry_index(&mut self, ctx: &egui::Context) {
         if self.tag_ops.folder_refactor.is_some() {
             return;
+        }
+        for kit_index in 0..self.model.kits.len() {
+            if std::mem::take(&mut self.model.kits[kit_index].index_jobs.scan_after_refactor) {
+                self.begin_scan_all_entries_in(kit_index, ctx, "Indexing tags...");
+            }
         }
         for kit_index in 0..self.model.kits.len() {
             self.maybe_refresh_entry_index_in(kit_index, ctx);
@@ -1905,6 +1818,50 @@ mod tests {
         assert!(app.dialogs.get::<IndexingNotice>().is_none());
     }
 
+    /// A full scan wanted while a folder refactor runs -- one asked for, or
+    /// one that finishes -- installs nothing and moves no generation under
+    /// the refactor; it runs once the refactor ends.
+    #[test]
+    fn a_full_scan_waits_for_a_running_folder_refactor() {
+        use crate::app::loose_fixture::{LooseKit, pump_until};
+        let kit = LooseKit::new("scan-waits-for-refactor", "halo2_mcc");
+        kit.write_mcc(r"ui\a", "bitmap", |_| {});
+        let mut source = kit.source();
+        source.complete_scan = false;
+        source.all_entries.clear();
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(source);
+        let ctx = egui::Context::default();
+        app.model.kits[0].scanning_entries = false;
+        app.tag_ops.folder_refactor = Some(crate::app::shell::FolderRefactorUiState {
+            label: "Moving".to_owned(),
+            phase: "Moving files".to_owned(),
+            progress: None,
+        });
+        let generation = app.model.kits[0].generation;
+        app.begin_scan_all_entries_in(0, &ctx, "Indexing tags...");
+        assert!(!app.model.kits[0].scanning_entries, "no scan starts under a refactor");
+        assert_eq!(app.model.kits[0].generation, generation, "the refactor's stamp still holds");
+        assert!(app.model.kits[0].index_jobs.scan_after_refactor);
+
+        // One already running when the refactor started finishes under it.
+        app.model.kits[0].index_jobs.scan_after_refactor = false;
+        app.model.kits[0].scanning_entries = true;
+        let stamp = KitStamp { kit: app.model.kits[0].id, generation };
+        app.handle_all_entries_scanned(stamp, Ok(Vec::new()), &ctx);
+        assert!(!app.model.kits[0].scanning_entries);
+        assert_eq!(app.model.kits[0].generation, generation, "nothing was installed");
+        assert!(!app.model.kits[0].source.as_ref().unwrap().complete_scan);
+        assert!(app.model.kits[0].index_jobs.scan_after_refactor);
+
+        app.tag_ops.folder_refactor = None;
+        app.maybe_refresh_entry_index(&ctx);
+        assert!(!app.model.kits[0].index_jobs.scan_after_refactor);
+        pump_until(&mut app, "the scan after the refactor", |app| {
+            app.model.kits[0].source.as_ref().is_some_and(|source| source.complete_scan)
+        });
+    }
+
     #[test]
     fn extract_load_folder_builds_the_complete_catalogue_without_opening_tabs() {
         use crate::app::loose_fixture::{LooseKit, pump_until};
@@ -1919,7 +1876,7 @@ mod tests {
         source.group_tree = TagTree::default();
         let mut app = Baboon::for_test();
         app.install_loaded_source(source);
-        app.begin_load_folder_extractables(PathBuf::new(), "Tags".into(), &egui::Context::default());
+        app.begin_load_extraction_catalog(&egui::Context::default());
         pump_until(&mut app, "complete extraction catalogue", |app| {
             app.model.kits[0]
                 .source

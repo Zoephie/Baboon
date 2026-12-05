@@ -63,6 +63,12 @@ pub(in crate::app) struct TagOpsFeature {
     pub(in crate::app) created_tags: CreatedTagLedger,
     pub(in crate::app) folder_refactor: Option<FolderRefactorUiState>,
     pub(in crate::app) folder_merge: Option<folder_merge_review::MergeUi>,
+    /// The running tag or folder refactor's apply marker, which its worker
+    /// sets just before it changes the first file. The last import stays
+    /// undoable until then: a refactor refused by its checks has changed
+    /// nothing, and taking the undo away for it lost the import's undo for
+    /// no reason. Read, and cleared, when the job finishes.
+    pub(in crate::app) refactor_apply: Option<std::sync::Arc<folder_merge_review::MergeControl>>,
 }
 
 impl TagOpsFeature {

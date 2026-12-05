@@ -351,15 +351,15 @@ pub(super) fn draw_multi_menu(ui: &mut Ui) -> Option<BrowserAction> {
     let writable = browser_loose_source(ui) && !operation_read_only(ui);
     let primary: Vec<_> = if state.assets {
         vec![
-            ("Rename", BulkAction::Rename),
-            ("Delete", BulkAction::Delete),
+            (ButtonIcon::Rename, "Rename", BulkAction::Rename),
+            (ButtonIcon::Garbage, "Delete", BulkAction::Delete),
         ]
     } else {
         vec![
-            ("Rename", BulkAction::Rename),
-            ("Move", BulkAction::Move),
-            ("Copy To", BulkAction::Copy),
-            ("Delete", BulkAction::Delete),
+            (ButtonIcon::Rename, "Rename", BulkAction::Rename),
+            (ButtonIcon::Move, "Move", BulkAction::Move),
+            (ButtonIcon::Copy, "Copy To", BulkAction::Copy),
+            (ButtonIcon::Garbage, "Delete", BulkAction::Delete),
         ]
     };
     let width = (ui.available_width() - 4.0 * (primary.len() - 1) as f32) / primary.len() as f32;
@@ -370,10 +370,10 @@ pub(super) fn draw_multi_menu(ui: &mut Ui) -> Option<BrowserAction> {
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for (label, action) in primary {
+        for (icon, label, action) in primary {
             // Says why: the gate is the kit (only a writable loose editing
             // kit can change files), not anything about the selected items.
-            if context_menu_primary_button(ui, label, writable, width)
+            if context_menu_primary_button(ui, icon, label, writable, width)
                 .on_disabled_hover_text("Only a writable loose editing kit can change its files")
                 .clicked()
             {
@@ -383,13 +383,13 @@ pub(super) fn draw_multi_menu(ui: &mut Ui) -> Option<BrowserAction> {
         }
     });
     context_menu_separator(ui);
-    if context_menu_button(ui, "Open Selected Items").clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::Open, "Open Selected Items").clicked() {
         result = Some(request(BulkAction::Open));
         close_menu(ui);
     }
     let json_count = export_keys(BulkAction::Json, &entries).len();
     if json_count > 0
-        && context_menu_button(ui, "Dump Selection to JSON...")
+        && context_menu_icon_button(ui, ButtonIcon::Json, "Dump Selection to JSON...")
             .on_hover_text(format!("Export {json_count} selected tags"))
             .clicked()
     {

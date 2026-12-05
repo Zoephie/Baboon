@@ -591,7 +591,11 @@ mod tests {
     #[test]
     fn parses_functions_overloads_metadata_and_external_globals() {
         let parsed = parse_document(
-            "; AVAILABLE FUNCTIONS:\n\n(<void> wake <script>)\n; wakes a script.\n; NETWORK SAFE: Yes\n\n(<void> wake <script> [<boolean>])\n; alternate form.\n\n; AVAILABLE EXTERNAL GLOBALS:\n\n(<boolean> debug_enabled)\n; debug toggle.\n",
+            "; AVAILABLE FUNCTIONS:\n\n\
+             (<void> wake <script>)\n; wakes a script.\n; NETWORK SAFE: Yes\n\n\
+             (<void> wake <script> [<boolean>])\n; alternate form.\n\n\
+             ; AVAILABLE EXTERNAL GLOBALS:\n\n\
+             (<boolean> debug_enabled)\n; debug toggle.\n",
         );
         assert_eq!(parsed.functions.len(), 2);
         assert_eq!(parsed.functions[0].name, "wake");

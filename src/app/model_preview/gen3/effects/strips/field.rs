@@ -28,8 +28,9 @@ impl Gen3StripField {
         tracks: impl Fn(&Arc<Gen3StripAt>) -> Vec<(u64, [f32; 3])>,
         bones: Option<&[[f32; 4]]>,
         time: f32,
+        load: u64,
     ) {
-        if self.running.len() != strips.len() || self.clock.needs_reset(time) {
+        if self.clock.needs_reset(time, load) {
             self.running = (0..strips.len())
                 .map(|at| RunningContrail {
                     random: at as u32 * 977 + 1,

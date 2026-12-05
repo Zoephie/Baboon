@@ -251,14 +251,16 @@ impl Baboon {
         );
     }
 
-    pub(in crate::app) fn finish_pending_command_line_launch(&mut self, ctx: &egui::Context) {
-        let Some(requested) = self.model.kits[self.model.active].restore.pending_launch_tags.take() else {
+    /// Open the tags the command line named, in kit `kit_index`, once its
+    /// source has loaded.
+    pub(in crate::app) fn finish_pending_command_line_launch(&mut self, kit_index: usize, ctx: &egui::Context) {
+        let Some(requested) = self.model.kits[kit_index].restore.pending_launch_tags.take() else {
             return;
         };
         // Command-line startup deliberately remains popup-free. Indexing still
         // runs in the background and remains visible in the status bar.
         self.dialogs.close::<IndexingNotice>();
-        let Some(source) = self.model.source() else {
+        let Some(source) = self.model.kits[kit_index].source.as_ref() else {
             self.model.warning("Command line: the editing-kit source did not load");
             return;
         };
@@ -276,8 +278,8 @@ impl Baboon {
         };
         let errors = resolved.errors;
         let entries = resolved.entries;
-        let folder_seeds = self.model.kits[self.model.active].folder_seeds();
-        if let Some(source) = self.source_mut() {
+        let folder_seeds = self.model.kits[kit_index].folder_seeds();
+        if let Some(source) = self.model.kits[kit_index].source.as_mut() {
             let mut seen = HashSet::new();
             let missing: Vec<TagEntry> = entries
                 .iter()
@@ -287,7 +289,7 @@ impl Baboon {
             source.upsert_entries(missing, &folder_seeds);
         }
         for entry in &entries {
-            self.select_entry(entry.key.clone(), &ctx.clone());
+            self.select_entry_in(kit_index, entry.key.clone(), &ctx.clone());
         }
         self.model.set_status(match (entries.len(), errors.len()) {
             (opened, 0) => Status::info(format!("Opened {opened} command-line tag(s)")),

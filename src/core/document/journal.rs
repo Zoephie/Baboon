@@ -132,7 +132,30 @@ impl JournalDocument for TagFile {
     }
 }
 
+/// A document's bytes captured before an edit made in place, for the step
+/// [`EditJournal::record_step`] records once the edit is known to have
+/// landed.
+struct PreEditBytes(Vec<u8>);
+
+impl JournalDocument for PreEditBytes {
+    fn snapshot_bytes(&self) -> Option<Vec<u8>> {
+        Some(self.0.clone())
+    }
+}
+
 impl EditJournal {
+    /// Record `before`, a document's bytes taken before an edit already made
+    /// in place, as a step of its own (not folded into a run of edits).
+    /// False, recording nothing, when there were no bytes: that edit can't
+    /// be undone, and the caller says so.
+    pub(crate) fn record_step(&mut self, before: Option<Vec<u8>>, label: &str) -> bool {
+        let Some(before) = before else { return false };
+        self.end_edit_window();
+        let recorded = self.begin_edit(&PreEditBytes(before), label);
+        self.end_edit_window();
+        recorded
+    }
+
     /// Capture a pre-edit snapshot before applying a batch. No-op while already
     /// coalescing a run, so a continuous drag yields a single undo entry.
     /// Clears the redo stack (a new edit invalidates any redo history).
@@ -464,6 +487,19 @@ mod tests {
         let (bytes, _) = journal.redo(&tag).unwrap();
         assert_eq!(*bytes, edited);
         assert!(journal.can_undo());
+    }
+
+    /// An edit made in place records the bytes taken before it as one step
+    /// of its own, even inside an open run; with no bytes, nothing.
+    #[test]
+    fn a_recorded_step_stands_alone_and_needs_its_bytes() {
+        let mut journal = EditJournal::default();
+        journal.begin_edit(&Bytes(vec![1]), "typing");
+        assert!(journal.record_step(Some(vec![2]), "Import"));
+        assert_eq!(journal.peek_undo().map(|bytes| bytes.as_slice()), Some([2u8].as_slice()));
+        assert!(!journal.is_coalescing(), "the next edit starts a step of its own");
+        assert!(!journal.record_step(None, "Import"));
+        assert_eq!(journal.stacks().0.len(), 2, "no step without bytes");
     }
 
     #[test]

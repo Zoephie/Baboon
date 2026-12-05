@@ -26,12 +26,7 @@ fn the_theme_editor_shows_and_hides_its_gallery() {
             h.frame(vec![pointer_at(target - egui::vec2(9.0 - 3.0 * step as f32, 0.0))]);
         }
         for pressed in [true, false] {
-            h.frame(vec![egui::Event::PointerButton {
-                pos: target,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            }]);
+            h.frame(vec![primary(target, pressed)]);
         }
         h.idle(6);
     };

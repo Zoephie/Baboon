@@ -38,6 +38,7 @@ fn decoded(request: u64, cache: Option<PcmKey>) -> AudioDone {
         owner: None,
         clip: None,
         preview: false,
+        skipped_chunks: 0,
         result: Ok(pcm(8)),
     }
 }
@@ -891,7 +892,7 @@ fn chunked_opus_decodes_as_one_stream() {
         bytes[at..at + 2].copy_from_slice(&(-len.abs()).to_le_bytes());
     }
 
-    let pcm = decode_inline_chunked(InlineCodec::Opus, &bytes, &offsets, 2, 48_000).unwrap();
+    let pcm = decode_inline_chunked(InlineCodec::Opus, &bytes, &offsets, 2, 48_000).unwrap().pcm;
     // Each packet is 5 ms, so a cut falls at a multiple of 240 frames.
     let frame = blam_tags::audio::H2_OPUS_FRAME_SAMPLES;
     for c in 1..3 {
@@ -1175,4 +1176,32 @@ fn a_bank_preview_is_stamped_with_the_banks_generation() {
     audio.wwise_generation += 1;
     assert_ne!(audio.preview_stamp(&event), wwise, "a Wwise reload moves the stamp");
     assert_eq!(audio.preview_stamp(&inline_pcm(10)), content_stamp(&inline_pcm(10)));
+}
+
+/// A sound some of whose chunks could not be decoded plays what did decode,
+/// and the status line says how many chunks were left out. Needs an output
+/// device, so it skips without one.
+#[test]
+fn a_partly_decoded_sound_says_how_many_chunks_were_skipped() {
+    assert_eq!(skipped_chunks_note(0), None);
+    assert_eq!(skipped_chunks_note(1).as_deref(), Some("1 chunk could not be decoded and was skipped"));
+    assert_eq!(skipped_chunks_note(3).as_deref(), Some("3 chunks could not be decoded and were skipped"));
+    on_the_audio_thread(|| {
+        let mut audio = AudioState {
+            output: true,
+            ..Default::default()
+        };
+        if audio.ensure_engine().is_err() {
+            eprintln!("skipping: no audio output device");
+            return;
+        }
+        let AudioDone::Decoded { request, cache, label, owner, clip, preview, result, .. } = decoded(audio.play_request, None) else {
+            unreachable!()
+        };
+        audio.jobs.running = 1;
+        audio.apply_job(AudioDone::Decoded { request, cache, label, owner, clip, preview, skipped_chunks: 2, result });
+        let status = audio.status.as_ref().expect("the play says so");
+        assert_eq!(status.kind(), crate::app::StatusKind::Warning, "{}", status.text());
+        assert!(status.text().ends_with("; 2 chunks could not be decoded and were skipped"), "{}", status.text());
+    });
 }

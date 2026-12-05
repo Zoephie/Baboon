@@ -1,14 +1,16 @@
 //! A shader's per-frame animation, which the dx9 pass carries and evaluates at draw: maps, colours, meters, plasma, and their readers.
 
-use super::base::option_index;
-use super::periodic::{PERIODIC_ONE, PERIODIC_ZERO, periodic_evaluate};
+pub(super) use super::options::{color_channel, function_source};
+use super::options::CeDetailMask;
+use super::periodic::periodic_evaluate;
+use crate::app::model_preview::ce::options::{CeOption, PeriodicFunction};
 use super::{DX9_TEXTURE_ROWS, PassAnimation};
 use blam_tags::TagStruct;
 
 /// One axis of a `shader_texture_animation`. The tag's zeros mean a default.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct TextureWave {
-    pub(super) function: usize,
+    pub(super) function: PeriodicFunction,
     pub(super) period: f32,
     pub(super) phase: f32,
     pub(super) scale: f32,
@@ -18,7 +20,7 @@ impl TextureWave {
     fn read(root: TagStruct<'_>, axis: &str, default_scale: f32) -> Self {
         let name = |field: &str| format!("{axis}-animation {field}");
         Self {
-            function: option_index(root, &name("function"), &PERIODIC_FUNCTIONS) as usize,
+            function: PeriodicFunction::read(root, &name("function")).unwrap_or_default(),
             period: Some(root.read_real(&name("period")).unwrap_or(0.0))
                 .filter(|period| *period != 0.0)
                 .unwrap_or(1.0),
@@ -36,7 +38,7 @@ impl TextureWave {
     }
 
     fn moves(&self) -> bool {
-        self.function != PERIODIC_ONE && self.function != PERIODIC_ZERO
+        !self.function.is_constant()
     }
 }
 
@@ -107,7 +109,7 @@ impl CeMapAnimation {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct CeColorAnimation {
     pub(super) register: u32,
-    pub(super) function: usize,
+    pub(super) function: PeriodicFunction,
     pub(super) period: f32,
     pub(super) lower: [f32; 4],
     pub(super) upper: [f32; 4],
@@ -124,8 +126,7 @@ impl CeColorAnimation {
     /// function, and moves only as the output does (`reads_outputs`).
     fn moves(&self) -> bool {
         !self.follows_output
-            && self.function != PERIODIC_ONE
-            && self.function != PERIODIC_ZERO
+            && !self.function.is_constant()
             && self.lower != self.upper
     }
 
@@ -365,39 +366,6 @@ impl PassAnimation for CeModelAnimation {
     }
 }
 
-pub(super) const DETAIL_FUNCTIONS: [&str; 3] =
-    ["double/biased multiply", "multiply", "double/biased add"];
-
-const COLOR_SOURCES: [&str; 5] = ["none", "A", "B", "C", "D"];
-
-/// An object function's outputs, as animation and fade fields name them.
-const FUNCTION_SOURCES: [&str; 5] = ["none", "A out", "B out", "C out", "D out"];
-
-pub(in crate::app::model_preview) const PERIODIC_FUNCTIONS: [&str; 12] = [
-    "one",
-    "zero",
-    "cosine",
-    "cosine (variable period)",
-    "diagonal wave",
-    "diagonal wave (variable period)",
-    "slide",
-    "slide (variable period)",
-    "noise",
-    "jitter",
-    "wander",
-    "spark",
-];
-
-/// A color source's change color channel, with `none` as `None`.
-pub(super) fn color_channel(root: TagStruct<'_>, field: &str) -> Option<usize> {
-    (option_index(root, field, &COLOR_SOURCES) as usize).checked_sub(1)
-}
-
-/// The object output a source field reads, with `none` as `None`.
-pub(super) fn function_source(root: TagStruct<'_>, field: &str) -> Option<usize> {
-    (option_index(root, field, &FUNCTION_SOURCES) as usize).checked_sub(1)
-}
-
 pub(super) fn nonzero(value: Option<f32>, default: f32) -> f32 {
     value.filter(|value| *value != 0.0).unwrap_or(default)
 }
@@ -470,7 +438,7 @@ pub(super) fn read_map_animation(
 pub(super) fn read_model_animation(
     root: TagStruct<'_>,
     scale: [f32; 2],
-    detail_mask: i32,
+    detail_mask: CeDetailMask,
 ) -> CeModelAnimation {
     let upper = root.read_rgb("animation color upper bound");
     let lower = root.read_rgb("animation color lower bound");
@@ -481,10 +449,10 @@ pub(super) fn read_model_animation(
         fade_source: None,
         meter: None,
         plasma: None,
-        colors: (detail_mask == 0)
+        colors: (detail_mask == CeDetailMask::None)
             .then(|| CeColorAnimation {
                 register: 0,
-                function: option_index(root, "animation function", &PERIODIC_FUNCTIONS) as usize,
+                function: PeriodicFunction::read(root, "animation function").unwrap_or_default(),
                 period: nonzero(root.read_real("animation period"), 1.0),
                 lower: [lower.red, lower.green, lower.blue, 0.0],
                 upper: [upper.red, upper.green, upper.blue, 0.0],

@@ -88,16 +88,11 @@ pub(in crate::app::model_preview) fn detail_object_pass(
     });
     pass.cull = Dx9Cull::None;
     pass.channels = [true, true, true, false];
-    pass.textures = vec![Dx9DrawTexture {
-        slot: 0,
-        kind: SamplerKind::Texture2D,
-        image: decode_image(reader, plate, SamplerKind::Texture2D, 0).map(Arc::new),
-        normalization: false,
-        texaccum: false,
-        frame_copy: false,
-        falloff: false,
-        gel: false,
-    }];
+    pass.textures = vec![Dx9DrawTexture::image(
+        0,
+        SamplerKind::Texture2D,
+        decode_image(reader, plate, SamplerKind::Texture2D, 0).map(Arc::new),
+    )];
     Ok(pass)
 }
 

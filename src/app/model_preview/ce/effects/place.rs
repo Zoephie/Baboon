@@ -83,11 +83,10 @@ pub(in crate::app::model_preview) fn read_ce_effects(
     object: &TagFile,
     owner: u8,
     markers: &CeObjectMarkers,
+    cache: &mut CeEffectCache,
 ) -> Vec<CeEffectAt> {
     let effect_group = u32::from_be_bytes(*b"effe");
     let mut effects = Vec::new();
-    let mut cache = CeEffectCache::default();
-    let cache = &mut cache;
     for (path, attachment) in attachments_of(object, effect_group) {
         let Some(def) = cache.effect(reader, &path) else {
             continue;
@@ -138,10 +137,10 @@ pub(in crate::app::model_preview) fn read_ce_event_effects(
     object: &TagFile,
     owner: u8,
     markers: &CeObjectMarkers,
+    cache: &mut CeEffectCache,
 ) -> Vec<CeEffectAt> {
     let mut named = Vec::new();
     super::super::super::effects::collect_event_effects(object.root(), &mut named);
-    let mut cache = CeEffectCache::default();
     let mut seen = std::collections::HashSet::new();
     let mut effects = Vec::new();
     // Halo CE's events name no marker beside their effects.

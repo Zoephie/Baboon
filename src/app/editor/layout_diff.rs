@@ -251,7 +251,7 @@ fn draw_field_pane(
                 .id_salt((scope, names, change.name.as_str()))
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    draw_struct_fields_inline(ui, owner, FieldScope { names: preview.names, depth: 0, expert_mode: preview.expert_mode, path_prefix: &path }, &mut edit);
+                    draw_struct_fields_inline(ui, owner, FieldScope { depth: 0, path_prefix: &path }, &mut edit);
                 });
         });
 }

@@ -1,6 +1,6 @@
 //! A particle system's sprite quads.
 
-use super::read::{COLOR, CePctlDef, SCALE};
+use super::read::CePctlDef;
 use super::sim::{CeParticleState, CeRunningSystem};
 use super::{CeRandom, CeSecondaryDraw, FramebufferBlend, ViewFrame, dot, unit_or_unchanged};
 use crate::app::model_preview::ce::sprite_sheet::SpritePlaced;
@@ -57,21 +57,19 @@ pub(super) fn system_quads(
                     0.0
                 };
             }
-            let mix = |at: usize| match next {
-                Some(_) => {
-                    particle.transition_variables[at] * (1.0 - fade) + particle.variables[at] * fade
-                }
-                None => particle.variables[at],
+            let mixed = match next {
+                Some(_) => particle.variables.mix(&particle.transition_variables, fade),
+                None => particle.variables,
             };
             let mut color: [f32; 4] =
-                std::array::from_fn(|channel| mix(3 + channel) * multipliers[COLOR + channel]);
+                std::array::from_fn(|channel| mixed.color[channel] * multipliers.color[channel]);
             // Alpha blend takes the light where the system is.
             if current.blend == FramebufferBlend::AlphaBlend {
                 for channel in 0..3 {
                     color[1 + channel] *= lighting[channel];
                 }
             }
-            let scale = mix(0) * multipliers[SCALE];
+            let scale = mixed.scale * multipliers.scale;
             let mut fade_next = 0.0;
             match next {
                 Some(next)

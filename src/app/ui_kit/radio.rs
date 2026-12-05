@@ -67,31 +67,21 @@ mod tests {
 
     #[test]
     fn svg_radio_retains_native_click_keyboard_disabled_and_selected_behavior() {
-        fn frame(
-            ctx: &egui::Context,
-            value: &mut bool,
-            custom: bool,
-            enabled: bool,
-            time: f64,
-            events: Vec<egui::Event>,
-        ) -> egui::Response {
-            let mut response = None;
-            let _ = crate::app::run_ui_test(
-                ctx,
-                crate::app::loose_fixture::screen(events, time),
-                |ui| {
+        for enabled in [false, true] {
+            let mut results = Vec::new();
+            for custom in [false, true] {
+                let mut probe = crate::app::loose_fixture::ToggleProbe::new(move |ui: &mut Ui, value: &mut bool| {
                     ui.spacing_mut().icon_width = 16.0;
                     let original = ui.style().clone();
-                    response = Some(
-                        ui.add_enabled_ui(enabled, |ui| {
+                    let response = ui
+                        .add_enabled_ui(enabled, |ui| {
                             if custom {
                                 ui.baboon_radio_value(value, true, "Choice")
                             } else {
                                 ui.radio_value(value, true, "Choice")
                             }
                         })
-                        .inner,
-                    );
+                        .inner;
                     assert_eq!(
                         ui.visuals().widgets.inactive.fg_stroke,
                         original.visuals.widgets.inactive.fg_stroke
@@ -100,57 +90,16 @@ mod tests {
                         ui.visuals().override_text_color,
                         original.visuals.override_text_color
                     );
-                },
-            );
-            response.unwrap()
-        }
-        for enabled in [false, true] {
-            let mut results = Vec::new();
-            for custom in [false, true] {
-                let ctx = egui::Context::default();
-                Baboon::configure_context(&ctx);
-                let mut value = false;
-                let initial = frame(&ctx, &mut value, custom, enabled, 0.0, vec![]);
+                    response
+                });
+                let initial = probe.frame(Vec::new());
                 let at = initial.rect.center();
-                let pointer = |pressed| egui::Event::PointerButton {
-                    pos: at,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                };
-                frame(
-                    &ctx,
-                    &mut value,
-                    custom,
-                    enabled,
-                    0.1,
-                    vec![egui::Event::PointerMoved(at), pointer(true)],
-                );
-                let click = frame(&ctx, &mut value, custom, enabled, 0.2, vec![pointer(false)]);
-                let after_click = value;
-                frame(&ctx, &mut value, custom, enabled, 0.3, vec![pointer(true)]);
-                let repeat = frame(&ctx, &mut value, custom, enabled, 0.4, vec![pointer(false)]);
-                let after_repeat = value;
-                value = false;
-                ctx.memory_mut(|memory| memory.request_focus(initial.id));
-                let mut key_changed = false;
-                for (step, pressed) in [true, false].into_iter().enumerate() {
-                    key_changed |= frame(
-                        &ctx,
-                        &mut value,
-                        custom,
-                        enabled,
-                        0.5 + step as f64 * 0.1,
-                        vec![egui::Event::Key {
-                            key: egui::Key::Space,
-                            physical_key: None,
-                            pressed,
-                            repeat: false,
-                            modifiers: Default::default(),
-                        }],
-                    )
-                    .changed();
-                }
+                let click = probe.click(at);
+                let after_click = probe.value;
+                let repeat = probe.click(at);
+                let after_repeat = probe.value;
+                probe.value = false;
+                let key_changed = probe.space(initial.id);
                 results.push((
                     initial.rect.size(),
                     click.changed(),
@@ -158,7 +107,7 @@ mod tests {
                     repeat.changed(),
                     after_repeat,
                     key_changed,
-                    value,
+                    probe.value,
                 ));
             }
             assert_eq!(results[0], results[1], "native parity, enabled={enabled}");

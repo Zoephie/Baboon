@@ -78,4 +78,3 @@ const _: () = {
     }
 };
 
-pub(super) const FADE_MODES: [&str; 3] = ["none", "fade when perpendicular", "fade when parallel"];

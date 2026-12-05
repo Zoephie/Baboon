@@ -118,25 +118,17 @@ fn setup_real_tag(h: &mut Harness) {
         .unwrap_or_else(|| panic!("{rel} is not in {}", root.display()))
         .key
         .clone();
-    h.app.install_loaded_source(LoadedSourceData {
-        label: "perf".to_owned(),
-        source: TagSource::LooseFolder {
+    h.app.install_loaded_source(LoadedSourceData::for_entries(
+        "perf",
+        TagSource::LooseFolder {
             root,
             game: Some(game),
             definitions_root: locate_definitions_root(),
         },
+        Some(game),
         names,
-        game: Some(game),
-        tree: crate::core::source::build_tree(&entries),
-        group_tree: crate::core::source::build_group_tree(&entries),
-        all_entries: entries.clone().into(),
-        entries: entries.into(),
-        reverse_dependencies: None,
-        initial_tag: None,
-        key_hints: Default::default(),
-        complete_scan: true,
-        chosen_kit_layout: None,
-    });
+        entries,
+    ));
     // The periodic index refresh would rescan the kit mid-measurement.
     let active = h.app.model.active;
     h.app.model.kits[active].index_jobs.next_refresh_at = f64::INFINITY;
@@ -704,11 +696,7 @@ fn perf_baseline() {
         match result {
             Ok((measured, setup)) => rows.push((scenario.name, measured, setup)),
             Err(panic) => {
-                let message = panic
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-                    .unwrap_or_else(|| "panicked".to_owned());
+                let message = panic_message(&*panic);
                 eprintln!("[perf] {} FAILED: {message}", scenario.name);
                 failures.push(format!("{}: {message}", scenario.name));
             }
@@ -921,17 +909,7 @@ fn right_click(h: &mut Harness, text: &str) {
         .find(|(painted, _)| painted == text)
         .map(|(_, rect)| rect.center())
         .unwrap_or_else(|| panic!("{text:?} is not painted: {:?}", h.painted));
-    let button = |pressed| egui::Event::PointerButton {
-        pos: target,
-        button: egui::PointerButton::Secondary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    for step in 1..=3 {
-        h.frame(vec![pointer_at(target - egui::vec2(30.0, 30.0) * (3 - step) as f32 / 3.0)]);
-    }
-    h.frame(vec![button(true)]);
-    h.frame(vec![button(false)]);
+    h.press_at(target, egui::PointerButton::Secondary);
     h.idle(2);
 }
 

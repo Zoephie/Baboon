@@ -396,44 +396,8 @@ pub(super) fn draw_foundation_graph_with_preview(
     if let Some(wheel) = crate::app::ui_kit::wheel::viewport_wheel_zoom(ui, &response) {
         view.zoom_percent = (view.zoom_percent + wheel * 0.2).clamp(50.0, 100.0);
     }
-    let viewport = rect.shrink2(FUNCTION_PLOT_INSET);
-    let bounds = function_view_bounds(view.zoom_percent);
-    let to_screen = |(x, y): (f32, f32)| {
-        egui::pos2(
-            egui::remap(x, bounds[0]..=bounds[1], viewport.left()..=viewport.right()),
-            egui::remap(y, bounds[2]..=bounds[3], viewport.bottom()..=viewport.top()),
-        )
-    };
-    let plot = egui::Rect::from_two_pos(to_screen((0.0, 0.0)), to_screen((1.0, 1.0)));
-    let to_graph = |pos: egui::Pos2| {
-        (
-            egui::remap(
-                pos.x,
-                viewport.left()..=viewport.right(),
-                bounds[0]..=bounds[1],
-            ),
-            egui::remap(
-                pos.y,
-                viewport.bottom()..=viewport.top(),
-                bounds[2]..=bounds[3],
-            ),
-        )
-    };
-
-    let curve_points = |editor: &TagFunctionEditor| {
-        let mut points = Vec::new();
-        if editor.master_type() == EngineMasterType::Curve {
-            for graph in 0..editor.graph_count() {
-                for point in 0..editor.curve_control_point_count(graph).unwrap_or(0) {
-                    if let Some(value) = editor.curve_control_point(graph, point) {
-                        points.push((graph, point, value));
-                    }
-                }
-            }
-        }
-        points
-    };
-
+    let space = GraphSpace::new(rect, view.zoom_percent);
+    let (to_screen, to_graph, plot) = (|value| space.to_screen(value), |pos| space.to_graph(pos), space.plot);
     let (mut changed, exclusion_captured, exclusion_markers) =
         function_exclusion_controls(ui, editor, editable, response.id, plot, to_graph, view.grid);
     let segment_id = response.id.with("selected_segment");
@@ -472,6 +436,127 @@ pub(super) fn draw_foundation_graph_with_preview(
         .flatten()
         .and_then(|selection| selection.still_in(editor));
     let modifiers = ui.input(|input| input.modifiers);
+    changed |= graph_input(
+        ui,
+        &response,
+        editor,
+        GraphInputState { editable, exclusion_captured, point_selection, modifiers, space, view: *view },
+        selected_graph,
+        selected_point,
+    );
+    changed |= graph_context_menu(
+        ui,
+        &response,
+        editor,
+        GraphMenu { editable, space, menu_position_id, segment_id, selected_segment },
+        selected_graph,
+        selected_point,
+    );
+    paint_graph(
+        ui,
+        rect,
+        editor,
+        space,
+        &GraphMarks {
+            grid: view.grid,
+            highlighted_segment: selected_segment.or(hovered_segment),
+            exclusion_markers: &exclusion_markers,
+            selected: (*selected_graph, *selected_point),
+        },
+    );
+    if editable && response.hovered() {
+        paint_point_cursor_badge(ui, &response, editor, space, modifiers);
+    }
+    if show_preview {
+        let bar_container = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.bottom() + 8.0),
+            Vec2::new(rect.width(), 52.0),
+        );
+        draw_function_preview_container(ui.painter(), bar_container, plot.width(), editor.function());
+    }
+    changed
+}
+
+
+/// Where a function graph's plot sits on screen at a zoom, and the mapping
+/// between graph values and screen points.
+#[derive(Clone, Copy)]
+struct GraphSpace {
+    viewport: egui::Rect,
+    bounds: [f32; 4],
+    /// The unit square (0..1 on both axes) on screen.
+    plot: egui::Rect,
+}
+
+impl GraphSpace {
+    fn new(rect: egui::Rect, zoom_percent: f32) -> Self {
+        let viewport = rect.shrink2(FUNCTION_PLOT_INSET);
+        let bounds = function_view_bounds(zoom_percent);
+        let mut space = Self { viewport, bounds, plot: egui::Rect::NOTHING };
+        space.plot = egui::Rect::from_two_pos(space.to_screen((0.0, 0.0)), space.to_screen((1.0, 1.0)));
+        space
+    }
+
+    fn to_screen(self, (x, y): (f32, f32)) -> egui::Pos2 {
+        let (viewport, bounds) = (self.viewport, self.bounds);
+        egui::pos2(
+            egui::remap(x, bounds[0]..=bounds[1], viewport.left()..=viewport.right()),
+            egui::remap(y, bounds[2]..=bounds[3], viewport.bottom()..=viewport.top()),
+        )
+    }
+
+    fn to_graph(self, pos: egui::Pos2) -> (f32, f32) {
+        let (viewport, bounds) = (self.viewport, self.bounds);
+        (
+            egui::remap(pos.x, viewport.left()..=viewport.right(), bounds[0]..=bounds[1]),
+            egui::remap(pos.y, viewport.bottom()..=viewport.top(), bounds[2]..=bounds[3]),
+        )
+    }
+}
+
+/// Every curve control point as (graph, point, value); none for a function
+/// that is not a curve.
+fn curve_points(editor: &TagFunctionEditor) -> Vec<(usize, usize, (f32, f32))> {
+    let mut points = Vec::new();
+    if editor.master_type() == EngineMasterType::Curve {
+        for graph in 0..editor.graph_count() {
+            for point in 0..editor.curve_control_point_count(graph).unwrap_or(0) {
+                if let Some(value) = editor.curve_control_point(graph, point) {
+                    points.push((graph, point, value));
+                }
+            }
+        }
+    }
+    points
+}
+
+/// What the graph's pointer handling reads of the frame.
+#[derive(Clone, Copy)]
+struct GraphInputState {
+    editable: bool,
+    /// An exclusion bound's handle has the pointer: the curve takes none.
+    exclusion_captured: bool,
+    /// The point selected when the frame began.
+    point_selection: (usize, usize),
+    modifiers: egui::Modifiers,
+    space: GraphSpace,
+    view: FunctionGraphView,
+}
+
+/// The graph's pointer and key handling: picking, adding, deleting and
+/// dragging curve points. Whether it changed the function.
+fn graph_input(
+    ui: &mut Ui,
+    response: &egui::Response,
+    editor: &mut TagFunctionEditor,
+    state: GraphInputState,
+    selected_graph: &mut usize,
+    selected_point: &mut usize,
+) -> bool {
+    let GraphInputState { editable, exclusion_captured, point_selection, modifiers, space, view } = state;
+    let (to_screen, to_graph, plot) = (|value| space.to_screen(value), |pos| space.to_graph(pos), space.plot);
+    let view = &view;
+    let mut changed = false;
     if editable && editor.master_type() == EngineMasterType::Curve && !exclusion_captured {
         let hit_points = curve_points(editor);
         let nearest = |pos: egui::Pos2| {
@@ -618,6 +703,34 @@ pub(super) fn draw_foundation_graph_with_preview(
             changed = true;
         }
     }
+    changed
+}
+
+/// What the graph's context menu reads of the frame.
+#[derive(Clone, Copy)]
+struct GraphMenu {
+    editable: bool,
+    space: GraphSpace,
+    /// Temp data: where the menu was opened, for "Add point".
+    menu_position_id: egui::Id,
+    /// Temp data: the selected segment, cleared by a paste.
+    segment_id: egui::Id,
+    selected_segment: Option<(usize, usize)>,
+}
+
+/// The graph's context menu: copy and paste the shape, add and delete
+/// points, retype a segment. Whether it changed the function.
+fn graph_context_menu(
+    ui: &Ui,
+    response: &egui::Response,
+    editor: &mut TagFunctionEditor,
+    menu: GraphMenu,
+    selected_graph: &mut usize,
+    selected_point: &mut usize,
+) -> bool {
+    let GraphMenu { editable, space, menu_position_id, segment_id, selected_segment } = menu;
+    let (to_graph, plot) = (|pos| space.to_graph(pos), space.plot);
+    let mut changed = false;
     let menu_position = ui
         .data(|data| data.get_temp::<egui::Pos2>(menu_position_id))
         .unwrap_or(plot.center());
@@ -691,7 +804,26 @@ pub(super) fn draw_foundation_graph_with_preview(
             }
         }
     });
+    changed
+}
 
+/// What the graph paints over its function: the grid, a highlighted
+/// segment, the exclusion bound markers (centre, points left, selected) and
+/// the selected point.
+#[derive(Clone, Copy)]
+struct GraphMarks<'a> {
+    grid: FunctionGrid,
+    highlighted_segment: Option<(usize, usize)>,
+    exclusion_markers: &'a [(egui::Pos2, bool, bool)],
+    selected: (usize, usize),
+}
+
+/// Paint the graph: its container, plot background, grid, exclusion band,
+/// the highlighted segment, the curves, their tangent handles, the
+/// exclusion markers and the control points, the selected one last.
+fn paint_graph(ui: &Ui, rect: egui::Rect, editor: &TagFunctionEditor, space: GraphSpace, marks: &GraphMarks<'_>) {
+    let GraphMarks { grid, highlighted_segment, exclusion_markers, selected: (selected_graph, selected_point) } = *marks;
+    let (to_screen, plot) = (|value| space.to_screen(value), space.plot);
     let function = editor.function();
     let painter = &ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let container_fill = graph_container_fill();
@@ -735,12 +867,12 @@ pub(super) fn draw_foundation_graph_with_preview(
         }
     }
     if color_grid {
-        painter.add(egui::Shape::mesh(function_color_grid_mesh(plot, view.grid)));
+        painter.add(egui::Shape::mesh(function_color_grid_mesh(plot, grid)));
     }
     if !color_grid {
-        for i in 1..view.grid.divisions().unwrap_or(0) {
-            let divisions = view.grid.divisions().unwrap() as f32;
-            let color = if view.grid == FunctionGrid::Twenty && i % 2 == 1 {
+        for i in 1..grid.divisions().unwrap_or(0) {
+            let divisions = grid.divisions().unwrap() as f32;
+            let color = if grid == FunctionGrid::Twenty && i % 2 == 1 {
                 function_grid_line().gamma_multiply(0.5)
             } else {
                 function_grid_line()
@@ -757,7 +889,7 @@ pub(super) fn draw_foundation_graph_with_preview(
             );
         }
     }
-    if let Some((graph, segment)) = selected_segment.or(hovered_segment)
+    if let Some((graph, segment)) = highlighted_segment
         && let Some(points) = function_segment_points(editor, graph, segment, &to_screen)
     {
         painter.add(egui::Shape::line(
@@ -841,7 +973,7 @@ pub(super) fn draw_foundation_graph_with_preview(
         }
     }
 
-    for (center, left, selected) in exclusion_markers {
+    for &(center, left, selected) in exclusion_markers {
         let direction = if left { 1.0 } else { -1.0 };
         let points = [
             (-4.0, -3.0),
@@ -865,12 +997,12 @@ pub(super) fn draw_foundation_graph_with_preview(
     }
     let mut drawn_points = curve_points(editor);
     drawn_points
-        .sort_by_key(|(graph, point, _)| (*graph, *point) == (*selected_graph, *selected_point));
+        .sort_by_key(|(graph, point, _)| (*graph, *point) == (selected_graph, selected_point));
     for (graph, point, value) in drawn_points {
         // The backend classifies all H2 control points as graph points, but
         // spline p1/p2 are the tangent handles drawn above, not endpoints.
         let graph_point = function_point_is_on_curve(editor, graph, point);
-        let selected = graph == *selected_graph && point == *selected_point;
+        let selected = graph == selected_graph && point == selected_point;
         let center = to_screen(value);
         let radius = if selected { 5.0 } else { 3.5 };
         let color = graph_curve(graph);
@@ -896,10 +1028,19 @@ pub(super) fn draw_foundation_graph_with_preview(
         }
     }
 
-    let painter = ui.painter();
-    if editable
-        && response.hovered()
-        && let Some(pos) = ui.input(|input| input.pointer.hover_pos())
+}
+
+/// The add/delete badge beside the pointer over an editable graph, when a
+/// click there would add or delete a point.
+fn paint_point_cursor_badge(
+    ui: &Ui,
+    response: &egui::Response,
+    editor: &TagFunctionEditor,
+    space: GraphSpace,
+    modifiers: egui::Modifiers,
+) {
+    let (to_screen, to_graph, plot) = (|value| space.to_screen(value), |pos| space.to_graph(pos), space.plot);
+    if let Some(pos) = ui.input(|input| input.pointer.hover_pos())
         && let Some(action) = function_pointer_action(
             editor,
             pos,
@@ -927,14 +1068,6 @@ pub(super) fn draw_foundation_graph_with_preview(
             );
         }
     }
-    if show_preview {
-        let bar_container = egui::Rect::from_min_size(
-            egui::pos2(rect.left(), rect.bottom() + 8.0),
-            Vec2::new(rect.width(), 52.0),
-        );
-        draw_function_preview_container(painter, bar_container, plot.width(), function);
-    }
-    changed
 }
 
 pub(super) fn draw_function_preview_container(
@@ -1314,12 +1447,19 @@ pub(super) mod tests {
     use super::super::h3::tests::constant_editor;
     use blam_tags::PeriodicParams;
 
-    fn interactive_graph_frame(
+    /// The one frame harness for the graph tests: an editable graph at the
+    /// origin of an 800x600 screen, drawn with `view` and the `selected`
+    /// point under `modifiers`, inside a wheel gesture as the editor's panel
+    /// draws it.
+    fn graph_frame_full(
         ctx: &egui::Context,
         editor: &mut TagFunctionEditor,
         view: &mut FunctionGraphView,
-        events: Vec<egui::Event>,
+        selected: &mut (usize, usize),
+        mut events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
     ) -> egui::FullOutput {
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
         crate::app::run_ui_test(
             ctx,
             egui::RawInput {
@@ -1331,15 +1471,25 @@ pub(super) mod tests {
                 ..Default::default()
             },
             |_| {
-                egui::Area::new(egui::Id::unique("interactive_graph_controls_test"))
+                egui::Area::new(egui::Id::unique("function_graph_test"))
                     .fixed_pos(egui::Pos2::ZERO)
                     .show(ctx, |ui| {
                         crate::app::ui_kit::wheel::begin_wheel_gesture(ui.ctx());
-                        draw_foundation_graph_with_view(ui, editor, true, &mut 0, &mut 0, view);
+                        draw_foundation_graph_with_view(ui, editor, true, &mut selected.0, &mut selected.1, view);
                         crate::app::ui_kit::wheel::end_wheel_gesture(ui.ctx());
                     });
             },
         )
+    }
+
+    /// [`graph_frame_full`] with nothing selected and no modifiers.
+    fn interactive_graph_frame(
+        ctx: &egui::Context,
+        editor: &mut TagFunctionEditor,
+        view: &mut FunctionGraphView,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        graph_frame_full(ctx, editor, view, &mut (0, 0), events, egui::Modifiers::NONE)
     }
 
     #[test]
@@ -2195,32 +2345,15 @@ pub(super) mod tests {
         graph_frame_with_modifiers(ctx, editor, selected, events, egui::Modifiers::NONE);
     }
 
+    /// [`graph_frame_full`] at the default view.
     fn graph_frame_with_modifiers(
         ctx: &egui::Context,
         editor: &mut TagFunctionEditor,
         selected: &mut (usize, usize),
-        mut events: Vec<egui::Event>,
+        events: Vec<egui::Event>,
         modifiers: egui::Modifiers,
     ) {
-        events.insert(0, egui::Event::ModifiersChanged(modifiers));
-        let _ = crate::app::run_ui_test(
-            ctx,
-            egui::RawInput {
-                events,
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    Vec2::new(800.0, 600.0),
-                )),
-                ..Default::default()
-            },
-            |_| {
-                egui::Area::new(egui::Id::unique("function_graph_test"))
-                    .fixed_pos(egui::Pos2::ZERO)
-                    .show(ctx, |ui| {
-                        draw_foundation_graph(ui, editor, true, &mut selected.0, &mut selected.1);
-                    });
-            },
-        );
+        let _ = graph_frame_full(ctx, editor, &mut FunctionGraphView::default(), selected, events, modifiers);
     }
 
     fn graph_screen((x, y): (f32, f32)) -> egui::Pos2 {

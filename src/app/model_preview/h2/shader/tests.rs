@@ -510,7 +510,7 @@ fn brute_hair_resolves_from_the_kit() {
     );
     assert_eq!(drawn.textures.len(), 2);
     assert!(
-        drawn.textures.iter().all(|texture| texture.image.is_some()),
+        drawn.textures.iter().all(|texture| texture.bound_image().is_some()),
         "both maps decode"
     );
     assert!(!drawn.constants.is_empty());

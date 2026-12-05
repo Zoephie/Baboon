@@ -155,6 +155,19 @@ impl KitView {
     /// hash map: its order is arbitrary, and the selection used to fall back
     /// to whichever tag came first in it.
     pub(in crate::app) fn tabs_from_tree(&self) -> Vec<String> {
+        self.tab_keys().into_iter().cloned().collect()
+    }
+
+    /// Whether `open_tabs` is what [`Self::tabs_from_tree`] would give, asked
+    /// without copying a key: the sync asks every frame for every kit whose
+    /// tabs are drawn, and copied every open tab's key to find them unchanged.
+    fn tabs_match(&self, open_tabs: &[String]) -> bool {
+        let keys = self.tab_keys();
+        keys.len() == open_tabs.len() && keys.iter().zip(open_tabs).all(|(key, open)| *key == open)
+    }
+
+    /// [`Self::tabs_from_tree`], borrowed from the tree.
+    fn tab_keys(&self) -> Vec<&String> {
         let tiles = &self.tag_tree.tiles;
         let mut keys = Vec::new();
         // Panes the walk reached, by tile: comparing tag keys, which share
@@ -165,7 +178,7 @@ impl KitView {
             match tiles.get(id) {
                 Some(egui_tiles::Tile::Pane(key)) => {
                     reached.insert(id);
-                    keys.push(key.clone());
+                    keys.push(key);
                 }
                 Some(egui_tiles::Tile::Container(container)) => {
                     stack.extend(container.children_vec().into_iter().rev());
@@ -178,9 +191,9 @@ impl KitView {
         for (id, tile) in tiles.iter() {
             if let egui_tiles::Tile::Pane(key) = tile
                 && !reached.contains(id)
-                && !keys.contains(key)
+                && !keys.contains(&key)
             {
-                keys.push(key.clone());
+                keys.push(key);
             }
         }
         keys
@@ -330,6 +343,7 @@ impl<'a> KitMut<'a> {
         self.kit.disk.forget(key);
         self.view.caches.bitmap_previews.remove(key);
         self.view.caches.model_previews.remove(key);
+        self.view.caches.shader_models.remove(key);
         self.view.find_filter_applied.remove(key);
         self.view.edit_buffers.forget_tag(key);
         self.view.forget_row_heights(key);
@@ -426,10 +440,9 @@ impl<'a> KitMut<'a> {
     /// does. A selection set directly (a rename, a new tag) becomes the
     /// current pane; one cleared directly clears it.
     fn sync_open_tabs_after_close(&mut self, closed_from: Option<egui_tiles::TileId>) -> bool {
-        let open_tabs = self.view.tabs_from_tree();
-        let mut changed = open_tabs != self.kit.open_tabs;
+        let mut changed = !self.view.tabs_match(&self.kit.open_tabs);
         if changed {
-            self.kit.open_tabs = open_tabs;
+            self.kit.open_tabs = self.view.tabs_from_tree();
         }
         if self.kit.open_tabs.is_empty() {
             if self.view.navigation_hidden {
@@ -660,6 +673,25 @@ mod tests {
     /// The tags on screen, read off the tree the way it draws.
     fn shown(view: &KitView) -> Vec<String> {
         view.tag_tree.root().map(|root| view.shown_panes_under(root)).unwrap_or_default()
+    }
+
+    /// The per-frame sync finds the tabs unchanged without copying them,
+    /// and still takes a new order or a new tab.
+    #[test]
+    fn the_tab_sync_compares_the_tree_with_the_open_tabs_in_place() {
+        let mut kit = Kit::empty(KitId(0), Default::default());
+        let mut view = KitView::for_test(&kit);
+        let mut both = KitMut::new(&mut kit, &mut view);
+        both.open_tag_pane(&tag(0));
+        both.open_tag_pane_beside(&tag(1));
+        assert!(both.view.tabs_match(&both.kit.open_tabs));
+        assert_eq!(both.kit.open_tabs, both.view.tabs_from_tree());
+        assert!(!both.sync_open_tabs(), "nothing changed");
+        assert!(!both.view.tabs_match(&[tag(1), tag(0)]), "the order counts");
+        assert!(!both.view.tabs_match(&[tag(0)]));
+        both.kit.open_tabs.clear();
+        assert!(both.sync_open_tabs());
+        assert_eq!(both.kit.open_tabs, both.view.tabs_from_tree());
     }
 
     #[test]

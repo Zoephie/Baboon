@@ -1,10 +1,12 @@
 //! The model shaders' passes (`soso`, `senv`).
 
-use super::animation::{CeModelAnimation, DETAIL_FUNCTIONS, color_channel, read_model_animation};
+use super::animation::{CeModelAnimation, color_channel, read_model_animation};
+use super::options::{CeDetailFunction, CeDetailMask};
+use crate::app::model_preview::ce::options::CeOption;
 use super::base::{
     ALPHA_REFERENCE, AMBIENT, COMMON_FILE, FIRST_LIGHT_COLOR, FIRST_LIGHT_DIRECTION, GREY,
     REFLECTION_TINT, SECOND_LIGHT_COLOR, SECOND_LIGHT_DIRECTION, ShaderFlags, WHITE, flat,
-    option_index, read_shader_source, shader_directory, source_error, texture,
+    read_shader_source, shader_directory, source_error, texture,
 };
 use super::transparent::MODEL_DECAL_DEPTH_BIAS;
 use super::{
@@ -39,8 +41,8 @@ struct ReflectionColor {
 /// What `ShaderModel` is called with and fed, whichever group asked.
 struct ModelPass<'a> {
     environment: bool,
-    detail_mask: i32,
-    detail_function: i32,
+    detail_mask: CeDetailMask,
+    detail_function: CeDetailFunction,
     detail_before_reflection: bool,
     alpha_test: bool,
     decal: bool,
@@ -76,8 +78,8 @@ fn build_passes(pass: ModelPass<'_>) -> Vec<Dx9DrawPass> {
     let fragment = common.entry(&format!(
         "ShaderModel(i, {}, {}, {}, {}, false)",
         i32::from(pass.environment),
-        pass.detail_mask,
-        pass.detail_function,
+        pass.detail_mask.number(),
+        pass.detail_function.number(),
         pass.detail_before_reflection,
     ));
     let depth = Dx9Depth {
@@ -224,11 +226,7 @@ pub(in crate::app::model_preview) fn ce_model_passes(
     let real = |name: &str| fields::real_or(root, name, 0.0);
     let rgb = |name: &str| fields::rgb(root, name);
     let pass = if &group == b"soso" {
-        let detail_mask = option_index(
-            root,
-            "detail mask",
-            &super::resolve::CE_DETAIL_MASKS,
-        );
+        let detail_mask = CeDetailMask::read(root, "detail mask").unwrap_or_default();
         let decal = has("alpha-blended decal");
         let scales = super::resolve::SosoScales::of(root);
         let base_scale = scales.map;
@@ -240,7 +238,7 @@ pub(in crate::app::model_preview) fn ce_model_passes(
         ModelPass {
             environment: false,
             detail_mask,
-            detail_function: option_index(root, "detail function", &DETAIL_FUNCTIONS),
+            detail_function: CeDetailFunction::read(root, "detail function").unwrap_or_default(),
             detail_before_reflection: !has("detail after reflection"),
             alpha_test: !decal && !has("not alpha-tested"),
             decal,
@@ -274,8 +272,9 @@ pub(in crate::app::model_preview) fn ce_model_passes(
         let scale = fields::scale_or_one(root.read_real("primary detail map scale"));
         ModelPass {
             environment: true,
-            detail_mask: 0,
-            detail_function: option_index(root, "detail map function", &DETAIL_FUNCTIONS),
+            detail_mask: CeDetailMask::None,
+            detail_function: CeDetailFunction::read(root, "detail map function")
+                .unwrap_or_default(),
             detail_before_reflection: true,
             alpha_test: alpha_tested,
             decal: false,

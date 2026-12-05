@@ -711,6 +711,12 @@ impl Baboon {
                 // carried too, and reads nothing.
                 state.function_inputs.carry(geometry_id, data.geometry_id);
             }
+            // Inputs set for earlier loads are read by nothing once carried:
+            // only the new geometry's and the settling page's stay, and the
+            // settling page's go when it does.
+            let settling = state.settling.as_ref().map(|settling| settling.page.data.geometry_id);
+            let live: Vec<u64> = std::iter::once(data.geometry_id).chain(settling).collect();
+            state.forget_function_inputs_except(&live);
             // Halo CE's: the picks its markers were found under, so the
             // panel shows what was loaded and asks for no load again.
             if let Some(picks) = &data.ce.picks {

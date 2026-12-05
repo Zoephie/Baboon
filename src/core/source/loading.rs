@@ -1723,14 +1723,30 @@ mod tests {
     /// loading it: take a real container tag, change a byte, write an override
     /// container, then read the tag back out of that container.
     ///
-    /// Reported as "it creates the pak but ingame nothing happens", and the
-    /// in-game load has never been verified on this machine — so this pins down
-    /// whether the artifact carries the edit at all.
-    #[test]
-    fn exported_mod_container_carries_the_edited_bytes() {
+    /// The mounted install and one of its container tags, longer than a
+    /// header, with its last byte flipped: an edit that keeps the tag's length,
+    /// so an export takes the common same-size path.
+    struct PickedTag {
+        defs: PathBuf,
+        names: TagNameIndex,
+        loaded: LoadedSourceData,
+        container: usize,
+        rel_path: String,
+        original: Vec<u8>,
+        edited: Vec<u8>,
+    }
+
+    /// Mount the install at [`PAKS`] and pick a tag to edit, or say why the
+    /// test is skipped: no install, or `writes` and no permission to write a
+    /// mod into it.
+    fn mount_and_pick_editable_tag(writes: bool) -> Option<PickedTag> {
         if !Path::new(*PAKS).exists() {
             eprintln!("skipping: {} not present", *PAKS);
-            return;
+            return None;
+        }
+        if writes && !crate::core::test_kits::ce_install_writable() {
+            eprintln!("skipping: writes a mod into the install; set BLAM_TEST_CE_WRITABLE to allow it");
+            return None;
         }
         let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
         let names = TagNameIndex::load_from_definitions(&defs);
@@ -1739,9 +1755,6 @@ mod tests {
         let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
             panic!("expected a container set");
         };
-
-        // A tag whose bytes we can perturb without changing its length, so the
-        // export takes the common same-size path.
         let (container, rel_path, original) = loaded
             .entries
             .iter()
@@ -1757,10 +1770,23 @@ mod tests {
                 _ => None,
             })
             .expect("a readable container tag");
-
         let mut edited = original.clone();
         let last = edited.len() - 1;
         edited[last] ^= 0xFF;
+        Some(PickedTag { defs, names, loaded, container, rel_path, original, edited })
+    }
+
+    /// Reported as "it creates the pak but ingame nothing happens", and the
+    /// in-game load has never been verified on this machine — so this pins down
+    /// whether the artifact carries the edit at all.
+    #[test]
+    fn exported_mod_container_carries_the_edited_bytes() {
+        let Some(PickedTag { defs: _, names: _, loaded, container, rel_path, original, edited }) = mount_and_pick_editable_tag(false) else {
+            return;
+        };
+        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
+            unreachable!("mount_and_pick_editable_tag mounts a container set");
+        };
 
         let archive = containers[container].archive.clone();
         let dir = crate::core::test_kits::unique_temp_dir("modexport");
@@ -1829,40 +1855,12 @@ mod tests {
     /// fine while the UI showed an empty tree.
     #[test]
     fn a_mod_container_lists_its_tags_when_opened_on_its_own() {
-        if !Path::new(*PAKS).exists() {
-            eprintln!("skipping: {} not present", *PAKS);
+        let Some(PickedTag { defs, names, loaded, container, rel_path, original: _, edited }) = mount_and_pick_editable_tag(true) else {
             return;
-        }
-        if !crate::core::test_kits::ce_install_writable() {
-            eprintln!("skipping: writes a mod into the install; set BLAM_TEST_CE_WRITABLE to allow it");
-            return;
-        }
-        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
-        let names = TagNameIndex::load_from_definitions(&defs);
-        let loaded =
-            load_iostore_container_set(PathBuf::from(*PAKS), &names, &defs).expect("mount");
-        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
-            panic!("expected a container set");
         };
-        let (container, rel_path, original) = loaded
-            .entries
-            .iter()
-            .find_map(|entry| match &entry.location {
-                TagEntryLocation::Container {
-                    container,
-                    rel_path,
-                } => {
-                    let archive = &containers.get(*container)?.archive;
-                    let bytes = archive.read(rel_path).ok()?;
-                    (bytes.len() > 64).then(|| (*container, rel_path.clone(), bytes))
-                }
-                _ => None,
-            })
-            .expect("a readable container tag");
-
-        let mut edited = original;
-        let last = edited.len() - 1;
-        edited[last] ^= 0xFF;
+        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
+            unreachable!("mount_and_pick_editable_tag mounts a container set");
+        };
 
         // Write the mod into the game's own Paks folder, which is where mods
         // live and therefore where they get opened from.
@@ -1913,40 +1911,12 @@ mod tests {
     /// `.utoc` against the install root the app already knows.
     #[test]
     fn a_mod_installed_below_the_paks_folder_is_mounted() {
-        if !Path::new(*PAKS).exists() {
-            eprintln!("skipping: {} not present", *PAKS);
+        let Some(PickedTag { defs, names, loaded, container, rel_path, original: _, edited }) = mount_and_pick_editable_tag(true) else {
             return;
-        }
-        if !crate::core::test_kits::ce_install_writable() {
-            eprintln!("skipping: writes a mod into the install; set BLAM_TEST_CE_WRITABLE to allow it");
-            return;
-        }
-        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
-        let names = TagNameIndex::load_from_definitions(&defs);
-        let loaded =
-            load_iostore_container_set(PathBuf::from(*PAKS), &names, &defs).expect("mount");
-        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
-            panic!("expected a container set");
         };
-        let (container, rel_path, original) = loaded
-            .entries
-            .iter()
-            .find_map(|entry| match &entry.location {
-                TagEntryLocation::Container {
-                    container,
-                    rel_path,
-                } => {
-                    let archive = &containers.get(*container)?.archive;
-                    let bytes = archive.read(rel_path).ok()?;
-                    (bytes.len() > 64).then(|| (*container, rel_path.clone(), bytes))
-                }
-                _ => None,
-            })
-            .expect("a readable container tag");
-
-        let mut edited = original;
-        let last = edited.len() - 1;
-        edited[last] ^= 0xFF;
+        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
+            unreachable!("mount_and_pick_editable_tag mounts a container set");
+        };
 
         let mods_dir = PathBuf::from(*PAKS).join("~mods");
         std::fs::create_dir_all(&mods_dir).expect("create the mod folder");
@@ -2030,40 +2000,12 @@ mod tests {
     /// `path not found in container`.
     #[test]
     fn a_tag_served_by_an_exported_mod_can_be_saved_into_it_again() {
-        if !Path::new(*PAKS).exists() {
-            eprintln!("skipping: {} not present", *PAKS);
+        let Some(PickedTag { defs, names, loaded, container, rel_path, original: _, edited: exported }) = mount_and_pick_editable_tag(true) else {
             return;
-        }
-        if !crate::core::test_kits::ce_install_writable() {
-            eprintln!("skipping: writes a mod into the install; set BLAM_TEST_CE_WRITABLE to allow it");
-            return;
-        }
-        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
-        let names = TagNameIndex::load_from_definitions(&defs);
-        let loaded =
-            load_iostore_container_set(PathBuf::from(*PAKS), &names, &defs).expect("mount");
-        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
-            panic!("expected a container set");
         };
-        let (container, rel_path, original) = loaded
-            .entries
-            .iter()
-            .find_map(|entry| match &entry.location {
-                TagEntryLocation::Container {
-                    container,
-                    rel_path,
-                } => {
-                    let archive = &containers.get(*container)?.archive;
-                    let bytes = archive.read(rel_path).ok()?;
-                    (bytes.len() > 64).then(|| (*container, rel_path.clone(), bytes))
-                }
-                _ => None,
-            })
-            .expect("a readable container tag");
-
-        let mut exported = original;
-        let last = exported.len() - 1;
-        exported[last] ^= 0xFF;
+        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
+            unreachable!("mount_and_pick_editable_tag mounts a container set");
+        };
 
         // Export the mod into the game's own Paks folder, where mods live.
         let out =
@@ -2261,6 +2203,276 @@ mod tests {
         let odd = root.join("somewhere").join("Paks");
         assert_eq!(super::install_root_for_paks(&odd), odd);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Tests against a Campaign Evolved install's containers; each skips
+    /// without one.
+    mod ce_paks {
+        // Separating the game's own packs from mods installed into the same tree.
+        //
+        // Baboon mounts the pak folder recursively, exactly as the game does, so a mod
+        // in `Paks/~mods` -- or loose in `Paks` -- is mounted and wins every collision.
+        // That is correct for reading, and it silently redefined "as the game ships it"
+        // to mean "as this install currently loads it": every comparison against a
+        // modded tag came back empty, including a mod compared against an earlier export
+        // of itself.
+
+        use super::*;
+        use crate::core::test_kits::{TempDirGuard, ce_paks_present, mount_ce_paks, mounted_ce_mod};
+
+        /// The game's own packs must not be mistaken for mods, or every tag would be
+        /// compared against nothing and the whole shipped layer would be empty.
+        #[test]
+        fn the_games_own_packs_are_not_mods() {
+            let Some(loaded) = mount_ce_paks() else { return };
+            let TagSource::IoStoreContainerSet {
+                containers,
+                shipped,
+                ..
+            } = &loaded.source
+            else {
+                panic!("not a container set");
+            };
+            let pakchunks = containers
+                .iter()
+                .filter(|container| container.chunk_label.starts_with("pakchunk"))
+                .collect::<Vec<_>>();
+            assert!(!pakchunks.is_empty(), "the install has pakchunk containers");
+            for container in pakchunks {
+                assert!(
+                    !container.is_mod,
+                    "{} is one of the game's own packs",
+                    container.chunk_label
+                );
+            }
+            assert!(
+                !shipped.is_empty(),
+                "the shipped layer holds the game's own payloads"
+            );
+        }
+
+        /// Every tag the browser serves from a mod must still resolve to the game's own
+        /// copy, or "what does this change about the game?" answers itself with
+        /// "nothing" -- which is exactly what a user reported after installing an
+        /// earlier export of their own mod.
+        #[test]
+        fn a_modded_tag_still_resolves_to_the_shipped_copy() {
+            let Some(loaded) = mount_ce_paks() else { return };
+            let TagSource::IoStoreContainerSet {
+                containers,
+                shipped,
+                ..
+            } = &loaded.source
+            else {
+                panic!("not a container set");
+            };
+            let mods = containers
+                .iter()
+                .enumerate()
+                .filter(|(_, container)| container.is_mod)
+                .map(|(index, container)| (index, container.chunk_label.clone()))
+                .collect::<Vec<_>>();
+            if mods.is_empty() {
+                eprintln!("skipping: no mod is installed in this Paks folder");
+                return;
+            }
+            eprintln!(
+                "{} mod container(s): {}",
+                mods.len(),
+                mods.iter()
+                    .map(|(_, label)| label.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            let mod_indices = mods.iter().map(|(index, _)| *index).collect::<Vec<_>>();
+            let mut checked = 0usize;
+            for entry in &loaded.entries {
+                let TagEntryLocation::Container {
+                    container,
+                    rel_path,
+                } = &entry.location
+                else {
+                    continue;
+                };
+                if !mod_indices.contains(container) {
+                    continue;
+                }
+                checked += 1;
+                // The mod is what the mount resolved the tag to -- that part is correct,
+                // it is what the game loads.
+                let mounted = crate::core::source::read_entry(&loaded.source, entry)
+                    .unwrap_or_else(|error| panic!("read {} as mounted: {error}", entry.display_path));
+                // ...and the game's own copy has to remain reachable beside it.
+                let base = crate::core::source::read_shipped_entry(&loaded.source, entry)
+                    .unwrap_or_else(|error| panic!("read {} as shipped: {error}", entry.display_path));
+                let Some(base) = base else {
+                    eprintln!(
+                        "{} exists only in the mod, nothing shipped to compare",
+                        entry.display_path
+                    );
+                    continue;
+                };
+                let shipped_container = shipped
+                    .container_for(rel_path)
+                    .expect("a shipped copy was just read");
+                assert!(
+                    !mod_indices.contains(&shipped_container),
+                    "{} resolved its shipped copy to a mod",
+                    entry.display_path
+                );
+                // Whether the mod actually changed anything is up to the mod; what
+                // matters is that both sides are now readable and distinct.
+                let (base_bytes, mounted_bytes) = (
+                    base.write_to_bytes().expect("serialize shipped"),
+                    mounted.write_to_bytes().expect("serialize mounted"),
+                );
+                eprintln!(
+                    "{}: shipped {} bytes from container {shipped_container}, mounted {} bytes from \
+                 container {container} ({})",
+                    entry.display_path,
+                    base_bytes.len(),
+                    mounted_bytes.len(),
+                    if base_bytes == mounted_bytes {
+                        "identical"
+                    } else {
+                        "differs"
+                    }
+                );
+            }
+            assert!(checked > 0, "at least one tag is served from a mod");
+        }
+
+        /// A mod exported under a name nothing was mounted under is folded into the
+        /// mount that is already there, rather than needing a reload — which rebuilds
+        /// the workspace and costs every open tab and the Mod Stash with it.
+        #[test]
+        fn a_freshly_written_mod_can_be_mounted_without_reloading() {
+            let Some(paks) = ce_paks_present() else { return };
+            let Some(mut loaded) = mount_ce_paks() else { return };
+            let before = loaded.entries.len();
+            let containers_before = match &loaded.source {
+                TagSource::IoStoreContainerSet { containers, .. } => containers.len(),
+                _ => panic!("not a container set"),
+            };
+            let Some(donor) = mounted_ce_mod(&loaded)
+            else {
+                eprintln!("skipping: no mod container in this Paks folder to copy");
+                return;
+            };
+            // Inside the real Paks tree, because an index-less container's chunks are
+            // named from the containers it overrides and those are found from the root.
+            let scratch = paks.join(format!(".baboon-mount-test-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&scratch);
+            std::fs::create_dir_all(&scratch).expect("scratch dir");
+            // Removed however the test ends: the game walks `Paks` recursively,
+            // so a `_P` container left behind by a failed assertion would load
+            // as a live mod.
+            let _cleanup = TempDirGuard::adopt(scratch.clone());
+            let target = scratch.join("freshly_written_P.utoc");
+            for extension in ["utoc", "ucas", "pak"] {
+                let from = donor.with_extension(extension);
+                if from.exists() {
+                    std::fs::copy(&from, target.with_extension(extension)).expect("copy container");
+                }
+            }
+
+            // What every open tab, parsed document and undo stack is filed under.
+            let keys_before: Vec<String> = loaded
+                .entries
+                .iter()
+                .map(|entry| entry.key.clone())
+                .collect();
+
+            let contributed = crate::core::source::mount_additional_container(&mut loaded, &target, &[])
+                .expect("mount the freshly written mod");
+
+            // Mounting a mod over a tag changes where it is read from, never what it
+            // is. Anything else orphans the tabs of the tags that were just exported.
+            for key in &keys_before {
+                assert!(
+                    loaded.entries.iter().any(|entry| entry.key == *key),
+                    "{key} lost its identity when the mod was mounted over it"
+                );
+            }
+
+            let TagSource::IoStoreContainerSet { containers, .. } = &loaded.source else {
+                panic!("not a container set");
+            };
+            assert_eq!(
+                containers.len(),
+                containers_before + 1,
+                "the new container joined the set"
+            );
+            let mounted = containers.last().expect("the new container");
+            assert!(
+                mounted.is_mod,
+                "a container outside the game's own packs is a mod"
+            );
+            assert_eq!(mounted.utoc_path, target);
+            // A copy of an already-mounted mod may add nothing the original does
+            // not already serve; the checks below are about its tags, so say when
+            // there were none to check rather than pass quietly.
+            if contributed == 0 {
+                eprintln!(
+                    "skipping the entry checks: the copied mod contributed no tag the original \
+                     does not already serve"
+                );
+            }
+            if contributed > 0 {
+                // Its tags are reachable through the mount, in sorted position, and
+                // readable — which is the whole point of not needing the reload.
+                assert!(loaded.entries.len() >= before);
+                let entry = loaded
+                    .entries
+                    .iter()
+                    .find(|entry| matches!(
+                        &entry.location,
+                        TagEntryLocation::Container { container, .. } if *container == containers.len() - 1
+                    ))
+                    .cloned()
+                    .expect("the new container's tags are in the entry list");
+                crate::core::source::read_entry(&loaded.source, &entry).expect("read through the new mount");
+                assert!(
+                    loaded
+                        .entries
+                        .windows(2)
+                        .all(|pair| crate::core::source::natural_key(&pair[0].display_path)
+                            <= crate::core::source::natural_key(&pair[1].display_path)),
+                    "entries stay in the order the browser draws"
+                );
+            }
+            // Mounting the same file twice is a no-op rather than a second container.
+            assert_eq!(
+                crate::core::source::mount_additional_container(&mut loaded, &target, &[]).expect("idempotent"),
+                0
+            );
+
+        }
+
+        /// The export target has to be recognised as a mounted container before the
+        /// writer runs, since that is what decides whether a mapping must be released.
+        #[test]
+        fn an_export_over_a_mounted_container_is_detected() {
+            let Some(loaded) = mount_ce_paks() else { return };
+            let TagSource::IoStoreContainerSet { containers, .. } = &loaded.source else {
+                panic!("not a container set");
+            };
+            let target = containers
+                .first()
+                .expect("the install mounts containers")
+                .utoc_path
+                .clone();
+            assert_eq!(
+                crate::core::source::mounted_containers_at(&loaded.source, &target),
+                vec![0],
+                "exporting over a mounted container is detected"
+            );
+            let free = target.with_file_name("a-name-nothing-has-taken_P.utoc");
+            assert!(
+                crate::core::source::mounted_containers_at(&loaded.source, &free).is_empty(),
+                "an unused name is free to write"
+            );
+        }
     }
 }
 

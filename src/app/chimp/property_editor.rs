@@ -126,9 +126,10 @@ fn draw_chimp_property_block(
         .collect();
     // Flattened once for the block. Every row used to flatten the class's
     // whole schema chain again to find its own type, each frame.
-    let schema = (!class.is_empty())
+    let schema: Option<Vec<(&blam_tags::iostore::object::usmap::UsmapProperty, u8)>> = (!class.is_empty())
         .then(|| blam_tags::iostore::object::block::flattened_schema(class, usmap).ok())
-        .flatten();
+        .flatten()
+        .map(|flat| flat.into_iter().map(|(property, array_index, _)| (property, array_index)).collect());
     if let Some(schema) = &schema {
         // Only the set difference each frame. Whether each slot has a default
         // to add is worked out when the menu is open: building every omitted
@@ -138,7 +139,7 @@ fn draw_chimp_property_block(
             .iter()
             .enumerate()
             .filter(|(index, _)| !existing.contains(&(*index as u32)))
-            .map(|(_, (property, array_index, _))| {
+            .map(|(_, (property, array_index))| {
                 (&*property.name, *array_index, &property.ty)
             })
             .collect();
@@ -188,7 +189,9 @@ fn draw_chimp_property_block(
         let id = ui.make_persistent_id((depth, index, entry.name.as_ref()));
         let declared = entry
             .slot
-            .and_then(|slot| declared_slot_type(schema.as_deref()?, slot));
+            .and_then(|slot| {
+                blam_tags::iostore::object::edit::slot_type(class, schema.as_deref()?, slot).ok()
+            });
         let label = match entry.slot.map(|slot| slot.array_index) {
             Some(array_index) if array_index > 0 => {
                 format!("{}[{array_index}]", entry.name)
@@ -210,20 +213,6 @@ fn draw_chimp_property_block(
         ui.separator();
     }
     changed
-}
-
-/// A slot's declared type in an already-flattened schema: the rule
-/// `property_type_for_slot` applies, without flattening per call.
-fn declared_slot_type<'u>(
-    schema: &[(
-        &'u blam_tags::iostore::object::usmap::UsmapProperty,
-        u8,
-        &'u str,
-    )],
-    slot: blam_tags::iostore::object::value::SchemaSlot,
-) -> Option<&'u PropertyType> {
-    let (property, array_index, _) = schema.get(slot.index as usize)?;
-    (*array_index == slot.array_index).then_some(&property.ty)
 }
 
 /// Look an enum up by name. `Usmap` keeps enums in a list, and the property
@@ -394,15 +383,19 @@ fn draw_chimp_value(
             egui::CollapsingHeader::new("Delta-serialized container")
                 .id_salt(id)
                 .show(ui, |ui| {
-                    let mut replace_whole = removals.is_none();
+                    let mut replace_whole = matches!(removals, blam_tags::iostore::object::value::Removals::All);
                     if ui
                         .baboon_checkbox(&mut replace_whole, "Replace whole container")
                         .changed()
                     {
-                        *removals = (!replace_whole).then(Vec::new);
+                        *removals = if replace_whole {
+                            blam_tags::iostore::object::value::Removals::All
+                        } else {
+                            blam_tags::iostore::object::value::Removals::Keys(Vec::new())
+                        };
                         changed = true;
                     }
-                    if let Some(removals) = removals {
+                    if let blam_tags::iostore::object::value::Removals::Keys(removals) = removals {
                         changed |= draw_chimp_sequence(
                             ui,
                             id.with("removals"),
@@ -1239,9 +1232,6 @@ fn shader_dimension_counts(dimension: u8) -> usize {
     }
 }
 
-/// The `EMovieSceneTimeWarpType` that carries an object reference.
-const TIME_WARP_CUSTOM_KIND: u8 = 1;
-
 /// Set a font's face asset, keeping the inline face the reader expects:
 /// one exactly when the asset is 0.
 fn set_chimp_font_face_asset(font: &mut chimp_hw::FontData, asset: i32) {
@@ -1744,9 +1734,9 @@ fn draw_chimp_hand_written(
                             // payload struct chosen by kind from 2 up. So it is
                             // shown, and the object is offered only where it is
                             // read, and only to be set, never taken away.
-                            draw_chimp_discriminant(ui, "Kind", *kind);
+                            draw_chimp_discriminant(ui, "Kind", kind.to_u8());
                             let mut inner = false;
-                            if *kind == TIME_WARP_CUSTOM_KIND {
+                            if *kind == chimp_hw::TimeWarpType::Custom {
                                 match object {
                                     Some(object) => {
                                         inner |= ui.add(egui::DragValue::new(object).prefix("Object ")).changed();
@@ -2077,6 +2067,10 @@ mod tests {
             else {
                 continue;
             };
+            let pairs: Vec<_> = schema
+                .iter()
+                .map(|(property, array_index, _)| (*property, *array_index))
+                .collect();
             for (index, (_, array_index, _)) in schema.iter().enumerate() {
                 for array_index in [*array_index, array_index.wrapping_add(1)] {
                     let slot = SchemaSlot {
@@ -2085,7 +2079,7 @@ mod tests {
                         zero_masked: false,
                     };
                     assert_eq!(
-                        declared_slot_type(&schema, slot),
+                        blam_tags::iostore::object::edit::slot_type(&class.name, &pairs, slot).ok(),
                         blam_tags::iostore::object::edit::property_type_for_slot(
                             &class.name, slot, &usmap,
                         )
@@ -2855,7 +2849,7 @@ mod tests {
         );
 
         let mut lone = open(H::TimeWarpVariant(chimp_hw::TimeWarpVariant::Typed {
-            kind: 1,
+            kind: chimp_hw::TimeWarpType::Custom,
             object: None,
             payload: None,
         }));
@@ -2871,7 +2865,7 @@ mod tests {
 
         // Any other kind reads no object, so none is offered.
         let lone = open(H::TimeWarpVariant(chimp_hw::TimeWarpVariant::Typed {
-            kind: 2,
+            kind: chimp_hw::TimeWarpType::FixedTime,
             object: None,
             payload: None,
         }));

@@ -281,8 +281,9 @@ fn draw_diff_side(
     edit.game = game;
     edit.definitions_root = definitions_root;
     edit.names = Some(names);
+    edit.expert_mode = expert_mode;
     edit.field_filter = Some(&filter_action);
-    draw_struct_fields_inline(ui, target, crate::app::editor::FieldScope { names, depth: 0, expert_mode, path_prefix: path }, &mut edit);
+    draw_struct_fields_inline(ui, target, crate::app::editor::FieldScope { depth: 0, path_prefix: path }, &mut edit);
 }
 
 /// One tag's differences, each shown through the real field editor with
@@ -578,7 +579,7 @@ impl Dialog for ModExportDialog {
         static NO_NAMES: std::sync::LazyLock<TagNameIndex> =
             std::sync::LazyLock::new(TagNameIndex::default);
         let names: &TagNameIndex = kit_index
-            .map(|index| &cx.model.kits[index].names)
+            .map(|index| &*cx.model.kits[index].names)
             .unwrap_or(&*NO_NAMES);
         let game = kit_index
             .and_then(|index| cx.model.kits[index].source.as_ref())

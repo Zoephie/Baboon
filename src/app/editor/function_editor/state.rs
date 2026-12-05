@@ -75,6 +75,10 @@ pub(in crate::app) struct FunctionPopup {
     /// `draft_id`: a picker another replaced never says it stopped, so the
     /// colour is dropped once no picker of that id is open.
     pub(in crate::app) tentative_from: Option<u64>,
+    /// Moves on whenever what [`Self::batch`] builds may have changed (the
+    /// view, its tentative colour), so a live preview rebuilds the batch only
+    /// then rather than every frame. Unique across popups.
+    pub(super) revision: u64,
 }
 
 impl FunctionPopup {
@@ -85,6 +89,16 @@ impl FunctionPopup {
         self
     }
 
+    /// See [`Self::revision`](#structfield.revision).
+    pub(in crate::app) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Note that what [`Self::batch`] builds may have changed.
+    pub(super) fn touch(&mut self) {
+        self.revision = next_popup_revision();
+    }
+
     pub(in crate::app) fn can_step_history(&self, redo: bool) -> bool {
         self.editable && self.history.can_step(redo)
     }
@@ -93,6 +107,7 @@ impl FunctionPopup {
         if self.editable && self.history.step(&mut self.view, redo) {
             self.selected_graph = 0;
             self.selected_point = 0;
+            self.touch();
         }
     }
 
@@ -119,6 +134,7 @@ impl FunctionPopup {
             selected_graph: 0,
             tentative_color: None,
             tentative_from: None,
+            revision: next_popup_revision(),
         }
     }
 
@@ -151,12 +167,14 @@ impl FunctionPopup {
     pub(in crate::app) fn set_tentative_color(&mut self, color: Option<(FunctionDraftColorTarget, u32)>) {
         self.tentative_color = color;
         self.tentative_from = None;
+        self.touch();
     }
 
     /// As [`Self::set_tentative_color`], shown by the live picker `draft_id`.
     pub(in crate::app) fn set_tentative_color_from(&mut self, draft_id: u64, color: Option<(FunctionDraftColorTarget, u32)>) {
         self.tentative_from = color.is_some().then_some(draft_id);
         self.tentative_color = color;
+        self.touch();
     }
 
     pub(in crate::app) fn apply_draft_color(
@@ -173,7 +191,14 @@ impl FunctionPopup {
         }
         self.tentative_color = None;
         self.tentative_from = None;
+        self.touch();
     }
+}
+
+/// A fresh [`FunctionPopup::revision`], never handed out before.
+fn next_popup_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Values that map to writable tag fields. Compared frame-to-frame to

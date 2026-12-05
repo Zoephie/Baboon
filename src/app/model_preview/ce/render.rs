@@ -10,7 +10,7 @@ use super::super::dx9::sprites::Dx9Sprites;
 use super::super::renderer::FrameCx;
 use super::super::{ModelGpuFrame, RenderCore};
 use super::draw::{
-    CE_EVENTS_RUNNING, CeEffectGl, advance_ce_effects, ce_groups, ce_has_groups,
+    CeEffectGl, advance_ce_effects, ce_groups, ce_has_groups,
     ce_sorts_transparents, draw_ce_group, draw_ce_transparents,
 };
 use super::lights::CePointBinds;
@@ -31,15 +31,19 @@ pub(in crate::app::model_preview) struct CeGame {
     points: CePointBinds,
 }
 
+impl CeGame {
+    /// Whether a played event effect still ran in `slot`, for its
+    /// `uploads`th model, when its last frame stepped the effects.
+    pub(in crate::app::model_preview) fn events_running(&self, slot: usize, uploads: u64) -> bool {
+        self.slots
+            .current(slot, uploads)
+            .is_some_and(|ce| ce.events_running)
+    }
+}
+
 impl Dx9Game for CeGame {
     fn binds(&self) -> &dyn Dx9Binds {
         &self.points
-    }
-
-    fn begin(&mut self, frame: &ModelGpuFrame) {
-        // Set again if this frame steps the effects and something runs on,
-        // so a frame that finds no slot leaves nothing asking for frames.
-        CE_EVENTS_RUNNING.with(|running| running.borrow_mut().remove(&frame.geometry_id));
     }
 
     /// A slot that took another model, an H2 or H3 one included, lets go of
@@ -62,6 +66,8 @@ impl Dx9Game for CeGame {
             // Halo CE's effects advance once a frame, here, before anything
             // draws or lights by them.
             ce.frame_lights.clear();
+            // Set again if this frame steps effects and a played one runs on.
+            ce.events_running = false;
             if !frame.preview.ce.effects.is_empty() {
                 let bones = frame.bones.as_ref().map(|bones| bones.as_slice());
                 advance_ce_effects(ce, frame, bones);
@@ -224,11 +230,32 @@ pub(in crate::app::model_preview) unsafe fn move_ce_flags(
     let written = ce
         .simulations
         .flags
-        .advance(&frame.preview.ce.flags, bones, ground, frame.time);
+        .advance(&frame.preview.ce.flags, bones, ground, frame.time, frame.geometry_id);
     for (first, moved) in written {
         let moved = moved
             .into_iter()
             .map(|(position, normal)| (position, normal, None));
         unsafe { uploaded.rewrite_vertices(gl, frame, first, moved) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether played event effects run on is kept by slot, for the model
+    /// the slot holds: another slot, or the slot's next model, has none
+    /// running, so no closed model or other view keeps the viewport drawing.
+    #[test]
+    fn running_events_are_kept_by_slot_and_go_with_its_model() {
+        let mut game = CeGame::default();
+        assert!(!game.events_running(0, 1), "nothing has run");
+        game.slots.of(0, 1).events_running = true;
+        assert!(game.events_running(0, 1));
+        assert!(!game.events_running(1, 1), "another slot");
+        assert!(!game.events_running(0, 2), "the slot's next model");
+        game.slots.of(0, 2);
+        assert!(!game.events_running(0, 2), "taking the next model starts over");
+        assert!(!game.events_running(0, 1));
     }
 }

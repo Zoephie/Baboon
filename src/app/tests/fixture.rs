@@ -66,23 +66,15 @@ pub(in crate::app) fn install_kit_for_game(
     entries: Vec<TagEntry>,
     game: &str,
 ) {
-    app.install_loaded_source(LoadedSourceData {
-        label: "perf".to_owned(),
-        source: TagSource::SingleFile {
+    app.install_loaded_source(LoadedSourceData::for_entries(
+        "perf",
+        TagSource::SingleFile {
             path: PathBuf::from("perf-synthetic"),
         },
-        names: TagNameIndex::clone(&app.model.default_names),
-        game: GameId::from_id(game),
-        tree: crate::core::source::build_tree(&entries),
-        group_tree: crate::core::source::build_group_tree(&entries),
-        all_entries: entries.clone().into(),
-        entries: entries.into(),
-        reverse_dependencies: None,
-        initial_tag: None,
-        key_hints: Default::default(),
-        complete_scan: true,
-        chosen_kit_layout: None,
-    });
+        GameId::from_id(game),
+        TagNameIndex::clone(&app.model.default_names),
+        entries,
+    ));
     let kit = &mut app.model.kits[app.model.active];
     let view = &mut app.views[kit.id];
     view.browser.mode = BrowserMode::Folders;

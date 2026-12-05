@@ -2,7 +2,7 @@
 
 use super::super::super::{SimClock, TagReader};
 use super::super::markers::CeObjectMarkers;
-use super::lightning::{CeLightningQuad, Lcg};
+use super::lightning::CeLightningQuad;
 use super::{
     CeRandom, Image, SamplerKind, ViewFrame, argb, cross, decode_image, dot, function_slot,
     has_flag, nonzero_unit, posed_on,
@@ -39,8 +39,11 @@ struct GlowMarker {
     axes: [[f32; 3]; 3],
 }
 
+/// `object_get_marker_by_name`'s most, which a glow asks for.
+const MOST_MARKERS: usize = 5;
+
 /// A marker posed for this frame: place, forward and up.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 struct PosedMarker {
     position: [f32; 3],
     forward: [f32; 3],
@@ -142,7 +145,7 @@ fn read_glow(
     let name = root.read_string("attachment marker").unwrap_or_default();
     // `glow_update` asks for 5; with none found it reads the first slot,
     // the origin.
-    let at = markers.get(&name, 5);
+    let at = markers.get(&name, MOST_MARKERS);
     let found: Vec<GlowMarker> = if at.found().is_empty() {
         vec![at.first()]
     } else {
@@ -356,7 +359,7 @@ struct RunningGlow {
     total: f32,
     particles: Vec<GlowParticle>,
     accumulated_ticks: i32,
-    random: Lcg,
+    random: CeRandom,
 }
 
 /// The glows of the opened object, as they move.
@@ -657,20 +660,21 @@ fn trailing_step(position: [f32; 3], velocity: [f32; 3], ticks: i32) -> [f32; 3]
 }
 
 impl CeGlow {
-    fn posed(&self, bones: Option<&[[f32; 4]]>) -> Vec<PosedMarker> {
-        self.markers
-            .iter()
-            .map(|marker| {
-                let (position, forward) =
-                    posed_on(marker.node, marker.position, marker.axes[0], bones);
-                let (_, up) = posed_on(marker.node, marker.position, marker.axes[2], bones);
-                PosedMarker {
-                    position,
-                    forward,
-                    up,
-                }
-            })
-            .collect()
+    /// Its markers posed for this frame, in a fixed array with how many
+    /// there are: a glow has at most [`MOST_MARKERS`], and this runs for
+    /// every glow every frame.
+    fn posed(&self, bones: Option<&[[f32; 4]]>) -> ([PosedMarker; MOST_MARKERS], usize) {
+        let mut posed = [PosedMarker::default(); MOST_MARKERS];
+        for (slot, marker) in posed.iter_mut().zip(&self.markers) {
+            let (position, forward) = posed_on(marker.node, marker.position, marker.axes[0], bones);
+            let (_, up) = posed_on(marker.node, marker.position, marker.axes[2], bones);
+            *slot = PosedMarker {
+                position,
+                forward,
+                up,
+            };
+        }
+        (posed, self.markers.len().min(MOST_MARKERS))
     }
 }
 
@@ -685,11 +689,12 @@ impl CeGlowField {
         outputs_of: impl Fn(u8) -> [f32; 4],
         bones: Option<&[[f32; 4]]>,
         time: f32,
+        load: u64,
     ) {
-        if self.running.len() != glows.len() || self.clock.needs_reset(time) {
+        if self.clock.needs_reset(time, load) {
             self.running = (0..glows.len())
                 .map(|at| RunningGlow {
-                    random: Lcg(CeRandom::for_slot(at)),
+                    random: CeRandom::for_slot(at),
                     ..RunningGlow::default()
                 })
                 .collect();
@@ -708,8 +713,8 @@ impl CeGlowField {
             .sum();
         for (glow, running) in glows.iter().zip(&mut self.running) {
             let outputs = &outputs_of(glow.object);
-            let markers = glow.posed(bones);
-            let count = markers.len();
+            let (posed, count) = glow.posed(bones);
+            let markers = &posed[..count];
             if (2..4).contains(&count) {
                 continue;
             }

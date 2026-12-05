@@ -20,7 +20,7 @@ use super::*;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use blam_tags::iostore::asset::level::read_instance_transforms;
+use blam_tags::iostore::asset::instanced_static_mesh::read_instance_transforms;
 use blam_tags::iostore::object::export::ExportBlock;
 use blam_tags::iostore::object::native::NativeStruct;
 use blam_tags::iostore::object::value::{PropValue, PropertyBlock};

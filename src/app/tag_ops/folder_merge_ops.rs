@@ -444,7 +444,9 @@ fn run_batch(
     } = snapshot;
     let renaming = matches!(mode, BatchMode::Renaming { .. });
     let same_folder = matches!(mode, BatchMode::Renaming { same_folder: true });
-    let (source, destination) = roots.first().cloned().ok_or("No items selected")?;
+    if roots.is_empty() {
+        return Err("No items selected".into());
+    }
     // Every result below names its paths relative to the tags folder. A rename
     // is checked in full further down; a merge or copy must be just as
     // contained, since its destination comes from the caller.
@@ -454,13 +456,27 @@ fn run_batch(
     {
         return Err("Every selected item and its destination must be inside the tags folder".into());
     }
-    let single_folder = roots.len() == 1 && source.is_dir();
-    let cancelled = || context.control.cancelled();
-    let source_kind = TagSource::LooseFolder {
-        root: root.to_path_buf(),
+    let batch = Batch {
+        root,
+        names,
         game,
-        definitions_root: locate_definitions_root(),
+        roots,
+        moving,
+        renaming,
+        same_folder,
+        // Asked before anything moves: a moved folder is not there after.
+        single_folder: roots.len() == 1 && roots[0].0.is_dir(),
+        label,
+        context,
+        tx,
+        mode,
+        source_kind: TagSource::LooseFolder {
+            root: root.to_path_buf(),
+            game,
+            definitions_root: locate_definitions_root(),
+        },
     };
+    let cancelled = || context.control.cancelled();
     let mut previous_index = previous_index;
     // Reviews rebuilt in a row because files changed meanwhile, and why the
     // last one was.
@@ -475,9 +491,9 @@ fn run_batch(
         }
         send_folder_refactor_progress(tx, label, "Scanning folders and checking references", None);
         let inventory = Inventory::scan_many(roots, &cancelled)?;
-        let (all_before, mut index, mut index_changes) =
+        let (all_before, mut index, index_changes) =
             refactor::prepare_refactor_index(
-                &source_kind,
+                &batch.source_kind,
                 names,
                 &previous_entries,
                 previous_index.take(),
@@ -510,6 +526,107 @@ fn run_batch(
         } else {
             reference_fingerprints(&all_before, &referrers, label, tx, &cancelled)?
         };
+        let plan = batch.review(&inventory, &all_before, &index, &referrers, rebuilt.take())?;
+        let check = batch.revalidate(&inventory, &plan, &all_before, &reference_files)?;
+        if let Some(reason) = check.reason {
+            rebuilds += 1;
+            if rebuilds >= 3 {
+                return Err(format!(
+                    "Files kept changing while the review was open ({reason}). No files changed; try again, or reload the kit if it repeats."
+                ));
+            }
+            let _ = tx.send(WorkerMessage::TerminalLine(format!(
+                "Rebuilding the review: {reason}"
+            )));
+            send_folder_refactor_progress(
+                tx,
+                label,
+                &format!("Files changed during review; rebuilding review: {reason}"),
+                None,
+            );
+            for key in check.changed_reference_keys {
+                index.clear_tag(&key);
+            }
+            rebuilt = Some(format!(
+                "Files changed while this was open, so it was checked again: {reason}."
+            ));
+            previous_index = Some(index);
+            // From what is on disk now: a remembered tag that is no longer
+            // quite what the disk says (one move's stale entry, say) must
+            // not make every rebuild disagree again.
+            previous_entries = check.current_entries.into();
+            continue;
+        }
+        if cancelled() {
+            return Err("Folder operation cancelled; no files changed".into());
+        }
+        let applied = batch.apply(&plan, &all_before, &index)?;
+        return Ok(batch.finish(&plan, applied, all_before, index, index_changes));
+    }
+}
+
+/// What every stage of one [`run_batch`] pass reads: the kit, the items and
+/// where they go, and how the batch is reviewed.
+struct Batch<'a> {
+    root: &'a Path,
+    names: &'a TagNameIndex,
+    game: Option<GameId>,
+    roots: &'a [(PathBuf, PathBuf)],
+    moving: bool,
+    renaming: bool,
+    same_folder: bool,
+    /// One item, a folder, as the job started.
+    single_folder: bool,
+    label: &'a str,
+    context: &'a MergeContext,
+    tx: &'a Sender<WorkerMessage>,
+    mode: BatchMode,
+    source_kind: TagSource,
+}
+
+/// What [`Batch::revalidate`] found changed while the review was open.
+struct Revalidation {
+    /// The kit's tags as they are on disk now.
+    current_entries: Vec<TagEntry>,
+    /// Referring tags whose bytes or metadata changed.
+    changed_reference_keys: Vec<String>,
+    /// Everything that changed, in words; `None` when nothing did and the
+    /// reviewed plan still holds.
+    reason: Option<String>,
+}
+
+/// What [`Batch::apply`] did, for [`Batch::finish`] to report.
+struct Applied {
+    old_entries: Vec<TagEntry>,
+    new_entries: Vec<TagEntry>,
+    rewritten: refactor::ReferenceRewriteResult,
+    scripts: crate::core::script_paths::ScriptFixSummary,
+    tree: TagTree,
+    recovery_paths: Vec<PathBuf>,
+}
+
+impl Batch<'_> {
+    /// The first item and where it goes, which the summary and the
+    /// terminal name.
+    fn first(&self) -> (&Path, &Path) {
+        let (source, destination) = &self.roots[0];
+        (source, destination)
+    }
+
+    /// Ask what the mode asks before anything is written (the summary, the
+    /// items review, nothing for a rename), then each conflict, and plan
+    /// the batch from the answers.
+    fn review(
+        &self,
+        inventory: &Inventory,
+        all_before: &[TagEntry],
+        index: &ReverseDependencyIndex,
+        referrers: &HashSet<String>,
+        rebuilt: Option<String>,
+    ) -> Result<disk::Plan, String> {
+        let Self { root, names, game, roots, renaming, context, tx, mode, .. } = *self;
+        let cancelled = || context.control.cancelled();
+        let (source, destination) = self.first();
         // Counting conflicts plans the whole inventory, so it is done once a
         // pass, and only when a review below shows or tests the count.
         let conflicts = if mode == BatchMode::ItemsReview || !renaming {
@@ -525,11 +642,11 @@ fn run_batch(
                     root,
                     context.data.as_deref(),
                     game,
-                    MoveScope { roots, entries: &all_before, referrers: &referrers },
+                    MoveScope { roots, entries: all_before, referrers },
                     conflicts,
                     &cancelled,
                 ),
-                rebuilt.take(),
+                rebuilt,
             )?;
         } else if !renaming
             && !(mode == BatchMode::ItemsCopy && conflicts == 0)
@@ -540,14 +657,14 @@ fn run_batch(
                 if roots.len() > 1 {
                     ReviewKind::BatchSummary {
                         sources: roots.iter().map(|(source, _)| source.clone()).collect(),
-                        destination: destination.parent().unwrap_or(&destination).to_owned(),
+                        destination: destination.parent().unwrap_or(destination).to_owned(),
                         files: inventory.files(),
                         conflicts,
                     }
                 } else {
                     ReviewKind::Summary {
-                        source: source.clone(),
-                        destination: destination.clone(),
+                        source: source.to_owned(),
+                        destination: destination.to_owned(),
                         files: inventory.files(),
                         conflicts,
                     }
@@ -555,7 +672,7 @@ fn run_batch(
             )?;
         }
         let mut remaining = None;
-        let plan = inventory.plan(
+        inventory.plan(
             |conflict| {
                 if renaming {
                     return Err("A destination changed after preview; no files changed".into());
@@ -566,9 +683,9 @@ fn run_batch(
                     return Ok(choice);
                 }
                 let incoming_references =
-                    references(&conflict.incoming, &all_before, &index, names);
+                    references(&conflict.incoming, all_before, index, names);
                 let existing_references =
-                    references(&conflict.existing, &all_before, &index, names);
+                    references(&conflict.existing, all_before, index, names);
                 let answer = review::ask(
                     tx,
                     &context.control,
@@ -585,16 +702,29 @@ fn run_batch(
                 Ok(choice)
             },
             &cancelled,
-        )?;
+        )
+    }
+
+    /// Check, after the review, that nothing it was shown has changed: the
+    /// kit's tags, the targets, the items and their referrers.
+    fn revalidate(
+        &self,
+        inventory: &Inventory,
+        plan: &disk::Plan,
+        all_before: &[TagEntry],
+        reference_files: &[(PathBuf, bool, disk::Fingerprint)],
+    ) -> Result<Revalidation, String> {
+        let Self { root, names, renaming, label, context, tx, .. } = *self;
+        let cancelled = || context.control.cancelled();
         send_folder_refactor_progress(tx, label, "Verifying reviewed files", None);
         // Without a review there is no "meanwhile" to rescan for (see above).
         let current_entries = if renaming {
-            all_before.clone()
+            all_before.to_vec()
         } else {
             scan_folder_subtree_entries(root, Path::new(""), names).map_err(|e| e.to_string())?
         };
         let mut changed_reference_keys = Vec::new();
-        for (path, contents, info) in &reference_files {
+        for (path, contents, info) in reference_files {
             if cancelled() {
                 return Err("Folder operation cancelled; no files changed".into());
             }
@@ -616,7 +746,7 @@ fn run_batch(
                 .unwrap_or_else(|_| path.to_owned())
         };
         let mut reasons = Vec::new();
-        if let Some(reason) = tags_changed_reason(&current_entries, &all_before) {
+        if let Some(reason) = tags_changed_reason(&current_entries, all_before) {
             reasons.push(reason);
         }
         if !plan.vacant_targets()? {
@@ -632,40 +762,24 @@ fn run_batch(
                 shown(first)
             ));
         }
-        if !reasons.is_empty() {
-            let reason = reasons.join("; ");
-            rebuilds += 1;
-            if rebuilds >= 3 {
-                return Err(format!(
-                    "Files kept changing while the review was open ({reason}). No files changed; try again, or reload the kit if it repeats."
-                ));
-            }
-            let _ = tx.send(WorkerMessage::TerminalLine(format!(
-                "Rebuilding the review: {reason}"
-            )));
-            send_folder_refactor_progress(
-                tx,
-                label,
-                &format!("Files changed during review; rebuilding review: {reason}"),
-                None,
-            );
-            for key in changed_reference_keys {
-                index.clear_tag(&key);
-            }
-            rebuilt = Some(format!(
-                "Files changed while this was open, so it was checked again: {reason}."
-            ));
-            previous_index = Some(index);
-            // From what is on disk now: a remembered tag that is no longer
-            // quite what the disk says (one move's stale entry, say) must
-            // not make every rebuild disagree again.
-            previous_entries = current_entries.into();
-            continue;
-        }
-        if cancelled() {
-            return Err("Folder operation cancelled; no files changed".into());
-        }
+        Ok(Revalidation {
+            current_entries,
+            changed_reference_keys,
+            reason: (!reasons.is_empty()).then(|| reasons.join("; ")),
+        })
+    }
 
+    /// Carry out the reviewed plan in one journalled transaction: the files,
+    /// the references to them, and for a move the scripts that name them. A
+    /// failure rolls every part of it back.
+    fn apply(
+        &self,
+        plan: &disk::Plan,
+        all_before: &[TagEntry],
+        index: &ReverseDependencyIndex,
+    ) -> Result<Applied, String> {
+        let Self { root, names, game, roots, moving, renaming, same_folder, label, context, tx, .. } = *self;
+        let source_kind = &self.source_kind;
         let targets: HashMap<_, _> = plan
             .files
             .iter()
@@ -697,11 +811,11 @@ fn run_batch(
         }
         let rewrite_entries = if moving {
             affected_move_rewrite_entries(
-                &all_before,
+                all_before,
                 &old_entries,
                 &new_entries,
                 &rewrites,
-                Some(&index),
+                Some(index),
             )
         } else {
             new_entries.clone()
@@ -732,7 +846,7 @@ fn run_batch(
                     transaction.remember(path)?;
                 }
             }
-            transaction.apply(&plan, |path| {
+            transaction.apply(plan, |path| {
                 // Reserve lazily, once per operation. A batch for each target
                 // scattered one merge's originals across timestamp suffixes.
                 if recovery_tree.is_none() {
@@ -770,7 +884,7 @@ fn run_batch(
                 Ok(())
             })?;
             let rewritten = rewrite_transactional(
-                &source_kind,
+                source_kind,
                 &rewrite_entries,
                 &rewrites,
                 schema.as_deref(),
@@ -787,7 +901,7 @@ fn run_batch(
                     root,
                     context.data.as_deref(),
                     game,
-                    &all_before,
+                    all_before,
                     &super::script_fixes::renames(&old_entries, &new_entries),
                     &|path| {
                         targets
@@ -801,7 +915,7 @@ fn run_batch(
                 Default::default()
             };
             if moving {
-                transaction.remove_sources(&plan)?;
+                transaction.remove_sources(plan)?;
             }
             let tree = crate::core::source::build_folder_directory_tree(root)
                 .map_err(|e| e.to_string())?;
@@ -816,6 +930,23 @@ fn run_batch(
             }
         };
         transaction.commit();
+        Ok(Applied { old_entries, new_entries, rewritten, scripts, tree, recovery_paths })
+    }
+
+    /// The kit's entries and reverse-dependency index brought up to date
+    /// and persisted, and the batch reported.
+    fn finish(
+        &self,
+        plan: &disk::Plan,
+        applied: Applied,
+        all_before: Vec<TagEntry>,
+        mut index: ReverseDependencyIndex,
+        mut index_changes: RefactorIndexChanges,
+    ) -> FolderRefactorFinished {
+        let Self { root, game, roots, moving, same_folder, single_folder, tx, .. } = *self;
+        let source_kind = &self.source_kind;
+        let Applied { old_entries, new_entries, rewritten, scripts, tree, recovery_paths } = applied;
+        let (source, destination) = self.first();
         let mut all: HashMap<_, _> = all_before
             .into_iter()
             .map(|entry| (entry.key.clone(), entry))
@@ -833,7 +964,7 @@ fn run_batch(
         all_entries.sort_by_cached_key(|e| crate::core::source::natural_key(&e.display_path));
         refresh_reverse_dependency_index_after_refactor(
             &mut index,
-            &source_kind,
+            source_kind,
             moving,
             &old_entries,
             &new_entries,
@@ -896,8 +1027,8 @@ fn run_batch(
                 };
                 format!(
                     "{action}: {} -> {}{more}",
-                    shown(&source),
-                    shown(&destination)
+                    shown(source),
+                    shown(destination)
                 )
             },
             status.clone(),
@@ -908,7 +1039,7 @@ fn run_batch(
                 .iter()
                 .map(|p| format!("Replaced file preserved at {}", p.display())),
         );
-        return Ok(FolderRefactorFinished {
+        FolderRefactorFinished {
             status,
             lines,
             tree,
@@ -942,10 +1073,10 @@ fn run_batch(
             moved_folder: (single_folder && moving && !source.exists()).then(|| {
                 (
                     inside_root(root, &source).to_owned(),
-                    inside_root(root, plan.directories.first().unwrap_or(&destination)).to_owned(),
+                    inside_root(root, plan.directories.first().map_or(destination, PathBuf::as_path)).to_owned(),
                 )
             }),
-        });
+        }
     }
 }
 
