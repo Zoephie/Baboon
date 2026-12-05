@@ -1386,10 +1386,7 @@ impl FieldEditContext<'_> {
         // field can be scrolled into view. Takes precedence over the search filter.
         if let Some(nav) = self.field_nav
             && nav.tag_key == self.tag_key
-                && path_is_ancestor(
-                    &strip_node_indices(node_path),
-                    &strip_node_indices(&nav.field_path),
-                )
+                && path_is_ancestor(node_path, &nav.field_path)
             {
                 return Some(true);
             }
@@ -1421,8 +1418,7 @@ impl FieldEditContext<'_> {
         if let Some(nav) = self.field_nav
             && nav.tag_key == self.tag_key
         {
-            let target = strip_node_indices(&nav.field_path);
-            if field_paths.iter().any(|path| path_is_ancestor(&strip_node_indices(path), &target)) {
+            if field_paths.iter().any(|path| path_is_ancestor(path, &nav.field_path)) {
                 return Some(true);
             }
         }
@@ -1460,18 +1456,24 @@ impl FieldEditContext<'_> {
     }
 }
 
-/// Whether `ancestor` is `target` itself or an ancestor of it, compared
-/// segment-wise so `"custom references"` is an ancestor of
-/// `"custom references/sounds"` but not of `"custom references extra"`. Both
-/// paths must already be index-stripped (see [`strip_node_indices`]).
+/// A field path's segments with their `#N` ordinals and `[N]` subscripts cut
+/// off, as [`strip_node_indices`] leaves them, without building the string.
+fn canon_segments(path: &str) -> impl Iterator<Item = &str> {
+    path.split('/').map(|segment| segment.find(['#', '[']).map_or(segment, |end| &segment[..end]))
+}
+
+/// Whether `ancestor` is `target` itself or an ancestor of it once both are
+/// index-stripped (see [`strip_node_indices`]), compared segment-wise so
+/// `"custom references"` is an ancestor of `"custom references/sounds"` but
+/// not of `"custom references extra"`. An ancestor that strips to nothing is
+/// the root, which holds everything. Takes the paths as drawn: nothing is
+/// allocated, since containers ask once each a frame while a jump is live.
 fn path_is_ancestor(ancestor: &str, target: &str) -> bool {
-    if ancestor.is_empty() {
+    if !ancestor.contains('/') && canon_segments(ancestor).next() == Some("") {
         return true;
     }
-    target == ancestor
-        || (target.len() > ancestor.len()
-            && target.as_bytes()[ancestor.len()] == b'/'
-            && target.starts_with(ancestor))
+    let mut target = canon_segments(target);
+    canon_segments(ancestor).all(|segment| target.next() == Some(segment))
 }
 
 /// What Find filtering should do to the editor's collapse state this frame.
@@ -1539,6 +1541,35 @@ pub(in crate::app) struct SliderRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The drawn-path ancestor test agrees with stripping both paths and
+    /// comparing the strings, and still refuses a sibling sharing a prefix.
+    #[test]
+    fn path_is_ancestor_matches_the_stripped_comparison() {
+        fn stripped(ancestor: &str, target: &str) -> bool {
+            let (ancestor, target) = (strip_node_indices(ancestor), strip_node_indices(target));
+            ancestor.is_empty()
+                || target == ancestor
+                || (target.len() > ancestor.len()
+                    && target.as_bytes()[ancestor.len()] == b'/'
+                    && target.starts_with(&ancestor))
+        }
+        let target = "custom references#4[3]/sounds#1[1]/melee sound#2";
+        for (ancestor, expected) in [
+            ("", true),
+            ("#0", true),
+            ("custom references#4", true),
+            ("custom references#4[0]/sounds#1", true),
+            ("custom references#4[3]/sounds#1[1]/melee sound#2", true),
+            ("custom references extra#5", false),
+            ("custom references#4/sound", false),
+            ("custom references#4/sounds#1/melee sound#2/more", false),
+            ("#1/#2", false),
+        ] {
+            assert_eq!(path_is_ancestor(ancestor, target), expected, "{ancestor:?}");
+            assert_eq!(stripped(ancestor, target), expected, "{ancestor:?} (stripped)");
+        }
+    }
 
     /// A row's key reads `tag|path` as the `format!` it replaced did, and a
     /// key given back lends its buffer to the next row instead of a new one.
