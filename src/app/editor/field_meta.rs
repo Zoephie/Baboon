@@ -127,8 +127,6 @@ mod tests {
         assert_eq!(&*again.label, &*parse_field_display_meta("spread angle:degrees#how far apart").label);
     }
 
-    // Editor unit and fixture tests.
-
     #[test]
     fn field_meta_uses_foundation_marker_semantics() {
         // Foundation semantics (adopted from `TagFieldNameInfo`): `*` = read-only,

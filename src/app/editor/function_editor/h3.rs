@@ -1,5 +1,4 @@
 //! Foundation H3+ function controls and binary-backed fields.
-//! It owns function decoding, visualization, and edit construction; applying edits to documents and unrelated shader layout belong elsewhere.
 
 use super::*;
 

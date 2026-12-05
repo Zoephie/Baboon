@@ -1,5 +1,4 @@
 //! Function sampling, gradients, and graph painting.
-//! It owns function decoding, visualization, and edit construction; applying edits to documents and unrelated shader layout belong elsewhere.
 
 use super::*;
 

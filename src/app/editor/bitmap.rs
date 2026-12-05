@@ -1,5 +1,4 @@
 //! Bitmap panel, reimport paths, and preview image processing.
-//! It owns tag-editor presentation and deferred edit construction; source loading and application lifecycle coordination belong elsewhere.
 
 use super::*;
 use crate::app::ui_kit::wheel::{combo_box_with_scroll, combo_popup_just_opened, combo_scroll_next_index, viewport_wheel_zoom};
@@ -1552,18 +1551,8 @@ mod tests {
 
     /// An H3EK install, via `BLAM_TEST_H3EK` or the conventional Steam roots.
     fn h3ek_tags() -> Option<PathBuf> {
-        if let Ok(p) = std::env::var("BLAM_TEST_H3EK") {
-            let p = PathBuf::from(p);
-            return p.is_dir().then_some(p);
-        }
-        [
-            "C:/Program Files (x86)/Steam/steamapps/common/H3EK/tags",
-            "D:/SteamLibrary/steamapps/common/H3EK/tags",
-            "E:/SteamLibrary/steamapps/common/H3EK/tags",
-        ]
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_dir())
+        let tags = crate::core::test_kits::h3ek_tags();
+        tags.is_dir().then_some(tags)
     }
 
     #[test]
@@ -1669,8 +1658,6 @@ mod tests {
             "the worker decoded different pixels"
         );
     }
-
-    // Editor unit and fixture tests.
 
     #[test]
     fn bitmap_channel_filter_supports_rgb_and_alpha_views() {
