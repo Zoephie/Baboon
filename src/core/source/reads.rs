@@ -6,9 +6,10 @@
 //! textures, overlays, weapons and clips), and reloads when Baboon saves, or
 //! the folder watch sees, a file in it that has since changed.
 //!
-//! A [`ReadFiles`] can also carry open tags' unsaved edits ([`Edited`]):
-//! a read of one of those files gets the edits instead of the file, and is
-//! noted as read from that version of the document.
+//! A [`ReadFiles`] can also carry open tags ([`OpenTag`]), shared rather
+//! than copied: a read of one of those files gets the document's tag instead
+//! of parsing the file, and is noted as read from that version of the
+//! document (unsaved edits) or from the file it matches (a clean document).
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -33,19 +34,42 @@ pub(crate) enum ReadAs {
     Live,
 }
 
-/// An open document's unsaved edits, handed to background work to read in
-/// place of its file.
-pub(crate) struct Edited {
-    /// The document's content stamp when the edits were taken.
-    pub(crate) stamp: crate::core::document::ContentStamp,
-    /// `None` when the document could not be written out: the file is read,
-    /// but noted at the document's stamp all the same, so the work is not
-    /// redone (and fails the same way) until the document changes again.
-    /// Shared, as several jobs of one preview read the same file and a
-    /// render model's bytes run to megabytes. An `Arc<Vec<u8>>` rather than
-    /// an `Arc<[u8]>`: the bytes are written out as a `Vec`, which an
-    /// `Arc<[u8]>` would copy once more.
-    pub(crate) bytes: Option<Arc<Vec<u8>>>,
+/// An open document handed to background work to read in place of its
+/// file: its tag as shared by `TagDocument::share`, and what it is to the
+/// file. Shared, as several jobs of one preview read the same file and a
+/// render model runs to megabytes; and dropped with the work, as an edit
+/// while it is held copies the document's tag (see
+/// [`ReadFiles::without_tags`]).
+pub(crate) struct OpenTag {
+    /// `None` once the work it was handed to has it ([`ReadFiles::without_tags`]):
+    /// the file is still known to be taken from the document.
+    pub(crate) tag: Option<Arc<blam_tags::TagFile>>,
+    pub(crate) state: OpenTagState,
+}
+
+/// What an [`OpenTag`] holds against its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenTagState {
+    /// Unsaved edits, at the document's content stamp when they were taken.
+    /// Read whether or not they would serialize: a document that cannot be
+    /// saved is still drawn as edited.
+    Edits(crate::core::document::ContentStamp),
+    /// A clean document, which matched its file as stamped. Read in place
+    /// of the file only while the file still looks that way; noted as read
+    /// from the file, so a change on disk makes the work stale as before.
+    Clean(DiskStamp),
+}
+
+impl OpenTag {
+    /// The document's unsaved edits.
+    pub(crate) fn edits(tag: Arc<blam_tags::TagFile>, stamp: crate::core::document::ContentStamp) -> Self {
+        Self { tag: Some(tag), state: OpenTagState::Edits(stamp) }
+    }
+
+    /// A clean document that matched its file as `disk` describes it.
+    pub(crate) fn clean(tag: Arc<blam_tags::TagFile>, disk: DiskStamp) -> Self {
+        Self { tag: Some(tag), state: OpenTagState::Clean(disk) }
+    }
 }
 
 /// An open tag document as [`ReadFiles::edits_out_of_date`] compares it.
@@ -60,7 +84,7 @@ pub(crate) struct OpenDocument {
 #[derive(Clone, Default)]
 pub(crate) struct ReadFiles {
     read: Arc<Mutex<HashMap<String, ReadAs>>>,
-    edits: Arc<HashMap<String, Edited>>,
+    edits: Arc<HashMap<String, OpenTag>>,
 }
 
 thread_local! {
@@ -83,20 +107,36 @@ pub(crate) fn record_reads(files: &ReadFiles) -> Recording {
     Recording(RECORDING.with(|recording| recording.borrow_mut().replace(files.clone())))
 }
 
-/// Called by the loose tag reader for each file it opens. Returns the
-/// unsaved edits to read instead, when the recording carries them.
-pub(crate) fn note_read(path: &Path) -> Option<Arc<Vec<u8>>> {
+/// Called by the loose tag readers for each file they open. Returns the open
+/// document's tag to read instead, shared, when the recording carries one
+/// for the file: its unsaved edits, or a clean document whose file still
+/// looks as it did when the document last matched it.
+pub(crate) fn note_read(path: &Path) -> Option<Arc<blam_tags::TagFile>> {
     RECORDING.with(|recording| {
         let files = recording.borrow().as_ref().map(ReadFiles::clone)?;
         let key = file_key(path);
-        let edited = files.edits.get(&key);
+        let open = files.edits.get(&key);
+        // A clean document stands in for its file only while the file is as
+        // the document last matched it: otherwise the file is read, and the
+        // work noted as drawn from it as it is now.
+        let taken = open.and_then(|open| {
+            let tag = open.tag.as_ref()?;
+            match open.state {
+                OpenTagState::Edits(stamp) => Some((Arc::clone(tag), ReadAs::Edits(stamp))),
+                OpenTagState::Clean(disk) => {
+                    (disk.check(path) == DiskCheck::Same).then(|| (Arc::clone(tag), ReadAs::Disk(Some(disk))))
+                }
+            }
+        });
         let mut read = files.read.lock().ok()?;
         // The first read is the one the work was built from.
-        read.entry(key).or_insert_with(|| match edited {
-            Some(edited) => ReadAs::Edits(edited.stamp),
-            None => ReadAs::Disk(DiskStamp::of_file(path).ok()),
+        read.entry(key).or_insert_with(|| match (&taken, open) {
+            (Some((_, read_as)), _) => *read_as,
+            // Edits whose tag has been let go are still the document's.
+            (None, Some(OpenTag { state: OpenTagState::Edits(stamp), .. })) => ReadAs::Edits(*stamp),
+            _ => ReadAs::Disk(DiskStamp::of_file(path).ok()),
         });
-        edited.and_then(|edited| edited.bytes.clone())
+        taken.map(|(tag, _)| tag)
     })
 }
 
@@ -121,16 +161,52 @@ pub(crate) enum Changed<'a> {
 }
 
 impl ReadFiles {
-    /// A new list whose reads take `edits` (by [`file_key`]) in place of
+    /// A new list whose reads take `open` (by [`file_key`]) in place of
     /// their files.
-    pub(crate) fn with_edits(edits: HashMap<String, Edited>) -> Self {
-        Self { read: Arc::default(), edits: Arc::new(edits) }
+    pub(crate) fn with_edits(open: HashMap<String, OpenTag>) -> Self {
+        Self { read: Arc::default(), edits: Arc::new(open) }
+    }
+
+    /// The same list, noting reads in the same place, but holding none of
+    /// the open documents' tags: what a Model Preview keeps once it has
+    /// handed the full list to its load, so a document edited later is not
+    /// copied for a version nothing will read again, nor kept alive. The
+    /// files and how they stand stay known, for [`Self::with_tags_from`] to
+    /// hand later work the documents as they are then.
+    pub(crate) fn without_tags(&self) -> Self {
+        let edits = self
+            .edits
+            .iter()
+            .map(|(file, open)| (file.clone(), OpenTag { tag: None, state: open.state }))
+            .collect();
+        Self { read: Arc::clone(&self.read), edits: Arc::new(edits) }
+    }
+
+    /// The same list, noting reads in the same place, with the files it takes
+    /// from open documents taken from `current` (by [`file_key`]) as they
+    /// stand now: later work of a preview (overlays, weapons, clips, a
+    /// Material Editor resolve) reads what the editor holds, as its own
+    /// document is read anew for each job. A file whose document has closed
+    /// is read from disk.
+    /// `current` is asked for each file with how the list took it.
+    pub(crate) fn with_tags_from(&self, mut current: impl FnMut(&str, OpenTagState) -> Option<OpenTag>) -> Self {
+        let edits = self
+            .edits
+            .iter()
+            .filter_map(|(file, open)| Some((file.clone(), current(file, open.state)?)))
+            .collect();
+        Self { read: Arc::clone(&self.read), edits: Arc::new(edits) }
     }
 
     /// The files whose reads take unsaved edits, by [`file_key`].
     #[cfg(test)]
     pub(crate) fn edited_files(&self) -> Vec<String> {
-        let mut files: Vec<String> = self.edits.keys().cloned().collect();
+        let mut files: Vec<String> = self
+            .edits
+            .iter()
+            .filter(|(_, open)| matches!(open.state, OpenTagState::Edits(_)))
+            .map(|(file, _)| file.clone())
+            .collect();
         files.sort();
         files
     }
@@ -308,13 +384,12 @@ mod tests {
         let (shader, bitmap) = (dir.join("rock.shader"), dir.join("rock.bitmap"));
         std::fs::write(&shader, b"saved").unwrap();
         std::fs::write(&bitmap, b"bitmap").unwrap();
-        let edits = HashMap::from([(file_key(&shader), Edited { stamp: crate::core::document::ContentStamp { document: 7, revision: 3 }, bytes: Some(b"edited".to_vec().into()) })]);
+        let edits = HashMap::from([(file_key(&shader), OpenTag::edits(test_tag(), crate::core::document::ContentStamp { document: 7, revision: 3 }))]);
         let files = ReadFiles::with_edits(edits);
         let _recording = record_reads(&files);
         let first = note_read(&shader).unwrap();
-        assert_eq!(&*first, &b"edited"[..]);
         assert!(Arc::ptr_eq(&first, &note_read(&shader).unwrap()), "every read shares the edits, uncopied");
-        assert_eq!(note_read(&bitmap), None, "no edits: the file is read");
+        assert!(note_read(&bitmap).is_none(), "no edits: the file is read");
         assert_eq!(files.read_as(&shader), Some(ReadAs::Edits(crate::core::document::ContentStamp { document: 7, revision: 3 })));
         assert!(matches!(files.read_as(&bitmap), Some(ReadAs::Disk(Some(_)))));
         std::fs::write(&shader, b"saved again elsewhere").unwrap();
@@ -329,7 +404,7 @@ mod tests {
         for path in [&shader, &bitmap, &own] {
             std::fs::write(path, b"tag").unwrap();
         }
-        let edits = HashMap::from([(file_key(&shader), Edited { stamp: crate::core::document::ContentStamp { document: 7, revision: 3 }, bytes: Some(b"edited".to_vec().into()) })]);
+        let edits = HashMap::from([(file_key(&shader), OpenTag::edits(test_tag(), crate::core::document::ContentStamp { document: 7, revision: 3 }))]);
         let files = ReadFiles::with_edits(edits);
         {
             let _recording = record_reads(&files);
@@ -392,19 +467,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Edits that could not be written out are read from the file, but noted
-    /// at the document's stamp, so the work is not redone until it changes.
+    /// Edits whose tag the list no longer holds ([`ReadFiles::without_tags`])
+    /// are read from the file, but noted at the document's stamp, so the work
+    /// is not redone until it changes.
     #[test]
-    fn unwritable_edits_read_the_file_but_note_the_document() {
+    fn edits_let_go_read_the_file_but_note_the_document() {
         let dir = temp("unwritable");
         let shader = dir.join("rock.shader");
         std::fs::write(&shader, b"saved").unwrap();
-        let files = ReadFiles::with_edits(HashMap::from([(file_key(&shader), Edited { stamp: crate::core::document::ContentStamp { document: 7, revision: 3 }, bytes: None })]));
+        let held = ReadFiles::with_edits(HashMap::from([(file_key(&shader), OpenTag::edits(test_tag(), crate::core::document::ContentStamp { document: 7, revision: 3 }))]));
+        let files = held.without_tags();
+        drop(held);
         let _recording = record_reads(&files);
-        assert_eq!(note_read(&shader), None, "the file is read");
+        assert!(note_read(&shader).is_none(), "the file is read");
         assert_eq!(files.read_as(&shader), Some(ReadAs::Edits(crate::core::document::ContentStamp { document: 7, revision: 3 })));
         let open = HashMap::from([(file_key(&shader), OpenDocument { stamp: crate::core::document::ContentStamp { document: 7, revision: 3 }, dirty: true })]);
         assert_eq!(files.edits_out_of_date(&open, None), None, "as drawn: nothing to load again");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A clean open document stands in for its file while the file is as the
+    /// document matched it, noted as read from the file; once the file
+    /// changes, the file is read.
+    #[test]
+    fn a_clean_document_stands_in_for_its_file_until_the_file_changes() {
+        let dir = temp("clean");
+        let shader = dir.join("rock.shader");
+        std::fs::write(&shader, b"saved").unwrap();
+        let disk = DiskStamp::of_written(&shader).unwrap();
+        let tag = test_tag();
+        let files = ReadFiles::with_edits(HashMap::from([(file_key(&shader), OpenTag::clean(Arc::clone(&tag), disk))]));
+        {
+            let _recording = record_reads(&files);
+            assert!(Arc::ptr_eq(&note_read(&shader).expect("the document is read"), &tag), "shared, uncopied");
+        }
+        assert_eq!(files.read_as(&shader), Some(ReadAs::Disk(Some(disk))), "noted as read from the file it matched");
+        std::fs::write(&shader, b"changed outside Baboon").unwrap();
+        let files = ReadFiles::with_edits(HashMap::from([(file_key(&shader), OpenTag::clean(tag, disk))]));
+        let _recording = record_reads(&files);
+        assert!(note_read(&shader).is_none(), "the changed file is read");
+        assert!(matches!(files.read_as(&shader), Some(ReadAs::Disk(Some(stamp))) if stamp != disk));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Later work takes the documents as they stand now, for the same files.
+    #[test]
+    fn later_work_takes_the_documents_as_they_are_now() {
+        let shader = std::path::Path::new("rock.shader");
+        let stamp = crate::core::document::ContentStamp { document: 7, revision: 3 };
+        let files = ReadFiles::with_edits(HashMap::from([(file_key(shader), OpenTag::edits(test_tag(), stamp))])).without_tags();
+        let now = test_tag();
+        let later = files.with_tags_from(|file, _| {
+            (file == file_key(shader)).then(|| OpenTag::edits(Arc::clone(&now), crate::core::document::ContentStamp { document: 7, revision: 4 }))
+        });
+        assert!(Arc::ptr_eq(later.edits[&file_key(shader)].tag.as_ref().unwrap(), &now));
+        assert!(Arc::ptr_eq(&later.read, &files.read), "noted in the same list");
+        assert!(files.with_tags_from(|_, _| None).edits.is_empty(), "a closed document's file is read from disk");
+    }
+
+    fn test_tag() -> Arc<blam_tags::TagFile> {
+        Arc::new(
+            blam_tags::TagFile::new(crate::core::bundled::locate_definitions_root().join("halo3_mcc/sound_mix.json"))
+                .unwrap(),
+        )
     }
 }

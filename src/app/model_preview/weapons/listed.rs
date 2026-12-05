@@ -3,7 +3,7 @@
 
 use super::Equippable;
 use crate::app::model_preview::ce::weapons::{CeEquippable, list_ce_weapons};
-use crate::app::model_preview::load::{TagReader, read_opened_tag};
+use crate::app::model_preview::load::{OpenedTag, TagReader, read_opened_tag};
 use crate::core::game::GameId;
 use crate::core::source::{TagEntry, TagSource};
 
@@ -16,14 +16,14 @@ pub(crate) enum ListedWeapons {
 }
 
 /// The weapons the unit `entry` names can hold, read as the panel opened it
-/// (`edits` its unsaved ones). A unit that will not read holds none.
+/// (`opened` its document). A unit that will not read holds none.
 pub(in crate::app::model_preview) fn list_weapons(
     source: &TagSource,
     entry: &TagEntry,
-    edits: Option<Result<Vec<u8>, String>>,
+    opened: Option<OpenedTag>,
 ) -> ListedWeapons {
     let reader = TagReader::new(source);
-    let unit = read_opened_tag(source, entry, edits).ok();
+    let unit = read_opened_tag(source, entry, opened).ok();
     if source.game() == Some(GameId::HaloCe) {
         let listed = unit.map(|unit| list_ce_weapons(&reader, &unit));
         ListedWeapons::HaloCe(listed.unwrap_or_default())

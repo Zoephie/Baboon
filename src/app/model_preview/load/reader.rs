@@ -175,9 +175,7 @@ impl TagReader {
         }
         // Every error the loader makes is one message with no cause behind
         // it, so its text is all there is to keep.
-        let read = load_referenced_tag_from_source(&self.source, reference, extension, group)
-            .map(Arc::new)
-            .map_err(|error| error.to_string());
+        let read = self.read_tag(reference, extension, group).map_err(|error| error.to_string());
         self.read.borrow_mut().insert(key, read.clone());
         read.map_err(|message| anyhow::anyhow!(message))
     }
@@ -197,9 +195,20 @@ impl TagReader {
         if let Some(read) = self.read.borrow().get(&key) {
             return read.clone().map_err(|message| anyhow::anyhow!(message));
         }
-        load_referenced_tag_from_source(&self.source, reference, extension, group)
-            .map(Arc::new)
+        self.read_tag(reference, extension, group)
             .map_err(|error| anyhow::anyhow!(error.to_string()))
+    }
+
+    /// `reference`'s tag, read afresh: an open document the load was handed
+    /// (its unsaved edits, or a clean document matching its file) shared as
+    /// it is, else the file read and parsed.
+    fn read_tag(&self, reference: &str, extension: &str, group: [u8; 4]) -> anyhow::Result<Arc<TagFile>> {
+        if let TagSource::LooseFolder { root, .. } = &self.source
+            && let Some(open) = crate::core::source::reads::note_read(&crate::core::tag_path::resolve_tag_path(root, reference, extension))
+        {
+            return Ok(open);
+        }
+        load_referenced_tag_from_source(&self.source, reference, extension, group).map(Arc::new)
     }
 }
 

@@ -1161,9 +1161,11 @@ fn read_loose_tag(
     game: Option<GameId>,
     definitions_root: &Path,
 ) -> Result<TagFile> {
-    // Work drawing from open tags' unsaved edits reads those instead.
+    // Work drawing from open tags reads the document instead: a copy of it,
+    // as this read hands out its own tag (a reader that can share it asks
+    // `reads::note_read` itself).
     match super::reads::note_read(path) {
-        Some(edits) => parse_loose_tag(&edits, entry, game, definitions_root),
+        Some(open) => Ok(TagFile::clone(&open)),
         None => parse_loose_tag(&std::fs::read(path)?, entry, game, definitions_root),
     }
 }

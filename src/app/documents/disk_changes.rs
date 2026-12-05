@@ -805,14 +805,13 @@ mod tests {
     /// when they are saved (the file then holds what it drew).
     #[test]
     fn discarding_edits_a_preview_shows_reloads_it_from_the_file() {
-        use crate::core::source::reads::{Edited, ReadFiles, file_key, record_reads};
+        use crate::core::source::reads::{OpenTag, ReadFiles, file_key, record_reads};
         let (fixture, mut app, key, shader) = previewed_rock("preview-unsaved-discard");
         let rock = fixture.open(&mut app, "objects/rock/shaders/rock.shader");
         app.model.kits[0].parsed_tags.get_mut(&rock).unwrap().dirty.touch();
         // Drawn from the shader's edits, as a load with the option on reads it.
-        let stamp = app.model.kits[0].parsed_tags[&rock].content_stamp();
-        let bytes = std::fs::read(&shader).unwrap();
-        let reads = ReadFiles::with_edits(HashMap::from([(file_key(&shader), Edited { stamp, bytes: Some(bytes.into()) })]));
+        let (tag, stamp) = app.model.kits[0].parsed_tags[&rock].share();
+        let reads = ReadFiles::with_edits(HashMap::from([(file_key(&shader), OpenTag::edits(tag, stamp))]));
         {
             let _recording = record_reads(&reads);
             let source = app.model.kits[0].source.as_ref().unwrap().source.clone();
@@ -830,8 +829,8 @@ mod tests {
         assert!(!preview(&app, &key).reads_changed, "saved: the file holds what it drew");
 
         app.model.kits[0].parsed_tags.get_mut(&rock).unwrap().dirty.touch();
-        let stamp = app.model.kits[0].parsed_tags[&rock].content_stamp();
-        let reads = ReadFiles::with_edits(HashMap::from([(file_key(&shader), Edited { stamp, bytes: Some(Vec::new().into()) })]));
+        let (tag, stamp) = app.model.kits[0].parsed_tags[&rock].share();
+        let reads = ReadFiles::with_edits(HashMap::from([(file_key(&shader), OpenTag::edits(tag, stamp))]));
         {
             let _recording = record_reads(&reads);
             crate::core::source::reads::note_read(&shader);
