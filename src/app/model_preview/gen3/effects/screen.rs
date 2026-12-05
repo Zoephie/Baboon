@@ -312,7 +312,8 @@ struct Gen3ScreenDefinition {
     /// Its tag was last saved before `object falloff` existed.
     predates_object_falloff: bool,
     /// ODST's `shader effect`, with its `render layer` and `sort order`.
-    shader: Option<(String, ScreenLayer, i32)>,
+    /// The path is shared with each frame's [`Gen3ScreenShader`].
+    shader: Option<(Arc<str>, ScreenLayer, i32)>,
 }
 
 /// `render layer`: where `render_screen_shaders` draws a `shader_screen`.
@@ -342,7 +343,7 @@ impl ScreenLayer {
 /// A `shader_screen` to draw this frame, at this much of its effect.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Gen3ScreenShader {
-    pub(crate) path: String,
+    pub(crate) path: Arc<str>,
     pub(crate) alpha: f32,
     layer: ScreenLayer,
     order: i32,
@@ -469,7 +470,7 @@ fn shows_to_no_unit(flagged: impl Fn(&[&str]) -> bool) -> bool {
 fn read_screen_shader(
     reader: &TagReader,
     element: TagStruct<'_>,
-) -> Option<(String, ScreenLayer, i32)> {
+) -> Option<(Arc<str>, ScreenLayer, i32)> {
     let path = element
         .read_tag_ref_path("shader effect")
         .filter(|path| !path.is_empty())?;
@@ -477,7 +478,7 @@ fn read_screen_shader(
     let root = tag.root();
     let layer = ScreenLayer::read(root);
     let order = i32::try_from(root.read_int_any("sort order").unwrap_or(0)).unwrap_or(0);
-    Some((path, layer, order))
+    Some((path.into(), layer, order))
 }
 
 fn read_definition(
@@ -690,7 +691,7 @@ pub(in crate::app::model_preview) fn add_screen_shader_materials(preview: &mut R
         .screen_effects
         .iter()
         .flat_map(|effect| effect.definitions.iter())
-        .filter_map(|definition| definition.shader.as_ref().map(|(path, ..)| path.clone()))
+        .filter_map(|definition| definition.shader.as_ref().map(|(path, ..)| path.to_string()))
         .collect();
     for shader_path in wanted {
         let present = |material: &RenderModelPreviewMaterial| {
@@ -749,7 +750,7 @@ pub(crate) fn gen3_screen_settings<'a>(
                     settings.accumulate(&definition.settings, falloff, to_effect);
                     if let Some((path, layer, order)) = &definition.shader {
                         let shader = Gen3ScreenShader {
-                            path: path.clone(),
+                            path: Arc::clone(path),
                             alpha: falloff,
                             layer: *layer,
                             order: *order,
@@ -879,7 +880,7 @@ mod tests {
     #[test]
     fn screen_shaders_sort_by_layer_then_order_and_stop_at_the_limit() {
         let shader = |name: &str, layer, order| Gen3ScreenShader {
-            path: name.to_owned(),
+            path: name.into(),
             alpha: 1.0,
             layer,
             order,
@@ -889,7 +890,7 @@ mod tests {
         insert_shader(&mut shaders, shader("b", ScreenLayer::PreUi, 5));
         insert_shader(&mut shaders, shader("a", ScreenLayer::PreUi, 2));
         insert_shader(&mut shaders, shader("c", ScreenLayer::PreUi, 5));
-        let names: Vec<_> = shaders.iter().map(|shader| shader.path.as_str()).collect();
+        let names: Vec<_> = shaders.iter().map(|shader| &*shader.path).collect();
         assert_eq!(
             names,
             ["a", "c", "b", "post"],
@@ -1046,7 +1047,7 @@ mod tests {
                 .expect(path);
             assert_eq!(ScreenLayer::read(tag.root()), layer, "{path}");
             let shader = Gen3ScreenShader {
-                path: path.to_owned(),
+                path: (*path).into(),
                 alpha: 1.0,
                 layer,
                 order: 0,

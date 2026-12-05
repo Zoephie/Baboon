@@ -190,7 +190,7 @@ impl Gen3State {
             for shader in shaders.iter().filter(|shader| shader.at_frame_end()) {
                 let screen = u32::from_be_bytes(*b"rmss");
                 let found = frame.preview.materials.iter().position(|material| {
-                    material.shader_group == screen && material.shader_path == shader.path
+                    material.shader_group == screen && material.shader_path == *shader.path
                 });
                 let textures = frame.textures.as_ref();
                 let material = found.and_then(|at| {
