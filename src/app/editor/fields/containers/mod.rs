@@ -611,17 +611,10 @@ pub(in crate::app) fn draw_field(
             return;
         }
         TagFieldType::Explanation => {
-            // Note: shipped tags strip explanation fields from their layout, so
-            // this rarely fires — explanations are normally injected from the
-            // definition docs in `draw_fields_with_docs`.
-            draw_foundation_explanation_row(
-                ui,
-                field.name(),
-                field.explanation(),
-                depth,
-                field_path,
-                edit.resolve_open(field_path, true),
-            );
+            // Explanation fields are UI-only: they live in the definitions and
+            // tag files don't store them, so a tag's own layout never yields one
+            // here. They are drawn from the definitions, at their authored
+            // positions, by `draw_injected_explanation_row`.
             return;
         }
         _ => {}
