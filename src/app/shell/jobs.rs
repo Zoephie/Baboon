@@ -148,7 +148,9 @@ impl Baboon {
                     written,
                     result,
                 } => self.handle_chimp_sources_overwritten(
-                    kit, leases, containers, touched, &written, result, ctx,
+                    kit,
+                    crate::app::chimp::ChimpSourcesOverwrite { leases, containers, touched, written, result },
+                    ctx,
                 ),
                 WorkerMessage::TagCompareGit { request, update } => {
                     self.handle_tag_compare_git(request, update)

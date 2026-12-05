@@ -534,17 +534,13 @@ impl Baboon {
     }
 
     /// Applies `WorkerMessage::ChimpSourcesOverwritten`.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::app) fn handle_chimp_sources_overwritten(
         &mut self,
         kit: KitId,
-        leases: Vec<ContainerLeaseId>,
-        containers: usize,
-        touched: bool,
-        written: &[ChimpWritten],
-        result: Result<(), String>,
+        overwrite: ChimpSourcesOverwrite,
         ctx: &egui::Context,
     ) -> bool {
+        let ChimpSourcesOverwrite { leases, containers, touched, written, result } = overwrite;
         // Released before anything else can return: a lease that outlived its
         // write would refuse every later write to these containers. Releasing
         // a touched one remounts every Chimp workspace covering it, this one
@@ -565,7 +561,7 @@ impl Baboon {
             (Err(error), _) => self.model.error(error),
             (Ok(()), None) => {}
             (Ok(()), Some(kit_index)) => {
-                let status = match self.settle_chimp_written(kit_index, written, true) {
+                let status = match self.settle_chimp_written(kit_index, &written, true) {
                     Ok(()) => Status::info(format!(
                         "Overwrote {} modified Unreal package(s) across {containers} source \
                          container(s)",
@@ -582,6 +578,17 @@ impl Baboon {
         self.finish_chimp_write(kit, saved, ctx);
         false
     }
+}
+
+/// What a [`WorkerMessage::ChimpSourcesOverwritten`] reports: the write
+/// leases to give back, how many source containers the write covered,
+/// whether any was changed, the packages written, and how it ended.
+pub(in crate::app) struct ChimpSourcesOverwrite {
+    pub(in crate::app) leases: Vec<ContainerLeaseId>,
+    pub(in crate::app) containers: usize,
+    pub(in crate::app) touched: bool,
+    pub(in crate::app) written: Vec<ChimpWritten>,
+    pub(in crate::app) result: Result<(), String>,
 }
 
 fn chimp_mod_stem(name: &str) -> String {
@@ -1336,11 +1343,13 @@ mod tests {
         app.chimp.chimp_writes.insert(kit, None);
         app.handle_chimp_sources_overwritten(
             kit,
-            vec![id],
-            1,
-            false,
-            &Vec::new(),
-            Err("could not overwrite".to_owned()),
+            ChimpSourcesOverwrite {
+                leases: vec![id],
+                containers: 1,
+                touched: false,
+                written: Vec::new(),
+                result: Err("could not overwrite".to_owned()),
+            },
             &egui::Context::default(),
         );
         assert_eq!(app.model.status, "could not overwrite");
