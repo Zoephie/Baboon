@@ -268,7 +268,6 @@ pub(in crate::app) fn draw_tag_compat_body_for_tests(ui: &mut Ui, state: &mut Ta
 }
 
 /// One side of a field row: its name, with the type underneath when the two
-/// sides disagree about it.
 /// sides disagree about it. The generator stores both types on every row, so
 /// showing them unconditionally would repeat an unchanged type on each side.
 pub(super) fn field_cell(name: Option<&str>, type_name: Option<&str>, other_type: Option<&str>) -> RichText {
