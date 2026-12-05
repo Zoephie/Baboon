@@ -266,43 +266,6 @@ mod tests {
         }
     }
 
-    /// Import Scripts is one undo step: undoing it gives back the tag as it
-    /// was, old source files and all. It was applied with only the dirty
-    /// mark, so it could not be undone.
-    #[test]
-    fn importing_scripts_is_one_undo_step_back_to_the_old_source() {
-        const KEY: &str = "file:levels\\a10\\a10.scenario";
-        let old = scratch("undo-old", &[("old.hsc", b"(script old)".as_slice())]);
-        let new = scratch("undo-new", &[("new.hsc", b"(script new)".as_slice())]);
-        let mut tag = TagFile::new(test_definition_path("haloce_evolved/scenario.json")).unwrap();
-        replace_scenario_scripts(&mut tag, &old).expect("the old source goes in");
-        let group_tag = tag.group().tag;
-        let mut app = crate::app::Baboon::for_test();
-        app.model.kits[0].parsed_tags.insert(KEY.to_owned(), crate::core::document::TagDocument::clean(tag));
-
-        app.import_scenario_scripts_from(0, KEY, &new);
-
-        let doc = &app.model.kits[0].parsed_tags[KEY];
-        assert_eq!(read_source_files(&doc.tag).unwrap()[0].0, "new");
-        assert!(doc.dirty.is_set());
-        assert_eq!(doc.journal.stacks().0.len(), 1, "one step");
-        let before = doc.journal.peek_undo().expect("the import can be undone");
-        let restored = crate::core::source::read_tag_from_bytes(before, None, None, group_tag).unwrap();
-        assert_eq!(
-            read_source_files(&restored).unwrap(),
-            [("old".to_owned(), b"(script old)\0".to_vec())],
-            "undo gives back the old source"
-        );
-
-        // A folder with nothing to import changes nothing and records nothing.
-        let empty = scratch("undo-empty", &[]);
-        app.import_scenario_scripts_from(0, KEY, &empty);
-        assert_eq!(app.model.kits[0].parsed_tags[KEY].journal.stacks().0.len(), 1);
-        for dir in [old, new, empty] {
-            let _ = fs::remove_dir_all(dir);
-        }
-    }
-
     /// A `.hsc` that already carries a terminator must not get a second one.
     #[test]
     fn import_does_not_double_the_terminator() {

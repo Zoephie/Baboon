@@ -666,34 +666,19 @@ impl Baboon {
             }
         }
 
-        self.import_scenario_scripts_from(self.model.active, key, &folder);
-    }
-
-    /// The import itself, into the open document `key` of kit `kit`: an undo
-    /// step of its own, recorded from the tag's bytes taken before it.
-    pub(in crate::app) fn import_scenario_scripts_from(&mut self, kit: usize, key: &str, folder: &Path) {
-        let Some(document) = self.model.kits[kit].parsed_tags.get_mut(key) else {
+        let Some(document) = self.model.kits[self.model.active].parsed_tags.get_mut(key) else {
             self.model.warning("Load the tag before importing scripts");
             return;
         };
-        let before = document.tag.write_to_bytes().ok();
-        match replace_scenario_scripts(&mut document.tag, folder) {
+        match replace_scenario_scripts(&mut document.tag, &folder) {
             Ok(message) => {
-                let undoable = document.journal.record_step(before, "Import Scripts");
                 document.dirty.touch();
-                self.kit_and_view(kit).open_tag_pane(key);
-                self.model.kits[kit].selected_key = Some(key.to_owned());
-                if undoable {
-                    self.model.info(format!("{message} (unsaved)"));
-                } else {
-                    self.model.info(format!(
-                        "{message} (unsaved). This import cannot be undone: the tag could not be saved for its undo step."
-                    ));
-                }
+                self.kit_and_view(self.model.active).open_tag_pane(key);
+                self.model.kits[self.model.active].selected_key = Some(key.to_owned());
+                self.model.info(format!("{message} (unsaved)"));
             }
             // A failed read leaves the block untouched — `replace_scenario_scripts`
-            // reads the whole folder before it clears anything, and puts the old
-            // elements back if a value is refused — so no step is recorded.
+            // reads the whole folder before it clears anything.
             Err(error) => self.model.error(format!("Could not import scripts: {error:#}")),
         }
     }
