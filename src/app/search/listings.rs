@@ -331,18 +331,9 @@ mod tests {
     fn source(source: TagSource, entries: Vec<TagEntry>) -> LoadedSourceData {
         LoadedSourceData {
             label: "test".to_owned(),
-            source,
-            names: TagNameIndex::default(),
-            game: None,
             entries: entries.into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(source, Vec::new())
         }
     }
 

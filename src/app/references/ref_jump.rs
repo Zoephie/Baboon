@@ -497,18 +497,10 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder { root: root.clone(), game: None, definitions_root: PathBuf::new() },
             names: names.clone(),
-            game: None,
-            entries: Vec::new().into(),
-            all_entries: Vec::new().into(),
             tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
-            group_tree: TagTree::default(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder { root: root.clone(), game: None, definitions_root: PathBuf::new() }, Vec::new())
         });
 
         let key = app

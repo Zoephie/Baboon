@@ -289,20 +289,10 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::SingleFile {
-                path: PathBuf::from("a.model"),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(TagSource::SingleFile {
+                path: PathBuf::from("a.model"),
+            }, Vec::new())
         });
         let stamp = app.model.kit_stamp();
 
@@ -318,20 +308,10 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::SingleFile {
-                path: PathBuf::from("a.model"),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(TagSource::SingleFile {
+                path: PathBuf::from("a.model"),
+            }, Vec::new())
         });
         let stale = app.model.kit_stamp();
         app.model.kits[0].generation += 1;
@@ -353,20 +333,10 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::SingleFile {
-                path: PathBuf::from("a.model"),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(TagSource::SingleFile {
+                path: PathBuf::from("a.model"),
+            }, Vec::new())
         });
         let stamp = app.model.kit_stamp();
         let jobs = &mut app.model.kits[0].index_jobs;
