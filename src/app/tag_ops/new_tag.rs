@@ -1659,7 +1659,7 @@ mod tests {
         // The engine strips explanation fields + cleans field names when building
         // a layout from JSON, so a freshly-created tag's embedded blay matches
         // shipped tags — no `#help`/`:units` text, no explanation bodies.
-        let tag = TagFile::new("definitions/haloreach_mcc/sound_classes.json").unwrap();
+        let tag = TagFile::new(crate::core::test_kits::test_definition_path("haloreach_mcc/sound_classes.json")).unwrap();
         let bytes = tag.write_to_bytes().unwrap();
         let contains = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
         assert!(

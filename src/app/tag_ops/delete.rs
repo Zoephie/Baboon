@@ -1025,9 +1025,7 @@ mod tests {
     /// itself changes, and not otherwise.
     #[test]
     fn the_provenance_stamp_moves_with_each_file_provenance_reads() {
-        let dir = std::env::temp_dir().join(format!("baboon-provenance-stamp-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::core::test_kits::unique_temp_dir("provenance-stamp");
         let utoc = dir.join("pakchunk240-WinGDK.utoc");
         std::fs::write(&utoc, b"toc").unwrap();
         let stamp = || container_provenance_stamp([utoc.as_path()]).expect("stampable");
