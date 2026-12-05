@@ -4,7 +4,7 @@ use crate::app::model_preview::common::marker::markers_named;
 use crate::app::model_preview::common::attached::attachment_refs;
 use super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::flares::{H2Flare, H2FlareAt, H2FlareEffect, read_h2_flare};
-use super::light::{H2GelLight, H2Light, H2PointLight, read_h2_light};
+use super::light::{H2GelLight, H2Light, H2PointLight, ReadLight, read_h2_light};
 use super::{
     FunctionValues, H2EffectLight, H2EffectPart, MarkerFrame, elements, for_each_attached_part,
     function_slot_of, object_input, part_markers, tag_function_at,
@@ -93,7 +93,13 @@ fn place_h2_light(
     at: H2LightPlace,
     found: &mut H2LightsFound,
 ) {
-    let Some((light, lights_model, frustum, flare)) = read_h2_light(reader, path) else {
+    let Some(ReadLight {
+        light,
+        lights_model,
+        frustum,
+        flare,
+    }) = read_h2_light(reader, path)
+    else {
         return;
     };
     let (place, node) = (at.place, at.node);
