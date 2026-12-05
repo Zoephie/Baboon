@@ -201,78 +201,7 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx) -> bool {
                         .monospace(),
                 );
                 ui.add_space(6.0);
-                if state.operation == TagNameOperation::Duplicate {
-                    ui.label(
-                        RichText::new("Destination leaf (parent and extension are fixed)")
-                            .color(subtle_dark())
-                            .small(),
-                    );
-                    ui.horizontal(|ui| {
-                        let parent = if state.fixed_parent.is_empty() {
-                            format!("(root){}", tag_path::SEPARATOR)
-                        } else {
-                            format!("{}{}", state.fixed_parent, tag_path::SEPARATOR)
-                        };
-                        ui.label(RichText::new(parent).color(subtle_dark()).monospace());
-                        let response = ui.add(
-                            crate::app::ui_kit::singleline_text_edit(&mut state.new_path_input)
-                                .id(egui::Id::unique("duplicate_tag_name"))
-                                .desired_width(330.0)
-                                .font(egui::TextStyle::Monospace),
-                        );
-                        if state.focus_input {
-                            response.request_focus();
-                            if let Some(mut text_state) =
-                                egui::TextEdit::load_state(ctx, response.id)
-                            {
-                                text_state.cursor.set_char_range(Some(
-                                    egui::text::CCursorRange::two(
-                                        egui::text::CCursor::new(0),
-                                        egui::text::CCursor::new(
-                                            state.new_path_input.chars().count(),
-                                        ),
-                                    ),
-                                ));
-                                text_state.store(ctx, response.id);
-                            }
-                            state.focus_input = false;
-                        }
-                        ui.label(
-                            RichText::new(format!(".{}", state.extension)).color(subtle_dark()),
-                        );
-                    });
-                } else {
-                    ui.label(
-                        RichText::new(if state.whole_path_editable {
-                            "New path (folders allowed; extension is fixed)"
-                        } else {
-                            "New name (extension is fixed)"
-                        })
-                        .color(subtle_dark())
-                        .small(),
-                    );
-                    ui.horizontal(|ui| {
-                        // A whole path lists the kit's folders as it is
-                        // typed; a name alone has none to list.
-                        let completion = state
-                            .whole_path_editable
-                            .then(|| folder_completion(cx.model, state.kit))
-                            .flatten();
-                        let before = state.new_path_input.clone();
-                        add_completing(
-                            ui,
-                            crate::app::ui_kit::singleline_text_edit(&mut state.new_path_input)
-                                .desired_width(430.0)
-                                .font(egui::TextStyle::Monospace),
-                            egui::Id::unique("rename_tag_path"),
-                            completion.as_ref(),
-                            &before,
-                        );
-                        ui.label(
-                            RichText::new(format!(".{}", state.extension)).color(subtle_dark()),
-                        );
-                    });
-                }
+                destination_input(ui, cx, state);
                 let name_error = if state.operation == TagNameOperation::Rename
                     && !state.whole_path_editable
                     && !state.new_path_input.trim().is_empty()
@@ -464,6 +393,84 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx) -> bool {
         cx.send(TagOpsCommand::Rename);
     }
     open && !cancel
+}
+
+/// The destination field: a leaf beside a fixed parent for Duplicate, a whole
+/// path (with folder completion) or a name for the others.
+fn destination_input(ui: &mut Ui, cx: &Ctx, state: &mut RenameTagState) {
+    let ctx = cx.egui;
+    if state.operation == TagNameOperation::Duplicate {
+        ui.label(
+            RichText::new("Destination leaf (parent and extension are fixed)")
+                .color(subtle_dark())
+                .small(),
+        );
+        ui.horizontal(|ui| {
+            let parent = if state.fixed_parent.is_empty() {
+                format!("(root){}", tag_path::SEPARATOR)
+            } else {
+                format!("{}{}", state.fixed_parent, tag_path::SEPARATOR)
+            };
+            ui.label(RichText::new(parent).color(subtle_dark()).monospace());
+            let response = ui.add(
+                crate::app::ui_kit::singleline_text_edit(&mut state.new_path_input)
+                    .id(egui::Id::unique("duplicate_tag_name"))
+                    .desired_width(330.0)
+                    .font(egui::TextStyle::Monospace),
+            );
+            if state.focus_input {
+                response.request_focus();
+                if let Some(mut text_state) =
+                    egui::TextEdit::load_state(ctx, response.id)
+                {
+                    text_state.cursor.set_char_range(Some(
+                        egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(
+                                state.new_path_input.chars().count(),
+                            ),
+                        ),
+                    ));
+                    text_state.store(ctx, response.id);
+                }
+                state.focus_input = false;
+            }
+            ui.label(
+                RichText::new(format!(".{}", state.extension)).color(subtle_dark()),
+            );
+        });
+    } else {
+        ui.label(
+            RichText::new(if state.whole_path_editable {
+                "New path (folders allowed; extension is fixed)"
+            } else {
+                "New name (extension is fixed)"
+            })
+            .color(subtle_dark())
+            .small(),
+        );
+        ui.horizontal(|ui| {
+            // A whole path lists the kit's folders as it is
+            // typed; a name alone has none to list.
+            let completion = state
+                .whole_path_editable
+                .then(|| folder_completion(cx.model, state.kit))
+                .flatten();
+            let before = state.new_path_input.clone();
+            add_completing(
+                ui,
+                crate::app::ui_kit::singleline_text_edit(&mut state.new_path_input)
+                    .desired_width(430.0)
+                    .font(egui::TextStyle::Monospace),
+                egui::Id::unique("rename_tag_path"),
+                completion.as_ref(),
+                &before,
+            );
+            ui.label(
+                RichText::new(format!(".{}", state.extension)).color(subtle_dark()),
+            );
+        });
+    }
 }
 
 #[cfg(test)]
