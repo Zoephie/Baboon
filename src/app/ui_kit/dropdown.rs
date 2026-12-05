@@ -509,7 +509,7 @@ mod tests {
                             }
                         };
                     let response = if tag_field {
-                        ui.horizontal(|ui| crate::app::editor::fields::combo_box_with_scroll(ui, combo, contents).0).inner
+                        ui.horizontal(|ui| super::wheel::combo_box_with_scroll(ui, combo, contents).0).inner
                     } else {
                         combo.show_ui(ui, contents)
                     };
@@ -606,7 +606,7 @@ mod tests {
                 padding = ui.spacing().button_padding.x;
                 let combo = ValueComboBox::from_id_salt("padded_trigger").width(180.0).selected_text("constant");
                 rect = if tag_field {
-                    ui.horizontal(|ui| crate::app::editor::fields::combo_box_with_scroll(ui, combo, |_| {}).0.response.rect).inner
+                    ui.horizontal(|ui| super::wheel::combo_box_with_scroll(ui, combo, |_| {}).0.response.rect).inner
                 } else { combo.show_ui(ui, |_| {}).response.rect };
             });
             let text_x = output.shapes.iter().find_map(|shape| match &shape.shape {
