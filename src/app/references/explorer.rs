@@ -3,7 +3,7 @@
 
 use super::*;
 
-use crate::app::ui_kit::review_rows::{draw_links_box, draw_tag_band, padded_body};
+use crate::app::ui_kit::review_rows::{BoxedList, draw_links_box, draw_tag_band, padded_body};
 
 /// The lists' shortest height: the window can't be dragged smaller than this.
 const EXPLORER_MIN_BOX_HEIGHT: f32 = 160.0;
@@ -135,13 +135,11 @@ impl Dialog for ContentExplorer {
                                         }
                                         if let Some(row) = draw_links_box(
                                             ui,
-                                            id,
-                                            &format!("{title} {count}"),
+                                            BoxedList { id, title: &format!("{title} {count}"), height: box_height },
                                             &notes,
                                             rows,
                                             EXPLORE_HINT,
                                             game,
-                                            box_height,
                                         ) {
                                             act = Some(ExplorerAct::Navigate(entries[positions[row]].clone()));
                                         }

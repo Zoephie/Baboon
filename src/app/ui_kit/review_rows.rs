@@ -144,12 +144,10 @@ pub(in crate::app) fn draw_references_box(
     // Borrowed, not collected: this draws every frame the dialog is open.
     boxed_rows(
         ui,
-        "rename_references",
-        title,
+        BoxedList { id: "rename_references", title, height },
         notes.iter().chain(&scripts.notes),
         scripts.checking,
         rows.len() + scripts.rows.len(),
-        height,
         |ui, row| match rows.get(row) {
             Some((path, group)) => draw_item_row(
                 ui,
@@ -367,12 +365,10 @@ pub(in crate::app) fn draw_items_box(
 ) {
     boxed_rows(
         ui,
-        id,
-        title,
+        BoxedList { id, title, height },
         notes,
         false,
         rows.len(),
-        height,
         |ui, row| {
             let (path, icon) = &rows[row];
             draw_item_row(ui, *icon, game, path, REFERENCE_ROW_HEIGHT);
@@ -380,28 +376,32 @@ pub(in crate::app) fn draw_items_box(
     );
 }
 
+/// What a boxed list is: the id that keeps its scroll position apart from
+/// other boxes, its title, and the height it scrolls within.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct BoxedList<'a> {
+    pub(in crate::app) id: &'a str,
+    pub(in crate::app) title: &'a str,
+    pub(in crate::app) height: f32,
+}
+
 /// The same box with each tag as a [`draw_link_row`] button. The index of
 /// the row clicked, if any.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_links_box(
     ui: &mut Ui,
-    id: &str,
-    title: &str,
+    list: BoxedList<'_>,
     notes: &[String],
     rows: &[(String, u32)],
     hint: &str,
     game: Option<GameId>,
-    height: f32,
 ) -> Option<usize> {
     let mut clicked = None;
     boxed_rows(
         ui,
-        id,
-        title,
+        list,
         notes,
         false,
         rows.len(),
-        height,
         |ui, row| {
             let (path, group) = &rows[row];
             if draw_link_row(
@@ -419,17 +419,15 @@ pub(in crate::app) fn draw_links_box(
     clicked
 }
 
-#[allow(clippy::too_many_arguments)]
 fn boxed_rows<'n>(
     ui: &mut Ui,
-    id: &str,
-    title: &str,
+    list: BoxedList<'_>,
     notes: impl IntoIterator<Item = &'n String>,
     checking: bool,
     rows: usize,
-    height: f32,
     mut draw: impl FnMut(&mut Ui, usize),
 ) {
+    let BoxedList { id, title, height } = list;
     rename_box(ui, height, |ui| {
         ui.add_space(4.0);
         ui.label(RichText::new(title).strong());
@@ -520,20 +518,26 @@ pub(in crate::app) fn rename_table_header(ui: &mut Ui, width: f32) -> f32 {
     column
 }
 
-/// One row of a rename table: the icon and original name, then the result
-/// in `color` (blue when it changes, red for a problem).
-#[allow(clippy::too_many_arguments)]
+/// The two names a rename table row shows: the original, with its hover
+/// text, and the result in `color` (blue when it changes, red for a problem).
+#[derive(Clone, Copy)]
+pub(in crate::app) struct RenameCells<'a> {
+    pub(in crate::app) original: &'a str,
+    pub(in crate::app) original_hover: &'a str,
+    pub(in crate::app) renamed: &'a str,
+    pub(in crate::app) color: Color32,
+}
+
+/// One row of a rename table: the icon and original name, then the result.
 pub(in crate::app) fn rename_table_row(
     ui: &mut Ui,
     width: f32,
     column: f32,
     icon: RowIcon,
     game: Option<GameId>,
-    original: &str,
-    original_hover: &str,
-    renamed: &str,
-    color: Color32,
+    cells: RenameCells<'_>,
 ) {
+    let RenameCells { original, original_hover, renamed, color } = cells;
     let (line, _) = ui.allocate_exact_size(Vec2::new(width, PREVIEW_ROW_HEIGHT), Sense::hover());
     let icon_rect = egui::Rect::from_center_size(
         egui::pos2(line.left() + 8.0 + ROW_ICON_SIZE * 0.5, line.center().y),

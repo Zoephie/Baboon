@@ -716,10 +716,12 @@ impl Dialog for BulkRenameDialog {
                                                             column,
                                                             icon,
                                                             game,
-                                                            &original,
-                                                            &item.path.display().to_string(),
-                                                            &label,
-                                                            color,
+                                                            RenameCells {
+                                                                original: &original,
+                                                                original_hover: &item.path.display().to_string(),
+                                                                renamed: &label,
+                                                                color,
+                                                            },
                                                         );
                                                     }
                                                 },

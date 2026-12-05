@@ -6,7 +6,7 @@ use super::*;
 use crate::app::browser::bulk_rename::template;
 use crate::app::ui_kit::review_rows::{
     RowIcon, ScriptRows, draw_references_box, padded_body, references_box_height,
-    references_to_fix_title, rename_table_header, rename_table_row,
+    RenameCells, references_to_fix_title, rename_table_header, rename_table_row,
 };
 
 /// Referring tags: display path and tag group.
@@ -159,10 +159,7 @@ pub(in crate::app) fn draw_single_rename(
                 column,
                 rename.icon,
                 rename.game,
-                &original,
-                &rename.location,
-                &renamed,
-                color,
+                RenameCells { original: &original, original_hover: &rename.location, renamed: &renamed, color },
             );
         });
         if let Some((note, detail)) = &rename.notes {
