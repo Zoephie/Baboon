@@ -576,20 +576,23 @@ fn pose_drag(
                 axes,
                 grabbed: [0.0; 3],
             }),
-            Some((joint, Handle::Scale(centre))) => Some(PoseDrag {
-                joint,
-                twist: false,
-                lock: None,
-                anchor: positions[joint],
-                held: positions[joint],
-                ring: None,
-                scale: pointer.map(|pointer| ScaleGrab {
-                    centre: [centre.x, centre.y],
-                    press: (pointer - centre).length(),
-                    from: state.pose.scale_of(joint),
-                }),
-                axes,
-                grabbed: [0.0; 3],
+            Some((joint, Handle::Scale(centre))) => Some({
+                // Every selected joint scales from where it stood at the press.
+                state.pose.press_scales(&state.pose.joints());
+                PoseDrag {
+                    joint,
+                    twist: false,
+                    lock: None,
+                    anchor: positions[joint],
+                    held: positions[joint],
+                    ring: None,
+                    scale: pointer.map(|pointer| ScaleGrab {
+                        centre: [centre.x, centre.y],
+                        press: (pointer - centre).length(),
+                    }),
+                    axes,
+                    grabbed: [0.0; 3],
+                }
             }),
             None => pointer.and_then(|pointer| joint_at(state, pointer)).map(|joint| {
                 // A drag on a selected joint takes the selection with it.
@@ -604,6 +607,7 @@ fn pose_drag(
     }
     if !response.dragged_by(egui::PointerButton::Primary) {
         state.pose.dragging = None;
+        state.pose.scales_at_press.clear();
         return false;
     }
     let Some(drag) = state.pose.dragging else {
@@ -625,10 +629,7 @@ fn pose_drag(
     let joints = state.pose.joints();
     if let Some(grab) = drag.scale {
         if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {
-            let ratio = grab.scale([pointer.x, pointer.y]) / state.pose.scale_of(drag.joint);
-            for &joint in &joints {
-                state.pose.set_scale(joint, state.pose.scale_of(joint) * ratio);
-            }
+            state.pose.scale_from_press(&joints, grab.factor([pointer.x, pointer.y]));
         }
     } else if let Some(ring) = drag.ring {
         if let Some(pointer) = ui.input(|i| i.pointer.interact_pos()) {

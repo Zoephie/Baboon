@@ -44,6 +44,11 @@ pub(crate) struct PoseEdit {
     pub selection: BTreeSet<usize>,
     /// The drag under way: the joint dragged.
     pub dragging: Option<PoseDrag>,
+    /// Each selected joint's scale at a scale drag's press, which the drag
+    /// scales from: every joint keeps its own proportion to the pointer, so
+    /// one held at [`SCALE_RANGE`]'s end comes back as it was. Empty with no
+    /// scale drag under way.
+    pub scales_at_press: BTreeMap<usize, f32>,
     /// How many nodes above a dragged joint turn to follow it: its parent
     /// alone at 1. Set in the pose strip, or while dragging with `[` and
     /// `]` or the wheel; a joint with fewer above it turns all it has.
@@ -116,16 +121,15 @@ pub(crate) struct ScaleGrab {
     pub centre: [f32; 2],
     /// The pointer's distance from it at the press, in points.
     pub press: f32,
-    /// The joint's scale at the press.
-    pub from: f32,
 }
 
 impl ScaleGrab {
-    /// The scale the drag asks for with the pointer at `pointer`, held
-    /// within [`SCALE_RANGE`].
-    pub(crate) fn scale(&self, pointer: [f32; 2]) -> f32 {
+    /// How many times its scale at the press the pointer at `pointer` asks
+    /// of each joint the drag takes, unclamped ([`PoseEdit::scale_from_press`]
+    /// holds each within [`SCALE_RANGE`]).
+    pub(crate) fn factor(&self, pointer: [f32; 2]) -> f32 {
         let distance = (pointer[0] - self.centre[0]).hypot(pointer[1] - self.centre[1]);
-        (self.from * distance / self.press.max(1.0)).clamp(SCALE_RANGE[0], SCALE_RANGE[1])
+        distance / self.press.max(1.0)
     }
 }
 
@@ -259,6 +263,7 @@ impl Default for PoseEdit {
             selected: None,
             selection: BTreeSet::new(),
             dragging: None,
+            scales_at_press: BTreeMap::new(),
             chain: DEFAULT_CHAIN,
             limits: true,
             gizmo: GizmoMode::Move,
@@ -327,6 +332,23 @@ impl PoseEdit {
         self.pins.clear();
         self.offset = [0.0; 3];
         self.dragging = None;
+        self.scales_at_press.clear();
+    }
+
+    /// Note each of `joints`' scales as a scale drag presses.
+    pub(crate) fn press_scales(&mut self, joints: &[usize]) {
+        self.scales_at_press = joints.iter().map(|&joint| (joint, self.scale_of(joint))).collect();
+    }
+
+    /// Scale each of `joints` to its scale at the press times `factor`,
+    /// held within [`SCALE_RANGE`]: where the drag is depends only on the
+    /// pointer, never on the way it came. A joint the press didn't note
+    /// scales from where it is.
+    pub(crate) fn scale_from_press(&mut self, joints: &[usize], factor: f32) {
+        for &joint in joints {
+            let from = self.scales_at_press.get(&joint).copied().unwrap_or_else(|| self.scale_of(joint));
+            self.set_scale(joint, from * factor);
+        }
     }
 
     /// Every selected joint, the active one among them, in node order.
@@ -1641,10 +1663,33 @@ mod tests {
     /// is twice the scale it began with; in to the joint stops at the least.
     #[test]
     fn the_scale_grab_scales_by_the_pointers_distance() {
-        let grab = ScaleGrab { centre: [10.0, 10.0], press: 50.0, from: 1.5 };
-        assert!((grab.scale([110.0, 10.0]) - 3.0).abs() < 1e-5);
-        assert!((grab.scale([10.0, 35.0]) - 0.75).abs() < 1e-5);
-        assert_eq!(grab.scale([10.0, 10.0]), SCALE_RANGE[0]);
+        let grab = ScaleGrab { centre: [10.0, 10.0], press: 50.0 };
+        let mut edit = PoseEdit::default();
+        edit.set_scale(0, 1.5);
+        edit.press_scales(&[0]);
+        let mut scale_at = |pointer: [f32; 2]| {
+            edit.scale_from_press(&[0], grab.factor(pointer));
+            edit.scale_of(0)
+        };
+        assert!((scale_at([110.0, 10.0]) - 3.0).abs() < 1e-5);
+        assert!((scale_at([10.0, 35.0]) - 0.75).abs() < 1e-5);
+        assert_eq!(scale_at([10.0, 10.0]), SCALE_RANGE[0]);
+    }
+
+    /// Several joints scaled together each keep their own scale from the
+    /// press: one held at the most comes back as it was once the drag
+    /// returns, not the active joint's ratio applied to where it got stuck.
+    #[test]
+    fn joints_scaled_together_each_scale_from_the_press() {
+        let mut edit = PoseEdit::default();
+        edit.set_scale(2, 10.0);
+        edit.press_scales(&[1, 2]);
+        edit.scale_from_press(&[1, 2], 3.0);
+        assert_eq!(edit.scale_of(1), 3.0);
+        assert_eq!(edit.scale_of(2), SCALE_RANGE[1], "held at the most");
+        edit.scale_from_press(&[1, 2], 1.0);
+        assert_eq!(edit.scale_of(1), 1.0);
+        assert_eq!(edit.scale_of(2), 10.0, "back as it was at the press");
     }
 
     /// Turning the middle node a quarter about up swings the tip round it
