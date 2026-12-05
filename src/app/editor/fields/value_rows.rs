@@ -1,7 +1,7 @@
 //! Scalar, enum, flags, bounds, color, and multi-component value rows.
 
 use super::*;
-use crate::app::ui_kit::wheel::combo_box_with_scroll;
+use crate::app::ui_kit::wheel::combo_box_with_wheel_step;
 
 pub(super) const FOUNDATION_LABEL_INSET: f32 = 11.0;
 
@@ -1306,9 +1306,12 @@ impl EnumCombo<'_> {
         // culling. Anchor the popup to the field, not the auto IDs of the
         // surrounding layout, which change when those rows are restored.
         let enum_id = edit.widget_id((self.path, "enum_popup"));
-        let (response, wheel_delta) = ui
+        // The wheel steps from the stored value; a pick from the list happens with the
+        // popup open, when the wheel is left to the list.
+        let stored = selected;
+        let (response, wheeled) = ui
             .scope_builder(egui::UiBuilder::new().scope_id(enum_id), |ui| {
-                combo_box_with_scroll(
+                combo_box_with_wheel_step(
                     ui,
                     crate::app::ui_kit::ValueComboBox::from_id_salt((edit.view_scope, edit.tag_key, self.path, "enum"))
                         .width(self.width)
@@ -1326,12 +1329,11 @@ impl EnumCombo<'_> {
                             }
                         }
                     },
+                    |delta| wheel_to_listed_option(self.options, edit.expert_mode, stored, delta),
                 )
             })
             .inner;
-        if let Some(delta) = wheel_delta
-            && let Some(next) = wheel_to_listed_option(self.options, edit.expert_mode, selected, delta)
-        {
+        if let Some(next) = wheeled {
             selected = next;
         }
         let picked = (Some(selected) != self.current && selected >= 0).then_some(selected);

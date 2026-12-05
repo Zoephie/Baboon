@@ -1,7 +1,7 @@
 //! The block-index row: a field that names an element of another block.
 
 use super::*;
-use crate::app::ui_kit::wheel::{combo_scroll_next_i64, dropdown_wheel_delta};
+use crate::app::ui_kit::wheel::{combo_scroll_next_i64, dropdown_wheel_step};
 
 /// The dropdown label of every element of `target`: what the block-index
 /// picker labels each row, a row at a time.
@@ -129,12 +129,11 @@ pub(in crate::app) fn draw_foundation_block_index_row(
                     index as i64
                 });
             }
-            let wheel_delta = dropdown_wheel_delta(ui, &response, popup_open);
-            if let Some(delta) = wheel_delta
-                && let Some(next) = combo_scroll_next_i64(current, -1, target.len as i64 - 1, delta)
-                {
-                    new_index = Some(next);
-                }
+            if let Some(next) = dropdown_wheel_step(ui, &response, popup_open, |delta| {
+                combo_scroll_next_i64(current, -1, target.len as i64 - 1, delta)
+            }) {
+                new_index = Some(next);
+            }
             if let Some(index) = new_index {
                 edit.pending.push(PendingFieldEdit {
                     path: path.to_owned(),

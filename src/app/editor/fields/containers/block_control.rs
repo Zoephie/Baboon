@@ -1,7 +1,7 @@
 //! The block control and its header menu, the paste gate, and the selected element kept per block path.
 
 use super::*;
-use crate::app::ui_kit::wheel::{combo_scroll_next_index, dropdown_wheel_delta};
+use crate::app::ui_kit::wheel::{combo_scroll_next_index, dropdown_wheel_step};
 
 /// The paste gate for the block or array at `path_prefix`, whose elements are
 /// `element_size` bytes (`None` for an array). Nothing pastes into a tag that
@@ -346,11 +346,11 @@ pub(in crate::app) fn draw_foundation_block_control(
                         response.has_focus(),
                         ui.memory(|memory| memory.focused().is_some()),
                     );
-                let wheel_delta = dropdown_wheel_delta(ui, &response, popup_open);
-                if let Some(delta) = wheel_delta
-                    && let Some(next) = combo_scroll_next_index(selected_index, count, delta) {
-                        actions.new_selection = Some(next);
-                    }
+                if let Some(next) = dropdown_wheel_step(ui, &response, popup_open, |delta| {
+                    combo_scroll_next_index(selected_index, count, delta)
+                }) {
+                    actions.new_selection = Some(next);
+                }
             }
 
             // Next stepper follows the selected reference string.

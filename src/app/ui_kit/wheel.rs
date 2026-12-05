@@ -102,15 +102,29 @@ pub(in crate::app) fn combo_popup_just_opened(ui: &Ui) -> bool {
     !matches!(last, Some(previous) if previous + 1 >= now)
 }
 
+/// [`combo_box_with_wheel_step`] stepping every notch: see [`dropdown_wheel_delta`]
+/// for why callers move to the step form.
 pub(in crate::app) fn combo_box_with_scroll<R>(
     ui: &mut Ui,
     combo: ValueComboBox,
     add_contents: impl FnOnce(&mut ValueComboUi<'_>) -> R,
 ) -> (egui::InnerResponse<Option<R>>, Option<i32>) {
+    combo_box_with_wheel_step(ui, combo, add_contents, Some)
+}
+
+/// A dropdown a turn of the wheel steps through: the box, and the value
+/// `step(delta)` gives for this frame's notch (see [`dropdown_wheel_step`], which
+/// leaves the wheel to the panel when `step` has nowhere to go).
+pub(in crate::app) fn combo_box_with_wheel_step<R, T>(
+    ui: &mut Ui,
+    combo: ValueComboBox,
+    add_contents: impl FnOnce(&mut ValueComboUi<'_>) -> R,
+    step: impl Fn(i32) -> Option<T>,
+) -> (egui::InnerResponse<Option<R>>, Option<T>) {
     let response = combo_box_sized(ui, combo, add_contents);
     let popup_open = response.inner.is_some();
-    let delta = dropdown_wheel_delta(ui, &response.response, popup_open);
-    (response, delta)
+    let next = dropdown_wheel_step(ui, &response.response, popup_open, step);
+    (response, next)
 }
 
 /// [`combo_box_with_scroll`] without the wheel: the same box, for a dropdown a
@@ -174,11 +188,37 @@ pub(in crate::app) fn combo_scroll_next_i64(
     (next != current).then_some(next)
 }
 
+/// [`dropdown_wheel_step`] for a caller that steps every notch it is given.
+///
+/// It claims a hovered dropdown's gesture whether or not a step is possible, so a
+/// one-option list or a list at its end still swallows the wheel: callers move to
+/// [`dropdown_wheel_step`] (the audit's WP05a-S2-03; the model preview's variant
+/// pickers and the shader, bitmap, tool-command and New Tag dropdowns still use this).
 pub(in crate::app) fn dropdown_wheel_delta(
     ui: &Ui,
     response: &egui::Response,
     popup_open: bool,
 ) -> Option<i32> {
+    dropdown_wheel_step(ui, response, popup_open, Some)
+}
+
+/// The value one wheel notch over a hovered dropdown moves it to: `step(delta)`
+/// for this frame's notch (`-1` or `+1`), `None` for none.
+///
+/// A wheel gesture belongs to whoever it started on, and a gesture that began as
+/// panel scrolling keeps the wheel for its whole duration -- otherwise scrolling
+/// down a tag silently retunes every dropdown that passes under the cursor. A
+/// gesture nothing owns yet is claimed only when `step` yields a value for the
+/// wheel's direction: a one-option list, or one already at the end the wheel
+/// turns towards, leaves the gesture to the panel so the pane keeps scrolling. A
+/// gesture this dropdown already owns stays owned (and consumed) at the end of
+/// its list, so the pane does not lurch into scrolling mid-turn.
+pub(in crate::app) fn dropdown_wheel_step<T>(
+    ui: &Ui,
+    response: &egui::Response,
+    popup_open: bool,
+    step: impl Fn(i32) -> Option<T>,
+) -> Option<T> {
     if popup_open || !combo_scroll_cycle_enabled(ui) {
         return None;
     }
@@ -187,19 +227,53 @@ pub(in crate::app) fn dropdown_wheel_delta(
     if !response.hovered() {
         return None;
     }
-    // Hovering is not enough. A wheel gesture belongs to whoever it started on,
-    // and a gesture that began as panel scrolling keeps the wheel for its whole
-    // duration -- otherwise scrolling down a tag silently retunes every dropdown
-    // that passes under the cursor, which is exactly what it did.
-    if !claim_wheel_gesture(ui.ctx(), response.id) {
+    let ctx = ui.ctx();
+    match wheel_owner(ctx) {
+        Some(WheelOwner::Widget(owner)) if owner == response.id => {}
+        Some(WheelOwner::Undecided) => {
+            let direction = wheel_direction(ctx);
+            if direction == 0 || step(direction).is_none() {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    if !claim_wheel_gesture(ctx, response.id) {
         return None;
     }
-    let delta = wheel_event_delta_from_context(ui.ctx());
+    let delta = wheel_event_delta_from_context(ctx);
     consume_mouse_wheel(ui);
     if delta == 0 {
         return None;
     }
-    Some(delta)
+    step(delta)
+}
+
+/// The owner of the wheel gesture in flight, `None` when no gesture is.
+fn wheel_owner(ctx: &egui::Context) -> Option<WheelOwner> {
+    ctx.data(|data| data.get_temp::<WheelGesture>(wheel_gesture_id())).map(|gesture| gesture.owner)
+}
+
+/// The way this frame's wheel travel points as a dropdown reads it: `-1` (up, the
+/// previous option), `+1`, or `0` for none or a zoom-modified wheel. Reads the
+/// travel without carrying it, as [`wheel_event_delta_from_context`] does.
+fn wheel_direction(ctx: &egui::Context) -> i32 {
+    let options = input_options(ctx);
+    let travel = ctx.input(|input| {
+        if input.modifiers.matches_any(options.zoom_modifier) {
+            0.0
+        } else {
+            raw_wheel_delta(input, &options).y
+        }
+    });
+    // Up the wheel (positive travel) is the previous option, as `wheel_travel_step` has it.
+    if travel > 0.0 {
+        -1
+    } else if travel < 0.0 {
+        1
+    } else {
+        0
+    }
 }
 
 /// Who the in-flight wheel gesture belongs to.
@@ -688,6 +762,71 @@ mod tests {
         let ctx = egui::Context::default();
         set_combo_scroll_cycle_enabled(&ctx, true);
         ctx
+    }
+
+    /// One frame of a wheel notch (down the list) over a dropdown at `rect` that steps
+    /// with `step`. Returns what it stepped to and whether the wheel was left in the
+    /// input for the panel.
+    fn stepping_frame(
+        ctx: &egui::Context,
+        wheel: bool,
+        rect: egui::Rect,
+        step: impl Fn(i32) -> Option<usize>,
+    ) -> (Option<usize>, bool) {
+        let mut events = vec![egui::Event::PointerMoved(OVER_BOX)];
+        if wheel {
+            events.push(egui::Event::MouseWheel { source: egui::MouseWheelSource::Unknown,
+                phase: egui::TouchPhase::Move,
+                unit: egui::MouseWheelUnit::Line,
+                delta: egui::Vec2::new(0.0, -1.0),
+                modifiers: Default::default(),
+            });
+        }
+        let (mut stepped, mut wheel_left) = (None, false);
+        let _ = crate::app::run_ui_test(
+            ctx,
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(400.0, 400.0))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                begin_wheel_gesture(ctx);
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let response = ui.allocate_rect(rect, egui::Sense::hover());
+                    stepped = dropdown_wheel_step(ui, &response, false, &step);
+                    wheel_left = wheel_is_turning(ui.ctx());
+                });
+                end_wheel_gesture(ctx);
+            },
+        );
+        (stepped, wheel_left)
+    }
+
+    /// A dropdown with nowhere to go leaves the wheel to the panel. It used to claim and
+    /// consume the gesture before its caller knew a step was possible, so a one-element
+    /// selector or a list at its end under a resting pointer froze pane scrolling until
+    /// the wheel had been still for a quarter second (the audit's WP05a-S2-03). The
+    /// same notch over the same box with room to move is the disagreeing case.
+    #[test]
+    fn a_dropdown_at_the_end_of_its_list_leaves_the_wheel_to_the_panel() {
+        let ctx = cycling_ctx();
+        stepping_frame(&ctx, false, BOX_RECT, |_| None);
+        let (stepped, wheel_left) =
+            stepping_frame(&ctx, true, BOX_RECT, |delta| combo_scroll_next_index(2, 3, delta));
+        assert_eq!(stepped, None);
+        assert!(wheel_left, "a dropdown at its end consumed the wheel");
+        assert!(
+            matches!(wheel_owner(&ctx), Some(WheelOwner::Panel)),
+            "a dropdown at its end claimed the gesture"
+        );
+
+        let ctx = cycling_ctx();
+        stepping_frame(&ctx, false, BOX_RECT, |_| None);
+        let (stepped, wheel_left) =
+            stepping_frame(&ctx, true, BOX_RECT, |delta| combo_scroll_next_index(0, 3, delta));
+        assert_eq!(stepped, Some(1), "the same notch with room to move steps");
+        assert!(!wheel_left, "a stepping dropdown left the wheel to scroll the panel too");
     }
 
     const BOX_RECT: egui::Rect = egui::Rect {
