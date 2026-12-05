@@ -1,5 +1,5 @@
 //! Presentation rows and storage boundaries for grouped/sorted string lists.
-use super::string_groups::{StringIdGroup, group_string_ids, id_prefix};
+use crate::app::editor::string_groups::{StringIdGroup, group_string_ids, id_prefix};
 use blam_tags::string_list::StringList;
 use std::collections::BTreeSet;
 
