@@ -33,19 +33,31 @@ pub(in crate::app) fn count_tag_keys(node: &TagTreeNode, entries: &[TagEntry]) -
             .sum::<usize>()
 }
 
+/// The keys of the tags beneath `node`, depth first, that `keep` accepts.
+fn collect_keys_where(
+    node: &TagTreeNode,
+    entries: &[TagEntry],
+    keep: &impl Fn(&TagEntry) -> bool,
+    keys: &mut Vec<String>,
+) {
+    for &entry_index in &node.entries {
+        if let Some(entry) = entries.get(entry_index)
+            && keep(entry)
+        {
+            keys.push(entry.key.clone());
+        }
+    }
+    for child in &node.children {
+        collect_keys_where(child, entries, keep, keys);
+    }
+}
+
 pub(in crate::app) fn collect_tag_keys_into(
     node: &TagTreeNode,
     entries: &[TagEntry],
     keys: &mut Vec<String>,
 ) {
-    for &entry_index in &node.entries {
-        if let Some(entry) = entries.get(entry_index) {
-            keys.push(entry.key.clone());
-        }
-    }
-    for child in &node.children {
-        collect_tag_keys_into(child, entries, keys);
-    }
+    collect_keys_where(node, entries, &|_| true, keys);
 }
 
 /// A folder node's tag path for display. Falls back to the node's own label
@@ -81,15 +93,7 @@ pub(super) fn collect_container_tag_keys_into(
     entries: &[TagEntry],
     keys: &mut Vec<String>,
 ) {
-    for &entry_index in &node.entries {
-        if let Some(entry) = entries.get(entry_index)
-            && matches!(entry.location, TagEntryLocation::Container { .. }) {
-                keys.push(entry.key.clone());
-            }
-    }
-    for child in &node.children {
-        collect_container_tag_keys_into(child, entries, keys);
-    }
+    collect_keys_where(node, entries, &|entry| matches!(entry.location, TagEntryLocation::Container { .. }), keys);
 }
 
 /// How many tags beneath `node` come out of a monolithic cache.
@@ -121,15 +125,7 @@ pub(in crate::app) fn collect_bitmap_keys_into(
     entries: &[TagEntry],
     keys: &mut Vec<String>,
 ) {
-    for &entry_index in &node.entries {
-        if let Some(entry) = entries.get(entry_index)
-            && is_bitmap_tag(entry) {
-                keys.push(entry.key.clone());
-            }
-    }
-    for child in &node.children {
-        collect_bitmap_keys_into(child, entries, keys);
-    }
+    collect_keys_where(node, entries, &is_bitmap_tag, keys);
 }
 
 pub(in crate::app) fn collect_sound_keys(node: &TagTreeNode, entries: &[TagEntry]) -> Vec<String> {
@@ -143,16 +139,7 @@ pub(in crate::app) fn collect_sound_keys_into(
     entries: &[TagEntry],
     keys: &mut Vec<String>,
 ) {
-    for &entry_index in &node.entries {
-        if let Some(entry) = entries.get(entry_index)
-            && crate::app::editor::is_sound_group(entry.group_tag)
-        {
-            keys.push(entry.key.clone());
-        }
-    }
-    for child in &node.children {
-        collect_sound_keys_into(child, entries, keys);
-    }
+    collect_keys_where(node, entries, &|entry| crate::app::editor::is_sound_group(entry.group_tag), keys);
 }
 
 pub(in crate::app) fn collect_hlsl_include_keys(
@@ -178,15 +165,7 @@ pub(in crate::app) fn collect_material_shader_keys_into(
     entries: &[TagEntry],
     keys: &mut Vec<String>,
 ) {
-    for &entry_index in &node.entries {
-        if let Some(entry) = entries.get(entry_index)
-            && crate::app::editor::is_material_shader_tag(entry) {
-                keys.push(entry.key.clone());
-            }
-    }
-    for child in &node.children {
-        collect_material_shader_keys_into(child, entries, keys);
-    }
+    collect_keys_where(node, entries, &crate::app::editor::is_material_shader_tag, keys);
 }
 
 pub(in crate::app) fn collect_hlsl_include_keys_into(
@@ -194,13 +173,5 @@ pub(in crate::app) fn collect_hlsl_include_keys_into(
     entries: &[TagEntry],
     keys: &mut Vec<String>,
 ) {
-    for &entry_index in &node.entries {
-        if let Some(entry) = entries.get(entry_index)
-            && is_hlsl_include_tag(entry) {
-                keys.push(entry.key.clone());
-            }
-    }
-    for child in &node.children {
-        collect_hlsl_include_keys_into(child, entries, keys);
-    }
+    collect_keys_where(node, entries, &is_hlsl_include_tag, keys);
 }
