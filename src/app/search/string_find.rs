@@ -240,7 +240,7 @@ impl Baboon {
             }).collect());
             if let Some(filter) = &mut find.filter_run { filter.cells = capture.matching_cells.clone(); }
         }
-        let syntax = crate::app::editor::string_list::text_syntax(run.context.definitions_root.as_deref(), run.context.game)
+        let syntax = crate::app::strings_syntax::text_syntax(run.context.definitions_root.as_deref(), run.context.game)
             .with_hud_messages(hud_messages);
         // The active hit follows its row like the others, so an edit at match
         // 5 of 10 stays at 5 rather than jumping back to the first.
@@ -302,7 +302,7 @@ impl Baboon {
             self.search.find.occurrences.clear();
             return;
         };
-        let syntax = crate::app::editor::string_list::text_syntax(
+        let syntax = crate::app::strings_syntax::text_syntax(
             context.definitions_root.as_deref(),
             context.game,
         ).with_hud_messages(list.storage == strings::Storage::HudMessages);
@@ -371,7 +371,7 @@ mod tests {
     fn decoded_string_find_counts_occurrences_and_limits_targets_and_languages() {
         let list = strings::read_string_list(&fixture_tag()).unwrap();
         let mut cx = context("strings", KitId(1));
-        let syntax = crate::app::editor::string_list::text_syntax(None, cx.game);
+        let syntax = crate::app::strings_syntax::text_syntax(None, cx.game);
         let mut options = StringFindOptions::default();
         let find = |options: &StringFindOptions, cx: &StringFindContext| {
             collect_string_find_occurrences(&list, cx, options, "find", false, false, &syntax)
@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn literal_glyph_queries_match_named_and_numeric_notation_and_keep_utf8_ranges() {
-        let syntax = crate::app::editor::string_list::text_syntax(None, Some(GameId::Halo3));
+        let syntax = crate::app::strings_syntax::text_syntax(None, Some(GameId::Halo3));
         let text = "日本語 &a_button and &U+E100\\r\\n";
         let ranges = string_find_ranges(text, "\u{E100}", &syntax, false, false);
         assert_eq!(

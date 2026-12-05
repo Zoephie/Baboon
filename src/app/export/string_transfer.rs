@@ -445,7 +445,7 @@ mod tests {
     }
 
     fn imported(mut tag: TagFile, game: GameId, csv: &str, mode: ImportMode) -> (StringList, StringImportPlan) {
-        let syntax = crate::app::editor::string_list::text_syntax(None, Some(game));
+        let syntax = crate::app::strings_syntax::text_syntax(None, Some(game));
         let before = strings::read_string_list(&tag).unwrap();
         let plan = plan_csv_import(&before, csv.as_bytes(), mode, &syntax).unwrap();
         strings::apply_string_list_edits(&mut tag, Some(game), &plan.edits).unwrap();

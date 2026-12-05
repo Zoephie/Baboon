@@ -61,7 +61,7 @@ impl Dialog for StringTransferWindow {
             .syntax
             .get_or_insert_with(|| {
                 std::sync::Arc::new(
-                    list.storage.text_syntax(crate::app::editor::string_list::text_syntax(definitions, game)),
+                    list.storage.text_syntax(crate::app::strings_syntax::text_syntax(definitions, game)),
                 )
             })
             .clone();

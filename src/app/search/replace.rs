@@ -602,7 +602,7 @@ impl Baboon {
                                 if context.kit != self.model.kits[index].id || context.tag_key != *key { return Err("The string context changed. Run Find again.".to_owned()); }
                                 let list = string_list.as_ref().ok_or("The string list is unavailable.")?;
                                 let entry = list.entries.get(row).ok_or("The string row has changed.")?;
-                                let syntax = crate::app::editor::string_list::text_syntax(context.definitions_root.as_deref(), context.game)
+                                let syntax = crate::app::strings_syntax::text_syntax(context.definitions_root.as_deref(), context.game)
                                     .with_hud_messages(list.storage == strings::Storage::HudMessages);
                                 let current = match hit.kind {
                                     FindTargetKind::StringId(_) => entry.id.clone().ok_or("This list has no string IDs.")?,
@@ -649,7 +649,7 @@ impl Baboon {
             let context = self.search.find.string_context.as_ref();
             let list = context.and_then(|_| strings::read_string_list(candidate));
             let syntax = context.map(|context| {
-                crate::app::editor::string_list::text_syntax(context.definitions_root.as_deref(), context.game)
+                crate::app::strings_syntax::text_syntax(context.definitions_root.as_deref(), context.game)
                     .with_hud_messages(list.as_ref().is_some_and(|list| list.storage == strings::Storage::HudMessages))
             });
             for group in groups.iter().filter(|group| group[0].tag_key == *key) {

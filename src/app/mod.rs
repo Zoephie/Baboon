@@ -96,6 +96,7 @@ use audio::AudioCommand;
 mod runtime_poke;
 use runtime_poke::PokeFeature;
 mod chimp;
+mod strings_syntax;
 use chimp::ChimpFeature;
 #[cfg(test)]
 mod loose_fixture;

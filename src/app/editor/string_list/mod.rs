@@ -23,6 +23,7 @@ use egui_extras::{Column, TableBuilder};
 use crate::app::ui_kit::autoscroll::AutoscrollTable;
 
 use super::*;
+use crate::app::strings_syntax::text_syntax;
 use layout::{self as display, Row as DisplayRow, Sort as StringSort};
 use super::string_row_clipboard::{self as row_clipboard, RowAction, RowRequest, RowData, PasteMode};
 
@@ -327,23 +328,6 @@ struct ListCache {
     /// Find's matching cells while Filter Results is enabled.
     filter_key: Option<Arc<FindMatchingCells>>,
     visible: Arc<Vec<usize>>,
-}
-
-/// The game's string text syntax, read once per definitions folder and game
-/// from its `_meta.json`. Sources with no definitions folder of their own
-/// read the bundled one; a game that can't be read gets only `&&` and
-/// `&U+XXXX`.
-pub(in crate::app) fn text_syntax(definitions_root: Option<&Path>, game: Option<GameId>) -> TextSyntax {
-    static CACHE: crate::core::game_cache::DefinitionsCache<TextSyntax> = crate::core::game_cache::DefinitionsCache::new();
-    let Some(game) = game else {
-        return TextSyntax::unknown();
-    };
-    CACHE.get(definitions_root, game, |root| {
-        TextSyntax::load(root.join(game.as_str())).unwrap_or_else(|error| {
-            eprintln!("string text syntax for {}: {error}", game.as_str());
-            TextSyntax::unknown()
-        })
-    })
 }
 
 /// Draw the Strings / Tag Fields toggle for a string list tag, and the

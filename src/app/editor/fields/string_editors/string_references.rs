@@ -92,7 +92,7 @@ fn snapshot(
                 let mut list = editors
                     .string_references(editor, &context, &saved)
                     .unwrap_or_else(|| StringReferenceList::unavailable("No string-reference rule was found."));
-                let syntax = crate::app::editor::string_list::text_syntax(edit.definitions_root, edit.game);
+                let syntax = crate::app::strings_syntax::text_syntax(edit.definitions_root, edit.game);
                 for entry in &mut list.entries {
                     entry.preview = entry
                         .preview

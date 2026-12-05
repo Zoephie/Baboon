@@ -777,7 +777,7 @@ mod tests {
     #[test]
     fn spreadsheet_input_converts_unicode_and_breaks_preserves_other_languages() {
         let list = list(false, &["A", "B"]);
-        let syntax = super::super::string_list::text_syntax(None, Some(GameId::Halo3));
+        let syntax = crate::app::strings_syntax::text_syntax(None, Some(GameId::Halo3));
         let data = external("A\t\"日本語\n\u{E100}\"\r\n\tnew", &list, 0, &syntax).unwrap();
         let result = plan(&list, &data, 0, &BTreeSet::from([0]), PasteMode::Overwrite, &BTreeSet::new()).unwrap();
         assert_eq!(result.rows[0].texts[0].as_deref(), Some("日本語\n\u{E100}"));
@@ -815,7 +815,7 @@ mod tests {
         let list = list(false, &["A", "B"]);
         let mut source = data(&list, &[0, 1]);
         source.rows[0].texts[0] = Some("Quote \" comma, tab\tline\n\u{E100}".to_owned());
-        let syntax = super::super::string_list::text_syntax(None, Some(GameId::Halo3));
+        let syntax = crate::app::strings_syntax::text_syntax(None, Some(GameId::Halo3));
         let (text, html) = encode(&source, &syntax).unwrap();
         assert!(text.starts_with("A\t"));
         assert!(!text.contains("String ID"));
@@ -862,7 +862,7 @@ mod tests {
 
         let list = list(false, &["A", "B"]);
         let source = data(&list, &[0, 1]);
-        let syntax = super::super::string_list::text_syntax(None, Some(GameId::Halo3));
+        let syntax = crate::app::strings_syntax::text_syntax(None, Some(GameId::Halo3));
         let ctx = crate::app::loose_fixture::ctx();
         let (text, html) = encode(&source, &syntax).unwrap();
         ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(CLIPBOARD_ID), (text, html)));
@@ -905,7 +905,7 @@ mod tests {
     #[test]
     fn a_paste_shortcut_honours_a_refused_clipboard_instead_of_reparsing_its_text() {
         let list = list(false, &["A", "B"]);
-        let syntax = super::super::string_list::text_syntax(None, Some(GameId::Halo3));
+        let syntax = crate::app::strings_syntax::text_syntax(None, Some(GameId::Halo3));
         let ctx = crate::app::loose_fixture::ctx();
         let text = "pasted_id\tpasted text".to_owned();
         ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique("test string row clipboard"), text.clone()));
@@ -925,7 +925,7 @@ mod tests {
     fn the_paste_payload_is_read_again_only_when_the_clipboard_changes() {
         let list = list(false, &["A", "B"]);
         let source = data(&list, &[0]);
-        let syntax = super::super::string_list::text_syntax(None, Some(GameId::Halo3));
+        let syntax = crate::app::strings_syntax::text_syntax(None, Some(GameId::Halo3));
         let ctx = crate::app::loose_fixture::ctx();
         let (text, html) = encode(&source, &syntax).unwrap();
         ctx.data_mut(|memory| memory.insert_temp(egui::Id::unique(CLIPBOARD_ID), (text, html)));
@@ -1011,7 +1011,7 @@ mod tests {
     #[test]
     fn asking_for_the_paste_payload_does_not_cancel_the_copy_mode() {
         let list = list(false, &["A", "B"]);
-        let syntax = super::super::string_list::text_syntax(None, Some(GameId::Halo3));
+        let syntax = crate::app::strings_syntax::text_syntax(None, Some(GameId::Halo3));
         let ctx = crate::app::loose_fixture::ctx();
         write(&ctx, &data(&list, &[0]), &syntax).unwrap();
         set_active(

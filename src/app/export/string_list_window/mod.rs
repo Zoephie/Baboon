@@ -145,7 +145,7 @@ impl Baboon {
         let source = self.model.kits[index].source.as_ref();
         let game = source.and_then(|source| source.game);
         let definitions = source.and_then(|source| source.source.definitions_root());
-        let syntax = list.storage.text_syntax(crate::app::editor::string_list::text_syntax(definitions, game));
+        let syntax = list.storage.text_syntax(crate::app::strings_syntax::text_syntax(definitions, game));
         let stem = tag_file_stem(&entry);
         let relative = PathBuf::from(entry.display_path.replace('\\', "/")).with_extension("");
         let layout = self.model.kit_layout_for(index);
@@ -352,7 +352,7 @@ mod tests {
         let export = directory.join("export.txt");
         app.run_string_transfer(stamp, &key, false, Some(0), &export).unwrap();
         let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
-        let syntax = crate::app::editor::string_list::text_syntax(None, Some(GameId::Halo3));
+        let syntax = crate::app::strings_syntax::text_syntax(None, Some(GameId::Halo3));
         assert!(crate::app::export::string_transfer::plan_text_import(&list, &[(0, export.clone())], crate::app::export::string_transfer::ImportMode::Amend, &syntax).unwrap().edits.is_empty());
         let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
         let disk_path = kit.path("ui\\messages.multilingual_unicode_string_list");

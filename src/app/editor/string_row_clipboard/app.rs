@@ -236,7 +236,7 @@ impl Baboon {
     fn row_syntax(&self, index: usize) -> TextSyntax {
         let source = self.model.kits[index].source.as_ref();
         let definitions = source.and_then(|source| match &source.source { TagSource::LooseFolder { definitions_root, .. } => Some(definitions_root.as_path()), _ => None });
-        super::super::string_list::text_syntax(definitions, source.and_then(|source| source.game))
+        crate::app::strings_syntax::text_syntax(definitions, source.and_then(|source| source.game))
     }
 
     fn row_parse(&self, index: usize, key: &str, bytes: &[u8]) -> Result<TagFile, String> {
