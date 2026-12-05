@@ -266,7 +266,12 @@ pub(super) fn text_cell(
     paint_cell_fill(ui, background, rect, (errors || too_long).then(invalid_value_fill), !editable || !interactive);
     let response = output.response.response.clone();
     let response = if errors {
-        response.on_hover_text(if list.storage == Storage::HudMessages { "Unknown HUD token or invalid escape. Use % followed by a button, action or custom substitution; %% represents a literal percent." } else { "The tool would refuse this text: a literal & is &&, and a glyph is &name or &U+XXXX." })
+        response.on_hover_text(if list.storage == Storage::HudMessages {
+            "Unknown HUD token or invalid escape. Use % followed by a button, action or custom substitution; \
+             %% represents a literal percent."
+        } else {
+            "The tool would refuse this text: a literal & is &&, and a glyph is &name or &U+XXXX."
+        })
     } else if too_long {
         response.on_hover_text(format!("{units} characters: the tool keeps only the first {max_units}."))
     } else {

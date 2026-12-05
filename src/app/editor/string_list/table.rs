@@ -738,7 +738,15 @@ pub(super) fn draw_group_header_row(
         view.selected = group.indices.iter().copied().collect();
         view.anchor = group.indices.iter().min().copied();
         // Resolve boundaries against all sections, even during Find filtering.
-        let full = display::layout(list, &(0..list.entries.len()).collect::<Vec<_>>(), display::LayoutOptions { grouped: true, sort: view.sort, descending: view.descending, expanded: &view.expanded, filtered: false, editable });
+        let options = display::LayoutOptions {
+            grouped: true,
+            sort: view.sort,
+            descending: view.descending,
+            expanded: &view.expanded,
+            filtered: false,
+            editable,
+        };
+        let full = display::layout(list, &(0..list.entries.len()).collect::<Vec<_>>(), options);
         let owner = full.groups.iter().position(|g|g.prefix==group.prefix).unwrap();
         ctx.data_mut(|data|data.insert_temp(response.id.with("group menu target"),GroupMenuTarget {
             prefix:group.prefix.clone(),indices:view.selected.clone(),
@@ -902,13 +910,19 @@ pub(super) fn draw_entry_row(
     if !editable && group.is_some_and(|g| layout.groups[g].members.last() == Some(&index)) {
         row_painter.hline(current_rect.x_range(), current_rect.bottom(), Stroke::new(1.0, foundation_block_edge()));
     }
-    if let Some(active) = row_clipboard::active(ctx).filter(|active| edit.string_row_document.as_ref() == Some(&active.source) && active.revision == cache.revision.edit && active.indices.contains(&index)) {
+    if let Some(active) = row_clipboard::active(ctx).filter(|active| {
+        edit.string_row_document.as_ref() == Some(&active.source)
+            && active.revision == cache.revision.edit
+            && active.indices.contains(&index)
+    }) {
         // The sizing pass can offer effectively unbounded table
         // cells. Bound the path before generating individual dashes.
         let rect = row_response.rect.intersect(row_painter.clip_rect()).intersect(ctx.content_rect()).shrink(1.0);
         if rect.is_positive() && rect.is_finite() {
             let offset = ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32);
-            row_painter.extend(egui::Shape::dashed_line_with_offset(&[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()], egui::Stroke::new(1.6, active.border_color()), &[6.0], &[6.0], offset));
+            let outline = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
+            let stroke = egui::Stroke::new(1.6, active.border_color());
+            row_painter.extend(egui::Shape::dashed_line_with_offset(&outline, stroke, &[6.0], &[6.0], offset));
             // The marching border animates only while the window
             // has focus; copy mode can stay on indefinitely, and
             // 30 repaints a second behind another window is waste.

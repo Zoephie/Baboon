@@ -146,11 +146,29 @@ fn table_layout(cache: &ListCache, view: &mut StringListView, editable: bool) ->
         && layout.new_group_ids == view.new_group_ids {
         return layout.rows.clone();
     }
-    let mut rows = display::layout_with_ungrouped(&cache.list, &cache.visible, display::LayoutOptions { grouped, sort: view.sort, descending: view.descending, expanded: &view.expanded, filtered: cache.filter_key.is_some(), editable }, view.collect_ungrouped);
+    let options = display::LayoutOptions {
+        grouped,
+        sort: view.sort,
+        descending: view.descending,
+        expanded: &view.expanded,
+        filtered: cache.filter_key.is_some(),
+        editable,
+    };
+    let mut rows = display::layout_with_ungrouped(&cache.list, &cache.visible, options, view.collect_ungrouped);
     if view.sort == StringSort::StringId { rows.place_new_group_entries_last(&cache.list, &view.new_group_ids); }
     let rows = Arc::new(rows);
-    view.table_layout = Some(Arc::new(TableLayout { revision: cache.revision, visible: cache.visible.clone(),
-        grouped, collect_ungrouped:view.collect_ungrouped, sort: view.sort, descending: view.descending, expanded: view.expanded.clone(), editable, new_group_ids: view.new_group_ids.clone(), rows: rows.clone() }));
+    view.table_layout = Some(Arc::new(TableLayout {
+        revision: cache.revision,
+        visible: cache.visible.clone(),
+        grouped,
+        collect_ungrouped: view.collect_ungrouped,
+        sort: view.sort,
+        descending: view.descending,
+        expanded: view.expanded.clone(),
+        editable,
+        new_group_ids: view.new_group_ids.clone(),
+        rows: rows.clone(),
+    }));
     rows
 }
 
