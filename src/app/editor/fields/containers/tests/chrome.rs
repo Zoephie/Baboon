@@ -83,10 +83,8 @@ fn nested_blocks_and_fields_use_fixed_local_padding() {
             }, |_| "0. entry".to_owned(), |ui| {
                 positions.push((depth, ui.max_rect().left(), ui.max_rect().left() - left));
                 with_test_edit_context(|edit| {
-                    draw_foundation_editable_text_row(ui, &field_display_meta(&format!("field_depth_{depth}")),
-                        "0", "real", depth, 140.0, &format!("number_{depth}"), edit);
-                    draw_foundation_flags_row(ui, &field_display_meta(&format!("flags_depth_{depth}")),
-                        0, &[], flags, depth, &format!("flags_{depth}"), edit);
+                    draw_foundation_editable_text_row(ui, FieldRow { meta: &field_display_meta(&format!("field_depth_{depth}")), depth, path: &format!("number_{depth}") }, "0", "real", 140.0, edit);
+                    draw_foundation_flags_row(ui, FieldRow { meta: &field_display_meta(&format!("flags_depth_{depth}")), depth, path: &format!("flags_{depth}") }, 0, &[], flags, edit);
                 });
                 if depth < 3 { nested(ui, depth + 1, flags, positions); }
             });

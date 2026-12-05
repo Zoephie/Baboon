@@ -124,11 +124,7 @@ pub(in crate::app) fn draw_sound_looping_player(
         referenced_clip_play(
             *group,
             path,
-            game,
-            tags_root,
-            defs,
-            language,
-            container_source,
+            ReferencedSounds { game, tags_root, kit_layout, definitions_root: defs, language, container_source },
         )
     };
     let title = if languages.is_empty() { "Sound Looping Player" } else { "" };

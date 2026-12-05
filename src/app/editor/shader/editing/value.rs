@@ -187,23 +187,31 @@ pub(super) fn shader_edit_is_text(kind: &ShaderRowEditKind) -> bool {
     )
 }
 
+/// The state of a Simplified grid's value cell: whether the row is at its
+/// default, whether it has a reset an emptied box can ask for, whether the
+/// tag is editable, and whether a colour shows as the preview swatch.
+#[derive(Clone, Copy)]
+pub(super) struct SimplifiedValueState {
+    pub(super) at_default: bool,
+    pub(super) resets: bool,
+    pub(super) editable: bool,
+    pub(super) color_preview: bool,
+}
+
 /// A Simplified grid's value cell: the row's own control, ready to change.
 /// At its default a text box is empty with the default as hint text, and any
 /// other control shows the default dimmed; changing it gives the row a value
 /// of its own. Returns whether an emptied box asked for the row's reset.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_simplified_value(
     ui: &mut Ui,
     rect: egui::Rect,
     row: &ShaderGridRow,
     row_edit: &ShaderRowEdit,
-    at_default: bool,
-    resets: bool,
-    editable: bool,
+    state: SimplifiedValueState,
     edit: &mut FieldEditContext<'_>,
     color_popup: &mut Option<MaterialColorPopup>,
-    color_preview: bool,
 ) -> bool {
+    let SimplifiedValueState { at_default, resets, editable, color_preview } = state;
     let text = shader_edit_is_text(&row_edit.kind);
     let mut cell_ui = ui.new_child(egui::UiBuilder::new()
         .id_salt(("shader_value_cell", &row.label)).max_rect(ui.max_rect()));
@@ -417,7 +425,16 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
             field,
             seed,
         } => draw_shader_create_scalar_param_value(
-            ui, &cell, edit, parameters_block_path, parameter_name, *parameter_type_index, field, seed,
+            ui,
+            &cell,
+            edit,
+            CreateScalarParamTarget {
+                parameters_block_path,
+                parameter_name,
+                parameter_type_index: *parameter_type_index,
+                field,
+                seed,
+            },
         ),
         ShaderRowEditKind::H2CreateTemplateValue {
             parameters_block_path,
@@ -425,7 +442,10 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
             parameter_type_index,
             field,
         } => draw_h2_create_template_value(
-            ui, &cell, edit, parameters_block_path, parameter_name, *parameter_type_index, field,
+            ui,
+            &cell,
+            edit,
+            H2TemplateParameter { parameters_block_path, parameter_name, parameter_type_index: *parameter_type_index, field },
         ),
         ShaderRowEditKind::H2CreateTemplateColor {
             parameters_block_path,
@@ -433,7 +453,11 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
             parameter_type_index,
             field,
         } => draw_h2_create_template_color_value(
-            ui, &cell, edit, color_popup, parameters_block_path, parameter_name, *parameter_type_index, field,
+            ui,
+            &cell,
+            edit,
+            color_popup,
+            H2TemplateParameter { parameters_block_path, parameter_name, parameter_type_index: *parameter_type_index, field },
         ),
         // Scalar / Int / StringId → plain single-line text box.
         ShaderRowEditKind::Scalar | ShaderRowEditKind::Int | ShaderRowEditKind::StringId => {
@@ -456,20 +480,27 @@ fn shader_value_text_edit(ui: &mut Ui, id: egui::Id, text: &mut String, width: f
     )
 }
 
-/// A colour cell: the swatch (or preview) for `current`, read as RGBA with
-/// `fallback` when it doesn't parse, clickable under `id`. The colour when
-/// it was clicked, for the caller's picker.
-#[allow(clippy::too_many_arguments)]
-fn shader_color_cell_clicked(
-    ui: &mut Ui,
-    rect: egui::Rect,
-    current: &str,
+/// The colour a cell shows: its text, and the colour used when that doesn't
+/// parse; and how it shows it: as the preview swatch, and with its label.
+#[derive(Clone, Copy)]
+struct ColorCell<'a> {
+    current: &'a str,
     fallback: [f32; 4],
     color_preview: bool,
     swatch_label: bool,
+}
+
+/// A colour cell: the swatch (or preview) for `current`, read as RGBA with
+/// `fallback` when it doesn't parse, clickable under `id`. The colour when
+/// it was clicked, for the caller's picker.
+fn shader_color_cell_clicked(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    cell: ColorCell<'_>,
     id: egui::Id,
     hover: &str,
 ) -> Option<[f32; 4]> {
+    let ColorCell { current, fallback, color_preview, swatch_label } = cell;
     let [r, g, b, a] = crate::core::color::parse_rgba_text(current).unwrap_or(fallback);
     let color32 = Color32::from_rgba_unmultiplied(
         float_channel_to_u8(r),
@@ -548,8 +579,7 @@ fn draw_shader_flags_value(
     for (bit, option) in options.iter().enumerate() {
         let bit_mask = 1u64.checked_shl(bit as u32).unwrap_or(0);
         let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, &row_edit.path, "shader_flag", bit));
-        if draw_flag_option(ui, rect, bit, id, option, None,
-            current_mask & bit_mask != 0, edit.editable).clicked()
+        if draw_flag_option(ui, rect, bit, id, FlagOption { label: option, help: None, checked: current_mask & bit_mask != 0, enabled: edit.editable }).clicked()
         {
             next_mask ^= bit_mask;
             edit.pending.push(PendingFieldEdit { path: row_edit.path.clone(), input: next_mask.to_string() });
@@ -735,8 +765,11 @@ fn draw_shader_function_color_value(
     let (label, row_edit) = (cell.label, cell.row_edit);
     let swatch_rect = cell.rect;
     if let Some([r, g, b, a]) = shader_color_cell_clicked(
-        ui, swatch_rect, &row_edit.current, [1.0; 4], cell.color_preview, true,
-        edit.widget_id(("shader_color_edit", label)), "Click to edit color",
+        ui,
+        swatch_rect,
+        ColorCell { current: &row_edit.current, fallback: [1.0; 4], color_preview: cell.color_preview, swatch_label: true },
+        edit.widget_id(("shader_color_edit", label)),
+        "Click to edit color",
     ) {
         // A colour function's alpha is read by neither engine: a
         // render method takes alpha from its rmop default or an
@@ -759,8 +792,11 @@ fn draw_shader_color_field_value(
 ) {
     let (label, row_edit) = (cell.label, cell.row_edit);
     if let Some([r, g, b, a]) = shader_color_cell_clicked(
-        ui, cell.rect, &row_edit.current, [1.0; 4], cell.color_preview, true,
-        edit.widget_id(("shader_color_field", label)), "Click to edit color",
+        ui,
+        cell.rect,
+        ColorCell { current: &row_edit.current, fallback: [1.0; 4], color_preview: cell.color_preview, swatch_label: true },
+        edit.widget_id(("shader_color_field", label)),
+        "Click to edit color",
     ) {
         *color_popup = Some(MaterialColorPopup::new(label, r, g, b, a).with_color_field(
             edit.tag_key,
@@ -779,8 +815,11 @@ fn draw_shader_create_function_color_value(
 ) {
     let label = cell.label;
     if let Some([r, g, b, a]) = shader_color_cell_clicked(
-        ui, cell.rect, &cell.row_edit.current, [1.0; 4], cell.color_preview, true,
-        edit.widget_id(("shader_color_create", label)), "Click to edit color",
+        ui,
+        cell.rect,
+        ColorCell { current: &cell.row_edit.current, fallback: [1.0; 4], color_preview: cell.color_preview, swatch_label: true },
+        edit.widget_id(("shader_color_create", label)),
+        "Click to edit color",
     ) {
         *color_popup = Some(shader_color_create_popup(
             edit.tag_key,
@@ -836,8 +875,11 @@ fn draw_h2_function_color_value(
 ) {
     let label = cell.label;
     if let Some([r, g, b, a]) = shader_color_cell_clicked(
-        ui, cell.rect, &cell.row_edit.current, [1.0; 4], cell.color_preview, true,
-        edit.widget_id(("h2_shader_color_fn", label)), "Click to edit H2 color function",
+        ui,
+        cell.rect,
+        ColorCell { current: &cell.row_edit.current, fallback: [1.0; 4], color_preview: cell.color_preview, swatch_label: true },
+        edit.widget_id(("h2_shader_color_fn", label)),
+        "Click to edit H2 color function",
     ) {
         *color_popup = Some(
             MaterialColorPopup::new(label, r, g, b, a).with_h2_shader_param_op(
@@ -866,8 +908,11 @@ fn draw_h2_create_function_color_value(
 ) {
     let label = cell.label;
     if let Some([r, g, b, a]) = shader_color_cell_clicked(
-        ui, cell.rect, &cell.row_edit.current, [1.0; 4], cell.color_preview, true,
-        edit.widget_id(("h2_shader_color_create_fn", label)), "Click to edit H2 color function",
+        ui,
+        cell.rect,
+        ColorCell { current: &cell.row_edit.current, fallback: [1.0; 4], color_preview: cell.color_preview, swatch_label: true },
+        edit.widget_id(("h2_shader_color_create_fn", label)),
+        "Click to edit H2 color function",
     ) {
         *color_popup = Some(
             MaterialColorPopup::new(label, r, g, b, a)
@@ -944,17 +989,13 @@ fn draw_h2_create_function_scalar_value(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_shader_create_scalar_param_value(
     ui: &mut Ui,
     cell: &ShaderValueCell<'_>,
     edit: &mut FieldEditContext<'_>,
-    parameters_block_path: &str,
-    parameter_name: &str,
-    parameter_type_index: i32,
-    field: &'static str,
-    seed: &[ShaderParamInitialField],
+    target: CreateScalarParamTarget<'_>,
 ) {
+    let CreateScalarParamTarget { parameters_block_path, parameter_name, parameter_type_index, field, seed } = target;
     let (rect, label, row_edit) = (cell.rect, cell.label, cell.row_edit);
     let current = row_edit.current.clone();
     let create_buf_key = format!("{}|create:{label}", edit.tag_key);
@@ -979,10 +1020,11 @@ fn draw_shader_create_scalar_param_value(
             ));
         }
         draft.keep_commit(|| {
-            let (block, name, type_index, seed) = (
+            let (block, name, type_index, field, seed) = (
                 parameters_block_path.to_owned(),
                 parameter_name.to_owned(),
                 parameter_type_index,
+                field.to_owned(),
                 seed.to_vec(),
             );
             shader_draft_commit(edit.tag_key, &create_buf_key, move |text| {
@@ -991,7 +1033,7 @@ fn draw_shader_create_scalar_param_value(
                         parameters_block_path: &block,
                         parameter_name: &name,
                         parameter_type_index: type_index,
-                        field,
+                        field: &field,
                         seed: &seed,
                     },
                     text,
@@ -1004,15 +1046,23 @@ fn draw_shader_create_scalar_param_value(
     }
 }
 
+/// Where a typed value creates a Halo 2 template-backed parameter: the
+/// parameters block, the parameter's name and type index, and the field.
+#[derive(Clone, Copy)]
+struct H2TemplateParameter<'a> {
+    parameters_block_path: &'a str,
+    parameter_name: &'a str,
+    parameter_type_index: i32,
+    field: &'a str,
+}
+
 fn draw_h2_create_template_value(
     ui: &mut Ui,
     cell: &ShaderValueCell<'_>,
     edit: &mut FieldEditContext<'_>,
-    parameters_block_path: &str,
-    parameter_name: &str,
-    parameter_type_index: i32,
-    field: &str,
+    parameter: H2TemplateParameter<'_>,
 ) {
+    let H2TemplateParameter { parameters_block_path, parameter_name, parameter_type_index, field } = parameter;
     let (rect, label, row_edit) = (cell.rect, cell.label, cell.row_edit);
     let current = row_edit.current.clone();
     let create_buf_key = format!("{}|h2_create:{label}", edit.tag_key);
@@ -1050,21 +1100,21 @@ fn draw_h2_create_template_value(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_h2_create_template_color_value(
     ui: &mut Ui,
     cell: &ShaderValueCell<'_>,
     edit: &mut FieldEditContext<'_>,
     color_popup: &mut Option<MaterialColorPopup>,
-    parameters_block_path: &str,
-    parameter_name: &str,
-    parameter_type_index: i32,
-    field: &str,
+    parameter: H2TemplateParameter<'_>,
 ) {
+    let H2TemplateParameter { parameters_block_path, parameter_name, parameter_type_index, field } = parameter;
     let label = cell.label;
     if let Some([r, g, b, a]) = shader_color_cell_clicked(
-        ui, cell.rect, &cell.row_edit.current, [0.0, 0.0, 0.0, 1.0], cell.color_preview, false,
-        edit.widget_id(("h2_shader_color_create", label)), "Click to edit color",
+        ui,
+        cell.rect,
+        ColorCell { current: &cell.row_edit.current, fallback: [0.0, 0.0, 0.0, 1.0], color_preview: cell.color_preview, swatch_label: false },
+        edit.widget_id(("h2_shader_color_create", label)),
+        "Click to edit color",
     ) {
         *color_popup = Some(
             MaterialColorPopup::new(label, r, g, b, a).with_h2_shader_param_op(

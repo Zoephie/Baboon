@@ -294,17 +294,15 @@ const UNBOUNDED_HEIGHT: f32 = 100_000.0;
 /// shows, in the room the sidebar's Materials card left for it, while the
 /// card is open. Called once the pane's own body has drawn, so the view is
 /// free for the shader's.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_material_editor_section(
     cx: &Ctx,
     ui: &mut Ui,
-    kit_index: usize,
-    model: &TagEntry,
-    scope: &str,
+    pane: PaneTag<'_>,
     inputs: &PaneInputs,
     view: &mut KitView,
     editor: &mut EditorFeature,
 ) {
+    let PaneTag { kit_index, entry: model, scope } = pane;
     let ctx = cx.egui;
     let kit = &cx.model.kits[kit_index];
     let kit_id = kit.id;
@@ -372,7 +370,7 @@ pub(in crate::app) fn draw_material_editor_section(
         });
         draw_reset_confirmation(cx, ui, kit_id, &modified, &mut editor_state);
         if let Some(material) = &picked {
-            draw_shader_reference_row(cx, ui, kit_index, model, scope, view, material, &render_model_path, render_model.as_ref());
+            draw_shader_reference_row(cx, ui, pane, view, material, &render_model_path, render_model.as_ref());
         }
         // "None": the dropdown alone, and the shaders it held and left
         // clean let go.
@@ -393,7 +391,7 @@ pub(in crate::app) fn draw_material_editor_section(
             );
         }
         ui.separator();
-        draw_material_body(cx, ui, kit_index, model, scope, inputs, view, editor, MaterialDocuments { keys: &documents, docs: &shader_docs }, &material);
+        draw_material_body(cx, ui, pane, inputs, view, editor, PickedMaterial { material: &material, keys: &documents, docs: &shader_docs });
     };
     // At the card's width, never scrolling sideways: the sidebar widens for
     // a shader's grid while one is picked, as far as the page allows.
@@ -545,30 +543,28 @@ fn draw_material_header(
     Some(picked)
 }
 
-/// The held shaders of a preview's materials: each material's shader key,
-/// and each shader's definition docs.
+/// The picked material, and the held shaders of the preview's materials:
+/// each material's shader key, and each shader's definition docs.
 #[derive(Clone, Copy)]
-struct MaterialDocuments<'a> {
+struct PickedMaterial<'a> {
+    material: &'a EditorMaterial,
     keys: &'a std::collections::BTreeMap<MaterialKey, Result<String, String>>,
     docs: &'a std::collections::HashMap<String, std::sync::Arc<crate::app::help::DefDocs>>,
 }
 
 /// The picked material's shader: its notices, then its editor, once its
 /// document is open.
-#[allow(clippy::too_many_arguments)]
 fn draw_material_body(
     cx: &Ctx,
     ui: &mut Ui,
-    kit_index: usize,
-    model: &TagEntry,
-    scope: &str,
+    pane: PaneTag<'_>,
     inputs: &PaneInputs,
     view: &mut KitView,
     editor: &mut EditorFeature,
-    documents: MaterialDocuments<'_>,
-    material: &EditorMaterial,
+    picked: PickedMaterial<'_>,
 ) {
-    let MaterialDocuments { keys: documents, docs: shader_docs } = documents;
+    let PaneTag { kit_index, entry: model, scope } = pane;
+    let PickedMaterial { material, keys: documents, docs: shader_docs } = picked;
     let kit = &cx.model.kits[kit_index];
     let hold = || {
         cx.send(EditorCommand::MaterialEditor(MaterialEditorCommand::Hold {
@@ -631,7 +627,7 @@ fn draw_material_body(
         ce_sound: None,
         ..inputs.clone()
     };
-    draw_tag_body(cx, ui, kit_index, &entry, &editor_scope(scope), inputs, view, editor);
+    draw_tag_body(cx, ui, PaneTag { kit_index, entry: &entry, scope: &editor_scope(scope) }, inputs, view, editor);
 }
 
 /// Why the picked material's shader can't be switched from the card: it is
@@ -718,18 +714,16 @@ pub(in crate::app) fn render_model_reference(render_model_path: &str) -> Option<
 /// opened model's render model naming the shader, as switching each in the
 /// render model's tab would, and the preview loads again. A shader only an
 /// LOD model or a held object names shows its path, not to be switched here.
-#[allow(clippy::too_many_arguments)]
 fn draw_shader_reference_row(
     cx: &Ctx,
     ui: &mut Ui,
-    kit_index: usize,
-    model: &TagEntry,
-    scope: &str,
+    pane: PaneTag<'_>,
     view: &mut KitView,
     material: &EditorMaterial,
     render_model_path: &str,
     render_model: Option<&crate::app::model_preview::material_editor::EditorRenderModel>,
 ) {
+    let PaneTag { kit_index, entry: model, scope } = pane;
     let kit = &cx.model.kits[kit_index];
     if let Some((group, path)) = render_model_reference(render_model_path)
         && render_model.is_none_or(|held| held.path != path)
@@ -799,7 +793,7 @@ fn draw_shader_reference_row(
                         },
                     );
                     // Unlabelled, the row sizes its box to what it has.
-                    draw_foundation_tag_reference_row(ui, &meta, &value, reference.as_ref(), None, 0, &target.paths[0], &mut edit, 0.0);
+                    draw_foundation_tag_reference_row(ui, FieldRow { meta: &meta, depth: 0, path: &target.paths[0] }, &value, reference.as_ref(), None, &mut edit, 0.0);
                     // The row leaves a commit for its first slot alone; this
                     // box's own commit switches every slot naming the shader.
                     // Swept (the material changed while it had focus, or the

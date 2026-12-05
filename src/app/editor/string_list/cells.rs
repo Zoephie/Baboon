@@ -113,26 +113,27 @@ pub(super) fn id_problem(list: &StringList, index: usize, id: &str) -> Option<St
     })
 }
 
-/// Which text a cell edits, and the list it is in.
+/// Which text a cell edits, the list it is in, and the syntax its text is
+/// written in.
 #[derive(Clone, Copy)]
 pub(super) struct TextTarget<'a> {
     pub(super) index: usize,
     pub(super) language: usize,
     pub(super) max_units: usize,
     pub(super) list: &'a StringList,
+    pub(super) syntax: &'a TextSyntax,
 }
 
 pub(super) fn text_cell(
     ui: &mut Ui,
     shown: &str,
     target: TextTarget<'_>,
-    syntax: &TextSyntax,
     editable: bool,
     interactive: bool,
     edit: &mut FieldEditContext<'_>,
     completion: &mut CompletionView,
 ) -> egui::Response {
-    let TextTarget { index, language, max_units, list } = target;
+    let TextTarget { index, language, max_units, list, syntax } = target;
     let key = format!("{}|strings|{index}|{language}", edit.tag_key);
     let id = edit.widget_id(("string text", &key));
     apply_text_menu_event(ui, id);

@@ -1017,17 +1017,22 @@ mod tests {
                     edit.string_list_ops = &mut ops.string_list_ops;
                     draw_material_tag(
                         ui,
-                        &doc.tag,
-                        DrawRevision { document: *revision, ..DrawRevision::default() },
-                        entry,
-                        names,
-                        Some(source),
-                        rmdf,
-                        rmop,
-                        templates,
-                        h2_templates,
-                        color_popup,
-                        function_popup,
+                        DrawnTag {
+                            tag: &doc.tag,
+                            revision: DrawRevision { document: *revision, ..DrawRevision::default() },
+                            entry,
+                            names,
+                            source: Some(source),
+                            source_game: None,
+                        },
+                        &mut ShaderPageState {
+                            rmdf_cache: rmdf,
+                            rmop_cache: rmop,
+                            shader_templates: templates,
+                            h2_templates,
+                            color_popup,
+                            function_popup,
+                        },
                         false,
                         &mut edit,
                     );

@@ -44,25 +44,27 @@ pub(super) struct Layout {
     section_starts: Vec<usize>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn layout(
-    list: &StringList,
-    visible: &[usize],
-    grouped: bool,
-    sort: Sort,
-    descending: bool,
-    expanded: &BTreeSet<String>,
-    filtered: bool,
-    editable: bool,
-) -> Layout {
-    layout_with_ungrouped(list,visible,grouped,sort,descending,expanded,filtered,editable,false)
+/// How the table lays out its rows: grouped by string id prefix or flat, its
+/// sort and direction, the groups left open, whether Find is filtering it,
+/// and whether it is editable (which adds the Add rows).
+#[derive(Clone, Copy)]
+pub(super) struct LayoutOptions<'a> {
+    pub(super) grouped: bool,
+    pub(super) sort: Sort,
+    pub(super) descending: bool,
+    pub(super) expanded: &'a BTreeSet<String>,
+    pub(super) filtered: bool,
+    pub(super) editable: bool,
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) fn layout(list: &StringList, visible: &[usize], options: LayoutOptions<'_>) -> Layout {
+    layout_with_ungrouped(list, visible, options, false)
+}
+
 pub(super) fn layout_with_ungrouped(
-    list: &StringList, visible: &[usize], grouped: bool, sort: Sort, descending: bool,
-    expanded: &BTreeSet<String>, filtered: bool, editable: bool, collect_ungrouped: bool,
+    list: &StringList, visible: &[usize], options: LayoutOptions<'_>, collect_ungrouped: bool,
 ) -> Layout {
+    let LayoutOptions { grouped, sort, descending, expanded, filtered, editable } = options;
     let ids: Vec<_> = list
         .entries
         .iter()
@@ -411,8 +413,7 @@ mod tests {
         let source=list(&["solo_pickup","A_two","plain","A_one","B_one","B_two"]);
         for sort in [Sort::Index,Sort::StringId] {
             for descending in [false,true] {
-                let shown=layout_with_ungrouped(&source,&[0,1,2,3,4,5],true,sort,descending,
-                    &BTreeSet::from([String::new()]),false,true,true);
+                let shown=layout_with_ungrouped(&source, &[0,1,2,3,4,5], LayoutOptions { grouped: true, sort, descending, expanded: &BTreeSet::from([String::new()]), filtered: false, editable: true }, true);
                 let collection=shown.groups.iter().position(Group::is_ungrouped).unwrap();
                 assert_eq!(collection,if descending {0}else{shown.groups.len()-1});
                 assert_eq!(shown.groups[collection].indices,vec![0,2]);
@@ -424,14 +425,14 @@ mod tests {
                 assert!(!shown.accepts_row_drop(&BTreeSet::from([1]),Row::Group(collection),false));
                 let a=shown.group_for(1).unwrap();
                 assert!(shown.accepts_row_drop(&BTreeSet::from([0,2]),Row::Group(a),true));
-                let filtered=layout_with_ungrouped(&source,&[0],true,sort,descending,&BTreeSet::new(),true,true,true);
+                let filtered=layout_with_ungrouped(&source, &[0], LayoutOptions { grouped: true, sort, descending, expanded: &BTreeSet::new(), filtered: true, editable: true }, true);
                 assert_eq!(filtered.groups[0].members,vec![0]);
                 assert_eq!(filtered.groups[0].indices,vec![0,2]);
                 assert!(filtered.groups[0].open,"Find reveals matching collection members");
             }
         }
         let regular=list(&["A_one","A_two"]);
-        assert!(!layout_with_ungrouped(&regular,&[0,1],true,Sort::Index,false,&BTreeSet::new(),false,true,true)
+        assert!(!layout_with_ungrouped(&regular, &[0,1], LayoutOptions { grouped: true, sort: Sort::Index, descending: false, expanded: &BTreeSet::new(), filtered: false, editable: true }, true)
             .groups.iter().any(Group::is_ungrouped));
     }
 
@@ -439,8 +440,7 @@ mod tests {
     fn row_drags_can_enter_groups_but_keep_grouped_members_off_top_level() {
         for descending in [false, true] {
             let list = list(&["A_one", "B_one", "A_two", "B_two", "plain"]);
-            let layout = layout(&list, &[0,1,2,3,4], true, Sort::Index, descending,
-                &BTreeSet::from(["A".into(), "B".into()]), false, true);
+            let layout = layout(&list, &[0,1,2,3,4], LayoutOptions { grouped: true, sort: Sort::Index, descending, expanded: &BTreeSet::from(["A".into(), "B".into()]), filtered: false, editable: true });
             let a = layout.group_for(0).unwrap();
             let b = layout.group_for(1).unwrap();
             let selected = BTreeSet::from([0,1,2,4]);
@@ -466,12 +466,7 @@ mod tests {
         let layout = layout(
             &list,
             &[0, 1, 2, 3, 4],
-            true,
-            Sort::Index,
-            false,
-            &BTreeSet::new(),
-            false,
-            true,
+            LayoutOptions { grouped: true, sort: Sort::Index, descending: false, expanded: &BTreeSet::new(), filtered: false, editable: true },
         );
         assert_eq!(
             layout
@@ -502,12 +497,7 @@ mod tests {
         let layout = layout(
             &list,
             &[2],
-            true,
-            Sort::Index,
-            false,
-            &BTreeSet::new(),
-            true,
-            false,
+            LayoutOptions { grouped: true, sort: Sort::Index, descending: false, expanded: &BTreeSet::new(), filtered: true, editable: false },
         );
         assert_eq!(layout.groups[0].indices.len(), 2);
         assert_eq!(layout.groups[0].members, vec![2]);
@@ -521,31 +511,20 @@ mod tests {
         let descending = layout(
             &list,
             &[0, 1, 2, 3],
-            true,
-            Sort::Index,
-            true,
-            &expanded,
-            false,
-            false,
+            LayoutOptions { grouped: true, sort: Sort::Index, descending: true, expanded: &expanded, filtered: false, editable: false },
         );
         assert_eq!(descending.entries, vec![3, 1, 2, 0]);
         let alpha = layout(
             &list,
             &[0, 1, 2, 3],
-            true,
-            Sort::StringId,
-            false,
-            &expanded,
-            false,
-            false,
+            LayoutOptions { grouped: true, sort: Sort::StringId, descending: false, expanded: &expanded, filtered: false, editable: false },
         );
         assert_eq!(alpha.entries, vec![1, 3, 2, 0]);
     }
     #[test]
     fn whole_group_drop_indicators_skip_every_groups_interior() {
         let list = list(&["A_one", "A_two", "plain"]);
-        let layout = layout(&list, &[0, 1, 2], true, Sort::Index, false,
-            &BTreeSet::from(["A".into()]), false, true);
+        let layout = layout(&list, &[0, 1, 2], LayoutOptions { grouped: true, sort: Sort::Index, descending: false, expanded: &BTreeSet::from(["A".into()]), filtered: false, editable: true });
         assert!(layout.accepts_group_drop(Row::Group(0), false));
         assert!(!layout.accepts_group_drop(Row::Group(0), true));
         for below in [false, true] {
@@ -554,8 +533,7 @@ mod tests {
         }
         assert!(!layout.accepts_group_drop(Row::AddGroup(0), false));
         assert!(layout.accepts_group_drop(Row::AddGroup(0), true));
-        let collapsed = super::layout(&list, &[0, 1, 2], true, Sort::Index, false,
-            &BTreeSet::new(), false, true);
+        let collapsed = super::layout(&list, &[0, 1, 2], LayoutOptions { grouped: true, sort: Sort::Index, descending: false, expanded: &BTreeSet::new(), filtered: false, editable: true });
         assert!(collapsed.accepts_group_drop(Row::Group(0), false));
         assert!(collapsed.accepts_group_drop(Row::Group(0), true));
         assert!(collapsed.accepts_group_drop(Row::Add, false));
@@ -568,12 +546,7 @@ mod tests {
             let layout = layout(
                 &list,
                 &[0, 1, 2, 3, 4],
-                true,
-                Sort::Index,
-                descending,
-                &BTreeSet::new(),
-                false,
-                false,
+                LayoutOptions { grouped: true, sort: Sort::Index, descending, expanded: &BTreeSet::new(), filtered: false, editable: false },
             );
             let a = layout.groups.iter().position(|g| g.prefix == "A").unwrap();
             assert_eq!(

@@ -726,8 +726,7 @@ pub(in crate::app) fn draw_shader_flags_row(
     for (index, option) in row.options.iter().enumerate() {
         let bit = 1u64.checked_shl(option.bit).unwrap_or(0);
         let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, &row.path, option.bit));
-        if draw_flag_option(ui, value_rect, index, id, &option.label, None,
-            row.raw & bit != 0, enabled).clicked()
+        if draw_flag_option(ui, value_rect, index, id, FlagOption { label: &option.label, help: None, checked: row.raw & bit != 0, enabled }).clicked()
         {
             next_mask ^= bit;
             edit.pending.push(PendingFieldEdit { path: row.path.clone(), input: next_mask.to_string() });

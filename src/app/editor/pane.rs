@@ -243,7 +243,16 @@ pub(in crate::app) fn draw_tag_pane(
                 .color(subtle_dark()),
         );
     }
-    draw_tag_body(cx, ui, kit_index, entry, scope, inputs, view, editor);
+    draw_tag_body(cx, ui, PaneTag { kit_index, entry, scope }, inputs, view, editor);
+}
+
+/// The tag a pane draws: its kit's index, its browser entry, and the pane's
+/// scope, which stamps the pane's widget ids and popups.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct PaneTag<'a> {
+    pub(in crate::app) kit_index: usize,
+    pub(in crate::app) entry: &'a TagEntry,
+    pub(in crate::app) scope: &'a str,
 }
 
 /// The body of a tag pane: everything under its header, as
@@ -251,17 +260,15 @@ pub(in crate::app) fn draw_tag_pane(
 /// Model Preview's Material Editor, for a shader) draws this under a header
 /// of its own, with a `scope` of its own, so the document is drawn, edited
 /// and undone exactly as in its tab, and its popups are stamped the same way.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_tag_body(
     cx: &Ctx,
     ui: &mut Ui,
-    kit_index: usize,
-    entry: &TagEntry,
-    scope: &str,
+    pane: PaneTag<'_>,
     inputs: PaneInputs,
     view: &mut KitView,
     editor: &mut EditorFeature,
 ) {
+    let PaneTag { kit_index, entry, scope } = pane;
     let ctx = cx.egui;
     let key = entry.key.clone();
     let window_inputs = inputs.clone();
@@ -608,14 +615,10 @@ pub(in crate::app) fn draw_tag_body(
         draw_bitmap_tag(
             ui,
             ctx,
-            &doc.tag,
-            entry,
-            names,
-            &mut grid_color_popup,
+            BitmapPage { tag: &doc.tag, entry, names, stamp: (doc.id, doc.dirty.revision()) },
             preview,
             cx.model.prefs.expert_mode,
             &mut edit_context,
-            (doc.id, doc.dirty.revision()),
         );
         if std::mem::take(&mut preview.refresh_clicked) {
             cx.send(crate::app::editor::EditorCommand::RefreshBitmap { kit: kit_id, key: key.clone() });
@@ -676,22 +679,25 @@ pub(in crate::app) fn draw_tag_body(
         }
         draw_tag(
             ui,
-            &doc.tag,
-            document_revision,
-            entry,
-            names,
-            source.map(|source| &source.source),
-            source.and_then(|source| source.game),
-            &mut view.caches.rmdf_cache,
-            &mut view.caches.rmop_cache,
-            &mut view.caches.shader_templates,
-            &mut view.caches.h2_templates,
-            &mut grid_color_popup,
-            &mut grid_function_popup,
+            DrawnTag {
+                tag: &doc.tag,
+                revision: document_revision,
+                entry,
+                names,
+                source: source.map(|source| &source.source),
+                source_game: source.and_then(|source| source.game),
+            },
+            &mut ShaderPageState {
+                rmdf_cache: &mut view.caches.rmdf_cache,
+                rmop_cache: &mut view.caches.rmop_cache,
+                shader_templates: &mut view.caches.shader_templates,
+                h2_templates: &mut view.caches.h2_templates,
+                color_popup: &mut grid_color_popup,
+                function_popup: &mut grid_function_popup,
+            },
             model_preview,
             &mut model_setup_width,
-            cx.model.prefs.expert_mode,
-            own_pane,
+            TagPageMode { expert_mode: cx.model.prefs.expert_mode, own_pane },
             &mut edit_context,
         );
         if !own_pane {
@@ -871,7 +877,7 @@ pub(in crate::app) fn draw_tag_body(
     })));
     // Last, with the view free again: a model's Material Editor, in the room
     // its sidebar left, which draws its shader with this same function.
-    draw_material_editor_section(cx, ui, kit_index, entry, scope, &window_inputs, view, editor);
+    draw_material_editor_section(cx, ui, pane, &window_inputs, view, editor);
 }
 
 /// Whether the focused widget is one of this pane's own (a field being

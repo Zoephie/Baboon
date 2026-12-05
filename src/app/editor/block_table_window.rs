@@ -119,20 +119,26 @@ fn draw_selection_menu(
     pick(ui, delete, None, SelectionAction::Delete);
 }
 
+/// Where the table paints the line a dragged entry would drop at: its
+/// painter, the band across the table, and the line's stroke.
+struct DropLine<'a> {
+    painter: &'a egui::Painter,
+    band: std::ops::RangeInclusive<f32>,
+    stroke: Stroke,
+}
+
 /// Add Entry gets its own row under the last entry, as Add String does in
 /// the Strings table. Dropping an entry on it moves the entry to the end.
-#[allow(clippy::too_many_arguments)]
 fn draw_add_entry_row(
     cells: &mut egui_extras::TableRow<'_, '_>,
     inset: f32,
     can_grow: bool,
-    painter: &egui::Painter,
-    band: std::ops::RangeInclusive<f32>,
-    drop_stroke: Stroke,
+    drop_line: DropLine<'_>,
     operation: &mut Option<BlockOpKind>,
     drop_move: &mut Option<(u64, usize)>,
     count: usize,
 ) {
+    let DropLine { painter, band, stroke: drop_stroke } = drop_line;
     cells.set_hovered(false);
     cells.col(|_| {});
     cells.col(|_| {});
@@ -276,7 +282,9 @@ fn draw_block_table(
                     body.rows(36.0, count + 1, |mut cells| {
                         let index = cells.index();
                         if index == count {
-                            draw_add_entry_row(&mut cells, inset, can_grow, &painter, band_left..=band_right, drop_stroke, &mut operation, &mut drop_move, count);
+                            draw_add_entry_row(&mut cells, inset, can_grow,
+                                DropLine { painter: &painter, band: band_left..=band_right, stroke: drop_stroke },
+                                &mut operation, &mut drop_move, count);
                             return;
                         }
                         let row = &mut table.rows[index];

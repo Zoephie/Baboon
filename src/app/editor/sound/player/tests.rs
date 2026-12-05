@@ -1714,11 +1714,7 @@ fn a_referenced_sound_is_read_only_when_it_is_played() {
     let play = referenced_clip_play(
         u32::from_be_bytes(*b"snd!"),
         "sound\\dialog\\x\\missing",
-        None,
-        Some(root.as_path()),
-        None,
-        None,
-        false,
+        ReferencedSounds { tags_root: Some(root.as_path()), ..ReferencedSounds::default() },
     );
     let Some(ClipPlay::Deferred(read)) = play else {
         panic!("listing a referenced sound must not read it");
@@ -1736,11 +1732,7 @@ fn a_campaign_evolved_reference_carries_its_clip() {
     let play = referenced_clip_play(
         u32::from_be_bytes(*b"snd!"),
         path,
-        None,
-        None,
-        None,
-        None,
-        true,
+        ReferencedSounds { container_source: true, ..ReferencedSounds::default() },
     );
     assert!(matches!(play, Some(ClipPlay::CeRef(_))));
 
@@ -1761,11 +1753,7 @@ fn a_campaign_evolved_reference_carries_its_clip() {
             referenced_clip_play(
                 u32::from_be_bytes(*b"snd!"),
                 path,
-                None,
-                None,
-                None,
-                None,
-                true,
+                ReferencedSounds { container_source: true, ..ReferencedSounds::default() },
             )
         },
     );

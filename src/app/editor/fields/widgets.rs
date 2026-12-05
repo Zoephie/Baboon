@@ -85,24 +85,31 @@ pub(in crate::app) fn paint_findable_text(
     color: Color32,
     kind: FindTargetKind,
 ) {
-    paint_findable_shown_text(ui, pos, anchor, text, text, font_id, color, kind);
+    paint_findable_shown_text(ui, pos, anchor, ShownText { full: text, shown: text }, font_id, color, kind);
+}
+
+/// A cell's text: all of it, which Find matches, and the part the cell has
+/// room to show.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct ShownText<'a> {
+    pub(in crate::app) full: &'a str,
+    pub(in crate::app) shown: &'a str,
 }
 
 /// [`paint_findable_text`] for a cell that shows `shown`, a cut-down
 /// [`truncate_for_cell`] of `full`. Find matched `full`, so its matches are
 /// found there and clipped to what is shown: a match in the cut-off tail
 /// paints nothing, and the current match still shows when it starts in view.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn paint_findable_shown_text(
     ui: &Ui,
     pos: egui::Pos2,
     anchor: Align2,
-    full: &str,
-    shown: &str,
+    text: ShownText<'_>,
     font_id: FontId,
     color: Color32,
     kind: FindTargetKind,
 ) {
+    let ShownText { full, shown } = text;
     let Some(highlight) = findable_highlight_data(ui, full, shown, kind) else {
         ui.painter().text(pos, anchor, shown, font_id, color);
         return;
@@ -320,8 +327,7 @@ fn foundation_label_cell_inner(ui: &mut Ui, text: &str, help: Option<&str>, stac
         ui,
         rect.left_center() + Vec2::new(gutter, 0.0),
         Align2::LEFT_CENTER,
-        text,
-        &shown,
+        ShownText { full: text, shown: &shown },
         FontId::proportional(12.5),
         field_label(),
         FindTargetKind::Label,
@@ -379,10 +385,11 @@ pub(in crate::app) fn foundation_value_cell_with_warning(
 ) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
     let state = if warning.is_some() { InputState::Warning } else { InputState::Normal };
+    let style = ValueBoxStyle { state, ..ValueBoxStyle::new(Some(id), text_dark(), VALUE_PADDING) };
     let response = if editable {
-        foundation_value_text_filled(ui, rect, text, Some(id), text_dark(), VALUE_PADDING, state, None)
+        foundation_value_text_box(ui, rect, text, style, None)
     } else {
-        foundation_value_text_filled(ui, rect, &mut text.as_str(), Some(id), text_dark(), VALUE_PADDING, state, None)
+        foundation_value_text_box(ui, rect, &mut text.as_str(), style, None)
     };
     if let Some(warning) = warning {
         response.on_hover_text(RichText::new(warning).color(unapplied_value_text()))
@@ -415,10 +422,11 @@ pub(in crate::app) fn foundation_value_cell_with_error_and_corners(
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
     let state = if invalid { InputState::Invalid } else { InputState::Normal };
     let color = if invalid { invalid_value_text() } else { text_dark() };
+    let style = ValueBoxStyle { state, corners, ..ValueBoxStyle::new(Some(id), color, VALUE_PADDING) };
     if editable {
-        foundation_value_text_filled_with_placeholder(ui, rect, text, Some(id), color, VALUE_PADDING, state, None, false, corners)
+        foundation_value_text_box(ui, rect, text, style, None)
     } else {
-        foundation_value_text_filled_with_placeholder(ui, rect, &mut text.as_str(), Some(id), color, VALUE_PADDING, state, None, false, corners)
+        foundation_value_text_box(ui, rect, &mut text.as_str(), style, None)
     }
 }
 
@@ -430,15 +438,48 @@ pub(in crate::app) fn foundation_string_id_value_cell(
     let invalid = invalid && !text.is_empty();
     let color = if invalid { invalid_value_text() } else { text_dark() };
     let state = if invalid { InputState::Invalid } else { InputState::Normal };
+    let style =
+        ValueBoxStyle { state, string_id_placeholder: true, ..ValueBoxStyle::new(Some(id), color, VALUE_PADDING) };
     if editable {
-        foundation_value_text_filled_with_placeholder(ui, rect, text, Some(id), color, VALUE_PADDING, state, None, true, crate::app::ui_kit::INPUT_CORNER_RADIUS)
+        foundation_value_text_box(ui, rect, text, style, None)
     } else {
-        foundation_value_text_filled_with_placeholder(ui, rect, &mut text.as_str(), Some(id), color, VALUE_PADDING, state, None, true, crate::app::ui_kit::INPUT_CORNER_RADIUS)
+        foundation_value_text_box(ui, rect, &mut text.as_str(), style, None)
     }
 }
 
 /// Space between a value box's left edge and its text.
 const VALUE_PADDING: f32 = 4.0;
+
+/// How a value box looks: its widget id, text colour and left padding, its
+/// input state, the note at its right edge, the NONE an empty string id
+/// shows, and its corners.
+#[derive(Clone, Copy)]
+struct ValueBoxStyle<'a> {
+    id: Option<egui::Id>,
+    color: Color32,
+    left_padding: f32,
+    state: InputState,
+    /// Drawn small at the box's right edge, in the state's colour.
+    status: Option<&'a str>,
+    /// An empty box shows NONE, as an unset string id does.
+    string_id_placeholder: bool,
+    corners: egui::CornerRadius,
+}
+
+impl ValueBoxStyle<'_> {
+    /// A plain box: normal state, no note, no placeholder, the shared corners.
+    fn new(id: Option<egui::Id>, color: Color32, left_padding: f32) -> Self {
+        Self {
+            id,
+            color,
+            left_padding,
+            state: InputState::Normal,
+            status: None,
+            string_id_placeholder: false,
+            corners: crate::app::ui_kit::INPUT_CORNER_RADIUS,
+        }
+    }
+}
 
 /// The one value box every editable and read-only value cell draws: the same
 /// border, font, padding and find highlighting either way. A read-only box is
@@ -452,50 +493,17 @@ fn foundation_value_text(
     color: Color32,
     left_padding: f32,
 ) -> egui::Response {
-    foundation_value_text_filled(ui, rect, text, id, color, left_padding, InputState::Normal, None)
-}
-
-fn foundation_value_text_filled(
-    ui: &mut Ui,
-    rect: egui::Rect,
-    text: &mut dyn egui::TextBuffer,
-    id: Option<egui::Id>,
-    color: Color32,
-    left_padding: f32,
-    state: InputState,
-    status: Option<&str>,
-) -> egui::Response {
-    foundation_value_text_filled_with_placeholder(ui, rect, text, id, color, left_padding, state, status, false, crate::app::ui_kit::INPUT_CORNER_RADIUS)
-}
-
-fn foundation_value_text_filled_with_placeholder(
-    ui: &mut Ui,
-    rect: egui::Rect,
-    text: &mut dyn egui::TextBuffer,
-    id: Option<egui::Id>,
-    color: Color32,
-    left_padding: f32,
-    state: InputState,
-    status: Option<&str>,
-    string_id_placeholder: bool,
-    corners: egui::CornerRadius,
-) -> egui::Response {
-    foundation_value_text_box(ui, rect, text, id, color, left_padding, state, status, string_id_placeholder, corners, None)
+    foundation_value_text_box(ui, rect, text, ValueBoxStyle::new(id, color, left_padding), None)
 }
 
 fn foundation_value_text_box(
     ui: &mut Ui,
     rect: egui::Rect,
     text: &mut dyn egui::TextBuffer,
-    id: Option<egui::Id>,
-    color: Color32,
-    left_padding: f32,
-    state: InputState,
-    status: Option<&str>,
-    string_id_placeholder: bool,
-    corners: egui::CornerRadius,
+    style: ValueBoxStyle<'_>,
     show: Option<ShowTextEdit<'_>>,
 ) -> egui::Response {
+    let ValueBoxStyle { id, color, left_padding, state, status, string_id_placeholder, corners } = style;
     crate::app::ui_kit::read_only_input_scope(ui, !text.is_mutable(), |ui| {
         // Fade the whole box, preserving validation hues and selectable text.
         // The state comes from the caller, not from its fill colour: a theme
@@ -585,27 +593,40 @@ fn paint_tag_reference_icon(ui: &Ui, rect: egui::Rect, icon: TagIcon) {
         .paint_at(ui, icon_rect);
 }
 
+/// A tag reference's box: its width, its group's icon, and whether the tag
+/// it names is missing on disk.
+#[derive(Clone, Copy)]
+pub(super) struct TagReferenceBox {
+    pub(super) width: f32,
+    pub(super) icon: TagIcon,
+    pub(super) missing: bool,
+}
+
 pub(super) fn foundation_tag_reference_input_cell_colored(
     ui: &mut Ui,
     mut text: &str,
-    width: f32,
+    reference: TagReferenceBox,
     color: Color32,
     hover: Option<&str>,
-    icon: TagIcon,
-    missing: bool,
     show_hover_text: bool,
 ) -> egui::Response {
+    let TagReferenceBox { width, icon, missing } = reference;
     crate::app::ui_kit::read_only_input_scope(ui, true, |ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
-        let response = foundation_value_text_filled(
+        let response = foundation_value_text_box(
             ui,
             rect,
             &mut text,
+            ValueBoxStyle {
+                state: if missing { InputState::Invalid } else { InputState::Normal },
+                status: missing.then_some("missing"),
+                ..ValueBoxStyle::new(
+                    None,
+                    if missing { invalid_value_text() } else { color },
+                    tag_reference_icon_footprint(),
+                )
+            },
             None,
-            if missing { invalid_value_text() } else { color },
-            tag_reference_icon_footprint(),
-            if missing { InputState::Invalid } else { InputState::Normal },
-            missing.then_some("missing"),
         );
         paint_tag_reference_icon(ui, rect, icon);
         if response.hovered() && show_hover_text {
@@ -621,13 +642,12 @@ pub(super) fn foundation_tag_reference_input_cell_colored(
 pub(super) fn foundation_tag_reference_text_edit_cell(
     ui: &mut Ui,
     text: &mut String,
-    width: f32,
+    reference: TagReferenceBox,
     id: egui::Id,
-    icon: TagIcon,
-    missing: bool,
     rejected: Option<(&str, &str)>,
     completion: Option<(&TagPathCompletion<'_>, &Offer)>,
 ) -> (egui::Response, Option<Picked>) {
+    let TagReferenceBox { width, icon, missing } = reference;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::hover());
     let mut picked = None;
     let picked_slot = &mut picked;
@@ -642,13 +662,15 @@ pub(super) fn foundation_tag_reference_text_edit_cell(
         ui,
         rect,
         text,
-        Some(id),
-        if missing && rejected.is_none() { invalid_value_text() } else { text_dark() },
-        tag_reference_icon_footprint(),
-        if rejected.is_some() { InputState::Warning } else if missing { InputState::Invalid } else { InputState::Normal },
-        if let Some((label, _)) = rejected { Some(label) } else { missing.then_some("missing") },
-        false,
-        crate::app::ui_kit::INPUT_CORNER_RADIUS,
+        ValueBoxStyle {
+            state: if rejected.is_some() { InputState::Warning } else if missing { InputState::Invalid } else { InputState::Normal },
+            status: if let Some((label, _)) = rejected { Some(label) } else { missing.then_some("missing") },
+            ..ValueBoxStyle::new(
+                Some(id),
+                if missing && rejected.is_none() { invalid_value_text() } else { text_dark() },
+                tag_reference_icon_footprint(),
+            )
+        },
         show.as_mut().map(|show| show as ShowTextEdit<'_>),
     );
     paint_tag_reference_icon(ui, rect, icon);
@@ -1468,11 +1490,20 @@ pub(in crate::app) fn paint_flag_panel(ui: &Ui, rect: egui::Rect) {
         Stroke::new(1.0, flag_panel_edge()), egui::StrokeKind::Inside);
 }
 
-#[allow(clippy::too_many_arguments)]
+/// One option in a flags panel: its label, the help its tooltip adds,
+/// whether its bit is set, and whether it can be toggled.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FlagOption<'a> {
+    pub(in crate::app) label: &'a str,
+    pub(in crate::app) help: Option<&'a str>,
+    pub(in crate::app) checked: bool,
+    pub(in crate::app) enabled: bool,
+}
+
 pub(in crate::app) fn draw_flag_option(
-    ui: &mut Ui, panel: egui::Rect, index: usize, id: egui::Id,
-    label: &str, help: Option<&str>, checked: bool, enabled: bool,
+    ui: &mut Ui, panel: egui::Rect, index: usize, id: egui::Id, option: FlagOption<'_>,
 ) -> egui::Response {
+    let FlagOption { label, help, checked, enabled } = option;
     let row = egui::Rect::from_min_size(
         panel.left_top() + Vec2::new(8.0, 6.0 + index as f32 * FLAG_OPTION_HEIGHT),
         Vec2::new((panel.width() - 16.0).max(0.0), FLAG_OPTION_HEIGHT),
@@ -1637,7 +1668,8 @@ mod tests {
                         tag_rect = rect;
                         let tag_id = egui::Id::unique("shared_tag_input");
                         if focused { ui.memory_mut(|memory| memory.request_focus(tag_id)); }
-                        foundation_value_text_filled(ui, rect, &mut value, Some(tag_id), text_dark(), 4.0, state, None);
+                        foundation_value_text_box(ui, rect, &mut value,
+                            ValueBoxStyle { state, ..ValueBoxStyle::new(Some(tag_id), text_dark(), 4.0) }, None);
                         expected_stroke = match state {
                             InputState::Invalid => invalid_value_stroke(),
                             InputState::Warning => Stroke::new(1.0, unapplied_value_text()),
@@ -1728,10 +1760,8 @@ mod tests {
                         rect = foundation_tag_reference_text_edit_cell(
                             ui,
                             &mut value,
-                            320.0,
+                            TagReferenceBox { width: 320.0, icon, missing: false },
                             egui::Id::unique("reference"),
-                            icon,
-                            false,
                             None,
                             None,
                         )

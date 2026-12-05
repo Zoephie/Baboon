@@ -2,8 +2,7 @@
 
 use super::*;
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_group_menu(ui: &mut Ui, cache: &ListCache, target: &GroupMenuTarget, _syntax: &TextSyntax,
+pub(super) fn draw_group_menu(ui: &mut Ui, cache: &ListCache, target: &GroupMenuTarget,
     editable: bool, edit: &FieldEditContext<'_>, view: &mut StringListView, actions: &mut ToolbarActions,
 ) {
     if target.revision != cache.revision { ui.label("The group changed. Open its menu again."); return; }
@@ -115,7 +114,21 @@ pub(super) fn insert_menu(ui: &mut Ui, count: usize, editable: bool, clipboard: 
 
 /// Only inspect the OS clipboard while a row menu is open. Tests provide an
 /// isolated clipboard so they never read or replace the user's real clipboard.
-pub(super) fn row_actions_menu(ui: &mut Ui, count: usize, editable: bool, structural: bool, text_context: bool, grouped: bool, clipboard: Option<&RowData>, actions: &mut ToolbarActions) {
+/// What a row menu offers: how many rows it acts on, whether the tag is
+/// editable and its rows can be added or removed, whether it opened over a
+/// cell's text (row commands then say "Rows"), and whether the table is
+/// grouped (no paste, cut or copy there).
+#[derive(Clone, Copy)]
+pub(super) struct RowMenu {
+    pub(super) count: usize,
+    pub(super) editable: bool,
+    pub(super) structural: bool,
+    pub(super) text_context: bool,
+    pub(super) grouped: bool,
+}
+
+pub(super) fn row_actions_menu(ui: &mut Ui, menu: RowMenu, clipboard: Option<&RowData>, actions: &mut ToolbarActions) {
+    let RowMenu { count, editable, structural, text_context, grouped } = menu;
     if !grouped {
     insert_menu(ui, count, structural, clipboard, actions);
     let paste_label = if text_context { "Paste Rows" } else { "Paste" };

@@ -668,9 +668,7 @@ fn draw_sequence_card(
                     ui,
                     preview.sprite_selection,
                     preview.scroll_to_selection,
-                    block,
-                    index,
-                    sequence,
+                    ListedSequence { block, index, sequence },
                     definition,
                     picked,
                 );
@@ -701,17 +699,24 @@ fn sequence_pages(sequence: &BitmapSequence) -> Option<String> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A sequence a row lists: the block it is in, its index there, and the
+/// sequence.
+#[derive(Clone, Copy)]
+struct ListedSequence<'a> {
+    block: SequenceBlock,
+    index: usize,
+    sequence: &'a BitmapSequence,
+}
+
 fn draw_sequence_row(
     ui: &mut Ui,
     selection: Option<SpriteSelection>,
     scroll_to: bool,
-    block: SequenceBlock,
-    index: usize,
-    sequence: &BitmapSequence,
+    listed: ListedSequence<'_>,
     definition: &BitmapDefinition,
     picked: &mut SpritePick,
 ) {
+    let ListedSequence { block, index, sequence } = listed;
     let is_selected = selection.is_some_and(|selection| selection.block == block && selection.sequence == index);
     let frames = sequence.frame_count();
     let noun = match (block, sequence.sprites.is_empty()) {

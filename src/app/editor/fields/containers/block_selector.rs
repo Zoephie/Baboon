@@ -54,42 +54,37 @@ pub(super) fn popup_element_labels(
     labels
 }
 
+/// What a block selector's button shows: the selected element's label, its
+/// index, and how many elements the block holds.
+#[derive(Clone, Copy)]
+pub(super) struct BlockSelection<'a> {
+    pub(super) label: &'a str,
+    pub(super) index: usize,
+    pub(super) count: usize,
+}
+
 /// Animation Player-style picker with a fixed search field and scrollable rows.
 /// Labels are only built while open; filtered rows retain their block indices.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn searchable_block_selector(
     ui: &mut Ui,
     popup_id: egui::Id,
-    selected_label: &str,
-    selected_index: usize,
-    count: usize,
+    selection: BlockSelection<'_>,
     width: f32,
     element_label: &impl Fn(usize) -> String,
 ) -> (egui::Response, Option<usize>, bool) {
-    searchable_block_selector_with_none(
-        ui,
-        popup_id,
-        selected_label,
-        selected_index,
-        count,
-        width,
-        element_label,
-        None,
-    )
+    searchable_block_selector_with_none(ui, popup_id, selection, width, element_label, None)
 }
 
 /// `usize::MAX` represents the optional unassigned reference row.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn searchable_block_selector_with_none(
     ui: &mut Ui,
     popup_id: egui::Id,
-    selected_label: &str,
-    selected_index: usize,
-    count: usize,
+    selection: BlockSelection<'_>,
     width: f32,
     element_label: &impl Fn(usize) -> String,
     none_label: Option<&str>,
 ) -> (egui::Response, Option<usize>, bool) {
+    let BlockSelection { label: selected_label, index: selected_index, count } = selection;
     let picked = searchable_picker(
         ui,
         PickerButton {

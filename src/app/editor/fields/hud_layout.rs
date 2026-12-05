@@ -33,17 +33,26 @@ fn documentation<'a>(
         })
 }
 
+/// A collapsible section the HUD layout draws over some of a struct's
+/// fields: its title, the ordinals of the fields it holds, and the
+/// documentation it shows.
+#[derive(Clone, Copy)]
+struct HudSection<'a> {
+    title: &'a str,
+    ordinals: &'a [usize],
+    doc: Option<&'a HudDoc<'a>>,
+}
+
 fn section(
     ui: &mut Ui,
     st: TagStruct<'_>,
-    title: &str,
-    path: &str,
-    ordinals: &[usize],
-    doc: Option<&HudDoc<'_>>,
-    depth: usize,
+    scope: FieldScope<'_>,
+    section: HudSection<'_>,
     edit: &mut FieldEditContext<'_>,
     contents: impl FnOnce(&mut Ui, &mut FieldEditContext<'_>),
 ) {
+    let FieldScope { depth, path_prefix: path, .. } = scope;
+    let HudSection { title, ordinals, doc } = section;
     let mut anchors = st
         .fields_all()
         .filter(|field| ordinals.contains(&field.ordinal()))
@@ -163,11 +172,8 @@ pub(super) fn draw_hud_struct(
             section(
                 ui,
                 st,
-                "Widget States",
-                path,
-                &flags,
-                doc.as_ref(),
-                depth,
+                scope,
+                HudSection { title: "Widget States", ordinals: &flags, doc: doc.as_ref() },
                 edit,
                 |ui, edit| {
                     body_documentation(ui, path, doc.as_ref(), edit);
@@ -229,11 +235,8 @@ pub(super) fn draw_hud_struct(
                 section(
                     ui,
                     st,
-                    title,
-                    path,
-                    slots,
-                    doc.as_ref(),
-                    depth,
+                    scope,
+                    HudSection { title, ordinals: slots, doc: doc.as_ref() },
                     edit,
                     |ui, edit| {
                         body_documentation(ui, path, doc.as_ref(), edit);

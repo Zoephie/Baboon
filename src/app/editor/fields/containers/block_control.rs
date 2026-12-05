@@ -317,9 +317,7 @@ pub(in crate::app) fn draw_foundation_block_control(
             let (response, selection, popup_open) = searchable_block_selector(
                 ui,
                 popup_id,
-                selected_label,
-                selected_index,
-                count,
+                BlockSelection { label: selected_label, index: selected_index, count },
                 combo_width,
                 &element_label,
             );
