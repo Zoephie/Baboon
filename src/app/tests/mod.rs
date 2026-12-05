@@ -31,7 +31,7 @@ use crate::app::browser::{
 };
 use crate::app::chimp::{ChimpLevelExportPrompt, ChimpMeshTexturePrompt, ChimpTextureExportPrompt};
 use crate::app::documents::{ChimpDiscardPrompt, DirtyTagEntry, SaveChangesPrompt};
-use crate::app::editor::combo_box_with_scroll;
+use crate::app::ui_kit::wheel::combo_box_with_scroll;
 use crate::app::editor::{
     BlockConfirm, ColorPopupWindow, FunctionPopup, FunctionPopupWindow, FunctionView,
     MaterialColorPopup, TagReferencePickerState, TagReferencePickerWindow, TsvPasteState,

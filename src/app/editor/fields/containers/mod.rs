@@ -20,9 +20,6 @@ mod block_selector;
 use block_selector::*;
 mod block_index_row;
 pub(in crate::app) use block_index_row::*;
-// The wheel and combo helpers moved to `ui_kit::wheel`; callers still reach
-// them through the editor.
-pub(in crate::app) use crate::app::ui_kit::wheel::*;
 
 #[cfg(test)]
 mod block_index_lookup_coverage;

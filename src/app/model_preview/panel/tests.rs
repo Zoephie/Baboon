@@ -2348,12 +2348,12 @@ fn a_joints_name_waits_for_the_camera_to_settle() {
             |ui| {
                 // The wheel goes to whoever claims it in the gesture, as the
                 // workspace sets it going each pass.
-                crate::app::editor::begin_wheel_gesture(ui.ctx());
+                crate::app::ui_kit::wheel::begin_wheel_gesture(ui.ctx());
                 egui::CentralPanel::default().show(ui, |ui| {
                     rect = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(400.0, 300.0));
                     crate::app::model_preview::viewport::draw_model_viewport(ui, &data, state, rect.size());
                 });
-                crate::app::editor::end_wheel_gesture(ui.ctx());
+                crate::app::ui_kit::wheel::end_wheel_gesture(ui.ctx());
             },
         );
         let named = output.shapes.iter().any(|clipped| {

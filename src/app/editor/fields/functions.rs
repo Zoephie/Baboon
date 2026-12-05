@@ -1548,7 +1548,7 @@ mod tests {
             ..Default::default()
         };
         let output = crate::app::run_ui_test(ctx, input, |ui| {
-            crate::app::editor::begin_wheel_gesture(ui.ctx());
+            crate::app::ui_kit::wheel::begin_wheel_gesture(ui.ctx());
             egui::CentralPanel::default().show(ui, |ui| {
                 crate::app::ScrollArea::vertical().vertical_scroll_offset(offset).show(ui, |ui| {
                     with_test_edit_context(|edit| {
@@ -1557,7 +1557,7 @@ mod tests {
                     });
                 });
             });
-            crate::app::editor::end_wheel_gesture(ui.ctx());
+            crate::app::ui_kit::wheel::end_wheel_gesture(ui.ctx());
         });
         (function_blobs_parsed() - before, pending, output)
     }
@@ -1604,7 +1604,7 @@ mod tests {
             draw_variable_function_property(ui, property, FieldScope { names: &names, depth: 0, expert_mode: false, path_prefix: "color" }, edit);
         };
         let ctx = egui::Context::default();
-        crate::app::editor::set_combo_scroll_cycle_enabled(&ctx, true);
+        crate::app::ui_kit::wheel::set_combo_scroll_cycle_enabled(&ctx, true);
         let (_, pending, output) = property_frame(&ctx, 0.0, vec![], draw);
         assert!(pending.is_empty(), "drawing alone writes nothing: {} edits", pending.len());
         // Input's combo is the leftmost reading the fresh tag's "particle age".

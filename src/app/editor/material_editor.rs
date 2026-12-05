@@ -16,6 +16,7 @@
 //! `model_preview::material_editor`'s.
 
 use super::*;
+use crate::app::ui_kit::wheel::{combo_scroll_next_index, dropdown_wheel_delta};
 use crate::app::editor::dialogs::ShaderSwitchTarget;
 use crate::app::model_preview::material_editor::{EditorMaterial, MaterialKey, editor_materials_of};
 use crate::app::shell::AppAction;

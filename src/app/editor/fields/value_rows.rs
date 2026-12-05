@@ -1,6 +1,7 @@
 //! Scalar, enum, flags, bounds, color, and multi-component value rows.
 
 use super::*;
+use crate::app::ui_kit::wheel::combo_box_with_scroll;
 
 pub(super) const FOUNDATION_LABEL_INSET: f32 = 11.0;
 

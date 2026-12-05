@@ -1,6 +1,7 @@
 //! Shader grid, category, cell, and thumbnail rendering.
 
 use super::*;
+use crate::app::ui_kit::wheel::{combo_box_sized, combo_box_with_scroll, combo_scroll_next_index};
 
 fn draw_shader_section(
     ui: &mut Ui,
@@ -1061,7 +1062,7 @@ mod shader_section_tests {
         let wheeled = |selected: i16| -> usize {
             let ctx = egui::Context::default();
             Baboon::configure_context(&ctx);
-            crate::app::editor::set_combo_scroll_cycle_enabled(&ctx, true);
+            crate::app::ui_kit::wheel::set_combo_scroll_cycle_enabled(&ctx, true);
             set_shader_grid_simplified(&ctx, true);
             let category = ShaderEditorCategory {
                 index: 0,
@@ -1087,14 +1088,14 @@ mod shader_section_tests {
                         ..Default::default()
                     },
                     |ui| {
-                        crate::app::editor::begin_wheel_gesture(ui.ctx());
+                        crate::app::ui_kit::wheel::begin_wheel_gesture(ui.ctx());
                         egui::CentralPanel::default().show(ui, |ui| {
                             with_test_edit_context(|edit| {
                                 draw_shader_category_row(ui, &category, edit);
                                 written.set(written.get() + edit.pending.len());
                             });
                         });
-                        crate::app::editor::end_wheel_gesture(ui.ctx());
+                        crate::app::ui_kit::wheel::end_wheel_gesture(ui.ctx());
                     },
                 );
                 if let Some(rect) = output.shapes.iter().find_map(|shape| match &shape.shape {

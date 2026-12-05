@@ -1,6 +1,7 @@
 //! The searchable block selectors a block's control and a block-index row open.
 
 use super::*;
+use crate::app::ui_kit::wheel::COMBO_POPUP_MAX_HEIGHT;
 
 /// What an open block popup lists: each element's label and its lowercased
 /// search text.

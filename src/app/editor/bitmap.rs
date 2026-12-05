@@ -2,6 +2,7 @@
 //! It owns tag-editor presentation and deferred edit construction; source loading and application lifecycle coordination belong elsewhere.
 
 use super::*;
+use crate::app::ui_kit::wheel::{combo_box_with_scroll, combo_popup_just_opened, combo_scroll_next_index, viewport_wheel_zoom};
 use super::bitmap_sprites::{
     SpriteCanvas, apply_selection, draw_sequence_sidebar, draw_sprite_view_options, frame_rect,
     paint_image_registration, paint_sprite_overlay, pan_to, playback_selection, selected_sprite,

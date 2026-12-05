@@ -17,9 +17,10 @@ use crate::app::chimp::{ChimpState, ChimpView, KitSurface};
 use crate::core::document::value::is_saveable_tag;
 use crate::app::editor::{
     AppliedFindFilter, EditDrafts, EditorCaches,
-    ToolImportRequest, bitmap_reimport_data_path, bitmap_reimport_plan, combo_box_with_scroll, combo_scroll_next_index,
+    ToolImportRequest, bitmap_reimport_data_path, bitmap_reimport_plan,
     geometry_import_verb, model_source_dir,
 };
+use crate::app::ui_kit::wheel::{combo_box_with_scroll, combo_scroll_next_index};
 use crate::app::browser::{
     Bitmaps, DraggedTagRef, FilterCache, KitBrowser, KitToolDragState, Models, PaletteTable,
     ThumbnailLibrary, disclosure_triangle_icon, entry_rel_path, is_folder_pane_key,

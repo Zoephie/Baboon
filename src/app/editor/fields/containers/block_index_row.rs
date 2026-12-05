@@ -1,6 +1,7 @@
 //! The block-index row: a field that names an element of another block.
 
 use super::*;
+use crate::app::ui_kit::wheel::{combo_scroll_next_i64, dropdown_wheel_delta};
 
 /// The dropdown label of every element of `target`: what the block-index
 /// picker labels each row, a row at a time.

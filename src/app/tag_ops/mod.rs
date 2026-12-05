@@ -17,9 +17,8 @@ use crate::app::references::{
     collect_tag_dependency_refs, collect_tag_references,
     dependency_entry_reference_path, read_entry_dependencies, reference_path_from_abs_file,
 };
-use crate::app::editor::{
-    H2TemplateCache, combo_box_with_scroll, combo_scroll_next_index, lost_focus_once,
-};
+use crate::app::editor::{H2TemplateCache, lost_focus_once};
+use crate::app::ui_kit::wheel::{combo_box_with_scroll, combo_scroll_next_index};
 use crate::app::browser::{
     ContainerFolderDialog, LooseFolderRenameState, RenameTagState, TagNameOperation,
 };

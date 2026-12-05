@@ -1,6 +1,7 @@
 //! The shader value cell: thumbnails, the simplified value and the editable value with its colour preview.
 
 use super::*;
+use crate::app::ui_kit::wheel::{combo_box_with_scroll, combo_scroll_next_i64};
 
 /// Decode a referenced bitmap into a small thumbnail texture, cached in egui
 /// memory keyed by ref path (Phase 4.2). `Some(None)` is cached for refs that

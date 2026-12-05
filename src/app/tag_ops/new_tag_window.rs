@@ -3,9 +3,8 @@
 //! tag is [`TagOpsCommand::CreateNewTag`].
 
 use super::*;
-use crate::app::editor::{
-    COMBO_POPUP_MAX_HEIGHT, PickerSearch, TagPathCompletion, add_completing, dropdown_wheel_delta, picker_popup,
-};
+use crate::app::editor::{PickerSearch, TagPathCompletion, add_completing, picker_popup};
+use crate::app::ui_kit::wheel::{COMBO_POPUP_MAX_HEIGHT, dropdown_wheel_delta};
 use crate::core::tag_path_completion::Wanted;
 
 /// Whether the group search `query` keeps `group`: its name, extension or

@@ -398,7 +398,7 @@ pub(super) fn draw_foundation_graph_with_preview(
     // zooms it. One that started as panel scrolling keeps scrolling the panel
     // as graphs pass under the cursor, which every function field's inline
     // preview does while the tag's fields are scrolled.
-    if let Some(wheel) = crate::app::editor::viewport_wheel_zoom(ui, &response) {
+    if let Some(wheel) = crate::app::ui_kit::wheel::viewport_wheel_zoom(ui, &response) {
         view.zoom_percent = (view.zoom_percent + wheel * 0.2).clamp(50.0, 100.0);
     }
     let viewport = rect.shrink2(FUNCTION_PLOT_INSET);
@@ -1329,9 +1329,9 @@ mod tests {
                 egui::Area::new(egui::Id::unique("interactive_graph_controls_test"))
                     .fixed_pos(egui::Pos2::ZERO)
                     .show(ctx, |ui| {
-                        crate::app::editor::begin_wheel_gesture(ui.ctx());
+                        crate::app::ui_kit::wheel::begin_wheel_gesture(ui.ctx());
                         draw_foundation_graph_with_view(ui, editor, true, &mut 0, &mut 0, view);
-                        crate::app::editor::end_wheel_gesture(ui.ctx());
+                        crate::app::ui_kit::wheel::end_wheel_gesture(ui.ctx());
                     });
             },
         )
