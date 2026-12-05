@@ -109,10 +109,6 @@ pub(in crate::app) fn pasted_function_shape(
     Some(pasted)
 }
 
-fn function_curve_color(graph: usize) -> Color32 {
-    graph_curve(graph)
-}
-
 fn function_handle_diamond(center: egui::Pos2, radius: f32) -> Vec<egui::Pos2> {
     vec![
         center + Vec2::new(0.0, -radius),
@@ -133,7 +129,7 @@ pub(super) fn draw_function_selection_marker(
     painter: &egui::Painter, center: egui::Pos2,
     editor: &TagFunctionEditor, graph: usize, point: usize,
 ) {
-    let color = function_curve_color(graph);
+    let color = graph_curve(graph);
     let stroke = Stroke::new(1.0, color);
     if function_point_is_on_curve(editor, graph, point) {
         painter.circle(center, 5.0, Color32::WHITE, stroke);
@@ -321,7 +317,7 @@ pub(in crate::app) fn function_graph_preview_button(
         for (width, color) in [
             (3.0, Color32::BLACK),
             (2.0, Color32::WHITE),
-            (1.0, function_curve_color(graph)),
+            (1.0, graph_curve(graph)),
         ] {
             painter.add(egui::Shape::line(samples.clone(), Stroke::new(width, color)));
         }
@@ -767,7 +763,7 @@ pub(super) fn draw_foundation_graph_with_preview(
     {
         painter.add(egui::Shape::line(
             points,
-            Stroke::new(8.0, function_curve_color(graph).gamma_multiply(0.4)),
+            Stroke::new(8.0, graph_curve(graph).gamma_multiply(0.4)),
         ));
     }
     for graph in 0..editor.graph_count() {
@@ -790,7 +786,7 @@ pub(super) fn draw_foundation_graph_with_preview(
         for (width, color) in [
             (3.0, Color32::BLACK),
             (2.0, Color32::WHITE),
-            (1.0, function_curve_color(graph)),
+            (1.0, graph_curve(graph)),
         ] {
             painter.add(egui::Shape::line(
                 samples.clone(),
@@ -811,7 +807,7 @@ pub(super) fn draw_foundation_graph_with_preview(
             if let (Some(p0), Some(p1), Some(p2), Some(p3)) =
                 (point(0), point(1), point(2), point(3))
             {
-                let stroke = Stroke::new(1.0_f32, function_curve_color(graph));
+                let stroke = Stroke::new(1.0_f32, graph_curve(graph));
                 painter.line_segment([p0, p1], stroke);
                 painter.line_segment([p3, p2], stroke);
             }
@@ -833,7 +829,7 @@ pub(super) fn draw_foundation_graph_with_preview(
                             ) {
                                 painter.line_segment(
                                     [to_screen(endpoint), to_screen(handle)],
-                                    Stroke::new(1.0, function_curve_color(graph)),
+                                    Stroke::new(1.0, graph_curve(graph)),
                                 );
                             }
                         }
@@ -861,7 +857,7 @@ pub(super) fn draw_foundation_graph_with_preview(
         painter.add(egui::Shape::convex_polygon(
             points,
             if selected {
-                function_curve_color(0)
+                graph_curve(0)
             } else {
                 function_plot_bg()
             },
@@ -878,7 +874,7 @@ pub(super) fn draw_foundation_graph_with_preview(
         let selected = graph == *selected_graph && point == *selected_point;
         let center = to_screen(value);
         let radius = if selected { 5.0 } else { 3.5 };
-        let color = function_curve_color(graph);
+        let color = graph_curve(graph);
         let stroke = Stroke::new(1.0_f32, color);
         if graph_point {
             painter.circle(center, radius, Color32::WHITE, stroke);
@@ -1369,7 +1365,7 @@ mod tests {
                 })
                 .next_back()
                 .unwrap();
-            assert_eq!(last, function_curve_color(graph));
+            assert_eq!(last, graph_curve(graph));
         }
     }
 
@@ -2054,7 +2050,7 @@ mod tests {
                 let expected = [screen(endpoint), screen(handle)];
                 assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
                     egui::Shape::LineSegment { points, stroke }
-                        if stroke.color == function_curve_color(graph)
+                        if stroke.color == graph_curve(graph)
                         && points[0].distance(expected[0]) < 0.01
                         && points[1].distance(expected[1]) < 0.01
                 )), "graph {graph}: handle {handle} connects to endpoint {endpoint}");

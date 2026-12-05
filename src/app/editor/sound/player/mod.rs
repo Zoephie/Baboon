@@ -77,8 +77,8 @@ impl DeckPlay {
     }
 }
 
-/// The random-pick button. A shuffle sign: `⤨`, the obvious choice, is in
-/// none of the app's fonts and drew as an empty box.
+/// The random-pick button's test marker: the button paints
+/// `ButtonIcon::Shuffle`, and `mark_button` records this text only in tests.
 const RANDOM_ICON: &str = "\u{1F500}";
 
 /// The playback speed slider's label.
@@ -87,20 +87,19 @@ pub(super) const SPEED_ICON: &str = "\u{23E9}";
 /// The zoom-out button: a minus sign, matching the plus beside it.
 const ZOOM_OUT_ICON: &str = "\u{2212}";
 
-/// Every glyph the player draws, which the tests check the app's fonts have.
+/// Every glyph the player paints as text, which the tests check the app's
+/// fonts have. The transport buttons paint `ButtonIcon`s; the glyphs
+/// `mark_button` records for them are test markers and are not drawn.
 #[cfg(test)]
-const PLAYER_GLYPHS: [&str; 12] = [
+const PLAYER_GLYPHS: [&str; 6] = [
     SPEED_ICON,
     ZOOM_OUT_ICON,
-    "\u{25C0}",
+    // The dialogue overview's Play and Extract buttons.
     "\u{25B6}",
-    RANDOM_ICON,
-    "\u{23F8}",
-    "\u{25A0}",
-    "\u{27F2}",
     "\u{2B07}",
+    // A grouped clip's title.
     "\u{25B8}",
-    "\u{1F310}",
+    // The volume slider.
     "\u{1F50A}",
 ];
 
@@ -532,7 +531,7 @@ pub(super) fn draw_clip_player(
             if in_header {
                 draw_sound_status(ui, edit);
             } else {
-                draw_sound_output_controls(ui, edit, languages, true);
+                draw_sound_output_controls(ui, edit, languages);
             }
         });
     }

@@ -403,7 +403,7 @@ fn draw_function_type_row(
                 if has_options {
                     icon_menu_button(ui, ButtonIcon::Other, "Curve options", |ui| {
                         changed |=
-                            draw_curve_panel(ui, editor, editable, selected_graph, selected_point);
+                            draw_curve_panel(ui, editor, editable);
                     });
                 }
             });
@@ -1134,8 +1134,6 @@ fn draw_curve_panel(
     ui: &mut Ui,
     editor: &mut TagFunctionEditor,
     editable: bool,
-    _selected_graph: &mut usize,
-    _selected_point: &mut usize,
 ) -> bool {
     let mut changed = false;
     ui.vertical(|ui| {
@@ -1818,7 +1816,7 @@ mod tests {
         editor.insert_curve_point(0, 0.5).unwrap();
         let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             ui.set_width(220.0);
-            draw_curve_panel(ui, &mut editor, true, &mut 0, &mut 0);
+            draw_curve_panel(ui, &mut editor, true);
         });
         let text_pos = |label: &str| {
             output

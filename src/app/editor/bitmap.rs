@@ -693,7 +693,7 @@ fn draw_bitmap_index_control(
             ..Default::default()
         },
     );
-    let (combo, wheel_delta) = combo_box_with_scroll(
+    let (_, wheel_delta) = combo_box_with_scroll(
         ui,
         crate::app::ui_kit::ValueComboBox::from_id_salt((id_salt, count))
             .selected_text(selected_text)
@@ -713,7 +713,6 @@ fn draw_bitmap_index_control(
     {
         next = index;
     }
-    let _ = combo;
     if foundation_header_stepper_clicked(ui, ">", next + 1 < count) {
         next += 1;
     }

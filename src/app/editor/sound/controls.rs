@@ -26,13 +26,11 @@ pub(super) fn parse_percent(text: &str) -> Option<f32> {
         .map(|percent| percent / 100.0)
 }
 
-/// Volume, the language choice and the status line, shared by every player.
-/// `with_language` false leaves the language to the player's header.
+/// Volume, speed, the language choice and the status line, shared by every player.
 pub(in crate::app::editor) fn draw_sound_output_controls(
     ui: &mut Ui,
     edit: &mut FieldEditContext<'_>,
     languages: &[LanguageChoice],
-    with_language: bool,
 ) {
     let error_status = sound_error_status(edit);
     let mut volume = edit.sound_volume;
@@ -78,7 +76,7 @@ pub(in crate::app::editor) fn draw_sound_output_controls(
         edit.sound_play_request
             .push_back(super::audio::SoundAction::SetSpeed(speed));
     }
-    if with_language && !languages.is_empty() {
+    if !languages.is_empty() {
         ui.separator();
         draw_sound_language_picker(ui, edit, languages);
     }
