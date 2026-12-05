@@ -12,7 +12,6 @@ use crate::app::tests::tabs::press_at;
 use crate::app::tests::tabs::three_tabs;
 use crate::app::tests::links::click;
 use crate::app::shell::*;
-use crate::app::shell::frame::*;
 use crate::app::browser::{
     BrowserAction, BrowserCommand, BrowserMode, KeywordManager, TagQueryResults,
 };

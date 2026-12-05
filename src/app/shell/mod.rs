@@ -33,7 +33,7 @@ use crate::app::runtime_poke::{LastPoke, PokePlan, PokeReport};
 use crate::app::editor::{
     DeferredFileAction, EditorCommand, EditorFeature, PaneInputs, apply_scroll_speed,
     begin_wheel_gesture, draw_tag_pane, end_wheel_gesture, lost_focus_once,
-    search_clear_control_at, set_combo_scroll_cycle_enabled, set_zoom_speed, truncate_for_cell,
+    set_combo_scroll_cycle_enabled, set_zoom_speed, truncate_for_cell,
     view_text_tab_button,
 };
 use crate::app::export::ContainerDumpReport;

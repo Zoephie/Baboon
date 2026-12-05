@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::ui_kit::search_field::browser_search_field_with_keywords;
 use crate::app::browser::keyword_bar::draw_keyword_bar;
 use crate::app::tests::typed_edits::press_key;
 

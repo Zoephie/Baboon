@@ -12,10 +12,10 @@ use crate::app::shell::frame::pane_header::pane_header_path_parts;
 use crate::app::editor::view_tab_button;
 use crate::app::shell::AppAction;
 use crate::app::shell::frame::pane_header::{PANE_HEADER_ACTION_GAP, PANE_HEADER_BOTTOM_SPACE};
-use crate::app::shell::frame::browser_favorites_divider;
+use crate::app::ui_kit::search_field::browser_favorites_divider;
 use crate::app::shell::frame::kit_banner::draw_game_banner_header;
 use crate::app::shell::frame::pane_header::navigate_folder_browser;
-use crate::app::shell::frame::browser_search_field_with_keywords;
+use crate::app::ui_kit::search_field::browser_search_field_with_keywords;
 use crate::app::shell::frame::is_file_cached;
 
 const FOLDER_HEADER_ACTIONS_SINGLE_ROW_BREAKPOINT: f32 = 900.0;
@@ -251,7 +251,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
     let scan_failure = cx.model.kits[kit_index].index_jobs.scan_failure_at(generation);
     let table_keywords = cx.model.kits[kit_index].keywords.snapshot();
     let table_catalog = Arc::clone(&cx.model.keyword_catalog);
-    let keyword_reads: crate::app::shell::frame::KeywordReads =
+    let keyword_reads: crate::app::ui_kit::search_field::KeywordReads =
         (&cx.model.kits[kit_index].keywords, &cx.model.keyword_catalog);
     let source = cx.model.kits[kit_index].source.as_ref();
     let (bitmap_library, model_library) = (&mut view.bitmap_browser, &mut view.model_browser);
@@ -1221,7 +1221,9 @@ fn draw_kit_browser_inner(
                     |ui| {
                         let shortcut_area = ui.scope_id();
                         let shortcut_kit = crate::app::shell::shortcuts::shortcut_kit_key(cx.model, kit_index);
-                        use crate::app::shell::shortcuts::{shortcut_keys, shortcut_interactions, ShortcutKit};
+                        use crate::app::shell::shortcuts::{
+                            shortcut_keys, shortcut_interactions, ShortcutKit,
+                        };
                         for key in shortcut_keys(&cx.model.prefs, &shortcut_kit) {
                             ui.push_id(&key, |ui| {
                                 let response = match key.as_str() {

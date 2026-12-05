@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::ui_kit::search_field::browser_search_field;
 use crate::app::shell::frame::kit_banner::{
     EDITING_KIT_MENU_MIN_WIDTH, EditingKitMenuEntry, draw_kit_banner_tile,
     editing_kit_menu_row_with_read_only, editing_kit_menu_shortcuts,
