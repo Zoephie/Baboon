@@ -172,7 +172,7 @@ impl Baboon {
         };
         if let Some(source) = self.model.kits[kit_index].source.as_mut() {
             source.entries.clear();
-            source.all_entries = done.all_entries;
+            source.all_entries = done.all_entries.into();
             source.tree = done.tree;
             source.group_tree = crate::core::source::build_group_tree(&source.all_entries);
             source.reverse_dependencies = done.reverse_dependencies;
@@ -422,7 +422,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -451,7 +451,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -486,7 +486,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -615,7 +615,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -666,7 +666,7 @@ mod tests {
                 status: "Renamed".into(),
                 lines: Vec::new(),
                 tree: TagTree::default(),
-                all_entries: Vec::new(),
+                all_entries: Vec::new().into(),
                 reverse_dependencies: None,
                 old_to_new_keys: HashMap::from([(old_key.clone(), new_key.clone())]),
                 moved: true,

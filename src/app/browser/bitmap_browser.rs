@@ -678,7 +678,7 @@ mod tests {
             tree: TagTree::default(),
             group_tree: TagTree::default(),
             // … but found by the background scan, which is what the grid shows.
-            all_entries: vec![indexed.clone()],
+            all_entries: vec![indexed.clone()].into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),

@@ -135,7 +135,7 @@ pub(super) fn install_kit_subtree(
         entries: entries.clone().into(),
         tree: crate::core::source::build_folder_directory_tree(root).unwrap(),
         group_tree: crate::core::source::build_group_tree(&entries),
-        all_entries: entries.clone(),
+        all_entries: entries.clone().into(),
         reverse_dependencies: None,
         initial_tag: None,
         key_hints: Default::default(),

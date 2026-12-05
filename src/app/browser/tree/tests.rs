@@ -191,7 +191,7 @@ fn extract_labels(
         egui::CentralPanel::default().show(ui, |ui| {
             set_browser_loose_source(ui, true);
             set_browser_entries_scanning(ui, scanning);
-            set_operation_entries(ui, KitId(1), 1, entries, false, complete);
+            set_operation_entries(ui, KitId(1), 1, Arc::new(entries.to_vec()), false, complete);
             let mut source = Extractables::Collected { entries, keys: keys.clone() };
             let counts = source.counts();
             folder_extract_contents(
@@ -376,7 +376,7 @@ fn a_closed_extract_submenu_walks_no_entries() {
         egui::CentralPanel::default().show(ui, |ui| {
             set_browser_loose_source(ui, true);
             set_browser_entries_scanning(ui, false);
-            set_operation_entries(ui, KitId(1), 1, &entries, false, true);
+            set_operation_entries(ui, KitId(1), 1, Arc::new(entries.to_vec()), false, true);
             folder_extract_menu_button(ui, &node, &entries, true, false);
         });
     });
@@ -806,7 +806,7 @@ fn a_tree_folder_row_in_a_folder_tab_or_the_navigation_takes_dropped_items() {
                     egui::CentralPanel::default().show(ui, |ui| {
                         set_browser_is_folder_pane(ui, folder_pane);
                         set_browser_loose_source(ui, true);
-                        set_operation_entries(ui, KitId(1), 1, &[], false, true);
+                        set_operation_entries(ui, KitId(1), 1, Arc::default(), false, true);
                         ui.data_mut(|data| {
                             data.insert_temp(
                                 browser_selection_owner_id().with("drawing"),
@@ -2771,7 +2771,7 @@ fn deleting_a_visible_loose_tag_keeps_the_lazy_tree_scroll_position() {
         names: Default::default(), game: None,
         entries: std::mem::take(&mut browser.entries).into(),
         tree: std::mem::take(&mut browser.tree),
-        group_tree: Default::default(), all_entries: Vec::new(),
+        group_tree: Default::default(), all_entries: Vec::new().into(),
         reverse_dependencies: None, initial_tag: None,
         key_hints: Default::default(), complete_scan: false, chosen_kit_layout: None,
     };

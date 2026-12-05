@@ -44,7 +44,7 @@ impl Baboon {
             kit: self.model.active_kit_id(),
             key,
             source: source_data.source.clone(),
-            entries: source_data.full_entry_set().to_vec(),
+            entries: source_data.shared_full_entry_set(),
             prior: self.poke.record_for(&entry.display_path, entry.group_tag).cloned(),
             entry,
             edited_bytes,

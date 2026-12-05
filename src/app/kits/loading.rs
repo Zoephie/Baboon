@@ -255,7 +255,7 @@ impl Baboon {
                     build_reference_index = true;
                     if let (Some(game), Some(root)) = (source.game, source.source.loose_root()) {
                         let root = root.to_path_buf();
-                        let entries = source.all_entries.clone();
+                        let entries = source.all_entries.shared();
                         let tx = self.tx.clone();
                         let ctx = ctx.clone();
                         let stamp = KitStamp {
@@ -1433,7 +1433,7 @@ impl Baboon {
         let kit = &mut self.model.kits[kit_index];
         let source = kit.source.as_mut()?;
         source.group_tree = crate::core::source::build_group_tree(&entries);
-        source.all_entries = entries;
+        source.all_entries = entries.into();
         source.complete_scan = true;
         let new_generation = kit.generation.wrapping_add(1);
         let browser = &mut self.views[kit.id].browser;
@@ -2041,7 +2041,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -2233,7 +2233,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -2269,7 +2269,7 @@ mod tests {
             source: TagSource::SingleFile { path: PathBuf::from("second.model") },
             names: TagNameIndex::default(), game: None,
             entries: Vec::new().into(), tree: TagTree::default(), group_tree: TagTree::default(),
-            all_entries: Vec::new(), reverse_dependencies: None, initial_tag: None,
+            all_entries: Vec::new().into(), reverse_dependencies: None, initial_tag: None,
             key_hints: Default::default(), complete_scan: false, chosen_kit_layout: None,
         };
         for success in [false, true] {
@@ -2323,7 +2323,7 @@ mod tests {
                 entries: Vec::new().into(),
                 tree: TagTree::default(),
                 group_tree: TagTree::default(),
-                all_entries: Vec::new(),
+                all_entries: Vec::new().into(),
                 reverse_dependencies: None,
                 initial_tag: None,
                 key_hints: Default::default(),
@@ -2364,7 +2364,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -2416,7 +2416,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -2516,7 +2516,7 @@ mod tests {
             names: TagNameIndex::default(),
             game: None,
             entries: Vec::new().into(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
             group_tree: TagTree::default(),
             reverse_dependencies: None,

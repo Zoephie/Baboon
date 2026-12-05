@@ -1565,7 +1565,7 @@ mod tests {
             entries: entries.clone().into(),
             tree: crate::core::source::build_folder_directory_tree(&h3).unwrap(),
             group_tree: crate::core::source::build_group_tree(&entries),
-            all_entries: entries,
+            all_entries: entries.into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),

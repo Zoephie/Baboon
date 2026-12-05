@@ -612,7 +612,7 @@ fn run_batch(
             // From what is on disk now: a remembered tag that is no longer
             // quite what the disk says (one move's stale entry, say) must
             // not make every rebuild disagree again.
-            previous_entries = current_entries;
+            previous_entries = current_entries.into();
             continue;
         }
         if cancelled() {
@@ -1119,7 +1119,7 @@ mod tests {
                 root: &root,
                 names: &names,
                 game: Some(GameId::Halo3),
-                all_entries: kit.entries(),
+                all_entries: kit.entries().into(),
                 reverse_dependencies: Some(kit.index()),
             },
             kit.path("objects/props"),
@@ -1159,7 +1159,7 @@ mod tests {
                 root: &root,
                 names: &names,
                 game: Some(GameId::Halo3),
-                all_entries: kit.entries(),
+                all_entries: kit.entries().into(),
                 reverse_dependencies: Some(kit.index()),
             },
             kit.path("objects/props"),
@@ -1359,7 +1359,7 @@ mod tests {
                 root: &kit.root.clone(),
                 names: &kit.names(),
                 game: Some(GameId::Halo3),
-                all_entries: entries,
+                all_entries: entries.into(),
                 reverse_dependencies: Some(kit.index()),
             },
             &[(kit.path("objects/props"), kit.path("moved/props"))],

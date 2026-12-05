@@ -343,7 +343,7 @@ impl Baboon {
         };
         let source = self.model.source().unwrap();
         let previous = KnownEntries {
-            entries: source.full_entry_set().to_vec(),
+            entries: source.shared_full_entry_set(),
             complete: source.complete_scan,
         };
         let index = source.reverse_dependencies.clone();
@@ -515,7 +515,8 @@ fn resolved_item(path: &Path) -> Result<PathBuf, String> {
 
 /// The kit's tags as the browser knows them when a job starts.
 struct KnownEntries {
-    entries: Vec<TagEntry>,
+    /// Shared with the source, not copied.
+    entries: Arc<Vec<TagEntry>>,
     /// A full scan installed them. Before one, `full_entry_set` falls back to
     /// the tags of the folders that are open, which is not the kit.
     complete: bool,
@@ -840,7 +841,7 @@ fn delete_review(
 fn delete_files(
     job: BulkJob,
     paths: &[(String, PathBuf)],
-    mut previous: Vec<TagEntry>,
+    mut previous: Arc<Vec<TagEntry>>,
     index: Option<ReverseDependencyIndex>,
 ) -> Result<(FolderRefactorFinished, Vec<String>), String> {
     let BulkJob { root, names, game, context, tx } = job;
@@ -966,7 +967,7 @@ fn delete_files(
             previous_index = Some(index);
             // From what is on disk now, so a stale remembered tag can't make
             // every rebuild disagree again.
-            previous = current_entries;
+            previous = current_entries.into();
             continue;
         }
         context.control.begin_apply()?;
@@ -1071,7 +1072,7 @@ mod tests {
     }
     impl KnownEntries {
         fn scanned(entries: Vec<TagEntry>) -> Self {
-            Self { entries, complete: true }
+            Self { entries: entries.into(), complete: true }
         }
     }
 
@@ -1651,7 +1652,7 @@ mod tests {
             BulkAction::Copy,
             false,
             &destination,
-            KnownEntries { entries: open_folder, complete: false },
+            KnownEntries { entries: open_folder.into(), complete: false },
         )
         .unwrap();
         let keys: Vec<&str> = outcome.done.all_entries.iter().map(|entry| entry.key.as_str()).collect();

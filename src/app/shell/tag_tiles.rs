@@ -688,8 +688,8 @@ fn tab_labels_for_open_panes(
 
 /// The entry a tag pane shows: from the kit's source, one of its favorites
 /// from outside it, or an open tag whose file is missing.
-fn tag_pane_entry(kit: &Kit, key: &str) -> Option<TagEntry> {
-    kit.entry_for_key(key).cloned()
+fn tag_pane_entry<'a>(kit: &'a Kit, key: &str) -> Option<&'a TagEntry> {
+    kit.entry_for_key(key)
 }
 
 /// One open tag pane's caches, filled before the tiles draw.
@@ -741,9 +741,13 @@ impl Baboon {
                 } else if key == MODEL_LIBRARY_KEY {
                     self.refresh_thumbnail_library::<Models>(kit_index, ctx);
                 } else if key == GIT_REVIEW_KEY || key == BLAM_KEY {
-                } else if let Some(entry) = tag_pane_entry(&self.model.kits[kit_index], &key) {
-                    let def_docs = self.def_docs_for_entry(kit_index, &entry);
-                    let ce_sound = self.ce_sound_binding(kit_index, &entry.key, &entry);
+                } else if let Some(group_tag) =
+                    tag_pane_entry(&self.model.kits[kit_index], &key).map(|entry| entry.group_tag)
+                {
+                    // Borrowed, not copied out per pane per frame: what the
+                    // caches need is read from the kit's entry in place.
+                    let def_docs = self.def_docs_for_group(kit_index, group_tag);
+                    let ce_sound = self.ce_sound_binding_for_key(kit_index, &key);
                     inputs
                         .tags
                         .insert((kit_id, key), TagPaneCaches { def_docs, ce_sound });

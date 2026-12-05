@@ -335,6 +335,12 @@ impl Model {
         }
         Ok(source.full_entry_set())
     }
+
+    /// [`Self::listing_entries`], shared rather than borrowed, for a worker.
+    pub(in crate::app) fn shared_listing_entries(&self) -> Result<Arc<Vec<TagEntry>>, String> {
+        self.listing_entries()?;
+        Ok(self.source().expect("listing_entries checked").shared_full_entry_set())
+    }
 }
 
 #[cfg(test)]
@@ -350,7 +356,7 @@ mod tests {
             entries: entries.into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),

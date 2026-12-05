@@ -178,9 +178,9 @@ impl Baboon {
         // subset would be wrong (it would flag tags as unreferenced just because
         // their referrers weren't scanned).
         let entries = if is_loose {
-            source.all_entries.clone()
+            source.all_entries.shared()
         } else {
-            source.full_entry_set().to_vec()
+            source.shared_full_entry_set()
         };
         if entries.is_empty() && is_loose && source.complete_scan {
             // Scanned, and there is nothing in it: an empty graph, not a
@@ -714,13 +714,13 @@ impl Model {
     /// index. The completed scan is kept current by single-tag upserts and the
     /// periodic refresh, so it is used as it is; before it exists, this says
     /// so rather than blocking on a scan of its own.
-    pub(in crate::app) fn dependency_database_entries(&self) -> Result<Vec<TagEntry>, String> {
+    pub(in crate::app) fn dependency_database_entries(&self) -> Result<Arc<Vec<TagEntry>>, String> {
         self.dependency_database_entries_in(self.active)
     }
 
     /// [`Self::dependency_database_entries`] for kit `kit`, which need not be
     /// the focused one.
-    pub(in crate::app) fn dependency_database_entries_in(&self, kit: usize) -> Result<Vec<TagEntry>, String> {
+    pub(in crate::app) fn dependency_database_entries_in(&self, kit: usize) -> Result<Arc<Vec<TagEntry>>, String> {
         let source = self.kits[kit]
             .source
             .as_ref()
@@ -733,7 +733,7 @@ impl Model {
                 "the tag index is still being built; try again once indexing finishes".to_owned(),
             );
         }
-        Ok(source.all_entries.clone())
+        Ok(source.all_entries.shared())
     }
 
     /// Explain why a reference lookup found no index, tailored to whether one is
@@ -809,7 +809,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: entries,
+            all_entries: entries.into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -1179,7 +1179,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries,
+            all_entries: all_entries.into(),
             reverse_dependencies: None,
             initial_tag: None,
             key_hints: Default::default(),
@@ -1255,7 +1255,7 @@ mod tests {
             entries: Vec::new().into(),
             tree: TagTree::default(),
             group_tree: TagTree::default(),
-            all_entries: Vec::new(),
+            all_entries: Vec::new().into(),
             reverse_dependencies: Some(index),
             initial_tag: None,
             key_hints: Default::default(),
