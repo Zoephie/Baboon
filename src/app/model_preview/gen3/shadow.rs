@@ -99,20 +99,33 @@ impl Gen3State {
         }
     }
 
-    /// The apply's start: `mask` cleared to `clear` (`setup_targets_shadow_mask`),
-    /// `program` bound with `textures` on units 0 up, and the frame's
-    /// `screen_to_world` and the light's `shadow_view_projection` set.
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::app::model_preview) unsafe fn begin_shadow_apply(
-        gl: &glow::Context,
+    /// The frame's `screen_to_world` for the apply, or none for a view it
+    /// cannot be undone from. The shadow passes take it before they change
+    /// any state, so failing here leaves nothing to put back.
+    pub(in crate::app::model_preview) fn shadow_screen_to_world(
         frame: &ModelGpuFrame,
         size: [i32; 2],
+    ) -> Option<[[f32; 4]; 4]> {
+        super::screen_lights::screen_to_relative_world(
+            &super::pipeline::view_projection(&frame.camera),
+            size,
+            [0.0; 3],
+        )
+    }
+
+    /// The apply's start: `mask` cleared to `clear` (`setup_targets_shadow_mask`),
+    /// `program` bound with `textures` on units 0 up, and the frame's
+    /// `screen_to_world` (from [`Self::shadow_screen_to_world`]) and the
+    /// light's `shadow_view_projection` set.
+    pub(in crate::app::model_preview) unsafe fn begin_shadow_apply(
+        gl: &glow::Context,
         mask: glow::NativeFramebuffer,
         clear: [f32; 4],
         program: glow::NativeProgram,
         textures: [(&str, glow::NativeTexture); 3],
         view_projection: &[f32; 16],
-    ) -> Option<()> {
+        screen_to_world: &[[f32; 4]; 4],
+    ) {
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(mask));
             gl.clear_color(clear[0], clear[1], clear[2], clear[3]);
@@ -125,11 +138,6 @@ impl Gen3State {
                 },
             );
             samplers.active_texture(glow::TEXTURE0).apply(gl);
-            let screen_to_world = super::screen_lights::screen_to_relative_world(
-                &super::pipeline::view_projection(&frame.camera),
-                size,
-                [0.0; 3],
-            )?;
             gl.uniform_matrix_4_f32_slice(
                 at("screen_to_world").as_ref(),
                 true,
@@ -140,7 +148,6 @@ impl Gen3State {
                 false,
                 view_projection,
             );
-            Some(())
         }
     }
 

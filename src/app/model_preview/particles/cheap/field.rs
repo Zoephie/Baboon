@@ -208,8 +208,8 @@ impl CheapField {
                 continue;
             }
             let [kind, lighting, dx, dy] = particle.parameters;
-            let Some(found) = usize::try_from(kind)
-                .ok()
+            let Some(found) = library
+                .type_index(i32::from(kind))
                 .and_then(|kind| library.types.get(kind))
             else {
                 continue;
@@ -284,7 +284,9 @@ pub(super) fn update_particle(
     transforms: &[[f32; 4]],
     dt: f32,
 ) {
-    let kind = usize::try_from(particle.parameters[0]).unwrap_or(usize::MAX);
+    let kind = library
+        .type_index(i32::from(particle.parameters[0]))
+        .unwrap_or(usize::MAX);
     let [drag, gravity, strength, place] = library.row(kind, PHYSICS);
     let (layer, transform) = if library.turbulence_per_type {
         turbulence_of(place)

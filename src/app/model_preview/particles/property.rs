@@ -62,14 +62,13 @@ impl ParticleInput {
             "particle rotation" | "physics rotation" => Self::Rotation,
             "location random" => Self::LocationSeed,
             "particle velocity" => Self::Velocity,
-            // Reach's `update_states_internal` (the 360's 0x82ED14A0, MCC
-            // sub_1405CD4D0) never writes 17, and 18 and 19 only for a boat hull
-            // or jetwash emitter, which the preview does not run; the card's
-            // upload mask 0xFC217B02 leaves all three out, so the game reads
-            // whatever the slot held. 0 is the preview's choice.
-            "distance from emitter" | "particle simulation a" | "particle simulation b" => {
-                Self::Other
-            }
+            // Among the rest: `distance from emitter`, `particle simulation a`
+            // and `b`. Reach's `update_states_internal` (the 360's
+            // 0x82ED14A0, MCC sub_1405CD4D0) never writes 17, and 18 and 19
+            // only for a boat hull or jetwash emitter, which the preview does
+            // not run; the card's upload mask 0xFC217B02 leaves all three
+            // out, so the game reads whatever the slot held. 0 is the
+            // preview's choice.
             _ => Self::Other,
         }
     }

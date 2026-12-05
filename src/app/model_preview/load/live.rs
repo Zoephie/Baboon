@@ -156,13 +156,13 @@ impl Baboon {
                     textures: Ok(textures),
                 }
             },
-            move |_| WorkerMessage::MaterialsResolved {
+            move |panic| WorkerMessage::MaterialsResolved {
                 stamp: stamp_of_kit,
                 key: panic_key,
                 textures_id,
                 document: panic_document,
                 drawn: stamp,
-                textures: Err("resolving it crashed".to_owned()),
+                textures: Err(format!("resolving it crashed: {panic}")),
             },
         );
         true

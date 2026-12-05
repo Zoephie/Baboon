@@ -32,9 +32,7 @@ impl RenderCore {
         slot: usize,
     ) -> Option<bool> {
         unsafe {
-            let gen3 = self.gen3_draws(frame);
-            let flares = self
-                .sprite_gl
+            self.sprite_gl
                 .get_or_insert_with(|| link_sprite_gl(gl, self.program))
                 .as_ref()?;
             if frame.preview.any_feature(|list| list.draws_particles()) {
@@ -42,6 +40,22 @@ impl RenderCore {
                     .get_or_insert_with(|| gen3_particle_gl(gl, self.program));
             }
             self.slots[slot].sync_sprite_textures(gl, frame);
+            self.sprite_state(gl, frame)
+        }
+    }
+
+    /// The sprite program's state alone, for a pass that put other state in
+    /// between (the particles) after `begin_sprites` already linked the
+    /// programs and synced the maps this frame. Whether the gen3 target is
+    /// drawn to, or `None` with no sprite program.
+    pub(in crate::app::model_preview) unsafe fn sprite_state(
+        &self,
+        gl: &glow::Context,
+        frame: &ModelGpuFrame,
+    ) -> Option<bool> {
+        unsafe {
+            let gen3 = self.gen3_draws(frame);
+            let flares = self.sprite_gl.as_ref()?.as_ref()?;
             sprite_program_state(flares).apply(gl);
             gl.uniform_1_i32(flares.map.as_ref(), 0);
             sprite_blending_state(gen3).apply(gl);

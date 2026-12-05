@@ -947,10 +947,10 @@ fn two_panes_advance_the_clock_once_per_pass() {
         playing: true,
         ..Default::default()
     };
-    advance_playback_clock(&mut playback, 7, 0.1, 10.0, 300.0);
-    advance_playback_clock(&mut playback, 7, 0.1, 10.0, 300.0);
+    advance_playback_clock(&mut playback, 7, 0.1, 300, 300.0);
+    advance_playback_clock(&mut playback, 7, 0.1, 300, 300.0);
     assert!((playback.time - 0.1).abs() < 1e-6, "{}", playback.time);
-    advance_playback_clock(&mut playback, 8, 0.1, 10.0, 300.0);
+    advance_playback_clock(&mut playback, 8, 0.1, 300, 300.0);
     assert!((playback.time - 0.2).abs() < 1e-6, "{}", playback.time);
 }
 
@@ -1023,7 +1023,7 @@ fn a_looping_clock_wraps_to_the_loop_frame() {
         &mut playback,
         1,
         1.0 / ANIMATION_FRAME_RATE,
-        10.0 / ANIMATION_FRAME_RATE,
+        10,
         9.0,
     );
     assert!(

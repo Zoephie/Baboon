@@ -9,7 +9,7 @@
 //! `build_sprite_rotational`. What tool's postprocess (`sub_49BFC0`,
 //! `sub_49BFE0`) fills in for the game is filled in here.
 
-use super::super::ce::random::CeRandom;
+use super::random::CeRandom;
 use super::super::common::fields::{
     elements, function_slot_of, has_flag, has_flag_after, object_block,
 };

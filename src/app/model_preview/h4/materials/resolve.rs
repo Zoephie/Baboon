@@ -281,11 +281,15 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
     let decal = shader.shader.flags & shader_flags::IS_DECAL != 0;
     let hologram = shader.shader.flags & shader_flags::IS_HOLOGRAM != 0;
     let blended_hologram = shader.shader.flags & shader_flags::IS_BLENDED_HOLOGRAM != 0;
-    // `c_render_hologram::render_object_callback` (X360 0x83B2CCD8): outside a
-    // cinematic the transparent mode is 0, and `handle_object_part`
-    // (0x83B2EB80) draws every hologram, blended ones too, in pass 0 alone:
-    // opaque, depth written, back faces culled, through pass 16's entry,
-    // `single_pass_single_probe`.
+    // Outside a cinematic `GetHologramTransparentMode` (X360 0x83B2E7B8)
+    // returns `g_disableHologramOrderIndependentTransparency`, which is 1, so
+    // `handle_object_part` (0x83B2EB80) draws every hologram not on layer 3
+    // in pass 0 (opaque, depth written, back faces culled, blended ones
+    // clipped at 1, through pass 16's entry, `single_pass_single_probe`), and
+    // draws the blended ones whose own blend is not opaque again in pass 2
+    // (`RenderHolograms`, 0x829B63C8, "hologram_blended"). The scene blend is
+    // forced opaque here because passes 0, 2 and 3 set their own states; the
+    // baked mode stays on the submit for passes 2 and 3.
     let blend = if hologram || blended_hologram {
         Gen3Blend::Opaque
     } else {

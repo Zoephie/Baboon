@@ -99,15 +99,20 @@ fn a_changed_container_set_replaces_its_cached_index() {
     assert_eq!(built.as_deref(), Ok(&7), "the failure was not cached");
 }
 
-/// Runs the exact app CE-preview path against the Campaign Evolved install
-/// `BLAM_TEST_CE` names. `CE_MODEL` selects the tag path fragment and `CE_HD`
-/// enables Nanite detail. Skips when the install is not there.
-#[test]
-fn cev_model_real_path() {
+/// The Campaign Evolved install `BLAM_TEST_CE` names, mounted, with the
+/// model `CE_MODEL` selects (a tag path fragment, the pelican by default)
+/// read and previewed through the exact app path; `CE_HD` enables Nanite
+/// detail. `None`, saying why, when the install is not there.
+fn real_ce_model() -> Option<(
+    crate::core::source::LoadedSourceData,
+    crate::core::source::TagEntry,
+    blam_tags::TagFile,
+    crate::app::model_preview::ModelPreviewData,
+)> {
     let paks = crate::core::test_kits::ce_paks();
     if !paks.is_dir() {
         eprintln!("skipping: Campaign Evolved not present at {}", paks.display());
-        return;
+        return None;
     }
     let loaded = crate::core::source::load_iostore_container_set(
         paks,
@@ -115,92 +120,94 @@ fn cev_model_real_path() {
         crate::core::test_kits::definitions(),
     )
     .expect("mount CE container set");
-    let source = &loaded.source;
     let hlmt = u32::from_be_bytes(*b"hlmt");
+    let wanted = std::env::var("CE_MODEL").unwrap_or_else(|_| "pelican/pelican".into());
     let entry = loaded
         .entries
         .iter()
         .chain(loaded.all_entries.iter())
-        .find(|e| {
-            e.group_tag == hlmt
-                && e.display_path.to_ascii_lowercase().contains(
-                    &std::env::var("CE_MODEL").unwrap_or_else(|_| "pelican/pelican".into()),
-                )
-        })
+        .find(|e| e.group_tag == hlmt && e.display_path.to_ascii_lowercase().contains(&wanted))
         .expect("Campaign Evolved model entry")
         .clone();
-    eprintln!(
-        "[TEST] entry: {} loc={:?}",
-        entry.display_path,
-        std::mem::discriminant(&entry.location)
-    );
-    let tag = read_entry(source, &entry).expect("read Campaign Evolved model");
+    let tag = read_entry(&loaded.source, &entry).expect("read Campaign Evolved model");
     let data = load_campaign_evolved_preview(
         &tag,
         &entry,
-        Some(&crate::app::model_preview::load::TagReader::new(source)),
+        Some(&crate::app::model_preview::load::TagReader::new(&loaded.source)),
         std::env::var("CE_HD").is_ok(),
     )
     .expect("recognized as CE model")
     .expect("CE preview built");
+    Some((loaded, entry, tag, data))
+}
+
+/// Runs the exact app CE-preview path against a real model (see
+/// [`real_ce_model`]) and checks the preview it builds.
+#[test]
+fn cev_model_real_path() {
+    let Some((_, entry, _, data)) = real_ce_model() else {
+        return;
+    };
+    let preview = &data.preview;
+    assert!(!preview.batches.is_empty(), "{}: no batches", entry.display_path);
+    assert!(
+        preview.indices.len() >= 3 && preview.indices.len() % 3 == 0,
+        "{}: {} indices",
+        entry.display_path,
+        preview.indices.len()
+    );
+    assert!(
+        preview.indices.iter().all(|&index| (index as usize) < preview.vertices.len()),
+        "{}: an index past the vertices",
+        entry.display_path
+    );
+    assert!(
+        (0..3).all(|axis| preview.bounds_min[axis].is_finite()
+            && preview.bounds_max[axis].is_finite()
+            && preview.bounds_min[axis] <= preview.bounds_max[axis]),
+        "{}: bounds {:?}..{:?}",
+        entry.display_path,
+        preview.bounds_min,
+        preview.bounds_max
+    );
+}
+
+/// A debugging aid, not a check: writes the real model's Chimp JMS export
+/// summary and an OBJ of its exact preview geometry to the temp folder.
+/// Run by hand with `--ignored`.
+#[test]
+#[ignore = "debug dump of a real Campaign Evolved model; run by hand"]
+fn cev_model_real_path_dump() {
+    use std::io::Write;
+    let Some((loaded, entry, tag, data)) = real_ce_model() else {
+        return;
+    };
+    let skeleton = tag_ref_path(&tag.root(), "skeleton model")
+        .expect("Campaign Evolved model has a skeleton model");
+    let (jms, missing) = campaign_evolved_render_jms(&tag, &entry, &loaded.source, &skeleton)
+        .expect("Campaign Evolved Chimp JMS export");
+    for why in &missing {
+        eprintln!("[DUMP] {why}");
+    }
     eprintln!(
-        "[TEST] preview bounds min{:?} max{:?}  ({} draw tris)",
-        data.preview.bounds_min,
-        data.preview.bounds_max,
+        "[DUMP] Chimp JMS export: {} vertices, {} triangles",
+        jms.vertices.len(),
+        jms.triangles.len()
+    );
+    let out = crate::core::test_kits::unique_temp_path("ce-preview").with_extension("obj");
+    let mut f = std::fs::File::create(&out).unwrap();
+    for vertex in &data.preview.vertices {
+        let pos = vertex.position;
+        writeln!(f, "v {} {} {}", pos[0], pos[1], pos[2]).unwrap();
+    }
+    for triangle in data.preview.indices.as_chunks::<3>().0.iter() {
+        writeln!(f, "f {} {} {}", triangle[0] + 1, triangle[1] + 1, triangle[2] + 1).unwrap();
+    }
+    eprintln!(
+        "[DUMP] wrote {} ({} tris)",
+        out.display(),
         data.preview.indices.len() / 3
     );
-    if std::env::var("CE_JMS").is_ok() {
-        let skeleton = tag_ref_path(&tag.root(), "skeleton model")
-            .expect("Campaign Evolved model has a skeleton model");
-        let (jms, missing) = campaign_evolved_render_jms(&tag, &entry, source, &skeleton)
-            .expect("Campaign Evolved Chimp JMS export");
-        for why in &missing {
-            eprintln!("[TEST] {why}");
-        }
-        assert!(!jms.vertices.is_empty());
-        assert!(!jms.triangles.is_empty());
-        assert!(jms.vertices.iter().all(|vertex| {
-            vertex
-                .uvs
-                .iter()
-                .all(|uv| uv.x.is_finite() && uv.y.is_finite())
-        }));
-        eprintln!(
-            "[TEST] Chimp JMS export: {} vertices, {} triangles",
-            jms.vertices.len(),
-            jms.triangles.len()
-        );
-    }
-    // Optional OBJ export of the exact preview geometry (set CE_OBJ).
-    if std::env::var("CE_OBJ").is_ok() {
-        use std::io::Write;
-        let out = std::env::temp_dir().join(format!(
-            "baboon-ce-preview-{}.obj",
-            std::env::var("CE_MODEL")
-                .unwrap_or_else(|_| "pelican".into())
-                .replace(['/', '\\'], "_")
-        ));
-        let mut f = std::fs::File::create(&out).unwrap();
-        for vertex in &data.preview.vertices {
-            let pos = vertex.position;
-            writeln!(f, "v {} {} {}", pos[0], pos[1], pos[2]).unwrap();
-        }
-        for triangle in data.preview.indices.as_chunks::<3>().0.iter() {
-            writeln!(
-                f,
-                "f {} {} {}",
-                triangle[0] + 1,
-                triangle[1] + 1,
-                triangle[2] + 1
-            )
-            .unwrap();
-        }
-        eprintln!(
-            "[TEST] wrote {} ({} tris)",
-            out.display(),
-            data.preview.indices.len() / 3
-        );
-    }
 }
 
 /// A rewritten container (a game update) keys a new set, so its indices
@@ -389,4 +396,102 @@ fn the_folder_scan_leaves_out_meshes_that_are_not_pieces() {
         assert!(excluded(path), "{path}");
     }
     assert!(!excluded("characters/marine/sk_marine_torso_01.uasset"));
+}
+
+/// A variant's (region, perm) finds its mesh as the game names them: the
+/// head's default is the anatomy mesh, a perm matches `sk_<character>_<perm>`
+/// exactly, a multi-token perm the shortest stem ending in it, and a generic
+/// single-token perm nothing else.
+#[test]
+fn a_variant_permutation_resolves_to_the_mesh_the_game_names() {
+    use super::packages::cev_resolve_variant_stem;
+    let stems: std::collections::BTreeMap<String, ()> = [
+        "sk_marine_anatomy",
+        "sk_marine_pilot",
+        "sk_marine_torso_01",
+        "sk_marine_heavy_torso_01",
+        "sk_marine_helmet_default",
+    ]
+    .into_iter()
+    .map(|stem| (stem.to_owned(), ()))
+    .collect();
+    let resolve = |region: &str, perm: &str| {
+        cev_resolve_variant_stem(&stems, Some("sk_marine_anatomy"), "marine", region, perm)
+    };
+    assert_eq!(resolve("head", "default").as_deref(), Some("sk_marine_anatomy"));
+    assert_eq!(resolve("body", "pilot").as_deref(), Some("sk_marine_pilot"));
+    assert_eq!(resolve("body", "torso_01").as_deref(), Some("sk_marine_torso_01"));
+    assert_eq!(resolve("helmet", "default"), None, "a generic perm matches only exactly");
+    assert_eq!(resolve("body", "legs_02"), None);
+    assert_eq!(
+        cev_resolve_variant_stem(&stems, None, "marine", "head", "default"),
+        None,
+        "no anatomy mesh, no head"
+    );
+}
+
+/// The head node is `head_m` or `head` when the rig has one, else the first
+/// node naming a head, else `head_m`.
+#[test]
+fn the_head_node_is_found_by_name_with_head_m_as_the_fallback() {
+    use super::metahuman::cev_head_node_name_in;
+    let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    for (nodes, head) in [
+        (names(&["pelvis", "neck_01", "Head_M"]), "Head_M"),
+        (names(&["pelvis", "head_end", "head"]), "head"),
+        (names(&["pelvis", "b_Head01"]), "b_Head01"),
+        (names(&["pelvis", "spine"]), "head_m"),
+        (Vec::new(), "head_m"),
+    ] {
+        assert_eq!(cev_head_node_name_in(&nodes), head, "{nodes:?}");
+    }
+}
+
+/// Merging actors' regions folds same-named regions and permutations
+/// together (letter case aside) and keeps one copy of a mesh per package and
+/// parent bone.
+#[test]
+fn merged_regions_fold_by_name_and_drop_repeated_meshes() {
+    use blam_tags::iostore::unversioned::{MeshRef, MeshSyncRegions, Permutation, Region};
+    let mesh = |package: &str, bone: &str| MeshRef {
+        package: package.to_owned(),
+        asset: String::new(),
+        class: String::new(),
+        parent_bone: bone.to_owned(),
+        rel_transform: Default::default(),
+        material_overrides: Vec::new(),
+    };
+    let regions = |region: &str, permutation: &str, meshes: Vec<MeshRef>| MeshSyncRegions {
+        regions: vec![Region {
+            name: region.to_owned(),
+            permutations: vec![Permutation {
+                name: permutation.to_owned(),
+                skeletal_meshes: meshes,
+                static_meshes: Vec::new(),
+            }],
+        }],
+        ..Default::default()
+    };
+    let mut merged = MeshSyncRegions::default();
+    super::meshes::cev_merge_regions(
+        &mut merged,
+        regions("Body", "Base", vec![mesh("/Game/SK_Body", "pelvis")]),
+    );
+    super::meshes::cev_merge_regions(
+        &mut merged,
+        regions(
+            "body",
+            "base",
+            vec![mesh("/game/sk_body", "Pelvis"), mesh("/Game/SK_Body", "spine")],
+        ),
+    );
+    super::meshes::cev_merge_regions(&mut merged, regions("Wings", "Base", Vec::new()));
+    assert_eq!(merged.regions.len(), 2);
+    assert_eq!(merged.regions[0].permutations.len(), 1);
+    let bones: Vec<&str> = merged.regions[0].permutations[0]
+        .skeletal_meshes
+        .iter()
+        .map(|m| m.parent_bone.as_str())
+        .collect();
+    assert_eq!(bones, ["pelvis", "spine"]);
 }

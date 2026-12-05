@@ -1135,8 +1135,15 @@ fn reach_decorators_cross_fade_between_levels() {
     assert!(drawn > 10_000, "the grass drew: {drawn}");
     assert_eq!(differ(&near[0], &near[1]), 0, "up close the fade changes nothing");
     let far = [pixels(&at(0.5, false, 0)), pixels(&at(0.5, true, 0))];
+    // Both pictures drew: a fade that blanked the grass would differ too.
+    let background = shot_background(&at(0.5, false, 0));
+    for (picture, image) in [("off", &far[0]), ("on", &far[1])] {
+        assert!(drawn_pixels(image, background) > 0, "stood back, the fade {picture} drew nothing");
+    }
     assert!(differ(&far[0], &far[1]) > 500, "stood back, the levels cross-fade");
     let level_3 = pixels(&at(8.0, false, 2));
+    let level_3_drawn = drawn_pixels(&level_3, shot_background(&at(8.0, false, 2)));
+    assert!(level_3_drawn > 1_000, "the third level drew: {level_3_drawn}");
     // `DECORATOR_SHOT_DIR`: each picture as a PNG, to look at.
     if let Some(dir) = std::env::var_os("DECORATOR_SHOT_DIR") {
         let named = [("near_off", &near[0]), ("near_on", &near[1]), ("far_off", &far[0]), ("far_on", &far[1]), ("level_3", &level_3)];
@@ -1182,6 +1189,11 @@ fn halo_4_decorators_swap_levels_with_distance() {
     assert!(drawn_pixels(&near[0], shot_background(&at(8.0, false))) > 10_000, "the juniper drew");
     assert_eq!(differ(&near[0], &near[1]), 0, "up close the fade changes nothing");
     let far = [pixels(&at(0.5, false)), pixels(&at(0.5, true))];
+    // Both pictures drew: a level swap to nothing would differ too.
+    let background = shot_background(&at(0.5, false));
+    for (picture, image) in [("off", &far[0]), ("on", &far[1])] {
+        assert!(drawn_pixels(image, background) > 0, "stood back, the fade {picture} drew nothing");
+    }
     assert!(differ(&far[0], &far[1]) > 200, "stood back, another level draws");
 }
 

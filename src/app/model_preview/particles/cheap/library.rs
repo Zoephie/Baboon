@@ -303,6 +303,9 @@ pub(crate) struct CheapLibrary {
     pub(super) render: Option<CheapRenderTexture>,
     /// Halo 4's: per-type turbulence, its own rows, sizes and exposure.
     pub(super) turbulence_per_type: bool,
+    /// What a packed type adds back to index the types: 128 for Halo 4's,
+    /// whose signed byte holds the type less 128, none for Reach's.
+    pub(super) type_offset: i32,
 }
 
 impl CheapLibrary {
@@ -341,7 +344,14 @@ impl CheapLibrary {
             turbulence,
             render: map("render_texture").and_then(|path| CheapRenderTexture::read(reader, &path)),
             turbulence_per_type: per_type,
+            type_offset: reader.rules().particles.cheap_type_offset,
         })
+    }
+
+    /// The type a packed type byte (or a spawn's sum of steps) stands for,
+    /// or none below the first.
+    pub(super) fn type_index(&self, packed: i32) -> Option<usize> {
+        usize::try_from(packed + self.type_offset).ok()
     }
 
     /// Row `row` of type `kind`. The texture is 256 types wide, and a type

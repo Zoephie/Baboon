@@ -112,7 +112,8 @@ pub(in crate::app::model_preview) fn for_each_attached_part(
             continue;
         };
         let locations = elements(effect.root(), "locations");
-        let times = Arc::new(object_effect.times_of(effect.root()));
+        let baked = reader.rules().particles.bakes_event_durations;
+        let times = Arc::new(object_effect.times_of(effect.root(), baked));
         let world_oriented = ObjectEffect::world_oriented(effect.root());
         for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
             for part in elements(event, "parts") {

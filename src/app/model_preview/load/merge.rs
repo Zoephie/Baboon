@@ -34,7 +34,7 @@ pub(in crate::app::model_preview) fn merge_preview_append(
     for stream in super::vertex_streams() {
         stream.append_attached(dst, src, src.vertices.len());
     }
-    for batch in &src.batches {
+    for (source_index, batch) in src.batches.iter().enumerate() {
         let start = batch.index_start as usize;
         let end = start
             .saturating_add(batch.index_count as usize)
@@ -43,6 +43,17 @@ pub(in crate::app::model_preview) fn merge_preview_append(
             continue;
         }
         let index_start = dst.indices.len() as u32;
+        // An instance batch keeps its placement number, so the model's own
+        // instance mask chooses it by position. That is how Halo 3 draws a
+        // stand-in's instances: at low detail the object's instance bits are
+        // computed against the main model and `submit_object_instances`
+        // applies them to the lod render model's placements by index
+        // (visibility_render_objects_find_geometry, halo3.dll 0x180575F70;
+        // Ares visibility/visibility_render_objects.cpp:660-690). Without
+        // the key the batch has no region either, so it never drew.
+        if let Some(&placement) = src.instances.batches.get(&source_index) {
+            dst.instances.batches.insert(dst.batches.len(), placement);
+        }
         dst.indices.extend(
             src.indices[start..end]
                 .iter()

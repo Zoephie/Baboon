@@ -7,7 +7,7 @@
 //! eye looking along +Y.
 
 use super::super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
-use super::super::super::common::math::cross;
+use super::super::super::common::math::{cross, perpendicular};
 use super::super::super::h2::H2MaterialLook;
 use super::super::super::h2::shader::decorator_stage::DecoratorSlot;
 use super::super::super::{
@@ -485,19 +485,6 @@ fn decal(
     }
     for face in [QUAD, [QUAD[0], QUAD[2], QUAD[1], QUAD[3], QUAD[5], QUAD[4]]] {
         built.indices.extend(face.map(|at| corners[at as usize]));
-    }
-}
-
-/// `perpendicular3d` [inferred]: the vector's turn about whichever axis it
-/// lies least along.
-fn perpendicular([x, y, z]: [f32; 3]) -> [f32; 3] {
-    let (ax, ay, az) = (x.abs(), y.abs(), z.abs());
-    if ax <= ay && ax <= az {
-        [0.0, -z, y]
-    } else if ay <= ax && ay <= az {
-        [-z, 0.0, x]
-    } else {
-        [y, -x, 0.0]
     }
 }
 

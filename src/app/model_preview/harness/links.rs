@@ -164,7 +164,7 @@ fn h4_flare_pass_links() {
         eprintln!("NOTE flare UNIFORM {name}");
     }
     assert!(
-        pass.vertex.contains("in vec2 a_POSITION;") && pass.vertex.contains("a_TEXCOORD0"),
+        pass.vertex.contains("in vec2 a_POSITION0;") && pass.vertex.contains("a_TEXCOORD0"),
         "{}",
         pass.vertex
     );
@@ -212,8 +212,15 @@ fn h4_effect_passes_link() {
         else {
             continue;
         };
-        let Ok(pixel) = translate_pass(&program, "_default", "_default", Stage::Pixel) else {
-            continue;
+        // A pixel stage that will not translate is a failure like one that
+        // will not compile: skipping it let a regression breaking most of
+        // them pass on the rest (the vertex stage already unwraps).
+        let pixel = match translate_pass(&program, "_default", "_default", Stage::Pixel) {
+            Ok(pixel) => pixel,
+            Err(error) => {
+                failures.push(format!("{stem} pixel stage did not translate: {error}"));
+                continue;
+            }
         };
         for (pass, _) in technique
             .passes

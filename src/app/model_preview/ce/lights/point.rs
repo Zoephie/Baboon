@@ -110,6 +110,7 @@ pub(super) fn read_light_tag(reader: &TagReader, path: &str) -> Option<CeLight> 
         node: 0,
         position: [0.0; 3],
         forward: [1.0, 0.0, 0.0],
+        marker_scale: 1.0,
         primary: None,
         change_color: None,
         lower,

@@ -17,6 +17,7 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         read_material: Some(super::effects::particles::read_h4_particle_material),
         read_emitter_terms: Some(super::effects::emitter_terms::read_h4_emitter_terms),
         cheap_turbulence_types: true,
+        cheap_type_offset: 128,
         ..SIMULATION
     },
     gen3: Gen3Rules {

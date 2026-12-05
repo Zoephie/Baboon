@@ -502,6 +502,10 @@ impl FlareLight for H3Light {
     ) -> Option<([f32; 3], f32)> {
         self.light_state(values, change_colors, time, onset)
     }
+
+    fn moves(&self) -> bool {
+        self.animates()
+    }
 }
 
 /// `light_submit_lens_flares`: each light with a `Lens Flare` draws it where

@@ -942,9 +942,21 @@ fn resolving_one_material_again_gives_what_the_whole_model_did() {
                 );
             }
             // The disagreeing case: what sharing gave it, the material's own
-            // resolve alone does not have.
-            let counts = |layers: &[Vec<_>]| layers.iter().map(Vec::len).collect::<Vec<_>>();
-            if counts(&whole[index].dx9_layers) != counts(&whole[index].own_dx9_layers) {
+            // resolve alone does not have. Only the layers
+            // `share_object_layers` hands out count: the rest of
+            // `finish_dx9_layers` (the lightmap copy, the shadow passes)
+            // differs for nearly every material.
+            let shared = [
+                Dx9Layer::Hologram,
+                Dx9Layer::ShieldDamaged,
+                Dx9Layer::Overshield,
+                Dx9Layer::HologramBloom,
+            ]
+            .map(|layer| layer as usize);
+            let differs = shared.iter().any(|&layer| {
+                whole[index].dx9_layers[layer].len() != whole[index].own_dx9_layers[layer].len()
+            });
+            if game == GameId::Halo2 && differs {
                 shared_somewhere = true;
             }
             checked += 1;

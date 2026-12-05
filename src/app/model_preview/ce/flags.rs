@@ -15,7 +15,7 @@ use super::super::{
 };
 use super::markers::CeObjectMarkers;
 use crate::app::model_preview::common::point_physics::PointPhysics;
-use crate::app::model_preview::common::random::{high24_over_2_24, lcg_step};
+use super::random::CeRandom;
 
 /// The time `flag_render` gives the update that settles a flag first.
 const SETTLE: f32 = 5.0;
@@ -296,7 +296,7 @@ struct FlagPoint {
 struct RunningFlag {
     points: Vec<FlagPoint>,
     first_attachment: [f32; 3],
-    random: u32,
+    random: CeRandom,
 }
 
 /// The flags of the opened object, as they move.
@@ -308,24 +308,6 @@ pub(crate) struct CeFlagField {
 }
 
 impl RunningFlag {
-    /// `seed_random_direction3d`.
-    fn direction(&mut self) -> [f32; 3] {
-        let mut next = || {
-            self.random = lcg_step(self.random);
-            high24_over_2_24(self.random) * 2.0 - 1.0
-        };
-        loop {
-            let direction = [next(), next(), next()];
-            let length = (direction[0] * direction[0]
-                + direction[1] * direction[1]
-                + direction[2] * direction[2])
-                .sqrt();
-            if length > 0.0001 && length <= 1.0 {
-                return direction.map(|axis| axis / length);
-            }
-        }
-    }
-
     /// `flag_update`: every point moved, then set where its neighbours,
     /// and down the attached edge the markers, would have it.
     fn update(&mut self, flag: &CeFlagAt, attached: &[[f32; 3]], ground: f32, dt: f32) {
@@ -367,7 +349,9 @@ impl RunningFlag {
         for x in 0..width {
             for y in 0..height {
                 let index = x * height + y;
-                let force = self.direction().map(|axis| axis * noise);
+                // `flag_update` (HCEX) draws each point's push with
+                // `seed_random_direction3d`.
+                let force = self.random.direction3d().map(|axis| axis * noise);
                 let FlagPoint {
                     place: old,
                     mut velocity,
@@ -456,7 +440,7 @@ impl CeFlagField {
                     let mut running = RunningFlag {
                         points: vec![FlagPoint::default(); flag.width * flag.height],
                         first_attachment: [0.0; 3],
-                        random: at as u32 * 977 + 1,
+                        random: CeRandom(at as u32 * 977 + 1),
                     };
                     running.update(flag, &attached_of(flag), ground, SETTLE);
                     running

@@ -108,6 +108,9 @@ pub(in crate::app::model_preview) const IDENTITY: Matrix4 = Matrix4 {
 };
 
 /// `perpendicular3d`: a vector square to `a`, from its two largest parts.
+/// Halo 2's, ties included (halo2_tag_test `sub_41E220`, which its decal
+/// and decorator model builders call), and Halo 3's up to how it breaks ties
+/// (Ares `real_math.cpp` 318).
 pub(in crate::app::model_preview) fn perpendicular(a: [f32; 3]) -> [f32; 3] {
     let [x, y, z] = a.map(f32::abs);
     if x > y || x > z {
@@ -177,6 +180,15 @@ mod tests {
     /// Between 1e-6 and 1e-4: some rules divide it, some leave it.
     const SHORT: [f32; 3] = [1e-5, 0.0, 0.0];
     const LONG: [f32; 3] = [3.0, 4.0, 12.0];
+
+    /// Halo 2's `perpendicular3d` (`sub_41E220`): up gives +y, which the
+    /// decorators' decal and aligned-model frames start from.
+    #[test]
+    fn perpendicular_follows_halo_2s_branches() {
+        assert_eq!(perpendicular([0.0, 0.0, 1.0]), [0.0, 1.0, -0.0]);
+        assert_eq!(perpendicular([1.0, 0.0, 0.0]), [-0.0, 0.0, 1.0]);
+        assert_eq!(perpendicular([2.0, 3.0, 1.0]), [3.0, -2.0, 0.0]);
+    }
 
     #[test]
     fn each_unit_rule_keeps_its_bits_at_the_edges() {

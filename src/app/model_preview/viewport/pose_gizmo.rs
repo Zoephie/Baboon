@@ -476,6 +476,56 @@ mod tests {
         }
     }
 
+    /// `PoseRings::at` splits each ring into one near run and one far run,
+    /// half each, and turns each ring right-handed about its axis: seen
+    /// from the side an axis points to, its ring runs anticlockwise.
+    #[test]
+    fn each_ring_has_one_near_half_and_turns_right_handed_about_its_axis() {
+        let camera = PreviewCamera {
+            rect: egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0)),
+            center: [0.0; 3],
+            radius: 3.0,
+            depth_radius: 4.0,
+            yaw: 0.5,
+            pitch: 0.4,
+            scale: 1.0,
+            perspective: false,
+        };
+        let axes = super::super::super::pose::GLOBAL_AXES;
+        let rings = PoseRings::at(&camera, [0.0; 3], &axes).expect("the joint is in view");
+        let eye = camera.ray(camera.project([0.0; 3]).pos).1;
+        for axis in 0..3 {
+            let near = &rings.near[axis];
+            let count = near.iter().filter(|&&on| on).count();
+            assert!(
+                (RING_POINTS / 2 - 1..=RING_POINTS / 2 + 1).contains(&count),
+                "ring {axis}: {count} of {RING_POINTS} points near"
+            );
+            let changes = (0..near.len())
+                .filter(|&index| near[index] != near[(index + 1) % near.len()])
+                .count();
+            assert_eq!(changes, 2, "ring {axis}: the near points are one run");
+
+            // Signed area with y down the screen: negative for a ring that
+            // runs anticlockwise as seen.
+            let ring = &rings.rings[axis];
+            let twice: f32 = (0..ring.len())
+                .map(|index| {
+                    let (a, b) = (ring[index], ring[(index + 1) % ring.len()]);
+                    a.x * b.y - b.x * a.y
+                })
+                .sum();
+            // The axis against the view direction points at the eye.
+            let facing: f32 = (0..3).map(|coordinate| axes[axis][coordinate] * eye[coordinate]).sum();
+            if facing.abs() > 0.2 {
+                assert!(
+                    twice * facing > 0.0,
+                    "ring {axis} winds the wrong way: area {twice}, facing {facing}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn every_segment_of_a_ring_draws_in_one_pass_or_the_other() {
         let near = [false, false, true, true, false];

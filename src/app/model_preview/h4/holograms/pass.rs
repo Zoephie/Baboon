@@ -192,7 +192,8 @@ impl H4Game {
             super::super::pass_hooks::h4_pass_hooks(state).submit_draw = None;
             // Mode 1 (`g_disableHologramOrderIndependentTransparency`, the
             // default) then draws pass 2, "hologram blend": blended holograms
-            // alone, tested but not written, through `alpha_blend_max`.
+            // whose own blend is not opaque, tested but not written, through
+            // `alpha_blend_max`.
             gl.enable(glow::BLEND);
             set_alpha_blend_max(gl);
             gl.depth_mask(false);
@@ -200,9 +201,9 @@ impl H4Game {
                 Some(H4Draw::HologramBlend);
             for (batch, material) in holograms.iter().filter(|(_, material)| {
                 !post_bloom(material)
-                    && material
-                        .h4()
-                        .is_some_and(|submit| submit.is_blended_hologram())
+                    && material.h4().is_some_and(|submit| {
+                        submit.is_blended_hologram() && submit.hologram_blend().is_some()
+                    })
             }) {
                 state.draw_pass(core, gl, frame, slot, batch, material, &material.lit, None);
             }
@@ -237,26 +238,27 @@ impl H4Game {
                 self.pane.held_hologram_bloom = bloom;
                 bloom
             };
-            // Pass 3, "hologram postbloom": layer 3, by its own blend.
+            // Pass 3, "hologram postbloom": layer 3 under its own baked blend,
+            // tested but not written, back faces culled, unclipped; a layer-3
+            // hologram whose own blend is opaque draws nothing
+            // (`handle_object_part`, X360 0x83B2EB80).
             gl.enable(glow::SCISSOR_TEST);
             gl.scissor(x0, y0, x1 - x0, y1 - y0);
             gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
             gl.enable(glow::DEPTH_TEST);
-            for (batch, material) in holograms
-                .iter()
-                .filter(|(_, material)| post_bloom(material))
-            {
-                let blends =
-                    material.blend != super::super::super::gen3::shaders::Gen3Blend::Opaque;
-                if blends {
-                    gl.enable(glow::BLEND);
-                    super::super::super::gen3::pipeline::gen3_set_blend(gl, material.blend);
-                } else {
-                    gl.disable(glow::BLEND);
-                }
-                gl.depth_mask(!blends);
+            gl.depth_mask(false);
+            gen3_set_cull(gl, frame);
+            gl.enable(glow::BLEND);
+            super::super::pass_hooks::h4_pass_hooks(state).submit_draw =
+                Some(H4Draw::HologramPostBloom);
+            for (batch, material) in holograms.iter().filter(|(_, material)| post_bloom(material)) {
+                let Some(blend) = material.h4().and_then(|submit| submit.hologram_blend()) else {
+                    continue;
+                };
+                super::super::super::gen3::pipeline::gen3_set_blend(gl, blend);
                 state.draw_pass(core, gl, frame, slot, batch, material, &material.lit, None);
             }
+            super::super::pass_hooks::h4_pass_hooks(state).submit_draw = None;
             gl.disable(glow::BLEND);
             gl.color_mask(true, true, true, true);
             // `postprocess_final_composite(22)` into `_surface_hologram_temp`.

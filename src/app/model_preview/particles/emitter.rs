@@ -122,9 +122,9 @@ impl EmissionShape {
             "cylinder" => Self::Cylinder,
             "unweighted line" => Self::UnweightedLine,
             "plane" => Self::Plane,
-            // Reach's `particle_simulation_initialize_particle`, which needs
-            // a boat or a jetwash simulation the preview does not run.
-            "boat hull surface" | "jetwash" => return None,
+            // Among the rest, `boat hull surface` and `jetwash`: Reach's
+            // `particle_simulation_initialize_particle`, which needs a boat
+            // or a jetwash simulation the preview does not run.
             _ => return None,
         })
     }

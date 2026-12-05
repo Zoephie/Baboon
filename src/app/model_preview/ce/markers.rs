@@ -14,6 +14,9 @@ pub(crate) struct CeMarker {
     pub(in crate::app::model_preview) position: [f32; 3],
     /// Forward, left and up.
     pub(in crate::app::model_preview) axes: [[f32; 3]; 3],
+    /// The marker's own scale, which a lens flare set to `scale by marker`
+    /// takes its reflections' radii by.
+    pub(in crate::app::model_preview) scale: f32,
 }
 
 impl CeMarker {
@@ -23,6 +26,7 @@ impl CeMarker {
         node: 0,
         position: [0.0; 3],
         axes: MarkerFrame::ORIGIN.axes,
+        scale: 1.0,
     };
 
     pub(in crate::app::model_preview) fn forward(&self) -> [f32; 3] {
@@ -34,6 +38,7 @@ impl CeMarker {
             node: marker.node_index.max(0) as usize,
             position: marker.position,
             axes: marker.axes,
+            scale: marker.scale,
         }
     }
 }
@@ -50,6 +55,7 @@ impl From<MarkerFrame> for CeMarker {
             node: frame.node.max(0) as usize,
             position: frame.position,
             axes: frame.axes,
+            scale: 1.0,
         }
     }
 }
@@ -307,6 +313,7 @@ mod tests {
             node: 3,
             position: [5.0, 6.0, 7.0],
             axes: MarkerFrame::ORIGIN.axes,
+            scale: 1.0,
         };
         let markers = CeObjectMarkers::none(origin);
         let empty = markers.get("", 8);

@@ -7,18 +7,18 @@ use eframe::glow::HasContext as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Which attributes of the preview's vertex each semantic reads.
-const ATTRIBUTES: [(&str, &str); 9] = [
-    ("a_POSITION", "a_position"),
-    // Reach's decorators name their index: `POSITION0` is `POSITION`.
+/// Which attributes of the preview's vertex each semantic reads. The
+/// translator names an ordinary semantic with its index whichever way the
+/// shader spells it (`POSITION` and `POSITION0` are both `a_POSITION0`), so
+/// one entry covers each.
+const ATTRIBUTES: [(&str, &str); 7] = [
     ("a_POSITION0", "a_position"),
     ("a_TEXCOORD0", "a_texcoord"),
-    ("a_NORMAL", "a_normal"),
     ("a_NORMAL0", "a_normal"),
-    ("a_TANGENT", "a_tangent"),
-    ("a_BINORMAL", "a_binormal"),
-    ("a_BLENDINDICES", "a_node_indices"),
-    ("a_BLENDWEIGHT", "a_node_weights"),
+    ("a_TANGENT0", "a_tangent"),
+    ("a_BINORMAL0", "a_binormal"),
+    ("a_BLENDINDICES0", "a_node_indices"),
+    ("a_BLENDWEIGHT0", "a_node_weights"),
 ];
 
 /// Where `static_prt_*`'s coefficients arrive, past the preview's own.

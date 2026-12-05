@@ -69,6 +69,33 @@ fn bless_or_compare(dir: &std::path::Path, name: &str, snapshot: &str) -> Result
     Err(line_diff(name, &baseline, snapshot))
 }
 
+/// The first word (the shot's name) of each line of `snapshot` that the
+/// baseline `dir/name` does not hold: the shots whose line changed. Asked of
+/// the files, not read out of [`line_diff`]'s report text.
+fn changed_names(
+    dir: &std::path::Path,
+    name: &str,
+    snapshot: &str,
+) -> std::collections::BTreeSet<String> {
+    let baseline = std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    let kept: std::collections::HashSet<&str> = baseline.lines().collect();
+    snapshot
+        .lines()
+        .filter(|line| !kept.contains(line))
+        .filter_map(|line| line.split_whitespace().next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn the_changed_shots_are_the_lines_the_baseline_lacks() {
+    let dir = crate::core::test_kits::unique_temp_dir("gate-changed-names");
+    std::fs::write(dir.join("g.txt"), "rock_a 1\nrock_b 2\n").unwrap();
+    let changed = changed_names(&dir, "g.txt", "rock_a 1\nrock_b 3\nrock_c 4\n");
+    assert_eq!(changed.into_iter().collect::<Vec<_>>(), ["rock_b", "rock_c"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What differs between `baseline` and `snapshot`, line by line, counting
 /// repeats: a line dropped or doubled shows as `-`/`+` with how many times,
 /// and only when every line is there as often is it "another order".

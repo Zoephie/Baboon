@@ -43,6 +43,7 @@ fn library(types: Vec<CheapType>, turbulence: [f32; 4]) -> CheapLibrary {
         }],
         render: None,
         turbulence_per_type: false,
+        type_offset: 0,
     }
 }
 
@@ -196,21 +197,36 @@ fn the_distance_fade_runs_from_the_nearer_bound_by_manhattan_distance() {
 /// threshold, and no weight at all is type 0's whole.
 #[test]
 fn types_pick_by_cumulative_weights_and_step_between_indices() {
-    let (thresholds, steps) = type_thresholds([Some(5), Some(9), None, None], [0.5, 1.0, 0.0, 0.0]);
+    let (thresholds, steps) = type_thresholds([Some(5), Some(9), None, None], [0.5, 1.0, 0.0, 0.0], 0);
     assert_eq!(thresholds, [0.0, 0.5 / 1.5, 0.5 / 1.5, 0.5 / 1.5]);
     assert_eq!(steps, [5.0, 4.0, 0.0, 0.0]);
     // Sic: type 2 adds type 1's weight, though type 1 was not found.
-    let (thresholds, steps) = type_thresholds([Some(1), None, Some(3), None], [1.0, 3.0, 1.0, 0.0]);
+    let (thresholds, steps) = type_thresholds([Some(1), None, Some(3), None], [1.0, 3.0, 1.0, 0.0], 0);
     assert_eq!(thresholds, [0.0, 0.0, 1.5, 1.5]);
     assert_eq!(steps, [1.0, 0.0, 2.0, 0.0]);
-    let (thresholds, steps) = type_thresholds([Some(7), None, None, None], [0.0; 4]);
+    let (thresholds, steps) = type_thresholds([Some(7), None, None, None], [0.0; 4], 0);
     assert_eq!(
         (thresholds, steps),
         ([0.0; 4], [0.0; 4]),
         "no weight: type 0"
     );
-    let (_, steps) = type_thresholds([None, Some(4), None, None], [1.0, 1.0, 0.0, 0.0]);
+    let (_, steps) = type_thresholds([None, Some(4), None, None], [1.0, 1.0, 0.0, 0.0], 0);
     assert_eq!(steps, [0.0, 4.0, 0.0, 0.0], "a first type not found is 0");
+}
+
+/// Halo 4 keeps a type less 128 in its signed byte, so a type past 127
+/// survives the packing and indexes its own row again.
+#[test]
+fn a_halo_4_type_past_127_survives_its_signed_byte() {
+    let (_, steps) = type_thresholds([Some(150), None, None, None], [1.0, 0.0, 0.0, 0.0], 128);
+    assert_eq!(steps[0], 22.0);
+    let [packed, ..] = pack_sbyte4([steps[0], 0.0, 0.0, 0.0]);
+    let mut halo4 = library(vec![kind(0.0, 0.0, 0.0); 152], [0.0; 4]);
+    halo4.type_offset = 128;
+    assert_eq!(halo4.type_index(i32::from(packed)), Some(150));
+    let (_, steps) = type_thresholds([Some(150), None, None, None], [1.0, 0.0, 0.0, 0.0], 0);
+    let [packed, ..] = pack_sbyte4([steps[0], 0.0, 0.0, 0.0]);
+    assert_eq!(packed, 127, "Reach's byte holds no type past 127");
 }
 
 /// `spawn_params0`–`2`: rotation held to 0..1, the modifier to 0..2 and
@@ -234,7 +250,7 @@ fn spawn_parameters_clamp_and_invert_as_postprocess_does() {
         scale_modifier: 7.5,
         lighting: [0.0; 4],
     };
-    let [p0, p1, p2, ..] = tag.spawn_parameters(&["a".to_owned()]);
+    let [p0, p1, p2, ..] = tag.spawn_parameters(&["a".to_owned()], 0);
     assert_eq!(
         p0,
         [50.0, 0.25, 1.0, 508.0],

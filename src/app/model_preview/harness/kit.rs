@@ -17,16 +17,8 @@ use crate::core::source::{TagEntry, TagEntryLocation, TagSource};
 
 /// The variable that names `game`'s editing kit's `tags` folder.
 fn kit_variable(game: GameId) -> &'static str {
-    match game {
-        GameId::HaloCe => "BLAM_TEST_HCEEK",
-        GameId::Halo2 => "BLAM_TEST_H2EK",
-        GameId::Halo3 => "BLAM_TEST_H3EK",
-        GameId::Halo3Odst => "BLAM_TEST_ODSTEK",
-        GameId::HaloReach => "BLAM_TEST_HREK",
-        GameId::Halo4 => "BLAM_TEST_H4EK",
-        GameId::Halo2Amp => "BLAM_TEST_H2AEK",
-        other => panic!("no editing kit variable for {other:?}"),
-    }
+    crate::core::test_kits::kit_var(game)
+        .unwrap_or_else(|| panic!("no editing kit variable for {game:?}"))
 }
 
 /// `game`'s editing kit's `tags` folder, or `None` (saying which variable to

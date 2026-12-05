@@ -62,6 +62,8 @@ pub(crate) struct CeLight {
     /// Cosines of its `falloff angle` and `cutoff angle`, or none in all ways.
     pub(super) cone: Option<[f32; 2]>,
     pub(crate) flare: Option<Arc<CeFlare>>,
+    /// The scale of the marker it sits at, for a flare that is scaled by it.
+    pub(super) marker_scale: f32,
     /// A light an effect made: the value its age gives it, in place of a
     /// function's, and a color of the bounds alone.
     pub(super) fixed: Option<f32>,
@@ -119,6 +121,17 @@ impl CeLight {
             .unwrap_or_else(|| self.primary.map_or(1.0, |index| outputs[index]))
     }
 
+    /// How much of its flare is seen: wholly for a flare marked `no
+    /// occlusion test` (MCC tag_test `sub_839E40`), otherwise what `test`
+    /// measures. `None` when the test could not run.
+    pub(crate) fn flare_seen(&self, test: impl FnOnce() -> Option<f32>) -> Option<f32> {
+        if self.flare.as_deref().is_some_and(|flare| flare.no_occlusion_test) {
+            Some(1.0)
+        } else {
+            test()
+        }
+    }
+
     /// The patch tested for how much of the flare the model hides, if it
     /// shows at all: `rasterizer_lens_flares_submit_occlusion_tests`.
     pub(crate) fn occlusion_patch(
@@ -129,7 +142,7 @@ impl CeLight {
         view: &ViewFrame,
     ) -> Option<FlareSprite> {
         let flare = self.flare.as_deref()?;
-        if self.color(self.value(outputs), change_colors) == [0.0; 3] {
+        if flare.first_person_only || self.color(self.value(outputs), change_colors) == [0.0; 3] {
             return None;
         }
         let (position, forward) = self.posed(bones);
@@ -218,8 +231,13 @@ impl CeLight {
         time: f32,
         occlusion: f32,
     ) -> Vec<FlareSprite> {
-        let Some(flare) = self.flare.as_deref() else {
+        let Some(flare) = self.flare.as_deref().filter(|flare| !flare.first_person_only) else {
             return Vec::new();
+        };
+        let marker_scale = if flare.scale_by_marker {
+            self.marker_scale
+        } else {
+            1.0
         };
         let value = self.value(outputs);
         let color = self.color(value, change_colors);
@@ -271,7 +289,7 @@ impl CeLight {
             if alpha <= 0.0 {
                 continue;
             }
-            let mut radius = lerp(reflection.radius[0], reflection.radius[1], value);
+            let mut radius = lerp(reflection.radius[0], reflection.radius[1], value) * marker_scale;
             if reflection.radius_scaled_by_occlusion {
                 radius *= (occlusion + 1.0) * 0.5;
             }
@@ -392,6 +410,7 @@ pub(in crate::app::model_preview) fn read_ce_lights(
             node: at.node,
             position: at.position,
             forward: at.forward(),
+            marker_scale: at.scale,
             primary: function_slot_of(attachment, "primary scale"),
             change_color: function_slot_of(attachment, "change color"),
             dynamic,

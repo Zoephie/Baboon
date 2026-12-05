@@ -392,7 +392,7 @@ fn cev_load_meshsync_regions(
 /// Merge one actor's world `RuntimeRegions` into the accumulator, deduping
 /// meshes by `(package, parent_bone)` so overlapping actors (or world variants
 /// of the same actor) don't double-emit the same piece.
-fn cev_merge_regions(dst: &mut MeshSyncRegions, src: MeshSyncRegions) {
+pub(super) fn cev_merge_regions(dst: &mut MeshSyncRegions, src: MeshSyncRegions) {
     fn add(dst: &mut Vec<MeshRef>, m: MeshRef) {
         if !dst.iter().any(|x| {
             x.package.eq_ignore_ascii_case(&m.package)

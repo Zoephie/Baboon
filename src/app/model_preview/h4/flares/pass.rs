@@ -187,7 +187,7 @@ impl H4Game {
                 };
                 gl.bind_vertex_array(Some(vertex_array));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-                for (attribute, offset) in [("a_POSITION", 0), ("a_TEXCOORD0", 8)] {
+                for (attribute, offset) in [("a_POSITION0", 0), ("a_TEXCOORD0", 8)] {
                     if let Some(location) = gl.get_attrib_location(program.program, attribute) {
                         gl.enable_vertex_attrib_array(location);
                         gl.vertex_attrib_pointer_f32(location, 2, glow::FLOAT, false, 16, offset);

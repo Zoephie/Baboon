@@ -29,6 +29,8 @@ pub(crate) struct CeAntennaSegment {
     /// World units per width of the bitmap: what `antenna_new` works out so
     /// the sprite runs the length of the segment.
     scale: f32,
+    /// Which of the antenna's `images` its sprite is cut from.
+    image: usize,
 }
 
 /// A `widget` that hangs a line of sprites from a marker.
@@ -41,7 +43,10 @@ pub(crate) struct CeAntenna {
     /// `antenna_render_proper`'s alpha for every sprite; see
     /// [`ANTENNA_FADE_PIXELS`].
     fade: f32,
-    pub(crate) image: Arc<Image>,
+    /// Each distinct image the vertices' sprites are cut from: HCEX's
+    /// `antenna_render_proper` (0x8380D778) builds each vertex's sprite from
+    /// its own sequence's first sprite's bitmap, grouped by bitmap.
+    pub(crate) images: Vec<Arc<Image>>,
 }
 
 /// What `antenna_render_proper` measures an antenna's `falloff pixels` and
@@ -54,7 +59,12 @@ impl CeAntenna {
     /// `antenna_render_proper`, for an antenna at rest: its vertices lie
     /// straight out of the marker, which is where `antenna_update`'s spring
     /// pulls them, without the point physics that sway them.
-    pub(crate) fn quads(&self, bones: Option<&[[f32; 4]]>, view: &ViewFrame) -> Vec<AntennaQuad> {
+    /// Each segment's quad with the index of the image it draws from.
+    pub(crate) fn quads(
+        &self,
+        bones: Option<&[[f32; 4]]>,
+        view: &ViewFrame,
+    ) -> Vec<(usize, AntennaQuad)> {
         let (mut origin, forward) = posed_on(self.node, self.position, self.forward, bones);
         let length = dot(forward, forward).sqrt().max(0.0001);
         let forward = forward.map(|axis| axis / length);
@@ -82,15 +92,18 @@ impl CeAntenna {
                 [place[0], place[1], place[2], u, v]
             };
             let [red, green, blue, alpha] = segment.color;
-            quads.push(AntennaQuad {
-                corners: [
-                    corner(left, bottom),
-                    corner(right, bottom),
-                    corner(left, top),
-                    corner(right, top),
-                ],
-                color: [red, green, blue, alpha * self.fade],
-            });
+            quads.push((
+                segment.image,
+                AntennaQuad {
+                    corners: [
+                        corner(left, bottom),
+                        corner(right, bottom),
+                        corner(left, top),
+                        corner(right, top),
+                    ],
+                    color: [red, green, blue, alpha * self.fade],
+                },
+            ));
             origin = std::array::from_fn(|axis| origin[axis] + forward[axis] * segment.length);
         }
         quads
@@ -111,7 +124,8 @@ fn read_antenna(reader: &TagReader, path: &str, markers: &CeObjectMarkers) -> Op
         .read_tag_ref_path("bitmaps")
         .filter(|path| !path.is_empty())?;
     let bitmap = reader.load(&bitmap_path, "bitmap", *b"bitm").ok()?;
-    let mut image_index = None;
+    let mut indices: Vec<usize> = Vec::new();
+    let mut images: Vec<Arc<Image>> = Vec::new();
     let mut segments = Vec::new();
     for vertex in elements(root, "vertices") {
         let sequence = vertex.read_int_any("sequence index").unwrap_or(0).max(0) as usize;
@@ -127,7 +141,20 @@ fn read_antenna(reader: &TagReader, path: &str, markers: &CeObjectMarkers) -> Op
         else {
             continue;
         };
-        image_index.get_or_insert(index);
+        // Each image decoded once; a vertex whose image won't decode is
+        // left out with it.
+        let image = match indices.iter().position(|known| *known == index) {
+            Some(image) => image,
+            None => {
+                let Some(decoded) = decode_image(reader, &bitmap_path, SamplerKind::Texture2D, index)
+                else {
+                    continue;
+                };
+                indices.push(index);
+                images.push(Arc::new(decoded));
+                images.len() - 1
+            }
+        };
         let length = vertex.read_real("length").unwrap_or(0.0);
         segments.push(CeAntennaSegment {
             length,
@@ -135,9 +162,12 @@ fn read_antenna(reader: &TagReader, path: &str, markers: &CeObjectMarkers) -> Op
             rect,
             registration,
             scale: length / covered,
+            image,
         });
     }
-    let image = decode_image(reader, &bitmap_path, SamplerKind::Texture2D, image_index?)?;
+    if images.is_empty() {
+        return None;
+    }
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let (falloff, cutoff) = (real("falloff pixels"), real("cutoff pixels"));
     let fade = (ANTENNA_FADE_PIXELS - cutoff) / (falloff - cutoff);
@@ -148,7 +178,7 @@ fn read_antenna(reader: &TagReader, path: &str, markers: &CeObjectMarkers) -> Op
         segments,
         // The game's clamp, `>= 0 ? min(1) : 0`, which sends NaN to 0.
         fade: if fade >= 0.0 { fade.min(1.0) } else { 0.0 },
-        image: Arc::new(image),
+        images,
     })
 }
 
@@ -174,7 +204,7 @@ pub(in crate::app::model_preview) fn read_ce_antennas(
 mod tests {
     use super::*;
 
-    use super::super::super::ce::lights::tests::VIEW;
+    use super::super::lights::tests::VIEW;
 
     #[test]
     fn an_antenna_runs_straight_out_of_its_marker_facing_the_viewer() {
@@ -184,14 +214,21 @@ mod tests {
             rect: [0.0, 1.0, 0.25, 0.75],
             registration: [0.0, 0.25],
             scale: 0.05,
+            image: 0,
         };
         let antenna = CeAntenna {
             node: 0,
             position: [0.0, 0.0, 1.0],
             forward: [0.0, 0.0, 2.0],
-            segments: vec![segment.clone(), segment],
+            segments: vec![
+                segment.clone(),
+                CeAntennaSegment {
+                    image: 1,
+                    ..segment
+                },
+            ],
             fade: 1.0,
-            image: Arc::new(Image::Flat(
+            images: vec![Arc::new(Image::Flat(
                 crate::app::model_preview::materials::TextureImage {
                     rgba: Vec::new().into(),
                     width: 0,
@@ -200,9 +237,12 @@ mod tests {
                     repeat_y: true,
                     scale: [1.0; 2],
                 },
-            )),
+            ))],
         };
-        let quads = antenna.quads(None, &VIEW);
+        let drawn = antenna.quads(None, &VIEW);
+        // Each segment draws from its own sprite's image.
+        assert_eq!(drawn.iter().map(|(image, _)| *image).collect::<Vec<_>>(), [0, 1]);
+        let quads: Vec<AntennaQuad> = drawn.into_iter().map(|(_, quad)| quad).collect();
         assert_eq!(quads.len(), 2);
         let [first, _, _, last] = quads[0].corners;
         assert!((first[2] - 1.0).abs() < 1e-6);

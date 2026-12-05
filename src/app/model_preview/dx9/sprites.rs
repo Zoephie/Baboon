@@ -32,7 +32,9 @@ impl RenderCore {
                 return;
             }
             self.draw_dx9_particles(frame, gl, slot);
-            let Some(gen3) = self.begin_sprites(gl, frame, slot) else {
+            // The particles left their own state; the maps and programs are
+            // already up to date from the call above.
+            let Some(gen3) = self.sprite_state(gl, frame) else {
                 return;
             };
             let Some(flares) = self.sprite_gl.as_ref().and_then(Option::as_ref) else {

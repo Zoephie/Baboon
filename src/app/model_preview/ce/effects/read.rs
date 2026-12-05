@@ -186,6 +186,19 @@ impl CeParticleDef {
     }
 }
 
+/// How much of a particle's lifespan each frame of its final sequence takes
+/// off, as MCC tool's `part` postprocess (haloce_mcc tag_test `sub_528BD0`)
+/// does it: a thirtieth of a second (`0x3D088889`) for one animated once a
+/// frame, or else the raw upper `animation rate`, read before it is clamped.
+/// That is frames per second times frames, which is what the tool does.
+fn final_frame_step(once_per_frame: bool, rate_upper_raw: f32) -> f32 {
+    if once_per_frame {
+        1.0 / 30.0
+    } else {
+        rate_upper_raw
+    }
+}
+
 fn read_particle_def(
     reader: &TagReader,
     path: &str,
@@ -227,11 +240,7 @@ fn read_particle_def(
             rate_lower
         },
     ];
-    let frame_step = if flags.animate_once_per_frame {
-        0.04
-    } else {
-        rate_upper_raw
-    };
+    let frame_step = final_frame_step(flags.animate_once_per_frame, rate_upper_raw);
     let [_, looping, last] = sequence_counts;
     let final_frames = (0..last)
         .filter_map(|at| {
@@ -570,4 +579,19 @@ fn read_effect_def(
         lights,
         systems,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::final_frame_step;
+
+    #[test]
+    fn a_once_a_frame_particle_loses_a_thirtieth_of_a_second_per_final_frame() {
+        let lifespan = 2.0f32;
+        let shortened = lifespan - 6.0 * final_frame_step(true, 15.0);
+        assert!((shortened - 1.8).abs() < 1e-6, "{shortened}");
+        assert_eq!(final_frame_step(true, 15.0).to_bits(), 0x3D08_8889);
+        // Otherwise the tool takes the raw upper rate as it is.
+        assert_eq!(final_frame_step(false, 15.0), 15.0);
+    }
 }

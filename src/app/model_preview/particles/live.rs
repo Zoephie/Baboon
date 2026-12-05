@@ -125,6 +125,8 @@ impl ParticleSystem {
                 effect_b: system_state(system, values, time, time - onset)
                     .map_or(1.0, |state| state.effect_b),
                 location_seed: system.location_seed,
+                // The emitter's frame reads them, as the step's does.
+                system_seeds: running.system_seeds,
                 lod: {
                     let away = minus(origin, view.eye);
                     lod_amount(system.lod, dot(away, away).sqrt())

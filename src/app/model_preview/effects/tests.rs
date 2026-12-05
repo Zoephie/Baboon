@@ -168,11 +168,17 @@ fn a_delayed_tick_of_an_event_is_found_however_late_it_was_played() {
     };
     let inside = delayed.begins_within(0, 0.05, 0.11).unwrap();
     assert!(delayed.age(0, inside).is_some());
-    // The sum this must not go through: late enough, it rounds down.
-    let late = (0..3000)
-        .map(|at| 100.0 + at as f32 * 0.1169)
-        .any(|onset: f32| (0.1 + onset) - onset < 0.1);
-    assert!(late);
+    // However late it was played, the step that holds its tick, taken from
+    // the clock as the onset's offsets, still finds it: the times are
+    // compared relative to the onset, never as onset plus delay.
+    for at in 0..3000 {
+        let onset = 100.0 + at as f32 * 0.1169;
+        let (from, to) = ((onset + 0.05) - onset, (onset + 0.11) - onset);
+        assert!(
+            delayed.begins_within(0, from, to).is_some(),
+            "played at {onset}: {from}..{to}"
+        );
+    }
 }
 
 #[test]
@@ -436,33 +442,54 @@ fn an_events_effect_is_named_by_its_field_and_tag() {
     );
 }
 
-/// With `BLAM_TEST_HREK` and `BLAM_TEST_H3EK`: Reach's effects are told
-/// from Halo 3's by `looping sounds`.
+/// Each game's effect postprocess, by game: Halo 3's, ODST's and Halo 2
+/// Anniversary MP's bake a duration that can be 0 to a tick; Reach's and
+/// Halo 4's leave it as authored.
 #[test]
-fn only_reach_effects_keep_their_durations() {
-    use crate::app::export::geometry::load_referenced_tag_from_source;
+fn each_game_bakes_event_durations_as_its_postprocess_does() {
+    use crate::app::model_preview::particles::ParticleRules;
     use crate::core::game::GameId;
-    for (game, path, baked) in [
-        (
-            GameId::HaloReach,
-            "objects\\equipment\\armor_lockup\\fx\\looping",
-            false,
-        ),
-        (
-            GameId::Halo3,
-            "objects\\weapons\\support_low\\brute_shot\\fx\\detonation",
-            true,
-        ),
+    let bakes = |game| ParticleRules::of(Some(game)).bakes_event_durations;
+    assert!(bakes(GameId::Halo3));
+    assert!(bakes(GameId::Halo3Odst));
+    assert!(bakes(GameId::Halo2Amp));
+    assert!(!bakes(GameId::HaloReach));
+    assert!(!bakes(GameId::Halo4));
+}
+
+/// With `BLAM_TEST_HREK` and `BLAM_TEST_H3EK`: a kit effect read through
+/// `EffectTimes::read` takes its game's bake, event by event.
+#[test]
+fn a_kit_effects_durations_follow_its_games_bake() {
+    use crate::app::export::geometry::load_referenced_tag_from_source;
+    use crate::app::model_preview::particles::ParticleRules;
+    use crate::core::game::GameId;
+    for (game, path) in [
+        (GameId::HaloReach, r"objects\equipment\armor_lockup\fx\looping"),
+        (GameId::Halo3, r"objects\weapons\support_low\brute_shot\fx\detonation"),
     ] {
         let Some(source) = crate::app::model_preview::harness::kit::kit_source(game) else {
+            eprintln!("skipped {game:?}: no kit");
             continue;
         };
         let effect = load_referenced_tag_from_source(&source, path, "effect", *b"effe").unwrap();
-        assert_eq!(
-            effect.root().field("looping sounds").is_none(),
-            baked,
-            "{game:?}"
-        );
+        let baked = ParticleRules::of(Some(game)).bakes_event_durations;
+        let times = EffectTimes::read(effect.root(), baked);
+        let events = elements(effect.root(), "events");
+        assert_eq!(times.events.len(), events.len(), "{game:?}");
+        for (at, event) in events.iter().enumerate() {
+            let bounds = |name: &str| {
+                let bounds = event.read_real_bounds(name);
+                [bounds.lower, bounds.upper]
+            };
+            let (delay, duration) = (bounds("delay bounds"), bounds("duration bounds"));
+            let expected = if baked {
+                EventTime::of(delay, duration)
+            } else {
+                EventTime::unbaked(delay, duration)
+            };
+            assert_eq!(times.events[at].duration, expected.duration, "{game:?} event {at}");
+        }
     }
 }
 

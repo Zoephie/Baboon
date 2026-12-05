@@ -23,6 +23,15 @@ pub(crate) struct CeFlare {
     pub(super) occlusion_offset: OcclusionOffset,
     pub(super) reflections: Vec<CeReflection>,
     pub(crate) images: Vec<Arc<Image>>,
+    /// `no occlusion test`: MCC's draw (tag_test `sub_839E40`) takes the
+    /// flare as wholly seen.
+    pub(crate) no_occlusion_test: bool,
+    /// `only render in first person`: MCC's submit (tag_test `sub_839890`)
+    /// drops it from a third-person view, which the preview always is.
+    pub(super) first_person_only: bool,
+    /// `scale by marker`: every reflection's radius times the marker's scale
+    /// (set by the light code, tag_test `sub_7FB590`).
+    pub(super) scale_by_marker: bool,
 }
 
 pub(super) fn read_flare(reader: &TagReader, path: &str) -> Option<CeFlare> {
@@ -118,5 +127,8 @@ pub(super) fn read_flare(reader: &TagReader, path: &str) -> Option<CeFlare> {
         occlusion_offset: OcclusionOffset::read(root),
         reflections,
         images,
+        no_occlusion_test: has_flag(root, "flags", "no occlusion test"),
+        first_person_only: has_flag(root, "flags", "only render in first person"),
+        scale_by_marker: has_flag(root, "flags", "scale by marker"),
     })
 }

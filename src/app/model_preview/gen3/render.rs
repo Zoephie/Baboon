@@ -221,6 +221,11 @@ pub(in crate::app::model_preview) trait Gen3Game {
         false
     }
 
+    /// The frame's screen settings, once a frame before the picture effects,
+    /// whether or not any of them draws: for state that must see the frames
+    /// an effect is off (VISR's sweep starts over when it comes back).
+    fn screen_settled(&mut self, _slot: usize, _uploads: u64, _screen: &Gen3ScreenSettings) {}
+
     /// Over the finished picture, before its screen shaders.
     unsafe fn before_screen_shaders(
         &mut self,

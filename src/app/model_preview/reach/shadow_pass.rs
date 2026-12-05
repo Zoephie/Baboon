@@ -119,6 +119,10 @@ impl ReachGame {
         if casters.is_empty() {
             return None;
         }
+        // What can fail is settled before any state changes: a failure later
+        // would leave depth testing and the mask's framebuffer as the
+        // passes below set them.
+        let screen_to_world = Gen3State::shadow_screen_to_world(frame, size)?;
         unsafe {
             let stale = self.pane.shadow.as_ref().is_some_and(|targets| {
                 targets.map_size != camera.pixels || targets.mask_size != size
@@ -138,6 +142,10 @@ impl ReachGame {
                         targets.mask_framebuffer,
                     )
                 })?;
+            if self.shadow_program.is_none() {
+                self.shadow_program = screen_program(gl, APPLY_FRAGMENT);
+            }
+            let program = self.shadow_program?;
             let bias = [caster.slope_bias, caster.depth_bias];
             let view_projection = camera.view_projection;
             state.generate_shadow_depth(
@@ -152,10 +160,6 @@ impl ReachGame {
                 bias,
             );
             Gen3State::copy_scene_depth(gl, size, albedo_framebuffer, depth_copy_framebuffer);
-            if self.shadow_program.is_none() {
-                self.shadow_program = screen_program(gl, APPLY_FRAGMENT);
-            }
-            let program = self.shadow_program?;
             let textures = [
                 ("scene_depth", depth_copy),
                 ("normals", normal),
@@ -163,14 +167,13 @@ impl ReachGame {
             ];
             Gen3State::begin_shadow_apply(
                 gl,
-                frame,
-                size,
                 mask_framebuffer,
                 [1.0, 0.5, 0.5, 1.0],
                 program,
                 textures,
                 &view_projection,
-            )?;
+                &screen_to_world,
+            );
             let at = |name: &str| gl.get_uniform_location(program, name);
             let texel = 1.0 / camera.pixels as f32;
             gl.uniform_2_f32(at("texel_offset").as_ref(), -texel, texel);

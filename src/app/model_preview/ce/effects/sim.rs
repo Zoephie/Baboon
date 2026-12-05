@@ -925,7 +925,7 @@ pub(super) fn generate_systems(
             let mut direction = forward;
             if angle != 0.0 {
                 let (sine, cosine) = angle.sin_cos();
-                direction = rotate_about(direction, random.direction(), sine, cosine);
+                direction = rotate_about(direction, random.direction3d(), sine, cosine);
             }
             // Per second, as the system's own speed is: the spawn's is per tick.
             let inherited = effect
@@ -991,7 +991,7 @@ pub(super) fn generate_particles(
                     entry.scales_b.distribution_radius,
                 );
                 let distance = random.range(0.0, delta) + lower;
-                let spread = random.direction();
+                let spread = random.direction3d();
                 let offset = turn_by_location(location, entry.offset);
                 let local: [f32; 3] = std::array::from_fn(|axis| {
                     location.position[axis] + spread[axis] * distance + offset[axis]
@@ -1014,7 +1014,7 @@ pub(super) fn generate_particles(
                 let mut direction = entry.direction;
                 let angle = random.next() * cone;
                 if angle != 0.0 {
-                    let axis = random.direction();
+                    let axis = random.direction3d();
                     let (sine, cosine) = angle.sin_cos();
                     direction = rotate_about(direction, axis, sine, cosine);
                 }

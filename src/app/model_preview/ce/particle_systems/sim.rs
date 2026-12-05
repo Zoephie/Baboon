@@ -594,7 +594,7 @@ fn explosion(
     random: &mut CeRandom,
 ) -> ([f32; 3], [f32; 3], [f32; 3]) {
     let [across, up, speed] = kind.constants;
-    let direction = random.direction();
+    let direction = random.direction3d();
     let out = [
         direction[0] * across,
         direction[1] * across,
@@ -621,7 +621,7 @@ fn jet(
     let per_tick = speed * 0.033_333_335;
     let scattered = spread * per_tick;
     let straight = (1.0 - spread) * per_tick;
-    let direction = random.direction();
+    let direction = random.direction3d();
     let velocity: [f32; 3] =
         std::array::from_fn(|axis| direction[axis] * scattered + forward[axis] * straight);
     let axis = if upright == 0.0 {

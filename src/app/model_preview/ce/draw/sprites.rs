@@ -17,7 +17,8 @@ use std::sync::Arc;
 thread_local! {
     /// Models whose played Halo CE event effects still have something
     /// running, as the last frame drawn left them.
-    pub(in crate::app::model_preview) static CE_EVENTS_RUNNING: RefCell<std::collections::HashSet<u64>> = RefCell::new(Default::default());
+    pub(in crate::app::model_preview) static CE_EVENTS_RUNNING:
+        RefCell<std::collections::HashSet<u64>> = RefCell::new(Default::default());
 }
 
 /// Whether a played event effect on `geometry_id` still needs frames.
@@ -445,22 +446,33 @@ pub(in crate::app::model_preview) fn ce_groups(
         }
     }
     let mut groups: Vec<CeGroup> = sprites.sorted_by(view).collect();
-    // `antenna_render_proper`: one group each, at the mean of its sprites.
-    for (antenna, texture) in frame.preview.ce.antennas.iter().zip(&ce.textures.antennas) {
-        let Some(texture) = *texture else {
-            continue;
-        };
-        let quads = antenna.quads(bones, view);
-        let centroid = mean_corner(quads.iter().map(|quad| &quad.corners));
-        let draw = CeGroupDraw::Plain {
-            quads,
-            texture,
-            additive: false,
-        };
-        groups.push(CeGroup {
-            z_sort: ce_z_sort(view, centroid, false),
-            draw,
-        });
+    // `antenna_render_proper`: a group for each image its sprites come
+    // from (`build_sprite_get_group`), at the mean of that group's sprites.
+    for (antenna, textures) in frame.preview.ce.antennas.iter().zip(&ce.textures.antennas) {
+        let drawn = antenna.quads(bones, view);
+        for (image, texture) in textures.iter().enumerate() {
+            let Some(texture) = *texture else {
+                continue;
+            };
+            let quads: Vec<_> = drawn
+                .iter()
+                .filter(|(of, _)| *of == image)
+                .map(|(_, quad)| *quad)
+                .collect();
+            if quads.is_empty() {
+                continue;
+            }
+            let centroid = mean_corner(quads.iter().map(|quad| &quad.corners));
+            let draw = CeGroupDraw::Plain {
+                quads,
+                texture,
+                additive: false,
+            };
+            groups.push(CeGroup {
+                z_sort: ce_z_sort(view, centroid, false),
+                draw,
+            });
+        }
     }
     // `light_volume_submit`: one group each, at its marker.
     for (volume, texture) in frame

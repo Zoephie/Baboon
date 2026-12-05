@@ -13,8 +13,8 @@ pub(in crate::app::model_preview) struct H3Slot {
     pub(in crate::app::model_preview) leaves: super::leaves::H3LeafField,
     /// How long VISR has been on, as of when.
     pub(in crate::app::model_preview) vision_clock: Option<(f32, f32)>,
-    /// Each of `h3.leaves`' maps, of `textures_for`.
-    pub(in crate::app::model_preview) leaf_textures: Vec<[Option<glow::NativeTexture>; 4]>,
+    /// Each of `h3.leaves`' maps, one set per look, of `textures_for`.
+    pub(in crate::app::model_preview) leaf_textures: Vec<Vec<[Option<glow::NativeTexture>; 4]>>,
     textures_for: Option<u64>,
     /// VISR's mask, uploaded for the geometry `mask_for` names. It lives on
     /// the slot rather than on the game because one game serves every slot:
@@ -42,7 +42,7 @@ impl H3Slot {
             return;
         }
         unsafe {
-            for texture in self.leaf_textures.drain(..).flatten().flatten() {
+            for texture in self.leaf_textures.drain(..).flatten().flatten().flatten() {
                 gl.delete_texture(texture);
             }
             self.leaf_textures = frame
@@ -50,7 +50,13 @@ impl H3Slot {
                 .h3
                 .leaves
                 .iter()
-                .map(|leaves| sprite_maps(gl, leaves.shader()))
+                .map(|leaves| {
+                    leaves
+                        .looks()
+                        .iter()
+                        .map(|look| look.as_ref().map_or([None; 4], |look| sprite_maps(gl, look)))
+                        .collect()
+                })
                 .collect();
         }
         self.textures_for = Some(frame.geometry_id);
@@ -72,6 +78,11 @@ impl H3Slot {
             self.mask_for = Some(geometry_id);
         }
         self.vision_mask
+    }
+
+    /// VISR is off this frame: its clock starts over when it next comes on.
+    pub(in crate::app::model_preview) fn vision_off(&mut self) {
+        self.vision_clock = None;
     }
 
     /// How long VISR has been on as of `time`, the clock kept running while
@@ -112,6 +123,21 @@ mod tests {
             0.0,
             "the slot's next model starts it over"
         );
+    }
+
+    #[test]
+    fn visr_turned_off_and_on_again_counts_from_nothing() {
+        let mut slot = H3Slot::default();
+        slot.vision_on_for(1.0);
+        assert_eq!(slot.vision_on_for(2.0), 1.0);
+        // Off for the frames between: nothing draws VISR then.
+        slot.vision_off();
+        assert_eq!(
+            slot.vision_on_for(5.0),
+            0.0,
+            "the seconds it was off are not counted"
+        );
+        assert_eq!(slot.vision_on_for(5.5), 0.5);
     }
 
     #[test]

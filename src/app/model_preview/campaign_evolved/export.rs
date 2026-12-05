@@ -64,7 +64,13 @@ fn build_campaign_evolved_preview(
     let (render_model, render_meshes) =
         RenderModel::from_ue_meshes(&parts, &static_parts, &world_parts, &skel)
             .map_err(|e| e.to_string())?;
-    let preview = render_model_to_preview(&render_model, &render_meshes);
+    // The reconstruction carries no part types or render-method indices of
+    // its own, so every part it built draws.
+    let preview = render_model_to_preview(
+        &render_model,
+        &render_meshes,
+        super::super::load::PartRule::Every,
+    );
     if preview.batches.is_empty() {
         return Err("Reconstructed CE model has no previewable geometry.".to_owned());
     }

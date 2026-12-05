@@ -67,7 +67,7 @@ const VARYINGS: [(&str, &str, &str); 11] = [
     ("v_TEXCOORD5", "v_tc5", "vec4(0.0, 0.0, 0.0, 1.0)"),
     ("v_TEXCOORD6", "v_tc6", "vec4(0.0, 0.0, 0.0, 1.0)"),
     ("v_TEXCOORD7", "v_tc7", "vec4(0.0, 0.0, 0.0, 1.0)"),
-    ("v_FOG", "v_fog", "1.0"),
+    ("v_FOG0", "v_fog", "1.0"),
 ];
 
 /// `slot`'s classification of the vertex shader at `path`, translated, its
@@ -105,21 +105,57 @@ fn as_dx9_stage(source: &str) -> String {
     let mut source = source.to_owned();
     let mut declarations = String::new();
     let mut defaults = String::new();
+    let mut widened = String::new();
     for (semantic, varying, default) in VARYINGS {
         let kind = if varying == "v_fog" { "float" } else { "vec4" };
-        // Renamed only when declared as the pass reads it: fog is a float, so
-        // a float fog keeps its value, and an output of another type is left
-        // to its default rather than failing the link.
-        let written = source.contains(&format!("out {kind} {semantic};"));
-        if written {
+        if source.contains(&format!("out {kind} {semantic};")) {
+            // Declared as the pass reads it: renamed, and its value stands.
             source = source.replace(semantic, varying);
-        } else {
-            let _ = writeln!(declarations, "out {kind} {varying};");
-            let _ = writeln!(defaults, "    {varying} = {default};");
+            continue;
+        }
+        let _ = writeln!(declarations, "out {kind} {varying};");
+        let narrower = (kind == "vec4")
+            .then(|| {
+                [("float", 1), ("vec2", 2), ("vec3", 3)]
+                    .into_iter()
+                    .find(|(ty, _)| source.contains(&format!("out {ty} {semantic};")))
+            })
+            .flatten();
+        match narrower {
+            // A narrower output (a two-component texcoord) is kept as a plain
+            // global the body writes, then widened into the varying with the
+            // default's remaining components once the body has run.
+            Some((ty, width)) => {
+                let declared = format!("out {ty} {semantic};");
+                source = source.replace(&declared, &format!("{ty} {semantic};"));
+                let parts = default_components(default);
+                let rest = parts[width..].join(", ");
+                let _ = writeln!(widened, "    {varying} = vec4({semantic}, {rest});");
+            }
+            None => {
+                let _ = writeln!(defaults, "    {varying} = {default};");
+            }
         }
     }
     let main = "void main() {\n";
-    source.replacen(main, &format!("{declarations}{main}{defaults}"), 1)
+    if widened.is_empty() {
+        return source.replacen(main, &format!("{declarations}{main}{defaults}"), 1);
+    }
+    // The body may return early, so it runs as a function of its own and the
+    // widening follows its call.
+    let body = "void dx9_stage_main() {\n";
+    let mut source = source.replacen(main, &format!("{declarations}{body}"), 1);
+    let _ = write!(source, "{main}{defaults}    dx9_stage_main();\n{widened}}}\n");
+    source
+}
+
+/// The four components of a `vec4(..)` default, one value spread to all.
+fn default_components(default: &str) -> [&str; 4] {
+    let inner = default
+        .trim_start_matches("vec4(")
+        .trim_end_matches(')');
+    let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+    std::array::from_fn(|at| parts.get(at).or(parts.first()).copied().unwrap_or("0.0"))
 }
 
 #[cfg(test)]
@@ -150,11 +186,27 @@ mod tests {
         assert!(!stage.contains("v_COLOR0"));
     }
 
+    /// A two-component texcoord keeps its value, widened with the default's
+    /// last two components, and is not declared twice.
+    #[test]
+    fn a_narrower_texcoord_is_widened_into_its_varying() {
+        let translated = "#version 410 core\nout vec2 v_TEXCOORD0;\nvoid main() {\n    v_TEXCOORD0 = vec2(0.5, 0.25);\n}\n";
+        let stage = as_dx9_stage(translated);
+        assert!(!stage.contains("out vec2 v_TEXCOORD0;"), "{stage}");
+        assert!(stage.contains("vec2 v_TEXCOORD0;"), "{stage}");
+        assert_eq!(stage.matches("out vec4 v_tc0;").count(), 1, "{stage}");
+        assert!(stage.contains("v_tc0 = vec4(v_TEXCOORD0, 0.0, 1.0);"), "{stage}");
+        let call = stage.find("dx9_stage_main();").unwrap();
+        let widen = stage.find("v_tc0 = vec4(v_TEXCOORD0").unwrap();
+        assert!(call < widen, "widened after the body has run: {stage}");
+        assert!(!stage.contains("v_tc0 = vec4(0.0, 0.0, 0.0, 1.0);"), "{stage}");
+    }
+
     /// The emitter declares a float output as `float`, so a classification's
     /// fog keeps its value, and is not declared a second time.
     #[test]
     fn a_translated_float_fog_keeps_its_value() {
-        let translated = "#version 410 core\nout float v_FOG;\nvoid main() {\n    v_FOG = 0.25;\n}\n";
+        let translated = "#version 410 core\nout float v_FOG0;\nvoid main() {\n    v_FOG0 = 0.25;\n}\n";
         let stage = as_dx9_stage(translated);
         assert!(stage.contains("v_fog = 0.25;"), "{stage}");
         assert_eq!(stage.matches("out float v_fog;").count(), 1, "{stage}");

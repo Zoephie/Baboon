@@ -56,7 +56,8 @@ pub(in crate::app::model_preview) struct CeTextures {
     /// The flares of the lights the effects make, by effect.
     pub(in crate::app::model_preview) effect_flares:
         HashMap<usize, Vec<Vec<Option<glow::NativeTexture>>>>,
-    pub(in crate::app::model_preview) antennas: Vec<Option<glow::NativeTexture>>,
+    /// Each antenna's images' maps.
+    pub(in crate::app::model_preview) antennas: Vec<Vec<Option<glow::NativeTexture>>>,
     /// The effects' particles' images, by effect.
     pub(in crate::app::model_preview) particles:
         HashMap<usize, Vec<Vec<Option<glow::NativeTexture>>>>,
@@ -92,7 +93,7 @@ impl CeTextures {
             .into_iter()
             .flatten()
             .chain(effect_flares.into_values().flatten().flatten())
-            .chain(antennas)
+            .chain(antennas.into_iter().flatten())
             .chain(particles.into_values().flatten().flatten())
             .chain(contrails.into_iter().flatten())
             .chain(light_volumes)
@@ -142,7 +143,13 @@ impl CeTextures {
                     .ce
                     .antennas
                     .iter()
-                    .map(|antenna| upload_image(gl, &antenna.image))
+                    .map(|antenna| {
+                        antenna
+                            .images
+                            .iter()
+                            .map(|image| upload_image(gl, image))
+                            .collect()
+                    })
                     .collect(),
                 particles: reachable
                     .iter()
@@ -254,5 +261,15 @@ impl CeSlot {
             self.textures = CeTextures::upload(gl, frame);
         }
         self.textures_for = Some(frame.geometry_id);
+    }
+
+    /// Every map the slot holds, deleted, for a frame that draws no sprites
+    /// (Game Shaders off): they would otherwise stay allocated until the
+    /// slot next took a different Halo CE geometry. The next frame that
+    /// draws sprites uploads them again.
+    pub(in crate::app::model_preview) unsafe fn release_textures(&mut self, gl: &glow::Context) {
+        if self.textures_for.take().is_some() {
+            unsafe { self.textures.delete(gl) };
+        }
     }
 }

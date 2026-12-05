@@ -297,19 +297,33 @@ fn gate_pixels() {
             for (name, shown) in names.iter().zip(&images) {
                 save_log(&calls_dir, name, shown);
             }
+        } else {
+            // Only this run's changed shots: one left from an earlier failing
+            // run would sit beside them looking current.
+            for folder in [&calls_dir, &px_dir] {
+                let stale = folder.join("changed").join(format!("{game:?}"));
+                if stale.exists() {
+                    std::fs::remove_dir_all(&stale)
+                        .unwrap_or_else(|error| panic!("{}: {error}", stale.display()));
+                }
+            }
         }
-        if let Err(report) = bless_or_compare(&calls_dir, &format!("{game:?}.txt"), &calls) {
+        let calls_file = format!("{game:?}.txt");
+        if let Err(report) = bless_or_compare(&calls_dir, &calls_file, &calls) {
+            let changed = super::changed_names(&calls_dir, &calls_file, &calls);
             for (name, shown) in names.iter().zip(&images) {
-                if report.contains(&format!("+ {name} ")) {
+                if changed.contains(name) {
                     save_log(&calls_dir.join("changed"), name, shown);
                 }
             }
             failures.push(report);
         }
-        if let Err(report) = bless_or_compare(&px_dir, &format!("{game:?}.txt"), &snapshot) {
+        let px_file = format!("{game:?}.txt");
+        if let Err(report) = bless_or_compare(&px_dir, &px_file, &snapshot) {
+            let changed = super::changed_names(&px_dir, &px_file, &snapshot);
             for (name, shown) in names.iter().zip(&images) {
                 let pixels = &shown.pixels;
-                if report.contains(&format!("+ {name} ")) {
+                if changed.contains(name) {
                     save_png(
                         &px_dir.join("changed")
                             .join(format!("{game:?}"))

@@ -194,10 +194,14 @@ mod gl_log {
             }
             let mut count = 0;
             program_iv(program, 0x8B86, &mut count);
+            // Sized from the program's longest name, so a long one is read
+            // whole rather than cut at a fixed buffer and then not found.
+            let mut longest = 0;
+            program_iv(program, 0x8B87, &mut longest);
             let before = integer(0x84E0) as u32;
             for index in 0..count.max(0) as u32 {
                 let (mut length, mut size, mut kind) = (0, 0, 0u32);
-                let mut text = [0u8; 128];
+                let mut text = vec![0u8; longest.max(1) as usize + 1];
                 active_uniform(
                     program,
                     index,
@@ -222,23 +226,36 @@ mod gl_log {
                     glow::SAMPLER_3D => glow::TEXTURE_BINDING_3D,
                     _ => continue,
                 };
-                let at = location(program, text.as_ptr());
-                if at < 0 {
-                    continue;
-                }
-                let mut unit = 0;
-                uniform_iv(program, at, &mut unit);
-                active_texture(0x84C0 + unit as u32);
-                let bound = integer(binding);
                 let uniform = String::from_utf8_lossy(&text[..length.max(0) as usize]).into_owned();
-                if let Some((point, _)) = attached
-                    .iter()
-                    .find(|(_, texture)| *texture == bound && bound != 0)
-                {
-                    let line = format!(
-                        "{name}: {uniform} (unit {unit}) samples texture {bound}, attached at {point:#x} of framebuffer {framebuffer}"
-                    );
-                    LOOPS.with(|loops| loops.borrow_mut().push(line));
+                // A sampler array reports its first element (`name[0]`) and
+                // its size; every element has a unit of its own to check.
+                let base = uniform.strip_suffix("[0]").unwrap_or(&uniform).to_owned();
+                for element in 0..size.max(1) {
+                    let element_name = if size > 1 {
+                        format!("{base}[{element}]")
+                    } else {
+                        uniform.clone()
+                    };
+                    let Ok(c_name) = CString::new(element_name.as_str()) else {
+                        continue;
+                    };
+                    let at = location(program, c_name.as_ptr().cast());
+                    if at < 0 {
+                        continue;
+                    }
+                    let mut unit = 0;
+                    uniform_iv(program, at, &mut unit);
+                    active_texture(0x84C0 + unit as u32);
+                    let bound = integer(binding);
+                    if let Some((point, _)) = attached
+                        .iter()
+                        .find(|(_, texture)| *texture == bound && bound != 0)
+                    {
+                        let line = format!(
+                            "{name}: {element_name} (unit {unit}) samples texture {bound}, attached at {point:#x} of framebuffer {framebuffer}"
+                        );
+                        LOOPS.with(|loops| loops.borrow_mut().push(line));
+                    }
                 }
             }
             active_texture(before);

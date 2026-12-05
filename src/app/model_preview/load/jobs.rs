@@ -899,7 +899,7 @@ fn tag_edits(
             // One that cannot be written out is still noted at its stamp, or
             // the preview would see edits it never drew and load again
             // forever.
-            let bytes = document.tag.write_to_bytes().ok();
+            let bytes = document.tag.write_to_bytes().ok().map(std::sync::Arc::<[u8]>::from);
             Some((file, Edited { stamp: document.content_stamp(), bytes }))
         })
         .collect()

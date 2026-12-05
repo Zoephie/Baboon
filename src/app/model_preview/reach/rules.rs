@@ -46,5 +46,6 @@ pub(in crate::app::model_preview) const SIMULATION: ParticleRules = ParticleRule
     card_lerps: true,
     random_volume_velocities: true,
     scales_axes: true,
+    bakes_event_durations: false,
     ..ParticleRules::DEFAULT
 };

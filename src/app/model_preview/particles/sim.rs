@@ -194,7 +194,7 @@ pub(super) struct RunningEmitter {
     random: Random,
     /// `c_particle_system::get_random_seed`: picked once as the system is
     /// made and shared by all its emitters.
-    system_seeds: [f32; SYSTEM_SEEDS],
+    pub(super) system_seeds: [f32; SYSTEM_SEEDS],
 }
 
 /// Everything in flight on a preview.

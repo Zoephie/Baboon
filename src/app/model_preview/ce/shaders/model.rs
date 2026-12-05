@@ -186,6 +186,24 @@ pub(super) const LAYER_GROUPS: [(&str, &[u8; 4]); 3] = [
     ("shader_transparent_chicago_extended", b"scex"),
 ];
 
+/// The transparent shaders drawn alone, with no extra layers of their own.
+pub(super) const SINGLE_GROUPS: [(&str, &[u8; 4]); 4] = [
+    ("shader_transparent_glass", b"sgla"),
+    ("shader_transparent_meter", b"smet"),
+    ("shader_transparent_water", b"swat"),
+    ("shader_transparent_plasma", b"spla"),
+];
+
+/// The extension of a transparent shader group an extra layer can name, or
+/// none for a group the preview does not draw as a layer.
+pub(super) fn layer_extension(group: [u8; 4]) -> Option<&'static str> {
+    LAYER_GROUPS
+        .iter()
+        .chain(&SINGLE_GROUPS)
+        .find(|(_, known)| **known == group)
+        .map(|(extension, _)| *extension)
+}
+
 /// The passes of a `shader_model` or `shader_environment`, empty for any other
 /// group and where the kit has no shaders, which keeps the slots drawing.
 pub(in crate::app::model_preview) fn ce_model_passes(
@@ -216,7 +234,7 @@ pub(in crate::app::model_preview) fn ce_model_passes(
         let detail_mask = option_index(
             root,
             "detail mask",
-            &super::super::super::ce::shaders::resolve::CE_DETAIL_MASKS,
+            &super::resolve::CE_DETAIL_MASKS,
         );
         let decal = has("alpha-blended decal");
         let scale = factor(root.read_real("detail map scale"));

@@ -6,8 +6,9 @@
 //! `type1.vsh` (viewer-facing) and `shaders\psh\modulate.psh`, blends by
 //! alpha, tests depth without writing it, culls nothing, and writes colour
 //! alone. The vertex shaders read their constants from tables
-//! `detail_object_build_vertices` and the begin fill (`c13` to `c18`, a type's
-//! from `c19`, a sprite's from `c29`), which [`halo_ce_vertex_constants`]
+//! `detail_object_build_vertices` and the begin fill (`c13` to `c18`, every
+//! type's from `c19` with no cap, then a sprite's from `c29`, over the types
+//! past the tenth as in the game), which [`halo_ce_vertex_constants`]
 //! fills from the collection.
 
 use super::super::super::ModelGpuFrame;
@@ -195,7 +196,8 @@ pub(in crate::app::model_preview) fn halo_ce_vertex_constants(
     use super::super::super::gen3::pipeline::view_projection;
     use super::super::super::{eye_position, unrotate_view_vector};
     let sprites: Vec<_> = collection.plate.sequences.iter().flatten().collect();
-    let mut constants = vec![[0.0; 4]; FRAME_DATA + sprites.len()];
+    let length = (FRAME_DATA + sprites.len()).max(TYPE_DATA + collection.types.len());
+    let mut constants = vec![[0.0; 4]; length];
     let columns = view_projection(&frame.camera);
     for (row, constant) in constants.iter_mut().take(4).enumerate() {
         *constant = std::array::from_fn(|column| columns[column * 4 + row]);
@@ -212,16 +214,16 @@ pub(in crate::app::model_preview) fn halo_ce_vertex_constants(
     constants[13] = DETAIL_OBJECT_OFFSET;
     constants[14] = DETAIL_OBJECT_CELL;
     constants[15..19].copy_from_slice(&CORNERS);
-    for (index, kind) in collection
-        .types
-        .iter()
-        .enumerate()
-        .take(EYE_XFORM - TYPE_DATA)
-    {
-        constants[TYPE_DATA + index] = type_data(collection, kind, fade);
-    }
+    // In the game's order: the eye axes, then every type from `c19`
+    // (`rasterizer_detail_objects_draw`, HCEX 0x837133A8, uploads the whole
+    // type table there), then the sprite table from `c29`. A collection of
+    // more than eight types overwrites the eye axes with types 8 and 9, and
+    // the sprites overwrite types 10 on, as the game's do.
     constants[EYE_XFORM] = axis([1.0, 0.0, 0.0]);
     constants[EYE_XFORM + 1] = axis([0.0, 0.0, 1.0]);
+    for (index, kind) in collection.types.iter().enumerate() {
+        constants[TYPE_DATA + index] = type_data(collection, kind, fade);
+    }
     for (index, sprite) in sprites.iter().enumerate() {
         let [left, right, top, bottom] = sprite.bounds;
         constants[FRAME_DATA + index] = [left, top, right - left, bottom - top];
@@ -394,6 +396,44 @@ mod tests {
         assert!((3.0 * scale + offset - 1.0).abs() < 1e-5 && (8.0 * scale + offset).abs() < 1e-5);
         let [offset, scale, ..] = type_data(&collection, &kind, false);
         assert_eq!((offset, scale), (1.0, 0.0));
+    }
+
+    /// Every type is laid from `c19`, as the game uploads its whole table, so
+    /// a ninth and tenth type land on the eye axes, as the game's do.
+    #[test]
+    fn every_type_is_laid_out_from_c19_as_the_game_uploads_them() {
+        use crate::app::model_preview::{
+            ModelPreviewState, RenderModelPreview, frame::build_frame, model_preview_data,
+        };
+        let data = model_preview_data(
+            String::new(),
+            String::new(),
+            RenderModelPreview::default(),
+            Vec::new(),
+        );
+        let rect = eframe::egui::Rect::from_min_size(
+            eframe::egui::Pos2::ZERO,
+            eframe::egui::vec2(64.0, 64.0),
+        );
+        let frame = build_frame(&data, &ModelPreviewState::default(), rect, 0.0, [0.0; 3], &[]);
+        let kind = |near_fade: f32| DetailType {
+            near_fade,
+            far_fade: near_fade + 10.0,
+            ..Default::default()
+        };
+        let collection = HaloCeCollection {
+            types: (0..12).map(|at| kind(at as f32)).collect(),
+            ..Default::default()
+        };
+        let constants = halo_ce_vertex_constants(&frame, &collection, true);
+        assert!(constants.len() >= TYPE_DATA + 12);
+        for at in 0..12 {
+            assert_eq!(
+                constants[TYPE_DATA + at],
+                type_data(&collection, &collection.types[at], true),
+                "type {at}"
+            );
+        }
     }
 
     /// A translated pixel stage takes what the vertex stage writes whole and

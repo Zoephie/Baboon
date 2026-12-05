@@ -65,6 +65,8 @@ impl Dx9Game for CeGame {
             // draw the effects' groups.
             if cx.core.draws_object_sprites(frame) {
                 ce.sync_textures(gl, frame);
+            } else {
+                ce.release_textures(gl);
             }
         }
     }
@@ -161,7 +163,9 @@ impl Dx9Game for CeGame {
                 let Some(patch) = light.occlusion_patch(&outputs, &colors, bones, view) else {
                     continue;
                 };
-                let Some(occlusion) = sprite_occlusion(gl, flares, camera, view, &patch) else {
+                let Some(occlusion) = light.flare_seen(|| {
+                    sprite_occlusion(gl, flares, camera, view, &patch)
+                }) else {
                     continue;
                 };
                 let sprites = light.sprites(&outputs, &colors, bones, view, frame.time, occlusion);
@@ -177,7 +181,9 @@ impl Dx9Game for CeGame {
                 let Some(patch) = light.occlusion_patch(&outputs, &colors, bones, view) else {
                     continue;
                 };
-                let Some(occlusion) = sprite_occlusion(gl, flares, camera, view, &patch) else {
+                let Some(occlusion) = light.flare_seen(|| {
+                    sprite_occlusion(gl, flares, camera, view, &patch)
+                }) else {
                     continue;
                 };
                 let sprites = light.sprites(&outputs, &colors, bones, view, frame.time, occlusion);

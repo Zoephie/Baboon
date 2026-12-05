@@ -101,11 +101,9 @@ pub(in crate::app::model_preview) struct EffectTimes {
 }
 
 impl EffectTimes {
-    pub(in crate::app::model_preview) fn read(effect: TagStruct<'_>) -> Self {
-        // Reach's effect gathers its looping sound into `looping sounds`, which
-        // Halo 3's and ODST's lack; only Reach's postprocess leaves durations
-        // as authored.
-        let baked = effect.field("looping sounds").is_none();
+    /// `baked` is the game's `bakes_event_durations`: whether its effect
+    /// postprocess turns a duration that can be 0 into a tick.
+    pub(in crate::app::model_preview) fn read(effect: TagStruct<'_>, baked: bool) -> Self {
         Self {
             events: elements(effect, "events")
                 .iter()

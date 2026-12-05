@@ -37,6 +37,9 @@ pub(crate) enum H4Draw {
     HologramOpaque,
     /// Its pass 2, `alpha_blend_max`.
     HologramBlend,
+    /// Its pass 3, "hologram postbloom": a layer-3 hologram under its own
+    /// baked blend mode, unclipped (`handle_object_part`, X360 0x83B2EB80).
+    HologramPostBloom,
 }
 
 /// `alpha_blend` and `alpha_blend_additive_transparent`, the modes under
@@ -201,6 +204,14 @@ impl H4Submit {
         self.hologram == Some(1.0)
     }
 
+    /// The blend a hologram's own baked `alpha_blend_mode` draws under in
+    /// passes 1 to 3, or none for an opaque one, which `handle_object_part`
+    /// leaves out of them; the scene's blend is forced opaque for every
+    /// hologram, as passes 0 and 2 set their own states.
+    pub(crate) fn hologram_blend(&self) -> Option<super::super::super::gen3::shaders::Gen3Blend> {
+        (self.alpha_blend_mode != 0).then(|| super::options::h4_blend(self.alpha_blend_mode))
+    }
+
     pub(crate) fn post(&self) -> Option<&Arc<H4HologramPost>> {
         self.post.as_ref()
     }
@@ -306,6 +317,7 @@ impl H4Submit {
             ),
             H4Draw::HologramOpaque => (self.lit_phases, 0),
             H4Draw::HologramBlend => (self.lit_phases, 22),
+            H4Draw::HologramPostBloom => (self.lit_phases, self.alpha_blend_mode),
         };
         let mut values = Gen3Values::new();
         values.insert(
@@ -344,7 +356,7 @@ impl H4Submit {
         }
         if let Some(clip) = self.hologram {
             // `handle_object_part` sets the threshold in pass 0 alone.
-            let clip = if draw == H4Draw::HologramBlend {
+            let clip = if matches!(draw, H4Draw::HologramBlend | H4Draw::HologramPostBloom) {
                 0.0
             } else {
                 clip
@@ -511,6 +523,35 @@ mod tests {
         [0.0, 1.0, 0.0, 0.0],
         [0.0, 0.0, 1.0, 0.0],
     ];
+
+    /// Pass 3 draws a hologram under its own baked blend, unclipped, and
+    /// leaves an opaque one out.
+    #[test]
+    fn a_post_bloom_hologram_draws_by_its_own_blend() {
+        use crate::app::model_preview::gen3::shaders::Gen3Blend;
+        let mut baked = BakedMaterial::default();
+        let opaque = H4Submit::new(baked.clone(), 1, 23, Some(1.0));
+        assert_eq!(opaque.hologram_blend(), None, "an opaque hologram skips passes 2 and 3");
+        baked.alpha_blend_mode = 3;
+        let blended = H4Submit::new(baked, 1, 23, Some(1.0));
+        assert_eq!(blended.hologram_blend(), Some(Gen3Blend::AlphaBlend));
+        let object = DrawnObject {
+            values: None,
+            time: 0.0,
+            owner: 0,
+        };
+        let drawn = blended.draw_values(H4Draw::HologramPostBloom, &object, IDENTITY);
+        assert!(matches!(
+            drawn.get("ps_material_blend_constant"),
+            Some(Gen3Value::Floats(constant)) if *constant == blend_constant(3)
+        ));
+        let pass_zero = blended.draw_values(H4Draw::HologramOpaque, &object, IDENTITY);
+        assert_ne!(
+            format!("{:?}", drawn.get("ps_material_generic_parameters")),
+            format!("{:?}", pass_zero.get("ps_material_generic_parameters")),
+            "pass 0 clips a blended hologram, pass 3 does not"
+        );
+    }
 
     /// The light vectors run across register boundaries, the even externs
     /// fill w, and the blended hologram (Cortana's hair) clips below full

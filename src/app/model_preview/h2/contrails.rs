@@ -712,6 +712,55 @@ mod tests {
         assert!((38..=42).contains(&again), "{again} points after time ran back");
     }
 
+    /// Points let go of the tail as they finish their last state, oldest
+    /// first, so a short-lived contrail holds about a life's worth.
+    #[test]
+    fn finished_points_go_from_the_tail() {
+        let mut brief = contrail(0, "");
+        brief.rate = 10.0;
+        brief.states = Arc::new(vec![state(0.5, 0.0), state(0.0, 0.0)]);
+        let contrails = vec![brief];
+        let mut field = H2ContrailField::default();
+        field.advance(&contrails, |_| None, None, 0.5);
+        let count = field.running[0].points.len();
+        assert!(count < 10, "{count} points held; about half a second's should be");
+        assert!(field.running[0].points.iter().all(|point| !point.done));
+    }
+
+    /// A ribbon is a quad between each two points, none for a render type
+    /// the game does not draw, and its faded ends are clear.
+    #[test]
+    fn a_ribbon_is_a_quad_between_each_two_points_its_ends_faded() {
+        let view = ViewFrame {
+            eye: [0.0, -10.0, 0.0],
+            forward: [0.0, 1.0, 0.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+        };
+        let mut drawn = contrail(0, "");
+        drawn.rate = 10.0;
+        drawn.states = Arc::new(vec![state(100.0, 0.0), state(0.0, 0.0)]);
+        drawn.shape = Some(ContrailShape::ViewerFacing);
+        drawn.fade_first = true;
+        drawn.fade_last = true;
+        let contrails = vec![drawn];
+        let mut field = H2ContrailField::default();
+        field.advance(&contrails, |_| None, None, 0.5);
+        let count = field.running[0].points.len();
+        assert!(count > 2);
+        let quads = field.quads(0, &contrails[0], &view);
+        assert_eq!(quads.len(), count - 1);
+        // Each end's colour is the mean of a clear end and its neighbour.
+        let first_alpha = quads[0].color[3];
+        let middle_alpha = quads[count / 2].color[3];
+        assert!(first_alpha < middle_alpha, "{first_alpha} {middle_alpha}");
+        let unsupported = H2ContrailAt {
+            shape: None,
+            ..contrails[0].clone()
+        };
+        assert!(field.quads(0, &unsupported, &view).is_empty());
+    }
+
     /// A contrail at `object`, scaled by `scale_by` if it has one.
     fn contrail(object: u8, scale_by: &str) -> H2ContrailAt {
         let states = Arc::new(vec![state(1.0, 0.2), state(0.0, 0.0)]);

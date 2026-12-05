@@ -29,6 +29,26 @@ fn a_shield_shows_once_either_reading_rises() {
 }
 
 #[test]
+fn the_shield_reads_as_the_bytes_the_game_keeps() {
+    let values = |pairs: &[(&str, f32)]| {
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), *value))
+            .collect::<functions::FunctionValues>()
+    };
+    // An overshield of 2.5 is half of the most, byte 127, read back times 5/255.
+    let quantities = gen3_shield_quantities(3.0, Some(&values(&[(OVERSHIELD, 2.5)])));
+    assert_eq!(quantities[0], 3.0);
+    assert_eq!(quantities[2], 127.0 * 5.0 / 255.0);
+    // Damage past whole holds at the full byte.
+    let quantities = gen3_shield_quantities(0.0, Some(&values(&[(SHIELD_DAMAGE, 1.5)])));
+    assert_eq!(quantities[1], 1.0);
+    // Too little to reach a byte does not show.
+    assert!(!gen3_shield_showing(Some(&values(&[(OVERSHIELD, 0.01)]))));
+    assert!(!gen3_shield_showing(Some(&values(&[(SHIELD_DAMAGE, 0.001)]))));
+}
+
+#[test]
 fn only_modes_that_add_light_leave_coverage_alone() {
     assert!(gen3_adds_light(Gen3Blend::Additive));
     assert!(gen3_adds_light(Gen3Blend::AddSrcTimesSrcAlpha));

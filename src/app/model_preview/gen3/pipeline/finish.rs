@@ -145,6 +145,7 @@ impl Gen3State {
         screen: &gen3::effects::screen::Gen3ScreenSettings,
         shaders: &[gen3::effects::screen::Gen3ScreenShader],
     ) {
+        game.screen_settled(slot, core.slot_uploads(slot), screen);
         let blur = screen.blur();
         if !shaders
             .iter()

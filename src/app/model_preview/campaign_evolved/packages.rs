@@ -101,6 +101,37 @@ pub(super) fn cev_read_bulk_by_package(
 /// Meshes the game keeps as `SM_` static (helmets/armor) or MetaHuman (faces)
 /// aren't `SK_` and simply don't resolve here (a known gap). A mesh found but
 /// not read goes into `skipped` with why.
+/// The mesh stem a variant's `(region, perm)` loads, among `stems` (the
+/// character's `sk_` meshes by lowercase stem): the head's `default` is the
+/// character's `anatomy` mesh; otherwise `sk_<character>_<perm>` exactly, or,
+/// for a multi-token perm (`torso_01`, region-specific), the shortest stem
+/// ending in `_<perm>`. A single-token generic perm (`default`, `pilot`)
+/// matches only the exact form, so `armor=default` stays empty.
+pub(super) fn cev_resolve_variant_stem<V>(
+    stems: &std::collections::BTreeMap<String, V>,
+    anatomy: Option<&str>,
+    char_name: &str,
+    region: &str,
+    perm: &str,
+) -> Option<String> {
+    if region == "head" && perm == "default" {
+        return anatomy.map(str::to_owned);
+    }
+    let exact = format!("sk_{char_name}_{perm}");
+    if stems.contains_key(&exact) {
+        return Some(exact);
+    }
+    if perm.contains('_') {
+        let want = format!("_{perm}");
+        return stems
+            .keys()
+            .filter(|stem| stem.ends_with(&want))
+            .min_by_key(|stem| stem.len())
+            .cloned();
+    }
+    None
+}
+
 pub(super) fn cev_load_variant_meshes(
     containers: &[MountedContainer],
     char_root: &str,
@@ -134,30 +165,11 @@ pub(super) fn cev_load_variant_meshes(
         }
     }
 
-    // Resolve a (region, perm) to a mesh stem.
-    let resolve = |region: &str, perm: &str| -> Option<String> {
-        if region == "head" && perm == "default" {
-            return anatomy.clone();
-        }
-        let exact = format!("sk_{char_name}_{perm}");
-        if sk.contains_key(&exact) {
-            return Some(exact);
-        }
-        // Multi-token perms (e.g. `torso_01`) are region-specific → match a
-        // stem ending with `_<perm>`. Single-token generic perms (`default`,
-        // `pilot`) only match the exact form, so `armor=default` stays empty.
-        if perm.contains('_') {
-            let want = format!("_{perm}");
-            let mut cands: Vec<&String> = sk.keys().filter(|s| s.ends_with(&want)).collect();
-            cands.sort_by_key(|s| s.len());
-            return cands.first().map(|s| (*s).clone());
-        }
-        None
-    };
-
     let mut out = Vec::new();
     for (region, perm) in needed {
-        let Some(stem) = resolve(region, perm) else {
+        let Some(stem) =
+            cev_resolve_variant_stem(&sk, anatomy.as_deref(), &char_name, region, perm)
+        else {
             continue;
         };
         let Some((ci, path)) = sk.get(&stem).cloned() else {

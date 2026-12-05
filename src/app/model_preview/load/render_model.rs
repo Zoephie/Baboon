@@ -198,7 +198,11 @@ pub(in crate::app::model_preview) fn build_render_preview_at(
         detail_level,
     );
     let generation = blam_tags::game::Game::of(render_tag);
-    let mut preview = render_model_to_preview(&render_model, &render_meshes);
+    let mut preview = render_model_to_preview(
+        &render_model,
+        &render_meshes,
+        PartRule::of_tag(render_tag),
+    );
     preview.detail_levels = detail_levels;
     super::games::finish_render_preview(generation, render_tag, &mut preview);
     super::games::read_render_prt(render_tag, &render_model, &render_meshes, &mut preview);
@@ -206,12 +210,97 @@ pub(in crate::app::model_preview) fn build_render_preview_at(
     Ok(preview)
 }
 
+/// Whether the tag's mesh parts carry a `specialized render` field, as
+/// Reach's, Halo 4's and H2A's do and Halo 3's and ODST's do not.
+fn parts_have_specialized_render(render_tag: &TagFile) -> bool {
+    let Some(part) = render_tag
+        .root()
+        .field("render geometry")
+        .and_then(|field| field.as_struct())
+        .and_then(|geometry| geometry.field("meshes"))
+        .and_then(|field| field.as_block())
+        .and_then(|meshes| meshes.element(0))
+        .and_then(|mesh| mesh.field("parts"))
+        .and_then(|field| field.as_block())
+        .and_then(|parts| parts.element(0))
+    else {
+        return false;
+    };
+    part.field_names()
+        .any(|name| blam_tags::clean_field_name(name) == "specialized render")
+}
+
+/// Which mesh parts a preview draws.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::app::model_preview) enum PartRule {
+    /// Every part with triangles, as Halo CE, Halo 2 and the Campaign
+    /// Evolved reconstruction have always been drawn.
+    Every,
+    /// The Halo 3 family's `part_is_renderable` (see [`part_draws`]).
+    Renderable,
+}
+
+impl PartRule {
+    /// The rule a render model of `generation` is drawn by: the Halo 3
+    /// family's geometry carries the part types and render-method indices
+    /// `part_is_renderable` reads; the older generations are left as they
+    /// were.
+    pub(in crate::app::model_preview) fn of(generation: blam_tags::game::Game) -> Self {
+        match generation {
+            blam_tags::game::Game::Halo3 => Self::Renderable,
+            _ => Self::Every,
+        }
+    }
+
+    /// [`Self::of`] for a render model tag, narrowed to Halo 3 and ODST.
+    /// Reach, Halo 4 and H2A share the generation but not the rule: their
+    /// `part_is_renderable` (Reach X360 0x82674F20, Halo 4 0x82AA0000) skips
+    /// a part whose `specialized render` is set, which those parts' own
+    /// renderers (fur, decal, shield, water, hologram) draw instead, and
+    /// Reach drops the part-type test. Their parts are the ones carrying
+    /// that field, so a tag whose parts have it keeps every part drawn.
+    pub(in crate::app::model_preview) fn of_tag(render_tag: &TagFile) -> Self {
+        let generation = blam_tags::game::Game::of(render_tag);
+        if generation == blam_tags::game::Game::Halo3 && parts_have_specialized_render(render_tag) {
+            return Self::Every;
+        }
+        Self::of(generation)
+    }
+
+    fn draws(
+        self,
+        part: &blam_tags::render_model::RenderMeshPart,
+        materials: &[RenderModelPreviewMaterial],
+    ) -> bool {
+        self == Self::Every || part_draws(part, materials)
+    }
+}
+
+/// Whether the game's colour passes draw `part`. Halo 3's
+/// `part_is_renderable` (halo3.dll 0x18069EB90; Ares
+/// `render/render_mesh.cpp:414-423`) refuses a lightmap-only part (the
+/// invisible surfaces baked only to feed the lightmapper), and a part whose
+/// render method is NONE or names no shader. It is the only part-type test on
+/// the structure, object and instance paths, so the not-drawn and
+/// shadow-only types still draw.
+pub(in crate::app::model_preview) fn part_draws(
+    part: &blam_tags::render_model::RenderMeshPart,
+    materials: &[RenderModelPreviewMaterial],
+) -> bool {
+    part.part_type != blam_tags::render_model::GeometryPartType::LightmapOnly
+        && materials
+            .get(usize::from(part.material_index))
+            .is_some_and(|material| !material.shader_path.trim().is_empty())
+}
+
 /// Build flat preview geometry with draw batches grouped by region and
 /// permutation. Ported from blam-tags so the GUI owns its preview type; the
 /// render meshes are derived separately via `RenderModel::derive_render_meshes`.
+/// `rule` says which parts draw.
 pub(in crate::app::model_preview) fn render_model_to_preview(
     model: &RenderModel,
     render_meshes: &[RenderMesh],
+    rule: PartRule,
 ) -> RenderModelPreview {
     let node_world = preview_node_world_transforms(&model.nodes);
     let mut preview = RenderModelPreview {
@@ -257,10 +346,11 @@ pub(in crate::app::model_preview) fn render_model_to_preview(
             &render_meshes[mesh_index],
             &region.name,
             &permutation.name,
+            rule,
         );
     }
 
-    append_instances_to_preview(&mut preview, model, render_meshes);
+    append_instances_to_preview(&mut preview, model, render_meshes, rule);
 
     if preview.vertices.is_empty() {
         preview.bounds_min = [0.0; 3];
@@ -271,7 +361,7 @@ pub(in crate::app::model_preview) fn render_model_to_preview(
         for marker in &group.markers {
             preview.markers.push(RenderModelPreviewMarker {
                 name: group.name.clone(),
-                node_index: marker.node_index as i16,
+                node_index: marker.node_index,
                 position: transform_preview_marker_position(marker, &node_world),
                 scale: marker.scale,
                 axes: transform_preview_marker_axes(marker, &node_world),
@@ -328,6 +418,7 @@ fn append_instances_to_preview(
     preview: &mut RenderModelPreview,
     model: &RenderModel,
     render_meshes: &[RenderMesh],
+    rule: PartRule,
 ) {
     let instances = &mut preview.instances;
     instances.empty_regions = model
@@ -379,6 +470,9 @@ fn append_instances_to_preview(
         ) else {
             continue;
         };
+        if !rule.draws(part, &preview.materials) {
+            continue;
+        }
         let start = subpart.index_start as usize;
         let Some(source) = mesh
             .indices
@@ -494,6 +588,7 @@ fn append_render_mesh_to_preview(
     mesh: &RenderMesh,
     region_name: &str,
     permutation_name: &str,
+    rule: PartRule,
 ) {
     let Some(vertex_base) = common::geometry::VertexBase::of(
         preview.vertices.len(),
@@ -525,6 +620,9 @@ fn append_render_mesh_to_preview(
     }
 
     for part in &mesh.parts {
+        if !rule.draws(part, &preview.materials) {
+            continue;
+        }
         let source_start = part.index_start as usize;
         let source_end = source_start
             .saturating_add(part.index_count as usize)
@@ -742,7 +840,7 @@ mod tests {
             ..Default::default()
         };
 
-        append_render_mesh_to_preview(&mut preview, &mesh, "body", "default");
+        append_render_mesh_to_preview(&mut preview, &mesh, "body", "default", PartRule::Every);
 
         assert_eq!(preview.vertices.len(), 4);
         assert_eq!(preview.indices, vec![0, 1, 2, 0, 2, 3]);
@@ -761,6 +859,36 @@ mod tests {
             ),
             (3, 3)
         );
+    }
+
+    #[test]
+    fn halo_3_parts_the_colour_passes_skip_are_not_drawn() {
+        let part = |part_type, material_index| RenderMeshPart {
+            material_index,
+            index_start: 0,
+            index_count: 3,
+            part_type,
+            transparent_sorting_index: -1,
+            sort_position: None,
+        };
+        let material = |shader: &str| RenderModelPreviewMaterial {
+            shader_path: shader.to_owned(),
+            ..Default::default()
+        };
+        let materials = [material(r"levels\shadersloor"), material("")];
+        // Lightmap-only, an empty shader and a material past the end all
+        // stay out; the not-drawn and shadow-only types still draw.
+        assert!(!part_draws(&part(GeometryPartType::LightmapOnly, 0), &materials));
+        assert!(!part_draws(&part(GeometryPartType::OpaqueShadowCasting, 1), &materials));
+        assert!(!part_draws(&part(GeometryPartType::OpaqueShadowCasting, 2), &materials));
+        assert!(part_draws(&part(GeometryPartType::OpaqueNotDrawn, 0), &materials));
+        assert!(part_draws(&part(GeometryPartType::OpaqueShadowOnly, 0), &materials));
+        assert!(part_draws(&part(GeometryPartType::Transparent, 0), &materials));
+        // Only the Halo 3 family goes by it.
+        let lightmap = part(GeometryPartType::LightmapOnly, 0);
+        assert!(!PartRule::of(blam_tags::game::Game::Halo3).draws(&lightmap, &materials));
+        assert!(PartRule::of(blam_tags::game::Game::Halo2).draws(&lightmap, &materials));
+        assert!(PartRule::of(blam_tags::game::Game::Halo1).draws(&lightmap, &materials));
     }
 
     #[test]
@@ -788,4 +916,30 @@ mod tests {
             [(0, 0, 0), (2, 0, 1), (2, 0, 2)]
         );
     }
+
+    /// Halo 3 parts follow `part_is_renderable`; a Reach render model, whose
+    /// parts carry `specialized render`, keeps every part, since Reach's rule
+    /// differs and those parts have renderers of their own.
+    #[test]
+    fn the_halo_3_part_rule_stays_with_halo_3_render_models() {
+        use crate::core::game::GameId;
+        let mode = u32::from_be_bytes(*b"mode");
+        let cases = [
+            (crate::core::test_kits::h3ek_tags(), GameId::Halo3, r"objects\vehicles\warthog\warthog", PartRule::Renderable),
+            (crate::core::test_kits::hrek_tags(), GameId::HaloReach, r"objects\vehicles\human\warthog\warthog", PartRule::Every),
+        ];
+        let mut ran = 0;
+        for (tags, game, path, expected) in cases {
+            let file = tags.join(path.replace('\\', "/")).with_extension("render_model");
+            if !file.is_file() {
+                eprintln!("skipping {game:?}: {} not found", file.display());
+                continue;
+            }
+            let tag = crate::core::source::read_tag_at_path(&file, Some(game), None, mode).expect("read the render model");
+            assert_eq!(PartRule::of_tag(&tag), expected, "{game:?}");
+            ran += 1;
+        }
+        eprintln!("ran {ran}");
+    }
+
 }

@@ -296,6 +296,12 @@ fn reach_lights_quadratic_meshes_by_sh_and_clamps_its_ambient_transfer() {
     let Some(tags) = kit_tags("haloreach") else {
         return;
     };
+    const QUADRATIC: &str = "objects/test/test_fbx_characters/test_fbx_civilian_female_custom_animation/test_fbx_civilian_female_custom_animation.render_model";
+    const AMBIENT: &str = "objects/characters/spartans/spartans.render_model";
+    if let Some(missing) = [QUADRATIC, AMBIENT].into_iter().find(|path| !tags.join(path).is_file()) {
+        eprintln!("skipping: the Reach kit has no {missing}");
+        return;
+    }
     let read = |path: &str| {
         let tag = TagFile::read(tags.join(path)).unwrap();
         let model = RenderModel::from_tag(&tag).unwrap();
@@ -303,14 +309,12 @@ fn reach_lights_quadratic_meshes_by_sh_and_clamps_its_ambient_transfer() {
         super::super::gen3::prt::read_gen3_prt(&tag, &model, &meshes).unwrap()
     };
     // Its meshes bake quadratic transfer, which Reach's tool no longer lights by.
-    let quadratic = read(
-        "objects/test/test_fbx_characters/test_fbx_civilian_female_custom_animation/test_fbx_civilian_female_custom_animation.render_model",
-    );
+    let quadratic = read(QUADRATIC);
     assert!(
         (0..quadratic.vertices.len() as u32)
             .all(|vertex| quadratic.kind_at(vertex) == super::super::gen3::prt::Gen3PrtKind::None)
     );
-    let ambient = read("objects/characters/spartans/spartans.render_model");
+    let ambient = read(AMBIENT);
     assert!(
         (0..ambient.vertices.len() as u32)
             .any(|vertex| ambient.kind_at(vertex) == super::super::gen3::prt::Gen3PrtKind::Ambient)
@@ -521,11 +525,18 @@ fn fixture(tags: &Path, game: &str, rel: &str) -> Option<Fixture> {
         return None;
     }
     let definitions = crate::core::test_kits::definitions();
+    let names = TagNameIndex::load_from_definitions(definitions);
+    // The group the file's extension names, as a scanned entry has: a
+    // `.model` opened as a render_model took a different load path.
+    let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+    let group_tag = names
+        .group_tag_for(extension)
+        .unwrap_or_else(|| panic!("no group is named {extension}"));
     let entry = TagEntry {
         key: file_entry_key(&path),
         display_path: rel.to_owned(),
-        group_tag: u32::from_be_bytes(*b"mode"),
-        group_name: Some("render_model".to_owned()),
+        group_tag,
+        group_name: Some(extension.to_owned()),
         location: TagEntryLocation::LooseFile(path.clone()),
     };
     let mut app = Baboon::for_test();
@@ -536,7 +547,7 @@ fn fixture(tags: &Path, game: &str, rel: &str) -> Option<Fixture> {
             game: GameId::from_id(game),
             definitions_root: definitions.to_path_buf(),
         },
-        names: TagNameIndex::load_from_definitions(definitions),
+        names,
         game: GameId::from_id(game),
         entries: vec![entry.clone()].into(),
         tree: TagTree::default(),

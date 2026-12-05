@@ -36,6 +36,7 @@ fn light(reflections: Vec<CeReflection>) -> CeLight {
         node: 0,
         position: [1.0, 0.0, 0.0],
         forward: [0.0, -1.0, 0.0],
+        marker_scale: 1.0,
         primary: Some(0),
         change_color: None,
         lower: [0.0, 0.0, 0.0, 1.0],
@@ -57,6 +58,9 @@ fn light(reflections: Vec<CeReflection>) -> CeLight {
             occlusion_offset: OcclusionOffset::TowardViewer,
             reflections,
             images: Vec::new(),
+            no_occlusion_test: false,
+            first_person_only: false,
+            scale_by_marker: false,
         })),
     }
 }
@@ -232,6 +236,44 @@ fn no_source_reads_full() {
     let mut light = light(vec![reflection(0.0)]);
     light.primary = None;
     assert_eq!(sprites(&light, 0.0).len(), 1);
+}
+
+/// `light` with its flare changed by `change`.
+fn with_flare(change: impl FnOnce(&mut CeFlare)) -> CeLight {
+    let mut light = light(vec![reflection(0.0), reflection(0.0)]);
+    let mut flare = (**light.flare.as_ref().unwrap()).clone();
+    change(&mut flare);
+    light.flare = Some(Arc::new(flare));
+    light
+}
+
+#[test]
+fn a_first_person_only_flare_is_not_drawn_in_the_preview() {
+    let light = with_flare(|flare| flare.first_person_only = true);
+    assert!(sprites(&light, 1.0).is_empty());
+    assert!(
+        light
+            .occlusion_patch(&[1.0; 4], &[[1.0; 3]; 4], None, &VIEW)
+            .is_none()
+    );
+}
+
+#[test]
+fn a_flare_without_an_occlusion_test_is_wholly_seen() {
+    let untested = with_flare(|flare| flare.no_occlusion_test = true);
+    assert_eq!(untested.flare_seen(|| panic!("not tested")), Some(1.0));
+    let tested = light(Vec::new());
+    assert_eq!(tested.flare_seen(|| Some(0.25)), Some(0.25));
+}
+
+#[test]
+fn a_flare_scaled_by_marker_takes_the_markers_scale() {
+    let mut scaled = with_flare(|flare| flare.scale_by_marker = true);
+    scaled.marker_scale = 3.0;
+    assert_eq!(sprites(&scaled, 1.0)[1].extent, [1.5, 1.5]);
+    let mut unscaled = light(vec![reflection(0.0), reflection(0.0)]);
+    unscaled.marker_scale = 3.0;
+    assert_eq!(sprites(&unscaled, 1.0)[1].extent, [0.5, 0.5]);
 }
 
 #[test]

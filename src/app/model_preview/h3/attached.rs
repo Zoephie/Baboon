@@ -53,6 +53,14 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
     );
     preview.gen3.screen_effects.extend(screens);
     super::super::gen3::effects::screen::add_screen_shader_materials(preview);
+    // The suck draws from every live screen effect's sum, an attachment's
+    // too, with the globals' settings alone (`screen_effect_sample`, ODST
+    // tag_test 0x14059A6D0).
+    if preview.h3.motion_blur.is_none()
+        && preview.gen3.screen_effects.iter().any(|effect| effect.sucks())
+    {
+        preview.h3.motion_blur = super::super::h3::vision::read_h3_motion_blur(reader);
+    }
     let lights: Vec<_> = named(lights, name).collect();
     preview.gen3.flares.extend(named(flares, name));
     preview

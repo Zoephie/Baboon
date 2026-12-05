@@ -74,20 +74,37 @@ pub(in crate::app::model_preview) fn read_h4_tracers(
                 .collect(),
             None => vec![None; starts.len()],
         };
+        // A location as `effect_get_part_to_world` (H4 X360 0x82977828)
+        // places it: the part's offset and turn on the location, its axes
+        // the world's where the part asks, on the location's node.
+        let placed = |location: &RenderModelPreviewMarker| {
+            let (place, node) = frame(location);
+            let (place, _) = part.placed(place, node);
+            (part_frame(&place, offset, yaw, pitch), node)
+        };
         for (start, end) in starts.iter().zip(ends) {
-            let (place, node) = frame(start);
-            let (place, node) = part.placed(place, node);
-            let place = part_frame(&place, offset, yaw, pitch);
-            let path = match end {
+            let (place, node, path) = match end {
+                // `UpdateLocationsPointToPoint` (under 0x8296EB50) gives both
+                // ends that same transform every update and reads the part's
+                // `never attached to object` for neither, so both follow
+                // their nodes.
                 Some(end) => {
-                    let (far, far_node) = frame(&end);
-                    TracerPath::PointToPoint {
+                    let (place, node) = placed(start);
+                    let (far, far_node) = placed(&end);
+                    let path = TracerPath::PointToPoint {
                         end: (far_node, far.position),
-                    }
+                    };
+                    (place, node, path)
                 }
-                None => TracerPath::Trailing {
-                    forward: place.axes[0],
-                },
+                None => {
+                    let (place, node) = frame(start);
+                    let (place, node) = part.placed(place, node);
+                    let place = part_frame(&place, offset, yaw, pitch);
+                    let path = TracerPath::Trailing {
+                        forward: place.axes[0],
+                    };
+                    (place, node, path)
+                }
             };
             for definition in &definitions {
                 tracers.push(H4TracerAt {

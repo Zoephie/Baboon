@@ -6,13 +6,6 @@ use crate::app::model_preview::harness::kit::{kit_root, kit_source};
 use crate::core::game::GameId;
 use std::sync::Arc;
 
-const SINGLE_GROUPS: [(&str, &[u8; 4]); 4] = [
-    ("shader_transparent_glass", b"sgla"),
-    ("shader_transparent_meter", b"smet"),
-    ("shader_transparent_water", b"swat"),
-    ("shader_transparent_plasma", b"spla"),
-];
-
 /// With `BLAM_TEST_HCEEK`: every `ShaderModel` the game can ask for links
 /// with its stage.
 #[test]

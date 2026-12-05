@@ -361,6 +361,49 @@ mod tests {
 
     const H2_GAME: &str = "halo2_mcc";
 
+    /// Severity and the non-critical flag are read by their option names:
+    /// a silent report draws nothing, a warning and an error do, and a
+    /// report flagged non-critical says so. A report's own type stands over
+    /// its category's.
+    #[test]
+    fn reports_draw_by_their_severity_and_flag_names() {
+        let mut tag = TagFile::new(definitions_root().join("halo3_mcc/render_model.json")).unwrap();
+        {
+            let mut root = tag.root_mut();
+            let mut errors = root.field_mut("errors").unwrap();
+            let mut categories = errors.as_block_mut().unwrap();
+            let row = categories.add_element();
+            let mut category = categories.element_mut(row).unwrap();
+            // `error_report_types`: silent, comment, warning, error.
+            category
+                .field_mut("report type")
+                .unwrap()
+                .set(TagFieldData::ShortEnum { value: 1, name: None })
+                .unwrap();
+            let mut reports_field = category.field_mut("reports").unwrap();
+            let mut reports = reports_field.as_block_mut().unwrap();
+            for (kind, non_critical) in [(0, false), (2, true), (3, false)] {
+                let row = reports.add_element();
+                let mut report = reports.element_mut(row).unwrap();
+                report
+                    .field_mut("type")
+                    .unwrap()
+                    .set(TagFieldData::CharEnum { value: kind, name: None })
+                    .unwrap();
+                if non_critical {
+                    let mut flags = report.field_mut("flags").unwrap();
+                    flags.flag_mut("non-critical").unwrap().set(true).unwrap();
+                }
+                let mut vertices_field = report.field_mut("vertices").unwrap();
+                vertices_field.as_block_mut().unwrap().add_element();
+            }
+        }
+        let mut preview = RenderModelPreview::default();
+        append_model_errors(&tag, &mut preview, ModelPreviewLayer::Render);
+        let drawn: Vec<bool> = preview.errors.iter().map(|error| error.non_critical).collect();
+        assert_eq!(drawn, [true, false], "the warning (non-critical) and the error");
+    }
+
     fn definitions_root() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions")
     }

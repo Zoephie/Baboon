@@ -107,32 +107,52 @@ impl Gen3Game for H3Game {
         };
         let h3 = self.slots.of(cx.slot, cx.uploads);
         let lighting = gen3_lighting_constants(frame);
-        let drawn = h3.leaves.vertices(index, leaves, &lighting);
-        if drawn.is_empty() {
-            return true;
-        }
         let camera = &frame.camera;
-        let vertices = particle_floats(camera, &drawn);
-        let textures = h3.leaf_textures.get(index).copied().unwrap_or_default();
         let (no_map, depth, stops) = (cx.no_map, cx.depth_copy, cx.stops);
-        unsafe {
-            particles.draw(
-                cx.gl,
-                leaves.shader(),
-                &vertices,
-                textures,
-                no_map,
-                depth,
-                camera,
-                &lighting,
-                stops,
-            )
-        };
+        // One draw per image, each type's leaves with its own sprite's map.
+        for (look, shader) in leaves.looks().iter().enumerate() {
+            let Some(shader) = shader else {
+                continue;
+            };
+            let drawn = h3.leaves.vertices(index, leaves, &lighting, look);
+            if drawn.is_empty() {
+                continue;
+            }
+            let vertices = particle_floats(camera, &drawn);
+            let textures = h3
+                .leaf_textures
+                .get(index)
+                .and_then(|looks| looks.get(look))
+                .copied()
+                .unwrap_or_default();
+            unsafe {
+                particles.draw(
+                    cx.gl,
+                    shader,
+                    &vertices,
+                    textures,
+                    no_map,
+                    depth,
+                    camera,
+                    &lighting,
+                    stops,
+                )
+            };
+        }
         true
     }
 
     fn picture_effects(&self, frame: &ModelGpuFrame, screen: &Gen3ScreenSettings) -> bool {
         Self::draws_picture_effects(frame, screen)
+    }
+
+    /// `vision_mode_render` (ODST tag_test 0x14059BF10) zeroes its sweep
+    /// state on every frame VISR is off, so the first sweep comes up from
+    /// nothing again when it comes back.
+    fn screen_settled(&mut self, slot: usize, uploads: u64, screen: &Gen3ScreenSettings) {
+        if screen.vision() <= 0.0 {
+            self.slots.of(slot, uploads).vision_off();
+        }
     }
 
     unsafe fn before_screen_shaders(

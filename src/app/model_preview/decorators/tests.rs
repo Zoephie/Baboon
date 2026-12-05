@@ -372,3 +372,24 @@ fn a_negative_short_start_or_count_reads_as_its_unsigned_bits() {
     assert_eq!(super::read::unsigned_short(-32_768), 32_768);
     assert_eq!(super::read::unsigned_short(-1), 65_535);
 }
+
+/// A batch's region names its type by index and mesh; one that names a
+/// type of another mesh, or none, is no type's.
+#[test]
+fn a_region_finds_the_type_it_names() {
+    let set = super::DecoratorSet {
+        types: vec![
+            super::DecoratorType {
+                mesh_name: "grass".to_owned(),
+                ..Default::default()
+            },
+            super::DecoratorType::default(),
+        ],
+        ..Default::default()
+    };
+    assert_eq!(set.type_of_region("0: grass"), Some(0));
+    assert_eq!(set.type_of_region("1"), Some(1));
+    assert_eq!(set.type_of_region("0: rock"), None, "another mesh");
+    assert_eq!(set.type_of_region("2: grass"), None, "past the types");
+    assert_eq!(set.type_of_region("grass"), None);
+}

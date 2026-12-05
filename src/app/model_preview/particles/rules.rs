@@ -56,6 +56,17 @@ pub(in crate::app::model_preview) struct ParticleRules {
     /// Halo 4: a cheap particle library binds its per-type turbulence, rows,
     /// sizes and exposure.
     pub(in crate::app::model_preview) cheap_turbulence_types: bool,
+    /// Halo 4: a cheap particle's type is kept less 128 in its signed byte,
+    /// so it reaches all 256 of the type texture (`postprocess`, the 360's
+    /// 0x831EA4E0, takes 128 off the first spawn step; H4EK
+    /// `cheap_particle_core.fxh` adds it back). Reach keeps the type as is.
+    pub(in crate::app::model_preview) cheap_type_offset: i32,
+    /// Whether the effect postprocess bakes an event's duration that can be
+    /// 0 to a tick: Halo 3's and ODST's do, and Halo 2 Anniversary MP's
+    /// (halo2a_tag_test `sub_1403ABE40`); Reach's and Halo 4's `fix_events`
+    /// are empty loops (the 360's 0x830844C8 and 0x831F68A8), so their
+    /// durations roll as authored. Halo 2's is kept baked, untraced.
+    pub(in crate::app::model_preview) bakes_event_durations: bool,
 }
 
 impl ParticleRules {
@@ -74,6 +85,8 @@ impl ParticleRules {
         own_system: None,
         only_facing_still_particles_move: false,
         cheap_turbulence_types: false,
+        cheap_type_offset: 0,
+        bakes_event_durations: true,
     };
 
     /// The kit's game's, by its rules.

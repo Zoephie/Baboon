@@ -189,7 +189,8 @@ pub(in crate::app::model_preview) fn read_h2_bitmap(
 /// white, as bright as the light's scale (`sub_6BEDF0`). Then its effects'
 /// `light_volume` parts, which `sub_515280` submits at every marker of their
 /// location while their event runs: scale 1, white faded over the event, as
-/// bright as the part's A and B scales.
+/// bright as the part's A and B scales; and the volume of each light an
+/// effect makes, at the light's one place.
 pub(in crate::app::model_preview) fn read_h2_light_volumes(
     reader: &TagReader,
     object: &TagFile,
@@ -274,23 +275,45 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
         }
     }
     for_each_attached_part(reader, object, |part| {
-        if part.group != volume_group {
+        let (path, own_light) = if part.group == volume_group {
+            (part.path.clone(), false)
+        } else if part.group == light_group {
+            // `light_submit_lens_flares` (H2 tag_test 0x8EC8C0) submits the
+            // volume of every active light, whatever made it, through
+            // `sub_6BEDF0`: an effect's light shows its volume as an
+            // attachment's does, at the one place the effect puts the light.
+            let Ok(light) = reader.load(&part.path, "light", *b"ligh") else {
+                return;
+            };
+            let named = light
+                .root()
+                .read_tag_ref_path("light volume")
+                .filter(|path| !path.is_empty());
+            match named.filter(|_| super::lights::light_can_shine(light.root())) {
+                Some(named) => (named, true),
+                None => return,
+            }
+        } else {
             return;
-        }
-        let Ok(tag) = reader.load(&part.path, "light_volume", *b"MGS2") else {
+        };
+        let Ok(tag) = reader.load(&path, "light_volume", *b"MGS2") else {
             return;
         };
         let glow = glow.get_or_insert_with(|| read_glow(reader));
         let root = tag.root();
         let real = |name: &str| root.read_real(name).unwrap_or(0.0);
         let volumes = elements(root, "volumes");
-        let not_scaled_by_duration = first_volume_flag(&volumes, "not scaled by event duration");
+        // A light's own volume fades with the light, whatever its first
+        // volume says: `sub_6BEDF0` takes the light's age and scale.
+        let not_scaled_by_duration =
+            !own_light && first_volume_flag(&volumes, "not scaled by event duration");
         let volumes: Vec<H2Volume> = volumes
             .iter()
             .filter_map(|volume| read_volume(reader, *volume, glow.as_ref()))
             .collect();
         let volumes = Arc::new(volumes);
-        for marker in part_markers(markers, &part.marker, part.effect.once) {
+        let placed = part_markers(markers, &part.marker, part.effect.once);
+        for marker in placed.into_iter().take(if own_light { 1 } else { usize::MAX }) {
             let (place, node) = frame(&marker);
             let (place, node) = part.placed(place, node);
             found.push(H2LightVolume {

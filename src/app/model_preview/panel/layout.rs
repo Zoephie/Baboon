@@ -110,13 +110,15 @@ pub(in crate::app) fn draw_model_preview_panel(
         let page_width = page.width();
         let refreshed = draw_reloading_page(
             ui,
-            &rects,
             &panel,
             state,
             shown.animation.display_copy(),
-            page_width,
-            model_setup_width,
-            edit,
+            PageCx {
+                rects: &rects,
+                page_width,
+                setup_width: model_setup_width,
+                edit,
+            },
         );
         // Refresh Model starts over from the loading shells.
         if !refreshed {
@@ -216,17 +218,24 @@ fn relayout_in_place(data: &mut ModelPreviewData, state: &mut ModelPreviewState)
 /// (Game Shaders, a weapon): the header works as ever, the viewport waits on
 /// the load, and the sidebar and player show what they did, still, until the
 /// new model arrives.
-#[allow(clippy::too_many_arguments)]
+/// The page's frame as a draw lays it out: where each card goes, how wide
+/// the page is, the sidebar's width the resize handle drags, and the field
+/// edits the cards make.
+struct PageCx<'a, 'e> {
+    rects: &'a PanelRects,
+    page_width: f32,
+    setup_width: &'a mut f32,
+    edit: &'a mut FieldEditContext<'e>,
+}
+
 fn draw_reloading_page(
     ui: &mut Ui,
-    rects: &PanelRects,
     panel: &PreviewPanel<'_>,
     state: &mut ModelPreviewState,
     shown_animation: PreviewAnimationPlayback,
-    page_width: f32,
-    model_setup_width: &mut f32,
-    edit: &mut FieldEditContext<'_>,
+    page: PageCx<'_, '_>,
 ) -> bool {
+    let PageCx { rects, page_width, setup_width: model_setup_width, edit } = page;
     // Header actions write nothing to the tag; a click on Refresh Model, or
     // a shading change, starts its own load next pass. Says whether Refresh
     // Model was clicked.

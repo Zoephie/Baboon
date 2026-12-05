@@ -91,6 +91,15 @@ impl FlareInner {
     }
 }
 
+/// What `lens_flare_evaluate_parameters` works out for a pass.
+struct FlareParameters {
+    to_flare: [f32; 3],
+    brightness: f32,
+    /// Before the occlusion factor, which each pass takes its own way.
+    radius: f32,
+    age: f32,
+}
+
 /// The width plus height, in pixels, at which a Reach flare occludes against
 /// its inner fraction alone.
 const INNER_OCCLUSION_PIXELS: f32 = 600.0;
@@ -202,6 +211,12 @@ pub(crate) trait FlareLight: std::fmt::Debug + Send + Sync {
         time: f32,
         onset: f32,
     ) -> Option<([f32; 3], f32)>;
+
+    /// Whether the light changes with time alone (comes on, goes out or
+    /// pulses), so its flare keeps the preview drawing as it does.
+    fn moves(&self) -> bool {
+        false
+    }
 }
 
 /// Where a light with a flare hangs: its object, node and place on it, the
@@ -584,6 +599,7 @@ impl Gen3FlareAt {
             || moving(&self.flare.time_rotation)
             || tinting
             || self.event.as_ref().is_some_and(|(times, _)| times.moves())
+            || self.light.as_ref().is_some_and(|light| light.moves())
     }
 
     /// The object's `primary scale`, which also runs the flare's bounds.
@@ -625,6 +641,74 @@ impl Gen3FlareAt {
         (upper - lower) * scale + lower
     }
 
+    /// `lens_flare_evaluate_parameters` (halo3.dll 0x1806B09F0; Ares
+    /// `render/render_lens_flares.cpp` 831-866), which both of
+    /// `lens_flare_render_internal`'s passes run: the brightness, from
+    /// `corona` (the occlusion fraction) through the fades, cone and
+    /// curves, and the radius before the occlusion factor, scaled by the
+    /// distance where the flare asks. None behind the eye.
+    fn parameters(
+        &self,
+        scale: f32,
+        position: [f32; 3],
+        forward: [f32; 3],
+        view: &ViewFrame,
+        time: f32,
+        mut corona: f32,
+    ) -> Option<FlareParameters> {
+        let flare = &*self.flare;
+        let to_flare: [f32; 3] = std::array::from_fn(|axis| position[axis] - view.eye[axis]);
+        let distance = dot(view.forward, to_flare);
+        if distance <= 0.0 {
+            return None;
+        }
+        let [far_begin, far_end] = flare.far_fade;
+        if far_begin != far_end {
+            corona *= ((distance - far_end) / (far_begin - far_end)).clamp(0.0, 1.0);
+        }
+        let [near_begin, near_end] = flare.near_fade;
+        if near_begin != near_end && distance < near_end {
+            corona *= ((distance - near_begin) / (near_end - near_begin)).clamp(0.0, 1.0);
+        }
+        let [falloff, cutoff] = flare.cones;
+        if falloff != cutoff {
+            let length = dot(to_flare, to_flare).sqrt().max(SMALLEST);
+            let to_eye = to_flare.map(|axis| -axis / length);
+            let angle = dot(forward, to_eye).clamp(-1.0, 1.0).acos();
+            if angle > falloff {
+                corona *= 1.0 - ((angle - falloff) / (cutoff - falloff)).clamp(0.0, 1.0);
+            }
+        }
+        let age = self
+            .event
+            .as_ref()
+            .and_then(|(times, event)| times.age(*event, time))
+            .unwrap_or(0.0);
+        if let Some(function) = &flare.time_brightness {
+            corona *= function.evaluate(time, 0.0);
+        }
+        if let Some(function) = &flare.age_brightness {
+            corona *= function.evaluate(age, 0.0);
+        }
+        let brightness = match &flare.curves {
+            Some(curves) => curves.brightness.evaluate(scale, 0.0) * corona,
+            None => {
+                let [lower, upper] = flare.brightness;
+                ((upper - lower) * scale + lower).clamp(0.0, 1.0) * corona
+            }
+        };
+        let mut radius = self.radius(scale);
+        if flare.radius_by_distance {
+            radius *= distance;
+        }
+        Some(FlareParameters {
+            to_flare,
+            brightness,
+            radius,
+            age,
+        })
+    }
+
     /// `lens_flare_render_occlusion`'s patch, or none for a flare without one.
     /// `light` is its light's `state`, for a light's own flare. `pixels` is
     /// how many pixels wide plus high a flare of a radius is at a point.
@@ -650,7 +734,24 @@ impl Gen3FlareAt {
             OcclusionOffset::MarkerForward => forward,
             OcclusionOffset::None => [0.0; 3],
         };
-        let radius = self.radius(scale);
+        let radius = if flare.curves.is_none() {
+            // Halo 3's `lens_flare_render_occlusion` (halo3.dll
+            // 0x1806AFC60) runs the drawn flare's parameters at an opacity
+            // of 1, so the patch is the drawn radius (distance included),
+            // and a flare faded, cut off or behind the eye tests none.
+            let fraction = transition_function_evaluate(flare.falloff, 1.0);
+            let drawn = self.parameters(scale, position, forward, view, time, fraction)?;
+            let mut radius = drawn.radius;
+            if flare.radius_by_occlusion {
+                radius *= ((1.0 + fraction) * 0.5).clamp(0.0, 1.0);
+            }
+            if drawn.brightness <= 0.0 || radius <= 0.0 {
+                return None;
+            }
+            radius
+        } else {
+            self.radius(scale)
+        };
         let across = pixels(
             position,
             [radius * flare.aspect[0], radius * flare.aspect[1]],
@@ -691,53 +792,23 @@ impl Gen3FlareAt {
             return None;
         }
         let (position, forward) = self.posed(bones);
-        let to_flare: [f32; 3] = std::array::from_fn(|axis| position[axis] - view.eye[axis]);
-        let distance = dot(view.forward, to_flare);
-        if distance <= 0.0 {
-            return None;
-        }
-        let mut corona = occlusion_fraction(flare.falloff, flare.tests_occlusion, occlusion);
-        let [far_begin, far_end] = flare.far_fade;
-        if far_begin != far_end {
-            corona *= ((distance - far_end) / (far_begin - far_end)).clamp(0.0, 1.0);
-        }
-        let [near_begin, near_end] = flare.near_fade;
-        if near_begin != near_end && distance < near_end {
-            corona *= ((distance - near_begin) / (near_end - near_begin)).clamp(0.0, 1.0);
-        }
-        let [falloff, cutoff] = flare.cones;
-        if falloff != cutoff {
-            let length = dot(to_flare, to_flare).sqrt().max(SMALLEST);
-            let to_eye = to_flare.map(|axis| -axis / length);
-            let angle = dot(forward, to_eye).clamp(-1.0, 1.0).acos();
-            if angle > falloff {
-                corona *= 1.0 - ((angle - falloff) / (cutoff - falloff)).clamp(0.0, 1.0);
-            }
-        }
-        let age = self
-            .event
-            .as_ref()
-            .and_then(|(times, event)| times.age(*event, time))
-            .unwrap_or(0.0);
-        if let Some(function) = &flare.time_brightness {
-            corona *= function.evaluate(time, 0.0);
-        }
-        if let Some(function) = &flare.age_brightness {
-            corona *= function.evaluate(age, 0.0);
-        }
-        let brightness = match &flare.curves {
-            Some(curves) => curves.brightness.evaluate(scale, 0.0) * corona,
-            None => {
-                let [lower, upper] = flare.brightness;
-                ((upper - lower) * scale + lower).clamp(0.0, 1.0) * corona
-            }
-        };
-        let mut radius = self.radius(scale);
+        let fraction = occlusion_fraction(flare.falloff, flare.tests_occlusion, occlusion);
+        let FlareParameters {
+            to_flare,
+            brightness,
+            mut radius,
+            age,
+        } = self.parameters(scale, position, forward, view, time, fraction)?;
         if flare.radius_by_occlusion {
-            radius *= ((1.0 + occlusion) * 0.5).clamp(0.0, 1.0);
-        }
-        if flare.radius_by_distance {
-            radius *= distance;
+            radius *= if flare.curves.is_none() {
+                // Halo 3 scales by the transitioned fraction in
+                // `lens_flare_evaluate_parameters`, then the screen-facing
+                // pass by the fraction once more (Ares
+                // `render_lens_flares.cpp` 441-446).
+                ((1.0 + fraction) * 0.5).clamp(0.0, 1.0) * fraction
+            } else {
+                ((1.0 + occlusion) * 0.5).clamp(0.0, 1.0)
+            };
         }
         if brightness <= 0.0 || radius <= 0.0 {
             return None;
@@ -930,6 +1001,125 @@ mod tests {
             &view,
         );
         assert!((turned - (1.0f32).atan2(-1.0)).abs() < 1e-5, "{turned}");
+    }
+
+    /// A Halo 3 flare at 10 units ahead of the eye, scaled by distance,
+    /// radius 0.5 whatever its scale.
+    fn distant_flare(far_fade: [f32; 2]) -> Gen3FlareAt {
+        use crate::app::model_preview::common::image::{Image, ImageTexels};
+        use crate::app::model_preview::materials::TextureImage;
+        let image = Arc::new(Image::Flat(TextureImage {
+            rgba: vec![0; 4].into(),
+            width: 1,
+            height: 1,
+            repeat_x: true,
+            repeat_y: true,
+            scale: [1.0, 1.0],
+        }));
+        let flare = Gen3Flare {
+            cones: [0.0, 0.0],
+            near_fade: [0.0, 0.0],
+            far_fade,
+            tests_occlusion: true,
+            falloff: 0,
+            occlusion_offset: 0.0,
+            occlusion_offset_direction: OcclusionOffset::None,
+            inner: FlareInner::Halved(0),
+            curves: None,
+            rotation_offset: 0.0,
+            radius: [0.5, 0.5],
+            brightness: [1.0, 1.0],
+            color: [1.0; 3],
+            modulation: 0.0,
+            tint_power: 0.0,
+            aspect: [1.0, 1.0],
+            time_brightness: None,
+            age_brightness: None,
+            time_rotation: None,
+            age_rotation: None,
+            time_color: None,
+            age_color: None,
+            rotation_function: 0,
+            rotation_scale: 0.0,
+            rotates_from_center: false,
+            radius_by_distance: true,
+            radius_by_occlusion: false,
+            ignores_external_color: false,
+            bitmap: (image, ImageTexels::Linear, None),
+        };
+        Gen3FlareAt {
+            object: 0,
+            node: 0,
+            position: [0.0, 10.0, 0.0],
+            forward: [0.0, -1.0, 0.0],
+            only_under: None,
+            scale_by: String::new(),
+            secondary_by: String::new(),
+            by_effect: None,
+            event: None,
+            flare: Arc::new(flare),
+            light: None,
+            world_oriented: false,
+        }
+    }
+
+    const AHEAD: ViewFrame = ViewFrame {
+        eye: [0.0; 3],
+        forward: [0.0, 1.0, 0.0],
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+    };
+
+    #[test]
+    fn a_halo_3_occlusion_patch_is_as_wide_as_the_flare_it_gates() {
+        let at = distant_flare([0.0, 0.0]);
+        let patch = at
+            .occlusion_patch(None, None, None, &AHEAD, 0.0, &|_, _| 0.0)
+            .expect("a patch");
+        let drawn = at
+            .sprite(None, None, None, &AHEAD, 0.0, 1.0, 0)
+            .expect("a sprite");
+        assert_eq!(patch.extent, [5.0, 5.0], "the radius times the distance");
+        assert_eq!(patch.extent, drawn.extent);
+    }
+
+    /// A light's own flare keeps the preview drawing while its light comes
+    /// on and goes out, though nothing of the flare's own moves.
+    #[test]
+    fn a_flare_moves_with_a_light_that_moves() {
+        #[derive(Debug)]
+        struct Light(bool);
+        impl FlareLight for Light {
+            fn state(
+                &self,
+                _: Option<&FunctionValues>,
+                _: &[[f32; 3]; 4],
+                _: f32,
+                _: f32,
+            ) -> Option<([f32; 3], f32)> {
+                Some(([1.0; 3], 1.0))
+            }
+            fn moves(&self) -> bool {
+                self.0
+            }
+        }
+        let with = |moving: bool| Gen3FlareAt {
+            light: Some(Arc::new(Light(moving))),
+            ..distant_flare([0.0, 0.0])
+        };
+        assert!(with(true).animates());
+        assert!(!with(false).animates());
+    }
+
+    #[test]
+    fn a_flare_faded_out_tests_no_patch() {
+        // Past its far fade's end at 10 units: nothing drawn, nothing tested.
+        let at = distant_flare([2.0, 5.0]);
+        assert!(at.sprite(None, None, None, &AHEAD, 0.0, 1.0, 0).is_none());
+        assert!(
+            at.occlusion_patch(None, None, None, &AHEAD, 0.0, &|_, _| 0.0)
+                .is_none()
+        );
     }
 
     #[test]

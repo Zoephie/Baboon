@@ -107,9 +107,9 @@ pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
         );
     // A skinned vertex without weights rides the spare node, which holds still.
     let source = source.replace(
-        "hlsl_p0.node_weights = a_BLENDWEIGHT;",
-        "hlsl_p0.node_weights = a_BLENDWEIGHT;
-    if (dot(a_BLENDWEIGHT, vec4(1.0)) <= 0.0) {
+        "hlsl_p0.node_weights = a_BLENDWEIGHT0;",
+        "hlsl_p0.node_weights = a_BLENDWEIGHT0;
+    if (dot(a_BLENDWEIGHT0, vec4(1.0)) <= 0.0) {
         hlsl_p0.node_weights = vec4(1.0, 0.0, 0.0, 0.0);
         hlsl_p0.node_indices = uvec4(STILL_NODE_SLOT);
     }",
@@ -134,13 +134,13 @@ pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
         // the sign out into a global first.
         let source = source
             .replace(AUTHORED_BINORMAL_SCALE, "float l_binormal_scale = g_reach_binormal_sign;")
-            .replacen("void main() {", "void main() {\n    g_reach_binormal_sign = (dot(cross(a_NORMAL, a_TANGENT), a_BINORMAL) < 0.0) ? -1.0 : 1.0;", 1);
-        let source = if source.contains("in vec3 a_BINORMAL;") {
+            .replacen("void main() {", "void main() {\n    g_reach_binormal_sign = (dot(cross(a_NORMAL0, a_TANGENT0), a_BINORMAL0) < 0.0) ? -1.0 : 1.0;", 1);
+        let source = if source.contains("in vec3 a_BINORMAL0;") {
             source
         } else {
             source.replacen(
-                "in vec3 a_NORMAL;",
-                "in vec3 a_NORMAL;\nin vec3 a_BINORMAL;",
+                "in vec3 a_NORMAL0;",
+                "in vec3 a_NORMAL0;\nin vec3 a_BINORMAL0;",
                 1,
             )
         };
@@ -153,20 +153,20 @@ pub(crate) fn pass_of(vertex: Translated, pixel: Translated) -> Gen3Pass {
     // (`generate_binormal(normal, tangent, vertex.tangent.w)`), which the
     // preview's three-component tangents leave at 1. As for Reach, the
     // authored binormal's side of the normal and tangent gives it.
-    const TANGENT_WITHOUT_HANDEDNESS: &str = "hlsl_p0.tangent = a_TANGENT;";
+    const TANGENT_WITHOUT_HANDEDNESS: &str = "hlsl_p0.tangent = a_TANGENT0;";
     let source = if source.contains(TANGENT_WITHOUT_HANDEDNESS)
-        && source.contains("in vec4 a_NORMAL;")
+        && source.contains("in vec4 a_NORMAL0;")
     {
         let source = source.replace(
             TANGENT_WITHOUT_HANDEDNESS,
-            "hlsl_p0.tangent = vec4(a_TANGENT.xyz, (dot(cross(a_NORMAL.xyz, a_TANGENT.xyz), a_BINORMAL) < 0.0) ? -1.0 : 1.0);",
+            "hlsl_p0.tangent = vec4(a_TANGENT0.xyz, (dot(cross(a_NORMAL0.xyz, a_TANGENT0.xyz), a_BINORMAL0) < 0.0) ? -1.0 : 1.0);",
         );
-        if source.contains("in vec3 a_BINORMAL;") {
+        if source.contains("in vec3 a_BINORMAL0;") {
             source
         } else {
             source.replacen(
-                "in vec4 a_NORMAL;",
-                "in vec4 a_NORMAL;\nin vec3 a_BINORMAL;",
+                "in vec4 a_NORMAL0;",
+                "in vec4 a_NORMAL0;\nin vec3 a_BINORMAL0;",
                 1,
             )
         }

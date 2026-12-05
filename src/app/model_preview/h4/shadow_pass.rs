@@ -131,6 +131,13 @@ impl H4Game {
         if casters.is_empty() {
             return None;
         }
+        // What can fail is settled before any state changes: a failure later
+        // would leave depth testing and culling off and the mask's
+        // framebuffer bound.
+        let screen_to_world = Gen3State::shadow_screen_to_world(frame, size)?;
+        let axis: [f32; 9] = h4_matrix(frame, "ps_worldspace_normal_axis")?
+            .try_into()
+            .ok()?;
         unsafe {
             let stale = self.pane.shadow.as_ref().is_some_and(|targets| {
                 targets.map_size != camera.pixels || targets.mask_size != size
@@ -205,17 +212,14 @@ impl H4Game {
             ];
             Gen3State::begin_shadow_apply(
                 gl,
-                frame,
-                size,
                 mask_framebuffer,
                 [1.0; 4],
                 apply,
                 textures,
                 &view_projection,
-            )?;
+                &screen_to_world,
+            );
             let at = |name: &str| gl.get_uniform_location(apply, name);
-            let axis = h4_matrix(frame, "ps_worldspace_normal_axis")?;
-            let axis: [f32; 9] = axis.try_into().ok()?;
             gl.uniform_3_f32_slice(at("shadow_direction").as_ref(), &camera.direction_in(&axis));
             // `min(1, 2·fade)` with the fade byte full at a preview's framing
             // [inferred: its H4 formula is not read].

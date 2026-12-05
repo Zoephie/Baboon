@@ -77,6 +77,13 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         frame,
     );
     super::super::gen3::effects::screen::add_screen_shader_materials(preview);
+    preview.antennas = super::super::antennas::read_antennas(reader, model_tag, &preview.markers);
+    super::super::cloth::read_cloth(&cx, preview, ClothGame::Halo3, [0.0; 3]);
+    super::super::weapons::attached::read_extension_weapons(&cx, preview);
+    // After the extension weapons, whose screen effects join the object's:
+    // `screen_effect_sample` (ODST tag_test 0x14059A6D0) sums every live
+    // screen effect at the camera whatever made it, and VISR and the suck
+    // draw from that sum with settings from the globals.
     if preview
         .gen3
         .screen_effects
@@ -94,9 +101,6 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
     {
         preview.h3.motion_blur = super::super::h3::vision::read_h3_motion_blur(reader);
     }
-    preview.antennas = super::super::antennas::read_antennas(reader, model_tag, &preview.markers);
-    super::super::cloth::read_cloth(&cx, preview, ClothGame::Halo3, [0.0; 3]);
-    super::super::weapons::attached::read_extension_weapons(&cx, preview);
     let middle =
         std::array::from_fn(|axis| (preview.bounds_min[axis] + preview.bounds_max[axis]) * 0.5);
     let leaves = super::super::h3::leaves::read_h3_leaves(reader, model_tag, &markers, middle);

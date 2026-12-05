@@ -324,15 +324,6 @@ struct Point {
     density: f32,
 }
 
-/// The contrail's draws, which print without their seed.
-struct ContrailRandom(CeRandom);
-
-impl ContrailRandom {
-    fn next(&mut self) -> f32 {
-        self.0.next()
-    }
-}
-
 /// A range at `random`, its lower bound and delta each by `scale` where
 /// `scaled` says.
 fn scaled_range(bounds: [f32; 2], scaled: [bool; 2], scale: f32, random: f32) -> f32 {
@@ -347,7 +338,7 @@ fn step_point(
     states: &[PointState],
     ground: f32,
     dt: f32,
-    random: &mut ContrailRandom,
+    random: &mut CeRandom,
 ) {
     if point.done {
         return;
@@ -435,19 +426,7 @@ struct RunningContrail {
     frame: i32,
     frame_time: f32,
     scroll: [f32; 2],
-    random: ContrailRandom,
-}
-
-impl std::fmt::Debug for ContrailRandom {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "Random")
-    }
-}
-
-impl Clone for ContrailRandom {
-    fn clone(&self) -> Self {
-        ContrailRandom(self.0)
-    }
+    random: CeRandom,
 }
 
 /// One ribbon segment: its image, corners (place then u, v) and color.
@@ -507,7 +486,7 @@ impl CeContrailField {
                         frame: 0,
                         frame_time: 0.0,
                         scroll: [0.0; 2],
-                        random: ContrailRandom(CeRandom(at as u32 * 977 + 1)),
+                        random: CeRandom(at as u32 * 977 + 1),
                     };
                     next_frame(&mut running, &contrail.def);
                     running
@@ -909,7 +888,7 @@ mod tests {
             new: true,
             density: 1.0,
         };
-        let mut random = ContrailRandom(CeRandom(1));
+        let mut random = CeRandom(1);
         step_point(&mut point, &states, 0.0, 0.1, &mut random);
         assert!(point.moving_on);
         assert_eq!(point.state, 0);

@@ -27,17 +27,45 @@ pub(in crate::app::model_preview) const SHIELD_DAMAGE: &str = "current_shield_da
 
 pub(in crate::app::model_preview) const OVERSHIELD: &str = "object_overshield_amount";
 
-/// Whether the shield is showing, whose plasma scrolls with game time.
-pub(in crate::app::model_preview) fn gen3_shield_showing(
-    values: Option<&functions::FunctionValues>,
-) -> bool {
+/// The shield damage and overshield bytes `render_object_get_object_values`
+/// (halo3.dll 0x1805757F0; Ares `visibility/visibility_render_objects.cpp`
+/// 491-500) keeps for a render: the damage clamped to a fraction, and
+/// `compress_overshield_amount`'s fifth of the overshield (`render_interface.inl`
+/// 22-29), each times 255 and truncated.
+fn shield_bytes(values: Option<&functions::FunctionValues>) -> [u8; 2] {
     let reading = |name| {
         values
             .and_then(|values| values.get(name))
             .copied()
             .unwrap_or(0.0)
     };
-    reading(SHIELD_DAMAGE) > 0.0 || reading(OVERSHIELD) > 0.0
+    let byte = |fraction: f32| (fraction.clamp(0.0, 1.0) * 255.0) as u8;
+    [byte(reading(SHIELD_DAMAGE)), byte(reading(OVERSHIELD) / 5.0)]
+}
+
+/// Whether the shield is showing, whose plasma scrolls with game time: either
+/// byte above nothing, as `c_object_renderer` submits it.
+pub(in crate::app::model_preview) fn gen3_shield_showing(
+    values: Option<&functions::FunctionValues>,
+) -> bool {
+    shield_bytes(values) != [0, 0]
+}
+
+/// `shield_dynamic_quantities`, as `render_shield_impact_mesh_part` (halo3.dll
+/// 0x1806E43C0; Ares `render/render_objects.cpp` 1314-1318) sets it: game
+/// time, the damage byte over 255 (`decompress_shield_damage`), and the
+/// overshield byte times 5/255.
+pub(in crate::app::model_preview) fn gen3_shield_quantities(
+    time: f32,
+    values: Option<&functions::FunctionValues>,
+) -> [f32; 4] {
+    let [damage, overshield] = shield_bytes(values);
+    [
+        time,
+        f32::from(damage) / 255.0,
+        f32::from(overshield) * 5.0 / 255.0,
+        0.0,
+    ]
 }
 
 /// The object's function values with the drawing screen shader's `alpha` overlaid —
@@ -295,17 +323,8 @@ impl Gen3State {
                         set_value(gl, location.as_ref(), ty, value);
                     }
                     if name == "shield_dynamic_quantities" {
-                        let reading = |name: &str| {
-                            frame
-                                .function_values
-                                .as_ref()
-                                .and_then(|values| values.get(name))
-                                .copied()
-                                .unwrap_or(0.0)
-                        };
-                        // `render_object_context`: the overshield in fifths of a byte.
-                        let quantities =
-                            [frame.time, reading(SHIELD_DAMAGE), reading(OVERSHIELD), 0.0];
+                        // The batch's own object's shield, not the opened one's.
+                        let quantities = gen3_shield_quantities(frame.time, values);
                         gl.uniform_4_f32_slice(location.as_ref(), &quantities);
                     }
                     if name == "bound_sphere" {
@@ -1008,7 +1027,11 @@ impl Gen3State {
         bloom
     }
 
-    /// `render_object_context`'s shield impact, over every lit part.
+    /// `render_object_context`'s shield impact, over every lit part of an
+    /// object whose own shield shows: `c_object_renderer` chooses it per
+    /// object from that object's render info (Ares
+    /// `render/render_objects.cpp` 790-793, 919-922), so an attached object
+    /// takes none of the opened object's shield.
     unsafe fn shield_impact(
         &mut self,
         core: &mut RenderCore,
@@ -1018,16 +1041,36 @@ impl Gen3State {
         let Gen3Frame {
             gl, frame, slot, ..
         } = *drawing;
-        if !gen3_shield_showing(frame.function_values.as_ref()) {
+        let showing = |batch: &RenderModelPreviewBatch| {
+            gen3_shield_showing(frame.function_values_of(batch.material_index as usize))
+        };
+        let any_showing = drawing
+            .batches
+            .iter()
+            .any(|(batch, material)| material.shield.is_some() && showing(batch));
+        if !any_showing {
             return;
         }
         unsafe {
             gen3_set_blend(gl, Gen3Blend::Additive);
             for (batch, material) in &drawing.batches {
+                if !showing(batch) {
+                    continue;
+                }
                 if let Some(shield) = material.shield.as_ref() {
                     // `render_object_shield_impact`: by the settings that win,
-                    // the object's own ahead of the material's.
-                    let settings = game.shield_settings(frame).unwrap_or(&*shield.settings);
+                    // the object's own ahead of the material's. The game's
+                    // override is the opened object's alone; an attached
+                    // object's parts keep their material's.
+                    let opened = frame
+                        .preview
+                        .materials
+                        .get(batch.material_index as usize)
+                        .is_none_or(|owner| owner.object == 0);
+                    let settings = game
+                        .shield_settings(frame)
+                        .filter(|_| opened)
+                        .unwrap_or(&*shield.settings);
                     let pass = shield
                         .procedural
                         .as_ref()

@@ -276,25 +276,28 @@ fn cev_metahuman_character_key(containers: &[MountedContainer], model_key: &str)
 /// suffix), but resolve it from the skeleton so a differently-named rig still
 /// binds. Falls back to `head_m`.
 pub(super) fn cev_head_node_name(skel: &TagFile) -> String {
-    let root = skel.root();
-    if let Some(block) = root.field_path("nodes").and_then(|f| f.as_block()) {
-        let names: Vec<String> = (0..block.len())
-            .filter_map(|i| block.element(i).and_then(|e| e.read_string_id("name")))
-            .collect();
-        if let Some(n) = names
-            .iter()
-            .find(|n| n.eq_ignore_ascii_case("head_m") || n.eq_ignore_ascii_case("head"))
-        {
-            return n.clone();
-        }
-        if let Some(n) = names
-            .iter()
-            .find(|n| n.to_ascii_lowercase().contains("head"))
-        {
-            return n.clone();
-        }
-    }
-    "head_m".to_string()
+    let names: Vec<String> = skel
+        .root()
+        .field_path("nodes")
+        .and_then(|f| f.as_block())
+        .map(|block| {
+            (0..block.len())
+                .filter_map(|i| block.element(i).and_then(|e| e.read_string_id("name")))
+                .collect()
+        })
+        .unwrap_or_default();
+    cev_head_node_name_in(&names)
+}
+
+/// [`cev_head_node_name`] among a skeleton's node `names`: `head_m` or
+/// `head` exactly, else the first name holding `head`, else `head_m`.
+pub(super) fn cev_head_node_name_in(names: &[String]) -> String {
+    names
+        .iter()
+        .find(|n| n.eq_ignore_ascii_case("head_m") || n.eq_ignore_ascii_case("head"))
+        .or_else(|| names.iter().find(|n| n.to_ascii_lowercase().contains("head")))
+        .cloned()
+        .unwrap_or_else(|| "head_m".to_owned())
 }
 
 /// Resolve and append a human model's MetaHuman head (face + facial hair) to

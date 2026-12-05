@@ -11,6 +11,7 @@ use super::{
     empty_preview, ensure_preview_region, face_normal, finish_preview, point, push_derived_batch,
 };
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
+use crate::app::model_preview::load::part_draws;
 use blam_tags::geometry::{CompressionBounds, read_compression_bounds_at};
 use blam_tags::math::RealVector3d;
 use blam_tags::render_model::extract_sbsp_render_geometry_meshes;
@@ -131,13 +132,17 @@ fn build_sbsp_preview_gen3(tag: &TagFile, render_only: bool) -> Result<RenderMod
     // end: a level is thousands of cluster/instance parts, and one draw call
     // per part would be the slow way to spend a frame.
     let mut render_indices: Vec<Vec<u32>> = vec![Vec::new(); preview.materials.len()];
+    // Held aside while the meshes append, for the drawn-part test. The
+    // stand-in pushed above names no shader, so a BSP with no materials draws
+    // nothing, as in the game.
+    let materials = std::mem::take(&mut preview.materials);
     let identity = InstancePlacement::identity();
     for cluster in clusters.iter() {
         let mesh_index = cluster.read_int_any("mesh index").unwrap_or(-1);
         let Some(mesh) = usize::try_from(mesh_index).ok().and_then(|i| meshes.get(i)) else {
             continue;
         };
-        append_sbsp_mesh(&mut preview, &mut render_indices, mesh, &identity, false);
+        append_sbsp_mesh(&mut preview, &materials, &mut render_indices, mesh, &identity, false);
     }
     if let (Some(defs), Some(instances)) = (&defs, &instances) {
         for instance in instances.iter() {
@@ -165,9 +170,17 @@ fn build_sbsp_preview_gen3(tag: &TagFile, render_only: bool) -> Result<RenderMod
                 position: point(&instance.read_point3d("position")),
                 scale: instance.read_real("scale").unwrap_or(1.0),
             };
-            append_sbsp_mesh(&mut preview, &mut render_indices, mesh, &placement, flip);
+            append_sbsp_mesh(
+                &mut preview,
+                &materials,
+                &mut render_indices,
+                mesh,
+                &placement,
+                flip,
+            );
         }
     }
+    preview.materials = materials;
     for (material_index, indices) in render_indices.into_iter().enumerate() {
         if indices.is_empty() {
             continue;
@@ -299,6 +312,7 @@ pub(super) fn bounds_axis_flip(bounds: &CompressionBounds) -> bool {
 /// lists. `flip` swaps winding for meshes whose compression bounds mirror.
 fn append_sbsp_mesh(
     preview: &mut RenderModelPreview,
+    materials: &[RenderModelPreviewMaterial],
     render_indices: &mut [Vec<u32>],
     mesh: &blam_tags::render_model::RenderMesh,
     placement: &InstancePlacement,
@@ -333,8 +347,12 @@ fn append_sbsp_mesh(
         if start >= end {
             continue;
         }
-        // A part naming no material of the BSP is left out, rather than
-        // drawn with whichever shader happens to come last.
+        // Only the parts the game's colour passes draw: no lightmap-only
+        // quads, and none naming a missing or empty material (which would
+        // otherwise be drawn with whichever shader happens to come last).
+        if !part_draws(part, materials) {
+            continue;
+        }
         let Some(indices) = render_indices.get_mut(part.material_index as usize) else {
             continue;
         };

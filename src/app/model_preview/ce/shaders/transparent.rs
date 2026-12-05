@@ -10,7 +10,7 @@ use super::base::{
     read_shader_source, shader_directory, source_error, texture,
 };
 use super::glass::{decal_bias, glass_passes};
-use super::model::LAYER_GROUPS;
+use super::model::layer_extension;
 use super::special::{meter_pass, plasma_pass, water_passes};
 use super::{
     CeNumeric, Dx9Compare, Dx9Cull, Dx9Depth, Dx9DrawPass, Dx9DrawTexture, Dx9VertexStage,
@@ -664,32 +664,43 @@ fn ce_transparent_passes_walking(
         .field("extra layers")
         .and_then(|field| field.as_block());
     for index in 0..layers.as_ref().map_or(0, |layers| layers.len()) {
-        let Some(path) = layers
+        let Some((kind, path)) = layers
             .as_ref()
             .and_then(|layers| layers.element(index))
-            .and_then(|layer| layer.read_tag_ref_path("shader"))
-            .filter(|path| !path.is_empty())
+            .and_then(|layer| layer.read_tag_ref_with_group("shader"))
+            .filter(|(_, path)| !path.is_empty())
         else {
             continue;
         };
-        for (extension, layer_group) in LAYER_GROUPS {
-            if !walk.enter(&path, extension) {
-                walk.errors.push(format!(
-                    "{path}: extra layers deeper than {} or back to themselves",
-                    LayerWalk::LIMIT,
-                ));
-                continue;
-            }
-            if let Ok(tag) = reader.load(&path, extension, *layer_group) {
-                match ce_transparent_passes_walking(reader, tag.root(), *layer_group, bitmap, walk) {
+        // The game draws a layer by the tag its reference names, of any
+        // shader type (`rasterizer_dx9_transparent_chicago_draw`, HCEX
+        // 0x8382E838, through `rasterizer_transparent_geometry_group_draw`),
+        // so the layer loads by its own group, never by trying others.
+        let layer_group = kind.to_be_bytes();
+        let Some(extension) = layer_extension(layer_group) else {
+            walk.errors.push(format!(
+                "{path}: a '{}' layer, which the preview does not draw",
+                String::from_utf8_lossy(&layer_group),
+            ));
+            continue;
+        };
+        if !walk.enter(&path, extension) {
+            walk.errors.push(format!(
+                "{path}: extra layers deeper than {} or back to themselves",
+                LayerWalk::LIMIT,
+            ));
+            continue;
+        }
+        match reader.load(&path, extension, layer_group) {
+            Ok(tag) => {
+                match ce_transparent_passes_walking(reader, tag.root(), layer_group, bitmap, walk) {
                     Ok(layer) => passes.extend(layer),
                     Err(error) => walk.errors.push(format!("{path}: {error}")),
                 }
-                walk.leave(&path, extension);
-                break;
             }
-            walk.leave(&path, extension);
+            Err(_) => walk.errors.push(format!("{path}.{extension}: not found")),
         }
+        walk.leave(&path, extension);
     }
     let flags = ShaderFlags::of(root);
     let pass = match &group {
@@ -705,6 +716,17 @@ fn ce_transparent_passes_walking(
 #[cfg(test)]
 mod tests {
     use super::LayerWalk;
+    use super::layer_extension;
+
+    /// An extra layer loads by the group its reference names: every
+    /// transparent kind, glass, meter, water and plasma among them.
+    #[test]
+    fn an_extra_layer_loads_by_the_group_it_names() {
+        assert_eq!(layer_extension(*b"sgla"), Some("shader_transparent_glass"));
+        assert_eq!(layer_extension(*b"spla"), Some("shader_transparent_plasma"));
+        assert_eq!(layer_extension(*b"scex"), Some("shader_transparent_chicago_extended"));
+        assert_eq!(layer_extension(*b"soso"), None, "a model shader is no layer it draws");
+    }
 
     /// A shader's `extra layers` are tag references, so the set they form is not
     /// guaranteed to be a tree: a layer can name the shader above it, or two can

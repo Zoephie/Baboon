@@ -233,8 +233,12 @@ impl CeLightning {
                     });
                     fresh = false;
                 }
+                // `lightning_submit` (HCEX 0x8380A0C0) draws a chain only
+                // past its third point, and starts afresh only when it drew:
+                // a shorter chain carries on, its next hop from the last
+                // point placed.
                 if marker.ends || at + 1 == self.markers.len() {
-                    if points.len() > 2 {
+                    if points.len() > 3 {
                         self.strip(
                             &points,
                             thickness_scale,
@@ -244,8 +248,8 @@ impl CeLightning {
                             random.next(),
                             &mut quads,
                         );
+                        fresh = true;
                     }
-                    fresh = true;
                     continue;
                 }
                 // To the next marker, `1 << octaves` steps, by halves.
@@ -364,5 +368,82 @@ impl Lcg {
     /// `real_seed_random_range`.
     pub(super) fn range(&mut self, lower: f32, upper: f32) -> f32 {
         lower + (upper - lower) * self.next()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::model_preview::materials::TextureImage;
+    use super::*;
+
+    fn marker(x: f32, octaves: u32, ends: bool) -> LightningMarker {
+        LightningMarker {
+            node: 0,
+            position: [x, 0.0, 0.0],
+            axes: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            ends,
+            octaves,
+            bounds: [0.0; 3],
+            jitter: 0.0,
+            thickness: 0.1,
+            tint: [1.0; 4],
+        }
+    }
+
+    fn lightning(markers: Vec<LightningMarker>) -> CeLightning {
+        CeLightning {
+            object: 0,
+            markers,
+            count: 1,
+            jitter_source: None,
+            thickness_source: None,
+            tint_source: None,
+            brightness_source: None,
+            blend: FramebufferBlend::default(),
+            nonlinear_tint: false,
+            sort_bias: false,
+            image: Arc::new(Image::Flat(TextureImage {
+                rgba: vec![0; 4].into(),
+                width: 1,
+                height: 1,
+                repeat_x: true,
+                repeat_y: true,
+                scale: [1.0, 1.0],
+            })),
+        }
+    }
+
+    fn quads(lightning: &CeLightning) -> usize {
+        let view = ViewFrame {
+            eye: [0.0, -10.0, 0.0],
+            forward: [0.0, 1.0, 0.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+        };
+        lightning
+            .quads(&[1.0; 4], &[[1.0; 3]; 4], None, &view, 1)
+            .len()
+    }
+
+    #[test]
+    fn a_bolt_of_three_points_or_fewer_is_not_drawn() {
+        // One hop at no octaves: two points.
+        assert_eq!(quads(&lightning(vec![marker(0.0, 0, false), marker(1.0, 0, false)])), 0);
+        // One hop at two octaves: five points, four quads.
+        assert_eq!(quads(&lightning(vec![marker(0.0, 2, false), marker(1.0, 0, false)])), 4);
+    }
+
+    #[test]
+    fn a_chain_too_short_to_draw_carries_on_into_the_next() {
+        // The first marker's chain ends after one plain hop (two points), so
+        // it carries on: the third marker's two-octave hop starts from the
+        // last point placed, and the whole run of six points draws as one.
+        let markers = vec![
+            marker(0.0, 0, false),
+            marker(1.0, 0, true),
+            marker(2.0, 2, false),
+            marker(3.0, 0, false),
+        ];
+        assert_eq!(quads(&lightning(markers)), 5);
     }
 }

@@ -46,10 +46,14 @@ impl ObjectEffect {
         has_flag(effect, "flags", WORLD_ORIENTATION)
     }
 
-    pub(in crate::app::model_preview) fn times_of(&self, effect: TagStruct<'_>) -> EffectTimes {
+    pub(in crate::app::model_preview) fn times_of(
+        &self,
+        effect: TagStruct<'_>,
+        baked: bool,
+    ) -> EffectTimes {
         EffectTimes {
             once: self.once,
-            ..EffectTimes::read(effect)
+            ..EffectTimes::read(effect, baked)
         }
     }
 

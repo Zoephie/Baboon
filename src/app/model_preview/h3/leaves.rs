@@ -176,6 +176,8 @@ struct LeafType {
     friction: [f32; 2],
     /// `left`, `right`, `top` and `bottom` of its sprite.
     bounds: [f32; 4],
+    /// Which of the system's `looks` its sprite's image is.
+    image: usize,
 }
 
 /// A `leaf_system`, at its object.
@@ -190,12 +192,17 @@ pub(crate) struct H3LeavesAt {
     sphere: f32,
     cylinder: f32,
     types: Vec<LeafType>,
-    shader: SpriteShader,
+    /// One look per distinct image the types' sprites are cut from:
+    /// `leaf_system_render_opaque` (halo3.dll 0x180893500; Ares
+    /// `objects/widgets/leaf_system.cpp` 446-497) rebinds sampler 0 to the
+    /// leaf type's own sprite image whenever the type changes. `None` where
+    /// that image is missing from the plate.
+    looks: Vec<Option<SpriteShader>>,
 }
 
 impl H3LeavesAt {
-    pub(crate) fn shader(&self) -> &SpriteShader {
-        &self.shader
+    pub(crate) fn looks(&self) -> &[Option<SpriteShader>] {
+        &self.looks
     }
 
     pub(crate) fn origin(&self) -> [f32; 3] {
@@ -281,17 +288,29 @@ pub(in crate::app::model_preview) fn read_h3_leaves(
         };
         let bitmap = reader.load(&plate, "bitmap", *b"bitm").ok();
         let sprites = bitmap.as_deref().map_or(Vec::new(), leaf_plate_sprites);
-        let mut bitmap_index = 0;
+        // The distinct images the types' sprites sit on, in first-use order.
+        let mut images: Vec<i16> = Vec::new();
         let types: Vec<LeafType> = elements(root, "leaf types")
             .iter()
             .map(|leaf| {
                 let real = |name: &str| leaf.read_real(name).unwrap_or(0.0);
-                let sprite = sprites
-                    .get(leaf.read_int_any("bitmap sprite index").unwrap_or(0).max(0) as usize);
-                if let Some((index, _)) = sprite {
-                    bitmap_index = *index;
-                }
-                let bounds = sprite.map_or([0.0, 1.0, 0.0, 1.0], |(_, bounds)| *bounds);
+                // A sprite index outside the first sequence draws image 0
+                // whole, as the game's does.
+                let sprite = leaf
+                    .read_int_any("bitmap sprite index")
+                    .and_then(|index| usize::try_from(index).ok())
+                    .and_then(|index| sprites.get(index));
+                let (bitmap_index, bounds) = sprite
+                    .map_or((0, [0.0, 1.0, 0.0, 1.0]), |(index, bounds)| {
+                        ((*index).max(0), *bounds)
+                    });
+                let image = images
+                    .iter()
+                    .position(|&known| known == bitmap_index)
+                    .unwrap_or_else(|| {
+                        images.push(bitmap_index);
+                        images.len() - 1
+                    });
                 let scale = leaf.read_real_bounds("geometry scale");
                 let friction = match leaf
                     .field("air friction XY and Z")
@@ -316,13 +335,23 @@ pub(in crate::app::model_preview) fn read_h3_leaves(
                     starting_velocity: real("starting velocity"),
                     friction,
                     bounds,
+                    image,
                 }
             })
             .collect();
-        let Some(map) = read_gen3_bitmap(reader, &plate, bitmap_index, SamplerKind::Texture2D)
-        else {
+        // An image past the plate's last is missing (the game clamps the
+        // index to the image count, one past the end), and so is any that
+        // will not load: its types draw nothing.
+        let looks: Vec<Option<SpriteShader>> = images
+            .iter()
+            .map(|&index| {
+                read_gen3_bitmap(reader, &plate, index, SamplerKind::Texture2D)
+                    .map(|map| SpriteShader::alpha_tested(Gen3Blend::AlphaBlend, map))
+            })
+            .collect();
+        if looks.iter().all(Option::is_none) {
             continue;
-        };
+        }
         let name = marker_name(root, "marker attach name");
         let marker = markers
             .iter()
@@ -342,7 +371,7 @@ pub(in crate::app::model_preview) fn read_h3_leaves(
             sphere: real("emissions sphere radius"),
             cylinder: real("movement cylinder radius"),
             types,
-            shader: SpriteShader::alpha_tested(Gen3Blend::AlphaBlend, map),
+            looks,
         });
     }
     systems
@@ -593,12 +622,14 @@ impl H3LeafField {
         self.time = Some(time);
     }
 
-    /// `leaf_system_render_opaque`'s triangles.
+    /// `leaf_system_render_opaque`'s triangles for the leaves whose type's
+    /// sprite sits on `look`'s image.
     pub(crate) fn vertices(
         &self,
         index: usize,
         system: &H3LeavesAt,
         lighting: &[[f32; 4]; 10],
+        look: usize,
     ) -> Vec<ParticleCorner> {
         let mut vertices = Vec::new();
         let Some(running) = self.running.get(index) else {
@@ -615,6 +646,9 @@ impl H3LeafField {
             let Some(kind) = system.types.get(leaf.kind) else {
                 continue;
             };
+            if kind.image != look {
+                continue;
+            }
             let axes = unpacked(leaf.orientation);
             let place = system.place_of(leaf.position);
             let mut random = (at as u32).wrapping_mul(2_362_187);
@@ -688,8 +722,9 @@ mod tests {
                 starting_velocity: 0.1,
                 friction: [0.2, 0.0],
                 bounds: [0.0, 1.0, 0.0, 1.0],
+                image: 0,
             }],
-            shader: SpriteShader::blank(),
+            looks: vec![Some(SpriteShader::blank())],
         }
     }
 
@@ -857,13 +892,38 @@ mod tests {
         let field = run(&system);
         let count = field.running[0].leaves.iter().flatten().count();
         let lighting = [[1.0; 4]; 10];
-        let drawn = field.vertices(0, &system, &lighting);
+        let drawn = field.vertices(0, &system, &lighting, 0);
         assert_eq!(drawn.len(), count * 14 * 3);
         assert!(
             drawn
                 .iter()
                 .all(|vertex| vertex.sprite.iter().all(|uv| (0.0..=1.0).contains(uv)))
         );
+    }
+
+    #[test]
+    fn each_leaf_draws_with_its_own_types_image() {
+        let mut system = system();
+        let mut second = system.types[0].clone();
+        second.image = 1;
+        system.types.push(second);
+        system.looks.push(Some(SpriteShader::blank()));
+        let system = Arc::new(system);
+        let field = run(&system);
+        let lighting = [[1.0; 4]; 10];
+        let of_kind = |kind: usize| {
+            field.running[0]
+                .leaves
+                .iter()
+                .flatten()
+                .filter(|leaf| leaf.kind == kind)
+                .count()
+        };
+        assert!(of_kind(0) + of_kind(1) > 0, "the pre-roll lets leaves go");
+        for look in 0..2 {
+            let drawn = field.vertices(0, &system, &lighting, look);
+            assert_eq!(drawn.len(), of_kind(look) * 14 * 3, "look {look}");
+        }
     }
 
     #[test]

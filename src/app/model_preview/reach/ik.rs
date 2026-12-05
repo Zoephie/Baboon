@@ -39,7 +39,9 @@ pub(crate) struct ReachIkTrack {
 /// One graph `ik chains` entry, its nodes by name.
 struct GraphChain {
     name: String,
-    kind: i128,
+    /// Its `animation_ik_chain_type_enumeration` option, which an event's
+    /// `chain type` must name too.
+    kind: Option<String>,
     start: String,
     effector: String,
     rank: usize,
@@ -71,7 +73,7 @@ fn graph_chains(graphs: &[&TagFile]) -> Vec<GraphChain> {
                 let start = chain.read_int_any("start node").unwrap_or(-1);
                 let chain = GraphChain {
                     name: chain.read_string_id("name").unwrap_or_default(),
-                    kind: chain.read_int_any("type").unwrap_or(0),
+                    kind: chain.read_enum_option("type"),
                     start: node_name(&skeleton, start),
                     effector: node_name(
                         &skeleton,
@@ -142,7 +144,7 @@ pub(crate) fn read_reach_ik_tracks(
             continue;
         }
         let name = event.read_string_id("chain name").unwrap_or_default();
-        let kind = event.read_int_any("chain type").unwrap_or(0);
+        let kind = event.read_enum_option("chain type");
         let start = node_name(
             &skeleton,
             event.read_int_any("chain start node").unwrap_or(-1),

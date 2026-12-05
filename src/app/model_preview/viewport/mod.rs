@@ -342,7 +342,13 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
             }
         }
     }
-    keep_snapshot_source(ui, state, shown, rect, painter.layer_id(), helpers_from);
+    // A frame whose drawing crashed is not kept, so the camera stays off: a
+    // snapshot would only run the crashing paint again, three times over.
+    if model_gl_failure(data.geometry_id).is_none() {
+        keep_snapshot_source(ui, state, shown, rect, painter.layer_id(), helpers_from);
+    } else {
+        state.snapshot_source = None;
+    }
     // After the helpers kept for a snapshot: a snapshot leaves it out.
     if let Some(face) = &inspected {
         inspect::draw_face_outline(&painter, &data.preview, face);

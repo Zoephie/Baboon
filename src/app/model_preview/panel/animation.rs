@@ -163,7 +163,6 @@ pub(in crate::app::model_preview) fn draw_animation_combo(
 pub(in crate::app::model_preview) struct ClipFrames {
     pose_frames: usize,
     controls_enabled: bool,
-    duration: f32,
     last_frame: f32,
 }
 
@@ -198,12 +197,10 @@ pub(in crate::app::model_preview) fn draw_animation_player(
             .map(|pose| pose.frames.len())
             .unwrap_or(0);
         let controls_enabled = state.animation.selected.is_some() && pose_frames > 0;
-        let duration = pose_frames as f32 / ANIMATION_FRAME_RATE;
         let last_frame = pose_frames.saturating_sub(1) as f32;
         let frames = ClipFrames {
             pose_frames,
             controls_enabled,
-            duration,
             last_frame,
         };
         if part == ModelPreviewSectionPart::Header {
@@ -374,7 +371,6 @@ pub(in crate::app::model_preview) fn draw_animation_scrubber(
     let ClipFrames {
         pose_frames,
         controls_enabled,
-        duration,
         last_frame,
     } = *frames;
     ui.scope(|ui| {
@@ -406,7 +402,7 @@ pub(in crate::app::model_preview) fn draw_animation_scrubber(
         if controls_enabled && state.animation.playing {
             let pass = ui.ctx().cumulative_pass_nr();
             let dt = ui.input(|input| input.stable_dt).min(0.1);
-            advance_playback_clock(&mut state.animation, pass, dt, duration, last_frame);
+            advance_playback_clock(&mut state.animation, pass, dt, pose_frames, last_frame);
             ui.ctx().request_repaint();
         }
     });
@@ -421,7 +417,7 @@ pub(in crate::app::model_preview) fn advance_playback_clock(
     playback: &mut PreviewAnimationPlayback,
     pass: u64,
     dt: f32,
-    duration: f32,
+    frames: usize,
     last_frame: f32,
 ) {
     if playback.advanced_in_pass == Some(pass) {
@@ -430,8 +426,8 @@ pub(in crate::app::model_preview) fn advance_playback_clock(
     playback.advanced_in_pass = Some(pass);
     playback.time += dt * playback.speed.max(0.0);
     if playback.looped {
-        if duration > 0.0 {
-            let frames = (duration * ANIMATION_FRAME_RATE).round() as usize;
+        // The clip's frame count as it is, not rebuilt from a duration.
+        if frames > 0 {
             let position = playback.time * ANIMATION_FRAME_RATE;
             playback.time =
                 super::super::animation::looped_frame_position(playback, position, frames)

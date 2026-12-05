@@ -11,7 +11,7 @@
 //! it in. The preview has no level, and simulates as though the object stood
 //! in one.
 
-use super::super::ce::random::CeRandom;
+use super::random::CeRandom;
 use super::super::common::color::{rgb_colors_interpolate, rgb_interpolation_flags};
 use super::super::common::fields::{elements, function_slot_of, has_flag, object_block};
 use super::super::common::image::Image;

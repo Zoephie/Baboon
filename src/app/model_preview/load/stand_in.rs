@@ -158,6 +158,66 @@ mod tests {
         assert_eq!(preview.errors[0].layer, ModelPreviewLayer::LodModel);
     }
 
+    /// A stand-in's instanced geometry draws with it, chosen by the model's
+    /// own instance mask at the same placement number.
+    #[test]
+    fn a_stand_ins_instances_draw_by_the_models_instance_mask() {
+        use crate::app::model_preview::{
+            ModelPreviewState, ModelRegionSelection, RenderModelPreview, RenderModelPreviewBatch,
+            RenderModelPreviewVertex,
+        };
+        let batch = |region: &str| RenderModelPreviewBatch {
+            region_name: region.to_owned(),
+            permutation_name: if region.is_empty() { String::new() } else { "base".to_owned() },
+            material_index: 0,
+            index_start: 0,
+            index_count: 3,
+            flat_color: None,
+            layer: ModelPreviewLayer::Render,
+            outline: Default::default(),
+            sort_position: None,
+        };
+        let mut preview = RenderModelPreview {
+            vertices: vec![RenderModelPreviewVertex::default(); 3],
+            indices: vec![0, 1, 2],
+            batches: vec![batch("hull")],
+            ..Default::default()
+        };
+        preview.instances.variants = vec![0b10];
+        preview
+            .instances
+            .masks
+            .entry("hull".to_owned())
+            .or_default()
+            .insert("base".to_owned(), 0b11);
+        // The stand-in: one region batch, then an instance batch of its
+        // placement 1, and one of placement 0 the variant does not choose.
+        let mut stand_in = RenderModelPreview {
+            vertices: vec![RenderModelPreviewVertex::default(); 3],
+            indices: vec![0, 1, 2],
+            batches: vec![batch("hull"), batch(""), batch("")],
+            ..Default::default()
+        };
+        stand_in.instances.batches.insert(1, 1);
+        stand_in.instances.batches.insert(2, 0);
+        super::append_stand_in(&mut preview, stand_in, ModelPreviewLayer::LodModel);
+        assert_eq!(preview.instances.batches.get(&2), Some(&1));
+        assert_eq!(preview.instances.batches.get(&3), Some(&0));
+
+        let mut state = ModelPreviewState {
+            selected_variant: Some(0),
+            show_render: true,
+            show_lod_model: true,
+            ..Default::default()
+        };
+        state.region_selections.insert(
+            "hull".to_owned(),
+            ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
+        );
+        let visible = crate::app::model_preview::frame::visible_batch_indices(&preview, &state);
+        assert_eq!(visible, [1, 2], "the stand-in's hull and its chosen instance");
+    }
+
     /// Halo 3's Covenant cruiser names an LOD render model: it loads on its
     /// own layer, bound to the cruiser's nodes, and counts apart.
     #[test]

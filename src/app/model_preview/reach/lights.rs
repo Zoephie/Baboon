@@ -310,12 +310,7 @@ impl ReachLight {
         let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
         let forward = unit_unless_under_micro(forward);
         let (_, up) = posed_on(self.node, self.position, self.up, bones);
-        let up = unit_unless_under_micro(up);
-        // `cross(forward, up)` is the light's right, which is what fills
-        // `light_rotation`'s second row here. Halo 4 builds a left as
-        // `cross(up, forward)`; which sign the game's row takes only shows
-        // once gels are drawn, so it is kept as it was.
-        let right = cross(forward, up);
+        let (left, up) = light_axes(forward, unit_unless_under_micro(up));
         let [cutoff, ratio] = cone(tag.frustum, tag.field_of_view, tag.hotspot);
         // A frustum's apex sits behind it, and its rotation rows divide by
         // the angle's tangent. The game takes the tangent of the raw angle
@@ -336,9 +331,9 @@ impl ReachLight {
             let row = |side: [f32; 3], by: f32| {
                 std::array::from_fn(|axis| 0.5 * (forward[axis] - side[axis] * by))
             };
-            [row(up, cot / tag.height_scale), row(right, cot), forward]
+            [row(up, cot / tag.height_scale), row(left, cot), forward]
         } else {
-            [up, right, forward]
+            [up, left, forward]
         };
         Some(ReachLitLight {
             method: tag.method,
@@ -549,6 +544,29 @@ pub(crate) fn inline_rows(lit: &[ReachLitLight]) -> Vec<[[f32; 4]; 5]> {
 
 attached!(ReachLight, CheapLight);
 
+/// The light's left and up square to its forward, as
+/// `render_screenspace_light` (Reach X360 0x826A1270) builds its matrix
+/// through `real_vector3d_build_axes_from_vectors` (0x82D57860): left is
+/// `up × forward`, and up is made square again as `forward × left`.
+/// `render_screenspace_light_internal` (0x826A06E8) fills `light_rotation`
+/// from them. An up along the forward falls back on world up, or on world
+/// forward for a light facing straight up or down.
+fn light_axes(forward: [f32; 3], up: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let tiny = |a: [f32; 3]| a.iter().map(|axis| axis * axis).sum::<f32>() < 1e-12;
+    let mut left = cross(up, forward);
+    if tiny(left) {
+        let world = if forward[0] == 0.0 && forward[1] == 0.0 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        left = cross(world, forward);
+    }
+    let left = unit_unless_under_micro(left);
+    let up = unit_unless_under_micro(cross(forward, left));
+    (left, up)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,6 +659,21 @@ mod tests {
             .lit(Some(&values), &[[1.0, 0.5, 0.0]; 4], None, 0.0)
             .expect("lit while its scale is on");
         assert_eq!(lit.color, [0.5, 0.25, 0.0], "tinted, then scaled");
+    }
+
+    /// The rotation's second row is the light's left, `up × forward`, and its
+    /// up is made square to the forward.
+    #[test]
+    fn a_lights_axes_are_its_left_and_a_square_up() {
+        let (left, up) = light_axes([1.0, 0.0, 0.0], [0.3, 0.0, 1.0]);
+        assert!((left[1] - 1.0).abs() < 1e-6 && left[0].abs() < 1e-6, "{left:?}");
+        assert!((up[2] - 1.0).abs() < 1e-6 && up[0].abs() < 1e-6, "{up:?}");
+        // Up along the forward falls back on world up.
+        let (left, _) = light_axes([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!((left[1] - 1.0).abs() < 1e-6, "{left:?}");
+        // A light facing straight up falls back on world forward.
+        let (left, _) = light_axes([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]);
+        assert!((left[1] + 1.0).abs() < 1e-6, "{left:?}");
     }
 
     /// A frustum light with no field of view still hands the pass finite

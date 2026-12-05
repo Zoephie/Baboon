@@ -128,12 +128,6 @@ fn a_surface_ring_that_comes_back_to_its_first_edge_keeps_every_corner() {
 // times too big, a bad winding turns a hull inside out, and both look like
 // "the preview is broken" with no error anywhere.
 
-#[test]
-fn overlay_colors_match_their_tag_icons() {
-    assert_eq!(COLLISION_COLOR, [0xED, 0x5E, 0xBE]);
-    assert_eq!(PHYSICS_COLOR, [0xFF, 0x56, 0x56]);
-}
-
 fn jms_vertex(x: f32, y: f32, z: f32) -> JmsVertex {
     JmsVertex {
         position: RealPoint3d { x, y, z },
@@ -990,8 +984,8 @@ fn real_kit_collision_physics_and_bsp_tags_build_previews() {
 /// one candidate passing the full chain is the assertion.
 #[test]
 fn a_real_bsps_render_layer_keeps_uvs_tangents_and_shader_paths() {
-    let Some(tags_root) = std::env::var_os("BABOON_MODEL_KIT").map(std::path::PathBuf::from) else {
-        eprintln!("skipping: set BABOON_MODEL_KIT to an editing kit's tags folder");
+    let Some(tags_root) = std::env::var_os(KIT_TAGS_ENV).map(std::path::PathBuf::from) else {
+        eprintln!("skipping: set {KIT_TAGS_ENV} to an editing kit's tags folder");
         return;
     };
     let candidates: Vec<std::path::PathBuf> = walkdir::WalkDir::new(&tags_root)

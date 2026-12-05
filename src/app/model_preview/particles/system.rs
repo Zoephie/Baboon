@@ -156,7 +156,8 @@ fn read_attached_parts(
         let Ok(effect) = reader.load(path, "effect", *b"effe") else {
             continue;
         };
-        let times = Arc::new(EffectTimes::read(effect.root()));
+        let baked = reader.rules().particles.bakes_event_durations;
+        let times = Arc::new(EffectTimes::read(effect.root(), baked));
         for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
             for system in elements(event, "particle systems") {
                 if let Some(read) = read_system_parts(reader, system) {
@@ -215,7 +216,8 @@ pub(in crate::app::model_preview) fn read_particles(
             continue;
         };
         let locations = elements(effect.root(), "locations");
-        let times = Arc::new(object_effect.times_of(effect.root()));
+        let baked = reader.rules().particles.bakes_event_durations;
+        let times = Arc::new(object_effect.times_of(effect.root(), baked));
         let world_oriented = ObjectEffect::world_oriented(effect.root());
         for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
             for system in elements(event, "particle systems") {

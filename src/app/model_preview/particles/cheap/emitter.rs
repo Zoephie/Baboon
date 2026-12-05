@@ -99,7 +99,9 @@ impl CheapEmitterTag {
 
     /// `postprocess`'s `spawn_params0` to `4`, with the library's type
     /// `names`.
-    pub(super) fn spawn_parameters(&self, names: &[String]) -> [[f32; 4]; 5] {
+    /// `type_offset` is what the game takes off the first type step (Halo
+    /// 4's 128).
+    pub(super) fn spawn_parameters(&self, names: &[String], type_offset: i32) -> [[f32; 4]; 5] {
         let modifier = self.scale_modifier.clamp(0.0, 2.0) * 4.0 * 127.0 / 2.0;
         let inverse = |lifetime: f32| (if lifetime <= 0.0001 { 0.0001 } else { lifetime }).recip();
         let [directionality, speed, subframe] = [self.directionality, self.speed, self.subframe];
@@ -108,7 +110,7 @@ impl CheapEmitterTag {
             .types
             .each_ref()
             .map(|name| names.iter().position(|known| known == name));
-        let (thresholds, steps) = type_thresholds(indices, self.weights);
+        let (thresholds, steps) = type_thresholds(indices, self.weights, type_offset);
         [
             [
                 self.position_scale,
@@ -170,6 +172,7 @@ pub(super) fn manhattan(a: [f32; 3], b: [f32; 3]) -> f32 {
 pub(super) fn type_thresholds(
     mut indices: [Option<usize>; 4],
     mut weights: [f32; 4],
+    type_offset: i32,
 ) -> ([f32; 4], [f32; 4]) {
     let mut total = 0.0;
     for (index, weight) in indices.iter().zip(&weights) {
@@ -183,7 +186,8 @@ pub(super) fn type_thresholds(
         total = 1.0;
     }
     let first = indices[0].unwrap_or(0);
-    let (mut thresholds, mut steps) = ([0.0; 4], [first as f32, 0.0, 0.0, 0.0]);
+    let (mut thresholds, mut steps) =
+        ([0.0; 4], [first as f32 - type_offset as f32, 0.0, 0.0, 0.0]);
     let mut previous = first as f32;
     for at in 1..4 {
         match indices[at] {
@@ -363,7 +367,7 @@ impl CheapEmitterDefinition {
             input: variable("Input Variable"),
             range: variable("Range Variable"),
             lod: distance_fade(emitter.fade),
-            parameters: emitter.spawn_parameters(&library.names),
+            parameters: emitter.spawn_parameters(&library.names, library.type_offset),
             lighting: emitter.lighting,
             position,
             velocity,
@@ -423,7 +427,9 @@ impl CheapEmitterDefinition {
             .filter(|&at| random[3] >= thresholds[at])
             .map(|at| steps[at])
             .sum();
-        let physics = library.row(kind as usize, PHYSICS);
+        let physics = library
+            .type_index(kind as i32)
+            .map_or([0.0; 4], |kind| library.row(kind, PHYSICS));
         let (drag, gravity) = (physics[0], -physics[1]);
         // The subframe offset: an update without collision.
         let subframe = (times[0] + times[1] * random[2]) * dt;
