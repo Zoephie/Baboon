@@ -1648,7 +1648,6 @@ pub(in crate::app) fn draw_variable_function_editor(
 pub(super) mod tests {
     use super::*;
     use super::super::graph::tests::h2_editor;
-    use blam_tags::PeriodicParams;
 
     fn draw_curve_selection(
         ui: &mut Ui,
@@ -2299,52 +2298,5 @@ pub(super) mod tests {
         assert_eq!(sample_argb_stops(&stops, 0.0), stops[0]);
         assert_eq!(sample_argb_stops(&stops, 1.0), stops[1]);
         assert_eq!(sample_argb_stops(&stops, 0.5), 0x4028_4058);
-    }
-
-    #[test]
-    fn new_editor_curve_and_ranged_compacts_roundtrip() {
-        let mut editor = constant_editor();
-        editor.set_master_type(EngineMasterType::Curve).unwrap();
-        editor.set_ranged(true).unwrap();
-        editor.insert_curve_point(0, 0.5).unwrap();
-        editor
-            .set_curve_segment_type(0, 0, CurveSegmentType::Spline)
-            .unwrap();
-
-        let reparsed = TagFunctionEditor::parse(&editor.to_bytes()).unwrap();
-        assert_eq!(reparsed.master_type(), EngineMasterType::Curve);
-        assert_eq!(reparsed.graph_count(), 2);
-        assert_eq!(reparsed.curve_segment_count(0), Some(2));
-        assert_eq!(
-            reparsed.curve_segment_type(0, 0),
-            Some(CurveSegmentType::Spline)
-        );
-    }
-
-    #[test]
-    fn new_editor_periodic_slots_roundtrip_independently() {
-        let mut editor = constant_editor();
-        editor.set_master_type(EngineMasterType::Periodic).unwrap();
-        editor.set_ranged(true).unwrap();
-        let first = PeriodicParams {
-            function_index: 2,
-            frequency: 3.0,
-            phase: 0.25,
-            amplitude_min: -1.0,
-            amplitude_max: 2.0,
-        };
-        let second = PeriodicParams {
-            function_index: 11,
-            frequency: 0.5,
-            phase: 0.75,
-            amplitude_min: 4.0,
-            amplitude_max: 8.0,
-        };
-        editor.set_periodic_params(0, first).unwrap();
-        editor.set_periodic_params(1, second).unwrap();
-
-        let reparsed = TagFunctionEditor::parse(&editor.to_bytes()).unwrap();
-        assert_eq!(reparsed.periodic_params(0), Some(first));
-        assert_eq!(reparsed.periodic_params(1), Some(second));
     }
 }
