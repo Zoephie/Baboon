@@ -602,7 +602,7 @@ fn draw_shader_row_value(
         }
     } else if let (true, Some(row_edit)) = (plan.editable, row.edit.as_ref()) {
         if plan.color_preview && !plan.has_preview {
-            draw_shader_editable_value_with_color_preview(ui, value_rect, &row.label, row_edit, edit, color_popup, true);
+            draw_shader_editable_value_with_color_preview(ui, value_rect, &row.label, row_edit, edit, color_popup, true, None);
         } else {
             draw_shader_editable_value(ui, value_rect, &row.label, row_edit, edit, color_popup);
         }
@@ -778,7 +778,7 @@ fn draw_shader_row_preview(
         if plan.editable {
             ui.push_id(("shader_color_preview", &row.label), |ui| {
                 draw_shader_editable_value_with_color_preview(
-                    ui, preview_rect, &row.label, row_edit, edit, color_popup, true,
+                    ui, preview_rect, &row.label, row_edit, edit, color_popup, true, None,
                 );
             });
         } else if ui.interact(preview_rect, edit.widget_id(("shader_color_preview", &row.label)), Sense::click())

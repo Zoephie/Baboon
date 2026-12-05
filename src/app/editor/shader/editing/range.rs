@@ -471,11 +471,12 @@ pub(super) fn draw_h2_value_prefixed_text_edit(
     id: egui::Id,
     buffer: &mut String,
     width: f32,
+    hint: Option<&ShaderValueHint>,
 ) -> egui::Response {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.label(RichText::new("value:").color(material_text()).monospace());
-        let hint = shader_value_hint_text(ui);
+        let hint = shader_value_hint_text(hint);
         ui.add(
             crate::app::ui_kit::singleline_text_edit(buffer)
                 .id(id)

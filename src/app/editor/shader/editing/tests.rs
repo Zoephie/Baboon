@@ -248,6 +248,9 @@ struct SimplifiedRow {
     resets: usize,
     /// The texts painted in the last frame.
     texts: Vec<String>,
+    /// Set by [`Self::flush`]: the next frame commits what a save would, as
+    /// field edits in `pending`, without the box losing focus.
+    flush: bool,
 }
 
 impl SimplifiedRow {
@@ -264,6 +267,7 @@ impl SimplifiedRow {
             created: Vec::new(),
             resets: 0,
             texts: Vec::new(),
+            flush: false,
         }
     }
 
@@ -272,6 +276,7 @@ impl SimplifiedRow {
         let text_box = std::cell::Cell::new(egui::Rect::NOTHING);
         let (mut pending, mut created, mut resets) = (Vec::new(), Vec::new(), 0);
         let sinks = &mut self.sinks;
+        let flush = std::mem::take(&mut self.flush);
         let output = crate::app::run_ui_test(
             &self.ctx,
             egui::RawInput {
@@ -297,6 +302,12 @@ impl SimplifiedRow {
                             text_box.set(response.rect);
                         }
                     }
+                    if flush {
+                        for (_, ops) in edit.buffers.take_uncommitted(DraftFlush::All) {
+                            let ops = ops.expect("a flushed draft builds its edits");
+                            pending.extend(ops.pending.into_iter().map(|edit| (edit.path, edit.input)));
+                        }
+                    }
                     pending.extend(edit.pending.drain(..).map(|edit| (edit.path, edit.input)));
                     created.extend(edit.shader_param_ops.drain(..).flat_map(|op| {
                         op.initial_fields.into_iter().filter(|field| field.field == "real").map(|field| field.input)
@@ -317,6 +328,12 @@ impl SimplifiedRow {
                 _ => None,
             })
             .collect();
+    }
+
+    /// One frame that commits every uncommitted draft, as a save does.
+    fn flush(&mut self, row: &ShaderGridRow) {
+        self.flush = true;
+        self.frame(row, Vec::new());
     }
 
     fn click(&mut self, row: &ShaderGridRow, at: egui::Pos2) {
@@ -408,6 +425,22 @@ fn emptying_a_simplified_value_resets_it_to_the_default() {
     view.key(&row, egui::Key::Backspace);
     view.key(&row, egui::Key::Enter);
     assert!(view.created.is_empty() && view.resets == 0, "{:?} {}", view.created, view.resets);
+}
+
+/// A Simplified box emptied and then flushed by a save (or close, or
+/// scrolling off) while still focused commits nothing, as Enter would not;
+/// the kept commit used to write the empty text (PR142-C1-shader-09).
+#[test]
+fn an_emptied_simplified_value_flushed_by_a_save_writes_nothing() {
+    let row = simplified_scalar_row("2", true);
+    let mut view = SimplifiedRow::new();
+    view.frame(&row, Vec::new());
+    view.click(&row, view.text_box.right_center() - Vec2::new(4.0, 0.0));
+    view.frame(&row, vec![egui::Event::Text("3".to_owned())]);
+    view.key(&row, egui::Key::Backspace);
+    view.key(&row, egui::Key::Backspace);
+    view.flush(&row);
+    assert!(view.pending.is_empty(), "no empty value is written: {:?}", view.pending);
 }
 
 /// A row the shader always has -- here its definition reference -- has no
