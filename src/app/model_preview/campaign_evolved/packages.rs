@@ -195,8 +195,8 @@ pub(super) fn cev_load_variant_meshes(
                 continue;
             }
         };
-        let names = hdr.name_map.copy_raw_names();
-        let mesh = match SkeletalMesh::from_package(&bytes, &names, hdr.summary.header_size as usize)
+        let names = hdr.name_map.names();
+        let mesh = match SkeletalMesh::from_package(&bytes, names, hdr.summary.header_size as usize)
         {
             Ok(mesh) => mesh,
             Err(error) => {

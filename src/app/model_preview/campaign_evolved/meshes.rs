@@ -230,8 +230,8 @@ pub(super) fn cev_read_skeletal_mesh(
     let hdr =
         FZenPackageHeader::deserialize(&mut Cursor::new(&bytes[..]), None, CEV_CV, CEV_HV, None)
             .map_err(|error| format!("{pkg}: {error}"))?;
-    let names = hdr.name_map.copy_raw_names();
-    SkeletalMesh::from_package(&bytes, &names, hdr.summary.header_size as usize)
+    let names = hdr.name_map.names();
+    SkeletalMesh::from_package(&bytes, names, hdr.summary.header_size as usize)
         .map(Arc::new)
         .map_err(|error| format!("{pkg}: {error}"))
 }
@@ -367,8 +367,8 @@ fn cev_load_meshsync_regions(
             skipped.push(format!("{}: its mesh-sync component runs past the package", r.path));
             continue;
         };
-        let names = hdr.name_map.copy_raw_names();
-        match MeshSyncRegions::from_component_export(export, &names, usmap) {
+        let names = hdr.name_map.names();
+        match MeshSyncRegions::from_component_export(export, names, usmap) {
             // Only world representation — the first-person pawn's arms/legs
             // components (`is_world() == false`) also reference the same model
             // and must not leak into the world preview.
@@ -595,10 +595,10 @@ fn cev_collect_parts_from_regions(
                         None,
                     )
                     .map_err(|error| format!("{}: {error}", mref.package))?;
-                    let names = hdr.name_map.copy_raw_names();
+                    let names = hdr.name_map.names();
                     let mesh = SkeletalMesh::from_package(
                         &bytes,
-                        &names,
+                        names,
                         hdr.summary.header_size as usize,
                     )
                     .map_err(|error| format!("{}: {error}", mref.package))?;

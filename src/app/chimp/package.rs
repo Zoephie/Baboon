@@ -1099,7 +1099,7 @@ fn chimp_metadata_json(document: &ChimpDocument, world: &World) -> Value {
                 "Offset": offset,
             })
         }).collect::<Vec<_>>(),
-        "NameMap": header.name_map.copy_raw_names(),
+        "NameMap": header.name_map.names(),
         "ImportedPackageNames": header.imported_package_names,
         "ImportedPublicExportHashes": header.imported_public_export_hashes.iter()
             .map(|hash| format!("0x{hash:016X}"))
