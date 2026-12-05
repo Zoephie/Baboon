@@ -13,18 +13,19 @@ use crate::app::editor::{
     OpenTagRequest, clean_field_name, field_jump_target_id, format_reference_path,
     is_inherited_parent_name, jump_target_id, parent_block_path, sanitize_ref_path,
 };
-use crate::app::browser::{
-    ContentExplorer, FieldNav, FilterCache, FolderDateCache, PendingRefJump, RefOccurrence,
-    TagQueryResults, contains_ignore_ascii_case,
-};
+use crate::app::browser::{FilterCache, FolderDateCache, contains_ignore_ascii_case};
+use crate::app::search::TagQueryResults;
 
 pub(in crate::app) mod index;
 pub(in crate::app) use index::*;
 pub(in crate::app) mod dependencies;
 pub(in crate::app) use dependencies::*;
 pub(in crate::app) mod ref_jump;
+pub(in crate::app) use ref_jump::{FieldNav, PendingRefJump, RefOccurrence};
 pub(in crate::app) mod explorer;
 pub(in crate::app) use explorer::ExplorerAct;
+#[cfg(test)]
+pub(in crate::app) use explorer::ContentExplorer;
 
 /// References: a reference jump waiting for its referrer to load, field
 /// navigation, and a referenced tag waiting to open. The Content Explorer and

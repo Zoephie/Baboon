@@ -202,24 +202,29 @@ fn git_tag_history(
     tag_path: &Path,
     skip: usize,
 ) -> Result<(Vec<GitCommit>, bool), String> {
-    let relative = git_relative_tag_path(kit_root, tag_path)?;
-    let output = git_output(
-        kit_root,
-        &[
-            "log",
+    let repo = Repo::discover(kit_root)?;
+    let relative = repo.relative(tag_path)?;
+    let mut commits = repo
+        .log(&[
             &format!("--max-count={}", GIT_HISTORY_PAGE + 1),
             &format!("--skip={skip}"),
-            "--format=%H%x09%h%x09%cs%x09%an%x09%s",
             "HEAD",
             "--",
             &format!(":(top,literal){relative}"),
-        ],
-    )
-    .map_err(|error| format!("Could not load Git history: {error}"))?;
-    let mut commits = parse_commits(&String::from_utf8_lossy(&output));
+        ])
+        .map_err(|error| format!("Could not load Git history: {error}"))?;
     let has_more = commits.len() > GIT_HISTORY_PAGE;
     commits.truncate(GIT_HISTORY_PAGE);
     Ok((commits, has_more))
+}
+
+/// A tag's bytes at `revision`, which must have it.
+fn git_tag_bytes(kit_root: &Path, tag_path: &Path, revision: &str) -> Result<Vec<u8>, String> {
+    let repo = Repo::discover(kit_root)?;
+    let relative = repo.relative(tag_path)?;
+    repo.blob(revision, &relative)
+        .map_err(|error| format!("Could not read this tag from Git {revision}: {error}"))?
+        .ok_or_else(|| format!("Could not read this tag from Git {revision}: it isn't in that commit."))
 }
 
 /// The diff between a commit's copy of a tag and its parent's. Either side
@@ -234,9 +239,10 @@ fn git_revision_comparison(
     names: &TagNameIndex,
 ) -> Result<TagDiffResults, String> {
     // Resolved once for both sides: each resolve runs Git and canonicalizes.
-    let relative = git_relative_tag_path(tags_root, path)?;
-    let load_tag = |revision: &str| -> Result<Option<TagFile>, String> {
-        git_object_bytes_if_present(tags_root, &relative, revision)?
+    let repo = Repo::discover(tags_root)?;
+    let relative = repo.relative(path)?;
+    let parse_tag = |bytes: Option<Vec<u8>>, revision: &str| -> Result<Option<TagFile>, String> {
+        bytes
             .map(|bytes| {
                 let tag = crate::core::source::read_tag_from_bytes(&bytes, game, definitions_root, group)
                     .map_err(|error| {
@@ -251,9 +257,24 @@ fn git_revision_comparison(
             })
             .transpose()
     };
-    let parent = git_commit_parent(tags_root, revision)?;
-    let before = parent.as_deref().map(&load_tag).transpose()?.flatten();
-    let after = load_tag(revision)?;
+    let parent = repo
+        .parent(revision)
+        .map_err(|error| format!("Could not read the selected commit's parent: {error}"))?;
+    // Both sides in one read.
+    let mut objects = vec![(revision, relative.as_str())];
+    if let Some(parent) = parent.as_deref() {
+        objects.push((parent, relative.as_str()));
+    }
+    let mut blobs = repo
+        .blobs(&objects)
+        .map_err(|error| format!("Could not read this tag from Git {revision}: {error}"))?
+        .into_iter();
+    let after_bytes = blobs.next().flatten();
+    let before = match parent.as_deref() {
+        Some(parent) => parse_tag(blobs.next().flatten(), parent)?,
+        None => None,
+    };
+    let after = parse_tag(after_bytes, revision)?;
     Ok(comparison_results_with_missing(
         before.as_ref(),
         after.as_ref(),
@@ -1331,19 +1352,21 @@ mod tests {
         let tags_root = root.join("kit/tags");
         std::fs::write(&tag, b"uncommitted local version").unwrap();
         let (first, has_more) = git_tag_history(&tags_root, &tag, 0).unwrap();
+        let repo = Repo::discover(&tags_root).unwrap();
+        let relative = repo.relative(&tag).unwrap();
         assert_eq!(first.len(), 10);
         assert!(has_more);
         assert_eq!(first[0].subject, "Tag revision 11");
         assert_eq!(first[0].author, "Baboon Test");
-        let latest_parent = git_commit_parent(&tags_root, &first[0].hash)
+        let latest_parent = repo.parent(&first[0].hash)
             .unwrap()
             .unwrap();
         assert_eq!(
-            git_tag_bytes_if_present(&tags_root, &tag, &latest_parent).unwrap(),
+            repo.blob(&latest_parent, &relative).unwrap(),
             Some(b"version 10".to_vec())
         );
         assert_eq!(
-            git_tag_bytes_if_present(&tags_root, &tag, &first[0].hash).unwrap(),
+            repo.blob(&first[0].hash, &relative).unwrap(),
             Some(b"version 11".to_vec())
         );
         assert_eq!(first[9].subject, "Tag revision 2");
@@ -1356,16 +1379,16 @@ mod tests {
             git_tag_bytes(&tags_root, &tag, &older[0].hash).unwrap(),
             b"version 1"
         );
-        let parent = git_commit_parent(&tags_root, &older[0].hash)
+        let parent = repo.parent(&older[0].hash)
             .unwrap()
             .unwrap();
         assert_eq!(
-            git_tag_bytes_if_present(&tags_root, &tag, &parent).unwrap(),
+            repo.blob(&parent, &relative).unwrap(),
             Some(b"version 0".to_vec())
         );
-        assert_eq!(git_commit_parent(&tags_root, &older[1].hash).unwrap(), None);
+        assert_eq!(repo.parent(&older[1].hash).unwrap(), None);
         assert_eq!(
-            git_tag_bytes_if_present(&tags_root, &tag, &older[1].hash).unwrap(),
+            repo.blob(&older[1].hash, &relative).unwrap(),
             Some(b"version 0".to_vec())
         );
         std::fs::remove_dir_all(root).unwrap();

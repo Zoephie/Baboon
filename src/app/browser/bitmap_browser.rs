@@ -323,10 +323,7 @@ pub(in crate::app) fn fit_within(size: Vec2, edge: f32) -> Vec2 {
 
 /// The file name a display path ends in, without its group extension.
 pub(in crate::app) fn tag_leaf_name(display_path: &str) -> String {
-    let leaf = tag_path::name(display_path);
-    leaf.rsplit_once('.')
-        .map_or(leaf, |(stem, _)| stem)
-        .to_owned()
+    tag_path::without_extension(tag_path::name(display_path)).to_owned()
 }
 
 /// Start the thumbnails the bitmap hovers drawn this frame asked for.

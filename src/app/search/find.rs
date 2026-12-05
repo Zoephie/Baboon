@@ -119,7 +119,7 @@ fn find_text_matches<'a>(
 /// no tags leaves `all_entries` empty too; taking that for "not scanned"
 /// started the scan again every frame, and listings waited for it forever.
 pub(in crate::app) fn loose_folder_unscanned(source: &LoadedSourceData) -> bool {
-    matches!(source.source, TagSource::LooseFolder { .. })
+    source.source.is_loose_folder()
         && !source.complete_scan
         && source.all_entries.is_empty()
 }

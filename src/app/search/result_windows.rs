@@ -519,13 +519,28 @@ impl Model {
     }
 
     pub(in crate::app) fn source_definitions_root(&self) -> Option<&std::path::Path> {
-        self.source().and_then(|source| match &source.source {
-            TagSource::LooseFolder {
-                definitions_root, ..
-            } => Some(definitions_root.as_path()),
-            _ => None,
-        })
+        self.source().and_then(|source| source.source.definitions_root())
     }
+}
+
+/// Results of a tag query (find-references / unreferenced), shown in a floating
+/// results window. Each entry is clickable to open the tag.
+pub(in crate::app) struct TagQueryResults {
+    /// The kit the query ran against. Its rows name tags in that kit, so
+    /// opening one has to go back to it rather than to whichever kit is
+    /// active by the time the row is clicked.
+    pub(in crate::app) kit: KitId,
+    pub(in crate::app) title: String,
+    pub(in crate::app) entries: Vec<TagEntry>,
+    /// Optional per-entry annotation (parallel to `entries`), e.g. the map id.
+    /// Empty when there are no annotations.
+    pub(in crate::app) annotations: Vec<String>,
+    /// Optional explanatory note (e.g. when the reference index is unavailable).
+    pub(in crate::app) note: Option<String>,
+    /// For a "References to X" query: the referenced tag's `(group_tag, rel_path)`
+    /// so a clicked row can jump to the exact referencing field. `None` for other
+    /// query kinds (unreferenced, map-id, …), which only open the tag.
+    pub(in crate::app) ref_target: Option<(u32, String)>,
 }
 
 #[cfg(test)]

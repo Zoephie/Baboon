@@ -339,7 +339,7 @@ impl Baboon {
         let Some(source) = kit.source.as_ref() else {
             return Err("No tags are loaded".to_owned());
         };
-        if matches!(&source.source, TagSource::IoStoreContainerSet { .. }) {
+        if source.source.is_container_set() {
             return container_entry_for_reference(&source.entries, group_tag, rel_path, &kit.names)
                 .map(|entry| entry.key.clone())
                 .ok_or_else(|| {
@@ -349,10 +349,10 @@ impl Baboon {
                     )
                 });
         }
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root() else {
             return Err("Open requires a loose-folder source".to_owned());
         };
-        let root = root.clone();
+        let root = root.to_path_buf();
         // Resolve the file extension from the definitions name index first
         // (covers every group, e.g. collision_model/physics_model), falling
         // back to the built-in table.
@@ -413,6 +413,44 @@ pub(in crate::app) fn ref_occurrences_in(tag: &TagFile, group_tag: u32, target: 
             field_path: reference.field_path,
         })
         .collect()
+}
+
+/// One place a referrer tag points at the "References to X" target, shown in the
+/// popup's per-referrer expander. `field_path` is the exact indexed path handed
+/// to `navigate_to_field`; `label` is its human breadcrumb.
+pub(in crate::app) struct RefOccurrence {
+    pub(in crate::app) label: String,
+    pub(in crate::app) field_path: String,
+}
+
+/// A reference-jump awaiting its referrer tag to finish loading. Once that tag
+/// is the focused tab and parsed, the application walks it for the exact field
+/// referencing `(group_tag, rel_path)` and hands off to a [`FieldNav`].
+#[derive(Clone)]
+pub(in crate::app) struct PendingRefJump {
+    /// The kit the referring tag belongs to.
+    pub(in crate::app) kit: KitId,
+    pub(in crate::app) tag_key: String,
+    pub(in crate::app) group_tag: u32,
+    pub(in crate::app) rel_path: String,
+}
+
+/// Active "jump to a referencing field" navigation: force the target field's
+/// ancestor blocks open and glow the field until `glow_until` (egui time,
+/// seconds). The scroll target is set once via egui temp-data when the nav is
+/// created; element selection is applied by each pane as it draws the block.
+pub(in crate::app) struct FieldNav {
+    /// The kit holding the tag being navigated.
+    pub(in crate::app) kit: KitId,
+    pub(in crate::app) tag_key: String,
+    /// Exact indexed field path, e.g. `custom references[3]/sounds[1]/melee sound`.
+    pub(in crate::app) field_path: String,
+    /// The element to select in each ancestor block, keyed by the block's drawn
+    /// path. Applied by the renderer rather than written into egui memory up
+    /// front: selection is keyed by the pane's view scope, and a tag can be
+    /// open in any number of tiles whose scopes only the renderer knows.
+    pub(in crate::app) block_indices: Vec<(String, usize)>,
+    pub(in crate::app) glow_until: f64,
 }
 
 #[cfg(test)]

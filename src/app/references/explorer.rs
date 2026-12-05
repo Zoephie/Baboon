@@ -219,7 +219,7 @@ impl Baboon {
             index_unavailable: parents_unavailable && children_unavailable,
             back: Vec::new(),
             forward: Vec::new(),
-            revision: crate::app::browser::next_explorer_revision(),
+            revision: next_explorer_revision(),
             missing_children,
         });
     }
@@ -238,7 +238,7 @@ impl Baboon {
             explorer.focus = entry;
             explorer.parents = parents;
             explorer.children = children;
-            explorer.revision = crate::app::browser::next_explorer_revision();
+            explorer.revision = next_explorer_revision();
             explorer.missing_children = missing_children;
             explorer.index_unavailable = parents_unavailable && children_unavailable;
         }
@@ -284,7 +284,7 @@ impl Baboon {
             }
             explorer.parents = parents;
             explorer.children = children;
-            explorer.revision = crate::app::browser::next_explorer_revision();
+            explorer.revision = next_explorer_revision();
             explorer.missing_children = missing_children;
             explorer.index_unavailable = parents_unavailable && children_unavailable;
         }
@@ -433,6 +433,38 @@ fn explorer_rows(entries: &[TagEntry], query: &str) -> ExplorerRows {
         .filter(|(_, entry)| contains_ignore_ascii_case(&entry.display_path, query))
         .map(|(position, entry)| (position, (entry.display_path.clone(), entry.group_tag)))
         .unzip()
+}
+
+/// Reference-graph navigator centered on one tag: who references it (parents)
+/// and what it references (children). Navigating to a parent/child re-centers
+/// and records back/forward history.
+pub(in crate::app) struct ContentExplorer {
+    /// The kit whose reference graph this is.
+    pub(in crate::app) kit: KitId,
+    pub(in crate::app) focus: TagEntry,
+    pub(in crate::app) parents: Vec<TagEntry>,
+    pub(in crate::app) children: Vec<TagEntry>,
+    /// Substring filter applied to both the parents and children lists.
+    pub(in crate::app) filter: String,
+    /// True when no reverse-dependency index was available to build the view.
+    pub(in crate::app) index_unavailable: bool,
+    pub(in crate::app) back: Vec<TagEntry>,
+    pub(in crate::app) forward: Vec<TagEntry>,
+    /// Changes whenever `parents` and `children` are rebuilt, so the rows
+    /// drawn from them are cached by what they hold, not by their lengths:
+    /// coming Back to a tag whose referrers changed but kept their count
+    /// drew the old rows, and a click opened the new list's tag.
+    pub(in crate::app) revision: u64,
+    /// The references of `focus` that name no tag in the source, as paths:
+    /// listed beside the References, where a user looks for broken links,
+    /// rather than dropped from it.
+    pub(in crate::app) missing_children: Vec<String>,
+}
+
+/// A revision no other Content Explorer list has had.
+pub(in crate::app) fn next_explorer_revision() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]

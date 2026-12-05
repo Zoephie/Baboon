@@ -33,6 +33,7 @@ use navigation::*;
 pub(in crate::app) use navigation::invalidate_browser_navigation;
 
 pub(super) use filter::*;
+pub(in crate::app) use filter::FilterCache;
 pub(super) use folder_table::*;
 pub(super) use entry_kinds::*;
 pub(super) use tree::*;
@@ -365,6 +366,12 @@ pub(in crate::app) mod thumbnail_library;
 pub(in crate::app) use thumbnail_library::*;
 pub(in crate::app) mod state;
 pub(in crate::app) use state::*;
+// Their homes are references and search now; editor, shell and the app tests
+// still import them from here.
+pub(in crate::app) use crate::app::references::{FieldNav, RefOccurrence};
+#[cfg(test)]
+pub(in crate::app) use crate::app::references::ContentExplorer;
+pub(in crate::app) use crate::app::search::TagQueryResults;
 pub(in crate::app) mod keyword_manager;
 pub(in crate::app) use keyword_manager::KeywordManager;
 pub(in crate::app) mod keyword_bar;
@@ -630,10 +637,10 @@ impl Baboon {
         let Some(source) = kit.source.as_mut() else {
             return;
         };
-        let TagSource::LooseFolder { root, .. } = &source.source else {
+        let Some(root) = source.source.loose_root() else {
             return;
         };
-        let root = root.clone();
+        let root = root.to_path_buf();
         // Borrowed beside the fields it is passed with, not cloned: two maps
         // of group names copied on every folder expand.
         let LoadedSourceData { tree: source_tree, entries, group_tree, names, all_entries, .. } = source;

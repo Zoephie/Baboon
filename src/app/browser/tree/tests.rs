@@ -135,7 +135,6 @@ fn a_folder_layout_key_changes_with_the_source_generation() {
                 FolderLayoutKey {
                     node: &node,
                     entries: &entries,
-                    filter: "",
                     opening: 0,
                     folders_before_tags: false,
                     groups_mode: false,
@@ -963,27 +962,12 @@ fn expanding_a_lazy_folder_leaves_a_full_index_group_tree_alone() {
         let mut requests = Vec::new();
         let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                draw_tree_lazy(
-                    ui,
-                    &tree,
-                    &entries,
-                    None,
-                    "",
-                    false,
-                    false,
-                    &mut requests,
-                    // Reveal opens the folder, which loads it.
+                draw_tree_lazy(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::default(), folders_before_tags: true, favorite_keys: None, game: None, is_container: false, groups_mode: false }, &mut requests, // Reveal opens the folder, which loads it.
                     Some(Reveal {
                         key: "unused",
                         remaining: &ancestors,
                         folder: false,
-                    }),
-                    BrowserSort::default(),
-                    true,
-                    None,
-                    None,
-                    None,
-                );
+                    }), None);
             });
         });
         load_lazy_folders(
@@ -1035,10 +1019,7 @@ fn a_folder_tabs_lazy_tree_offers_its_subfolders_in_a_new_tab() {
                         ui.cursor().min,
                         egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
                     );
-                    draw_tree_lazy(
-                        ui, &tree, &entries, None, "", false, false, &mut requests, None,
-                        BrowserSort::default(), true, None, None, None,
-                    );
+                    draw_tree_lazy(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::default(), folders_before_tags: true, favorite_keys: None, game: None, is_container: false, groups_mode: false }, &mut requests, None, None);
                 });
             });
             (output, row)
@@ -1359,23 +1340,7 @@ fn only_a_hovered_bitmap_row_requests_its_thumbnail() {
                         ui,
                         std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
                     );
-                    draw_tree(
-                        ui,
-                        &tree,
-                        &entries,
-                        None,
-                        "",
-                        FolderOpening::Remembered(None),
-                        false,
-                        false,
-                        false,
-                        None,
-                        BrowserSort::Natural,
-                        false,
-                        None,
-                        false,
-                        None,
-                    );
+                    draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, FolderOpening::Remembered(None), None);
                     requested = requests.lock().unwrap().len();
                 });
             });
@@ -1451,23 +1416,7 @@ fn unused_height_after_tree(is_container: bool, groups_mode: bool) -> f32 {
         },
         |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                draw_tree(
-                    ui,
-                    &tree,
-                    &entries,
-                    None,
-                    "",
-                    FolderOpening::Remembered(None),
-                    false,
-                    false,
-                    groups_mode,
-                    None,
-                    BrowserSort::Natural,
-                    false,
-                    None,
-                    is_container,
-                    None,
-                );
+                draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: false, favorite_keys: None, game: None, is_container, groups_mode }, FolderOpening::Remembered(None), None);
                 left = ui.available_size_before_wrap().y;
             });
         },
@@ -1515,23 +1464,7 @@ fn a_prefiltered_tree_opens_its_folders_when_asked() {
         let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 let top = ui.cursor().top();
-                draw_tree(
-                    ui,
-                    &tree,
-                    &entries,
-                    None,
-                    "",
-                    if expand_folders { FolderOpening::AllOpen } else { FolderOpening::Remembered(None) },
-                    false,
-                    false,
-                    false,
-                    None,
-                    BrowserSort::Natural,
-                    false,
-                    None,
-                    false,
-                    None,
-                );
+                draw_tree(ui, &tree, TreeDrawCx { entries: &entries, selected: None, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: false, favorite_keys: None, game: None, is_container: false, groups_mode: false }, if expand_folders { FolderOpening::AllOpen } else { FolderOpening::Remembered(None) }, None);
                 height = ui.cursor().top() - top;
             });
         });
@@ -2353,7 +2286,6 @@ impl Browser {
     fn frame(
         &mut self,
         offset: Option<f32>,
-        filter: &str,
         events: Vec<egui::Event>,
         reveal: Option<Reveal<'_>>,
     ) -> Frame {
@@ -2392,41 +2324,10 @@ impl Browser {
                 }
                 let output = area.show(ui, |ui| {
                     if lazy_root.is_some() {
-                        draw_tree_lazy(
-                            ui,
-                            tree,
-                            entries,
-                            selected,
-                            filter,
-                            false,
-                            false,
-                            &mut load_requests,
-                            reveal,
-                            BrowserSort::Natural,
-                            true,
-                            None,
-                            None,
-                            None,
-                        );
+                        draw_tree_lazy(ui, tree, TreeDrawCx { entries, selected, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: true, favorite_keys: None, game: None, is_container: false, groups_mode: false }, &mut load_requests, reveal, None);
                         return;
                     }
-                    draw_tree(
-                        ui,
-                        tree,
-                        entries,
-                        selected,
-                        filter,
-                        FolderOpening::AllOpen,
-                        false,
-                        false,
-                        false,
-                        reveal,
-                        BrowserSort::Natural,
-                        true,
-                        None,
-                        false,
-                        None,
-                    );
+                    draw_tree(ui, tree, TreeDrawCx { entries, selected, show_prefixes: false, double_click_to_open: false, sort: BrowserSort::Natural, folders_before_tags: true, favorite_keys: None, game: None, is_container: false, groups_mode: false }, FolderOpening::AllOpen, reveal);
                 });
                 viewport = output.inner_rect;
                 shown_offset = output.state.clamped_offset().y;
@@ -2476,7 +2377,7 @@ impl Browser {
     }
 
     fn scrolled(&mut self, offset: f32) -> Frame {
-        self.frame(Some(offset), "", Vec::new(), None)
+        self.frame(Some(offset), Vec::new(), None)
     }
 
     /// `END` resolved against the last frame's content height.
@@ -2506,11 +2407,10 @@ impl Browser {
         };
         self.frame(
             None,
-            "",
             vec![egui::Event::PointerMoved(pos), button(true)],
             None,
         );
-        self.frame(None, "", vec![button(false)], None)
+        self.frame(None, vec![button(false)], None)
     }
 }
 
@@ -2571,27 +2471,6 @@ fn an_expanded_tree_lays_out_only_the_rows_it_shows() {
     }
 }
 
-/// A new query changes every folder's height, so a height cached under the
-/// old one must not be reused.
-#[test]
-fn a_new_filter_does_not_reuse_heights_from_the_old_one() {
-    let mut skipping = Browser::new(true);
-    let mut full = Browser::new(false);
-    for offset in OFFSETS {
-        skipping.scrolled(offset);
-    }
-    for offset in [0.0, 5_000.0, END] {
-        for pass in 0..2 {
-            let context = format!("filtered, offset {offset}, frame {pass}");
-            assert_same_view(
-                &skipping.frame(Some(offset), "tag_01", Vec::new(), None),
-                &full.frame(Some(offset), "tag_01", Vec::new(), None),
-                &context,
-            );
-        }
-    }
-}
-
 /// A folder collapsed and then scrolled away mid-animation: the heights its
 /// ancestors had while it shrank are not the heights they end with, so none
 /// of them may be cached.
@@ -2603,7 +2482,7 @@ fn a_folder_scrolled_away_mid_animation_is_measured_again() {
         browser.scrolled(0.0);
         browser.click_row("sub_00");
         // One frame into the close animation, then scroll far past it.
-        browser.frame(None, "", Vec::new(), None);
+        browser.frame(None, Vec::new(), None);
         browser.scrolled(200_000.0);
         // Let the animation finish while the folder is off screen.
         browser.time += 1.0;
@@ -2654,7 +2533,7 @@ fn revealing_a_skipped_tag_scrolls_it_into_view() {
     };
     let mut shown = false;
     for _ in 0..4 {
-        let frame = browser.frame(None, "", Vec::new(), Some(reveal));
+        let frame = browser.frame(None, Vec::new(), Some(reveal));
         shown = frame.visible.iter().any(|(name, _)| name == key);
     }
     assert!(shown, "the revealed tag never came into view");
@@ -2700,7 +2579,7 @@ fn revealing_a_folder_brings_its_row_into_view() {
     };
     let mut shown = false;
     for _ in 0..4 {
-        let frame = browser.frame(None, "", Vec::new(), Some(reveal));
+        let frame = browser.frame(None, Vec::new(), Some(reveal));
         // Folder rows are named by label alone; the first tag under it
         // says which `sub_05` came into view.
         shown = frame.visible.iter().any(|(name, _)| name == "file:folder_30/sub_05/tag_000.biped");
@@ -2726,7 +2605,7 @@ fn following_the_current_tab_leaves_a_row_in_view_where_it_is() {
         assert!(frame.visible.iter().any(|(name, _)| name == key), "{key} starts in view");
         set_reveal_align(&browser.ctx, align);
         for _ in 0..4 {
-            browser.frame(None, "", Vec::new(), Some(reveal));
+            browser.frame(None, Vec::new(), Some(reveal));
         }
         browser.offset
     };
@@ -2768,7 +2647,7 @@ fn revealing_into_a_collapsed_off_screen_folder_opens_it() {
     };
     let mut shown = false;
     for _ in 0..4 {
-        let frame = browser.frame(None, "", Vec::new(), Some(reveal));
+        let frame = browser.frame(None, Vec::new(), Some(reveal));
         shown = frame.visible.iter().any(|(name, _)| name == key);
     }
     assert!(shown, "the revealed tag never came into view");
@@ -2865,7 +2744,7 @@ fn deleting_a_visible_tag_keeps_the_tree_scroll_position() {
     browser.tree = crate::core::source::build_tree(&browser.entries);
     browser.free_scroll = true;
     for _ in 0..4 {
-        browser.frame(None, "", Vec::new(), None);
+        browser.frame(None, Vec::new(), None);
         assert!((browser.offset - offset).abs() <= 24.0, "deletion moved the scroll offset from {offset} to {}", browser.offset);
     }
 }
@@ -2907,7 +2786,7 @@ fn deleting_a_visible_loose_tag_keeps_the_lazy_tree_scroll_position() {
     let offset = browser.offset;
     let mut offsets = Vec::new();
     for _ in 0..4 {
-        browser.frame(None, "", Vec::new(), None);
+        browser.frame(None, Vec::new(), None);
         offsets.push(browser.offset);
     }
     let _ = std::fs::remove_dir_all(&root);

@@ -13,7 +13,7 @@ struct ReplaceApproval {
     query: FindQuery,
     replacement: String,
     hits: Vec<FindOccurrence>,
-    documents: Vec<(String, u64, String)>,
+    documents: Vec<(String, u64, (u64, u64))>,
     locked_fields: usize,
     all: bool,
 }
@@ -328,7 +328,7 @@ impl Baboon {
         let keys: std::collections::BTreeSet<_> = self.search.find.occurrences.iter().map(|hit| hit.tag_key.clone()).collect();
         let documents = keys.into_iter().filter_map(|key| {
             let doc = kit.parsed_tags.get(&key)?;
-            Some((key, doc.id, format!("{:?}", doc.layout_stamp()), format!("{:?}", doc.content_stamp())))
+            Some(CapturedDocument { id: doc.id, layout: doc.layout_stamp(), content: doc.content_stamp(), key })
         }).collect();
         self.search.find.replace_run = Some(ReplaceRun {
             query: self.search.find.query(), kit: kit.id,
@@ -349,8 +349,8 @@ impl Baboon {
         let valid = self.search.find.replace_run.as_ref().is_some_and(|run|
             run.query == self.search.find.query() && run.kit == kit.id
             && run.selected_tag.as_ref().is_none_or(|key| kit.selected_key.as_ref() == Some(key))
-            && run.documents.iter().all(|(key, id, layout, _)| kit.parsed_tags.get(key).is_some_and(|doc|
-                doc.id == *id && (strings || format!("{:?}", doc.layout_stamp()) == *layout))));
+            && run.documents.iter().all(|captured| kit.parsed_tags.get(&captured.key).is_some_and(|doc|
+                doc.id == captured.id && (strings || doc.layout_stamp() == captured.layout))));
         if !valid {
             if self.search.find.replace_run.is_some() { self.search.find.filter_results = false; }
             self.search.find.replace_run = None;
@@ -362,8 +362,8 @@ impl Baboon {
             return false;
         }
         let run = self.search.find.replace_run.as_mut().unwrap();
-        let changed_keys: std::collections::HashSet<_> = run.documents.iter().filter_map(|(key, _, _, stamp)| {
-            (format!("{:?}", kit.parsed_tags[key].content_stamp()) != *stamp).then_some(key.clone())
+        let changed_keys: std::collections::HashSet<_> = run.documents.iter().filter_map(|captured| {
+            (kit.parsed_tags[&captured.key].content_stamp() != captured.content).then_some(captured.key.clone())
         }).collect();
         if !changed_keys.is_empty() {
             run.changed = true;
@@ -380,12 +380,7 @@ impl Baboon {
     fn parse_replace_tag(&self, index: usize, key: &str, bytes: &[u8]) -> Result<TagFile, String> {
         let kit = &self.model.kits[index];
         let source = kit.source.as_ref();
-        let definitions = source.and_then(|source| match &source.source {
-            TagSource::LooseFolder {
-                definitions_root, ..
-            } => Some(definitions_root.as_path()),
-            _ => None,
-        });
+        let definitions = source.and_then(|source| source.source.definitions_root());
         crate::core::source::read_tag_from_bytes(
             bytes,
             source.and_then(|source| source.game),
@@ -491,7 +486,7 @@ impl Baboon {
         for hit in &hits {
             if documents.iter().any(|(key, _, _)| key == &hit.tag_key) { continue; }
             let doc = &self.model.kits[index].parsed_tags[&hit.tag_key];
-            documents.push((hit.tag_key.clone(), doc.id, format!("{:?}", doc.content_stamp())));
+            documents.push((hit.tag_key.clone(), doc.id, doc.content_stamp()));
         }
         let approval = ReplaceApproval { kit: self.model.active_kit_id(),
             query: self.search.find.query(), replacement: self.search.find.replacement.clone(), hits: hits.clone(),
@@ -712,10 +707,10 @@ impl Baboon {
         }
         for draft in &drafts { draft.apply(&mut self.views[kit].edit_buffers); }
         if let Some(run) = &mut self.search.find.replace_run {
-            for (key, _, layout, stamp) in &mut run.documents {
-                let doc = &self.model.kits[index].parsed_tags[key];
-                *layout = format!("{:?}", doc.layout_stamp());
-                *stamp = format!("{:?}", doc.content_stamp());
+            for captured in &mut run.documents {
+                let doc = &self.model.kits[index].parsed_tags[&captured.key];
+                captured.layout = doc.layout_stamp();
+                captured.content = doc.content_stamp();
             }
         }
         if let Some(run) = &mut self.search.find.selection_run {
@@ -819,15 +814,15 @@ impl Baboon {
     }
 
     /// Preserve captured identities across a known value-only history step.
-    fn preserve_replace_capture_after_history(&mut self, kit: KitId, key: &str, previous_layout: &str) {
+    fn preserve_replace_capture_after_history(&mut self, kit: KitId, key: &str, previous_layout: (u64, u64)) {
         let Some(index) = self.model.kit_index(kit) else { return; };
         let doc = &self.model.kits[index].parsed_tags[key];
         let Some(run) = self.search.find.replace_run.as_mut().filter(|run| run.kit == kit) else { return; };
-        let Some((_, _, layout, stamp)) = run.documents.iter_mut()
-            .find(|(path, id, layout, _)| path == key && *id == doc.id && layout == previous_layout)
+        let Some(captured) = run.documents.iter_mut()
+            .find(|captured| captured.key == key && captured.id == doc.id && captured.layout == previous_layout)
         else { return; };
-        *layout = format!("{:?}", doc.layout_stamp());
-        *stamp = format!("{:?}", doc.content_stamp());
+        captured.layout = doc.layout_stamp();
+        captured.content = doc.content_stamp();
         run.changed = true;
         // A recorded replacement edits values only. Its inverse has the same
         // field paths and row order, even if it restores a String ID or CE text.
@@ -880,9 +875,9 @@ impl Baboon {
             && self.search.find.replace_run.as_ref().is_some_and(|run|
                 run.kit == kit.id && Arc::ptr_eq(&run.matching_cells, &link.capture)
                 && run.selected_tag.as_ref().is_none_or(|key| kit.selected_key.as_ref() == Some(key))
-                && run.documents.iter().all(|(key, id, layout, stamp)| kit.parsed_tags.get(key).is_some_and(|doc|
-                    doc.id == *id && format!("{:?}", doc.layout_stamp()) == *layout
-                    && format!("{:?}", doc.content_stamp()) == *stamp)));
+                && run.documents.iter().all(|captured| kit.parsed_tags.get(&captured.key).is_some_and(|doc|
+                    doc.id == captured.id && doc.layout_stamp() == captured.layout
+                    && doc.content_stamp() == captured.content)));
         let mut restored = Vec::new();
         for ((kit, key, document), expected) in link.documents.iter().zip(&link.steps) {
             let Some(index) = self.model.kit_index(*kit).filter(|&index| {
@@ -926,7 +921,7 @@ impl Baboon {
             link.documents.iter().zip(&link.steps).zip(restored)
         {
             let doc = self.model.kits[index].parsed_tags.get_mut(key).unwrap();
-            let previous_layout = format!("{:?}", doc.layout_stamp());
+            let previous_layout = doc.layout_stamp();
             if redo {
                 doc.journal.redo(&doc.tag);
             } else {
@@ -943,7 +938,7 @@ impl Baboon {
                 doc.journal.stacks().1
             };
             steps.push(opposite.last().unwrap().id);
-            self.preserve_replace_capture_after_history(*kit, key, &previous_layout);
+            self.preserve_replace_capture_after_history(*kit, key, previous_layout);
             self.views[*kit].edit_buffers.forget_tag(key);
             if redo {
                 for draft in link.drafts.iter().filter(|draft| draft.tag_key == *key) {

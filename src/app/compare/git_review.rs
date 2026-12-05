@@ -90,22 +90,6 @@ pub(in crate::app) struct GitReviewState {
     pub(in crate::app) background: bool,
 }
 
-/// Where the kit's tags folder sits in its repository, as Git names it:
-/// `monaco/tags/` for a repository two folders up, empty when the tags
-/// folder is the repository's top.
-///
-/// Git works this out itself, so it holds however the kit's folder is
-/// spelled. Git prints the repository's top as the disk spells it (and
-/// through a substituted drive, as its real path), so comparing that with
-/// the kit's folder as typed in its settings, in other letter case or
-/// through another drive letter, matched nothing and the review looked
-/// empty.
-fn git_tags_prefix(source_root: &Path) -> Result<String, String> {
-    // Not trimmed: a folder name may end in a space.
-    git_text_untrimmed(source_root, &["rev-parse", "--show-prefix"])
-        .map(|text| text.trim_end_matches(['\r', '\n']).to_owned())
-}
-
 /// The part of a repository path below the kit's tags folder, or `None`
 /// for a file outside it. Letter case is ignored, as tag paths ignore it.
 fn path_in_tags_folder<'a>(git_path: &'a str, tags_prefix: &str) -> Option<&'a str> {
@@ -131,196 +115,11 @@ fn kit_file_path(source_root: &Path, tags_prefix: &str, git_path: &str) -> Optio
 /// The group a changed file is a tag of, by what the kit's game names its
 /// extension: `.shader` is a different group in Halo CE, Halo 2 and Halo 3.
 /// `None` for a file that isn't a tag of this game.
-fn tag_group_for_path(path: &str, groups: &GroupHierarchy) -> Option<u32> {
+pub(super) fn tag_group_for_path(path: &str, groups: &GroupHierarchy) -> Option<u32> {
     Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
         .and_then(|extension| groups.group_named(extension))
-}
-
-fn parse_name_status(text: &str, groups: &GroupHierarchy) -> Vec<GitReviewFile> {
-    text.lines()
-        .filter_map(|line| {
-            let mut fields = line.split('\t');
-            let status = fields.next()?.trim();
-            let first = fields.next()?;
-            let second = fields.next();
-            let path = second.unwrap_or(first);
-            let status = status.chars().next().unwrap_or('?');
-            let from = (status == 'R' && second.is_some()).then_some(first);
-            settled_move(status.to_string(), path, from, groups)
-        })
-        .collect()
-}
-
-/// A changed file as Git Review lists it, if it is a tag on either side. A
-/// move is only a move between two tags: one from a tag to another kind of
-/// file (`rifle.weapon` to `rifle.weapon.bak`) is the tag removed, and one
-/// the other way is a tag added.
-fn settled_move(status: String, path: &str, from: Option<&str>, groups: &GroupHierarchy) -> Option<GitReviewFile> {
-    let group = tag_group_for_path(path, groups);
-    let from_group = from.and_then(|from| tag_group_for_path(from, groups));
-    match (group, from, from_group) {
-        (Some(group_tag), Some(from), Some(_)) => Some(GitReviewFile {
-            status,
-            path: path.to_owned(),
-            group_tag,
-            from: Some(from.to_owned()),
-        }),
-        (Some(group_tag), Some(_), None) => Some(GitReviewFile {
-            status: "A".to_owned(),
-            path: path.to_owned(),
-            group_tag,
-            from: None,
-        }),
-        (Some(group_tag), None, _) => Some(GitReviewFile { status, path: path.to_owned(), group_tag, from: None }),
-        (None, Some(from), Some(group_tag)) => Some(GitReviewFile {
-            status: "D".to_owned(),
-            path: from.to_owned(),
-            group_tag,
-            from: None,
-        }),
-        (None, _, _) => None,
-    }
-}
-
-fn parse_local_status(text: &str, groups: &GroupHierarchy) -> Vec<GitReviewFile> {
-    text.lines()
-        .filter_map(|line| {
-            if line.len() < 4 {
-                return None;
-            }
-            let status = line[..2].trim();
-            let raw_path = line[3..].trim();
-            let (from, path) = match raw_path.rsplit_once(" -> ") {
-                Some((from, to)) => (Some(from.trim_matches('"')), to),
-                None => (None, raw_path),
-            };
-            let path = path.trim_matches('"');
-            let status = if status == "??" { "?" } else { status };
-            // A staged move goes through the same settling as a commit's: one
-            // to or from another kind of file is the tag removed or added.
-            let from = from.filter(|_| status.starts_with('R'));
-            settled_move(status.to_owned(), path, from, groups)
-        })
-        .collect()
-}
-
-/// The working copy's changes, with moves found as Git finds them in a
-/// commit: a removed file and a new one at least half alike. Git only pairs
-/// files it knows, and a new tag nobody has staged isn't one, so an
-/// unstaged move would list as removed and new. The new tags are marked
-/// "intent to add" in a throwaway copy of the staging area for the one
-/// question; the repository's own is never touched.
-fn local_status(repo: &Path, groups: &GroupHierarchy) -> Result<Vec<GitReviewFile>, String> {
-    let mut files = parse_local_status(
-        &git_text_untrimmed(repo, &["status", "--short", "--untracked-files=all"])?,
-        groups,
-    );
-    for (from, to) in local_moves(repo, &files) {
-        // Only a move between two tags: `files` lists tags alone, so a removed
-        // tag at `from` is the proof that the old side was one. Without it, a
-        // committed non-tag that looks like the new tag was taken as its past.
-        if !files.iter().any(|file| file.path == from && file.status.starts_with('D')) {
-            continue;
-        }
-        // New, whether untracked (`?`) or staged and edited since (`AM`).
-        let Some(moved) = files.iter_mut().find(|file| file.path == to && (file.status == "?" || file.status.starts_with('A'))) else {
-            continue;
-        };
-        moved.status = "R".to_owned();
-        moved.from = Some(from.clone());
-        files.retain(|file| !(file.path == from && file.status.starts_with('D')));
-    }
-    Ok(files)
-}
-
-/// Passed to Git for the throwaway index. With `core.splitIndex` on, Git
-/// writing the scratch index could write a new `sharedindex.*` file into the
-/// repository's own `.git`; with it off, the whole index goes into the file
-/// `GIT_INDEX_FILE` names and the repository stays untouched.
-const SCRATCH_NO_SPLIT_INDEX: [&str; 2] = ["-c", "core.splitIndex=false"];
-
-/// The throwaway index and its path list, deleted on drop so a failing or
-/// panicking step never leaves them in the temp folder.
-struct ScratchIndexFiles {
-    index: PathBuf,
-    list: PathBuf,
-}
-
-impl Drop for ScratchIndexFiles {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.index);
-        let _ = std::fs::remove_file(&self.list);
-    }
-}
-
-/// `(from, to)` for each unstaged move among `files`; none if Git can't say.
-fn local_moves(repo: &Path, files: &[GitReviewFile]) -> Vec<(String, String)> {
-    let removed = files.iter().any(|file| file.status.starts_with('D'));
-    // Staged new tags are already in the index; untracked ones are marked.
-    let staged = files.iter().any(|file| file.status.starts_with('A'));
-    let new: Vec<&str> = files
-        .iter()
-        .filter(|file| file.status == "?")
-        .map(|file| file.path.as_str())
-        .collect();
-    if !removed || (new.is_empty() && !staged) {
-        return Vec::new();
-    }
-    let Ok(index) = git_text(repo, &["rev-parse", "--git-path", "index"]) else {
-        return Vec::new();
-    };
-    // Unique per process by a counter, not only by the clock: two kits refreshing
-    // together could read the same stamp (Windows' clock ticks in 100 ns), and
-    // one would delete the other's index.
-    static SCRATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let serial = SCRATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_nanos());
-    let scratch = std::env::temp_dir()
-        .join(format!("baboon-git-review-{}-{serial}-{stamp}.index", std::process::id()));
-    // Both scratch files go when this returns, panics included.
-    let guard = ScratchIndexFiles { index: scratch.clone(), list: scratch.with_extension("paths") };
-    if std::fs::copy(repo.join(index), &scratch).is_err() {
-        return Vec::new();
-    }
-    // The paths go in a file, as a command line can't hold thousands.
-    let list = guard.list.clone();
-    let found = (|| {
-        if !new.is_empty() {
-            let mut paths = Vec::new();
-            for path in &new {
-                paths.extend_from_slice(path.as_bytes());
-                paths.push(0);
-            }
-            std::fs::write(&list, paths).map_err(|error| error.to_string())?;
-            let from_file = format!("--pathspec-from-file={}", list.display());
-            git_output_with_index(
-                repo,
-                &[SCRATCH_NO_SPLIT_INDEX[0], SCRATCH_NO_SPLIT_INDEX[1], "add", "--intent-to-add", &from_file, "--pathspec-file-nul"],
-                Some(&scratch),
-            )?;
-        }
-        git_output_with_index(
-            repo,
-            &[SCRATCH_NO_SPLIT_INDEX[0], SCRATCH_NO_SPLIT_INDEX[1], "diff", "--name-status", "-M", "HEAD"],
-            Some(&scratch),
-        )
-    })();
-    drop(guard);
-    let Ok(text) = found else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&text)
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split('\t');
-            fields.next()?.starts_with('R').then_some(())?;
-            Some((fields.next()?.to_owned(), fields.next()?.to_owned()))
-        })
-        .collect()
 }
 
 /// Keep only the kit's own tags: a repository may hold more than one kit's
@@ -448,28 +247,22 @@ impl GitReviewView {
             // Git for Windows prints the worktree root with `/` separators.
             // Keep Git's relative file paths untouched, but store the root in
             // native form for shell handoffs such as File Explorer.
-            let repo = PathBuf::from(native_git_display_path(&git_text(
-                source_root,
-                &["rev-parse", "--show-toplevel"],
-            )?));
+            let repo = Repo::discover(source_root)?;
             let tags_prefix = git_tags_prefix(source_root)?;
-            let branch = git_text(&repo, &["branch", "--show-current"])?;
+            let branch = repo.text(&["branch", "--show-current"])?;
             // A repository with no commits yet (just put under `git init`)
             // has no history to list, but its working copy still has local
             // changes; `log` itself refuses an unborn branch.
-            let log = if git_text(&repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
-                git_text(
-                    &repo,
-                    &["log", "-n", "100", "--format=%H%x09%h%x09%cs%x09%an%x09%s"],
-                )?
+            let commits = if repo.text(&["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok() {
+                repo.log(&["-n", "100"])?
             } else {
-                String::new()
+                Vec::new()
             };
             let groups = kit.groups();
             let mut files = local_status(&repo, &groups)?;
             retain_source_tags(&mut files, &tags_prefix, &groups);
             sort_files_by_full_path(&mut files);
-            Ok::<_, String>((repo, tags_prefix, branch, parse_commits(&log), files))
+            Ok::<_, String>((repo.into_root(), tags_prefix, branch, commits, files))
         })();
 
         match result {
@@ -530,14 +323,13 @@ impl GitReviewView {
     }
 
     fn select_revision(&mut self, kit: &GitReviewKit, selection: GitReviewSelection) {
-        let Some(repo) = self.repo_root.clone() else {
+        let Some(repo) = self.repo_root.clone().map(Repo::at) else {
             return;
         };
         let groups = kit.groups();
         let mut files = match &selection {
             GitReviewSelection::Local => local_status(&repo, &groups),
-            GitReviewSelection::Commit(hash) => git_text(
-                &repo,
+            GitReviewSelection::Commit(hash) => repo.text(
                 // A merge lists nothing without `-m`; against its first
                 // parent, as the comparison of a selected file is.
                 &[
@@ -596,7 +388,8 @@ impl GitReviewView {
     fn comparison(&self, kit: &GitReviewKit, path: &str) -> Result<TagDiffResults, String> {
         let repo = self
             .repo_root
-            .as_ref()
+            .clone()
+            .map(Repo::at)
             .ok_or_else(|| "No Git repository is loaded.".to_owned())?;
         let file = self
             .files
@@ -613,12 +406,10 @@ impl GitReviewView {
             .as_deref()
             .and_then(|from| tag_group_for_path(from, &kit.groups()))
             .unwrap_or(file.group_tag);
-        let load_revision = |revision: &str, path: &str, group: u32| -> Result<Option<TagFile>, String> {
-            let object = format!("{revision}:{path}");
-            if !git_succeeds(repo, &["cat-file", "-e", &object])? {
+        let parse_revision = |bytes: Option<Vec<u8>>, revision: &str, path: &str, group: u32| -> Result<Option<TagFile>, String> {
+            let Some(bytes) = bytes else {
                 return Ok(None);
-            }
-            let bytes = git_output(repo, &["show", &object])?;
+            };
             crate::core::source::read_tag_from_bytes(&bytes, game, Some(definitions_root), group)
                 .map(Some)
                 .map_err(|error| format!("Could not parse {path} at {revision}: {error}"))
@@ -635,18 +426,25 @@ impl GitReviewView {
                 .map_err(|error| format!("Could not parse working tag {path}: {error}"))
         };
         let (before, after) = match &self.selection {
-            GitReviewSelection::Local => (load_revision("HEAD", before_path, before_group)?, load_working()?),
+            GitReviewSelection::Local => (
+                parse_revision(repo.blob("HEAD", before_path)?, "HEAD", before_path, before_group)?,
+                load_working()?,
+            ),
             GitReviewSelection::Commit(hash) => {
-                let parent = git_text(repo, &["rev-list", "--parents", "-n", "1", hash])?
-                    .split_whitespace()
-                    .nth(1)
-                    .map(str::to_owned);
-                let before = parent
-                    .as_deref()
-                    .map(|parent| load_revision(parent, before_path, before_group))
-                    .transpose()?
-                    .flatten();
-                (before, load_revision(hash, path, file.group_tag)?)
+                // Both sides in one read: the parent's copy at the old path,
+                // the commit's at the new.
+                let parent = repo.parent(hash)?;
+                let mut objects = vec![(hash.as_str(), path)];
+                if let Some(parent) = parent.as_deref() {
+                    objects.push((parent, before_path));
+                }
+                let mut blobs = repo.blobs(&objects)?.into_iter();
+                let after = blobs.next().flatten();
+                let before = match parent.as_deref() {
+                    Some(parent) => parse_revision(blobs.next().flatten(), parent, before_path, before_group)?,
+                    None => None,
+                };
+                (before, parse_revision(after, hash, path, file.group_tag)?)
             }
         };
         let mut tree = crate::app::compare::tag_compare::comparison_tree_with_missing(
@@ -879,7 +677,7 @@ impl Baboon {
         let mut key = file_entry_key(&absolute);
         if self.model.kits[kit].entry_for_key(&key).is_none() {
             let new_entry = self.model.kits[kit].source.as_ref().and_then(|source| {
-                let TagSource::LooseFolder { root, .. } = &source.source else {
+                let Some(root) = source.source.loose_root() else {
                     return None;
                 };
                 loose_file_entry(root, &absolute, &source.names)
@@ -1782,7 +1580,7 @@ R100	tags/c.weapon	tags/d.weapon
         };
         let files = [file("D", "vehicles/warthog.model"), file("?", "vehicles/hog.model")];
 
-        let moves = local_moves(&fixture.root, &files);
+        let moves = local_moves(&Repo::at(fixture.root.clone()), &files);
 
         assert_eq!(moves, [("vehicles/warthog.model".to_owned(), "vehicles/hog.model".to_owned())]);
         assert_eq!(shared_indexes(), shared_before, "no shared index written into the repository");

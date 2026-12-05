@@ -47,14 +47,8 @@ fn owning_model_key(entries: &[TagEntry], clicked: &TagEntry) -> Option<String> 
 /// A display path lowercased and stripped of its group extension — the shape
 /// two tags' paths compare in.
 fn normalized_tag_stem(display_path: &str) -> String {
-    let normalized = display_path.to_ascii_lowercase();
-    match normalized.rsplit_once('.') {
-        // Only a dot in the leaf is an extension; a dot in a folder name is not.
-        Some((stem, extension)) if !extension.contains(tag_path::SEPARATOR) && !stem.is_empty() => {
-            stem.to_owned()
-        }
-        _ => normalized,
-    }
+    // Only a dot in the leaf is an extension; a dot in a folder name is not.
+    tag_path::without_extension(&display_path.to_ascii_lowercase()).to_owned()
 }
 
 /// Rasterize preview geometry into a `max_edge`-square RGBA thumbnail.

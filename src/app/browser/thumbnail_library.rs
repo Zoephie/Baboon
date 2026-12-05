@@ -1329,9 +1329,7 @@ mod tests {
             display_path: display_path.to_owned(),
             group_tag: u32::from_be_bytes(group),
             // Named as a scan names it: by its game, which is its extension.
-            group_name: display_path
-                .rsplit_once('.')
-                .map(|(_, name)| name.to_owned()),
+            group_name: tag_path::split_extension(display_path).map(|(_, name)| name.to_owned()),
             location: TagEntryLocation::LooseFile(tag_path::to_relative(display_path)),
         }
     }
@@ -1570,7 +1568,7 @@ mod tests {
             key: path.into(),
             display_path: path.into(),
             group_tag: u32::from_be_bytes(group),
-            group_name: path.rsplit_once('.').map(|(_, name)| name.to_owned()),
+            group_name: tag_path::split_extension(path).map(|(_, name)| name.to_owned()),
             location: TagEntryLocation::LooseFile(tag_path::to_relative(path)),
         }
     }

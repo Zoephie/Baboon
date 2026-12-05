@@ -930,8 +930,8 @@ pub(super) fn display_path_with_friendly_extension(
 ) -> String {
     let display = path_to_display(path);
     let extension = friendly_extension(group_tag, names);
-    match leaf_extension_dot(&display) {
-        Some(dot) => format!("{}.{extension}", &display[..dot]),
+    match tag_path::split_extension(&display) {
+        Some((stem, _)) => format!("{stem}.{extension}"),
         None => format!("{display}.{extension}"),
     }
 }
@@ -951,20 +951,12 @@ pub(super) fn display_str_with_friendly_extension(
     names: &TagNameIndex,
 ) -> String {
     let extension = friendly_extension(group_tag, names);
-    if let Some(dot) = leaf_extension_dot(display)
-        && suffix_names_group(&display[dot + 1..], group_tag, names)
+    if let Some((stem, suffix)) = tag_path::split_extension(display)
+        && suffix_names_group(suffix, group_tag, names)
     {
-        return format!("{}.{extension}", &display[..dot]);
+        return format!("{stem}.{extension}");
     }
     format!("{display}.{extension}")
-}
-
-/// Where the last dot of the final path component is, when it is not the
-/// first character of the path.
-fn leaf_extension_dot(display: &str) -> Option<usize> {
-    let leaf_start = display.rfind(tag_path::SEPARATOR).map_or(0, |separator| separator + 1);
-    let dot = leaf_start + display[leaf_start..].rfind('.')?;
-    (dot > 0).then_some(dot)
 }
 
 /// Whether `suffix` is one of the names this group goes by: its friendly

@@ -166,8 +166,8 @@ impl Baboon {
         // container tags carry no dependency-list stream, so every tag has to be
         // parsed — for Campaign Evolved that is ~12k tags and several GB of
         // reads, too much to run behind every mount.
-        let is_loose = matches!(source.source, TagSource::LooseFolder { .. });
-        if !is_loose && !matches!(source.source, TagSource::IoStoreContainerSet { .. }) {
+        let is_loose = source.source.is_loose_folder();
+        if !is_loose && !source.source.is_container_set() {
             return;
         }
         if source.reverse_dependencies.is_some() && !force {
@@ -725,7 +725,7 @@ impl Model {
             .source
             .as_ref()
             .ok_or_else(|| "no tag source is loaded".to_owned())?;
-        if !matches!(source.source, TagSource::LooseFolder { .. }) {
+        if !source.source.is_loose_folder() {
             return Err("load a loose editing-kit tags folder first".to_owned());
         }
         if source.all_entries.is_empty() {
@@ -951,10 +951,7 @@ mod tests {
     }
 
     fn new_container_entry(display_path: &str, group_tag: u32, group_name: &str) -> TagEntry {
-        let logical = display_path
-            .rsplit_once('.')
-            .map(|(stem, _)| stem)
-            .unwrap_or(display_path);
+        let logical = crate::core::tag_path::without_extension(display_path);
         let package = new_container_package(logical, group_name);
         TagEntry {
             key: new_tag_entry_key(&package),
