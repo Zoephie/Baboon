@@ -1143,8 +1143,6 @@ pub(crate) mod watch;
 
 pub(crate) use editing_kit::*;
 #[cfg(test)]
-use editing_kit::{detect_ek_game, detect_ek_root_with_aliases};
-#[cfg(test)]
 use index::open_index_db;
 pub(crate) use index::*;
 pub use loading::*;
