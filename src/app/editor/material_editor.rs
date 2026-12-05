@@ -605,7 +605,12 @@ fn draw_material_body(
     };
     let Some(document) = kit.parsed_tags.get(&key) else {
         // Not open yet, or dropped (its edits discarded): open it again.
-        if !kit.loading_tags.contains(&key) || !kit.held_documents.contains_key(&key) {
+        // Held and not loading with no document is a load that ended without
+        // one (failed, or dropped): ask again once per change of the kit's
+        // tags, not every frame, as a failed lookup does.
+        let held = kit.held_documents.contains_key(&key);
+        let loading = kit.loading_tags.contains(&key);
+        if !held || (!loading && load_retry_due(ui.ctx(), &model.key, &key, kit.generation)) {
             hold();
         }
         ui.label(RichText::new("Loading the shader…").color(subtle_dark()));
@@ -660,6 +665,18 @@ fn lookup_generation_moved(ctx: &egui::Context, preview: &str, material: &Materi
     }
     ctx.data_mut(|data| data.insert_temp(id, generation));
     Some(seen.is_none())
+}
+
+/// Whether a held shader document that is neither open nor loading should be
+/// asked for again: once for each `generation` of the kit's tags, so a load
+/// that fails is not sent again every frame.
+fn load_retry_due(ctx: &egui::Context, preview: &str, key: &str, generation: u64) -> bool {
+    let id = egui::Id::unique(("material_shader_load_retry", preview, key));
+    let due = ctx.data(|data| data.get_temp::<u64>(id)) != Some(generation);
+    if due {
+        ctx.data_mut(|data| data.insert_temp(id, generation));
+    }
+    due
 }
 
 /// Once the preview has loaded again after a shader switch, show the
@@ -1017,6 +1034,18 @@ mod tests {
         assert_eq!(lookup_generation_moved(&ctx, "model", &material, 4), Some(false));
         assert_eq!(lookup_generation_moved(&ctx, "model", &material, 4), None);
         assert_eq!(lookup_generation_moved(&ctx, "other model", &material, 4), Some(true));
+    }
+
+    /// A held shader whose load ended without a document is asked for again
+    /// once per kit generation, not on every frame.
+    #[test]
+    fn a_failed_shader_load_retries_once_per_kit_generation() {
+        let ctx = egui::Context::default();
+        assert!(load_retry_due(&ctx, "model", "file:a.shader", 3));
+        assert!(!load_retry_due(&ctx, "model", "file:a.shader", 3));
+        assert!(load_retry_due(&ctx, "model", "file:b.shader", 3));
+        assert!(load_retry_due(&ctx, "model", "file:a.shader", 4));
+        assert!(!load_retry_due(&ctx, "model", "file:a.shader", 4));
     }
 
     #[test]
