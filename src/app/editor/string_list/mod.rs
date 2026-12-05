@@ -115,34 +115,16 @@ struct GroupRename {
     pending_merge: Option<String>,
 }
 
-/// What a string list's caches were built from, as the editor passes it: the
-/// document and its edit revision, the kit's generation and the render-method
-/// epoch. Any of them moving means the tag, or what it is read against, may
-/// have changed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RevisionKey {
-    document: u64,
-    edit: u64,
-    kit_generation: u64,
-    render_method_epoch: u64,
-}
-
-impl From<(u64, u64, u64, u64)> for RevisionKey {
-    fn from((document, edit, kit_generation, render_method_epoch): (u64, u64, u64, u64)) -> Self {
-        Self { document, edit, kit_generation, render_method_epoch }
-    }
-}
-
 #[derive(Clone)]
 struct GroupMenuTarget {
     prefix: String,
     indices: BTreeSet<usize>,
     below: usize,
-    revision: RevisionKey,
+    revision: DrawRevision,
 }
 
 struct TableLayout {
-    revision: RevisionKey,
+    revision: DrawRevision,
     visible: Arc<Vec<usize>>,
     grouped: bool,
     collect_ungrouped: bool,
@@ -175,7 +157,7 @@ fn table_layout(cache: &ListCache, view: &mut StringListView, editable: bool) ->
 
 #[derive(Clone, PartialEq)]
 struct WrapLayout {
-    revision: RevisionKey,
+    revision: DrawRevision,
     language: usize,
     widths: Vec<f32>,
     font: egui::FontId,
@@ -323,7 +305,7 @@ impl CompletionView {
 
 /// The tag's strings, read once per change to the tag.
 struct ListCache {
-    revision: RevisionKey,
+    revision: DrawRevision,
     list: Arc<StringList>,
     /// Find's matching cells while Filter Results is enabled.
     filter_key: Option<Arc<FindMatchingCells>>,
@@ -336,12 +318,11 @@ struct ListCache {
 pub(super) fn draw_string_list_tag(
     ui: &mut Ui,
     tag: &TagFile,
-    document_revision: (u64, u64, u64, u64),
+    document_revision: DrawRevision,
     game: Option<GameId>,
     expert_mode: bool,
     edit: &mut FieldEditContext<'_>,
 ) -> bool {
-    let document_revision = RevisionKey::from(document_revision);
     let view_id = edit.widget_id("string list view");
     let mut view: StringListView = ui.data_mut(|data| data.get_temp(view_id)).unwrap_or_default();
     if view.document != Some(document_revision.document) {
@@ -429,7 +410,7 @@ fn cached_list(
     ui: &Ui,
     edit: &FieldEditContext<'_>,
     tag: &TagFile,
-    revision: RevisionKey,
+    revision: DrawRevision,
     view: &mut StringListView,
 ) -> Option<Arc<ListCache>> {
     let cache_id = edit.widget_id("string list cache");

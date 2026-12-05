@@ -1018,7 +1018,7 @@ mod tests {
                     draw_material_tag(
                         ui,
                         &doc.tag,
-                        (*revision, 0, 0, 0),
+                        DrawRevision { document: *revision, ..DrawRevision::default() },
                         entry,
                         names,
                         Some(source),

@@ -58,12 +58,24 @@ use crate::app::export::sound_extract::{
     ExtractItem, ExtractRequest, ExtractSource, reimport_base_dir_lang, sanitize_component,
 };
 
+/// What a tag's drawing caches were built from, as the editor passes it: the
+/// document and its edit revision, the kit's generation and the render-method
+/// epoch. Any of them moving means the tag, or what it is read against, may
+/// have changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) struct DrawRevision {
+    /// The open document's id.
+    pub(in crate::app) document: u64,
+    /// Its dirty revision.
+    pub(in crate::app) edit: u64,
+    pub(in crate::app) kit_generation: u64,
+    pub(in crate::app) render_method_epoch: u64,
+}
+
 pub(super) fn draw_tag(
     ui: &mut Ui,
     tag: &TagFile,
-    // `(document id, dirty revision, kit generation, render-method epoch)`:
-    // changes whenever `tag` or what it is read against may have.
-    document_revision: (u64, u64, u64, u64),
+    document_revision: DrawRevision,
     entry: &TagEntry,
     names: &TagNameIndex,
     source: Option<&TagSource>,
@@ -304,7 +316,7 @@ fn view_tab_button_optional_icon(
 fn draw_tag_fields_scroll(
     ui: &mut Ui,
     tag: &TagFile,
-    document_revision: (u64, u64, u64, u64),
+    document_revision: DrawRevision,
     entry: &TagEntry,
     names: &TagNameIndex,
     source: Option<&TagSource>,
@@ -536,7 +548,7 @@ mod responsive_page_tests {
                             draw_tag_fields_scroll(
                                 ui,
                                 &tag,
-                                (0, 0, 0, 0),
+                                DrawRevision::default(),
                                 entry,
                                 &TagNameIndex::default(),
                                 None,
@@ -615,7 +627,7 @@ mod responsive_page_tests {
                 }, |ui| {
                     fields::with_test_edit_context(|edit| {
                         edit.game = GameId::from_id("halo2_mcc");
-                        draw_tag_fields_scroll(ui, &tag, (0, 0, 0, 0), &entry,
+                        draw_tag_fields_scroll(ui, &tag, DrawRevision::default(), &entry,
                             &TagNameIndex::default(), None, &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(),
                             &mut H2TemplateCache::default(), &mut None, &mut None, false, edit, false, true, true);
                     });
@@ -653,7 +665,7 @@ mod responsive_page_tests {
                 }, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         fields::with_test_edit_context(|edit| {
-                            draw_tag_fields_scroll(ui, &tag, (0, 0, 0, 0), &entry,
+                            draw_tag_fields_scroll(ui, &tag, DrawRevision::default(), &entry,
                                 &TagNameIndex::default(), None, &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(),
                                 &mut H2TemplateCache::default(), &mut None, &mut None, false, edit, false, false, true);
                         });

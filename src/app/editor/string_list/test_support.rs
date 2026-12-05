@@ -101,7 +101,7 @@ impl Panel {
         let mut selected = BTreeSet::new();
         let mut row_request = None;
         let document_revision=self.document_revision;
-        let revision=(document_revision,self.content_revision,self.kit_generation,self.render_method_epoch);
+        let revision=DrawRevision{document:document_revision,edit:self.content_revision,kit_generation:self.kit_generation,render_method_epoch:self.render_method_epoch};
         let scope=self.scope;
         let (tag, sinks, editable, checkboxes, wrap_text) = (&self.tag, &mut self.sinks, self.editable, &mut self.checkboxes, &mut self.wrap_text);
         let find_marks = &self.find_marks;

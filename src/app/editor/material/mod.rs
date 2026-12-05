@@ -16,7 +16,7 @@ thread_local! {
 pub(in crate::app) fn draw_material_tag(
     ui: &mut Ui,
     tag: &TagFile,
-    document_revision: (u64, u64, u64, u64),
+    document_revision: DrawRevision,
     entry: &TagEntry,
     names: &TagNameIndex,
     source: Option<&TagSource>,
@@ -43,11 +43,11 @@ pub(in crate::app) fn draw_material_tag(
                 // definition and options into rows. A failed build is kept
                 // too, so a definition that does not load is not retried
                 // every frame.
-                let memo = egui::Id::unique(("shader_editor_model", document_revision.0));
+                let memo = egui::Id::unique(("shader_editor_model", document_revision.document));
                 // A failed build keeps the reason with it, read once, for the
                 // fallback's note.
                 let cached = ui.ctx().data(|data| {
-                    data.get_temp::<((u64, u64, u64, u64), Option<Arc<ShaderEditorModel>>, Option<Arc<str>>)>(memo)
+                    data.get_temp::<(DrawRevision, Option<Arc<ShaderEditorModel>>, Option<Arc<str>>)>(memo)
                 });
                 let (model, failure) = match cached {
                     Some((revision, model, failure)) if revision == document_revision => (model, failure),
@@ -516,7 +516,7 @@ mod tests {
 
         let ctx = egui::Context::default();
         ctx.set_fonts(crate::app::foundation_fonts());
-        let mut draw = |revision: (u64, u64, u64, u64)| {
+        let mut draw = |revision: DrawRevision| {
             let _ = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     crate::app::editor::fields::with_test_edit_context(
@@ -544,11 +544,11 @@ mod tests {
         };
         SHADER_MODELS_BUILT.with(|built| built.set(0));
         for _ in 0..3 {
-            draw((7, 1, 0, 0));
+            draw(DrawRevision { document: 7, edit: 1, ..DrawRevision::default() });
         }
         assert_eq!(SHADER_MODELS_BUILT.with(std::cell::Cell::get), 1);
         let memo = ctx.data(|data| {
-            data.get_temp::<((u64, u64, u64, u64), Option<Arc<ShaderEditorModel>>, Option<Arc<str>>)>(egui::Id::unique((
+            data.get_temp::<(DrawRevision, Option<Arc<ShaderEditorModel>>, Option<Arc<str>>)>(egui::Id::unique((
                 "shader_editor_model",
                 7u64,
             )))
@@ -557,13 +557,13 @@ mod tests {
             memo.is_some_and(|(_, model, _)| model.is_some()),
             "the grid was drawn"
         );
-        draw((7, 2, 0, 0));
+        draw(DrawRevision { document: 7, edit: 2, ..DrawRevision::default() });
         assert_eq!(
             SHADER_MODELS_BUILT.with(std::cell::Cell::get),
             2,
             "an edit rebuilds it"
         );
-        draw((7, 2, 0, 1));
+        draw(DrawRevision { document: 7, edit: 2, kit_generation: 0, render_method_epoch: 1 });
         assert_eq!(
             SHADER_MODELS_BUILT.with(std::cell::Cell::get),
             3,

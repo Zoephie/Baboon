@@ -667,12 +667,12 @@ pub(in crate::app) fn draw_tag_body(
             .fold(0u64, |sum, open| {
                 sum.wrapping_add(open.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ open.dirty.revision())
             });
-        let document_revision = (
-            doc.id,
-            doc.dirty.revision(),
-            kit.generation,
-            view.caches.render_method_epoch.wrapping_add(open_render_methods),
-        );
+        let document_revision = DrawRevision {
+            document: doc.id,
+            edit: doc.dirty.revision(),
+            kit_generation: kit.generation,
+            render_method_epoch: view.caches.render_method_epoch.wrapping_add(open_render_methods),
+        };
         // The Material Editor draws a shader in the Model Preview's sidebar,
         // always Simplified, and leaves the shader pages' choice alone.
         let own_pane = live_preview.is_none();

@@ -14,7 +14,7 @@ fn a_find_range_inside_a_character_selects_nothing_rather_than_panicking() {
 #[test]
 fn a_wrapped_list_relays_only_the_strings_an_edit_changed() {
     let layout = |revision: u64, width: f32| WrapLayout {
-        revision: RevisionKey::from((1, revision, 0, 0)),
+        revision: DrawRevision { document: 1, edit: revision, ..DrawRevision::default() },
         language: 0,
         widths: vec![40.0, width],
         font: egui::FontId::monospace(12.0),
