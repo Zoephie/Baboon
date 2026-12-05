@@ -321,39 +321,31 @@ impl Inventory {
         mut decide: impl FnMut(Conflict) -> Result<Choice, String>,
         cancelled: &impl Fn() -> bool,
     ) -> Result<Plan, String> {
-        let mut plan = Plan {
-            files: Vec::new(),
-            directories: Vec::new(),
-            source_directories: Vec::new(),
-            new_directories: HashSet::new(),
+        let mut planning = Planning {
+            plan: Plan {
+                files: Vec::new(),
+                directories: Vec::new(),
+                source_directories: Vec::new(),
+                new_directories: HashSet::new(),
+            },
+            reserved: HashSet::new(),
+            // Planning writes nothing, so one listing per folder serves it all.
+            listings: FolderListings::default(),
         };
-        let mut reserved = HashSet::new();
-        // Planning writes nothing, so one listing per folder serves it all.
-        let mut listings = FolderListings::default();
         for (source, destination) in &self.roots {
-            self.plan_item(
-                source,
-                destination,
-                &mut plan,
-                &mut reserved,
-                &mut listings,
-                &mut decide,
-                cancelled,
-            )?;
+            self.plan_item(source, destination, &mut planning, &mut decide, cancelled)?;
         }
-        Ok(plan)
+        Ok(planning.plan)
     }
-    #[allow(clippy::too_many_arguments)]
     fn plan_item(
         &self,
         source: &Path,
         requested: &Path,
-        plan: &mut Plan,
-        reserved: &mut HashSet<String>,
-        listings: &mut FolderListings,
+        planning: &mut Planning,
         decide: &mut impl FnMut(Conflict) -> Result<Choice, String>,
         cancelled: &impl Fn() -> bool,
     ) -> Result<(), String> {
+        let Planning { plan, reserved, listings } = &mut *planning;
         if cancelled() {
             return Err("Folder operation cancelled; no files changed".into());
         }
@@ -424,9 +416,7 @@ impl Inventory {
                     self.plan_item(
                         child,
                         &target.join(child.file_name().unwrap()),
-                        plan,
-                        reserved,
-                        listings,
+                        planning,
                         decide,
                         cancelled,
                     )?;
@@ -441,6 +431,14 @@ impl Inventory {
         }
         Ok(())
     }
+}
+
+/// A plan as it is built: what it holds so far, every target name it has
+/// reserved, and the destination listings read along the way.
+struct Planning {
+    plan: Plan,
+    reserved: HashSet<String>,
+    listings: FolderListings,
 }
 
 use crate::core::tag_key::path_identity as path_key;
