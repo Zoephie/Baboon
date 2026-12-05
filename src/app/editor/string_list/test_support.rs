@@ -216,7 +216,7 @@ pub(super) fn text(text: &str) -> egui::Event {
 }
 
 pub(super) fn set_display(panel: &Panel, grouped: bool, sort: StringSort, descending: bool, expanded: &[&str]) {
-    let id = egui::Id::unique(("field_edit", "test", "strings.multilingual_unicode_string_list", "string list view"));
+    let id = string_list_view_id("test", "strings.multilingual_unicode_string_list");
     let mut view = panel.ctx.data(|data| data.get_temp::<StringListView>(id)).unwrap();
     view.grouped = Some(grouped); view.sort = sort; view.descending = descending;
     view.expanded = expanded.iter().map(|prefix| (*prefix).to_owned()).collect();
