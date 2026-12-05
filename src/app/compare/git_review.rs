@@ -613,13 +613,13 @@ impl Baboon {
         kit: KitId,
         request: u64,
         view: Result<GitReviewView, String>,
-    ) -> bool {
+    ) {
         let Some(kit_index) = self.model.kit_index(kit) else {
-            return false;
+            return;
         };
         let state = &mut self.views[self.model.kits[kit_index].id].git_review;
         if state.request != request {
-            return false;
+            return;
         }
         state.loading = false;
         state.background = false;
@@ -627,7 +627,6 @@ impl Baboon {
             Ok(view) => state.apply(view),
             Err(error) => state.error = Some(error),
         }
-        false
     }
 
     /// The kit's files or repository may have changed: an open Git Review
@@ -1270,7 +1269,7 @@ R100	tags/c.weapon	tags/d.weapon
         let second = app.views[id].git_review.request;
         assert_ne!(first, second);
         // The first job's result is not taken for the second's.
-        assert!(!app.handle_git_review_updated(id, first, Err("old source".to_owned())));
+        app.handle_git_review_updated(id, first, Err("old source".to_owned()));
         assert_eq!(app.views[id].git_review.error, None);
     }
 

@@ -271,16 +271,16 @@ impl Baboon {
         kit: KitId,
         checks: Vec<OpenTagCheck>,
         ctx: &egui::Context,
-    ) -> bool {
+    ) {
         let Some(index) = self.model.resolve_kit(kit) else {
-            return true;
+            return;
         };
         // A move that started while the check ran: a file it already moved
         // is not missing, and its tab is about to follow it. The check runs
         // again once it ends.
         if self.tag_ops.folder_refactor.is_some() {
             self.model.kits[index].disk.check_due = true;
-            return false;
+            return;
         }
         for OpenTagCheck { key, checked, result } in checks {
             let kit = &mut self.model.kits[index];
@@ -322,7 +322,6 @@ impl Baboon {
                 }
             }
         }
-        false
     }
 
     /// Carry out the answer to a tag's changed-on-disk banner.

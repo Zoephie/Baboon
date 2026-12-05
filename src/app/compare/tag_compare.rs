@@ -340,22 +340,22 @@ impl Baboon {
         &mut self,
         request: u64,
         update: Result<TagCompareGitUpdate, String>,
-    ) -> bool {
+    ) {
         let Some(state) = self.dialogs.get_mut::<TagDiffState>() else {
-            return false;
+            return;
         };
         if state.git_history.pending == Some(request) {
             state.git_history.pending = None;
         } else if state.git_pending == Some(request) {
             state.git_pending = None;
         } else {
-            return false;
+            return;
         }
         let update = match update {
             Ok(update) => update,
             Err(error) => {
                 state.error = Some(error);
-                return false;
+                return;
             }
         };
         match update {
@@ -403,7 +403,6 @@ impl Baboon {
                 Err(error) => state.error = Some(error),
             },
         }
-        false
     }
 }
 
