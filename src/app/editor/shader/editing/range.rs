@@ -255,17 +255,8 @@ pub(in crate::app::editor::shader) fn shader_range_control(row: &ShaderGridRow) 
         _ => return None,
     };
     let hex = if matches!(row_edit.kind, ShaderRowEditKind::CreateFunctionColor { .. }) {
-        let values: Vec<f32> = row_edit
-            .current
-            .split(',')
-            .map(str::trim)
-            .map(str::parse)
-            .collect::<Result<_, _>>()
-            .ok()?;
-        let [r, g, b, a] = values.as_slice() else {
-            return None;
-        };
-        constant_color_function_hex(*r, *g, *b, *a)
+        let [r, g, b, a] = crate::core::color::parse_rgba_text(&row_edit.current).ok()?;
+        constant_color_function_hex(r, g, b, a)
     } else {
         constant_function_hex(row_edit.current.parse::<f32>().ok()?)
     };

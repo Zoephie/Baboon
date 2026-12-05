@@ -584,17 +584,7 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
         // Constant color animated parameter: clickable swatch and color popup.
         ShaderRowEditKind::FunctionColor { .. } => {
             let swatch_rect = rect;
-            // Parse current "r,g,b,a" into a color.
-            let parts: Vec<f32> = row_edit
-                .current
-                .split(',')
-                .filter_map(|s| s.trim().parse::<f32>().ok())
-                .collect();
-            let (r, g, b, a) = if parts.len() == 4 {
-                (parts[0], parts[1], parts[2], parts[3])
-            } else {
-                (1.0, 1.0, 1.0, 1.0)
-            };
+            let [r, g, b, a] = crate::core::color::parse_rgba_text(&row_edit.current).unwrap_or([1.0; 4]);
             let color32 = Color32::from_rgba_unmultiplied(
                 float_channel_to_u8(r),
                 float_channel_to_u8(g),
@@ -624,16 +614,7 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
         }
 
         ShaderRowEditKind::ColorField { argb } => {
-            let parts: Vec<f32> = row_edit
-                .current
-                .split(',')
-                .filter_map(|s| s.trim().parse::<f32>().ok())
-                .collect();
-            let (r, g, b, a) = if parts.len() == 4 {
-                (parts[0], parts[1], parts[2], parts[3])
-            } else {
-                (1.0, 1.0, 1.0, 1.0)
-            };
+            let [r, g, b, a] = crate::core::color::parse_rgba_text(&row_edit.current).unwrap_or([1.0; 4]);
             let color32 = Color32::from_rgba_unmultiplied(
                 float_channel_to_u8(r),
                 float_channel_to_u8(g),
@@ -659,16 +640,7 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
         }
 
         ShaderRowEditKind::CreateFunctionColor { target } => {
-            let parts: Vec<f32> = row_edit
-                .current
-                .split(',')
-                .filter_map(|s| s.trim().parse::<f32>().ok())
-                .collect();
-            let (r, g, b, a) = if parts.len() == 4 {
-                (parts[0], parts[1], parts[2], parts[3])
-            } else {
-                (1.0, 1.0, 1.0, 1.0)
-            };
+            let [r, g, b, a] = crate::core::color::parse_rgba_text(&row_edit.current).unwrap_or([1.0; 4]);
             let color32 = Color32::from_rgba_unmultiplied(
                 float_channel_to_u8(r),
                 float_channel_to_u8(g),
@@ -736,16 +708,7 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
             block_path,
             legacy_data,
         } => {
-            let parts: Vec<f32> = row_edit
-                .current
-                .split(',')
-                .filter_map(|s| s.trim().parse::<f32>().ok())
-                .collect();
-            let (r, g, b, a) = if parts.len() == 4 {
-                (parts[0], parts[1], parts[2], parts[3])
-            } else {
-                (1.0, 1.0, 1.0, 1.0)
-            };
+            let [r, g, b, a] = crate::core::color::parse_rgba_text(&row_edit.current).unwrap_or([1.0; 4]);
             let color32 = Color32::from_rgba_unmultiplied(
                 float_channel_to_u8(r),
                 float_channel_to_u8(g),
@@ -781,16 +744,7 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
         }
 
         ShaderRowEditKind::H2CreateFunctionColor { create_op } => {
-            let parts: Vec<f32> = row_edit
-                .current
-                .split(',')
-                .filter_map(|s| s.trim().parse::<f32>().ok())
-                .collect();
-            let (r, g, b, a) = if parts.len() == 4 {
-                (parts[0], parts[1], parts[2], parts[3])
-            } else {
-                (1.0, 1.0, 1.0, 1.0)
-            };
+            let [r, g, b, a] = crate::core::color::parse_rgba_text(&row_edit.current).unwrap_or([1.0; 4]);
             let color32 = Color32::from_rgba_unmultiplied(
                 float_channel_to_u8(r),
                 float_channel_to_u8(g),
@@ -986,16 +940,7 @@ pub(super) fn draw_shader_editable_value_with_color_preview(
             parameter_type_index,
             field,
         } => {
-            let parts: Vec<f32> = row_edit
-                .current
-                .split(',')
-                .filter_map(|s| s.trim().parse::<f32>().ok())
-                .collect();
-            let (r, g, b, a) = if parts.len() == 4 {
-                (parts[0], parts[1], parts[2], parts[3])
-            } else {
-                (0.0, 0.0, 0.0, 1.0)
-            };
+            let [r, g, b, a] = crate::core::color::parse_rgba_text(&row_edit.current).unwrap_or([0.0, 0.0, 0.0, 1.0]);
             let color32 = Color32::from_rgba_unmultiplied(
                 float_channel_to_u8(r),
                 float_channel_to_u8(g),
