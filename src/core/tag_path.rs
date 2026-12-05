@@ -76,13 +76,21 @@ pub(crate) fn stays_inside(path: &str) -> bool {
 
 /// Whether Windows can create a file or folder named `segment`.
 fn segment_is_portable(segment: &str) -> bool {
+    // `:` and `/` are refused before this, with the other path rules, and
+    // `\` separates segments, so none of them reaches here.
     if segment.ends_with(['.', ' '])
-        || segment.contains(['<', '>', '"', '|', '?', '*'])
-        || segment.chars().any(char::is_control)
+        || segment.chars().any(|c| c.is_control() || is_windows_invalid_file_char(c))
     {
         return false;
     }
     !is_windows_device_name(segment)
+}
+
+/// Whether Windows refuses `c` anywhere in a file name: the path separators,
+/// the drive colon and the wildcard and redirection characters. Control
+/// characters are refused too, and callers that care check them apart.
+pub(crate) fn is_windows_invalid_file_char(c: char) -> bool {
+    matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
 }
 
 /// Whether Windows reserves `name` for a device (`CON`, `NUL`, `COM1`, ...,

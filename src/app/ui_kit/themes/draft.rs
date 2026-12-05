@@ -332,7 +332,7 @@ impl ThemeDraft {
         }
         // On Windows `con.json` is the console, not a file: the write would
         // succeed and leave no theme behind.
-        if crate::app::kits::is_windows_reserved_name(&id) {
+        if blam_tags::paths::is_windows_reserved_name(&id) {
             return Err(format!("{} is a name Windows keeps for a device", id.to_uppercase()));
         }
         if id.chars().count() > MAX_THEME_ID_CHARS {

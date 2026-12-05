@@ -196,7 +196,7 @@ fn hsc_file_name(name: &str, index: usize) -> String {
     let mut stem: String = name
         .trim()
         .chars()
-        .map(|c| if crate::app::kits::is_windows_invalid_file_char(c) { '_' } else { c })
+        .map(|c| if crate::core::tag_path::is_windows_invalid_file_char(c) { '_' } else { c })
         .collect();
     if stem.is_empty() {
         stem = format!("source_{index}");

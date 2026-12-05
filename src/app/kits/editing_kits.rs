@@ -818,22 +818,11 @@ pub(in crate::app) fn safe_custom_icon_relative_path(path: &Path) -> bool {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
 }
 
-/// Whether Windows reserves `name` for a device: the engine's one copy of
-/// the rule.
-pub(in crate::app) use blam_tags::paths::is_windows_reserved_name;
-
-/// Whether Windows refuses `c` anywhere in a file name: the path separators,
-/// the drive colon and the wildcard and redirection characters. Control
-/// characters are refused too, and callers that care check them apart.
-pub(in crate::app) fn is_windows_invalid_file_char(c: char) -> bool {
-    matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-}
-
 pub(in crate::app) fn sanitise_project_name(name: &str) -> String {
     let mut output = String::new();
     let mut previous_separator = false;
     for ch in name.trim().chars() {
-        let invalid = ch.is_control() || is_windows_invalid_file_char(ch);
+        let invalid = ch.is_control() || crate::core::tag_path::is_windows_invalid_file_char(ch);
         let mapped = if invalid || ch.is_whitespace() {
             '-'
         } else {
@@ -853,7 +842,7 @@ pub(in crate::app) fn sanitise_project_name(name: &str) -> String {
         }
     }
     let output = output.trim_matches([' ', '.', '-']).to_owned();
-    if output.is_empty() || is_windows_reserved_name(&output) {
+    if output.is_empty() || blam_tags::paths::is_windows_reserved_name(&output) {
         "project".to_owned()
     } else {
         output

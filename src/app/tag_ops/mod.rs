@@ -9,7 +9,8 @@ use crate::app::shell::{
     FolderRefactorFinished,
     FolderRefactorProgress, FolderRefactorUiState, OperationNotice, WorkerMessage, spawn_worker,
 };
-use crate::app::kits::{Kit, KitId, KitMut, KitStamp, KitView, is_windows_reserved_name};
+use crate::app::kits::{Kit, KitId, KitMut, KitStamp, KitView};
+use blam_tags::paths::is_windows_reserved_name;
 use crate::app::mods::{ContainerWriteMode, ContainerWriteOutcome};
 use blam_tags::convert::{CONVERSION_PROFILES, apply_editing_kit_mcc_header};
 use crate::app::references::{
