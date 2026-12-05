@@ -2,7 +2,7 @@
 
 use super::super::super::{ResolveCaches, TagReader, decode_image};
 use super::{
-    Gen3Shield, Gen3ShieldSettings, Gen3Sources, Gen3Texture, Gen3Value, ImageTexels, SamplerKind,
+    Gen3Shield, Gen3ShieldSettings, Gen3Sources, Gen3Texture, Gen3Value, SamplerKind,
     has_flag,
 };
 use std::sync::Arc;
@@ -114,14 +114,7 @@ pub(in crate::app::model_preview) fn read_shield_settings(
             continue;
         };
         let image = Arc::new(image);
-        textures.push(Gen3Texture {
-            uniform: uniform.to_owned(),
-            image,
-            texels: ImageTexels::Linear,
-            mips: None,
-            sampler: None,
-            frames: Vec::new(),
-        });
+        textures.push(Gen3Texture::plain(uniform, image));
     }
     Some(Arc::new(Gen3ShieldSettings {
         procedural: has_flag(root, "flags", "use procedural uv generation"),

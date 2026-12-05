@@ -185,14 +185,7 @@ fn texture_of(
 ) -> Result<Gen3Texture, String> {
     let (image, texels, mips) = read_gen3_bitmap(reader, path, 0, SamplerKind::Texture2D)
         .ok_or_else(|| format!("could not read {path}"))?;
-    Ok(Gen3Texture {
-        uniform: uniform.to_owned(),
-        image,
-        texels,
-        mips,
-        sampler: None,
-        frames: Vec::new(),
-    })
+    Ok(Gen3Texture::sampled(uniform, image, texels, mips, None))
 }
 
 /// `rasterizer_globals`' default bitmap `index`.

@@ -29,6 +29,32 @@ pub(crate) struct Gen3Texture {
     pub(crate) frames: Vec<Arc<Image>>,
 }
 
+impl Gen3Texture {
+    /// One of the engine's own textures: `image` as it is, linear, its mips
+    /// generated, no sampler asked for and no frames.
+    pub(crate) fn plain(uniform: impl Into<String>, image: Arc<Image>) -> Self {
+        Self::sampled(uniform, image, ImageTexels::Linear, None, None)
+    }
+
+    /// A texture without frames to choose among.
+    pub(crate) fn sampled(
+        uniform: impl Into<String>,
+        image: Arc<Image>,
+        texels: ImageTexels,
+        mips: Option<Arc<Vec<Image>>>,
+        sampler: Option<Sampler>,
+    ) -> Self {
+        Self {
+            uniform: uniform.into(),
+            image,
+            texels,
+            mips,
+            sampler,
+            frames: Vec::new(),
+        }
+    }
+}
+
 /// A shader's passes and everything they read.
 #[derive(Debug)]
 pub(crate) struct Gen3Material {

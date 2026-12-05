@@ -108,14 +108,7 @@ fn screen_material(
             address: [h4_address(texture.address_u), h4_address(texture.address_v)],
             filter: h4_filter(texture.filter),
         };
-        textures.push(Gen3Texture {
-            uniform: uniform.to_owned(),
-            image,
-            texels,
-            mips,
-            sampler: Some(sampler),
-            frames: Vec::new(),
-        });
+        textures.push(Gen3Texture::sampled(uniform, image, texels, mips, Some(sampler)));
     }
     // `set_explicit_shaders` (X360 0x82AA4FC8) submits for every phase.
     let submit = H4Submit::new(baked, 0, 0, None);
@@ -457,14 +450,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                     address: [BitmapAddressMode::Wrap; 2],
                     filter: BitmapFilterMode::Bilinear,
                 };
-                h3.textures.push(Gen3Texture {
-                    uniform,
-                    image,
-                    texels,
-                    mips,
-                    sampler: Some(sampler),
-                    frames: Vec::new(),
-                });
+                h3.textures.push(Gen3Texture::sampled(uniform, image, texels, mips, Some(sampler)));
             }
             // Still this material's alone, so the submit takes them in place.
             if let Some(submit) = h3.h4_mut() {

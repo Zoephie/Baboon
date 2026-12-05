@@ -20,7 +20,6 @@ use super::super::renderer::RenderCore;
 use super::pipeline::gen3_set_cull;
 use super::shaders::Gen3Pass;
 use super::state::Gen3State;
-use crate::app::model_preview::common::image::ImageTexels;
 use crate::app::model_preview::common::named_function::NamedFunction;
 use crate::app::model_preview::gl::blit::blit_depth;
 use crate::core::h2_pixel_shader::SamplerKind;
@@ -252,14 +251,7 @@ impl ShieldSettings {
             let Some(image) = decode_image(reader, &bitmap, SamplerKind::Texture2D, 0) else {
                 continue;
             };
-            textures.push(Gen3Texture {
-                uniform: uniform.to_owned(),
-                image: Arc::new(image),
-                texels: ImageTexels::Linear,
-                mips: None,
-                sampler: None,
-                frames: Vec::new(),
-            });
+            textures.push(Gen3Texture::plain(uniform, Arc::new(image)));
         }
         Some(Self {
             procedural: flagged(PROCEDURAL_UV),
