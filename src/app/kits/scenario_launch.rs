@@ -507,7 +507,7 @@ impl Model {
         };
         // Keyed by the source generation too, so a reload is answered afresh.
         let key = ("scenario_launch_ready", kit.id, kit.generation, entry.key.as_str(), tool_name);
-        crate::app::shell::frame::recheck_cached(ctx, key, || scenario_launchable(source, entry, tool))
+        crate::app::ui_kit::file_cache::recheck_cached(ctx, key, || scenario_launchable(source, entry, tool))
     }
 }
 

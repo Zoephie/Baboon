@@ -49,3 +49,4 @@ pub(in crate::app) mod themes;
 mod recoloured_icons;
 pub(in crate::app) use recoloured_icons::{forget_icon_images, forget_recoloured_icons};
 pub(in crate::app) mod search_field;
+pub(in crate::app) mod file_cache;

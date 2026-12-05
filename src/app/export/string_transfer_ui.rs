@@ -72,7 +72,7 @@ impl Dialog for StringTransferWindow {
         let text_format = format!(".{}", list.storage.text_extension());
         let tool_error = tool_command.as_ref().err().cloned().or_else(|| {
             // Rechecked now and then, not stat'd every frame.
-            if layout.as_ref().is_none_or(|layout| !crate::app::shell::frame::is_file_cached(cx.egui, &layout.root.join("tool.exe"))) { Some("tool.exe was not found in this editing kit".to_owned()) }
+            if layout.as_ref().is_none_or(|layout| !crate::app::ui_kit::file_cache::is_file_cached(cx.egui, &layout.root.join("tool.exe"))) { Some("tool.exe was not found in this editing kit".to_owned()) }
             else if cx.model.editing_kit_is_read_only(index) { Some("tool.exe requires a writable editing kit".to_owned()) }
             else { None }
         });

@@ -205,7 +205,7 @@ pub(in crate::app) fn reference_target_missing_cached(
     let Some(root) = tags_root else {
         return false;
     };
-    crate::app::shell::frame::recheck_cached(
+    crate::app::ui_kit::file_cache::recheck_cached(
         ui.ctx(),
         ("reference_target_missing", root, group_tag, rel_path),
         || reference_target_missing(names, tags_root, group_tag, rel_path),
@@ -1621,7 +1621,9 @@ mod tests {
 
     #[test]
     fn rejected_reference_draft_keeps_the_previous_reference_when_other_edits_are_saved() {
-        use crate::app::loose_fixture::{LooseKit, edit_field, group_tag, real_of, reference_of, set_reference};
+        use crate::app::loose_fixture::{
+            LooseKit, edit_field, group_tag, real_of, reference_of, set_reference,
+        };
         let fixture = LooseKit::new("rejected-reference-save", "halo3_mcc");
         let render_model = group_tag("halo3_mcc", "render_model");
         fixture.write_mcc("objects\\example", "model", |tag| {

@@ -1072,7 +1072,7 @@ impl Dialog for ChimpSaveDialog {
                         }
                         // Rechecked once a second, not stat'ed three times a frame.
                         let utoc = dialog.folder.join(format!("{stem}.utoc"));
-                        let existing = crate::app::shell::frame::recheck_cached(
+                        let existing = crate::app::ui_kit::file_cache::recheck_cached(
                             ui.ctx(),
                             ("chimp_existing_triplet", &utoc),
                             || chimp_existing_triplet(&utoc),

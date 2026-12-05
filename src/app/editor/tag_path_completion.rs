@@ -142,12 +142,12 @@ impl<'a> TagPathCompletion<'a> {
     fn listing(&self, ctx: &egui::Context, folder: &str) -> FolderListing {
         let catalog = self.catalog;
         match catalog {
-            Catalog::Loose { root, .. } => crate::app::shell::frame::recheck_cached(
+            Catalog::Loose { root, .. } => crate::app::ui_kit::file_cache::recheck_cached(
                 ctx,
                 ("tag_path_completion", root, folder),
                 || list_folder(catalog, folder),
             ),
-            Catalog::Entries(entries) => crate::app::shell::frame::recheck_cached(
+            Catalog::Entries(entries) => crate::app::ui_kit::file_cache::recheck_cached(
                 ctx,
                 ("tag_path_completion", entries.as_ptr() as usize, entries.len(), folder, self.seed_folders),
                 || {

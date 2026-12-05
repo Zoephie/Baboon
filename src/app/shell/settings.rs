@@ -3,7 +3,7 @@
 use super::*;
 use crate::app::shell::frame::kit_banner::draw_kit_banner_tile;
 use crate::app::shell::frame::kit_banner::editing_kit_title_text;
-use crate::app::shell::frame::recheck_cached;
+use crate::app::ui_kit::file_cache::recheck_cached;
 
 #[derive(Clone)]
 struct EditingKitDrag(String);

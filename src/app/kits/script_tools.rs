@@ -3,7 +3,7 @@
 //! `core::script_tags`'s; this runs the programs.
 
 use super::*;
-use crate::app::shell::frame::{is_file_cached, recheck_cached};
+use crate::app::ui_kit::file_cache::{is_file_cached, recheck_cached};
 use crate::app::export::string_list_window::StringToolReload;
 use crate::core::script_tags::{self, data_file, listed_scripts, scenario_folder};
 

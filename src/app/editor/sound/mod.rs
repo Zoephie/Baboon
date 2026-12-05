@@ -9,7 +9,9 @@ mod mini_player;
 mod player;
 
 use player::{PlayerDeck, deck_id, random_other};
-pub(in crate::app) use mini_player::{draw_sound_mini_player, sound_player_drawing, sound_player_drawn};
+pub(in crate::app) use mini_player::{
+    draw_sound_mini_player, sound_player_drawing, sound_player_drawn,
+};
 #[cfg(test)]
 pub(super) use player::clip_selection_id;
 pub(in crate::app) use player::{forget_closed_players, forget_unplayable_previews};
@@ -439,7 +441,7 @@ pub(in crate::app) fn installed_sound_languages(
     game: Option<GameId>,
     tags_root: &std::path::Path,
 ) -> Vec<String> {
-    crate::app::shell::frame::recheck_cached(ctx, ("sound_languages", game, tags_root), || {
+    crate::app::ui_kit::file_cache::recheck_cached(ctx, ("sound_languages", game, tags_root), || {
         match game {
             Some(GameId::Halo4) | Some(GameId::Halo2Amp) => {
                 blam_tags::audio::WwiseBanks::available_languages(tags_root)

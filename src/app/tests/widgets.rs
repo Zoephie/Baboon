@@ -843,7 +843,7 @@ fn a_rechecked_probe_runs_at_most_once_a_second() {
                 ..Default::default()
             },
             |_| {
-                answer = crate::app::shell::frame::recheck_cached(&ctx, "probe", || {
+                answer = crate::app::ui_kit::file_cache::recheck_cached(&ctx, "probe", || {
                     probes.set(probes.get() + 1);
                     probes.get() > 1
                 });

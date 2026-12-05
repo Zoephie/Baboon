@@ -16,7 +16,7 @@ use crate::app::ui_kit::search_field::browser_favorites_divider;
 use crate::app::shell::frame::kit_banner::draw_game_banner_header;
 use crate::app::shell::frame::pane_header::navigate_folder_browser;
 use crate::app::ui_kit::search_field::browser_search_field_with_keywords;
-use crate::app::shell::frame::is_file_cached;
+use crate::app::ui_kit::file_cache::is_file_cached;
 
 const FOLDER_HEADER_ACTIONS_SINGLE_ROW_BREAKPOINT: f32 = 900.0;
 const FOLDER_HEADER_LAUNCHER_WIDTH: f32 = 190.0;
