@@ -286,8 +286,8 @@ impl Default for ModelPreviewState {
             background: ModelPreviewBackground::Theme,
             help_requested: false,
             scale: 1.0,
-            yaw: -0.45,
-            pitch: 0.25,
+            yaw: DEFAULT_YAW,
+            pitch: DEFAULT_PITCH,
             focus: [0.0; 3],
             material_editor: None,
             material_editor_closed: None,
@@ -304,7 +304,21 @@ impl Default for ModelPreviewState {
     }
 }
 
+/// The camera's yaw a fresh preview, or a reset view, starts at.
+pub(in crate::app::model_preview) const DEFAULT_YAW: f32 = -0.45;
+/// The camera's pitch a fresh preview, or a reset view, starts at.
+pub(in crate::app::model_preview) const DEFAULT_PITCH: f32 = 0.25;
+
 impl ModelPreviewState {
+    /// The camera back where a fresh preview starts: its default angle,
+    /// focused on the origin, at scale 1.
+    pub(in crate::app::model_preview) fn reset_view(&mut self) {
+        self.yaw = DEFAULT_YAW;
+        self.pitch = DEFAULT_PITCH;
+        self.focus = [0.0; 3];
+        self.scale = 1.0;
+    }
+
     /// Forget the loaded preview and any load in flight, so the next frame
     /// rebuilds from the document as it is now. Dropping the pending load
     /// matters after an edit: its worker is parsing the bytes from before it.
