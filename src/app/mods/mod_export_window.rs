@@ -416,7 +416,9 @@ impl Baboon {
             let (marker, heading) = match kind {
                 ModExportChange::New => ("+", added_text()),
                 ModExportChange::Unresolved => ("-", removed_text()),
-                ModExportChange::Modified | ModExportChange::Unchanged => ("~", modified_text()),
+                ModExportChange::Modified | ModExportChange::Unchanged | ModExportChange::Checking => {
+                    ("~", modified_text())
+                }
             };
             // The container above already names the block, so this only has to
             // say which element of it, and what happened to it.
@@ -503,7 +505,7 @@ impl Baboon {
         match kind {
             ModExportChange::New => pane(ui, available, false, "added"),
             ModExportChange::Unresolved => pane(ui, available, true, "removed"),
-            ModExportChange::Modified | ModExportChange::Unchanged => {
+            ModExportChange::Modified | ModExportChange::Unchanged | ModExportChange::Checking => {
                 ui.horizontal_top(|ui| {
                     pane(ui, half, true, "before");
                     // Not a separator: in a horizontal layout it stretches
@@ -554,6 +556,11 @@ impl Dialog for ModExportDialog {
             .rows
             .iter()
             .filter(|row| row.kind == ModExportChange::Unchanged)
+            .count();
+        let checking_count = dialog
+            .rows
+            .iter()
+            .filter(|row| row.kind == ModExportChange::Checking)
             .count();
         let destination = dialog.destination();
         let in_game_folder = cx
@@ -662,6 +669,16 @@ impl Dialog for ModExportDialog {
                              to export. They stay stashed.",
                         );
                     }
+                    if checking_count > 0 {
+                        ui.label(
+                            RichText::new(format!("· {checking_count} checking…"))
+                                .color(subtle_dark()),
+                        )
+                        .on_hover_text(
+                            "Being compared with the game's own copy. Each becomes modified, \
+                             or unchanged if it turns out identical.",
+                        );
+                    }
                     if unresolved_count > 0 {
                         ui.label(
                             RichText::new(format!("· {unresolved_count} excluded"))
@@ -758,6 +775,9 @@ impl Dialog for ModExportDialog {
                                     ModExportChange::Unchanged => {
                                         ("=", unchanged_text())
                                     }
+                                    // An edit, until the check says whether it
+                                    // changes anything.
+                                    ModExportChange::Checking => ("~", subtle_dark()),
                                 };
                                 // A marker as well as a colour: this is a
                                 // confirmation before writing files, and colour
@@ -929,11 +949,17 @@ impl Dialog for ModExportDialog {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let overwrite_ok = existing.is_empty() || dialog.overwrite_acknowledged;
-                    let ready = name_ok && included > 0 && overwrite_ok && !dialog.writing;
+                    let ready = name_ok
+                        && included > 0
+                        && overwrite_ok
+                        && !dialog.writing
+                        && checking_count == 0;
                     if ui
                         .add_enabled(ready, egui::Button::new(if dialog.writing { "Exporting…" } else { "Export" }))
                         .on_disabled_hover_text(if dialog.writing {
                             "The mod is being written"
+                        } else if checking_count > 0 {
+                            "Checking which tags differ from the game's own copies"
                         } else if !name_ok {
                             "Enter a name for the mod, in letters A to Z, digits, hyphens or underscores"
                         } else if included == 0 {
@@ -1267,6 +1293,8 @@ mod tests {
             expanded: Default::default(),
             diffs: Default::default(),
             diffing: Default::default(),
+            shipped: Default::default(),
+            checking: Default::default(),
             controls_height: 0.0,
             existing_cache: None,
             export_error: None,

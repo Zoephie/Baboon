@@ -19,6 +19,16 @@ pub(in crate::app) struct ModExportRow {
     pub(in crate::app) overridden_by: Option<String>,
 }
 
+impl ModExportRow {
+    /// Give the row its kind, and with it the default tick and the reason
+    /// shown beside it: ticked exactly when the kind can be exported.
+    pub(in crate::app) fn set_kind(&mut self, kind: ModExportChange) {
+        self.kind = kind;
+        self.include = kind.can_export();
+        self.reason = kind.reason().map(str::to_owned);
+    }
+}
+
 impl ModExportDialog {
     /// The container this export would write, which may be one this workspace has
     /// mounted — that is what makes a re-export of an installed mod impossible
@@ -45,6 +55,11 @@ pub(in crate::app) enum ModExportChange {
     Unchanged,
     /// In the workspace's project, but no longer resolvable in this source.
     Unresolved,
+    /// An edit to a tag the game ships, still being compared byte for byte
+    /// with the game's copy on a worker: it becomes [`Self::Modified`] or
+    /// [`Self::Unchanged`] when the answer lands. Not offered for export
+    /// until then.
+    Checking,
 }
 
 impl ModExportChange {
@@ -52,7 +67,17 @@ impl ModExportChange {
     /// nothing to write, and an unchanged one would override the game's copy
     /// with the same bytes, so neither can be ticked.
     pub(in crate::app) fn can_export(self) -> bool {
-        !matches!(self, Self::Unresolved | Self::Unchanged)
+        !matches!(self, Self::Unresolved | Self::Unchanged | Self::Checking)
+    }
+
+    /// What the review says beside a row of this kind, if anything.
+    pub(in crate::app) fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Unresolved => Some("not in this source"),
+            Self::Unchanged => Some("identical to the game's copy"),
+            Self::Checking => Some("checking…"),
+            Self::New | Self::Modified => None,
+        }
     }
 }
 
@@ -94,6 +119,13 @@ pub(in crate::app) struct ModExportDialog {
     /// Rows whose diff a worker is computing, so an expanded row is sent once
     /// and not again on every frame until its result lands.
     pub(in crate::app) diffing: HashSet<String>,
+    /// Whether each overlay matched the game's copy byte for byte, with the
+    /// digest of the bytes that answer is for: a refresh keeps the answers
+    /// for bytes it still holds rather than checking them again.
+    pub(in crate::app) shipped: HashMap<String, ([u8; 32], bool)>,
+    /// Rows a worker is comparing with the game's copy, so each is sent once
+    /// and not again until its answer lands.
+    pub(in crate::app) checking: HashSet<String>,
     /// Height of everything drawn below the list, measured on the previous
     /// frame.
     ///
@@ -297,6 +329,8 @@ mod tests {
             expanded: HashSet::new(),
             diffs: HashMap::new(),
             diffing: HashSet::new(),
+            shipped: HashMap::new(),
+            checking: HashSet::new(),
             controls_height: 0.0,
             existing_cache: None,
             export_error: None,

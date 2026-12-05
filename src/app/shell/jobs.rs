@@ -206,6 +206,9 @@ impl Baboon {
                     digest,
                     diff,
                 } => self.handle_mod_review_diffed(kit, identity, digest, *diff),
+                WorkerMessage::ModReviewShippedChecked { kit, results } => {
+                    self.handle_mod_review_shipped_checked(kit, results)
+                }
                 WorkerMessage::InPlaceOverwriteFinished {
                     job,
                     lease,

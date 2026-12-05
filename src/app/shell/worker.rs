@@ -409,6 +409,14 @@ pub(in crate::app) enum WorkerMessage {
         digest: [u8; 32],
         diff: Box<crate::app::mods::ModRowDiff>,
     },
+    /// Whether reviewed overlays match the game's copies byte for byte,
+    /// checked on a worker: `(identity, digest, matches)` for each, with the
+    /// digest of the bytes checked, so an answer for bytes the review no
+    /// longer holds is dropped.
+    ModReviewShippedChecked {
+        kit: KitId,
+        results: Vec<(String, [u8; 32], bool)>,
+    },
     /// A tag written into its own container on a worker.
     InPlaceOverwriteFinished {
         job: Box<InPlaceOverwriteJob>,

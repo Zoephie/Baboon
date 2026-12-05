@@ -2580,6 +2580,15 @@ fn the_export_review_lists_the_stash_and_refuses_what_it_cannot_write() {
     assert!(!kit.root.join("~mods").exists(), "a review creates nothing");
 
     app.export_mod();
+    // The edited tag is compared with the game's copy on a worker, and is
+    // not offered for export until that answers.
+    let checking = |app: &Baboon| {
+        app.dialogs.get::<ModExportDialog>().is_some_and(|dialog| {
+            dialog.rows.iter().any(|row| row.kind == ModExportChange::Checking)
+        })
+    };
+    assert!(checking(&app), "the edited tag starts out being checked");
+    pump_until(&mut app, "the shipped check", |app| !checking(app));
     let dialog = app.dialogs.get::<ModExportDialog>().expect("the export opened");
     assert!(!dialog.review_only);
     assert_eq!(dialog.name, "mymod");

@@ -44,23 +44,146 @@ impl Baboon {
                 .zip(old_digests.get(identity))
                 .is_some_and(|(overlay, old)| overlay.digest == *old)
         });
-        // Whatever the user had already unticked stays unticked.
+        // Whatever the user had already unticked stays unticked. A row still
+        // being checked is unticked by the check, not by the user.
         let excluded: HashSet<String> = dialog
             .rows
             .iter()
-            .filter(|row| !row.include)
+            .filter(|row| !row.include && row.kind != ModExportChange::Checking)
             .map(|row| row.identity.clone())
             .collect();
+        // Answers for bytes the stash still holds stand; the rest are asked
+        // again.
+        dialog.shipped.retain(|identity, (digest, _)| {
+            snapshot
+                .overlays
+                .get(identity)
+                .is_some_and(|overlay| overlay.digest == *digest)
+        });
+        let shipped = &dialog.shipped;
         dialog.snapshot = snapshot;
         dialog.rows = rows
             .into_iter()
             .map(|mut row| {
+                if row.kind == ModExportChange::Checking
+                    && let Some(&(_, matches)) = shipped.get(&row.identity)
+                {
+                    row.set_kind(classify_overlay(true, CampaignProjectTagKind::Existing, matches));
+                }
                 if excluded.contains(&row.identity) {
                     row.include = false;
                 }
                 row
             })
             .collect();
+        self.check_mod_export_rows_against_shipped();
+    }
+
+    /// Send the review's rows that are still [`ModExportChange::Checking`]
+    /// to a worker, which compares each overlay with the game's copy byte for
+    /// byte. That read is a container read per tag, and done here it held the
+    /// window shut until every stashed tag had been read. Rows already sent
+    /// are not sent again until their answer lands.
+    pub(in crate::app) fn check_mod_export_rows_against_shipped(&mut self) {
+        let Some(dialog) = self.dialogs.get::<ModExportDialog>() else {
+            return;
+        };
+        let kit = dialog.kit;
+        let pending: Vec<CampaignProjectOverlay> = dialog
+            .rows
+            .iter()
+            .filter(|row| {
+                row.kind == ModExportChange::Checking && !dialog.checking.contains(&row.identity)
+            })
+            .filter_map(|row| dialog.snapshot.overlays.get(&row.identity).cloned())
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        let Some(index) = self.model.resolve_kit(kit) else {
+            return;
+        };
+        let source = self.model.kits[index]
+            .source
+            .as_ref()
+            .map(|source| source.source.clone());
+        let jobs: Vec<(CampaignProjectOverlay, Option<TagEntry>)> = pending
+            .into_iter()
+            .map(|overlay| {
+                let entry = self.model.campaign_entry_for_identity(index, &overlay.identity);
+                (overlay, entry)
+            })
+            .collect();
+        let sent: Vec<(String, [u8; 32])> = jobs
+            .iter()
+            .map(|(overlay, _)| (overlay.identity.clone(), overlay.digest))
+            .collect();
+        if let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>() {
+            dialog.checking.extend(sent.iter().map(|(identity, _)| identity.clone()));
+        }
+        self.spawn_job(
+            move || WorkerMessage::ModReviewShippedChecked {
+                kit,
+                results: jobs
+                    .iter()
+                    .map(|(overlay, entry)| {
+                        let matches = overlay_matches_shipped(source.as_ref(), entry.as_ref(), overlay);
+                        (overlay.identity.clone(), overlay.digest, matches)
+                    })
+                    .collect(),
+            },
+            // A failed read never counted as a match, so a check that panics
+            // leaves its rows as edits, offered for export as before.
+            move |_| WorkerMessage::ModReviewShippedChecked {
+                kit,
+                results: sent
+                    .into_iter()
+                    .map(|(identity, digest)| (identity, digest, false))
+                    .collect(),
+            },
+        );
+    }
+
+    /// Put the answers a worker's shipped check gave into the open review:
+    /// each row still holding the bytes it was checked for takes its kind,
+    /// and the default tick that goes with it. A row whose bytes changed
+    /// meanwhile is sent again.
+    pub(in crate::app) fn handle_mod_review_shipped_checked(
+        &mut self,
+        kit: KitId,
+        results: Vec<(String, [u8; 32], bool)>,
+    ) -> bool {
+        let Some(dialog) = self.dialogs.get_mut::<ModExportDialog>() else {
+            return true;
+        };
+        if dialog.kit != kit {
+            return true;
+        }
+        let rows: HashMap<String, usize> = dialog
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (row.identity.clone(), index))
+            .collect();
+        for (identity, digest, matches) in results {
+            dialog.checking.remove(&identity);
+            let current = dialog
+                .snapshot
+                .overlays
+                .get(&identity)
+                .is_some_and(|overlay| overlay.digest == digest);
+            if !current {
+                continue;
+            }
+            if let Some(row) = rows.get(&identity).and_then(|&index| dialog.rows.get_mut(index))
+                && row.kind == ModExportChange::Checking
+            {
+                row.set_kind(classify_overlay(true, CampaignProjectTagKind::Existing, matches));
+            }
+            dialog.shipped.insert(identity, (digest, matches));
+        }
+        self.check_mod_export_rows_against_shipped();
+        false
     }
 
     /// Capture the stash and describe every tag in it, for the review window.
@@ -89,35 +212,29 @@ impl Baboon {
                 let resolvable = self
                     .model.campaign_entry_for_identity(exporting, &overlay.identity)
                     .is_some();
-                let kind = classify_overlay(
-                    resolvable,
-                    overlay.kind,
-                    // Only asked where the answer can matter, so a review does
-                    // not read shipped payloads it has no use for.
-                    resolvable
-                        && overlay.kind == CampaignProjectTagKind::Existing
-                        && self.model.overlay_matches_shipped(exporting, overlay),
-                );
+                // Whether an edit to a shipped tag changes anything is a
+                // read of the game's copy, made on a worker (see
+                // `check_mod_export_rows_against_shipped`); the row says it is
+                // checking until then. Only asked where the answer can matter,
+                // so a review does not read shipped payloads it has no use for.
+                let kind = if resolvable && overlay.kind == CampaignProjectTagKind::Existing {
+                    ModExportChange::Checking
+                } else {
+                    classify_overlay(resolvable, overlay.kind, false)
+                };
                 let overridden_by = self.model.mod_serving_tag(exporting, &overlay.identity);
-                ModExportRow {
+                let mut row = ModExportRow {
                     identity: overlay.identity.clone(),
                     display_path: overlay.logical_path.clone(),
                     group_tag: overlay.group_tag,
                     kind,
-                    include: !matches!(
-                        kind,
-                        ModExportChange::Unresolved | ModExportChange::Unchanged
-                    ),
+                    include: false,
                     bytes: overlay.bytes.len(),
-                    reason: match kind {
-                        ModExportChange::Unresolved => Some("not in this source".to_owned()),
-                        ModExportChange::Unchanged => {
-                            Some("identical to the game's copy".to_owned())
-                        }
-                        _ => None,
-                    },
+                    reason: None,
                     overridden_by,
-                }
+                };
+                row.set_kind(kind);
+                row
             })
             .collect();
         rows.sort_by(|a, b| a.display_path.cmp(&b.display_path));
@@ -161,11 +278,14 @@ impl Baboon {
             expanded: HashSet::new(),
             diffs: HashMap::new(),
             diffing: HashSet::new(),
+            shipped: HashMap::new(),
+            checking: HashSet::new(),
             controls_height: 0.0,
             existing_cache: None,
             export_error: None,
             writing: false,
         });
+        self.check_mod_export_rows_against_shipped();
     }
 
     /// Compute the field differences for one reviewed tag, against the tag as
@@ -283,6 +403,7 @@ impl Baboon {
                     ModExportChange::Modified => "modified",
                     ModExportChange::Unresolved => "unresolved",
                     ModExportChange::Unchanged => "unchanged",
+                    ModExportChange::Checking => "checking",
                 },
                 "bytes": row.bytes,
                 "error": diff.error,
@@ -356,28 +477,29 @@ pub(in crate::app) fn wrapper_origin_for(
     }
 }
 
-impl Model {
-    /// Whether a stashed overlay is byte-for-byte what the game already ships.
-    ///
-    /// Answered on bytes rather than by diffing parsed tags: a diff can come
-    /// back empty for two tags that are not identical (a field the differ does
-    /// not reach), and "nothing to export" has to mean *nothing*, not "nothing
-    /// I looked at".
-    ///
-    /// A tag only a mod provides has no shipped counterpart, so it is never
-    /// unchanged -- there is nothing for it to be identical to.
-    pub(in crate::app) fn overlay_matches_shipped(&self, kit: usize, overlay: &CampaignProjectOverlay) -> bool {
-        let Some(entry) = self.campaign_entry_for_identity(kit, &overlay.identity) else {
-            return false;
-        };
-        let Some(source) = self.kits.get(kit).and_then(|kit| kit.source.as_ref()) else {
-            return false;
-        };
-        matches!(
-            crate::core::source::read_shipped_entry_bytes(&source.source, &entry),
-            Ok(Some(bytes)) if bytes == *overlay.bytes
-        )
-    }
+/// Whether a stashed overlay is byte-for-byte what the game already ships.
+/// `entry` is the overlay's tag in `source`. Reads only what it is given, so
+/// it runs on a worker.
+///
+/// Answered on bytes rather than by diffing parsed tags: a diff can come
+/// back empty for two tags that are not identical (a field the differ does
+/// not reach), and "nothing to export" has to mean *nothing*, not "nothing
+/// I looked at".
+///
+/// A tag only a mod provides has no shipped counterpart, so it is never
+/// unchanged -- there is nothing for it to be identical to.
+pub(in crate::app) fn overlay_matches_shipped(
+    source: Option<&TagSource>,
+    entry: Option<&TagEntry>,
+    overlay: &CampaignProjectOverlay,
+) -> bool {
+    let (Some(source), Some(entry)) = (source, entry) else {
+        return false;
+    };
+    matches!(
+        crate::core::source::read_shipped_entry_bytes(source, entry),
+        Ok(Some(bytes)) if bytes == *overlay.bytes
+    )
 }
 
 /// A diff that could not be computed, saying why.
