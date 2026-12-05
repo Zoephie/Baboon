@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
 
 use std::sync::{
@@ -125,7 +124,7 @@ use mods::ModsFeature;
 pub(in crate::app) mod tag_ops;
 use tag_ops::TagOpsFeature;
 pub(in crate::app) mod kits;
-use kits::{EditingKitValidationCache, Kit, KitId, KitView, KitViews, KitsFeature, TerminalState};
+use kits::{EditingKitValidationCache, Kit, KitId, KitView, KitViews, KitsFeature};
 pub(in crate::app) mod documents;
 use documents::DocumentsFeature;
 pub(in crate::app) mod shell;
@@ -543,20 +542,7 @@ impl Baboon {
                 editing_kit_validation,
                 editing_kit_path_inputs: editing_kit_path_inputs(prefs),
                 kit_tool_drag: KitToolDragState::default(),
-                terminal: TerminalState {
-                    input: String::new(),
-                    lines: Vec::new(),
-                    history: Vec::new(),
-                    history_cursor: None,
-                    refocus_input: false,
-                    running: false,
-                    running_id: None,
-                    next_run_id: 1,
-                    running_command: None,
-                    last_log_path: None,
-                    process: None,
-                    scroll_to_bottom: false,
-                },
+                next_terminal_run_id: 1,
                 pending_tool_import: None,
             },
             editor: EditorFeature {

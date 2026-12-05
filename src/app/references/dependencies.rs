@@ -2,7 +2,6 @@
 //! a tag's broken dependencies against the tags that exist.
 
 use super::*;
-use crate::app::kits::terminal::trim_terminal_lines;
 
 #[cfg(test)]
 thread_local! {
@@ -81,11 +80,7 @@ impl Baboon {
             self.invalidate_tag_caches_in(index, &key);
         }
         let status = report.status();
-        self.kit_tools.terminal
-            .lines
-            .extend(report.lines.into_iter().map(TerminalLineEntry::new));
-        trim_terminal_lines(&mut self.kit_tools.terminal.lines);
-        self.kit_tools.terminal.scroll_to_bottom = true;
+        self.terminal_mut().push_lines(report.lines);
         self.model.info(status);
     }
 

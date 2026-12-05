@@ -6,21 +6,24 @@ pub(in crate::app) const TERMINAL_VISIBLE_LINE_LIMIT: usize = 20_000;
 pub(in crate::app) const TERMINAL_VISIBLE_LINE_TRIM_TARGET: usize = 18_000;
 
 impl Baboon {
-    /// Applies `WorkerMessage::TerminalLine` without changing receive-loop ordering.
+    /// Applies `WorkerMessage::TerminalLine`: a line from background work
+    /// that is not a terminal run goes to the focused kit's terminal.
     pub(in crate::app) fn handle_terminal_line(&mut self, line: String) -> bool {
-        self.push_terminal_line(line);
+        self.terminal_mut().push_line(line);
         false
     }
 
     /// Applies `WorkerMessage::TerminalRunLine`: a line from the running
     /// command is shown, one from a run that has since been stopped is not,
     /// so a killed process still flushing its output cannot write into the
-    /// next command's. Its full log keeps every line either way.
+    /// next command's. It goes to the terminal of the kit that started the
+    /// run, whichever kit is focused. Its full log keeps every line either
+    /// way.
     pub(in crate::app) fn handle_terminal_run_line(&mut self, run_id: u64, line: String) -> bool {
-        if self.kit_tools.terminal.running_id != Some(run_id) {
+        let Some(terminal) = self.terminal_running(run_id) else {
             return true;
-        }
-        self.push_terminal_line(line);
+        };
+        terminal.push_line(line);
         false
     }
 
@@ -32,12 +35,51 @@ impl Baboon {
 
     /// Applies `WorkerMessage::TerminalDone`; stale run IDs skip the rest of that loop iteration.
     pub(in crate::app) fn handle_terminal_done(&mut self, run_id: u64) -> bool {
-        if self.kit_tools.terminal.running_id != Some(run_id) {
+        if !self.finish_terminal_run(run_id) {
             return true;
         }
-        self.kit_tools.terminal.finish_run();
         self.finish_tool_string_reload(run_id);
         false
+    }
+
+    /// The focused kit's terminal.
+    pub(in crate::app) fn terminal(&self) -> &KitTerminal {
+        &self.views[self.model.active_kit_id()].terminal
+    }
+
+    /// The focused kit's terminal, to change.
+    pub(in crate::app) fn terminal_mut(&mut self) -> &mut KitTerminal {
+        let kit = self.model.active_kit_id();
+        &mut self.views[kit].terminal
+    }
+
+    /// The terminal of the kit whose running command is `run_id`, if any:
+    /// run ids are unique across kits, so a run's output finds the kit it
+    /// started in.
+    fn terminal_running(&mut self, run_id: u64) -> Option<&mut KitTerminal> {
+        self.views
+            .all_mut()
+            .map(|view| &mut view.terminal)
+            .find(|terminal| terminal.running_id == Some(run_id))
+    }
+
+    /// Add lines to `kit`'s terminal, or the focused kit's when `kit` has
+    /// closed since the work that wrote them began.
+    pub(in crate::app) fn push_terminal_lines_in(&mut self, kit: KitId, lines: impl IntoIterator<Item = String>) {
+        let kit = if self.model.kit_index(kit).is_some() { kit } else { self.model.active_kit_id() };
+        self.views[kit].terminal.push_lines(lines);
+    }
+
+    /// Mark `run_id` finished in the kit running it. `false` when no kit is
+    /// running it any more (it was stopped, or its kit closed).
+    pub(in crate::app) fn finish_terminal_run(&mut self, run_id: u64) -> bool {
+        match self.terminal_running(run_id) {
+            Some(terminal) => {
+                terminal.finish_run();
+                true
+            }
+            None => false,
+        }
     }
 }
 
@@ -558,14 +600,8 @@ pub(in crate::app) fn terminal_run_refusal(model: &Model, running: bool, has_wor
 }
 
 impl Baboon {
-    pub(in crate::app) fn push_terminal_line(&mut self, line: String) {
-        self.kit_tools.terminal.lines.push(TerminalLineEntry::new(line));
-        trim_terminal_lines(&mut self.kit_tools.terminal.lines);
-        self.kit_tools.terminal.scroll_to_bottom = true;
-    }
-
     pub(in crate::app) fn begin_terminal_command(&mut self, ctx: &egui::Context) {
-        let command = self.kit_tools.terminal.input.trim().to_owned();
+        let command = self.terminal().input.trim().to_owned();
         if command.is_empty() {
             return;
         }
@@ -579,12 +615,13 @@ impl Baboon {
             self.model.warning(reason);
             return;
         }
-        if self.kit_tools.terminal.history.last().map(String::as_str) != Some(command) {
-            self.kit_tools.terminal.history.push(command.to_owned());
+        let terminal = self.terminal_mut();
+        if terminal.history.last().map(String::as_str) != Some(command) {
+            terminal.history.push(command.to_owned());
         }
-        self.kit_tools.terminal.history_cursor = None;
-        self.kit_tools.terminal.input.clear();
-        self.kit_tools.terminal.refocus_input = true;
+        terminal.history_cursor = None;
+        terminal.input.clear();
+        terminal.refocus_input = true;
         self.spawn_terminal_command(command, ctx);
     }
 
@@ -594,10 +631,9 @@ impl Baboon {
     /// [`Self::spawn_terminal_command`] refuses on exactly these, and the
     /// Tool Commands window disables Run on them.
     pub(in crate::app) fn terminal_command_blocker(&self) -> Result<PathBuf, String> {
-        let work_dir = self.views[self.model.kits[self.model.active].id].terminal.work_dir.as_ref();
-        if let Some(reason) =
-            terminal_run_refusal(&self.model, self.kit_tools.terminal.running, work_dir.is_some())
-        {
+        let terminal = self.terminal();
+        let work_dir = terminal.work_dir.as_ref();
+        if let Some(reason) = terminal_run_refusal(&self.model, terminal.running, work_dir.is_some()) {
             return Err(reason.to_owned());
         }
         work_dir
@@ -637,18 +673,17 @@ impl Baboon {
     /// id, opens the full log and makes the process slot Stop reaches it by.
     /// Every terminal run starts here, typed or a bitmap reimport.
     pub(in crate::app) fn begin_terminal_run(&mut self, command: &str) -> TerminalRun {
-        self.views[self.model.kits[self.model.active].id].terminal.open = true;
-        let terminal = &mut self.kit_tools.terminal;
-        terminal.lines.push(TerminalLineEntry::new(format!("> {command}")));
-        trim_terminal_lines(&mut terminal.lines);
-        terminal.scroll_to_bottom = true;
+        let run_id = self.kit_tools.next_terminal_run_id;
+        self.kit_tools.next_terminal_run_id = run_id.wrapping_add(1).max(1);
+        let log = create_terminal_log_file(run_id, command);
+        let terminal = self.terminal_mut();
+        terminal.open = true;
+        terminal.push_line(format!("> {command}"));
         terminal.refocus_input = true;
         terminal.running = true;
-        let run_id = terminal.next_run_id;
-        terminal.next_run_id = terminal.next_run_id.wrapping_add(1).max(1);
         terminal.running_id = Some(run_id);
         terminal.running_command = Some(command.to_owned());
-        let log_file = match create_terminal_log_file(run_id, command) {
+        let log_file = match log {
             Ok((path, file)) => {
                 terminal.last_log_path = Some(path);
                 Some(file)
@@ -661,40 +696,41 @@ impl Baboon {
         };
         let child: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
         let stop_requested = Arc::new(AtomicBool::new(false));
-        self.kit_tools.terminal.process = Some(TerminalProcess {
+        self.terminal_mut().process = Some(TerminalProcess {
             child: Arc::clone(&child),
             stop_requested: Arc::clone(&stop_requested),
         });
         TerminalRun { run_id, log_file, process: TerminalProcess { child, stop_requested } }
     }
 
+    /// Stop the focused kit's running command; another kit's run goes on.
     pub(in crate::app) fn stop_terminal_command(&mut self) {
-        if !self.kit_tools.terminal.running {
+        let terminal = self.terminal();
+        if !terminal.running {
             self.model.warning("No terminal command is running");
             return;
         }
-        let Some(process) = self.kit_tools.terminal.process.as_ref() else {
+        let Some(process) = terminal.process.as_ref() else {
             self.model.warning("No tracked terminal process to stop");
             return;
         };
 
         process.stop_requested.store(true, Ordering::SeqCst);
-        let command = self
-            .kit_tools.terminal
+        let command = terminal
             .running_command
             .clone()
             .unwrap_or_else(|| "command".to_owned());
-        match stop_terminal_process(process) {
+        let stopped = stop_terminal_process(process);
+        match stopped {
             Ok(TerminalStopResult::Stopped) => {
                 let line = format!("[stopped] {command} stopped by user");
                 let mut log_status = None;
-                if let Some(path) = self.kit_tools.terminal.last_log_path.as_ref()
+                if let Some(path) = self.terminal().last_log_path.as_ref()
                     && let Err(error) = append_terminal_log_path(path, &line)
                 {
                     log_status = Some(error);
                 }
-                self.kit_tools.terminal.lines.push(TerminalLineEntry::new(line));
-                trim_terminal_lines(&mut self.kit_tools.terminal.lines);
+                self.terminal_mut().push_line(line);
                 self.finish_stopped_terminal_command();
                 self.model.set_status(log_status.map_or(Status::info("Terminal command stopped"), Status::error));
             }
@@ -705,14 +741,12 @@ impl Baboon {
             Err(error) => {
                 let line = format!("[error] could not stop terminal command: {error}");
                 let mut log_status = None;
-                if let Some(path) = self.kit_tools.terminal.last_log_path.as_ref()
+                if let Some(path) = self.terminal().last_log_path.as_ref()
                     && let Err(log_error) = append_terminal_log_path(path, &line)
                 {
                     log_status = Some(log_error);
                 }
-                self.kit_tools.terminal.lines.push(TerminalLineEntry::new(line));
-                trim_terminal_lines(&mut self.kit_tools.terminal.lines);
-                self.kit_tools.terminal.scroll_to_bottom = true;
+                self.terminal_mut().push_line(line);
                 self.model.error(log_status
                     .unwrap_or_else(|| format!("Could not stop terminal command: {error}")));
             }
@@ -720,7 +754,7 @@ impl Baboon {
     }
 
     pub(in crate::app) fn finish_stopped_terminal_command(&mut self) {
-        self.kit_tools.terminal.finish_run();
+        self.terminal_mut().finish_run();
     }
 
     /// Record the current terminal-open state against the loaded game so it
@@ -729,7 +763,7 @@ impl Baboon {
         let Some(game) = self.model.source().and_then(|s| s.game) else {
             return;
         };
-        if self.views[self.model.kits[self.model.active].id].terminal.open {
+        if self.terminal().open {
             self.model.prefs.terminal_open_games.insert(game);
         } else {
             self.model.prefs.terminal_open_games.remove(&game);
@@ -737,16 +771,44 @@ impl Baboon {
     }
 }
 
-/// Where this kit's terminal is: whether its panel is open and the directory
-/// its commands run in.
+/// This kit's terminal: whether its panel is open, the folder its commands
+/// run in, and its own output, input, history and running command. Each kit
+/// has one, so a command started in one kit streams into that kit's panel
+/// only, Stop and Clear act on the kit they are pressed in, and another kit
+/// can run a command of its own meanwhile.
 #[derive(Default)]
 pub(in crate::app) struct KitTerminal {
     pub(in crate::app) open: bool,
     /// Working directory for terminal commands (game kit root, parent of tags/).
     pub(in crate::app) work_dir: Option<PathBuf>,
+    pub(in crate::app) input: String,
+    pub(in crate::app) lines: Vec<TerminalLineEntry>,
+    pub(in crate::app) history: Vec<String>,
+    pub(in crate::app) history_cursor: Option<usize>,
+    pub(in crate::app) refocus_input: bool,
+    pub(in crate::app) running: bool,
+    /// The running command's id, unique across kits (see
+    /// `KitsFeature::next_terminal_run_id`).
+    pub(in crate::app) running_id: Option<u64>,
+    pub(in crate::app) running_command: Option<String>,
+    pub(in crate::app) last_log_path: Option<PathBuf>,
+    pub(in crate::app) process: Option<TerminalProcess>,
+    pub(in crate::app) scroll_to_bottom: bool,
 }
 
-impl TerminalState {
+impl KitTerminal {
+    /// Add lines to the output, trimmed to its limit, scrolled to the end.
+    pub(in crate::app) fn push_lines(&mut self, lines: impl IntoIterator<Item = String>) {
+        self.lines.extend(lines.into_iter().map(TerminalLineEntry::new));
+        trim_terminal_lines(&mut self.lines);
+        self.scroll_to_bottom = true;
+    }
+
+    /// Add one line to the output ([`Self::push_lines`]).
+    pub(in crate::app) fn push_line(&mut self, line: String) {
+        self.push_lines([line]);
+    }
+
     /// The terminal is idle again after a run ended, was stopped, or a
     /// bitmap reimport finished.
     pub(in crate::app) fn finish_run(&mut self) {
@@ -912,12 +974,39 @@ mod tests {
     #[test]
     fn a_stopped_run_s_late_output_is_not_shown_under_the_next_run() {
         let mut app = crate::app::loose_fixture::app();
-        app.kit_tools.terminal.running = true;
-        app.kit_tools.terminal.running_id = Some(2);
+        app.terminal_mut().running = true;
+        app.terminal_mut().running_id = Some(2);
         app.handle_terminal_run_line(1, "stale".to_owned());
         app.handle_terminal_run_line(2, "current".to_owned());
-        let shown: Vec<&str> = app.kit_tools.terminal.lines.iter().map(|line| line.text.as_str()).collect();
+        let shown: Vec<&str> = app.terminal_mut().lines.iter().map(|line| line.text.as_str()).collect();
         assert_eq!(shown, ["current"]);
+    }
+
+    /// Each kit has its own terminal: a command running in kit A streams into
+    /// A's output after B is focused, B's stays empty and B can run its own,
+    /// and the run's end frees A's terminal, not B's. They shared one, so A's
+    /// output appeared in B's panel and B could run nothing until A ended.
+    #[test]
+    fn a_kits_command_streams_into_its_own_terminal_only() {
+        let mut app = Baboon::for_test();
+        let a = app.model.active_kit_id();
+        app.terminal_mut().running = true;
+        app.terminal_mut().running_id = Some(7);
+        let b = app.add_kit();
+        app.focus_kit(app.model.kit_index(b).expect("kit B"));
+        assert!(!app.terminal().running, "B's terminal is free");
+        assert!(!app.handle_terminal_run_line(7, "from A".to_owned()));
+        let lines = |app: &Baboon, kit: KitId| -> Vec<String> {
+            app.views[kit].terminal.lines.iter().map(|line| line.text.clone()).collect()
+        };
+        assert_eq!(lines(&app, a), ["from A"]);
+        assert!(lines(&app, b).is_empty());
+        app.terminal_mut().running_id = Some(8);
+        app.terminal_mut().running = true;
+        assert!(!app.handle_terminal_done(7));
+        assert!(!app.views[a].terminal.running);
+        assert_eq!(app.views[b].terminal.running_id, Some(8), "B's run goes on");
+        assert!(app.handle_terminal_done(7), "a finished run is stale");
     }
 
     /// A command that cannot start (here: no kit folder to run in) leaves
@@ -927,11 +1016,11 @@ mod tests {
         let mut app = crate::app::loose_fixture::app();
         let active = app.model.kits[app.model.active].id;
         app.views[active].terminal.work_dir = None;
-        app.kit_tools.terminal.input = "tool help".to_owned();
+        app.terminal_mut().input = "tool help".to_owned();
         app.begin_terminal_command(&crate::app::loose_fixture::ctx());
-        assert_eq!(app.kit_tools.terminal.input, "tool help");
-        assert!(app.kit_tools.terminal.history.is_empty());
-        assert!(!app.kit_tools.terminal.running);
+        assert_eq!(app.terminal_mut().input, "tool help");
+        assert!(app.terminal_mut().history.is_empty());
+        assert!(!app.terminal_mut().running);
         assert_eq!(app.model.status, "Run requires a loaded editing-kit folder");
     }
 

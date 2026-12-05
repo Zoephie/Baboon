@@ -197,7 +197,7 @@ impl Baboon {
             if import && kit.parsed_tags.values().any(|document| document.dirty.is_set()) || kit.parsed_tags.get(key).is_some_and(|document| document.dirty.is_set()) {
                 return Err("Save tag changes before running tool.exe".to_owned());
             }
-            if self.kit_tools.terminal.running { return Err("A command is already running".to_owned()); }
+            if self.terminal().running { return Err("A command is already running".to_owned()); }
             let layout = self.model.kit_layout_for(index).ok_or("No editing kit folder")?;
             if !layout.root.join("tool.exe").is_file() { return Err("tool.exe was not found in this editing kit".to_owned()); }
             let source = kit.source.as_ref().ok_or("Source no longer available")?;
@@ -214,10 +214,10 @@ impl Baboon {
             // kit-stamped command does.
             self.focus_kit(index);
             self.submit_terminal_command(&command, &ctx.clone());
-            if !self.kit_tools.terminal.running { return Err(self.model.status.text().to_owned()); }
+            if !self.terminal().running { return Err(self.model.status.text().to_owned()); }
             if import {
                 self.export.pending_string_tool_reload = Some(StringToolReload {
-                    run_id: self.kit_tools.terminal.running_id.unwrap(), kit: stamp.kit, source_session, documents,
+                    run_id: self.terminal().running_id.unwrap(), kit: stamp.kit, source_session, documents,
                     what: "string lists",
                 });
             }

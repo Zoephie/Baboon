@@ -39,7 +39,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         ),
         case(
             "terminal",
-            &["kit_tools.terminal"],
+            &[],
             &[],
             memory_kit,
             |h| fixture::open_terminal(&mut h.app, (0..50).map(fixture::terminal_line)),
@@ -659,17 +659,17 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                     recents_token: None,
                     kits: vec![crate::app::shell::session::LastOpenedWindowsKit {
                         checked: true,
-                        source_kind: crate::app::shell::session::LastSessionSourceKind::LooseFolder,
-                        source_path: PathBuf::from("/no/such/smoke/tags"),
-                        game: Some(fixture::GAME.to_owned()),
-                        profile_id: None,
+                        saved: crate::app::shell::session::LastSessionKit {
+                            game: Some(fixture::GAME.to_owned()),
+                            was_active: true,
+                            ..crate::app::shell::session::LastSessionKit::new(
+                                crate::app::shell::session::LastSessionSourceKind::LooseFolder,
+                                PathBuf::from("/no/such/smoke/tags"),
+                            )
+                        },
                         profile_name: None,
                         profile_root: None,
                         source_available: false,
-                        project_path: None,
-                        has_stash: false,
-                        browser_mode: None,
-                        browser_sort: None,
                         entries: vec![crate::app::shell::session::LastOpenedWindowEntry {
                             tag: crate::app::shell::session::LastSessionTag {
                                 key: "file:/no/such/smoke.biped".to_owned(),
@@ -682,12 +682,6 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                         }],
                         folder_entries: Vec::new(),
                         chimp_entries: Vec::new(),
-                        bitmap_library_open: false,
-                        model_library_open: false,
-                        active_chimp_package: None,
-                        was_active: true,
-                        layout: None,
-                        selected: None,
                     }],
                     dont_ask_again: false,
                 });

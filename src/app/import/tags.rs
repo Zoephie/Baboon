@@ -933,7 +933,7 @@ pub(in crate::app) fn detection_kit_roots(model: &Model) -> Vec<(String, PathBuf
             .prefs
             .custom_editing_kit_profiles
             .iter()
-            .map(|profile| (profile.game.clone(), profile.root.clone())),
+            .map(|profile| (profile.game.as_str().to_owned(), profile.root.clone())),
     );
     roots.extend(model.kits.iter().filter_map(|kit| {
         let source = &kit.source.as_ref()?.source;

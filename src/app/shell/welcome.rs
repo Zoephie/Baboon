@@ -81,7 +81,6 @@ pub(in crate::app) fn draw_welcome_screen(
     }
 
     let mut action = None;
-    let recents = &cx.model.prefs.recent_folders;
     let editing_kits = visible_editing_kit_menu_entries(
         &cx.model.prefs.custom_editing_kit_profiles,
         validation,
@@ -213,7 +212,7 @@ pub(in crate::app) fn draw_welcome_screen(
                                                                 &cx.model
                                                                     .prefs
                                                                     .custom_editing_kit_profiles,
-                                                                profile.game_id(),
+                                                                Some(profile.game),
                                                                 Some(&profile.id),
                                                             );
                                                             let image = match texture {
@@ -322,164 +321,12 @@ pub(in crate::app) fn draw_welcome_screen(
                                     Frame::NONE.inner_margin(egui::Margin::same(if card_width < 680.0 { 16 } else { 28 })).show(
                                         &mut columns[1],
                                         |ui| {
-                                            section_heading(ui, "Recent", text_dark());
-                                            if recents.is_empty() {
-                                                ui.label(
-                                                    RichText::new(
-                                                        "Folders you open will appear here.",
-                                                    )
-                                                    .color(subtle_dark()),
-                                                );
-                                            }
-                                            for path in recents {
-                                                let name = path
-                                                    .file_name()
-                                                    .map(|name| {
-                                                        name.to_string_lossy().into_owned()
-                                                    })
-                                                    .unwrap_or_else(|| {
-                                                        path.display().to_string()
-                                                    });
-                                                let full_path = path.display().to_string();
-                                                let text_width =
-                                                    (ui.available_width() - 28.0).max(80.0);
-                                                let display_name =
-                                                    truncate_for_cell(&name, text_width);
-                                                let row_rect = egui::Rect::from_min_size(
-                                                    ui.cursor().min,
-                                                    Vec2::new(
-                                                        ui.available_width(),
-                                                        BUTTON_HEIGHT,
-                                                    ),
-                                                );
-                                                let row_hovered = ui.input(|input| {
-                                                    input.pointer.hover_pos().is_some_and(
-                                                        |pos| row_rect.contains(pos),
-                                                    )
-                                                });
-                                                ui.horizontal(|ui| {
-                                                    let remove_width = BUTTON_HEIGHT;
-                                                    let button_width = (ui.available_width()
-                                                        - remove_width
-                                                        - ui.spacing().item_spacing.x)
-                                                        .max(0.0);
-                                                    let image = welcome_recent_icon(
-                                                        ui,
-                                                        path,
-                                                        &cx.model.prefs.custom_editing_kit_profiles,
-                                                        validation,
-                                                    );
-                                                    let open_clicked = ui
-                                                        .allocate_ui(
-                                                            Vec2::new(
-                                                                button_width,
-                                                                BUTTON_HEIGHT,
-                                                            ),
-                                                            |ui| {
-                                                                ui.set_width(button_width);
-                                                                welcome_image_button(
-                                                                    ui,
-                                                                    image,
-                                                                    &display_name,
-                                                                    text_dark(),
-                                                                    true,
-                                                                )
-                                                            },
-                                                        )
-                                                        .inner
-                                                        .on_hover_text(&full_path)
-                                                        .clicked();
-                                                    if open_clicked {
-                                                        action =
-                                                            Some(WelcomeAction::LoadRecent(
-                                                                path.clone(),
-                                                            ));
-                                                    }
-                                                    if row_hovered {
-                                                        if ui
-                                                            .add_sized(
-                                                                Vec2::splat(remove_width),
-                                                                egui::Button::new("×")
-                                                                    .frame(false),
-                                                            )
-                                                            .on_hover_text(
-                                                                "Remove from recent folders",
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            action = Some(
-                                                                WelcomeAction::ForgetRecent(
-                                                                    path.clone(),
-                                                                ),
-                                                            );
-                                                        }
-                                                    } else {
-                                                        ui.allocate_space(Vec2::splat(
-                                                            remove_width,
-                                                        ));
-                                                    }
-                                                });
-                                                ui.add_space(3.0);
-                                            }
-                                            if !recents.is_empty() {
-                                                ui.add_space(8.0);
-                                                if welcome_icon_button(
-                                                    ui,
-                                                    ButtonIcon::Clear,
-                                                    "Clear Recent Folders",
-                                                    text_dark(),
-                                                )
-                                                .clicked()
-                                                {
-                                                    action =
-                                                        Some(WelcomeAction::ForgetAllRecents);
-                                                }
+                                            if let Some(clicked) = draw_recent_column(ui, cx, validation) {
+                                                action = Some(clicked);
                                             }
                                             ui.add_space(24.0);
-                                            section_heading(ui, "Misc.", text_dark());
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::About,
-                                                "About…",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::OpenAbout);
-                                            }
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::Settings,
-                                                "Settings…",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::OpenSettings);
-                                            }
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::GitHub,
-                                                "Baboon GitHub",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::OpenUrl(
-                                                    BABOON_GITHUB_URL,
-                                                ));
-                                            }
-                                            if welcome_icon_button(
-                                                ui,
-                                                ButtonIcon::HaloMods,
-                                                "Halo Mods Discord",
-                                                text_dark(),
-                                            )
-                                            .clicked()
-                                            {
-                                                action = Some(WelcomeAction::OpenUrl(
-                                                    "https://discord.com/invite/4pKEpNW",
-                                                ));
+                                            if let Some(clicked) = draw_misc_links(ui) {
+                                                action = Some(clicked);
                                             }
                                         },
                                     );
@@ -514,6 +361,182 @@ pub(in crate::app) fn draw_welcome_screen(
         WelcomeAction::OpenSettings => cx.send(AppAction::OpenSettings(Some(SettingsTab::EditingKits))),
         WelcomeAction::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
     }
+}
+
+/// The Recent column: each recent folder with its kit's icon, opened by a
+/// click and forgotten by its × on hover, and Clear Recent Folders.
+fn draw_recent_column(
+    ui: &mut Ui,
+    cx: &Ctx,
+    validation: &EditingKitValidationCache,
+) -> Option<WelcomeAction> {
+    let mut action = None;
+    let recents = &cx.model.prefs.recent_folders;
+    section_heading(ui, "Recent", text_dark());
+    if recents.is_empty() {
+        ui.label(
+            RichText::new(
+                "Folders you open will appear here.",
+            )
+            .color(subtle_dark()),
+        );
+    }
+    for path in recents {
+        let name = path
+            .file_name()
+            .map(|name| {
+                name.to_string_lossy().into_owned()
+            })
+            .unwrap_or_else(|| {
+                path.display().to_string()
+            });
+        let full_path = path.display().to_string();
+        let text_width =
+            (ui.available_width() - 28.0).max(80.0);
+        let display_name =
+            truncate_for_cell(&name, text_width);
+        let row_rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            Vec2::new(
+                ui.available_width(),
+                BUTTON_HEIGHT,
+            ),
+        );
+        let row_hovered = ui.input(|input| {
+            input.pointer.hover_pos().is_some_and(
+                |pos| row_rect.contains(pos),
+            )
+        });
+        ui.horizontal(|ui| {
+            let remove_width = BUTTON_HEIGHT;
+            let button_width = (ui.available_width()
+                - remove_width
+                - ui.spacing().item_spacing.x)
+                .max(0.0);
+            let image = welcome_recent_icon(
+                ui,
+                path,
+                &cx.model.prefs.custom_editing_kit_profiles,
+                validation,
+            );
+            let open_clicked = ui
+                .allocate_ui(
+                    Vec2::new(
+                        button_width,
+                        BUTTON_HEIGHT,
+                    ),
+                    |ui| {
+                        ui.set_width(button_width);
+                        welcome_image_button(
+                            ui,
+                            image,
+                            &display_name,
+                            text_dark(),
+                            true,
+                        )
+                    },
+                )
+                .inner
+                .on_hover_text(&full_path)
+                .clicked();
+            if open_clicked {
+                action =
+                    Some(WelcomeAction::LoadRecent(
+                        path.clone(),
+                    ));
+            }
+            if row_hovered {
+                if ui
+                    .add_sized(
+                        Vec2::splat(remove_width),
+                        egui::Button::new("×")
+                            .frame(false),
+                    )
+                    .on_hover_text(
+                        "Remove from recent folders",
+                    )
+                    .clicked()
+                {
+                    action = Some(
+                        WelcomeAction::ForgetRecent(
+                            path.clone(),
+                        ),
+                    );
+                }
+            } else {
+                ui.allocate_space(Vec2::splat(
+                    remove_width,
+                ));
+            }
+        });
+        ui.add_space(3.0);
+    }
+    if !recents.is_empty() {
+        ui.add_space(8.0);
+        if welcome_icon_button(
+            ui,
+            ButtonIcon::Clear,
+            "Clear Recent Folders",
+            text_dark(),
+        )
+        .clicked()
+        {
+            action =
+                Some(WelcomeAction::ForgetAllRecents);
+        }
+    }
+    action
+}
+
+/// The Misc. links: About, Settings, and the project's GitHub and Discord.
+fn draw_misc_links(ui: &mut Ui) -> Option<WelcomeAction> {
+    let mut action = None;
+    section_heading(ui, "Misc.", text_dark());
+    if welcome_icon_button(
+        ui,
+        ButtonIcon::About,
+        "About…",
+        text_dark(),
+    )
+    .clicked()
+    {
+        action = Some(WelcomeAction::OpenAbout);
+    }
+    if welcome_icon_button(
+        ui,
+        ButtonIcon::Settings,
+        "Settings…",
+        text_dark(),
+    )
+    .clicked()
+    {
+        action = Some(WelcomeAction::OpenSettings);
+    }
+    if welcome_icon_button(
+        ui,
+        ButtonIcon::GitHub,
+        "Baboon GitHub",
+        text_dark(),
+    )
+    .clicked()
+    {
+        action = Some(WelcomeAction::OpenUrl(
+            BABOON_GITHUB_URL,
+        ));
+    }
+    if welcome_icon_button(
+        ui,
+        ButtonIcon::HaloMods,
+        "Halo Mods Discord",
+        text_dark(),
+    )
+    .clicked()
+    {
+        action = Some(WelcomeAction::OpenUrl(
+            "https://discord.com/invite/4pKEpNW",
+        ));
+    }
+    action
 }
 
 fn section_heading(ui: &mut Ui, text: &str, color: Color32) {
@@ -627,7 +650,7 @@ fn recent_tag_game(
             Some((profile, depth))
         })
         .max_by_key(|(_, depth)| *depth)
-        .and_then(|(profile, _)| profile.game_id())
+        .and_then(|(profile, _)| Some(profile.game))
 }
 
 /// Classify a recent path without touching the filesystem. Welcome rendering
@@ -778,7 +801,7 @@ mod tests {
             git_tracked: false,
             id: root.to_owned(),
             name: game.to_owned(),
-            game: game.to_owned(),
+            game: GameId::from_id(game).expect("a known game"),
             root: PathBuf::from(root),
             icon: None,
             tags_folder: None,
@@ -828,7 +851,7 @@ mod tests {
             git_tracked: false,
             id: root.to_owned(),
             name: game.to_owned(),
-            game: game.to_owned(),
+            game: GameId::from_id(game).expect("a known game"),
             root: PathBuf::from(root),
             icon: None,
             tags_folder: None,
@@ -853,7 +876,7 @@ mod tests {
     fn a_recent_tag_in_a_symlinked_kit_still_finds_its_kit() {
         let Some(game) = GameId::ALL
             .into_iter()
-            .find(|game| crate::app::prefs::kit_folders_are_choosable(game.as_str()))
+            .find(|game| crate::app::prefs::kit_folders_are_choosable(*game))
         else {
             eprintln!("no game takes a chosen tags folder; skipping");
             return;
@@ -869,7 +892,7 @@ mod tests {
             git_tracked: false,
             id: "symlinked".to_owned(),
             name: "Symlinked".to_owned(),
-            game: game.as_str().to_owned(),
+            game: game,
             root: link.clone(),
             icon: None,
             tags_folder: Some(PathBuf::from("tags")),

@@ -486,7 +486,9 @@ pub(in crate::app) fn patch_colors(id: &str, text: &str, wanted: &ThemeFile) -> 
         if !text[colors + "\"colors\"".len()..open].trim().eq(":") {
             return None;
         }
-        // Indented like the entry after it, or four spaces.
+        // Indented like the entry after it, or four spaces, and ended
+        // like the file's own lines.
+        let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
         let after = &text[open + 1..];
         let indent: String = after
             .lines()
@@ -496,7 +498,7 @@ pub(in crate::app) fn patch_colors(id: &str, text: &str, wanted: &ThemeFile) -> 
             .unwrap_or_else(|| "    ".to_owned());
         let inserted: String = added
             .iter()
-            .map(|(key, value)| format!("\n{indent}{},", entry(key, value)))
+            .map(|(key, value)| format!("{newline}{indent}{},", entry(key, value)))
             .collect();
         text.insert_str(open + 1, &inserted);
     }
@@ -654,6 +656,26 @@ mod tests {
         assert!(text.contains("\"progress.bar\": \"#112233\""), "{text}");
         let resolved = ThemeLibrary::scan(&folder).resolve("parent").unwrap();
         assert_eq!(resolved.colors, *draft.colors());
+    }
+
+    /// A theme file with Windows line endings keeps them when Save adds and
+    /// removes entries: no line ends in a bare `\n`.
+    #[test]
+    fn saving_a_crlf_file_keeps_its_line_endings() {
+        let folder = folder("crlf");
+        let crlf = PARENT.replace("\r\n", "\n").replace('\n', "\r\n");
+        std::fs::write(folder.join("parent.json"), &crlf).unwrap();
+        let mut draft = open(&folder, "parent");
+        draft.reset(Token::Border);
+        draft.set(Token::ProgressBar, Color32::from_rgb(0x11, 0x22, 0x33));
+        draft.save(false).unwrap();
+        let text = std::fs::read_to_string(folder.join("parent.json")).unwrap();
+        assert!(!text.contains("\"border\""), "{text}");
+        assert!(text.contains("\"progress.bar\": \"#112233\""), "{text}");
+        assert!(
+            !text.replace("\r\n", "").contains('\n'),
+            "a bare line feed: {text:?}"
+        );
     }
 
     /// A file changed on disk since the editor read it is not overwritten

@@ -965,7 +965,7 @@ fn load_custom_editing_kit_profiles(value: &Value) -> Vec<CustomEditingKitProfil
                 .unwrap_or(false),
             id: id.to_owned(),
             name: name.to_owned(),
-            game: game.as_str().to_owned(),
+            game: game,
             root,
             icon,
             tags_folder,
@@ -984,7 +984,7 @@ fn custom_editing_kit_profiles_value(profiles: &[CustomEditingKitProfile]) -> Ve
                 "read_only": profile.read_only,
                 "git_tracked": profile.git_tracked,
                 "name": profile.name,
-                "game": profile.game,
+                "game": profile.game.as_str(),
                 "root": profile.root.display().to_string(),
                 "icon": profile.icon.as_ref().map(|path| path.display().to_string()),
                 "recovery": profile.recovery,
@@ -1242,6 +1242,22 @@ impl Baboon {
         save_gui_prefs(&prefs, first_run_complete)?;
         self.saved_prefs = prefs;
         Ok(())
+    }
+
+    /// Whether a write the user asked for (a kit saved, removed, reordered
+    /// or detected) records setup as finished: only once the first-run
+    /// wizard has closed. While it is open the wizard finishes setup itself.
+    pub(in crate::app) fn user_write_finishes_setup(&self) -> bool {
+        self.dialogs
+            .get::<crate::app::shell::first_run::FirstRunWizardState>()
+            .is_none()
+    }
+
+    /// Write the prefs after the user changed the editing-kit profiles, and
+    /// note them as saved; setup counts as finished only once the first-run
+    /// wizard has closed ([`Self::user_write_finishes_setup`]).
+    pub(in crate::app) fn write_profile_prefs(&mut self) -> Result<(), String> {
+        self.write_prefs(self.user_write_finishes_setup())
     }
 
     /// Write prefs if they changed. `Ok` when they were written or nothing
@@ -1770,7 +1786,7 @@ mod tests {
             prefs
                 .custom_editing_kit_profiles
                 .iter()
-                .map(|profile| (profile.id.clone(), profile.game.clone()))
+                .map(|profile| (profile.id.clone(), profile.game.as_str().to_owned()))
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids(&prefs), ids(&decoded));
@@ -1824,12 +1840,12 @@ mod tests {
         assert!(
             old.custom_editing_kit_profiles
                 .iter()
-                .any(|profile| profile.game == "halo3_mcc" && profile.name == "Old custom")
+                .any(|profile| profile.game == GameId::Halo3 && profile.name == "Old custom")
         );
         assert!(
             old.custom_editing_kit_profiles
                 .iter()
-                .any(|profile| profile.game == "haloreach_mcc")
+                .any(|profile| profile.game == GameId::HaloReach)
         );
 
         // A file cut short is not a first run.
@@ -2770,6 +2786,21 @@ mod tests {
         assert_eq!(automatic_prefs_write(true, Some(StorageMode::Installed)), Some(false));
     }
 
+    /// A kit saved from Settings while the first-run wizard is still open
+    /// leaves setup unfinished; it always wrote `first_run_complete: true`,
+    /// skipping the rest of the wizard on the next launch.
+    #[test]
+    fn a_profile_write_finishes_setup_only_once_the_wizard_closed() {
+        let mut app = Baboon::for_test();
+        let _ = app.dialogs.close_where::<crate::app::shell::first_run::FirstRunWizardState>(|_| true);
+        assert!(app.user_write_finishes_setup(), "no wizard: setup is finished");
+        app.dialogs.open(crate::app::shell::first_run::FirstRunWizardState::new(
+            None,
+            &app.model.prefs,
+        ));
+        assert!(!app.user_write_finishes_setup(), "the wizard is open: it finishes setup");
+    }
+
     /// Baboon reads JSON objects in file order (which duplicate GUID's docs
     /// win, a theme schema's token order, the key order of prefs on disk), so
     /// it asks for serde_json's `preserve_order` itself rather than getting it
@@ -2828,7 +2859,7 @@ mod tests {
                 git_tracked: false,
                 id: id.to_owned(),
                 name: id.to_owned(),
-                game: game.to_owned(),
+                game: GameId::from_id(game).expect("a known game"),
                 root: PathBuf::from("/kits/H2EK"),
                 icon: None,
                 tags_folder: tags.map(PathBuf::from),

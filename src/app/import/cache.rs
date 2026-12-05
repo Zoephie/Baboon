@@ -941,7 +941,7 @@ mod tests {
             git_tracked: false,
             id: "00000000-0000-4000-8000-000000000001".to_owned(),
             name: "H3EK".to_owned(),
-            game: "halo3_mcc".to_owned(),
+            game: GameId::Halo3,
             root: PathBuf::from("/ek/H3EK"),
             icon: None,
             tags_folder: None,

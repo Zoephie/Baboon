@@ -160,7 +160,7 @@ impl Dialog for ToolCommandsUiState {
                                     cx,
                                     ui,
                                     &mut *self,
-                                    app.kit_tools.terminal.running,
+                                    app.terminal_running,
                                 );
                             });
                     },

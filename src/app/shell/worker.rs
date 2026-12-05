@@ -776,6 +776,44 @@ pub(in crate::app) struct ReferenceIndexProgressState {
     pub(in crate::app) total: usize,
 }
 
+/// How far through its total a count is, 0 before the total is known.
+fn progress_fraction(processed: usize, total: usize) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        processed as f32 / total as f32
+    }
+}
+
+impl EntryIndexProgressState {
+    /// The bar's fill.
+    pub(in crate::app) fn fraction(&self) -> f32 {
+        progress_fraction(self.processed, self.total)
+    }
+
+    /// The bar's text: files and tags so far, or that files are still being
+    /// found.
+    pub(in crate::app) fn text(&self) -> String {
+        if self.total == 0 {
+            "Discovering files...".to_owned()
+        } else {
+            format!("{} / {} files, {} tags", self.processed, self.total, self.matched)
+        }
+    }
+}
+
+impl ReferenceIndexProgressState {
+    /// The bar's fill.
+    pub(in crate::app) fn fraction(&self) -> f32 {
+        progress_fraction(self.processed, self.total)
+    }
+
+    /// The bar's text: tags read so far.
+    pub(in crate::app) fn text(&self) -> String {
+        format!("{} / {} tags", self.processed, self.total)
+    }
+}
+
 /// A bulk container extraction in flight, and how far along it is.
 ///
 /// Only one runs at a time across the whole application: it saturates the disk,
@@ -1022,6 +1060,30 @@ mod tests {
         }
     }
     use std::time::Duration;
+
+    /// The status bar and the indexing notice draw the same progress from
+    /// these, and a total not yet known is an empty bar, not a division by 0.
+    #[test]
+    fn index_progress_reads_the_same_everywhere() {
+        let entries = |processed, total| EntryIndexProgressState {
+            label: String::new(),
+            processed,
+            total,
+            matched: 7,
+        };
+        assert_eq!(entries(0, 0).fraction(), 0.0);
+        assert_eq!(entries(0, 0).text(), "Discovering files...");
+        assert_eq!(entries(5, 20).fraction(), 0.25);
+        assert_eq!(entries(5, 20).text(), "5 / 20 files, 7 tags");
+        let references = |processed, total| ReferenceIndexProgressState {
+            label: String::new(),
+            processed,
+            total,
+        };
+        assert_eq!(references(3, 0).fraction(), 0.0);
+        assert_eq!(references(3, 4).fraction(), 0.75);
+        assert_eq!(references(3, 4).text(), "3 / 4 tags");
+    }
 
     /// Every export and extraction reports through `ExportFinished`, and the
     /// status line says "Extracting ..." until it does. Each ran on a bare

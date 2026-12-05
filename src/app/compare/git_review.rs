@@ -1064,7 +1064,7 @@ mod tests {
             git_tracked,
             id: id.to_owned(),
             name: id.to_owned(),
-            game: "halo2_mcc".to_owned(),
+            game: GameId::Halo2,
             root: PathBuf::from(id),
             icon: None,
             tags_folder: None,

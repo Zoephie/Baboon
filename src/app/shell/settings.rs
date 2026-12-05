@@ -543,7 +543,7 @@ fn draw_editing_kit_general(ui: &mut Ui, draft: &mut CustomEditingKitDraft) {
 
 fn draw_editing_kit_advanced(ui: &mut Ui, draft: &mut CustomEditingKitDraft,
     profiles: &[CustomEditingKitProfile], loaded_tags_roots: &[PathBuf], recovery_error: Option<&str>) {
-    if kit_folders_are_choosable(&draft.game) {
+    if GameId::from_id(&draft.game).is_some_and(kit_folders_are_choosable) {
         draw_kit_folder_input(ui, draft, KitFolder::Tags);
         draw_kit_folder_input(ui, draft, KitFolder::Data);
         ui.label(
@@ -693,7 +693,7 @@ fn draw_recovery_folder_input(
 ) {
     use crate::app::kits::recovery::{
         abbreviated_path_display, draft_default_recovery_folder, draft_recovery_folder,
-        profile_recovery_folder, validate_draft_recovery,
+        draft_recovery_folder_to_open, profile_recovery_folder,
     };
     editing_kit_field_label(ui, "Deleted Tags Folder");
     let context = ui.ctx().clone();
@@ -750,26 +750,14 @@ fn draw_recovery_folder_input(
         )
         .clicked()
         {
-            let result = (|| -> Result<(), String> {
-                if let Some(error) = validate_draft_recovery(draft, profiles) {
-                    return Err(error);
-                }
-                let path = draft_recovery_folder(draft);
-                crate::core::recovery::validate_folder(&path, loaded_tags_roots)?;
-                crate::core::recovery::prepare_custom_location(
-                    &crate::core::storage::data_path("deleted-tags"),
-                    &path,
-                )?;
-                fs::create_dir_all(&path)
-                    .map_err(|e| format!("Could not create Deleted Tags Folder: {e}"))?;
-                if let Some(error) = validate_draft_recovery(draft, profiles) {
-                    return Err(error);
-                }
-                crate::core::recovery::validate_folder(&path, loaded_tags_roots)?;
-                crate::app::shell::worker::spawn_detached(&mut crate::app::browser::actions::folder_opener(&path))
+            let result = draft_recovery_folder_to_open(draft, profiles, loaded_tags_roots)
+                .and_then(|path| {
+                    crate::app::shell::worker::spawn_detached(
+                        &mut crate::app::browser::actions::folder_opener(&path),
+                    )
                     .map(drop)
                     .map_err(|e| format!("Could not open Deleted Tags Folder: {e}"))
-            })();
+                });
             if let Err(error) = result {
                 draft.error = Some(error);
             }
@@ -868,7 +856,7 @@ impl KitFolder {
 /// Fill the folder inputs the user hasn't chosen with the root's own `tags`
 /// and `data` folders, after the root or engine changes.
 fn refill_kit_folders(draft: &mut CustomEditingKitDraft) {
-    if !kit_folders_are_choosable(&draft.game) {
+    if !GameId::from_id(&draft.game).is_some_and(kit_folders_are_choosable) {
         return;
     }
     let root = PathBuf::from(draft.root_input.trim());
@@ -1357,7 +1345,7 @@ impl Baboon {
             git_tracked: draft.git_tracked && !game.is_campaign_evolved(),
             id: id.clone(),
             name: name.clone(),
-            game: game.as_str().to_owned(),
+            game: game,
             root: layout.root,
             icon,
             tags_folder,
@@ -1379,7 +1367,7 @@ impl Baboon {
                 .custom_editing_kit_profiles
                 .push(profile.clone());
         }
-        if let Err(error) = self.write_prefs(true) {
+        if let Err(error) = self.write_profile_prefs() {
             self.model.prefs.custom_editing_kit_profiles = previous_profiles;
             if previous.as_ref().and_then(|profile| profile.icon.as_ref()) != profile.icon.as_ref()
                 && let Some(icon) = &profile.icon
@@ -1441,7 +1429,7 @@ impl Baboon {
             .prefs
             .custom_editing_kit_profiles
             .retain(|profile| profile.id != removal.id);
-        if let Err(error) = self.write_prefs(true) {
+        if let Err(error) = self.write_profile_prefs() {
             self.model.prefs.custom_editing_kit_profiles = previous_profiles;
             self.model.error(error);
             return;
@@ -1694,8 +1682,7 @@ impl Baboon {
         let previous = self.model.prefs.custom_editing_kit_profiles.clone();
         if reorder_editing_kit_profiles(&mut self.model.prefs.custom_editing_kit_profiles, request)
         {
-            let first_run_complete = self.dialogs.get::<FirstRunWizardState>().is_none();
-            if let Err(error) = self.write_prefs(first_run_complete) {
+            if let Err(error) = self.write_profile_prefs() {
                 self.model.prefs.custom_editing_kit_profiles = previous;
                 self.model.error(error);
             } else {
@@ -2193,7 +2180,7 @@ fn draw_settings_editing_kits_contents(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDr
         let texture = s.app.shell.artwork.workspace_banner(
             ui.ctx(),
             &cx.model.prefs.custom_editing_kit_profiles,
-            profile.game_id(),
+            Some(profile.game),
             Some(&profile.id),
         );
         let EditingKitCardClicks { load, edit, remove } = ui
@@ -3211,7 +3198,7 @@ mod tests {
             git_tracked: false,
             id: "read-only-kit".to_owned(),
             name: "Protected kit".to_owned(),
-            game: "halo2_mcc".to_owned(),
+            game: GameId::Halo2,
             root: PathBuf::from("C:/Kits/Protected"),
             icon: None,
             tags_folder: None,
@@ -3232,7 +3219,7 @@ mod tests {
         // folder; this kit's read-only setting doesn't reach that one.
         assert!(!profile.is_read_only_for(None, Some(&profile.root.join("tags_moda"))));
         let mut halo3 = profile.clone();
-        halo3.game = "halo3_mcc".to_owned();
+        halo3.game = GameId::Halo3;
         assert!(halo3.is_read_only_for(None, Some(&halo3.root)));
         assert!(halo3.is_read_only_for(None, Some(&halo3.root.join("tags_moda"))));
         assert!(CustomEditingKitDraft::from_profile(&profile).read_only);
@@ -3241,7 +3228,7 @@ mod tests {
         profile.read_only = false;
         assert!(!profile.is_read_only_for(Some(&identity), None));
         profile.read_only = true;
-        profile.game = "haloce_evolved".to_owned();
+        profile.game = GameId::CampaignEvolved;
         assert!(!profile.is_read_only_for(Some(&identity), Some(&profile.root)));
 
         let ctx = egui::Context::default();
@@ -3734,7 +3721,7 @@ mod tests {
                 git_tracked: false,
                 id: id.to_owned(),
                 name: id.to_owned(),
-                game: "halo2_mcc".to_owned(),
+                game: GameId::Halo2,
                 root: PathBuf::from(format!("C:/Kits/{id}")),
                 icon: None,
                 tags_folder: None,
@@ -3999,7 +3986,7 @@ mod tests {
             git_tracked: false,
             id: id.to_owned(),
             name: name.to_owned(),
-            game: GameId::Halo2.as_str().to_owned(),
+            game: GameId::Halo2,
             root: PathBuf::from("/kits/h2"),
             icon: None,
             tags_folder: None,

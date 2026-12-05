@@ -116,7 +116,7 @@ pub(in crate::app) fn kits_of_game(model: &Model, game: GameId) -> Vec<OtherKit>
             .map(|(index, _)| KitTarget::Open(model.kits[*index].id))
     };
     for profile in &model.prefs.custom_editing_kit_profiles {
-        if profile.game != game.as_str() {
+        if profile.game != game {
             continue;
         }
         let tags = profile_tags_folder_unchecked(profile);

@@ -538,7 +538,7 @@ fn scenarios() -> Vec<Scenario> {
                 h.idle(4);
             },
             step: |h, index| {
-                h.app.push_terminal_line(fixture::terminal_line(1_000_000 + index));
+                h.app.terminal_mut().push_line(fixture::terminal_line(1_000_000 + index));
                 Vec::new()
             },
             check: |h, _| {

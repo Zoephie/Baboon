@@ -204,7 +204,7 @@ impl Baboon {
         if self.refuse_read_only_edit(self.model.active) {
             return;
         }
-        if self.kit_tools.terminal.running {
+        if self.terminal().running {
             self.model.warning("A command is already running");
             return;
         }
@@ -268,7 +268,7 @@ impl Baboon {
                 let recovered = match &plan.recover_to {
                     Some(path) => crate::app::export::write_bitmap_source(&source, &entry, path)
                         .map(|_| {
-                            let _ = tx.send(WorkerMessage::TerminalLine(format!("Recovered the source image from the tag to {}", path.display())));
+                            let _ = tx.send(WorkerMessage::TerminalRunLine { run_id, line: format!("Recovered the source image from the tag to {}", path.display()) });
                             worker_ctx.request_repaint();
                         })
                         .map_err(|error| format!("Could not recover the source image from the tag: {error}")),
@@ -363,27 +363,27 @@ mod bitmap_reimport_tests {
         let prompt = app.dialogs.get::<BitmapReimportConfirm>().expect("Halo 2 needs approval");
         assert_eq!(prompt.key, key);
         assert_eq!(prompt.data_folder, data.join("ui"));
-        assert!(!app.kit_tools.terminal.running);
-        assert!(app.kit_tools.terminal.lines.is_empty());
+        assert!(!app.terminal_mut().running);
+        assert!(app.terminal_mut().lines.is_empty());
         assert!(!data.join("ui/example.tif").exists(), "Source recovery must wait for approval");
 
         // Cancel removes the approval; even a later confirm command cannot run it.
         app.dialogs.close::<BitmapReimportConfirm>();
         app.confirm_reimport_bitmap(&ctx);
-        assert!(!app.kit_tools.terminal.running);
+        assert!(!app.terminal_mut().running);
         assert!(!data.join("ui/example.tif").exists());
 
         // Approval of another folder cannot authorize the current folder.
         app.reimport_bitmap_with_confirmation(key, &ctx.clone(), Some(&data.join("other")));
         assert_eq!(app.dialogs.get::<BitmapReimportConfirm>().unwrap().data_folder, data.join("ui"));
-        assert!(!app.kit_tools.terminal.running);
+        assert!(!app.terminal_mut().running);
 
         // Preconditions are checked again when Proceed is applied.
-        app.kit_tools.terminal.running = true;
+        app.terminal_mut().running = true;
         app.confirm_reimport_bitmap(&ctx);
         assert!(app.dialogs.get::<BitmapReimportConfirm>().is_none());
         assert_eq!(app.model.status, "A command is already running");
-        assert!(app.kit_tools.terminal.lines.is_empty());
+        assert!(app.terminal_mut().lines.is_empty());
         assert!(!data.join("ui/example.tif").exists());
     }
 

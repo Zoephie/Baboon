@@ -409,7 +409,7 @@ fn comparison_kits(
 ) -> Vec<ComparisonKit> {
     let mut kits = Vec::new();
     for profile in &model.prefs.custom_editing_kit_profiles {
-        if profile.game != game.as_str() {
+        if profile.game != game {
             continue;
         }
         if let Ok(layout) = validation.custom(&profile.id)

@@ -1,6 +1,7 @@
 //! The Git Review pane: tag-only working-tree changes and commit history.
 
 use super::*;
+use std::process::Command;
 use crate::app::ui_kit::file_cache::recheck_cached;
 use crate::app::ui_kit::search_field::browser_search_field;
 use crate::app::shell::frame::pane_header::{

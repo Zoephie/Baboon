@@ -6,7 +6,7 @@ use crate::app::shell::{
     IndexingNotice,
     ReferenceIndexProgressState, WorkerMessage, spawn_background, spawn_worker,
 };
-use crate::app::kits::{KitId, KitStamp, TerminalLineEntry};
+use crate::app::kits::{KitId, KitStamp};
 use crate::app::search::QueryResultsWindow;
 use crate::app::editor::{
     OpenTagRequest, clean_field_name, field_jump_target_id, format_reference_path,

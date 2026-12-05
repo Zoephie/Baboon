@@ -74,7 +74,7 @@ impl Model {
             self.prefs
                 .custom_editing_kit_profiles
                 .iter()
-                .filter(|profile| profile.game == game)
+                .filter(|profile| profile.game.as_str() == game)
                 .map(|profile| profile.root.clone()),
         );
         candidates.extend(self.kits.iter().filter_map(|kit| {

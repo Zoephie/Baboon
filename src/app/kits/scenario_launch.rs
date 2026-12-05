@@ -1,6 +1,7 @@
 //! Scenario-aware editing-kit launch preparation and startup-file updates.
 
 use super::*;
+use std::process::Command;
 use std::io;
 
 const SCENARIO_GROUP_TAG: u32 = u32::from_be_bytes(*b"scnr");

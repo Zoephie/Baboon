@@ -99,7 +99,7 @@ impl CustomEditingKitDraft {
             git_tracked: profile.git_tracked,
             editing_id: Some(profile.id.clone()),
             name: profile.name.clone(),
-            game: profile.game.clone(),
+            game: profile.game.as_str().to_owned(),
             root_input: profile.root.display().to_string(),
             tags_folder_input: folder_input(profile.tags_folder.as_deref()),
             data_folder_input: folder_input(profile.data_folder.as_deref()),
@@ -137,7 +137,7 @@ impl Baboon {
                 .model.prefs
                 .custom_editing_kit_profiles
                 .iter()
-                .find(|profile| profile.game == shortcut.game.as_str())
+                .find(|profile| profile.game == shortcut.game)
                 .cloned()
             {
                 return self.load_custom_editing_kit_profile(profile, ctx);
@@ -194,13 +194,13 @@ impl Baboon {
             .and_then(|tag| {
                 let tag = canonical_or_clean(tag);
                 profiles.iter().find(|profile| {
-                    profile.game == shortcut.game.as_str() && tag.starts_with(profile_tags_folder_checked(profile))
+                    profile.game == shortcut.game && tag.starts_with(profile_tags_folder_checked(profile))
                 })
             })
             .or_else(|| {
                 profiles
                     .iter()
-                    .find(|profile| profile.game == shortcut.game.as_str())
+                    .find(|profile| profile.game == shortcut.game)
             })
             .cloned();
         if let Some(profile) = profile
@@ -327,15 +327,9 @@ impl Baboon {
             return true;
         }
         let chosen_folders = profile.has_chosen_folders();
-        // Profiles keep the game id they were saved with; one this build does
-        // not know has no definitions to load against.
-        let Some(game) = GameId::from_id(&profile.game) else {
-            self.model.warning(format!(
-                "{} is for a game this version of Baboon does not know ({})",
-                profile.name, profile.game
-            ));
-            return true;
-        };
+        // A profile for a game this build does not know is never loaded
+        // (`unusable_kit_entries` keeps it aside).
+        let game = profile.game;
         self.begin_load_editing_kit_layout(
             layout,
             game,
@@ -469,8 +463,7 @@ impl Baboon {
             &detected,
         );
         if added > 0 {
-            let first_run_complete = self.dialogs.get::<FirstRunWizardState>().is_none();
-            if let Err(error) = self.write_prefs(first_run_complete) {
+            if let Err(error) = self.write_profile_prefs() {
                 self.model.prefs.custom_editing_kit_profiles = previous;
                 self.model.error(error);
                 return;

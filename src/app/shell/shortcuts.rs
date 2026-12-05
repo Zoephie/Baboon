@@ -1489,7 +1489,7 @@ mod tests {
                 recovery: Default::default(),
                 id: "closed-kit".to_owned(),
                 name: "Closed kit".to_owned(),
-                game: "halo3_mcc".to_owned(),
+                game: GameId::Halo3,
                 root: PathBuf::from("closed-kit"),
                 read_only: false,
                 git_tracked: false,

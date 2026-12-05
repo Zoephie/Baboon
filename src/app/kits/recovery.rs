@@ -40,25 +40,22 @@ pub(in crate::app) fn profile_recovery_folder(profile: &CustomEditingKitProfile)
         Some(folder) => profile.root.join(folder),
         None => recovery::default_folder(
             &crate::core::storage::data_path(""),
-            Some(&profile.game),
+            Some(profile.game.as_str()),
             Some(&name),
         ),
     }
 }
 
-pub(in crate::app) fn profile_tags_root(profile: &CustomEditingKitProfile) -> PathBuf {
-    validate_kit_layout(
-        &profile.root,
-        &profile.game,
-        profile.tags_folder.as_deref(),
-        profile.data_folder.as_deref(),
-    )
-    .map(|layout| layout.tags)
-    .unwrap_or_else(|_| {
-        profile
-            .root
-            .join(profile.tags_folder.as_deref().unwrap_or(Path::new("tags")))
-    })
+/// The tags folders of the editing kits a Deleted Tags Folder must stay out
+/// of: every profile but Campaign Evolved's, each at its checked tags folder
+/// (canonical root, a chosen folder only where the engine's tools take one),
+/// the same folder command-line launch resolves.
+fn profile_tags_roots(profiles: &[CustomEditingKitProfile]) -> impl Iterator<Item = PathBuf> + '_ {
+    profiles
+        .iter()
+        .filter(|profile| !profile.is_campaign_evolved())
+        .map(profile_tags_folder_checked)
+        .filter(|root| recovery::resolved_path(root).is_ok())
 }
 
 pub(in crate::app) fn draft_recovery_folder(draft: &CustomEditingKitDraft) -> PathBuf {
@@ -110,7 +107,7 @@ pub(in crate::app) fn draft_recovery_error(draft: &CustomEditingKitDraft) -> Opt
     if !root.is_dir() {
         return None;
     }
-    let choosable = kit_folders_are_choosable(&draft.game);
+    let choosable = GameId::from_id(&draft.game).is_some_and(kit_folders_are_choosable);
     let tags = (choosable && !draft.tags_folder_input.trim().is_empty())
         .then(|| PathBuf::from(draft.tags_folder_input.trim()));
     let data = (choosable && !draft.data_folder_input.trim().is_empty())
@@ -135,7 +132,7 @@ pub(in crate::app) fn refresh_draft_recovery(
     let mut suffix = 1;
     while profiles.iter().any(|p| {
         Some(p.id.as_str()) != draft.editing_id.as_deref()
-            && p.game == draft.game
+            && p.game.as_str() == draft.game
             && p.recovery.name == name
     }) {
         name = format!("{base}_{suffix}");
@@ -177,12 +174,7 @@ pub(in crate::app) fn validate_draft_recovery(
     if draft.is_campaign_evolved() {
         return None;
     }
-    let roots: Vec<_> = profiles
-        .iter()
-        .filter(|p| !p.is_campaign_evolved())
-        .map(profile_tags_root)
-        .filter(|root| recovery::resolved_path(root).is_ok())
-        .collect();
+    let roots: Vec<_> = profile_tags_roots(profiles).collect();
     recovery::validate_folder(&draft_recovery_folder(draft), &roots).err()
 }
 
@@ -218,6 +210,29 @@ pub(in crate::app) fn prepare_draft_recovery_folder(
         recovery::validate_folder(&draft_recovery_folder(draft), loaded_roots)?;
     }
     Ok(())
+}
+
+/// The folder the settings form's opener button shows for `draft`, made
+/// ready to open: the same checks and preparation Save makes
+/// ([`prepare_draft_recovery_folder`]), then the default folder created only
+/// if it is missing. The draft can still be cancelled, so nothing is migrated
+/// for it.
+pub(in crate::app) fn draft_recovery_folder_to_open(
+    draft: &CustomEditingKitDraft,
+    profiles: &[CustomEditingKitProfile],
+    loaded_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
+    prepare_draft_recovery_folder(draft, profiles, loaded_roots)?;
+    let folder = recovery::validate_folder(&draft_recovery_folder(draft), loaded_roots)?;
+    if !folder.is_dir() {
+        fs::create_dir_all(&folder).map_err(|error| {
+            format!(
+                "Could not create Deleted Tags Folder at {}: {error}",
+                folder.display()
+            )
+        })?;
+    }
+    Ok(folder)
 }
 
 impl Baboon {
@@ -290,15 +305,7 @@ impl Baboon {
             RecoverySource::TagsFolder => vec![root.clone()],
             RecoverySource::SingleFile => Vec::new(),
         };
-        roots.extend(
-            self.model
-                .prefs
-                .custom_editing_kit_profiles
-                .iter()
-                .filter(|profile| !profile.is_campaign_evolved())
-                .map(profile_tags_root)
-                .filter(|root| recovery::resolved_path(root).is_ok()),
-        );
+        roots.extend(profile_tags_roots(&self.model.prefs.custom_editing_kit_profiles));
         for loaded in 0..self.model.kits.len() {
             if let Some(root) = self.model.loaded_tags_root_for(loaded) {
                 roots.push(root);
@@ -372,6 +379,26 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// The opener button readies a chosen folder as Save does, and refuses
+    /// one Save would refuse without creating it.
+    #[test]
+    fn the_opener_button_readies_the_folder_save_would() {
+        let root = crate::core::test_kits::unique_temp_path("recovery-open");
+        fs::create_dir_all(root.join("tags")).unwrap();
+        fs::create_dir_all(root.join("data")).unwrap();
+        let mut draft = CustomEditingKitDraft::new();
+        draft.game = "halo2_mcc".into();
+        draft.root_input = root.display().to_string();
+        draft.recovery.folder = Some("deleted/archive".into());
+        let folder = draft_recovery_folder_to_open(&draft, &[], &[]).unwrap();
+        assert_eq!(folder, draft_recovery_folder(&draft));
+        assert!(folder.is_dir());
+        draft.recovery.folder = Some("tags/deleted".into());
+        assert!(draft_recovery_folder_to_open(&draft, &[], &[]).is_err());
+        assert!(!root.join("tags/deleted").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn saving_invalid_or_uncreatable_recovery_folder_returns_an_error() {
         let root = crate::core::test_kits::unique_temp_path("recovery-save-error");
@@ -398,7 +425,7 @@ mod tests {
             recovery: Default::default(),
             id: id.into(),
             name: name.into(),
-            game: "halo2_mcc".into(),
+            game: GameId::Halo2,
             root,
             tags_folder: None,
             data_folder: None,
@@ -421,7 +448,7 @@ mod tests {
         assign_recovery_names(&mut profiles);
         assert_eq!(profiles[0].recovery.name, "halo_2_rebalance");
         let before = profile_recovery_folder(&profiles[0]);
-        profiles[0].game = "halo3_mcc".into();
+        profiles[0].game = GameId::Halo3;
         assert_ne!(profile_recovery_folder(&profiles[0]), before);
         assert!(profile_recovery_folder(&profiles[0]).ends_with("halo3_mcc/halo_2_rebalance"));
     }
@@ -453,6 +480,24 @@ mod tests {
             abbreviated_path(portable, Some(base), "%APPDATA%"),
             portable.display().to_string()
         );
+    }
+
+    /// Recovery checks a kit's tags folder where command-line launch finds
+    /// it: under the canonical root, and ignoring a chosen tags folder the
+    /// engine's tools can't use (Halo 3). It joined the raw root and the
+    /// chosen folder, so the two could disagree.
+    #[test]
+    fn recovery_reads_a_kits_tags_folder_as_launch_does() {
+        let outer = crate::core::test_kits::unique_temp_path("recovery-tags-root");
+        fs::create_dir_all(outer.join("kit/tags_moda")).unwrap();
+        let outer = canonical_or_clean(&outer);
+        let mut halo3 = profile("Moda", "one", outer.join("kit/../kit"));
+        halo3.game = GameId::Halo3;
+        halo3.tags_folder = Some("tags_moda".into());
+        let roots: Vec<PathBuf> = profile_tags_roots(std::slice::from_ref(&halo3)).collect();
+        assert_eq!(roots, [profile_tags_folder_checked(&halo3)]);
+        assert_eq!(roots, [outer.join("kit").join("tags")]);
+        fs::remove_dir_all(outer).unwrap();
     }
 
     #[test]

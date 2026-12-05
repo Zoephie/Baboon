@@ -321,7 +321,7 @@ pub(in crate::app) fn validate_profile_layout(
 ) -> Result<EditingKitLayout, String> {
     validate_kit_layout(
         &profile.root,
-        &profile.game,
+        profile.game.as_str(),
         profile.tags_folder.as_deref(),
         profile.data_folder.as_deref(),
     )
@@ -384,7 +384,7 @@ pub(in crate::app) fn validate_kit_layout(
     data_folder: Option<&Path>,
 ) -> Result<EditingKitLayout, String> {
     note_layout_validation();
-    if !kit_folders_are_choosable(game) || (tags_folder.is_none() && data_folder.is_none()) {
+    if !GameId::from_id(game).is_some_and(kit_folders_are_choosable) || (tags_folder.is_none() && data_folder.is_none()) {
         return validate_editing_kit_profile_layout(root, game);
     }
     if !root.is_dir() {
@@ -450,8 +450,8 @@ pub(in crate::app) fn configured_kit_roots(prefs: &GuiPrefs) -> Vec<(String, Pat
         .map(|(game, root)| (game.clone(), root.clone()))
         .collect();
     for profile in &prefs.custom_editing_kit_profiles {
-        if !roots.iter().any(|(game, _)| *game == profile.game) {
-            roots.push((profile.game.clone(), profile.root.clone()));
+        if !roots.iter().any(|(game, _)| *game == profile.game.as_str()) {
+            roots.push((profile.game.as_str().to_owned(), profile.root.clone()));
         }
     }
     roots.sort();
@@ -466,7 +466,7 @@ pub(in crate::app) fn profile_tags_folder_checked(profile: &CustomEditingKitProf
                 profile
                     .tags_folder
                     .as_deref()
-                    .filter(|_| kit_folders_are_choosable(&profile.game))
+                    .filter(|_| kit_folders_are_choosable(profile.game))
                     .unwrap_or(Path::new("tags")),
             )
         })
@@ -503,7 +503,7 @@ pub(in crate::app) fn profile_tags_folder_unchecked(profile: &CustomEditingKitPr
         profile
             .tags_folder
             .as_deref()
-            .filter(|_| kit_folders_are_choosable(&profile.game))
+            .filter(|_| kit_folders_are_choosable(profile.game))
             .unwrap_or(Path::new("tags")),
     )
 }
@@ -1108,7 +1108,7 @@ mod tests {
             git_tracked: false,
             id: id.to_owned(),
             name: id.to_owned(),
-            game: game.to_owned(),
+            game: GameId::from_id(game).expect("a known game"),
             root: root.to_path_buf(),
             icon: None,
             tags_folder: tags.map(PathBuf::from),

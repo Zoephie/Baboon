@@ -484,7 +484,7 @@ mod tests {
                 },
                 id: id.clone(),
                 name: "Test Kit".into(),
-                game: "halo3_mcc".into(),
+                game: GameId::Halo3,
                 root,
                 read_only: false,
                 git_tracked: false,
