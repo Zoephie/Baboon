@@ -211,9 +211,9 @@ impl Dialog for NewTagDialog {
                     ui.label(RichText::new("Tag Group").strong());
                     group_picker(ui, self, ui.available_width());
                 });
-                if let Some((authorable, note)) = self.authorability.clone() {
+                if let Some(Authorability { authorable, summary }) = self.authorability.clone() {
                     ui.label(
-                        RichText::new(note)
+                        RichText::new(summary)
                             .color(if authorable {
                                 subtle_dark()
                             } else {
