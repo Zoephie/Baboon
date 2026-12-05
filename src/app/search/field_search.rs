@@ -434,9 +434,7 @@ impl Model {
         if format_group_tag(group_tag).to_ascii_lowercase() == filter_lower {
             return true;
         }
-        self.names()
-            .name_for(group_tag)
-            .or_else(|| group_tag_to_extension(group_tag))
+        crate::app::references::group_extension(self.names(), group_tag)
             .unwrap_or_default()
             .to_ascii_lowercase()
             .contains(filter_lower)

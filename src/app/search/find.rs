@@ -1336,9 +1336,7 @@ impl Baboon {
                 for (index, entry) in entries.iter().enumerate() {
                     if supports_field_search(entry, &groups) {
                         let docs = documentation_source.as_ref().and_then(|(root, game)| {
-                            let group = names
-                                .name_for(entry.group_tag)
-                                .or_else(|| group_tag_to_extension(entry.group_tag))?;
+                            let group = crate::app::references::group_extension(&names, entry.group_tag)?;
                             Some(
                                 docs_by_group
                                     .entry(entry.group_tag)

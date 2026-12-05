@@ -384,10 +384,7 @@ pub(in crate::app) fn fix_tag_dependencies_in_tag(
     };
     let mut fixes = Vec::new();
     for reference in refs {
-        let Some(extension) = names
-            .name_for(reference.group_tag)
-            .or_else(|| group_tag_to_extension(reference.group_tag))
-        else {
+        let Some(extension) = group_extension(names, reference.group_tag) else {
             report.skipped += 1;
             report.lines.push(format!(
                 "Skipped {}: unknown group {}",
