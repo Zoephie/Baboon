@@ -148,13 +148,7 @@ impl ModelGpuFrame {
             .sum::<f32>()
             .sqrt();
         let bones = self.bones.as_ref().map(|bones| bones.as_slice());
-        let state = |object: u8| {
-            let state = self.ce.objects.get(usize::from(object));
-            (
-                state.map_or([0.0; 4], |state| state.outputs),
-                state.map_or([[1.0; 3]; 4], |state| state.change_colors),
-            )
-        };
+        let state = |object: u8| self.ce.state_of(object);
         (0..self.ce.objects.len().max(1) as u8)
             .map(|object| {
                 super::lights::point_light_rows(&lights, object, center, reach, state, bones)

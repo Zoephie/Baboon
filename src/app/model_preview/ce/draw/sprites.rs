@@ -272,11 +272,7 @@ pub(in crate::app::model_preview) fn ce_groups(
     ce.simulations
         .contrails
         .advance(contrails, switched, bones, ground, frame.time);
-    let change_colors = |object: u8| {
-        states
-            .get(object as usize)
-            .map_or([[1.0; 3]; 4], |state| state.change_colors)
-    };
+    let change_colors = |object: u8| frame.ce.state_of(object).1;
     let mut sprites = CeSpriteGroups::default();
     // Made afresh every frame, as the game draws it.
     let seed = (frame.time * 1000.0) as u32;
@@ -285,9 +281,7 @@ pub(in crate::app::model_preview) fn ce_groups(
             continue;
         };
         let seed = seed.wrapping_add(index as u32 * 7919);
-        let state = states.get(usize::from(lightning.object));
-        let outputs = state.map_or([0.0; 4], |state| state.outputs);
-        let colors = state.map_or([[1.0; 3]; 4], |state| state.change_colors);
+        let (outputs, colors) = frame.ce.state_of(lightning.object);
         for quad in lightning.quads(&outputs, &colors, bones, view, seed) {
             let sprite = CeSprite {
                 texture,
