@@ -64,7 +64,6 @@ pub(in crate::app) mod recovery;
 pub(in crate::app) struct KitsFeature {
     pub(in crate::app) editing_kit_validation: EditingKitValidationCache,
     pub(in crate::app) editing_kit_path_inputs: HashMap<String, String>,
-    pub(in crate::app) editing_kit_path_attention: Option<String>,
     /// A browser drag hovering Sapien's or Guerilla's window, if one is.
     pub(in crate::app) kit_tool_drag: KitToolDragState,
     pub(in crate::app) terminal: TerminalState,

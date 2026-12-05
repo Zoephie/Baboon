@@ -13,6 +13,18 @@ impl Baboon {
     /// clearing the dirty flag alone leaves the edited bytes stashed and
     /// reopening the tag restores them — the edit would be unremovable.
     pub(in crate::app) fn discard_tag_changes(&mut self, kit: usize, key: &str, ctx: &egui::Context) {
+        self.discard_tag_changes_in(kit, key, ctx, true);
+    }
+
+    /// [`Self::discard_tag_changes`] leaving the selected tab as it is: the
+    /// Material Editor's Reset discards a shader from inside a model's tab,
+    /// and selecting the shader's own tab to reload it took the user away
+    /// from the card they pressed it in.
+    pub(in crate::app) fn discard_tag_changes_keeping_selection(&mut self, kit: usize, key: &str, ctx: &egui::Context) {
+        self.discard_tag_changes_in(kit, key, ctx, false);
+    }
+
+    fn discard_tag_changes_in(&mut self, kit: usize, key: &str, ctx: &egui::Context, reselect: bool) {
         // Reloading below goes through the active-kit path, and discarding is a
         // user action on this kit either way.
         self.focus_kit(kit);
@@ -51,7 +63,11 @@ impl Baboon {
         // Still open: reload it as the source has it, rather than leaving an
         // empty pane behind.
         if self.model.kits[kit].open_tabs.iter().any(|open| open == key) {
-            self.select_entry(key.to_owned(), &ctx.clone());
+            if reselect {
+                self.select_entry(key.to_owned(), &ctx.clone());
+            } else if !self.load_campaign_overlay_for_key(kit, key) {
+                self.load_tag_in(kit, key.to_owned(), ctx, false);
+            }
         }
         self.model.status = format!("Discarded unsaved changes to {label}{failure}");
     }
@@ -110,6 +126,7 @@ impl Baboon {
         both.drop_document(key);
         let id = self.model.kits[kit].id;
         self.close_tag_popups(id, |tag| tag == key);
+        self.forget_dead_string_row_links();
     }
 
     /// Save the active kit's document at `key` wherever its kind of tag
@@ -198,7 +215,9 @@ impl Baboon {
         // will be about first, so all of that — including the project check
         // just below — resolves against the right kit.
         match &action {
-            PendingCloseAction::TabGroup {kit,..} => {
+            PendingCloseAction::TabGroup {kit,..}
+            | PendingCloseAction::Tab {kit,..}
+            | PendingCloseAction::AllTabs {kit} => {
                 let Some(index)=self.model.kit_index(*kit) else {return;};
                 self.focus_kit(index);
             }
@@ -212,7 +231,6 @@ impl Baboon {
                     self.focus_kit(index);
                 }
             }
-            _ => {}
         }
         // Upstream skipped the unsaved-changes prompt entirely for a container
         // source, checkpointing the project instead on the grounds that the
@@ -310,7 +328,11 @@ impl Baboon {
                 self.documents.allow_app_close_once = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            PendingCloseAction::Tab(key) => self.close_tab(&key),
+            PendingCloseAction::Tab {kit,key} => {
+                let Some(index)=self.model.kit_index(kit) else {return;};
+                self.focus_kit(index);
+                self.close_tab(&key);
+            }
             PendingCloseAction::TabGroup {kit,keys,keep} => {
                 let Some(index)=self.model.kit_index(kit) else {return;};
                 self.focus_kit(index);
@@ -322,7 +344,11 @@ impl Baboon {
                     self.kit_and_view(index).focus_pane(key);
                 }
             }
-            PendingCloseAction::AllTabs => self.close_all_tabs(),
+            PendingCloseAction::AllTabs {kit} => {
+                let Some(index)=self.model.kit_index(kit) else {return;};
+                self.focus_kit(index);
+                self.close_all_tabs();
+            }
             PendingCloseAction::Kit(id) => {
                 self.remove_kit(id);
                 self.close_tag_popups(id, |_| true);
@@ -778,7 +804,10 @@ impl Model {
                 rest.sort();
                 ordered_unique_keys(kit.open_tabs.iter().chain(rest))
             }
-            PendingCloseAction::AllTabs => {
+            PendingCloseAction::AllTabs {kit: tabs_kit} => {
+                if kit.id != *tabs_kit {
+                    return Vec::new();
+                }
                 let held = tabless(kit.documents_held_only_by(|_| true));
                 ordered_unique_keys(kit.open_tabs.iter().chain(held.iter()))
             }
@@ -789,7 +818,10 @@ impl Model {
                 let held = tabless(kit.documents_held_only_by(|holder| keys.iter().any(|key| key == holder)));
                 ordered_unique_keys(keys.iter().chain(held.iter()))
             }
-            PendingCloseAction::Tab(key) => {
+            PendingCloseAction::Tab {kit: tab_kit,key} => {
+                if kit.id != *tab_kit {
+                    return Vec::new();
+                }
                 let held = tabless(kit.documents_held_only_by(|holder| holder == key));
                 ordered_unique_keys(std::iter::once(key).chain(held.iter()))
             }
@@ -966,7 +998,7 @@ mod tests {
         let held = kit.hold(&mut app, OTHER, &model);
         edit_field(&mut app, &held, DISTANCE, "3");
 
-        app.request_close_action(PendingCloseAction::Tab(model.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: model.clone() }, &ctx());
         assert_eq!(prompt_keys(&app), vec![held.clone()], "the held edits are asked about with the tab");
 
         PromptDriver::new().click(&mut app, "Don't Save");
@@ -987,7 +1019,7 @@ mod tests {
         app.model.kits[0].hold_document(&other, &model);
         edit_field(&mut app, &other, DISTANCE, "3");
 
-        app.request_close_action(PendingCloseAction::Tab(model.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: model.clone() }, &ctx());
         assert!(app.dialogs.get::<SaveChangesPrompt>().is_none(), "the tab's edits are its own tab's business");
         assert!(!tab_open(&app, &model));
         assert!(is_dirty(&app, &other), "the document and its edits stay with its tab");
@@ -1026,7 +1058,7 @@ mod tests {
         kit.install(&mut app);
         let model = kit.open(&mut app, MODEL);
         let held = kit.hold(&mut app, OTHER, &model);
-        app.request_close_action(PendingCloseAction::AllTabs, &ctx());
+        app.request_close_action(PendingCloseAction::AllTabs { kit: app.model.active_kit_id() }, &ctx());
         assert!(app.dialogs.get::<SaveChangesPrompt>().is_none(), "clean: nothing to ask");
         assert!(app.model.kits[0].parsed_tags.is_empty());
 
@@ -1034,7 +1066,7 @@ mod tests {
         let held_again = kit.hold(&mut app, OTHER, &model);
         assert_eq!(held, held_again);
         edit_field(&mut app, &held, DISTANCE, "2");
-        app.request_close_action(PendingCloseAction::AllTabs, &ctx());
+        app.request_close_action(PendingCloseAction::AllTabs { kit: app.model.active_kit_id() }, &ctx());
         assert_eq!(prompt_keys(&app), vec![held]);
     }
 
@@ -1068,7 +1100,7 @@ mod tests {
         kit.install(&mut app);
         let key = kit.open(&mut app, MODEL);
 
-        app.request_close_action(PendingCloseAction::Tab(key.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: key.clone() }, &ctx());
 
         assert!(app.dialogs.get::<SaveChangesPrompt>().is_none());
         assert!(!tab_open(&app, &key));
@@ -1080,7 +1112,7 @@ mod tests {
     fn closing_a_dirty_tab_raises_the_prompt_and_leaves_the_tab_open() {
         let (_kit, mut app, key, other) = edited("close-dirty");
 
-        app.request_close_action(PendingCloseAction::Tab(key.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: key.clone() }, &ctx());
 
         let prompt = app
             .dialogs
@@ -1101,26 +1133,26 @@ mod tests {
             "labelled by its file path: {}",
             prompt.dirty_tags[0].path
         );
-        assert!(matches!(&prompt.pending_action, PendingCloseAction::Tab(k) if *k == key));
+        assert!(matches!(&prompt.pending_action, PendingCloseAction::Tab { key: k, .. } if *k == key));
         assert_eq!(prompt.stashed, 0);
         assert!(tab_open(&app, &key) && tab_open(&app, &other));
         assert!(is_dirty(&app, &key));
 
         // A second close while the prompt is up is ignored rather than replacing it.
-        app.request_close_action(PendingCloseAction::AllTabs, &ctx());
+        app.request_close_action(PendingCloseAction::AllTabs { kit: app.model.active_kit_id() }, &ctx());
         assert!(matches!(
             &app.dialogs
                 .get::<SaveChangesPrompt>()
                 .unwrap()
                 .pending_action,
-            PendingCloseAction::Tab(_)
+            PendingCloseAction::Tab { .. }
         ));
     }
 
     #[test]
     fn the_prompt_s_save_writes_the_tag_then_closes_it() {
         let (kit, mut app, key, other) = edited("close-save");
-        app.request_close_action(PendingCloseAction::Tab(key.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: key.clone() }, &ctx());
         let mut driver = PromptDriver::new();
 
         driver.click(&mut app, "Save");
@@ -1153,7 +1185,7 @@ mod tests {
             .unwrap()
             .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(120))
             .unwrap();
-        app.request_close_action(PendingCloseAction::Tab(key.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: key.clone() }, &ctx());
         let mut driver = PromptDriver::new();
 
         driver.click(&mut app, "Save");
@@ -1171,7 +1203,7 @@ mod tests {
     #[test]
     fn the_prompt_s_dont_save_closes_without_writing() {
         let (kit, mut app, key, _other) = edited("close-dont-save");
-        app.request_close_action(PendingCloseAction::Tab(key.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: key.clone() }, &ctx());
         let before = fs::read(kit.path(MODEL)).unwrap();
         let mut driver = PromptDriver::new();
 
@@ -1187,7 +1219,7 @@ mod tests {
     #[test]
     fn the_prompt_s_cancel_keeps_the_tab_and_its_edit() {
         let (kit, mut app, key, _other) = edited("close-cancel");
-        app.request_close_action(PendingCloseAction::Tab(key.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: key.clone() }, &ctx());
         let mut driver = PromptDriver::new();
 
         driver.click(&mut app, "Cancel");
@@ -1208,7 +1240,7 @@ mod tests {
     #[test]
     fn an_unchecked_tag_is_not_saved_and_the_prompt_comes_back() {
         let (kit, mut app, key, _other) = edited("close-unchecked");
-        app.request_close_action(PendingCloseAction::Tab(key.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: key.clone() }, &ctx());
         app.dialogs
             .get_mut::<SaveChangesPrompt>()
             .unwrap()
@@ -1245,7 +1277,7 @@ mod tests {
     #[test]
     fn a_failed_save_keeps_the_prompt_up_with_the_reason() {
         let (kit, mut app, key, _other) = edited("close-save-fails");
-        app.request_close_action(PendingCloseAction::Tab(key.clone()), &ctx());
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: key.clone() }, &ctx());
         // The tag's file is replaced by a directory, so the atomic write cannot
         // land.
         fs::remove_file(kit.path(MODEL)).unwrap();
@@ -1271,7 +1303,7 @@ mod tests {
     fn close_all_prompts_for_the_dirty_tags_only_then_closes_everything() {
         let (_kit, mut app, key, other) = edited("close-all");
 
-        app.request_close_action(PendingCloseAction::AllTabs, &ctx());
+        app.request_close_action(PendingCloseAction::AllTabs { kit: app.model.active_kit_id() }, &ctx());
         assert_eq!(
             app.dialogs
                 .get::<SaveChangesPrompt>()
@@ -1700,6 +1732,22 @@ mod tests {
         assert_eq!(app.model.status, "That tag has no unsaved changes");
     }
 
+    /// The Material Editor's Reset reloads a shader that is open in a tab
+    /// without selecting that tab: the model it was pressed in stays in view.
+    #[test]
+    fn a_discard_that_keeps_the_selection_reloads_without_switching_tabs() {
+        let (_kit, mut app, key, other) = edited("discard-keep-selection");
+        app.model.kits[0].selected_key = Some(other.clone());
+        app.discard_tag_changes_keeping_selection(0, &key, &ctx());
+        assert_eq!(app.model.kits[0].selected_key.as_deref(), Some(other.as_str()));
+        assert!(app.model.kits[0].loading_tags.contains(&key), "the discarded tag is read again");
+        pump_until(&mut app, "the reload", |app| {
+            app.model.kits[0].parsed_tags.contains_key(&key)
+        });
+        assert!(!is_dirty(&app, &key));
+        assert_eq!(app.model.kits[0].selected_key.as_deref(), Some(other.as_str()));
+    }
+
     #[test]
     fn discarding_a_closed_tag_drops_its_document_without_reloading() {
         let (_kit, mut app, key, _other) = edited("discard-closed");
@@ -1718,7 +1766,7 @@ mod tests {
     #[test]
     fn a_save_in_another_workspace_does_not_resume_the_prompt() {
         let (_kit, mut app, key, _other) = edited("resume-other-kit");
-        app.request_close_action(PendingCloseAction::AllTabs, &ctx());
+        app.request_close_action(PendingCloseAction::AllTabs { kit: app.model.active_kit_id() }, &ctx());
         assert!(app.dialogs.get::<SaveChangesPrompt>().is_some(), "the prompt is up");
         app.dialogs.get_mut::<SaveChangesPrompt>().unwrap().kit = crate::app::kits::KitId(u64::MAX);
         app.resume_save_changes_prompt(&ctx());
@@ -1862,7 +1910,7 @@ mod tests {
         let last_saved = saved.tags.last().unwrap().key.clone();
 
         // A new app, as the next launch builds one, restoring what was written.
-        let prompt = LastOpenedWindowsPrompt::from_session(session, &[]).expect("a prompt");
+        let prompt = LastOpenedWindowsPrompt::from_session(session, &[], &[]).expect("a prompt");
         let mut next = Baboon::for_test();
         next.begin_last_session_restore(prompt.checked_kits(), &ctx());
         pump_until(&mut next, "the restore", |app| {
@@ -1900,10 +1948,10 @@ mod tests {
             &super::PendingCloseAction::Kit(super::KitId(1))
         ));
         assert!(!crate::app::documents::close::close_action_includes_chimp(
-            &super::PendingCloseAction::AllTabs
+            &super::PendingCloseAction::AllTabs { kit: super::KitId(1) }
         ));
         assert!(!crate::app::documents::close::close_action_includes_chimp(
-            &super::PendingCloseAction::Tab("tag".to_owned())
+            &super::PendingCloseAction::Tab { kit: super::KitId(1), key: "tag".to_owned() }
         ));
     }
 
@@ -2016,7 +2064,7 @@ mod tests {
         let key = kit.open(&mut app, "physics\\pebble.point_physics");
         edit_field(&mut app, &key, "air friction", "0.5");
         let ctx = egui::Context::default();
-        app.request_close_action(PendingCloseAction::Tab(key.clone()), &ctx);
+        app.request_close_action(PendingCloseAction::Tab { kit: app.model.active_kit_id(), key: key.clone() }, &ctx);
         assert!(app.dialogs.get::<SaveChangesPrompt>().is_some());
 
         app.add_kit();
@@ -2053,6 +2101,22 @@ mod tests {
         assert!(!app.model.kits[0].open_tabs.contains(&dirty));
         assert_eq!(app.model.kits[1].id,other);
         assert!(app.model.kits[1].open_tabs.contains(&dirty));
+    }
+
+    /// A tab close carries its kit, so it closes the tab there even when
+    /// another kit holding the same key is active when it runs.
+    #[test]
+    fn a_tab_close_acts_on_its_own_kit_whichever_kit_is_active() {
+        let (_kit,mut app,_dirty,clean)=edited("close-tab-own-kit");
+        let first=app.model.active_kit_id();
+        let second=app.add_kit();
+        app.kit_and_view(1).open_tag_pane(&clean);
+        app.model.active=1;
+        app.request_close_action(PendingCloseAction::Tab {kit:first,key:clean.clone()},&ctx());
+        assert!(app.dialogs.get::<SaveChangesPrompt>().is_none());
+        assert!(!app.model.kits[0].open_tabs.contains(&clean),"closed in the kit it named");
+        assert_eq!(app.model.kits[1].id,second);
+        assert!(app.model.kits[1].open_tabs.contains(&clean),"the other kit's tab of the same key stays");
     }
 
 }

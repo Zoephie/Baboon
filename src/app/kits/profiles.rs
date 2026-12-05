@@ -348,9 +348,6 @@ impl Baboon {
                 .insert(shortcut.game.as_str().to_owned(), path.clone());
             self.kit_tools.editing_kit_path_inputs
                 .insert(shortcut.game.as_str().to_owned(), path.display().to_string());
-            if self.kit_tools.editing_kit_path_attention.as_deref() == Some(shortcut.game.as_str()) {
-                self.kit_tools.editing_kit_path_attention = None;
-            }
             self.model.status = format!("{} path set to {}", shortcut.label, path.display());
             self.refresh_builtin_editing_kit_validation(shortcut);
         }
@@ -381,7 +378,6 @@ impl Baboon {
         // Show what was found (or saved by an earlier run) in the path boxes.
         crate::app::kits::detect::fill_blank_editing_kit_inputs(
             &mut self.kit_tools.editing_kit_path_inputs,
-            &mut self.kit_tools.editing_kit_path_attention,
             &self.model.prefs,
         );
         self.model.status = if added == 0 {
@@ -393,7 +389,6 @@ impl Baboon {
 
     pub(in crate::app) fn prompt_for_editing_kit_path(&mut self, shortcut: EditingKitShortcut, status: String) {
         self.open_settings(Some(SettingsTab::EditingKits));
-        self.kit_tools.editing_kit_path_attention = Some(shortcut.game.as_str().to_owned());
         self.kit_tools.editing_kit_path_inputs
             .entry(shortcut.game.as_str().to_owned())
             .or_default();

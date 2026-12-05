@@ -70,6 +70,47 @@ pub(in crate::app) struct TagDiffState {
     /// The Git comparison (HEAD or a commit) this window is waiting on, if
     /// any. History pages wait in `git_history.pending`.
     pub(in crate::app) git_pending: Option<u64>,
+    /// The other editing kits the tag can be compared against, with the
+    /// key they were listed for: listing them validates paths, so it is done
+    /// again only when the kits or their validation change, not every frame.
+    pub(in crate::app) comparison_kits: Option<(u64, std::sync::Arc<[super::tag_compare::ComparisonKit]>)>,
+    /// Whether the selected comparison file exists, for the path it was
+    /// checked for: checked when the selection changes, not every frame.
+    pub(in crate::app) selected_file: Option<(PathBuf, bool)>,
+}
+
+impl TagDiffState {
+    /// A comparison of `a_key` in `kit` against `source`, nothing chosen yet.
+    pub(in crate::app) fn new(kit: KitId, a_key: String, source: TagCompareSource) -> Self {
+        Self {
+            kit,
+            a_key,
+            source,
+            b_kit: None,
+            b_key: None,
+            b_path: None,
+            comparison_kit_root: None,
+            git_history: GitHistoryState::default(),
+            error: None,
+            view: DiffViewState::default(),
+            results: None,
+            git_pending: None,
+            comparison_kits: None,
+            selected_file: None,
+        }
+    }
+
+    /// Whether `path` is a file, checked once per selected path.
+    pub(in crate::app) fn selected_file_exists(&mut self, path: &Path) -> bool {
+        match &self.selected_file {
+            Some((checked, exists)) if checked == path => *exists,
+            _ => {
+                let exists = path.is_file();
+                self.selected_file = Some((path.to_path_buf(), exists));
+                exists
+            }
+        }
+    }
 }
 
 /// A comparison, ready to draw either way round: it is kept one way, and a

@@ -1,5 +1,4 @@
 //! Tool-command catalog, argument editor, and launch controls.
-//! It owns immediate-mode presentation and request collection; tag mutation, persistence, and source I/O belong to their owning subsystems.
 
 use super::*;
 use crate::app::editor::{TagPathCompletion, add_completing};
@@ -320,6 +319,7 @@ fn draw_selected_tool_command(
     );
     ui.add_space(8.0);
     let missing = tool_command_missing_required(command, values);
+    let gap = tool_command_gap(command, values);
     // Refused here on what the terminal would refuse it for, so Run never
     // closes the window, and the arguments typed into it, for nothing.
     let refusal = terminal_run_refusal(
@@ -329,7 +329,7 @@ fn draw_selected_tool_command(
     );
     ui.horizontal(|ui| {
         let run = ui.add_enabled(
-            missing.is_none() && refusal.is_none(),
+            missing.is_none() && gap.is_none() && refusal.is_none(),
             egui::Button::new("Run").min_size(Vec2::new(80.0, 24.0)),
         );
         let run = match refusal {
@@ -343,6 +343,13 @@ fn draw_selected_tool_command(
         if let Some(missing) = missing {
             ui.label(
                 RichText::new(format!("Required argument missing: {missing}"))
+                    .color(error_text()),
+            );
+        } else if let Some((empty, later)) = gap {
+            // The tool reads these by position: leaving one out would hand
+            // every later value to the argument before it.
+            ui.label(
+                RichText::new(format!("Fill {empty} or clear {later}"))
                     .color(error_text()),
             );
         }

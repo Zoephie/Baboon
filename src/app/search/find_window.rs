@@ -963,7 +963,7 @@ mod tests {
         let mut app = Baboon::for_test();
         app.search.find.open = true;
         app.dialogs.open(FindWindow { focus_query: false });
-        app.search.find.occurrences.set(vec![occurrence("a"), occurrence("b")]);
+        app.search.find.occurrences.set(Some(app.model.active_kit_id()), vec![occurrence("a"), occurrence("b")]);
         app.search.find.active = Some(0);
         let field = Some(egui::Id::unique("a_field"));
         let query = Some(egui::Id::unique("find_query"));

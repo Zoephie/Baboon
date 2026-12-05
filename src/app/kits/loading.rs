@@ -3,7 +3,6 @@
 //! recents), the full scan, the timed and folder-watch index refreshes and
 //! rebuilding the browser from them, dropping tag files on Baboon to open
 //! them, and saving the index.
-//! It owns application actions and workflow coordination; widget layout and persistent state definitions belong elsewhere.
 
 use super::*;
 
@@ -25,6 +24,14 @@ impl IndexJobs {
     fn watched_refresh_wait(&self) -> std::time::Duration {
         self.last_refresh_ended
             .map_or(std::time::Duration::ZERO, |ended| WATCHED_REFRESH_GAP.saturating_sub(ended.elapsed()))
+    }
+
+    /// The error a full scan failed with at `generation`, if one did.
+    pub(in crate::app) fn scan_failure_at(&self, generation: u64) -> Option<&str> {
+        self.scan_failed
+            .as_ref()
+            .filter(|(failed_at, _)| *failed_at == generation)
+            .map(|(_, error)| error.as_str())
     }
 }
 
@@ -284,8 +291,8 @@ impl Baboon {
             Err(e) => {
                 self.close_indexing_notice_when_idle();
                 let kit = &mut self.model.kits[kit_index];
-                kit.index_jobs.scan_failed_generation = Some(kit.generation);
                 self.model.status = format!("Scan failed: {e}");
+                kit.index_jobs.scan_failed = Some((kit.generation, e));
             }
         }
         false
@@ -598,7 +605,7 @@ impl Baboon {
             Some(game) => format!("Indexing {} as {game}", folder_info.scan_root.display()),
             None => format!("Indexing {}", folder_info.scan_root.display()),
         };
-        let recent_path = clean_recent_path(&path.clone());
+        let recent_path = clean_recent_path(&path);
         // Through `spawn_worker`: a loader that panicked used to send nothing,
         // leaving the kit reserved for this load ("starting up") for good.
         spawn_worker(
@@ -659,7 +666,7 @@ impl Baboon {
         let kit = self.model.active_kit_id();
         let names = self.model.default_names.clone();
         self.model.status = format!("Opening {}", path.display());
-        let recent_path = clean_recent_path(&path.clone());
+        let recent_path = clean_recent_path(&path);
         // Through `spawn_worker`: a loader that panicked used to send nothing,
         // leaving the kit reserved for this load ("starting up") for good.
         spawn_worker(
@@ -708,7 +715,7 @@ impl Baboon {
         // only the base containers it overrides can name its chunks.
         let pak_root = self.model.campaign_evolved_pak_root();
         self.model.status = format!("Mounting {}", path.display());
-        let recent_path = clean_recent_path(&path.clone());
+        let recent_path = clean_recent_path(&path);
         // Through `spawn_worker`: a loader that panicked used to send nothing,
         // leaving the kit reserved for this load ("starting up") for good.
         spawn_worker(
@@ -976,6 +983,7 @@ impl Baboon {
                             matched: progress.matched,
                         });
                         progress_ctx.request_repaint();
+                        Ok(())
                     },
                 )
                 .map_err(|e| e.to_string());
@@ -1065,6 +1073,7 @@ impl Baboon {
                             matched: progress.matched,
                         });
                         progress_ctx.request_repaint();
+                        Ok(())
                     },
                 )
                 .map_err(|error| error.to_string());
@@ -1146,11 +1155,12 @@ impl Baboon {
         }
         // Gated on the completed scan rather than on its finding something:
         // a kit whose scan found no tags (a fresh tags folder Tool is filling)
-        // was never refreshed again, whatever its folder watch reported.
+        // was never refreshed again, whatever its folder watch reported. A
+        // folder of no known game refreshes too, once something has scanned
+        // it whole: its folder watch kept reporting changes that nothing
+        // applied. Its refresh rescans the folder, having no index to check.
         let should_refresh = kit.source.as_ref().is_some_and(|source| {
-            source.game.is_some()
-                && source.complete_scan
-                && matches!(source.source, TagSource::LooseFolder { .. })
+            source.complete_scan && matches!(source.source, TagSource::LooseFolder { .. })
         });
         if should_refresh {
             self.begin_refresh_entry_index_in(kit_index, &ctx.clone());
@@ -1259,7 +1269,7 @@ impl Baboon {
             errors,
             ..
         } = refresh;
-        self.follow_letter_case_renames(kit_index, &entries);
+        self.follow_letter_case_renames(kit_index, &entries, ctx);
         // An open tag whose file is not in the refreshed set keeps its
         // entry, so its tab stays open, marked missing, and can still be
         // saved. A held document (a Material Editor shader with no tab) is
@@ -1313,6 +1323,11 @@ impl Baboon {
         for key in &removed_keys {
             self.model.kits[kit_index].set_tag_references(key, None);
         }
+        // A favourite whose file went outside Baboon would otherwise stay
+        // listed until the next kit load, offering a tag that is not there.
+        if removed > 0 {
+            self.refresh_favorite_entries_for(kit_index);
+        }
         for (key, deps) in touched_dependencies {
             self.model.kits[kit_index].set_tag_references(&key, Some(deps));
         }
@@ -1346,7 +1361,7 @@ impl Baboon {
     /// file system's own: the old path must still reach a file, which on a
     /// case-sensitive one it does only when the old name is still there, and
     /// then it is still listed under its own key and nothing moves.
-    fn follow_letter_case_renames(&mut self, kit_index: usize, entries: &[TagEntry]) {
+    fn follow_letter_case_renames(&mut self, kit_index: usize, entries: &[TagEntry], ctx: &egui::Context) {
         let kit = &self.model.kits[kit_index];
         let listed: HashSet<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
         let held: Vec<String> = kit
@@ -1384,8 +1399,14 @@ impl Baboon {
             return;
         }
         let KitMut { kit, view } = self.kit_and_view(kit_index);
+        let mut rereads = Vec::new();
         for (old, new) in &moves {
-            crate::app::tag_ops::rename_in_place::rekey_tag_in_kit(kit, view, old, new);
+            if let Some(reload) = crate::app::tag_ops::rename_in_place::rekey_tag_in_kit(kit, view, old, new) {
+                rereads.push((new.clone(), reload));
+            }
+        }
+        for (new, reload) in rereads {
+            self.reread_rekeyed_tag(kit_index, &new, reload, ctx);
         }
         self.remap_favorites_for_folders(kit_index, &moves.into_iter().collect(), &[]);
     }
@@ -1888,6 +1909,22 @@ mod tests {
         let source = app.model.kits[0].source.as_mut().unwrap();
         source.upsert_entry(later.clone(), &[]);
         assert!(source.all_entries.iter().any(|entry| entry.key == later.key));
+    }
+
+    /// A loose folder of no known game, once scanned whole, is refreshed
+    /// like any other, so what its folder watch reports is picked up.
+    #[test]
+    fn a_fully_scanned_folder_of_no_known_game_is_refreshed() {
+        let kit = crate::app::loose_fixture::LooseKit::new("unknown-game-refresh", "halo3_mcc");
+        let mut source = kit.source();
+        source.game = None;
+        source.complete_scan = true;
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(source);
+        let ctx = egui::Context::default();
+        app.model.kits[0].index_jobs.next_refresh_at = 0.0;
+        app.maybe_refresh_entry_index(&ctx);
+        assert!(app.model.kits[0].index_jobs.refreshing, "the folder refreshes");
     }
 
     /// A failed scan in one kit leaves the Indexing window up while another
@@ -2533,6 +2570,29 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         app.apply_entry_index_refresh(0, refresh(scan(), true), &ctx.clone());
         assert!(app.views[kit_id].browser.selected_tag.is_none());
+    }
+
+    /// A refresh that finds files gone rebuilds the favourites it lists, so
+    /// one deleted outside Baboon does not stay in Favorites.
+    #[test]
+    fn an_index_refresh_that_removes_tags_refreshes_the_favourites() {
+        let (mut app, cleanup, _tag) = lazy_shader_kit(false);
+        let root = cleanup.0.clone();
+        let ctx = egui::Context::default();
+        let gone = TagEntry {
+            key: crate::core::tag_key::file_entry_key(&root.join("gone.shader")),
+            display_path: "gone.shader".to_owned(),
+            group_tag: u32::from_be_bytes(*b"rmsh"),
+            group_name: Some("shader".to_owned()),
+            location: TagEntryLocation::LooseFile(root.join("gone.shader")),
+        };
+        app.model.kits[0].active_favorite_entries = vec![gone];
+        let scan = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
+        app.apply_entry_index_refresh(0, EntryIndexRefresh {
+            entries: scan, changed: true, added: 0, updated: 0, removed: 1, touched: Vec::new(),
+            removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new()
+        }, &ctx);
+        assert!(app.model.kits[0].active_favorite_entries.is_empty());
     }
 
     #[test]

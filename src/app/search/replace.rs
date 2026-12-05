@@ -726,7 +726,7 @@ impl Baboon {
         }
         // Preserve captured filter membership. Only retire processed matches
         // and shift the other original ranges; never run a new query here.
-        self.search.find.occurrences.set(original_occurrences.into_iter().filter_map(|mut hit| {
+        self.search.find.occurrences.set(self.search.find.occurrences.kit(), original_occurrences.into_iter().filter_map(|mut hit| {
             let identity = (hit.tag_key.clone(), hit.field_path.clone(), hit.kind);
             let Some(text) = updated_text.get(&identity) else { return Some(hit); };
             if all || previous.as_ref() == Some(&hit) { return None; }
@@ -957,7 +957,7 @@ impl Baboon {
         if restore_matches {
             let find = &mut self.search.find;
             let matches = if redo { &link.after } else { &link.before };
-            find.occurrences.set(matches.occurrences.clone());
+            find.occurrences.set(find.occurrences.kit(), matches.occurrences.clone());
             find.active = matches.active;
             find.reveal_restored_active = true;
             find.matching_cells = link.capture.clone();

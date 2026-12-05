@@ -26,9 +26,16 @@ pub(in crate::app) struct EditingKitValidationCache {
     built_ins: HashMap<String, EditingKitPathStatus>,
     custom_layouts: HashMap<String, Result<EditingKitLayout, String>>,
     custom_icon_errors: HashMap<String, Option<String>>,
+    /// Moves on every refresh, so what a draw derives from the cache (Tag
+    /// Compare's list of other kits) can be kept until it does.
+    generation: u64,
 }
 
 impl EditingKitValidationCache {
+    pub(in crate::app) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub(in crate::app) fn new(
         paths: &HashMap<String, PathBuf>,
         profiles: &[CustomEditingKitProfile],
@@ -68,6 +75,7 @@ impl EditingKitValidationCache {
             .iter()
             .map(|profile| (profile.id.clone(), custom_profile_icon_error(profile)))
             .collect();
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub(in crate::app) fn refresh_builtin(
@@ -78,6 +86,7 @@ impl EditingKitValidationCache {
         let status = validate_builtin_editing_kit(shortcut, configured);
         self.built_ins
             .insert(shortcut.game.as_str().to_owned(), status.clone());
+        self.generation = self.generation.wrapping_add(1);
         status
     }
 
@@ -90,6 +99,7 @@ impl EditingKitValidationCache {
             .insert(profile.id.clone(), status.clone());
         self.custom_icon_errors
             .insert(profile.id.clone(), custom_profile_icon_error(profile));
+        self.generation = self.generation.wrapping_add(1);
         status
     }
 
@@ -539,7 +549,8 @@ pub(in crate::app) fn profile_tags_folder_unchecked(profile: &CustomEditingKitPr
 /// `tags` or `data`): nothing when it is the root's own folder of that name, so
 /// a kit left on its defaults saves as it always did and passes its tools no
 /// folder options; otherwise the folder relative to the root when it is
-/// inside it, or absolute.
+/// inside it (`.` for the root itself, as an empty path reads back as "not
+/// chosen" and would become the root's own folder of that name), or absolute.
 pub(in crate::app) fn folder_to_store(
     root: &Path,
     folder: Option<&Path>,
@@ -553,12 +564,11 @@ pub(in crate::app) fn folder_to_store(
     {
         return None;
     }
-    Some(
-        folder
-            .strip_prefix(root)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|_| folder.to_path_buf()),
-    )
+    Some(match folder.strip_prefix(root) {
+        Ok(relative) if relative.as_os_str().is_empty() => PathBuf::from("."),
+        Ok(relative) => relative.to_path_buf(),
+        Err(_) => folder.to_path_buf(),
+    })
 }
 
 /// The child folders of `root` whose names contain `needle` (`tags` or
@@ -813,17 +823,10 @@ pub(in crate::app) fn safe_custom_icon_relative_path(path: &Path) -> bool {
             .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
 }
 
-/// Whether Windows reserves `name` for a device, so no file or folder can
-/// have it: `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9` and `LPT1`-`LPT9`, in
-/// any case. The reservation covers the part before the first dot, so
-/// `nul.wav` is the device too, and ignores trailing spaces there.
+/// Whether Windows reserves `name` for a device; see
+/// [`crate::core::tag_path::is_windows_device_name`], the one copy of the rule.
 pub(in crate::app) fn is_windows_reserved_name(name: &str) -> bool {
-    const RESERVED: [&str; 22] = [
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ];
-    let base = name.split('.').next().unwrap_or_default().trim_end_matches(' ');
-    RESERVED.iter().any(|reserved| reserved.eq_ignore_ascii_case(base))
+    crate::core::tag_path::is_windows_device_name(name)
 }
 
 pub(in crate::app) fn sanitise_project_name(name: &str) -> String {
@@ -868,22 +871,10 @@ mod tests {
     fn configured_kit_roots_come_from_profiles_after_a_restart() {
         let mut prefs = GuiPrefs::default();
         prefs.editing_kit_paths.clear();
-        let profile = |id: &str, game: &str, root: &str| CustomEditingKitProfile {
-            recovery: Default::default(),
-            read_only: false,
-            git_tracked: false,
-            id: id.to_owned(),
-            name: id.to_owned(),
-            game: game.to_owned(),
-            root: PathBuf::from(root),
-            icon: None,
-            tags_folder: None,
-            data_folder: None,
-        };
         prefs.custom_editing_kit_profiles = vec![
-            profile("reach", "haloreach_mcc", "K/HREK"),
-            profile("h3", "halo3_mcc", "K/H3EK"),
-            profile("h3-other", "halo3_mcc", "K/H3EK-2"),
+            profile("reach", "haloreach_mcc", Path::new("K/HREK"), None, None),
+            profile("h3", "halo3_mcc", Path::new("K/H3EK"), None, None),
+            profile("h3-other", "halo3_mcc", Path::new("K/H3EK-2"), None, None),
         ];
         assert_eq!(
             configured_kit_roots(&prefs),
@@ -1071,18 +1062,7 @@ mod tests {
         let root = outer.join("kit");
         fs::create_dir_all(root.join("tags")).unwrap();
         fs::create_dir_all(root.join("data")).unwrap();
-        let profiles = vec![CustomEditingKitProfile {
-            recovery: Default::default(),
-            read_only: false,
-            git_tracked: false,
-            id: "existing".to_owned(),
-            name: "Existing".to_owned(),
-            game: "halo3_mcc".to_owned(),
-            root: root.clone(),
-            icon: None,
-            tags_folder: None,
-            data_folder: None,
-        }];
+        let profiles = vec![profile("existing", "halo3_mcc", &root, None, None)];
         assert!(custom_profile_tags_conflicts(
             &profiles,
             None,
@@ -1128,16 +1108,8 @@ mod tests {
         );
 
         let referencing_profile = CustomEditingKitProfile {
-            recovery: Default::default(),
-            read_only: false,
-            git_tracked: false,
-            id: "profile".to_owned(),
-            name: "Profile".to_owned(),
-            game: "halo3_mcc".to_owned(),
-            root: base.clone(),
             icon: Some(relative.clone()),
-            tags_folder: None,
-            data_folder: None,
+            ..profile("profile", "halo3_mcc", &base, None, None)
         };
         remove_unreferenced_custom_icon_at(
             &base,
@@ -1246,10 +1218,12 @@ mod tests {
         let own = folder_to_store(&root, Some(&root.join("tags")), "tags");
         let inside = folder_to_store(&root, Some(&root.join("tags_moda")), "tags");
         let outside = folder_to_store(&root, Some(&elsewhere), "tags");
+        let itself = folder_to_store(&root, Some(&root), "tags");
         let _ = fs::remove_dir_all(outer);
         assert_eq!(own, None);
         assert_eq!(inside, Some(PathBuf::from("tags_moda")));
         assert_eq!(outside, Some(elsewhere));
+        assert_eq!(itself, Some(PathBuf::from(".")), "the root itself is stored as `.`, not an empty path");
     }
 
     /// Kits may share a root; they may not share a tags folder.

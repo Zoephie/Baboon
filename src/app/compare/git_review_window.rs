@@ -76,10 +76,9 @@ struct GitHubDesktopLauncher {
 
 impl GitHubDesktopLauncher {
     fn open(&self, repo: &Path) -> std::io::Result<()> {
-        Command::new(&self.program)
-            .args(&self.arguments)
-            .arg(repo)
-            .spawn()
+        // Detached, so the launcher is reaped when it exits rather than left
+        // a zombie until Baboon quits.
+        crate::app::shell::worker::spawn_detached(Command::new(&self.program).args(&self.arguments).arg(repo))
             .map(|_| ())
     }
 }

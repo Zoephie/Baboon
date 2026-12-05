@@ -73,11 +73,18 @@ impl Baboon {
                 return;
             }
         };
-        let label = self.model.kits[self.model.active].parsed_tags.get_mut(key).and_then(|doc| {
-            if redo { doc.journal.redo(&doc.tag) } else { doc.journal.undo(&doc.tag) }
+        let stepped = self.model.kits[self.model.active].parsed_tags.get_mut(key).and_then(|doc| {
+            let step = if redo { doc.journal.redo(&doc.tag) } else { doc.journal.undo(&doc.tag) };
+            step.map(|(_, label)| (label, doc.journal.last_step_lost_its_opposite()))
         });
-        if let Some((_, label)) = label {
+        if let Some((label, lost)) = stepped {
             self.install_restored_tag(key, tag, &label, verb);
+            // The tag it left could not be serialized, so there is no step
+            // back to it; said rather than discovered on the next keypress.
+            if lost {
+                let back = if redo { "undone" } else { "redone" };
+                self.model.status = format!("{verb}: {label} (this step cannot be {back})");
+            }
         }
     }
 

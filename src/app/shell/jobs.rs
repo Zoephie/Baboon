@@ -211,7 +211,7 @@ impl Baboon {
                     stamp,
                     lease,
                     result,
-                } => self.handle_container_delete_finished(stamp, lease, result),
+                } => self.handle_container_delete_finished(stamp, lease, result, ctx),
                 WorkerMessage::ChimpLevelProgress {
                     kit,
                     job,
@@ -226,6 +226,9 @@ impl Baboon {
                     self.handle_container_dump_finished(stamp, result)
                 }
                 WorkerMessage::ExportFinished(result) => self.handle_export_finished(result),
+                WorkerMessage::ChimpExportFinished { kit, result } => {
+                    self.handle_chimp_export_finished(kit, result)
+                }
                 WorkerMessage::ChimpLevelExportFinished { job, result } => {
                     self.handle_chimp_level_export_finished(job, result)
                 }
@@ -321,11 +324,11 @@ impl Baboon {
                 WorkerMessage::MaterialsResolved { stamp, key, textures_id, document, drawn, textures } => {
                     self.handle_materials_resolved(stamp, &key, textures_id, document, drawn, textures)
                 }
-                WorkerMessage::BitmapThumbnailDecoded { stamp, key, result } => {
-                    self.handle_thumbnail_ready::<Bitmaps>(stamp, key, result, ctx)
+                WorkerMessage::BitmapThumbnailDecoded { stamp, key, result, modified } => {
+                    self.handle_thumbnail_ready::<Bitmaps>(stamp, key, result, modified, ctx)
                 }
-                WorkerMessage::ModelThumbnailRendered { stamp, key, result } => {
-                    self.handle_thumbnail_ready::<Models>(stamp, key, result, ctx)
+                WorkerMessage::ModelThumbnailRendered { stamp, key, result, modified } => {
+                    self.handle_thumbnail_ready::<Models>(stamp, key, result, modified, ctx)
                 }
                 WorkerMessage::ModelPreviewLoaded {
                     stamp,

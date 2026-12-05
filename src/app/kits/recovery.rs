@@ -66,6 +66,12 @@ pub(in crate::app) fn draft_recovery_folder(draft: &CustomEditingKitDraft) -> Pa
         let root = PathBuf::from(draft.root_input.trim());
         return canonical_or_clean(&root).join(folder);
     }
+    draft_default_recovery_folder(draft)
+}
+
+/// Where `draft`'s deleted tags go when it names no folder of its own: the
+/// default for its game and name, whatever its folder is set to.
+pub(in crate::app) fn draft_default_recovery_folder(draft: &CustomEditingKitDraft) -> PathBuf {
     let name = if draft.recovery.name.is_empty() {
         recovery::safe_name(&draft.name)
     } else {
@@ -331,6 +337,20 @@ impl Baboon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The default folder (the settings field's hint) is the one a draft
+    /// with no folder of its own resolves to, whatever folder it names.
+    #[test]
+    fn a_drafts_default_recovery_folder_ignores_the_folder_it_names() {
+        let mut draft = CustomEditingKitDraft::new();
+        draft.game = "halo2_mcc".into();
+        draft.name = "Stock".into();
+        let unset = draft_recovery_folder(&draft);
+        draft.root_input = "C:/kit".into();
+        draft.recovery.folder = Some("deleted".into());
+        assert_eq!(draft_default_recovery_folder(&draft), unset);
+        assert_ne!(draft_recovery_folder(&draft), unset);
+    }
 
     #[test]
     fn saving_custom_recovery_folder_creates_missing_parents_and_keeps_existing_files() {

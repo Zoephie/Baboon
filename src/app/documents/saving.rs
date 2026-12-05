@@ -807,7 +807,9 @@ impl Baboon {
                 self.close_tab_without_history(&new);
             }
             let KitMut { kit, view } = self.kit_and_view(active);
-            rekey_tag_in_kit(kit, view, old, &new);
+            // The document moved holds exactly what was just written, so a
+            // read still in flight for the old key has nothing to add.
+            let _ = rekey_tag_in_kit(kit, view, old, &new);
         }
         let kit = &mut self.model.kits[active];
         if let Some(doc) = kit.parsed_tags.get_mut(&new) {

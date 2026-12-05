@@ -1,5 +1,4 @@
 //! In-memory cache of every tag's searchable text, so repeat field-value
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 //! searches are instant (no per-query tag reads). Built once per session in the
 //! background and invalidated whenever the source changes (generation bump).
 //! Not persisted to disk yet — that's a safe follow-up.

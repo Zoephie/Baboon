@@ -405,12 +405,6 @@ impl Baboon {
         self.dialogs.close_where::<crate::app::mods::ModExportDialog>(|dialog| dialog.kit == id);
         self.dialogs
             .close_where::<crate::app::import::CacheImportDialog>(|dialog| dialog.kit == id && !dialog.running);
-        // A reveal waiting for this kit's browser would never be taken now,
-        // and while it waits it holds following the active tab back in
-        // every other kit.
-        if self.browser.reveal_target.as_ref().is_some_and(|request| request.kit == id) {
-            self.browser.reveal_target = None;
-        }
         let closing_active = self.model.active == index;
         self.model.kits.remove(index);
         self.views.remove(id);
@@ -471,6 +465,8 @@ impl Baboon {
     /// it held. Multi-kit loading (add-a-kit rather than replace) arrives with
     /// the kit strip; until then this preserves single-source behavior.
     pub(in crate::app) fn install_loaded_source(&mut self, source: LoadedSourceData) {
+        // Something opened: what is open from now on is the session.
+        self.shell.unrestored_session_kept = false;
         let mut names = source.names.clone();
         names.merge_missing(self.model.default_names.clone());
         let id = self.model.active_kit_id();
@@ -515,6 +511,10 @@ impl Baboon {
             // index rather than a second copy of the defaults.
             ..Kit::empty(id, TagNameIndex::default())
         };
+        // An open mod review describes the source just replaced: its rows,
+        // names and diffs are about tags this workspace no longer holds, and
+        // its Export would write nothing.
+        self.dialogs.close_where::<crate::app::mods::ModExportDialog>(|dialog| dialog.kit == id);
         self.start_folder_watch(index);
     }
 }
@@ -703,8 +703,9 @@ pub(in crate::app) struct IndexJobs {
     /// index ask for it every frame while it is missing, so without this a
     /// failed scan restarted at once, forever, and its error was overwritten
     /// within a frame. Asked again only once the generation moves (a
-    /// refresh, a reload) or the user refreshes.
-    pub(in crate::app) scan_failed_generation: Option<u64>,
+    /// refresh, a reload) or the user refreshes. Kept with its error, which
+    /// Find shows instead of starting the scan again.
+    pub(in crate::app) scan_failed: Option<(u64, String)>,
 }
 
 impl Model {
@@ -794,21 +795,23 @@ mod tests {
     use std::collections::HashMap;
     use std::path::Path;
 
-    /// Closing a kit drops a reveal still waiting for its browser, which
-    /// would otherwise hold back following the active tab in every other kit.
+    /// A reveal waiting in one kit's browser is that kit's alone: it does not
+    /// show in another kit, which stays free to follow its active tab, and
+    /// it goes with its kit. Shared, it held following back in every kit.
     #[test]
-    fn closing_a_kit_drops_its_waiting_reveal() {
+    fn a_waiting_reveal_belongs_to_its_own_kit() {
         let mut app = Baboon::for_test();
+        let first = app.model.kits[0].id;
         let second = app.add_kit();
-        app.browser.reveal_target = Some(crate::app::browser::RevealRequest {
-            kit: second,
+        app.views[second].browser.reveal_target = Some(crate::app::browser::RevealRequest {
             key: "file:a.model".to_owned(),
             ancestors: Vec::new(),
             folder: false,
             align: None,
         });
+        assert!(app.views[first].browser.reveal_target.is_none());
         app.remove_kit(second);
-        assert!(app.browser.reveal_target.is_none());
+        assert!(app.views.remove(second).is_none(), "the reveal went with its kit's view");
     }
     use std::path::PathBuf;
     use super::EditingKitProfileIdentity;

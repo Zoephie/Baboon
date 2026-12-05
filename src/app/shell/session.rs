@@ -196,6 +196,7 @@ impl LastOpenedWindowsKit {
     fn from_saved(
         saved: LastSessionKit,
         profile: Option<&CustomEditingKitProfile>,
+        aliases: &[crate::core::source::EkFolderAlias],
     ) -> Option<Self> {
         let availability_path = profile
             .map(|profile| profile.root.as_path())
@@ -239,13 +240,24 @@ impl LastOpenedWindowsKit {
                 available: source_available,
             })
             .collect::<Vec<_>>();
+        // A loose folder's panes are offered only while their folder is still
+        // there, under the tags root the load will use (the profile's, or the
+        // one the chosen folder resolves to), as saved tags are by their file.
+        let tags_root = (source_available && saved.source_kind == LastSessionSourceKind::LooseFolder)
+            .then(|| match profile {
+                Some(profile) => crate::app::kits::validate_profile_layout(profile).ok().map(|layout| layout.tags),
+                None => crate::core::source::resolve_folder_root(&saved.source_path, aliases)
+                    .ok()
+                    .map(|info| info.scan_root),
+            })
+            .flatten();
         let folder_entries = saved
             .folders
             .into_iter()
-            .map(|folder| LastOpenedFolderEntry {
-                folder,
-                checked: source_available,
-                available: source_available,
+            .map(|folder| {
+                let available = source_available
+                    && tags_root.as_ref().is_none_or(|root| root.join(&folder.rel_path).is_dir());
+                LastOpenedFolderEntry { folder, checked: available, available }
             })
             .collect::<Vec<_>>();
         Some(Self {
@@ -300,9 +312,12 @@ impl LastOpenedWindowsKit {
 }
 
 impl LastOpenedWindowsPrompt {
+    /// The prompt for `session`, checking what of it is still there against
+    /// the kit profiles and folder aliases the load would use.
     pub(in crate::app) fn from_session(
         session: LastSessionState,
         profiles: &[CustomEditingKitProfile],
+        aliases: &[crate::core::source::EkFolderAlias],
     ) -> Option<Self> {
         let kits = session
             .kits
@@ -312,7 +327,7 @@ impl LastOpenedWindowsPrompt {
                     .profile_id
                     .as_deref()
                     .and_then(|id| profiles.iter().find(|profile| profile.id == id));
-                LastOpenedWindowsKit::from_saved(saved, profile)
+                LastOpenedWindowsKit::from_saved(saved, profile, aliases)
             })
             .collect::<Vec<_>>();
         if kits.is_empty() {
@@ -679,6 +694,9 @@ impl Baboon {
         }
         match self.current_session_state() {
             Some(session) => save_last_session(&session).map_err(std::io::Error::other),
+            // A session none of whose sources could be reached at launch is
+            // kept for the next one, until something is opened instead.
+            None if self.shell.unrestored_session_kept => Ok(()),
             None => {
                 clear_last_session();
                 Ok(())
@@ -1566,7 +1584,7 @@ mod tests {
         for name in ["skipped", "restored", "missing"] { kit.open(&mut app, &format!("objects/{name}.model")); }
         let session = app.current_session_state().unwrap();
         fs::remove_file(kit.path("objects/missing.model")).unwrap();
-        let mut prompt = LastOpenedWindowsPrompt::from_session(session, &[]).unwrap();
+        let mut prompt = LastOpenedWindowsPrompt::from_session(session, &[], &[]).unwrap();
         prompt.recents_token = Some("snapshot-one".to_owned());
         prompt.kits[0].entries[0].checked = false;
         let mut prefs = GuiPrefs::default();
@@ -1750,6 +1768,7 @@ mod tests {
                     was_active: false,
                 }],
             },
+            &[],
             &[],
         )
         .unwrap()
@@ -2034,6 +2053,7 @@ mod tests {
                 kits: vec![kit(&root, None), kit(&root, None)],
             },
             &[],
+            &[],
         )
         .unwrap();
         prompt.kits[0].bitmap_library_open = true;
@@ -2056,7 +2076,10 @@ mod tests {
 
     #[test]
     fn folder_windows_round_trip_and_can_be_unchecked_for_restore() {
-        let source_path = std::env::temp_dir();
+        // The prompt offers a folder pane only while its folder exists.
+        let base = crate::core::test_kits::unique_temp_dir("restore-prompt-round-trip");
+        let source_path = base.join("tags");
+        std::fs::create_dir_all(source_path.join("objects/characters/brute")).unwrap();
         let mut saved = kit(
             &source_path.display().to_string(),
             Some(BrowserMode::Folders),
@@ -2081,11 +2104,12 @@ mod tests {
         assert_eq!(restored.kits[0].folders[0].label, "brute");
 
         let mut prompt =
-            LastOpenedWindowsPrompt::from_session(restored, &[]).expect("restore prompt exists");
+            LastOpenedWindowsPrompt::from_session(restored, &[], &[]).expect("restore prompt exists");
         assert!(prompt.kits[0].folder_entries[0].checked);
         assert_eq!(prompt.checked_kits()[0].folders.len(), 1);
         prompt.kits[0].folder_entries[0].checked = false;
         assert!(prompt.checked_kits()[0].folders.is_empty());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -2109,6 +2133,7 @@ mod tests {
         let prompt = LastOpenedWindowsPrompt::from_session(
             LastSessionState { kits: vec![saved] },
             &[profile],
+            &[],
         )
         .expect("restore prompt exists");
 
@@ -2684,7 +2709,7 @@ mod tests {
         let saved = LastSessionState { kits: vec![kit("/h3", None)] };
         save_last_session(&saved).unwrap();
         let mut app = Baboon::for_test();
-        app.dialogs.open(LastOpenedWindowsPrompt::from_session(saved, &[]).expect("a prompt"));
+        app.dialogs.open(LastOpenedWindowsPrompt::from_session(saved, &[], &[]).expect("a prompt"));
 
         app.persist_session_on_exit();
         assert!(path.is_file(), "the unanswered session was deleted");
@@ -2692,6 +2717,53 @@ mod tests {
         app.dialogs.close::<LastOpenedWindowsPrompt>();
         app.persist_session_on_exit();
         assert!(!path.exists(), "an answered prompt and an empty app clear the session");
+    }
+
+    /// The restore prompt offers a saved folder pane only while its folder
+    /// is still under the kit's tags root, as it offers a tag only while its
+    /// file is there.
+    #[test]
+    fn the_restore_prompt_does_not_offer_a_folder_that_was_deleted() {
+        let base = crate::core::test_kits::unique_temp_dir("restore-prompt-folders");
+        let tags = base.join("tags");
+        std::fs::create_dir_all(tags.join("objects")).unwrap();
+        let mut saved = kit(&tags.display().to_string(), None);
+        saved.folders = ["objects", "gone"]
+            .into_iter()
+            .map(|name| LastSessionFolder {
+                mode: BrowserMode::Flat,
+                rel_path: PathBuf::from(name),
+                label: name.to_owned(),
+            })
+            .collect();
+        let prompt = LastOpenedWindowsPrompt::from_session(LastSessionState { kits: vec![saved] }, &[], &[])
+            .expect("a prompt");
+        let _ = std::fs::remove_dir_all(&base);
+        let offered: Vec<(&str, bool)> = prompt.kits[0]
+            .folder_entries
+            .iter()
+            .map(|entry| (entry.folder.label.as_str(), entry.available))
+            .collect();
+        assert_eq!(offered, [("objects", true), ("gone", false)]);
+    }
+
+    /// A session whose sources could not be reached at launch survives a
+    /// quit with nothing open; once something loads it is the session.
+    #[test]
+    fn an_unreachable_session_survives_a_quit_until_something_opens() {
+        let _session = crate::app::loose_fixture::session_file_lock();
+        let path = last_session_path();
+        save_last_session(&LastSessionState { kits: vec![kit("/unplugged/h3", None)] }).unwrap();
+        let mut app = Baboon::for_test();
+        app.shell.unrestored_session_kept = true;
+
+        app.persist_session_on_exit();
+        assert!(path.is_file(), "the unreachable session was deleted");
+
+        let fixture = crate::app::loose_fixture::LooseKit::new("unreachable-session", "halo3_mcc");
+        fixture.install(&mut app);
+        assert!(!app.shell.unrestored_session_kept, "a loaded source ends the keeping");
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A saved folder pane that no longer exists is skipped and reported, not
@@ -2729,6 +2801,7 @@ mod tests {
         focused.was_active = true;
         let mut prompt = LastOpenedWindowsPrompt::from_session(
             LastSessionState { kits: vec![first, focused] },
+            &[],
             &[],
         )
         .expect("a prompt");

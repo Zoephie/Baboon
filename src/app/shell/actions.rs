@@ -281,20 +281,7 @@ impl Baboon {
             AppAction::FindReferences(key) => self.show_references_for(&key),
             AppAction::ExploreReferences(key) => self.open_content_explorer(&key),
             AppAction::CompareTags { kit, key } => {
-                self.dialogs.open(TagDiffState {
-                    kit,
-                    a_key: key,
-                    source: TagCompareSource::OpenTag,
-                    b_kit: None,
-                    b_key: None,
-                    b_path: None,
-                    comparison_kit_root: None,
-                    git_history: GitHistoryState::default(),
-                    error: None,
-                    view: DiffViewState::default(),
-                    results: None,
-                    git_pending: None,
-                });
+                self.dialogs.open(TagDiffState::new(kit, key, TagCompareSource::OpenTag));
             }
             AppAction::FixDependencies => self.fix_current_tag_dependencies(),
             AppAction::OpenFieldValueSearch => {

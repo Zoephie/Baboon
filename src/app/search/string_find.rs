@@ -306,7 +306,7 @@ impl Baboon {
             context.definitions_root.as_deref(),
             context.game,
         ).with_hud_messages(list.storage == strings::Storage::HudMessages);
-        self.search.find.occurrences.set(collect_string_find_occurrences(
+        self.search.find.occurrences.set(Some(context.kit), collect_string_find_occurrences(
             &list,
             context,
             self.search.find.strings.as_ref().expect("string Find mode"),

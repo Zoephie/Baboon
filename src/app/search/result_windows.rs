@@ -1,5 +1,4 @@
 //! Search's result windows: query results and field-value search.
-//! It owns immediate-mode presentation and request collection; tag mutation, persistence, and source I/O belong to their owning subsystems.
 
 use super::*;
 

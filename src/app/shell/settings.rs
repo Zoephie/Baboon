@@ -1,5 +1,4 @@
 //! Preferences window and its settings tabs.
-//! It owns immediate-mode presentation and request collection; tag mutation, persistence, and source I/O belong to their owning subsystems.
 
 use super::*;
 use crate::app::shell::frame::draw_kit_banner_tile;
@@ -355,11 +354,22 @@ fn draw_editing_kit_form(
                 }
             });
         });
+    // Validated once before the fields draw (the Deleted Tags Folder shows
+    // it) and again only if a field changed what it depends on; it used to
+    // be asked up to four times a frame.
+    let inputs_before = recovery_inputs_hash(draft);
+    let before = recovery_folder_validation(ui.ctx(), draft, profiles, loaded_tags_roots);
     ui.push_id(("editing_kit_form_body", draft.tab), |ui| match draft.tab {
         EditingKitFormTab::General => draw_editing_kit_general(ui, draft),
-        EditingKitFormTab::Advanced => draw_editing_kit_advanced(ui, draft, profiles, loaded_tags_roots),
+        EditingKitFormTab::Advanced => {
+            draw_editing_kit_advanced(ui, draft, profiles, loaded_tags_roots, before.as_deref())
+        }
     });
-    recovery_error = recovery_folder_validation(ui.ctx(), draft, profiles, loaded_tags_roots);
+    recovery_error = if recovery_inputs_hash(draft) == inputs_before {
+        before
+    } else {
+        recovery_folder_validation(ui.ctx(), draft, profiles, loaded_tags_roots)
+    };
     if draft.tab == EditingKitFormTab::General && let Some(error) = &recovery_error {
         ui.label(RichText::new(format!("Advanced settings: {error}")).color(error_text()));
         if ui.button("Review Advanced Settings").clicked() { draft.tab = EditingKitFormTab::Advanced; }
@@ -533,7 +543,7 @@ fn draw_editing_kit_general(ui: &mut Ui, draft: &mut CustomEditingKitDraft) {
 }
 
 fn draw_editing_kit_advanced(ui: &mut Ui, draft: &mut CustomEditingKitDraft,
-    profiles: &[CustomEditingKitProfile], loaded_tags_roots: &[PathBuf]) {
+    profiles: &[CustomEditingKitProfile], loaded_tags_roots: &[PathBuf], recovery_error: Option<&str>) {
     if kit_folders_are_choosable(&draft.game) {
         draw_kit_folder_input(ui, draft, KitFolder::Tags);
         draw_kit_folder_input(ui, draft, KitFolder::Data);
@@ -548,7 +558,7 @@ fn draw_editing_kit_advanced(ui: &mut Ui, draft: &mut CustomEditingKitDraft,
     }
     ui.add_space(8.0);
     if !draft.is_campaign_evolved() {
-        draw_recovery_folder_input(ui, draft, profiles, loaded_tags_roots);
+        draw_recovery_folder_input(ui, draft, profiles, loaded_tags_roots, recovery_error);
     }
     if !draft.is_campaign_evolved() {
         ui.add_space(8.0);
@@ -612,6 +622,23 @@ fn cached_recovery_folder(ctx: &egui::Context, draft: &CustomEditingKitDraft) ->
     })
 }
 
+/// The draft's inputs [`recovery_folder_validation`] depends on, hashed in
+/// place: when they are unchanged its answer is too.
+fn recovery_inputs_hash(draft: &CustomEditingKitDraft) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (
+        &draft.root_input,
+        &draft.tags_folder_input,
+        &draft.game,
+        &draft.recovery.folder,
+        &draft.recovery.name,
+        &draft.name,
+    )
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
 fn recovery_folder_validation(
     ctx: &egui::Context,
     draft: &CustomEditingKitDraft,
@@ -655,32 +682,36 @@ fn recovery_folder_validation(
     )
 }
 
-/// The Deleted Tags Folder field, its buttons and notes, and its error. The
-/// dialog's Save asks the same check itself.
+/// The Deleted Tags Folder field, its buttons and notes, and its error
+/// (`error`, as the form validated it this frame). The dialog's Save asks the
+/// same check itself.
 fn draw_recovery_folder_input(
     ui: &mut Ui,
     draft: &mut CustomEditingKitDraft,
     profiles: &[CustomEditingKitProfile],
     loaded_tags_roots: &[PathBuf],
+    error: Option<&str>,
 ) {
     use crate::app::kits::recovery::{
-        abbreviated_path_display, draft_recovery_folder, profile_recovery_folder,
-        validate_draft_recovery,
+        abbreviated_path_display, draft_default_recovery_folder, draft_recovery_folder,
+        profile_recovery_folder, validate_draft_recovery,
     };
     editing_kit_field_label(ui, "Deleted Tags Folder");
     let context = ui.ctx().clone();
-    let probe = |draft: &CustomEditingKitDraft| {
-        recovery_folder_validation(&context, draft, profiles, loaded_tags_roots)
-    };
-    let state = if probe(draft).is_some() {
+    let state = if error.is_some() {
         InputState::Invalid
     } else {
         InputState::Normal
     };
     let width = ui.available_width();
-    let mut default_draft = draft.clone();
-    default_draft.recovery.folder = None;
-    let hint = abbreviated_path_display(&cached_recovery_folder(&context, &default_draft));
+    // The hint is the default folder, worked out from the parts it depends
+    // on rather than from a whole copy of the draft with its folder cleared.
+    let default_folder = recheck_cached(
+        &context,
+        ("draft_default_recovery_folder", &draft.recovery.name, &draft.name, &draft.game),
+        || draft_default_recovery_folder(draft),
+    );
+    let hint = abbreviated_path_display(&default_folder);
     let resolved_before_edit = cached_recovery_folder(&context, draft);
     if ui
         .add(
@@ -716,7 +747,7 @@ fn draw_recovery_folder_input(
             ui,
             ButtonIcon::FileExplorer,
             crate::app::browser::actions::folder_opener_label(),
-            probe(draft).is_none(),
+            error.is_none(),
         )
         .clicked()
         {
@@ -736,8 +767,7 @@ fn draw_recovery_folder_input(
                     return Err(error);
                 }
                 crate::core::recovery::validate_folder(&path, loaded_tags_roots)?;
-                crate::app::browser::actions::folder_opener(&path)
-                    .spawn()
+                crate::app::shell::worker::spawn_detached(&mut crate::app::browser::actions::folder_opener(&path))
                     .map(drop)
                     .map_err(|e| format!("Could not open Deleted Tags Folder: {e}"))
             })();
@@ -772,16 +802,20 @@ fn draw_recovery_folder_input(
             .color(settings_warning_text()),
         );
     }
+    // Keyed on what each profile's folder is worked out from, hashed in
+    // place, rather than on every profile's folder resolved each frame.
+    let profile_folders = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for profile in profiles {
+            (&profile.id, &profile.root, &profile.game, &profile.name, &profile.recovery.name, &profile.recovery.folder)
+                .hash(&mut hasher);
+        }
+        hasher.finish()
+    };
     let shared = recheck_cached(
         ui.ctx(),
-        (
-            "shared_recovery",
-            &resolved,
-            profiles
-                .iter()
-                .map(|p| (p.id.clone(), profile_recovery_folder(p)))
-                .collect::<Vec<_>>(),
-        ),
+        ("shared_recovery", &resolved, profile_folders),
         || {
             let target = crate::core::recovery::resolved_path(&resolved).ok();
             target.is_some()
@@ -798,7 +832,7 @@ fn draw_recovery_folder_input(
         ui.label(RichText::new("Another editing kit uses this folder. Their recovery batches will be mixed together.")
             .small().color(settings_warning_text()));
     }
-    if let Some(error) = probe(draft) {
+    if let Some(error) = error {
         ui.label(RichText::new(error).color(error_text()));
     }
 }
@@ -847,8 +881,6 @@ fn refill_kit_folders(draft: &mut CustomEditingKitDraft) {
     }
 }
 
-/// One folder row: the path (relative to the root, or absolute), Browse,
-/// Clear, and the root's folders with matching names as quick picks.
 /// What a Tags or Data folder input holds for a folder picked with Browse:
 /// the path relative to the kit root when it is inside it, and `.` for the
 /// root itself. An empty input means "not chosen", so the root picked as its
@@ -861,6 +893,8 @@ fn picked_kit_folder_input(root: &Path, picked: &Path) -> String {
     }
 }
 
+/// One folder row: the path (relative to the root, or absolute), Browse,
+/// Clear, and the root's folders with matching names as quick picks.
 fn draw_kit_folder_input(ui: &mut Ui, draft: &mut CustomEditingKitDraft, folder: KitFolder) {
     let root = PathBuf::from(draft.root_input.trim());
     ui.add_space(8.0);
@@ -1211,11 +1245,6 @@ impl Baboon {
         self.kit_tools
             .editing_kit_path_inputs
             .insert(shortcut.game.as_str().to_owned(), input);
-        if self.kit_tools.editing_kit_path_attention.as_deref() == Some(shortcut.game.as_str())
-            && !trimmed.is_empty()
-        {
-            self.kit_tools.editing_kit_path_attention = None;
-        }
         self.refresh_builtin_editing_kit_validation(shortcut);
     }
 
@@ -2567,7 +2596,7 @@ fn draw_theme_settings(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDraw) {
                     {
                         prefs.follow_system_theme = true;
                     }
-                    for entry in &entries {
+                    for entry in entries.iter() {
                         ui.add_enabled_ui(!entry.broken, |ui| {
                             let chosen = !prefs.follow_system_theme && current == entry.id;
                             let response = ui.selectable_label(chosen, theme_label(entry));

@@ -554,7 +554,9 @@ impl FindWalk<'_> {
             self.collect_elements(block.len(), |index| block.element(index), element, inner)
         } else if let Some(array) = field.as_array() {
             self.collect_elements(array.len(), |index| array.element(index), element, inner)
-        } else if let Some(child) = field.as_struct() {
+        // An exploded resource's header struct is searched where the editor
+        // draws it: inline, under the resource field's own path.
+        } else if let Some(child) = crate::app::references::struct_or_resource(&field) {
             self.collect_struct_from(child, inherited_wrapper, inner).map(|stop| (0, stop))
         } else {
             if self.look_in.includes_values()
@@ -941,7 +943,7 @@ impl Baboon {
             // found: no walk needed.
             if let Some((occurrences, capped)) = recall_find_results(&mut self.search.find, &key, limit) {
                 self.search.find.run = None;
-                self.search.find.occurrences.set(occurrences);
+                self.search.find.occurrences.set(Some(self.model.active_kit_id()), occurrences);
                 self.search.find.capped = capped;
                 return true;
             }
@@ -1022,7 +1024,7 @@ impl Baboon {
         self.search.find.slow_search = run.slices > 1;
         let occurrences = std::sync::Arc::new(run.occurrences);
         remember_find_results(&mut self.search.find, &run.key, &occurrences, !capped);
-        self.search.find.occurrences.set(occurrences);
+        self.search.find.occurrences.set(Some(self.model.active_kit_id()), occurrences);
         self.search.find.capped = capped;
         true
     }
@@ -1193,6 +1195,18 @@ impl Baboon {
     /// the results shown are left as they were.
     fn refresh_all_tag_find(&mut self, ctx: &egui::Context) -> bool {
         let needs_full_scan = self.model.source().is_some_and(loose_folder_unscanned);
+        // A scan that failed at this generation is not started again every
+        // frame: Find shows its error until the kit refreshes or reloads.
+        let kit = &self.model.kits[self.model.active];
+        if needs_full_scan && !kit.scanning_entries
+            && let Some(error) = kit.index_jobs.scan_failure_at(kit.generation)
+        {
+            self.model.status = format!("Find: could not index the tags: {error}");
+            self.search.find.searching = false;
+            self.search.find.progress = None;
+            self.search.find.occurrences.clear();
+            return true;
+        }
         if needs_full_scan {
             if !self.model.kits[self.model.active].scanning_entries {
                 self.begin_scan_all_entries_with_label(&ctx.clone(), "Indexing tags for Find...");
@@ -1280,7 +1294,7 @@ impl Baboon {
             by_key.entry(hit.tag_key.clone()).or_default().push(hit.clone());
         }
         let merged = order_find_occurrences(&self.search.find.all_order, by_key);
-        self.search.find.occurrences.set(merged);
+        self.search.find.occurrences.set(Some(self.model.active_kit_id()), merged);
         true
     }
 
@@ -1672,6 +1686,29 @@ mod tests {
         assert_eq!(app.search.find.all_request_id, request, "no new worker search was started");
     }
 
+    /// A full scan that failed is not restarted by Find every frame at the
+    /// same generation; Find reports its error instead.
+    #[test]
+    fn find_all_tags_shows_a_failed_scan_instead_of_scanning_again() {
+        let kit = crate::app::loose_fixture::LooseKit::new("find-scan-failed", "halo3_mcc");
+        let mut source = kit.source();
+        source.complete_scan = false;
+        source.all_entries.clear();
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(source);
+        app.model.kits[0].scanning_entries = false;
+        let generation = app.model.kits[0].generation;
+        app.model.kits[0].index_jobs.scan_failed = Some((generation, "access denied".to_owned()));
+        app.search.find.query = "marine".to_owned();
+
+        assert!(app.refresh_all_tag_find(&egui::Context::default()));
+
+        assert!(!app.model.kits[0].scanning_entries, "no new scan");
+        assert_eq!(app.model.kits[0].generation, generation);
+        assert!(!app.search.find.searching);
+        assert!(app.model.status.contains("access denied"), "{}", app.model.status);
+    }
+
     /// Toggling expert mode changes which fields Find searches, so the
     /// cached results must not survive it.
     #[test]
@@ -2058,6 +2095,22 @@ mod tests {
             }
             ordinal += 1;
         }
+    }
+
+    /// An exploded resource's header struct is searched, under the resource
+    /// field's own path as the editor draws it.
+    #[test]
+    fn find_searches_inside_an_exploded_resource() {
+        let mut tag = TagFile::new(test_definition_path("halo3_mcc/bink.json")).unwrap();
+        tag.root_mut().field_mut("bink resource").unwrap().init_resource().unwrap();
+        let names = TagNameIndex::default();
+        let look_in = FindLookIn { field_names: true, field_values: false, blocks: false };
+        let found = collect_find_occurrences(&tag, "k", &names, None, "bink data", look_in, false, false, true);
+        let [hit] = found.as_slice() else {
+            panic!("one match inside the resource: {found:?}");
+        };
+        assert!(hit.field_path.starts_with("bink resource"), "under the resource's own path: {}", hit.field_path);
+        assert!(hit.field_path.contains("/bink data"), "{}", hit.field_path);
     }
 
     /// A walk stopped at every chance (its deadline already passed) and

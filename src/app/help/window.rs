@@ -1,6 +1,5 @@
 //! The Help window: About, documentation, tutorials, HaloScript docs, tag
 //! compatibility and map names.
-//! It owns immediate-mode presentation and request collection; tag mutation, persistence, and source I/O belong to their owning subsystems.
 
 use super::*;
 

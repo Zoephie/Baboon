@@ -160,6 +160,10 @@ pub(in crate::app) struct FindHits {
     /// shared.
     list: std::sync::Arc<Vec<FindOccurrence>>,
     generation: u64,
+    /// The kit the matches were searched in. Matches name tags by key alone,
+    /// and two kits in a split view can show the same key, so whatever is
+    /// drawn from them (the scroll bar's marks) checks the pane's kit first.
+    kit: Option<crate::app::kits::KitId>,
 }
 
 fn next_find_generation() -> u64 {
@@ -174,15 +178,31 @@ impl FindHits {
         self.generation
     }
 
-    /// The matches, replaced wholesale: no copy of the old list is made.
-    pub(in crate::app) fn set(&mut self, list: impl Into<std::sync::Arc<Vec<FindOccurrence>>>) {
+    /// The kit the matches were searched in, if any.
+    pub(in crate::app) fn kit(&self) -> Option<crate::app::kits::KitId> {
+        self.kit
+    }
+
+    /// Whether the matches are for `kit`'s tags.
+    pub(in crate::app) fn are_for(&self, kit: crate::app::kits::KitId) -> bool {
+        self.kit == Some(kit)
+    }
+
+    /// The matches searched in `kit`, replaced wholesale: no copy of the old
+    /// list is made.
+    pub(in crate::app) fn set(
+        &mut self,
+        kit: Option<crate::app::kits::KitId>,
+        list: impl Into<std::sync::Arc<Vec<FindOccurrence>>>,
+    ) {
         self.list = list.into();
         self.generation = next_find_generation();
+        self.kit = kit;
     }
 
     /// No matches; the old list is dropped, not copied to be emptied.
     pub(in crate::app) fn clear(&mut self) {
-        self.set(Vec::new());
+        self.set(None, Vec::new());
     }
 }
 
@@ -570,6 +590,29 @@ mod tests {
         let before = hits.generation();
         let _ = (hits.len(), hits.iter().count(), !hits.is_empty());
         assert_eq!(hits.generation(), before, "reading the matches moved the generation");
+    }
+
+    /// Matches remember the kit they were searched in, through edits in
+    /// place, and forget it when cleared.
+    #[test]
+    fn find_hits_belong_to_the_kit_they_were_searched_in() {
+        use crate::app::kits::KitId;
+        let hit = FindOccurrence {
+            tag_key: "tag".into(),
+            field_path: "field".into(),
+            kind: FindTargetKind::Value,
+            text: "a".into(),
+            range: 0..1,
+        };
+        let mut hits = FindHits::default();
+        assert!(!hits.are_for(KitId(1)), "no matches belong to no kit");
+        hits.set(Some(KitId(1)), vec![hit.clone()]);
+        assert!(hits.are_for(KitId(1)));
+        assert!(!hits.are_for(KitId(2)), "another kit showing the same key has none");
+        hits.push(hit);
+        assert!(hits.are_for(KitId(1)), "an edit in place keeps the kit");
+        hits.clear();
+        assert_eq!(hits.kit(), None);
     }
 
     /// A field is looked up by borrowed names, each surface counts once, and

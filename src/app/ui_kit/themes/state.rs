@@ -41,8 +41,9 @@ pub(in crate::app) struct ThemeState {
     library: Option<(ThemeLibrary, Instant)>,
     /// The library's menu entries, built once per library: resolving every
     /// theme each frame that Settings or the Theme Editor was open cost a
-    /// chain walk and a report per file per frame.
-    entries: Option<Vec<ThemeEntry>>,
+    /// chain walk and a report per file per frame. Shared, so a menu drawn
+    /// each frame takes a reference to them rather than a copy of every entry.
+    entries: Option<std::sync::Arc<[ThemeEntry]>>,
     /// The themes folder's files and their fingerprints, as the menu's
     /// periodic check last saw them.
     folder_seen: Option<Vec<(PathBuf, Option<Fingerprint>)>>,
@@ -249,7 +250,7 @@ impl ThemeState {
     /// read and parsed again only when one was added, removed or changed. It
     /// used to re-read every theme file each second, on the UI thread, for as
     /// long as a menu was open.
-    pub(in crate::app) fn entries(&mut self, now: Instant) -> Vec<ThemeEntry> {
+    pub(in crate::app) fn entries(&mut self, now: Instant) -> std::sync::Arc<[ThemeEntry]> {
         if self
             .library
             .as_ref()
@@ -264,10 +265,14 @@ impl ThemeState {
             }
             self.folder_seen = Some(listing);
         }
-        if self.entries.is_none() {
-            self.entries = Some(self.library().entries());
+        match &self.entries {
+            Some(entries) => entries.clone(),
+            None => {
+                let entries: std::sync::Arc<[ThemeEntry]> = self.library().entries().into();
+                self.entries = Some(entries.clone());
+                entries
+            }
         }
-        self.entries.clone().unwrap_or_default()
     }
 
     /// Draws the theme `id` while a menu's pointer rests on it, or, given
@@ -431,6 +436,7 @@ mod tests {
         let again = state.entries(start + RELOAD_CHECK * 2);
         assert_eq!(scans(), before + 1, "nothing changed: not read again");
         assert_eq!(first.len(), again.len());
+        assert!(std::sync::Arc::ptr_eq(&first, &again), "the entries are shared, not copied per call");
 
         std::fs::write(folder.join("second.json"), r##"{ "name": "Second", "extends": "baboon-dark", "colors": {} }"##).unwrap();
         let after = state.entries(start + RELOAD_CHECK * 4);

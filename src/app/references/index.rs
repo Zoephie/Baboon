@@ -1,5 +1,4 @@
 //! Reference-path normalization and occurrence navigation helpers.
-//! It owns application actions and workflow coordination; widget layout and persistent state definitions belong elsewhere.
 
 use super::*;
 use crate::app::kits::terminal::trim_terminal_lines;

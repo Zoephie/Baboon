@@ -32,7 +32,6 @@ enum LoadKind {
 pub(in crate::app) struct TileParts<'a> {
     pub(in crate::app) views: &'a mut KitViews,
     pub(in crate::app) shell: &'a mut ShellFeature,
-    pub(in crate::app) browser: &'a mut BrowserFeature,
     pub(in crate::app) chimp: &'a mut ChimpFeature,
     pub(in crate::app) editor: &'a mut EditorFeature,
     pub(in crate::app) kit_tools: &'a KitsFeature,
@@ -47,7 +46,6 @@ macro_rules! tile_parts {
         $crate::app::shell::kit_tiles::TileParts {
             views: &mut $app.views,
             shell: &mut $app.shell,
-            browser: &mut $app.browser,
             chimp: &mut $app.chimp,
             editor: &mut $app.editor,
             kit_tools: &$app.kit_tools,
@@ -217,9 +215,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
                     ui,
                     kit_index,
                     &mut parts.views[kit_id],
-                    parts.browser,
                     banner.as_ref(),
-                    parts.shell.blender_icon.as_ref(),
                     parts.audio.language.as_deref(),
                 );
             };

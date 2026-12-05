@@ -82,7 +82,7 @@ use crate::core::keywords::*;
 mod prefs;
 use prefs::*;
 pub(in crate::app) mod browser;
-use browser::{BrowserFeature, KitBrowser, KitToolDragState};
+use browser::{KitBrowser, KitToolDragState};
 mod export;
 use export::ExportFeature;
 pub(in crate::app) mod model_preview;
@@ -239,8 +239,6 @@ pub struct Baboon {
     /// References: a reference jump waiting for its referrer, field
     /// navigation, and a referenced tag waiting to open.
     pub(in crate::app) references: ReferencesFeature,
-    /// The browser: the keyword chooser and a tag waiting to be revealed.
-    pub(in crate::app) browser: BrowserFeature,
     /// Documents: the save-changes prompt.
     pub(in crate::app) documents: DocumentsFeature,
     /// The shell: settings and first run, update checks, the session being
@@ -289,12 +287,14 @@ impl Baboon {
             .then(load_last_session)
             .flatten()
             .and_then(|session| {
-                let mut prompt = LastOpenedWindowsPrompt::from_session(session, &prefs.custom_editing_kit_profiles)?;
+                let mut prompt = LastOpenedWindowsPrompt::from_session(session, &prefs.custom_editing_kit_profiles, &prefs.ek_folder_aliases)?;
                 prompt.recents_token = shell::session::last_session_recents_token();
                 Some(prompt)
             });
         let skipped_session = (prefs.session_restore == SessionRestore::Never)
             .then(|| last_session.as_ref().map(|prompt| prompt.skipped_recents(&prefs, false))).flatten();
+        let unrestored_session_kept = prefs.session_restore == SessionRestore::Always
+            && last_session.as_ref().is_some_and(|prompt| !prompt.has_reopenable_kits());
         let (last_opened_windows, auto_restore_session) = match prefs.session_restore {
             SessionRestore::Always => match last_session {
                 Some(prompt) if prompt.has_reopenable_kits() => (None, Some(prompt.checked_kits())),
@@ -316,6 +316,7 @@ impl Baboon {
         );
         app.shell.first_run_pending = first_run_pending;
         app.shell.prefs_writes_blocked = prefs_writes_blocked;
+        app.shell.unrestored_session_kept = unrestored_session_kept;
         if let Some(notice) = prefs_notice.or(theme_status) {
             app.model.status = notice;
         }
@@ -491,11 +492,11 @@ impl Baboon {
             chimp: ChimpFeature {
                 chimp_level_job: None,
                 chimp_writes: HashMap::new(),
+                exports_in_flight: HashMap::new(),
             },
             kit_tools: KitsFeature {
                 editing_kit_validation,
                 editing_kit_path_inputs: editing_kit_path_inputs(prefs),
-                editing_kit_path_attention: None,
                 kit_tool_drag: KitToolDragState::default(),
                 terminal: TerminalState {
                     input: String::new(),
@@ -526,9 +527,6 @@ impl Baboon {
                 field_nav: None,
                 pending_open: None,
             },
-            browser: BrowserFeature {
-                reveal_target: None,
-            },
             documents: DocumentsFeature {
                 allow_app_close_once: false,
                 window_focused: true,
@@ -543,11 +541,7 @@ impl Baboon {
                 prefs_next_check_at: 0.0,
                 first_run_pending: false,
                 prefs_writes_blocked: false,
-                blender_icon: load_ico_texture(
-                    ctx,
-                    "blender_icon",
-                    include_root_bytes!("assets/Quick access/blender.ico"),
-                ),
+                unrestored_session_kept: false,
                 artwork: ArtworkCache::default(),
                 last_pixels_per_point: ctx.pixels_per_point(),
             },
@@ -600,23 +594,9 @@ impl Baboon {
             return;
         }
         self.shell.last_pixels_per_point = pixels_per_point;
-        self.shell.blender_icon = load_ico_texture(
-            ctx,
-            "blender_icon",
-            include_root_bytes!("assets/Quick access/blender.ico"),
-        );
         self.shell.artwork.clear();
         ctx.request_repaint();
     }
-}
-
-/// Decode an embedded `.ico` into an egui texture for a toolbar button.
-fn load_ico_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
-    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Ico).ok()?;
-    let rgba = image.to_rgba8();
-    let size = [rgba.width() as usize, rgba.height() as usize];
-    let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-    Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
 }
 
 fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
@@ -637,7 +617,7 @@ fn editing_kit_path_inputs(prefs: &GuiPrefs) -> HashMap<String, String> {
         .into_iter()
         .map(|shortcut| (shortcut.game.as_str().to_owned(), String::new()))
         .collect();
-    crate::app::kits::detect::fill_blank_editing_kit_inputs(&mut inputs, &mut None, prefs);
+    crate::app::kits::detect::fill_blank_editing_kit_inputs(&mut inputs, prefs);
     inputs
 }
 

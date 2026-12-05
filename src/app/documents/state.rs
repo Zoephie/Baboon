@@ -8,8 +8,12 @@ use super::*;
 /// Key-bearing variants use the same stable keys as `parsed_tags` and tabs.
 pub(in crate::app) enum PendingCloseAction {
     App,
-    Tab(String),
-    AllTabs,
+    /// One tab of the named kit. The kit travels with the request so the
+    /// close resolves its documents there, whichever kit is active when it
+    /// runs, instead of relying on a focus change queued just before it.
+    Tab { kit: KitId, key: String },
+    /// Every tab of the named kit.
+    AllTabs { kit: KitId },
     /// Exact membership of the clicked tab group, retained through a save prompt.
     TabGroup { kit: KitId, keys: Vec<String>, keep: Option<String> },
     /// Close a whole kit, discarding its documents and caches.

@@ -349,7 +349,7 @@ impl Baboon {
             // The banner stays until the tab is gone: the save-changes
             // prompt this may raise can be cancelled.
             self.focus_kit(index);
-            self.request_close_action(PendingCloseAction::Tab(key), ctx);
+            self.request_close_action(PendingCloseAction::Tab { kit, key }, ctx);
             return;
         }
         let kit = &mut self.model.kits[index];
@@ -797,7 +797,7 @@ mod tests {
         // Drawn from the shader's edits, as a load with the option on reads it.
         let stamp = app.model.kits[0].parsed_tags[&rock].content_stamp();
         let bytes = std::fs::read(&shader).unwrap();
-        let reads = ReadFiles::with_edits(HashMap::from([(file_key(&shader), Edited { stamp, bytes: Some(bytes) })]));
+        let reads = ReadFiles::with_edits(HashMap::from([(file_key(&shader), Edited { stamp, bytes: Some(bytes.into()) })]));
         {
             let _recording = record_reads(&reads);
             let source = app.model.kits[0].source.as_ref().unwrap().source.clone();
@@ -816,7 +816,7 @@ mod tests {
 
         app.model.kits[0].parsed_tags.get_mut(&rock).unwrap().dirty.touch();
         let stamp = app.model.kits[0].parsed_tags[&rock].content_stamp();
-        let reads = ReadFiles::with_edits(HashMap::from([(file_key(&shader), Edited { stamp, bytes: Some(Vec::new()) })]));
+        let reads = ReadFiles::with_edits(HashMap::from([(file_key(&shader), Edited { stamp, bytes: Some(Vec::new().into()) })]));
         {
             let _recording = record_reads(&reads);
             crate::core::source::reads::note_read(&shader);

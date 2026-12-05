@@ -1,5 +1,4 @@
 //! Field-value indexing, searching, and TSV header mapping.
-//! It owns application actions and workflow coordination; widget layout and persistent state definitions belong elsewhere.
 
 use super::*;
 
@@ -10,7 +9,7 @@ impl Baboon {
         stamp: KitStamp,
         request: u64,
         query: &str,
-        result: Result<Vec<FieldValueMatch>, String>,
+        result: Result<FieldValueSearch, String>,
     ) -> bool {
         self.search.field_value_searching = false;
         // There is one results window: a query opened there after this search
@@ -35,10 +34,10 @@ impl Baboon {
             return true;
         }
         match result {
-            Ok(matches) => {
-                let entries: Vec<TagEntry> = matches.iter().map(|m| m.entry.clone()).collect();
-                let annotations: Vec<String> = matches.iter().map(|m| m.label.clone()).collect();
-                let note = field_search_note(query, entries.len());
+            Ok(FieldValueSearch { matches, unreadable }) => {
+                let (entries, annotations): (Vec<TagEntry>, Vec<String>) =
+                    matches.into_iter().map(|m| (m.entry, m.label)).unzip();
+                let note = with_unreadable_count(field_search_note(query, entries.len()), unreadable);
                 self.model.status = format!("Field search for \"{query}\": {} match(es)", entries.len());
                 self.dialogs.open(QueryResultsWindow::for_request(
                     TagQueryResults {
@@ -106,17 +105,32 @@ fn field_search_note(query: &str, found: usize) -> Option<String> {
     }
 }
 
+/// `note` with how many tags could not be read added, when any could not:
+/// "none found" is only true of the tags that were read.
+fn with_unreadable_count(note: Option<String>, unreadable: usize) -> Option<String> {
+    if unreadable == 0 {
+        return note;
+    }
+    let unread = format!("{unreadable} {} could not be read.", if unreadable == 1 { "tag" } else { "tags" });
+    Some(match note {
+        Some(note) => format!("{note} {unread}"),
+        None => unread,
+    })
+}
+
 pub(in crate::app) fn run_field_value_search(
     source: &TagSource,
     entries: &[TagEntry],
     query_lower: &str,
-) -> Result<Vec<FieldValueMatch>, String> {
+) -> FieldValueSearch {
     let mut matches = Vec::new();
+    let mut unreadable = 0;
     for entry in entries {
         if matches.len() >= FIELD_SEARCH_CAP {
             break;
         }
         let Ok(tag) = crate::core::source::read_entry(source, entry) else {
+            unreadable += 1;
             continue;
         };
         if let Some((field_path, value)) = first_field_value_match(&tag.root(), query_lower, "") {
@@ -126,7 +140,7 @@ pub(in crate::app) fn run_field_value_search(
             });
         }
     }
-    Ok(matches)
+    FieldValueSearch { matches, unreadable }
 }
 
 ///
@@ -386,7 +400,7 @@ impl Baboon {
                 stamp,
                 request,
                 query: display,
-                result: run_field_value_search(&tag_source, &entries, &query_lower),
+                result: Ok(run_field_value_search(&tag_source, &entries, &query_lower)),
             },
             move |error| WorkerMessage::FieldValueSearchFinished {
                 stamp,
@@ -484,7 +498,7 @@ mod tests {
         app.push_kit(Kit::empty(other, TagNameIndex::default()));
         app.model.active = 1;
 
-        app.handle_field_value_search_finished(stamp, next_query_request(), "grass", Ok(Vec::new()));
+        app.handle_field_value_search_finished(stamp, next_query_request(), "grass", Ok(FieldValueSearch { matches: Vec::new(), unreadable: 0 }));
 
         let results = app
             .dialogs
@@ -511,10 +525,34 @@ mod tests {
             ref_target: None,
         }));
 
-        app.handle_field_value_search_finished(stamp, request, "grass", Ok(Vec::new()));
+        app.handle_field_value_search_finished(stamp, request, "grass", Ok(FieldValueSearch { matches: Vec::new(), unreadable: 0 }));
 
         let title = app.dialogs.get::<QueryResultsWindow>().map(|window| window.results.title.clone());
         assert_eq!(title.as_deref(), Some("References to x"));
+    }
+
+    /// A tag that cannot be read is counted, and the note says so: "none
+    /// found" is only true of the tags that were read.
+    #[test]
+    fn a_field_search_counts_the_tags_it_could_not_read() {
+        use crate::core::source::{TagEntry, TagEntryLocation, TagSource};
+        let path = std::path::PathBuf::from("/nowhere/tags/a.sound");
+        let source = TagSource::SingleFile { path: path.clone() };
+        let entry = TagEntry {
+            key: "file:/nowhere/tags/a.sound".to_owned(),
+            display_path: "a.sound".to_owned(),
+            group_tag: u32::from_be_bytes(*b"snd!"),
+            group_name: Some("sound".to_owned()),
+            location: TagEntryLocation::LooseFile(path),
+        };
+        let search = run_field_value_search(&source, &[entry], "grass");
+        assert!(search.matches.is_empty());
+        assert_eq!(search.unreadable, 1);
+        assert_eq!(
+            with_unreadable_count(field_search_note("grass", 0), search.unreadable).as_deref(),
+            Some("No tag field values contain \"grass\". 1 tag could not be read.")
+        );
+        assert_eq!(with_unreadable_count(None, 0), None);
     }
 
     #[test]

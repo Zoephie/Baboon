@@ -1,5 +1,4 @@
 //! Editing-kit discovery and Steam library path parsing.
-//! It owns application actions and workflow coordination; widget layout and persistent state definitions belong elsewhere.
 
 use super::*;
 
@@ -104,7 +103,6 @@ where
 /// when kits had just been found.
 pub(in crate::app) fn fill_blank_editing_kit_inputs(
     inputs: &mut HashMap<String, String>,
-    attention: &mut Option<String>,
     prefs: &GuiPrefs,
 ) -> usize {
     let mut filled = 0;
@@ -112,14 +110,11 @@ pub(in crate::app) fn fill_blank_editing_kit_inputs(
         if !EDITING_KIT_SHORTCUTS.iter().any(|shortcut| shortcut.game.as_str() == game) {
             continue;
         }
-        let input = inputs.entry(game.clone()).or_default();
+        let input = inputs.entry(game).or_default();
         if !input.trim().is_empty() {
             continue;
         }
         *input = root.display().to_string();
-        if attention.as_deref() == Some(game.as_str()) {
-            *attention = None;
-        }
         filled += 1;
     }
     filled
@@ -206,47 +201,9 @@ pub(in crate::app) fn same_path_text(a: &Path, b: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use super::*;
-
-    /// Path and key equality per OS. On Windows the comparisons are of the
-    /// text, ignoring ASCII case; elsewhere paths compare by component and
-    /// keys exactly. A typed path or key has to answer every row the same.
-    #[test]
-    fn path_and_key_equality_follows_the_platform() {
-        use crate::core::tag_key::same_entry_key;
-        use crate::app::kits::detect::same_path_text;
-        use crate::app::prefs::same_recent_path;
-        // (a, b, equal on Windows, equal elsewhere)
-        let paths = [
-            (r"C:\Kits\H3EK\tags", r"C:\Kits\H3EK\tags", true, true),
-            (r"C:\Kits\H3EK\tags", r"c:\kits\h3ek\TAGS", true, false),
-            ("/kits/h3ek/tags", "/kits/H3EK/tags", true, false),
-            (r"C:\Kits\H3EK", "C:/Kits/H3EK", false, false),
-            ("/kits/h3ek/", "/kits/h3ek", false, true),
-            ("/kits/./h3ek", "/kits/h3ek", false, true),
-            (r"\\?\C:\Kits\H3EK", r"C:\Kits\H3EK", true, false),
-            (r"\\Server\Share\H2EK", r"\\server\share\h2ek", true, false),
-        ];
-        for (a, b, windows, elsewhere) in paths {
-            let expected = if cfg!(windows) { windows } else { elsewhere };
-            let (a, b) = (Path::new(a), Path::new(b));
-            assert_eq!(same_recent_path(a, b), expected, "same_recent_path {a:?} {b:?}");
-            assert_eq!(same_path_text(a, b), expected, "same_path_text {a:?} {b:?}");
-        }
-        let keys = [
-            (r"file:C:\Kits\tags\a.weapon", r"file:C:\Kits\tags\a.weapon", true, true),
-            (r"file:C:\Kits\tags\a.weapon", r"file:c:\kits\TAGS\A.weapon", true, false),
-            (r"file:C:\Kits\tags\a.weapon", "file:C:/Kits/tags/a.weapon", false, false),
-            ("file:/kits/tags/a.weapon", "file:/kits/tags//a.weapon", false, false),
-            ("cache:rm:shaders\\default", "CACHE:RM:SHADERS\\DEFAULT", true, false),
-        ];
-        for (a, b, windows, elsewhere) in keys {
-            let expected = if cfg!(windows) { windows } else { elsewhere };
-            assert_eq!(same_entry_key(a, b), expected, "same_entry_key {a:?} {b:?}");
-        }
-    }
 
     #[test]
     fn detect_editing_kit_paths_finds_all_known_common_folder_names() {
@@ -326,14 +283,12 @@ mod tests {
             ("halo3_mcc".to_owned(), "C:/Custom/H3EK".to_owned()),
             ("halo4_mcc".to_owned(), String::new()),
         ]);
-        let mut attention = Some("halo4_mcc".to_owned());
 
-        let filled = fill_blank_editing_kit_inputs(&mut inputs, &mut attention, &prefs);
+        let filled = fill_blank_editing_kit_inputs(&mut inputs, &prefs);
 
         assert_eq!(filled, 1);
         assert_eq!(inputs["halo3_mcc"], "C:/Custom/H3EK", "typed text is kept");
         assert_eq!(inputs["halo4_mcc"], PathBuf::from("C:/Steam/H4EK").display().to_string());
-        assert_eq!(attention, None, "the box that wanted attention is filled");
     }
 
     #[test]

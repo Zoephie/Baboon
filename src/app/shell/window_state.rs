@@ -196,7 +196,7 @@ pub(crate) fn load_startup_state() -> StartupWindowState {
 
     StartupWindowState {
         restored,
-        tracker: WindowStateTracker::new(path, monitors, loaded),
+        tracker: WindowStateTracker::new(WindowStatePath::FollowsStorage, monitors, loaded),
     }
 }
 
@@ -409,8 +409,34 @@ fn clamp_axis(value: f32, minimum: f32, maximum: f32) -> f32 {
     }
 }
 
+/// Where a [`WindowStateTracker`] writes.
+enum WindowStatePath {
+    /// Nowhere (tests).
+    #[cfg(test)]
+    Nowhere,
+    /// One file (tests).
+    #[cfg(test)]
+    Fixed(PathBuf),
+    /// Wherever the storage mode puts `window-state.json` at the time of each
+    /// write. Fixed at startup, a first run that chose Portable kept writing
+    /// to the installed folder until the next launch.
+    FollowsStorage,
+}
+
+impl WindowStatePath {
+    fn resolve(&self) -> Option<PathBuf> {
+        match self {
+            #[cfg(test)]
+            Self::Nowhere => None,
+            #[cfg(test)]
+            Self::Fixed(path) => Some(path.clone()),
+            Self::FollowsStorage => window_state_path(),
+        }
+    }
+}
+
 pub(crate) struct WindowStateTracker {
-    path: Option<PathBuf>,
+    path: WindowStatePath,
     monitors: Vec<MonitorGeometry>,
     current: Option<PersistedWindowState>,
     last_persisted: Option<PersistedWindowState>,
@@ -427,11 +453,11 @@ impl WindowStateTracker {
     /// A tracker that persists nowhere, for tests that need an app.
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
-        Self::new(None, Vec::new(), None)
+        Self::new(WindowStatePath::Nowhere, Vec::new(), None)
     }
 
     fn new(
-        path: Option<PathBuf>,
+        path: WindowStatePath,
         monitors: Vec<MonitorGeometry>,
         state: Option<PersistedWindowState>,
     ) -> Self {
@@ -545,10 +571,10 @@ impl WindowStateTracker {
     }
 
     pub(crate) fn persist_now(&mut self) {
-        let (Some(path), Some(current)) = (&self.path, &self.current) else {
+        let (Some(path), Some(current)) = (self.path.resolve(), &self.current) else {
             return;
         };
-        match write_state_atomic(path, current) {
+        match write_state_atomic(&path, current) {
             Ok(()) => {
                 self.last_persisted = Some(current.clone());
                 self.dirty_since = None;
@@ -1202,7 +1228,7 @@ mod tests {
         let initial = state(WindowMode::Normal, [120.0, 80.0], [1000.0, 700.0]);
         let initial_normal = initial.normal.clone();
         let changed_normal = state(WindowMode::Normal, [200.0, 160.0], [900.0, 600.0]).normal;
-        let mut tracker = WindowStateTracker::new(None, vec![primary_monitor()], Some(initial));
+        let mut tracker = WindowStateTracker::new(WindowStatePath::Nowhere, vec![primary_monitor()], Some(initial));
 
         tracker.record_observation(WindowMode::Maximized, Some(changed_normal.clone()));
         assert_eq!(
@@ -1224,7 +1250,7 @@ mod tests {
         fs::write(&blocker, "x").unwrap();
         let path = blocker.join("window-state.json");
         let saved = state(WindowMode::Normal, [120.0, 80.0], [1000.0, 700.0]);
-        let mut tracker = WindowStateTracker::new(Some(path), vec![primary_monitor()], None);
+        let mut tracker = WindowStateTracker::new(WindowStatePath::Fixed(path), vec![primary_monitor()], None);
         tracker.current = Some(saved);
 
         let before = Instant::now();
@@ -1237,6 +1263,14 @@ mod tests {
                 .is_some_and(|retry| retry >= before + CONTINUOUS_SAVE_INTERVAL),
             "the next automatic write waits out the continuous interval"
         );
+    }
+
+    /// The startup tracker writes wherever the storage mode puts the file
+    /// when it writes, not where it was when the app started.
+    #[test]
+    fn the_startup_tracker_writes_where_the_storage_mode_now_puts_it() {
+        assert_eq!(WindowStatePath::FollowsStorage.resolve(), window_state_path());
+        assert_eq!(WindowStatePath::Nowhere.resolve(), None);
     }
 
     #[test]

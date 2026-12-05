@@ -670,8 +670,13 @@ fn probe_inline_scalars(
     Ok(())
 }
 
-fn field_debug_value(field: TagField<'_>) -> String {
-    format!("{:?}", field.value())
+/// Whether two fields read as the same value. Compared directly, without
+/// formatting either side; only a value that does not equal itself (a NaN
+/// float, whose bytes the callers have already compared) falls back to its
+/// printed form, which treats two NaNs as the same.
+fn same_field_value(before: TagField<'_>, after: TagField<'_>) -> bool {
+    let (before, after) = (before.value(), after.value());
+    before == after || format!("{before:?}") == format!("{after:?}")
 }
 
 fn string_id_text(field: TagField<'_>) -> Result<String, String> {
@@ -898,7 +903,7 @@ fn structs_equal(before: TagStruct<'_>, after: TagStruct<'_>) -> bool {
                     _ => false,
                 }
             }
-            _ => field_debug_value(before_field) == field_debug_value(after_field),
+            _ => same_field_value(before_field, after_field),
         },
     )
 }
@@ -1458,7 +1463,7 @@ impl Planner<'_> {
                     let before = raw_span(baseline, offset, span)?;
                     let after = raw_span(edited, offset, span)?;
                     if before != after
-                        || field_debug_value(before_field) != field_debug_value(after_field)
+                        || !same_field_value(before_field, after_field)
                     {
                         return Err(format!("unverified field representation at {path}"));
                     }
@@ -1473,7 +1478,7 @@ impl Planner<'_> {
                     let before = raw_span(baseline, offset, span)?;
                     let after = raw_span(edited, offset, span)?;
                     if before == after
-                        && field_debug_value(before_field) != field_debug_value(after_field)
+                        && !same_field_value(before_field, after_field)
                     {
                         return Err(format!("unverified field representation at {path}"));
                     }

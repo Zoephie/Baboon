@@ -100,6 +100,48 @@ impl ContainerRenameFailure {
     }
 }
 
+/// Why an in-place container duplicate or delete failed, and whether its
+/// write had already landed. A step after the write (reopening the
+/// container, reading back the copy) can fail too, and then the container
+/// really was rewritten: its lease is released as committed, so the Unreal
+/// workspace stops reading the TOC from before it, and the user is told to
+/// reload rather than that nothing changed.
+pub(in crate::app) struct InPlaceWriteFailure {
+    pub(in crate::app) message: String,
+    pub(in crate::app) landed: bool,
+    /// For a delete that landed: the tag that is gone, so its ledger row and
+    /// browser entry go too although the container could not be reopened.
+    pub(in crate::app) retired: Option<RetiredTag>,
+}
+
+/// A tag an in-place delete removed: its key and its ledger row's address.
+pub(in crate::app) struct RetiredTag {
+    pub(in crate::app) key: String,
+    pub(in crate::app) target_utoc: PathBuf,
+    pub(in crate::app) ubulk_path: String,
+}
+
+impl InPlaceWriteFailure {
+    /// A failure before anything was written.
+    pub(in crate::app) fn unwritten(message: impl Into<String>) -> Self {
+        Self { message: message.into(), landed: false, retired: None }
+    }
+
+    /// A failure after the container was already rewritten.
+    pub(in crate::app) fn after_write(message: impl Into<String>) -> Self {
+        Self { message: message.into(), landed: true, retired: None }
+    }
+
+    /// The outcome the container write lease is released with.
+    pub(in crate::app) fn outcome(failure: Option<&Self>) -> crate::app::mods::ContainerWriteOutcome {
+        if failure.is_some_and(|failure| !failure.landed) {
+            crate::app::mods::ContainerWriteOutcome::Unchanged
+        } else {
+            crate::app::mods::ContainerWriteOutcome::Committed
+        }
+    }
+}
+
 /// Completed in-place Campaign Evolved deletion, ready for UI-thread teardown.
 pub(in crate::app) struct ContainerDeleteResult {
     pub(in crate::app) key: String,
@@ -221,12 +263,16 @@ pub(in crate::app) enum WorkerMessage {
         stamp: KitStamp,
         key: String,
         result: Result<ThumbnailImage, String>,
+        /// The loose file's modified time, read before the job started.
+        modified: Option<std::time::SystemTime>,
     },
     /// One Model Library thumbnail, rasterized off the UI thread.
     ModelThumbnailRendered {
         stamp: KitStamp,
         key: String,
         result: Result<ThumbnailImage, String>,
+        /// The loose file's modified time, read before the job started.
+        modified: Option<std::time::SystemTime>,
     },
     /// Base model geometry and variant metadata, parsed off the UI thread.
     ModelPreviewLoaded {
@@ -337,7 +383,7 @@ pub(in crate::app) enum WorkerMessage {
         /// and put back everything it took, on the failure path as well as the
         /// success one.
         lease: ContainerLeaseId,
-        result: Result<Box<ContainerDuplicateResult>, String>,
+        result: Result<Box<ContainerDuplicateResult>, InPlaceWriteFailure>,
     },
     ContainerRenameFinished {
         stamp: KitStamp,
@@ -367,7 +413,7 @@ pub(in crate::app) enum WorkerMessage {
         /// The container write this job holds, round-tripped like Duplicate's
         /// and Rename's so the handler can release it on every path.
         lease: ContainerLeaseId,
-        result: Result<ContainerDeleteResult, String>,
+        result: Result<ContainerDeleteResult, InPlaceWriteFailure>,
     },
     /// Exporting a level is minutes of work over thousands of cells and
     /// hundreds of meshes, so it reports where it has got to rather than going
@@ -395,6 +441,12 @@ pub(in crate::app) enum WorkerMessage {
         result: Result<ContainerDumpReport, String>,
     },
     ExportFinished(Result<String, String>),
+    /// A Chimp export that held `kit`'s mounted world finished. Reported as
+    /// `ExportFinished` is, and also ends the kit's count of such exports.
+    ChimpExportFinished {
+        kit: KitId,
+        result: Result<String, String>,
+    },
     /// A Chimp level export finished. Separate from `ExportFinished` because
     /// only this one may end `chimp_level_job`, and only the job it names.
     ChimpLevelExportFinished {
@@ -561,7 +613,7 @@ pub(in crate::app) enum WorkerMessage {
         /// overtaken by a newer query in the results window are dropped.
         request: u64,
         query: String,
-        result: Result<Vec<FieldValueMatch>, String>,
+        result: Result<FieldValueSearch, String>,
     },
     /// Background field-value index build finished. `blobs` is (entry key,
     /// lowercased searchable text) pairs; the stamp guards against staleness.
@@ -612,6 +664,13 @@ pub(in crate::app) struct FieldValueMatch {
     pub(in crate::app) label: String,
 }
 
+/// What a live field-value search found, and how many tags it could not read
+/// (its "none found" holds only for the rest).
+pub(in crate::app) struct FieldValueSearch {
+    pub(in crate::app) matches: Vec<FieldValueMatch>,
+    pub(in crate::app) unreadable: usize,
+}
+
 pub(in crate::app) struct FolderRefactorProgress {
     pub(in crate::app) label: String,
     pub(in crate::app) phase: String,
@@ -641,6 +700,10 @@ pub(in crate::app) struct FolderRefactorUiState {
 
 #[derive(Clone, Debug)]
 pub(in crate::app) struct FolderConversionProgress {
+    /// Which run sent it (`import::conversion::run_id` of its cancel flag),
+    /// so a message a superseded run had already queued is not drawn over
+    /// the current run's.
+    pub(in crate::app) run: usize,
     pub(in crate::app) phase: String,
     pub(in crate::app) current: String,
     pub(in crate::app) processed: usize,

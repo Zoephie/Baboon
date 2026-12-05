@@ -1330,6 +1330,43 @@ mod tests {
     use crate::core::test_kits::{compat_json, compat_samples};
     use std::path::PathBuf;
 
+    /// Path and key equality per OS. On Windows the comparisons are of the
+    /// text, ignoring ASCII case; elsewhere paths compare by component and
+    /// keys exactly. A typed path or key has to answer every row the same.
+    #[test]
+    fn path_and_key_equality_follows_the_platform() {
+        use crate::core::tag_key::same_entry_key;
+        use crate::app::kits::detect::same_path_text;
+        // (a, b, equal on Windows, equal elsewhere)
+        let paths = [
+            (r"C:\Kits\H3EK\tags", r"C:\Kits\H3EK\tags", true, true),
+            (r"C:\Kits\H3EK\tags", r"c:\kits\h3ek\TAGS", true, false),
+            ("/kits/h3ek/tags", "/kits/H3EK/tags", true, false),
+            (r"C:\Kits\H3EK", "C:/Kits/H3EK", false, false),
+            ("/kits/h3ek/", "/kits/h3ek", false, true),
+            ("/kits/./h3ek", "/kits/h3ek", false, true),
+            (r"\\?\C:\Kits\H3EK", r"C:\Kits\H3EK", true, false),
+            (r"\\Server\Share\H2EK", r"\\server\share\h2ek", true, false),
+        ];
+        for (a, b, windows, elsewhere) in paths {
+            let expected = if cfg!(windows) { windows } else { elsewhere };
+            let (a, b) = (std::path::Path::new(a), std::path::Path::new(b));
+            assert_eq!(same_recent_path(a, b), expected, "same_recent_path {a:?} {b:?}");
+            assert_eq!(same_path_text(a, b), expected, "same_path_text {a:?} {b:?}");
+        }
+        let keys = [
+            (r"file:C:\Kits\tags\a.weapon", r"file:C:\Kits\tags\a.weapon", true, true),
+            (r"file:C:\Kits\tags\a.weapon", r"file:c:\kits\TAGS\A.weapon", true, false),
+            (r"file:C:\Kits\tags\a.weapon", "file:C:/Kits/tags/a.weapon", false, false),
+            ("file:/kits/tags/a.weapon", "file:/kits/tags//a.weapon", false, false),
+            ("cache:rm:shaders\\default", "CACHE:RM:SHADERS\\DEFAULT", true, false),
+        ];
+        for (a, b, windows, elsewhere) in keys {
+            let expected = if cfg!(windows) { windows } else { elsewhere };
+            assert_eq!(same_entry_key(a, b), expected, "same_entry_key {a:?} {b:?}");
+        }
+    }
+
     #[test]
     fn legacy_custom_color_swatches_migrate_to_last_row() {
         let value = serde_json::json!({

@@ -186,15 +186,10 @@ impl Baboon {
         };
         // Worker results are handled between the frame that queued the action
         // and this one, and some move focus to another kit. The save, poke or
-        // close acts on the kit it was asked for in, or not at all. Closing
-        // the app, a kit or a tab group names its own target, so it goes ahead
-        // whichever kit is active.
-        let names_its_target = matches!(
-            action,
-            DeferredFileAction::Close(
-                PendingCloseAction::App | PendingCloseAction::Kit(_) | PendingCloseAction::TabGroup { .. }
-            )
-        );
+        // close acts on the kit it was asked for in, or not at all. Every
+        // close names its own target (the app, a kit, or a kit's tabs), so it
+        // goes ahead whichever kit is active.
+        let names_its_target = matches!(action, DeferredFileAction::Close(_));
         match self.model.resolve_kit(kit) {
             Some(index) if index != self.model.active && !names_its_target => self.focus_kit(index),
             Some(_) => {}
@@ -243,7 +238,8 @@ impl Baboon {
             }
             DeferredFileAction::CloseCurrentTab => {
                 if let Some(key) = self.model.kits[self.model.active].selected_key.clone() {
-                    self.request_close_action(PendingCloseAction::Tab(key), ctx);
+                    let kit = self.model.kits[self.model.active].id;
+                    self.request_close_action(PendingCloseAction::Tab { kit, key }, ctx);
                 }
             }
         }
@@ -776,6 +772,7 @@ impl Dialog for IndexingNotice {
             let mut open = true;
             let mut hide_notice = false;
             egui::Window::new("Indexing")
+                .id(egui::Id::unique("indexing_notice_window"))
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))

@@ -1,5 +1,4 @@
 //! Editing-kit command parsing, argument state, and command-line construction.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 
 use super::*;
 use super::kit_tool_options::crt_quoted;
@@ -20,6 +19,15 @@ pub(in crate::app) struct ToolCommandArg {
     pub(in crate::app) description: String,
     pub(in crate::app) required: bool,
     pub(in crate::app) values: Vec<String>,
+    /// The tool recognises the argument by its value wherever it stands
+    /// (a platform name, `dedicated-server`, `-debug`), rather than by its
+    /// position, so leaving it out moves nothing after it. The MCC Halo 3
+    /// tool scans every argument for these by value (its dispatcher
+    /// `sub_1400C3B10`; `shaders` takes `-debug` and `-pdb-path=` by prefix
+    /// in `sub_14009DC40`), and each command parses the rest by position.
+    pub(in crate::app) keyword: bool,
+    /// Written before the value on the command line (`-pdb-path=`).
+    pub(in crate::app) prefix: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +146,8 @@ fn parse_tool_command_arg(value: &Value) -> Result<ToolCommandArg, String> {
             .and_then(Value::as_bool)
             .unwrap_or(true),
         values,
+        keyword: value.get("keyword").and_then(Value::as_bool).unwrap_or(false),
+        prefix: json_string(value, "prefix").unwrap_or_default(),
     })
 }
 
@@ -159,6 +169,11 @@ pub(in crate::app) fn tool_command_preview(
         if value.is_empty() {
             continue;
         }
+        let value = if arg.prefix.is_empty() || value.starts_with(&arg.prefix) {
+            value
+        } else {
+            format!("{}{value}", arg.prefix)
+        };
         // This line is what runs, and the C runtime splits an argument at
         // spaces, so a value holding one (a path outside the kit, a folder
         // name with a space) is quoted to stay one argument.
@@ -169,6 +184,28 @@ pub(in crate::app) fn tool_command_preview(
         }
     }
     parts.join(" ")
+}
+
+/// An optional argument the tool reads by position, left empty, with one
+/// after it filled: `(empty, later)`. Left out, every value after it would
+/// move one place left into the wrong argument (`export-windows-font <dir>
+/// [font-file] <typeface> <size>` with no font file reads the typeface as
+/// the font file), so the command is refused instead. Arguments the tool
+/// finds by value ([`ToolCommandArg::keyword`]) can be left out anywhere.
+pub(in crate::app) fn tool_command_gap(
+    command: &ToolCommand,
+    values: &HashMap<String, String>,
+) -> Option<(String, String)> {
+    let mut empty: Option<&ToolCommandArg> = None;
+    for arg in command.args.iter().filter(|arg| !arg.keyword) {
+        let filled = !effective_arg_value(arg, values).is_empty();
+        match empty {
+            Some(gap) if filled => return Some((gap.name.clone(), arg.name.clone())),
+            None if !filled && !arg.required => empty = Some(arg),
+            _ => {}
+        }
+    }
+    None
 }
 
 pub(in crate::app) fn tool_command_missing_required(
@@ -312,7 +349,74 @@ mod tests {
             description: String::new(),
             required,
             values: values.iter().map(|value| (*value).to_owned()).collect(),
+            keyword: false,
+            prefix: String::new(),
         }
+    }
+
+    /// An optional argument read by position and left empty, with a later
+    /// one filled, refuses the command rather than shifting the later one
+    /// into its place; one the tool finds by value is simply left out, with
+    /// its prefix written when it is given.
+    #[test]
+    fn an_empty_positional_optional_before_a_filled_argument_is_refused() {
+        let font = ToolCommand {
+            name: "export-windows-font".to_owned(),
+            category: String::new(),
+            description: String::new(),
+            example: String::new(),
+            args: vec![
+                arg("output-directory", ToolCommandArgKind::String, true, &[]),
+                arg("font-file", ToolCommandArgKind::OptionalString, false, &[]),
+                arg("typeface-name", ToolCommandArgKind::String, true, &[]),
+            ],
+        };
+        let mut values = HashMap::new();
+        values.insert("output-directory".to_owned(), "out".to_owned());
+        assert_eq!(tool_command_gap(&font, &values), None, "nothing filled after it");
+        values.insert("typeface-name".to_owned(), "Arial".to_owned());
+        assert_eq!(
+            tool_command_gap(&font, &values),
+            Some(("font-file".to_owned(), "typeface-name".to_owned()))
+        );
+        values.insert("font-file".to_owned(), "a.ttf".to_owned());
+        assert_eq!(tool_command_gap(&font, &values), None);
+
+        let keyword = |name: &str, kind, prefix: &str| ToolCommandArg {
+            keyword: true,
+            prefix: prefix.to_owned(),
+            ..arg(name, kind, false, &["-debug"])
+        };
+        let shaders = ToolCommand {
+            name: "shaders".to_owned(),
+            category: String::new(),
+            description: String::new(),
+            example: String::new(),
+            args: vec![
+                keyword("debug", ToolCommandArgKind::Enum, ""),
+                keyword("pdb-path", ToolCommandArgKind::String, "-pdb-path="),
+                ToolCommandArg { keyword: true, ..arg("platform", ToolCommandArgKind::String, true, &[]) },
+            ],
+        };
+        let mut values = HashMap::new();
+        values.insert("platform".to_owned(), "pc".to_owned());
+        assert_eq!(tool_command_gap(&shaders, &values), None);
+        assert_eq!(tool_command_preview(&shaders, &values), "tool shaders pc");
+        values.insert("pdb-path".to_owned(), "symbols".to_owned());
+        assert_eq!(tool_command_preview(&shaders, &values), "tool shaders -pdb-path=symbols pc");
+    }
+
+    /// The shipped Halo 3 catalog marks `shaders`' flags as found by value
+    /// and writes `-pdb-path=` before its path.
+    #[test]
+    fn the_h3_catalog_marks_the_shaders_flags_as_keywords() {
+        let commands = load_tool_commands(GameId::Halo3).unwrap();
+        let shaders = commands.iter().find(|command| command.name == "shaders").unwrap();
+        assert!(shaders.args.iter().all(|arg| arg.keyword), "{:?}", shaders.args);
+        let pdb = shaders.args.iter().find(|arg| arg.name == "pdb-path").unwrap();
+        assert_eq!(pdb.prefix, "-pdb-path=");
+        let font = commands.iter().find(|command| command.name == "export-windows-font").unwrap();
+        assert!(font.args.iter().all(|arg| !arg.keyword), "positional throughout");
     }
 
     #[test]
@@ -375,6 +479,8 @@ mod tests {
                 description: String::new(),
                 required: true,
                 values: Vec::new(),
+                keyword: false,
+                prefix: String::new(),
             }],
         };
         let mut values = HashMap::new();

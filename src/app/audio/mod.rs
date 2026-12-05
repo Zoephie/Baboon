@@ -32,7 +32,7 @@ use crate::app::kits::kit::KitId;
 mod waveform;
 pub(super) use waveform::{Waveform, channel_labels};
 
-use crate::app::export::sound_extract::{ExtractRequest, ExtractSource, write_wav_pcm16};
+use crate::app::export::sound_extract::{ExtractRequest, ExtractSource, extract_status_line, write_wav_pcm16};
 
 use crate::app::shell::worker::spawn_worker;
 
@@ -372,6 +372,16 @@ fn content_stamp(action: &SoundAction) -> Option<u64> {
     sample_rate.hash(&mut hasher);
     chunk_offsets.hash(&mut hasher);
     Some(hasher.finish())
+}
+
+/// Which loaded banks a play action's audio comes from, if it only names it
+/// there: FMOD's (0) or Wwise's (1).
+fn bank_source(action: &SoundAction) -> Option<u8> {
+    match action {
+        SoundAction::Play { .. } => Some(0),
+        SoundAction::PlayEvent { .. } => Some(1),
+        _ => None,
+    }
 }
 
 /// Where Play starts: the playhead while it is inside `region` (frames,
@@ -809,9 +819,10 @@ pub(super) struct AudioState {
     preview_spawned: bool,
     /// Each tab's preview of its selected clip.
     previews: HashMap<SoundOwner, Preview>,
-    /// What each tab's preview was decoded from, where the action carries
-    /// the audio itself (see [`content_stamp`]). A clip id names a
-    /// permutation, not its bytes, so a tag reloaded with new audio keeps it.
+    /// What each tab's preview was decoded from: the audio the action carries
+    /// itself (see [`content_stamp`]), or the generation of the banks it
+    /// names. A clip id names a permutation or an event, not its audio, so a
+    /// tag reloaded with new audio, or banks rebuilt, keeps it.
     preview_stamps: HashMap<SoundOwner, u64>,
     /// Each tab's region, in seconds, and the clip it is on.
     regions: HashMap<SoundOwner, (String, (f64, f64))>,
@@ -1122,7 +1133,8 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> String {
 
     let mut wwise_by_language: HashMap<Option<String>, Result<WwiseBanks, String>> =
         HashMap::new();
-    for item in request.items {
+    let ExtractRequest { items, label, skipped, .. } = request;
+    for item in items {
         let result: Result<(), String> = match item.source {
             ExtractSource::Raw(bytes) => item
                 .out_path
@@ -1184,10 +1196,7 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> String {
             }
         }
     }
-    match first_err {
-        None => format!("extracted {ok}/{total} \u{2014} {}", request.label),
-        Some(err) => format!("extracted {ok}/{total} \u{2014} {} ({err})", request.label),
-    }
+    extract_status_line(&label, ok, total, skipped, first_err.as_deref())
 }
 
 /// Prefers the engine's `fmod bank subsound id hash` (`id`), which uniquely
@@ -1728,7 +1737,7 @@ impl AudioState {
     fn ready_preview(&mut self, action: &SoundAction) -> Option<Arc<Waveform>> {
         let owner = self.request_owner.clone()?;
         if let (Some(previewed), Some(requested)) =
-            (self.preview_stamps.get(&owner), content_stamp(action))
+            (self.preview_stamps.get(&owner), self.preview_stamp(action))
             && *previewed != requested
         {
             self.previews.remove(&owner);
@@ -1763,10 +1772,10 @@ impl AudioState {
                 state: PreviewState::Pending,
             },
         );
-        match content_stamp(&action) {
-            Some(stamp) => self.preview_stamps.insert(owner.clone(), stamp),
-            None => self.preview_stamps.remove(&owner),
-        };
+        // Bank audio is stamped once the action has run: running it may open
+        // the banks, moving their generation, before the decode starts.
+        let inline = content_stamp(&action);
+        let banks = bank_source(&action);
         // The status line is set aside rather than compared afterwards: a
         // reason identical to what it already shows (the same failed bank
         // load, reported to the tab that played) would otherwise be lost.
@@ -1775,6 +1784,10 @@ impl AudioState {
         self.preview_spawned = false;
         self.preview_waits_on_banks = false;
         self.handle(action, ctx);
+        match inline.or_else(|| banks.map(|source| self.bank_stamp(source))) {
+            Some(stamp) => self.preview_stamps.insert(owner.clone(), stamp),
+            None => self.preview_stamps.remove(&owner),
+        };
         let reason = std::mem::replace(&mut self.status, status);
         self.play_request = play_request;
         self.request_preview = false;
@@ -1791,6 +1804,21 @@ impl AudioState {
                     PreviewState::Failed(reason.unwrap_or_else(|| "no audio to show".to_owned()));
             }
         }
+    }
+
+    /// What a preview of `action` depends on beyond its clip id: the inline
+    /// audio it carries, or the generation of the banks it is read from.
+    fn preview_stamp(&self, action: &SoundAction) -> Option<u64> {
+        content_stamp(action).or_else(|| bank_source(action).map(|source| self.bank_stamp(source)))
+    }
+
+    /// The stamp of bank audio read at the banks' current generation.
+    fn bank_stamp(&self, source: u8) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let generation = if source == 0 { self.banks_generation } else { self.wwise_generation };
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (source, generation).hash(&mut hasher);
+        hasher.finish()
     }
 
     /// Record that `owner`'s preview of `clip` has nothing to show, and why,

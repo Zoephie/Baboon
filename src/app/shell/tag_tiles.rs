@@ -859,7 +859,7 @@ pub(in crate::app) fn draw_tag_tiles(
         cx.send(AppAction::Close(PendingCloseAction::TabGroup {kit,keys,keep}));
     }
     for key in close_requests {
-        cx.send(AppAction::Close(PendingCloseAction::Tab(key)));
+        cx.send(AppAction::Close(PendingCloseAction::Tab { kit, key }));
     }
 }
 

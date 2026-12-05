@@ -91,6 +91,7 @@ fn missing_bank_fixture(name: &str) -> (PathBuf, ExtractRequest, PathBuf) {
     std::fs::create_dir_all(&tags).unwrap();
     let output = root.join("data/sound/test.wav");
     let request = ExtractRequest {
+        skipped: 0,
         items: vec![crate::app::export::sound_extract::ExtractItem {
             out_path: output.clone(),
             source: ExtractSource::Bank {
@@ -880,13 +881,14 @@ fn chunked_opus_decodes_as_one_stream() {
     }
 
     let pcm = decode_inline_chunked(InlineCodec::Opus, &bytes, &offsets, 2, 48_000).unwrap();
-    // Each packet is 20 ms, so a cut falls at a multiple of 960 frames.
+    // Each packet is 5 ms, so a cut falls at a multiple of 240 frames.
+    let frame = blam_tags::audio::H2_OPUS_FRAME_SAMPLES;
     for c in 1..3 {
-        let cut = c * per_chunk * 960;
+        let cut = c * per_chunk * frame;
         let jump = boundary_jump(&pcm, cut);
         assert!(jump < 8.0, "a click at the cut after chunk {c}: {jump:.1}x the audio around it");
     }
-    assert_eq!(pcm.frame_count(), packets.len() * 960, "every packet decoded once");
+    assert_eq!(pcm.frame_count(), packets.len() * frame, "every packet decoded once");
 }
 
 /// A Wwise load in flight for `root`, delivering `result` (or nothing yet,
@@ -1130,4 +1132,23 @@ fn a_preview_of_other_audio_is_not_played_for_the_clip() {
     assert_eq!(audio.jobs.running, 1, "the old preview was played instead of the tag's audio");
     assert!(audio.preview_for(&b).is_none(), "the stale preview was kept");
     audio.wait_for_audio_jobs();
+}
+
+/// A preview of bank audio is stamped with the banks' generation, so one
+/// decoded before the banks were rebuilt (or their language changed) is not
+/// played as the clip's audio afterwards; inline audio keeps its own stamp.
+#[test]
+fn a_bank_preview_is_stamped_with_the_banks_generation() {
+    let mut audio = AudioState::default();
+    let play = SoundAction::Play { id: Some(7), key: "leaf".to_owned(), label: "leaf".to_owned(), tags_root: None };
+    let event = SoundAction::PlayEvent { event_name: "e".to_owned(), label: "e".to_owned(), tags_root: None };
+    let (fmod, wwise) = (audio.preview_stamp(&play), audio.preview_stamp(&event));
+    assert!(fmod.is_some() && wwise.is_some());
+    assert_ne!(fmod, wwise, "the two kinds of banks are told apart");
+    audio.banks_generation += 1;
+    assert_ne!(audio.preview_stamp(&play), fmod, "rebuilt FMOD banks move the stamp");
+    assert_eq!(audio.preview_stamp(&event), wwise);
+    audio.wwise_generation += 1;
+    assert_ne!(audio.preview_stamp(&event), wwise, "a Wwise reload moves the stamp");
+    assert_eq!(audio.preview_stamp(&inline_pcm(10)), content_stamp(&inline_pcm(10)));
 }

@@ -1071,6 +1071,30 @@ pub(super) fn isolated_test_git(root: &Path) -> std::process::Command {
     command
 }
 
+/// Run Git for a test's repository at `root`, failing the test if it fails.
+#[cfg(test)]
+pub(super) fn run_test_git(root: &Path, args: &[&str]) {
+    let output = isolated_test_git(root).args(args).output().unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// Commit everything under `root` so far, as a test author.
+#[cfg(test)]
+pub(super) fn test_git_commit(root: &Path, message: &str) {
+    run_test_git(root, &["add", "-A"]);
+    run_test_git(
+        root,
+        &["-c", "user.name=Baboon Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", message],
+    );
+}
+
+/// Make `root` a repository holding everything under it in one commit.
+#[cfg(test)]
+pub(super) fn test_git_repo(root: &Path) {
+    run_test_git(root, &["init", "-q"]);
+    test_git_commit(root, "kit");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1079,8 +1103,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     fn git(root: &Path, args: &[&str]) {
-        let output = isolated_test_git(root).args(args).output().unwrap();
-        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        run_test_git(root, args);
     }
 
     fn local_paths(app: &Baboon) -> Vec<String> {
@@ -1109,12 +1132,7 @@ mod tests {
     fn an_open_git_review_refreshes_when_the_folder_changes() {
         let fixture = LooseKit::new("git-review-watch", "halo3_mcc");
         fixture.write_mcc("vehicles\\warthog", "model", |_| {});
-        git(&fixture.root, &["init", "-q"]);
-        git(&fixture.root, &["add", "-A"]);
-        git(
-            &fixture.root,
-            &["-c", "user.name=Baboon Test", "-c", "user.email=test@example.com", "commit", "-qm", "kit"],
-        );
+        test_git_repo(&fixture.root);
         let mut app = app();
         // The fixture's root is canonical, which on Windows is the `\\?\`
         // spelling Git never prints; a kit picked in the app is spelled plainly.
@@ -1251,19 +1269,11 @@ mod tests {
     fn a_merge_commit_lists_its_changed_tags() {
         let fixture = LooseKit::new("git-review-merge", "halo3_mcc");
         fixture.write_mcc("vehicles\\warthog", "model", |_| {});
-        let commit = |message: &str| {
-            git(
-                &fixture.root,
-                &["-c", "user.name=Baboon Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-qm", message],
-            );
-        };
         git(&fixture.root, &["init", "-q", "-b", "main"]);
-        git(&fixture.root, &["add", "-A"]);
-        commit("kit");
+        test_git_commit(&fixture.root, "kit");
         git(&fixture.root, &["checkout", "-q", "-b", "side"]);
         fixture.write_mcc("vehicles\\ghost", "model", |_| {});
-        git(&fixture.root, &["add", "-A"]);
-        commit("ghost");
+        test_git_commit(&fixture.root, "ghost");
         git(&fixture.root, &["checkout", "-q", "main"]);
         git(
             &fixture.root,
@@ -1620,7 +1630,7 @@ R100	tags/c.weapon	tags/d.weapon
     /// key, rather than adding a second one for the same file.
     #[test]
     fn opening_a_reviewed_file_finds_the_scanned_entry() {
-        let root = std::env::temp_dir().join(format!("baboon-git-open-{}", uuid::Uuid::new_v4()));
+        let root = crate::core::test_kits::unique_temp_dir("git-open");
         let tags = root.join("tags");
         let path = tags.join("objects").join("rifle.weapon");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1695,7 +1705,7 @@ R100	tags/c.weapon	tags/d.weapon
 
     #[test]
     fn the_scratch_index_files_are_removed_when_their_guard_drops() {
-        let base = std::env::temp_dir().join(format!("baboon-scratch-guard-{}.index", std::process::id()));
+        let base = crate::core::test_kits::unique_temp_path("scratch-guard").with_extension("index");
         let guard = ScratchIndexFiles { index: base.clone(), list: base.with_extension("paths") };
         fs::write(&guard.index, b"index").unwrap();
         fs::write(&guard.list, b"paths").unwrap();
@@ -1747,11 +1757,7 @@ R100	tags/c.weapon	tags/d.weapon
 
     /// Commit everything under `repo` so far, so the log has a commit.
     fn commit_all(repo: &Path) {
-        git(repo, &["add", "-A"]);
-        git(
-            repo,
-            &["-c", "user.name=Baboon Test", "-c", "user.email=test@example.com", "commit", "-qm", "kit"],
-        );
+        test_git_commit(repo, "kit");
     }
 
     fn review_kit_at(source_root: PathBuf) -> GitReviewKit {
@@ -1808,8 +1814,7 @@ R100	tags/c.weapon	tags/d.weapon
     fn an_unstaged_move_lists_as_a_move() {
         let fixture = LooseKit::new("git-review-move", "halo3_mcc");
         let warthog = fixture.write_mcc("vehicles\\warthog", "model", |_| {});
-        git(&fixture.root, &["init", "-q"]);
-        commit_all(&fixture.root);
+        test_git_repo(&fixture.root);
         let hog = warthog.with_file_name("hog.model");
         fs::rename(&warthog, &hog).unwrap();
 
@@ -1854,13 +1859,69 @@ R100	tags/c.weapon	tags/d.weapon
         assert_eq!(statuses, ["R"], "{:?}", view.files);
     }
 
+    /// A staged move from a tag to another kind of file is that tag
+    /// removed, not a move and not nothing.
+    #[test]
+    fn a_staged_move_from_a_tag_to_another_kind_of_file_lists_the_tag_removed() {
+        let fixture = LooseKit::new("git-review-move-to-non-tag", "halo3_mcc");
+        fixture.write_mcc("vehicles\\warthog", "model", |_| {});
+        test_git_repo(&fixture.root);
+        git(&fixture.root, &["mv", "vehicles/warthog.model", "vehicles/warthog.model.bak"]);
+
+        let kit = review_kit_at(plain(&fixture.root));
+        let mut view = GitReviewView::default();
+        view.run(&kit, GitReviewJob::Refresh);
+        assert_eq!(view.error, None);
+        let [file] = view.local_files.as_slice() else {
+            panic!("one removed tag: {:?}", view.local_files);
+        };
+        assert_eq!(file.status, "D", "{file:?}");
+        assert!(file.path.ends_with("vehicles/warthog.model"), "{file:?}");
+        assert_eq!(file.from, None);
+    }
+
+    /// Finding unstaged moves in a repository with `core.splitIndex` on
+    /// writes nothing into it: no shared index file is added to `.git`, and
+    /// its own index is left as it was.
+    #[test]
+    fn finding_moves_under_a_split_index_leaves_the_repository_alone() {
+        let fixture = LooseKit::new("git-review-split-index", "halo3_mcc");
+        let warthog = fixture.write_mcc("vehicles\\warthog", "model", |_| {});
+        git(&fixture.root, &["init", "-q"]);
+        git(&fixture.root, &["config", "core.splitIndex", "true"]);
+        commit_all(&fixture.root);
+        fs::rename(&warthog, warthog.with_file_name("hog.model")).unwrap();
+        let shared_indexes = || -> std::collections::BTreeSet<String> {
+            fs::read_dir(fixture.root.join(".git"))
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("sharedindex."))
+                .collect()
+        };
+        let index_before = fs::read(fixture.root.join(".git").join("index")).unwrap();
+        let shared_before = shared_indexes();
+        let file = |status: &str, path: &str| GitReviewFile {
+            status: status.to_owned(),
+            path: path.to_owned(),
+            group_tag: u32::from_be_bytes(*b"hlmt"),
+            from: None,
+        };
+        let files = [file("D", "vehicles/warthog.model"), file("?", "vehicles/hog.model")];
+
+        let moves = local_moves(&fixture.root, &files);
+
+        assert_eq!(moves, [("vehicles/warthog.model".to_owned(), "vehicles/hog.model".to_owned())]);
+        assert_eq!(shared_indexes(), shared_before, "no shared index written into the repository");
+        assert_eq!(fs::read(fixture.root.join(".git").join("index")).unwrap(), index_before, "its index untouched");
+    }
+
     /// A move whose new file was staged and then edited (`AM`) is still a move.
     #[test]
     fn a_move_whose_new_file_was_staged_then_edited_lists_as_a_move() {
         let fixture = LooseKit::new("git-review-move-am", "halo3_mcc");
         let warthog = fixture.write_mcc("vehicles\\warthog", "model", |_| {});
-        git(&fixture.root, &["init", "-q"]);
-        commit_all(&fixture.root);
+        test_git_repo(&fixture.root);
         let hog = warthog.with_file_name("hog.model");
         fs::rename(&warthog, &hog).unwrap();
         git(&fixture.root, &["add", "--", "vehicles/hog.model"]);

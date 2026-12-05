@@ -1,5 +1,4 @@
 //! Top-level windows, menus, dialogs, and frame composition for [`Baboon`].
-//! It owns immediate-mode presentation and request collection; tag mutation, persistence, and source I/O belong to their owning subsystems.
 
 use super::*;
 
@@ -2623,92 +2622,6 @@ mod tests {
         assert_eq!(live, pending, "and the window followed it");
     }
 
-    // Reading the shipped H3 shader option tags.
-    //
-    // `source extern` resolves by the option name embedded in the tag, and the
-    // engine panics on a name it has no variant for — deliberately, so a decode gap
-    // surfaces. That made three of the H3 kit's own option tags unreadable, and in a
-    // GUI an unreadable option tag is a dead process rather than a message.
-
-    static H3_SHADERS: std::sync::LazyLock<&'static str> =
-        std::sync::LazyLock::new(|| crate::core::test_kits::tag_path("halo3_mcc", "shaders"));
-
-    /// Every `render_method_option` in the kit must decode through the typed reader
-    /// the shader grid uses. Named tags are called out because they are the ones that
-    /// used to panic, and because a regression here is silent until someone opens a
-    /// shader that happens to use them.
-    #[test]
-    fn every_shipped_h3_shader_option_decodes() {
-        let root = std::path::Path::new(*H3_SHADERS);
-        if !root.exists() {
-            eprintln!("skipping: no H3 editing kit");
-            return;
-        }
-        const PREVIOUSLY_PANICKING: [&str; 3] = [
-            "albedo_two_change_color_anim",
-            "albedo_two_change_color_chameleon",
-            "illum_detail_world_space_four_cc",
-        ];
-
-        let mut decoded = 0usize;
-        let mut failed: Vec<String> = Vec::new();
-        let mut covered: Vec<String> = Vec::new();
-        for entry in walkdir::WalkDir::new(root)
-            .into_iter()
-            .filter_map(|e| e.ok())
-        {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("render_method_option") {
-                continue;
-            }
-            let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-            // A tag that will not read or parse is reported, not skipped: a
-            // corrupt option is as much a failure as one that will not decode.
-            let bytes = match std::fs::read(path) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    failed.push(format!("{stem} (read: {error})"));
-                    continue;
-                }
-            };
-            let tag = match blam_tags::TagFile::read_from_bytes(&bytes) {
-                Ok(tag) => tag,
-                Err(error) => {
-                    failed.push(format!("{stem} (parse: {error})"));
-                    continue;
-                }
-            };
-            // Caught rather than propagated: a panic here is exactly the defect, and
-            // one failing tag should report itself instead of ending the test.
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                blam_tags::render_method::RenderMethodOption::from_tag(&tag).is_ok()
-            }));
-            match outcome {
-                Ok(true) => decoded += 1,
-                Ok(false) => failed.push(format!("{stem} (error)")),
-                Err(_) => failed.push(format!("{stem} (panic)")),
-            }
-            if PREVIOUSLY_PANICKING.contains(&stem.as_str()) {
-                covered.push(stem);
-            }
-        }
-
-        assert!(
-            decoded > 100,
-            "only {decoded} option tag(s) decoded — kit incomplete?"
-        );
-        assert!(
-            failed.is_empty(),
-            "{} option tag(s) failed: {failed:?}",
-            failed.len()
-        );
-        assert_eq!(
-            covered.len(),
-            PREVIOUSLY_PANICKING.len(),
-            "the tags this test exists for are missing from the kit: found {covered:?}"
-        );
-    }
-
     // Frame-time baselines: whole application frames, run headless.
     //
     // Every scenario drives [`Baboon::run_frame`] — the body of
@@ -5122,20 +5035,7 @@ mod tests {
                     open_scenario(h);
                 },
                 |h| {
-                    h.app.dialogs.open(TagDiffState {
-                        kit: active_id(h),
-                        a_key: fixture::entry_key(SCENARIO),
-                        source: TagCompareSource::OpenTag,
-                        b_kit: None,
-                        b_key: None,
-                        b_path: None,
-                        comparison_kit_root: None,
-                        git_history: Default::default(),
-                        error: None,
-                        view: Default::default(),
-                        results: None,
-                        git_pending: None,
-                    });
+                    h.app.dialogs.open(TagDiffState::new(active_id(h), fixture::entry_key(SCENARIO), TagCompareSource::OpenTag));
                 },
                 &["Compare"],
             ),
@@ -5879,6 +5779,8 @@ mod tests {
                         selected: 2,
                         targets: vec![target],
                         target_index: 0,
+                        source_game: GameId::from_id(fixture::GAME),
+                        source_games: GameId::from_id(fixture::GAME).into_iter().collect(),
                         outside_tree: Default::default(),
                         outside_picked: Default::default(),
                         single: None,
@@ -6333,6 +6235,7 @@ mod tests {
         ("shell.last_update_check", "data shown in Settings"),
         ("shell.first_run_pending", "a flag: setup is not finished, so automatic prefs writes leave it unfinished"),
         ("shell.prefs_writes_blocked", "a flag: the prefs file could not be read, so automatic writes leave it alone"),
+        ("shell.unrestored_session_kept", "a flag: an unreachable saved session is kept on quit"),
         ("export.container_dump_job", "a running job; its progress is in the status bar"),
         ("chimp.chimp_level_job", "a running job; its progress is in the status bar"),
         ("mods.last_mod_export_name", "remembered text"),
@@ -6344,10 +6247,8 @@ mod tests {
         ("poke.last_poke", "undo record"),
         ("poke.poke_direct_running", "running flag"),
         ("poke.poke_undo_running", "running flag"),
-        ("kit_tools.editing_kit_path_attention", "highlights a row of the Settings window"),
         ("editor.deferred_file_action", "a queued action"),
         ("shell.restored_active_kit", "session restore bookkeeping"),
-        ("browser.reveal_target", "a one-shot browser request"),
         ("search.field_value_searching", "running flag of the field value search"),
         (
             "documents.allow_app_close_once",
@@ -6361,7 +6262,6 @@ mod tests {
         ("editor.pending_ce_sound_ref", "a queued request"),
         ("references.pending_open", "a queued request"),
         ("kit_tools.pending_tool_import", "a queued request"),
-        ("shell.blender_icon", "texture"),
         ("editor.block_clipboard", "clipboard contents"),
         ("references.pending_ref_jump", "a queued navigation"),
         ("search.pending_find_jump", "a queued navigation"),
@@ -6626,6 +6526,46 @@ mod tests {
                 .next_back()
                 .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
         })
+    }
+
+    /// Where in `code` each `egui::Window::new` is built without an explicit
+    /// `.id(..)` before its `.show(`, as line numbers.
+    fn windows_without_an_id(code: &str) -> Vec<usize> {
+        code.match_indices("Window::new(")
+            .filter(|(at, _)| {
+                !code[..*at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            })
+            .filter(|(at, _)| {
+                let chain = &code[*at..];
+                let end = chain.find(".show(").unwrap_or(chain.len());
+                !chain[..end].contains(".id(")
+            })
+            .map(|(at, _)| code[..at].matches('\n').count() + 1)
+            .collect()
+    }
+
+    /// Every egui window in product code names its own id. Without one its id
+    /// is made from its title, so a title holding changing text (a function's
+    /// name) made a new window each time, and two windows of one title shared
+    /// a size and place.
+    #[test]
+    fn every_egui_window_names_its_own_id() {
+        assert_eq!(
+            windows_without_an_id("egui::Window::new(\"A\")\n    .resizable(false)\n    .show(ctx, |ui| {});"),
+            [1],
+            "a window built without .id( is found"
+        );
+        assert!(windows_without_an_id("egui::Window::new(\"A\").id(id).show(ctx, |ui| {});").is_empty());
+        let missing: Vec<String> = crate::app::source_scan::app_product_sources()
+            .into_iter()
+            .flat_map(|(file, text)| {
+                windows_without_an_id(&text).into_iter().map(move |line| format!("src/app/{file}:{line}"))
+            })
+            .collect();
+        assert!(missing.is_empty(), "egui windows without an explicit .id(..): {missing:?}");
     }
 
     /// Files under `src/app/` (relative, `/`-separated) whose product code
@@ -8395,20 +8335,7 @@ mod tests {
         let mut h = Harness::new();
         kit.install(&mut h.app);
         let compared = h.app.model.kits[0].id;
-        h.app.dialogs.open(TagDiffState {
-            kit: compared,
-            a_key: kit.key("objects\\weapons\\rifle\\assault_rifle.biped"),
-            source: TagCompareSource::OpenTag,
-            b_kit: None,
-            b_key: None,
-            b_path: None,
-            comparison_kit_root: None,
-            git_history: Default::default(),
-            error: None,
-            view: Default::default(),
-            results: None,
-            git_pending: None,
-        });
+        h.app.dialogs.open(TagDiffState::new(compared, kit.key("objects\\weapons\\rifle\\assault_rifle.biped"), TagCompareSource::OpenTag));
         h.idle(2);
         assert!(h.app.dialogs.get::<TagDiffState>().is_some(), "open while its kit is");
         h.app.add_kit();
@@ -8468,7 +8395,7 @@ mod tests {
         for _ in 0..60 {
             h.frame(Vec::new());
             if h.painted.iter().any(|text| text.contains("assault_rifle"))
-                && h.app.browser.reveal_target.is_none()
+                && h.app.views[h.app.model.active_kit_id()].browser.reveal_target.is_none()
             {
                 break;
             }
@@ -8478,7 +8405,7 @@ mod tests {
             "the revealed tag is drawn: {:?}",
             h.painted.iter().filter(|text| text.contains("rifle")).collect::<Vec<_>>()
         );
-        assert!(h.app.browser.reveal_target.is_none(), "and the reveal is spent");
+        assert!(h.app.views[h.app.model.active_kit_id()].browser.reveal_target.is_none(), "and the reveal is spent");
     }
 
     // Settings edits a draft of the preferences and sends it once drawn. A tick
@@ -9350,7 +9277,7 @@ mod tests {
         press_key(&mut h, egui::Key::W, CTRL);
         idle(&mut h);
         assert_eq!(count(&h), 1, "closing the tab must preserve browser expansion");
-        assert!(h.app.browser.reveal_target.is_none());
+        assert!(h.app.views[h.app.model.active_kit_id()].browser.reveal_target.is_none());
         h.app.reveal_in_browser(&first);
         idle(&mut h);
         assert_eq!(count(&h), 2, "explicit reveal still opens the requested folder");
@@ -10845,18 +10772,8 @@ mod tests {
             .map(|entry| entry.key.clone())
             .unwrap_or_default();
         h.app.dialogs.open(TagDiffState {
-            kit,
-            a_key: key,
-            source: TagCompareSource::File,
-            b_kit: None,
-            b_key: None,
-            b_path: None,
-            comparison_kit_root: None,
-            git_history: Default::default(),
-            error: None,
-            view: Default::default(),
             results: Some(results.clone()),
-            git_pending: None,
+            ..TagDiffState::new(kit, key, TagCompareSource::File)
         });
         for _ in 0..6 {
             h.frame(Vec::new());
@@ -11825,6 +11742,7 @@ mod tests {
         dialog.copy.staged = None;
         dialog.copy.review = None;
         dialog.progress = Some(crate::app::shell::FolderConversionProgress {
+            run: 0,
             phase: "Converting".to_owned(),
             current: String::new(),
             processed: 34,

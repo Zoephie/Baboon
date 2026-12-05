@@ -469,7 +469,8 @@ fn draw_file_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
         // editor renders, so an edit committed by the menu
         // taking focus is applied before the dirty check.
         if let Some(key) = cx.model.kits[cx.model.active].selected_key.clone() {
-            cx.send(AppAction::Defer(DeferredFileAction::Close(PendingCloseAction::Tab(key))));
+            let kit = cx.model.kits[cx.model.active].id;
+            cx.send(AppAction::Defer(DeferredFileAction::Close(PendingCloseAction::Tab { kit, key })));
         }
         close_menu(ui);
     }
@@ -480,7 +481,8 @@ fn draw_file_menu(cx: &Ctx, ui: &mut Ui, menu: &MenuState) {
         )
         .clicked()
     {
-        cx.send(AppAction::Defer(DeferredFileAction::Close(PendingCloseAction::AllTabs)));
+        let kit = cx.model.kits[cx.model.active].id;
+        cx.send(AppAction::Defer(DeferredFileAction::Close(PendingCloseAction::AllTabs { kit })));
         close_menu(ui);
     }
     ui.separator();

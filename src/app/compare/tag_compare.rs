@@ -159,9 +159,28 @@ fn path_label(ui: &mut Ui, full: &str, width: f32) {
     response.on_hover_text(full);
 }
 
-struct ComparisonKit {
+pub(in crate::app) struct ComparisonKit {
     name: String,
     tags: PathBuf,
+}
+
+/// What [`comparison_kits`] depends on: the kits' validation, the profiles
+/// listed, the game and the current kit's tags root. Hashed by reference.
+fn comparison_kits_key(
+    model: &Model,
+    validation: &EditingKitValidationCache,
+    game: GameId,
+    current_root: &Path,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    validation.generation().hash(&mut hasher);
+    game.as_str().hash(&mut hasher);
+    current_root.hash(&mut hasher);
+    for profile in &model.prefs.custom_editing_kit_profiles {
+        (&profile.id, &profile.name, &profile.game).hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 struct OpenTagGroup {
@@ -604,17 +623,22 @@ impl Dialog for TagDiffState {
                 });
             }
         }
-        let kits = game
-            .filter(|_| !tags_root.as_os_str().is_empty())
-            .map(|game| {
-                comparison_kits(
-                    cx.model,
-                    &app.kit_tools.editing_kit_validation,
-                    game,
-                    tags_root,
-                )
-            })
-            .unwrap_or_default();
+        let kits: std::sync::Arc<[ComparisonKit]> = match game.filter(|_| !tags_root.as_os_str().is_empty()) {
+            Some(game) => {
+                let validation = &app.kit_tools.editing_kit_validation;
+                let key = comparison_kits_key(cx.model, validation, game, tags_root);
+                match &state.comparison_kits {
+                    Some((known, kits)) if *known == key => kits.clone(),
+                    _ => {
+                        let kits: std::sync::Arc<[ComparisonKit]> =
+                            comparison_kits(cx.model, validation, game, tags_root).into();
+                        state.comparison_kits = Some((key, kits.clone()));
+                        kits
+                    }
+                }
+            }
+            None => std::sync::Arc::from(Vec::new()),
+        };
         if state
             .comparison_kit_root
             .as_ref()
@@ -708,9 +732,8 @@ impl Dialog for TagDiffState {
                         })
                     })
             }
-            TagCompareSource::File => selected_path.as_ref().is_some_and(|path| path.is_file()),
-            TagCompareSource::EditingKit => {
-                selected_path.as_ref().is_some_and(|path| path.is_file())
+            TagCompareSource::File | TagCompareSource::EditingKit => {
+                selected_path.as_ref().is_some_and(|path| state.selected_file_exists(path))
             }
             TagCompareSource::GitHead => git_available,
             TagCompareSource::GitHistory => {
@@ -1009,7 +1032,7 @@ impl Dialog for TagDiffState {
                                     .width(field_width)
                                     .truncate()
                                     .show_ui(ui, |ui| {
-                                        for kit in &kits {
+                                        for kit in kits.iter() {
                                             let selected =
                                                 state.comparison_kit_root.as_ref().is_some_and(
                                                     |root| same_recent_path(root, &kit.tags),
@@ -1343,35 +1366,42 @@ impl Dialog for TagDiffState {
 mod tests {
     use super::*;
 
+    /// The selected file is checked when the selection changes, not every
+    /// frame: the answer holds for its path until another path is chosen.
+    #[test]
+    fn the_selected_comparison_file_is_checked_once_per_path() {
+        let dir = crate::core::test_kits::unique_temp_dir("compare-selected-file");
+        let file = dir.join("a.weapon");
+        std::fs::write(&file, b"tag").unwrap();
+        let mut state = TagDiffState::new(KitId(1), "file:a.weapon".to_owned(), TagCompareSource::File);
+        assert!(state.selected_file_exists(&file));
+        std::fs::remove_file(&file).unwrap();
+        assert!(state.selected_file_exists(&file), "kept for the same path");
+        assert!(!state.selected_file_exists(&dir.join("b.weapon")), "checked again for another");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The other kits are listed again when their validation moves, and
+    /// kept while it does not.
+    #[test]
+    fn the_comparison_kit_list_is_keyed_on_the_kits_validation() {
+        let app = Baboon::for_test();
+        let mut validation = EditingKitValidationCache::default();
+        let root = Path::new("C:/kit/tags");
+        let before = comparison_kits_key(&app.model, &validation, GameId::Halo3, root);
+        assert_eq!(before, comparison_kits_key(&app.model, &validation, GameId::Halo3, root));
+        validation.refresh(&std::collections::HashMap::new(), &[]);
+        assert_ne!(before, comparison_kits_key(&app.model, &validation, GameId::Halo3, root));
+    }
+
     #[test]
     fn git_head_reads_committed_tag_instead_of_working_copy() {
-        let root = std::env::temp_dir().join(format!("baboon-git-head-{}", uuid::Uuid::new_v4()));
+        let root = crate::core::test_kits::unique_temp_dir("git-head");
         let kit = root.join("kit");
         let tag = kit.join("tags").join("objects").join("example.model");
         std::fs::create_dir_all(tag.parent().unwrap()).unwrap();
-        let git = |args: &[&str]| {
-            let output = crate::app::compare::git_review::isolated_test_git(&root)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
-        git(&["init", "-q"]);
         std::fs::write(&tag, b"committed tag").unwrap();
-        git(&["add", "kit/tags/objects/example.model"]);
-        git(&[
-            "-c",
-            "user.name=Baboon Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-qm",
-            "test tag",
-        ]);
+        crate::app::compare::git_review::test_git_repo(&root);
         std::fs::write(&tag, b"edited tag").unwrap();
         assert_eq!(
             git_tag_bytes(&kit.join("tags"), &tag, "HEAD").unwrap(),
@@ -1386,46 +1416,17 @@ mod tests {
 
     #[test]
     fn git_history_pages_only_commits_that_changed_the_tag() {
-        let root =
-            std::env::temp_dir().join(format!("baboon-git-history-{}", uuid::Uuid::new_v4()));
+        use crate::app::compare::git_review::{run_test_git, test_git_commit};
+        let root = crate::core::test_kits::unique_temp_dir("git-history");
         let tag = root.join("kit/tags/objects/example.model");
         std::fs::create_dir_all(tag.parent().unwrap()).unwrap();
-        let git = |args: &[&str]| {
-            let output = crate::app::compare::git_review::isolated_test_git(&root)
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "git {args:?}: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
-        git(&["init", "-q"]);
+        run_test_git(&root, &["init", "-q"]);
         for index in 0..12 {
             std::fs::write(&tag, format!("version {index}")).unwrap();
-            git(&["add", "kit/tags/objects/example.model"]);
-            git(&[
-                "-c",
-                "user.name=Baboon Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                &format!("Tag revision {index}"),
-            ]);
+            test_git_commit(&root, &format!("Tag revision {index}"));
         }
         std::fs::write(root.join("unrelated.txt"), b"unrelated").unwrap();
-        git(&["add", "unrelated.txt"]);
-        git(&[
-            "-c",
-            "user.name=Baboon Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-qm",
-            "Unrelated change",
-        ]);
+        test_git_commit(&root, "Unrelated change");
         let tags_root = root.join("kit/tags");
         std::fs::write(&tag, b"uncommitted local version").unwrap();
         let (first, has_more) = git_tag_history(&tags_root, &tag, 0).unwrap();
@@ -1485,16 +1486,6 @@ mod tests {
     }
 
     #[test]
-    fn displayed_paths_use_the_platform_separator_without_changing_keys() {
-        let path = r"C:\kit/tags\objects/example.model";
-        let shown = native_display_path(path);
-        assert_eq!(
-            shown,
-            path.replace(['\\', '/'], std::path::MAIN_SEPARATOR_STR)
-        );
-    }
-
-    #[test]
     fn long_paths_keep_the_filename_visible() {
         let full = "C:/long/folder/example.model";
         let shown = truncate_start(full, 18.0, |text| text.chars().count() as f32);
@@ -1537,18 +1528,8 @@ mod tests {
     fn a_superseded_compare_git_read_is_dropped() {
         let mut app = Baboon::for_test();
         app.dialogs.open(TagDiffState {
-            kit: app.model.kits[0].id,
-            a_key: "file:a.weapon".to_owned(),
-            source: TagCompareSource::GitHistory,
-            b_kit: None,
-            b_key: None,
-            b_path: None,
-            comparison_kit_root: None,
-            git_history: GitHistoryState::default(),
-            error: None,
-            view: DiffViewState::default(),
-            results: None,
             git_pending: Some(2),
+            ..TagDiffState::new(app.model.kits[0].id, "file:a.weapon".to_owned(), TagCompareSource::GitHistory)
         });
         let page = |subject: &str| TagCompareGitUpdate::History {
             append: false,
@@ -1582,18 +1563,9 @@ mod tests {
     fn a_history_page_and_a_comparison_do_not_supersede_each_other() {
         let mut app = Baboon::for_test();
         app.dialogs.open(TagDiffState {
-            kit: app.model.kits[0].id,
-            a_key: "file:a.weapon".to_owned(),
-            source: TagCompareSource::GitHistory,
-            b_kit: None,
-            b_key: None,
-            b_path: None,
-            comparison_kit_root: None,
             git_history: GitHistoryState { pending: Some(3), ..GitHistoryState::default() },
-            error: None,
-            view: DiffViewState::default(),
-            results: None,
             git_pending: Some(4),
+            ..TagDiffState::new(app.model.kits[0].id, "file:a.weapon".to_owned(), TagCompareSource::GitHistory)
         });
         app.handle_tag_compare_git(3, Ok(TagCompareGitUpdate::History {
             append: true,

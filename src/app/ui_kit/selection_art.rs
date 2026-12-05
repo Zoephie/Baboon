@@ -47,7 +47,13 @@ fn svg(palette: Palette) -> String {
     } else {
         source.to_owned()
     };
-    let colour = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+    // A `Color32`'s channels are premultiplied: written into the SVG as they
+    // are, a see-through theme colour drew as an opaque darker one. Write the
+    // straight colour instead.
+    let colour = |c: Color32| {
+        let (ink, _) = icon_ink(c);
+        format!("#{:02x}{:02x}{:02x}", ink.r(), ink.g(), ink.b())
+    };
     let mut source = source
         .replace("currentColor", &colour(palette.foreground))
         .replace("#47AEEB", &colour(palette.accent));
@@ -182,6 +188,20 @@ mod tests {
             accent: Color32::from_rgb(64, 108, 134),
         }
     }
+    /// A see-through foreground is written as its straight colour, not its
+    /// darker premultiplied channels.
+    #[test]
+    fn selection_art_writes_a_see_through_colour_straight() {
+        let foreground = Color32::from_rgba_unmultiplied(200, 100, 50, 128);
+        let mut palette = palette(SelectionState::Unchecked, false, false);
+        palette.foreground = foreground;
+        let source = svg(palette);
+        let [r, g, b, _] = foreground.to_srgba_unmultiplied();
+        let premultiplied = format!("#{:02x}{:02x}{:02x}", foreground.r(), foreground.g(), foreground.b());
+        assert!(source.contains(&format!("#{r:02x}{g:02x}{b:02x}")), "straight colour written");
+        assert!(!source.contains(&premultiplied), "premultiplied channels not written");
+    }
+
     fn raster(palette: Palette) -> egui::ColorImage {
         egui_extras::image::load_svg_bytes(svg(palette).as_bytes(), &Default::default()).unwrap()
     }

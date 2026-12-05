@@ -21,8 +21,8 @@ use crate::app::import::{
 use crate::app::references::ReferencesFeature;
 use crate::app::search::{FieldValueSearchWindow, FindOccurrence, SearchFeature};
 use crate::app::compare::{
-    GIT_REVIEW_KEY, GIT_REVIEW_TITLE, GitHistoryState, GitReviewView, TagCompareSource,
-    DiffViewState, TagDiffState, draw_git_review,
+    GIT_REVIEW_KEY, GIT_REVIEW_TITLE, GitReviewView, TagCompareSource,
+    TagDiffState, draw_git_review,
 };
 use crate::app::help::{DefDocs, HelpCommand};
 use crate::app::chimp::{
@@ -39,7 +39,7 @@ use crate::app::editor::{
 use crate::app::export::ContainerDumpReport;
 use crate::app::browser::{
     BITMAP_LIBRARY_KEY, BITMAP_LIBRARY_TITLE, Bitmaps, BrowserAction, BrowserCommand,
-    BrowserFeature, BrowserMode, BrowserSort, FilterCache, FolderBrowserState, KeywordManager,
+    BrowserMode, BrowserSort, FilterCache, FolderBrowserState, KeywordManager,
     MODEL_LIBRARY_KEY, MODEL_LIBRARY_TITLE, Models, PaletteTable, RefOccurrence, TagQueryResults,
     ThumbnailImage, draw_folder_browser_pane, draw_kit_browser, draw_thumbnail_library,
     is_folder_pane_key, style_list_menu, tag_tab_label,
@@ -108,9 +108,6 @@ pub(in crate::app) struct ShellFeature {
     /// is focused once, after none are outstanding.
     pub(in crate::app) restoring_kits: HashSet<KitId>,
     pub(in crate::app) restored_active_kit: Option<KitId>,
-    /// Blender's icon for the browser's Shortcuts list (decoded from its
-    /// embedded .ico at startup).
-    pub(in crate::app) blender_icon: Option<egui::TextureHandle>,
     pub(in crate::app) artwork: ArtworkCache,
     pub(in crate::app) last_pixels_per_point: f32,
     /// When the per-frame prefs check next runs (egui time).
@@ -125,6 +122,11 @@ pub(in crate::app) struct ShellFeature {
     /// defaults in use are never written over it automatically. Saving from
     /// Settings still writes, as the user asked for it.
     pub(in crate::app) prefs_writes_blocked: bool,
+    /// A saved session was to be restored at launch but none of its sources
+    /// could be reached (a drive not plugged in), so nothing opened. Quitting
+    /// before anything loads leaves the session file for the next launch,
+    /// rather than clearing it as an empty session would.
+    pub(in crate::app) unrestored_session_kept: bool,
 }
 
 /// Game and editing-kit artwork, each loaded the first time it is drawn.

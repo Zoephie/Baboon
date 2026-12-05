@@ -1,5 +1,4 @@
 //! Terminal line retention, full-log persistence, and log-file launching.
-//! It owns application actions and workflow coordination; widget layout and persistent state definitions belong elsewhere.
 
 use super::*;
 
