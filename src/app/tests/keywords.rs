@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::browser::keyword_bar::draw_keyword_bar;
 use crate::app::tests::typed_edits::press_key;
 
 /// Two panes showing the same tag keep their own keyword drafts. The draft

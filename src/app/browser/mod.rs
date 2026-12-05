@@ -365,6 +365,7 @@ pub(in crate::app) mod state;
 pub(in crate::app) use state::*;
 pub(in crate::app) mod keyword_manager;
 pub(in crate::app) use keyword_manager::KeywordManager;
+pub(in crate::app) mod keyword_bar;
 
 /// How this kit's browser lists its tags: mode, order and filter, the docked
 /// folder browsers, and the modified, deletable and favourite sets it marks,

@@ -1747,11 +1747,11 @@ fn draw_folder_pane_header(
                         });
                     });
                     if keywords_inline && let Some(key) = keyword_key {
-                        crate::app::shell::draw_keyword_bar(cx, ui, kit_index, key, keyword_pane);
+                        crate::app::browser::keyword_bar::draw_keyword_bar(cx, ui, kit_index, key, keyword_pane);
                     }
                 });
                 if !keywords_inline && let Some(key) = keyword_key {
-                    crate::app::shell::draw_keyword_bar(cx, ui, kit_index, key, keyword_pane);
+                    crate::app::browser::keyword_bar::draw_keyword_bar(cx, ui, kit_index, key, keyword_pane);
                 }
             },
         );
