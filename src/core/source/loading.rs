@@ -1058,21 +1058,7 @@ pub fn read_tag_at_path(
     definitions_root: Option<&Path>,
     group_tag: u32,
 ) -> Result<TagFile> {
-    let bytes = std::fs::read(path)?;
-    if blam_tags::halo5::looks_like_halo5(&bytes) {
-        return read_halo5_with_layout(&bytes, group_tag);
-    }
-    if ClassicHeader::parse(&bytes).is_some() {
-        let game = game.context("classic tag requires a detected game profile")?;
-        let definitions_root =
-            definitions_root.context("classic tag requires a definitions root")?;
-        let def_path = classic_layout_path(definitions_root, game, group_tag)?;
-        let layout = TagLayout::from_json(&def_path)
-            .with_context(|| format!("failed to load classic layout {}", def_path.display()))?;
-        return read_classic_tag_file(&bytes, layout)
-            .map_err(|error| anyhow::anyhow!("failed to decode classic tag: {error}"));
-    }
-    TagFile::read(path).map_err(Into::into)
+    read_tag_from_bytes(&std::fs::read(path)?, game, definitions_root, group_tag)
 }
 
 /// Re-parse in-memory tag bytes, honoring classic (Halo CE / Halo 2) format.
