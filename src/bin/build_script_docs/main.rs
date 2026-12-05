@@ -1,3 +1,8 @@
+#[path = "../../core/artifacts.rs"]
+#[allow(dead_code, reason = "each tool writes one artifact and uses only its constants")]
+mod artifacts;
+#[path = "../common/sqlite_artifact.rs"]
+mod sqlite_artifact;
 mod script_docs_import;
 
 use std::path::PathBuf;

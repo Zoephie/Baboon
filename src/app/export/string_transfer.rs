@@ -21,11 +21,6 @@ pub(in crate::app) struct StringTransferOptions {
 
 struct ImportRow { id: Option<String>, index: Option<usize>, texts: Vec<Option<String>> }
 
-fn csv_field(text: &str) -> String {
-    if text.contains([',', '"', '\r', '\n']) { format!("\"{}\"", text.replace('"', "\"\"")) }
-    else { text.to_owned() }
-}
-
 /// Strict CSV reader: quoted commas, doubled quotes and multiline fields.
 fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, String> {
     delimited_rows(text, ',')
@@ -114,7 +109,7 @@ pub(in crate::app) fn export_csv(list: &StringList, language: Option<usize>, syn
     if languages.iter().any(|&index| index >= list.languages.len()) { return Err("Language no longer exists".to_owned()); }
     let mut header = vec![if list.storage == Storage::Classic { "Index".to_owned() } else { list.storage.identity_label().to_owned() }];
     header.extend(languages.iter().map(|&index| if list.storage != Storage::Multilingual { list.storage.text_label().to_owned() } else { format!("{} Text", list.languages[index].name) }));
-    let mut text = format!("\u{feff}{}\r\n", header.iter().map(|value| csv_field(value)).collect::<Vec<_>>().join(","));
+    let mut text = format!("\u{feff}{}\r\n", header.iter().map(|value| crate::core::artifacts::csv_field(value)).collect::<Vec<_>>().join(","));
     let mut ids = BTreeSet::new();
     for (index, entry) in list.entries.iter().enumerate() {
         let identity = if list.storage == Storage::Classic { index.to_string() } else {
@@ -124,7 +119,7 @@ pub(in crate::app) fn export_csv(list: &StringList, language: Option<usize>, syn
         };
         let mut row = vec![identity];
         row.extend(languages.iter().map(|&language| strings::format_shown(entry.texts[language].as_deref().unwrap_or_default(), syntax)));
-        text.push_str(&row.iter().map(|value| csv_field(value)).collect::<Vec<_>>().join(","));
+        text.push_str(&row.iter().map(|value| crate::core::artifacts::csv_field(value)).collect::<Vec<_>>().join(","));
         text.push_str("\r\n");
     }
     Ok(text.into_bytes())

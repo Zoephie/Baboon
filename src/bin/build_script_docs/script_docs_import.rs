@@ -1,12 +1,13 @@
 //! Deterministic importer for Halo Script reference documents and examples.
 
-use rusqlite::{Connection, params};
+use crate::sqlite_artifact::write_sqlite_artifact;
+use rusqlite::{Connection, Transaction, params};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA_VERSION: i64 = 1;
+use crate::artifacts::SCRIPT_DOCS_SCHEMA_VERSION as SCHEMA_VERSION;
 
 const GAMES: [(&str, &str, &str); 7] = [
     ("h1", "haloce_mcc", "Halo: Combat Evolved"),
@@ -385,16 +386,10 @@ fn game_document(files: &[PathBuf], directory: &Path) -> Result<PathBuf, String>
 }
 
 pub fn build_database(source_root: &Path, output: &Path) -> Result<(), String> {
-    let temp = output.with_extension("sqlite3.tmp");
-    if temp.exists() {
-        fs::remove_file(&temp).map_err(|e| e.to_string())?;
-    }
-    if let Some(parent) = output.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let mut connection = Connection::open(&temp).map_err(|e| e.to_string())?;
-    create_schema(&connection).map_err(|e| e.to_string())?;
-    let transaction = connection.transaction().map_err(|e| e.to_string())?;
+    write_sqlite_artifact(output, create_schema, |transaction| fill_database(source_root, transaction), "ANALYZE; VACUUM;")
+}
+
+fn fill_database(source_root: &Path, transaction: &Transaction) -> Result<(), String> {
     transaction
         .execute(
             "INSERT INTO metadata(key,value) VALUES('schema_version',?1)",
@@ -434,7 +429,7 @@ pub fn build_database(source_root: &Path, output: &Path) -> Result<(), String> {
             transaction.execute("INSERT INTO functions(game_id,name,return_type,signature,description,network_safe,source_order) VALUES(?1,?2,?3,?4,?5,?6,?7)", params![game_id, function.name, function.return_type, function.signature, function.description, function.network_safe, order as i64]).map_err(|e| e.to_string())?;
             for (role_order, value_type) in function.types.iter().enumerate() {
                 insert_type_usage(
-                    &transaction,
+                    transaction,
                     game_id,
                     value_type,
                     if role_order == 0 {
@@ -450,7 +445,7 @@ pub fn build_database(source_root: &Path, output: &Path) -> Result<(), String> {
         for (order, global) in docs.globals.iter().enumerate() {
             transaction.execute("INSERT INTO globals(game_id,name,value_type,signature,description,source_order) VALUES(?1,?2,?3,?4,?5,?6)", params![game_id, global.name, global.value_type, global.signature, global.description, order as i64]).map_err(|e| e.to_string())?;
             insert_type_usage(
-                &transaction,
+                transaction,
                 game_id,
                 &global.value_type,
                 "global",
@@ -479,15 +474,7 @@ pub fn build_database(source_root: &Path, output: &Path) -> Result<(), String> {
             }
         }
     }
-    transaction.commit().map_err(|e| e.to_string())?;
-    connection
-        .execute_batch("ANALYZE; VACUUM;")
-        .map_err(|e| e.to_string())?;
-    drop(connection);
-    if output.exists() {
-        fs::remove_file(output).map_err(|e| e.to_string())?;
-    }
-    fs::rename(&temp, output).map_err(|e| e.to_string())
+    Ok(())
 }
 
 fn read_text_lossy(path: &Path) -> Result<String, String> {
