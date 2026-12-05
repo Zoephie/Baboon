@@ -399,6 +399,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
 
         draw_model_preview_section_with_header_wrap(
             ui,
+            crate::app::model_preview::SectionKind::Bitmap,
             "Bitmap Preview",
             None,
             header_wrap_width,

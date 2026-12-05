@@ -85,7 +85,7 @@ use common::time::TICKS_PER_SECOND;
 pub(in crate::app) use common::palette::material_color;
 use functions::{ChangeColors, read_change_colors};
 pub(in crate::app) use panel::{
-    ModelPreviewSectionPart, PreviewedTag, draw_model_preview_panel,
+    ModelPreviewSectionPart, PreviewedTag, SectionKind, draw_model_preview_panel,
     draw_model_preview_section_with_header_wrap,
     draw_standalone_mesh_preview, preview_panel_title, standalone_mesh_preview,
 };

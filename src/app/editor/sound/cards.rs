@@ -130,6 +130,7 @@ pub(super) fn sound_card(ui: &mut Ui, title: &str, note: &str, body: impl FnOnce
     let wrap = note.is_empty().then_some(SOUND_HEADER_WRAP_WIDTH);
     crate::app::model_preview::draw_model_preview_section_with_header_wrap(
         ui,
+        crate::app::model_preview::SectionKind::of_title(title),
         title,
         None,
         wrap,

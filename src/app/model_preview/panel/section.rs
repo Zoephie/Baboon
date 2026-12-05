@@ -95,21 +95,56 @@ pub(in crate::app::model_preview) fn animation_extra_header_height(width: f32) -
     rows * HEADER_ROW_HEIGHT
 }
 
+/// How a preview section lays out its header and body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum SectionKind {
+    /// The title, then the controls from the header's right.
+    Trailing,
+    /// The Animation Player: its picker and controls after the title, on
+    /// rows under it as the card narrows.
+    Animation,
+    /// A sound player, or an untitled card: the controls start after the
+    /// title, on a second row below the wrap width.
+    Leading,
+    /// The Bitmap Preview: no title, the controls from the header's left
+    /// (two rows below the wrap width), and the body edge to edge.
+    Bitmap,
+    /// The Model Preview: no title of the section's own, the controls from
+    /// the header's right, and the body edge to edge.
+    Model,
+}
+
+impl SectionKind {
+    /// The kind a card titled `title` has always been given.
+    pub(in crate::app) fn of_title(title: &str) -> Self {
+        match title {
+            "Animation Player" => Self::Animation,
+            "Sound Player" | "Sound Looping Player" | "" => Self::Leading,
+            "Bitmap Preview" => Self::Bitmap,
+            MODEL_PREVIEW_TITLE => Self::Model,
+            _ => Self::Trailing,
+        }
+    }
+}
+
 /// A fixed, full-width section styled like the Tag Fields group headers, with
-/// room for compact controls on the right side of the header bar.
+/// room for compact controls on the right side of the header bar, laid out
+/// as its title's [`SectionKind::of_title`].
 pub(in crate::app) fn draw_model_preview_section(
     ui: &mut Ui,
     title: &str,
     min_body_height: Option<f32>,
     add_contents: impl FnMut(&mut Ui, ModelPreviewSectionPart),
 ) -> egui::Rect {
-    draw_model_preview_section_with_header_wrap(ui, title, min_body_height, None, add_contents)
+    let kind = SectionKind::of_title(title);
+    draw_model_preview_section_with_header_wrap(ui, kind, title, min_body_height, None, add_contents)
 }
 
 /// Draws a preview section whose header actions can move to a second row once
-/// the section is narrower than `header_wrap_width`.
+/// the section is narrower than `header_wrap_width`. `title` is only shown.
 pub(in crate::app) fn draw_model_preview_section_with_header_wrap(
     ui: &mut Ui,
+    kind: SectionKind,
     title: &str,
     min_body_height: Option<f32>,
     header_wrap_width: Option<f32>,
@@ -122,17 +157,16 @@ pub(in crate::app) fn draw_model_preview_section_with_header_wrap(
     // siblings in that outer row.
     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
         let width = ui.available_width().max(1.0);
-        let animation_header = title == "Animation Player";
+        let animation_header = kind == SectionKind::Animation;
         // Cards whose header holds a picker and controls after the title; an
         // untitled card's start at its left.
-        let leading_header = animation_header
-            || matches!(title, "Sound Player" | "Sound Looping Player" | "");
-        let bitmap_header = title == "Bitmap Preview";
+        let leading_header = matches!(kind, SectionKind::Animation | SectionKind::Leading);
+        let bitmap_header = kind == SectionKind::Bitmap;
         let wrapped_bitmap_header = bitmap_header
             && header_wrap_width
                 .map(|wrap_width| width < wrap_width)
                 .unwrap_or(false);
-        let edge_to_edge = matches!(title, MODEL_PREVIEW_TITLE | "Bitmap Preview");
+        let edge_to_edge = matches!(kind, SectionKind::Model | SectionKind::Bitmap);
         // A sound player's header: one row, or two below its wrap width.
         let wrapped_leading_header = leading_header
             && !animation_header
@@ -179,7 +213,7 @@ pub(in crate::app) fn draw_model_preview_section_with_header_wrap(
         };
         let mut title_ui = ui.new_child(egui::UiBuilder::new().max_rect(title_rect));
         title_ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            if !bitmap_header && title != MODEL_PREVIEW_TITLE {
+            if !matches!(kind, SectionKind::Bitmap | SectionKind::Model) {
                 section_title(ui, title);
             }
         });

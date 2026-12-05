@@ -135,6 +135,7 @@ fn bitmap_header_control_rows(screen_width: f32, wrap_width: f32) -> (f32, f32) 
             egui::CentralPanel::default().show(context, |ui| {
                 draw_model_preview_section_with_header_wrap(
                     ui,
+                    SectionKind::Bitmap,
                     "Bitmap Preview",
                     Some(1.0),
                     Some(wrap_width),
