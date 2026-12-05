@@ -694,36 +694,21 @@ mod tests {
     use super::*;
 
     fn dialog(report: Option<FolderConversionReport>) -> CacheImportDialog {
-        CacheImportDialog {
-            kit: KitId(0),
-            prefix: r"objects\weapons\rifle".to_owned(),
-            selected: 12,
-            targets: vec![CacheImportTarget {
+        let mut dialog = CacheImportDialog::new(
+            KitId(0),
+            r"objects\weapons\rifle".to_owned(),
+            12,
+            vec![CacheImportTarget {
                 kit: KitId(1),
                 label: "HREK".to_owned(),
                 game: GameId::HaloReach,
                 tags_root: PathBuf::from("D:/HREK/tags"),
             }],
-            target_index: 0,
-            source_game: Some(GameId::HaloReach),
-            source_games: vec![GameId::HaloReach],
-            outside_tree: OutsideTree::default(),
-            outside_picked: std::collections::BTreeMap::new(),
-            single: None,
-            destination: None,
-            folder_mode: false,
-            replace: ReplaceChoice::Always,
-            conflicts: OutsideTree::default(),
-            conflict_picked: std::collections::BTreeMap::new(),
-            conflicts_stale: true,
-            conflicts_failed: false,
-            scanning: false,
-            running: false,
-            cancel: Arc::new(AtomicBool::new(false)),
-            progress: None,
-            report,
-            error: None,
-        }
+            vec![GameId::HaloReach],
+            None,
+        );
+        dialog.report = report;
+        dialog
     }
 
     /// Draw one frame of `dialog` and return the text it painted.

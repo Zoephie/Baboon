@@ -219,6 +219,66 @@ pub(in crate::app) struct CacheImportTarget {
 }
 
 impl CacheImportDialog {
+    /// A fresh window over `selected` tags under `prefix` (or the one tag in
+    /// `single`). The cache's game is the one its groups fit when only one
+    /// does, and the first target that game can land in is selected.
+    pub(in crate::app) fn new(
+        kit: KitId,
+        prefix: String,
+        selected: usize,
+        targets: Vec<CacheImportTarget>,
+        source_games: Vec<GameId>,
+        single: Option<SingleTagImport>,
+    ) -> Self {
+        let source_game = match source_games.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        };
+        let target_index = first_target_for(&targets, source_game);
+        CacheImportDialog {
+            kit,
+            prefix,
+            selected,
+            targets,
+            target_index,
+            source_game,
+            source_games,
+            outside_tree: OutsideTree::default(),
+            outside_picked: BTreeMap::new(),
+            single,
+            destination: None,
+            folder_mode: false,
+            replace: ReplaceChoice::Always,
+            conflicts: OutsideTree::default(),
+            conflict_picked: BTreeMap::new(),
+            conflicts_stale: true,
+            conflicts_failed: false,
+            scanning: false,
+            running: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: None,
+            report: None,
+            error: None,
+        }
+    }
+
+    /// Where a pass lands its tags: the chosen folder, stripped of the
+    /// selection's own parent, on the first pass; each tag's own path with no
+    /// folder chosen, and always on a later pass (a reference names the path
+    /// the build gave a tag).
+    pub(in crate::app) fn destination(&self, first_pass: bool) -> CacheDestination {
+        match (self.destination.as_ref(), first_pass) {
+            (Some(root), true) => CacheDestination::Folder {
+                root: root.clone(),
+                strip: match self.single.as_ref() {
+                    Some(single) => single.parent.clone(),
+                    None => self.prefix.clone(),
+                },
+            },
+            _ => CacheDestination::OwnPath,
+        }
+    }
+
     pub(in crate::app) fn target(&self) -> Option<&CacheImportTarget> {
         self.targets.get(self.target_index)
     }
@@ -308,36 +368,14 @@ impl Baboon {
                  Folder");
             return;
         }
-        let source_game = match source_games.as_slice() {
-            [only] => Some(*only),
-            _ => None,
-        };
-        let target_index = first_target_for(&targets, source_game);
-        self.dialogs.open(CacheImportDialog {
+        self.dialogs.open(CacheImportDialog::new(
             kit,
             prefix,
             selected,
             targets,
-            target_index,
-            source_game,
             source_games,
-            outside_tree: OutsideTree::default(),
-            outside_picked: BTreeMap::new(),
-            single: None,
-            destination: None,
-            folder_mode: false,
-            replace: ReplaceChoice::Always,
-            conflicts: OutsideTree::default(),
-            conflict_picked: BTreeMap::new(),
-            conflicts_stale: true,
-            conflicts_failed: false,
-            scanning: false,
-            running: false,
-            cancel: Arc::new(AtomicBool::new(false)),
-            progress: None,
-            report: None,
-            error: None,
-        });
+            None,
+        ));
     }
 
     /// Open the window for one tag in the active cache workspace.
@@ -371,40 +409,18 @@ impl Baboon {
             self.model.warning("Open the editing kit this tag should land in first — File › Load Folder");
             return;
         }
-        let source_game = match source_games.as_slice() {
-            [only] => Some(*only),
-            _ => None,
-        };
-        let target_index = first_target_for(&targets, source_game);
-        self.dialogs.open(CacheImportDialog {
+        self.dialogs.open(CacheImportDialog::new(
             kit,
-            prefix: display_path.clone(),
-            selected: 1,
+            display_path.clone(),
+            1,
             targets,
-            target_index,
-            source_game,
             source_games,
-            outside_tree: OutsideTree::default(),
-            outside_picked: BTreeMap::new(),
-            single: Some(SingleTagImport {
+            Some(SingleTagImport {
                 key,
                 parent: tag_path::parent(&display_path).unwrap_or_default().to_owned(),
                 display_path,
             }),
-            destination: None,
-            folder_mode: false,
-            replace: ReplaceChoice::Always,
-            conflicts: OutsideTree::default(),
-            conflict_picked: BTreeMap::new(),
-            conflicts_stale: true,
-            conflicts_failed: false,
-            scanning: false,
-            running: false,
-            cancel: Arc::new(AtomicBool::new(false)),
-            progress: None,
-            report: None,
-            error: None,
-        });
+        ));
     }
 
 
@@ -462,16 +478,7 @@ impl Baboon {
         // those land at their own paths whatever the first pass chose: a
         // reference names the path the build gave it, so a shader moved into
         // the folder that needed it is a shader the next tag will not find.
-        let destination = match (dialog.destination.as_ref(), only.is_none()) {
-            (Some(root), true) => CacheDestination::Folder {
-                root: root.clone(),
-                strip: match dialog.single.as_ref() {
-                    Some(single) => single.parent.clone(),
-                    None => prefix.clone(),
-                },
-            },
-            _ => CacheDestination::OwnPath,
-        };
+        let destination = dialog.destination(only.is_none());
         let replace = match dialog.replace {
             ReplaceChoice::Always => ReplacePolicy::Always,
             ReplaceChoice::Never => ReplacePolicy::Never,
@@ -606,16 +613,7 @@ impl Baboon {
             return;
         }
         let tags_root = target.tags_root.clone();
-        let destination = match dialog.destination.as_ref() {
-            Some(root) => CacheDestination::Folder {
-                root: root.clone(),
-                strip: match dialog.single.as_ref() {
-                    Some(single) => single.parent.clone(),
-                    None => dialog.prefix.clone(),
-                },
-            },
-            None => CacheDestination::OwnPath,
-        };
+        let destination = dialog.destination(true);
         let (kit, prefix) = (dialog.kit, dialog.prefix.clone());
         let single = dialog.single.as_ref().map(|single| single.key.clone());
         let Some(index) = self.model.kit_index(kit) else {
@@ -880,37 +878,20 @@ mod tests {
             complete_scan: false,
             chosen_kit_layout: None,
         });
-        app.dialogs.open(CacheImportDialog {
-            kit: cache,
-            prefix: String::new(),
-            selected: 0,
-            targets: vec![CacheImportTarget {
+        app.dialogs.open(CacheImportDialog::new(
+            cache,
+            String::new(),
+            0,
+            vec![CacheImportTarget {
                 kit: target,
                 label: "H3EK".to_owned(),
                 game: game.unwrap(),
                 tags_root: PathBuf::from("/ek/H3EK/tags"),
             }],
-            target_index: 0,
             // The cache is the destination's game, so the same-profile path.
-            source_game: game,
-            source_games: game.into_iter().collect(),
-            outside_tree: OutsideTree::default(),
-            outside_picked: BTreeMap::new(),
-            single: None,
-            destination: None,
-            folder_mode: false,
-            replace: ReplaceChoice::Always,
-            conflicts: OutsideTree::default(),
-            conflict_picked: BTreeMap::new(),
-            conflicts_stale: true,
-            conflicts_failed: false,
-            scanning: false,
-            running: false,
-            cancel: Arc::new(AtomicBool::new(false)),
-            progress: None,
-            report: None,
-            error: None,
-        });
+            game.into_iter().collect(),
+            None,
+        ));
         app
     }
 

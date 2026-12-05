@@ -36,29 +36,30 @@ impl Baboon {
         if self.refuse_read_only_edit(kit_index) {
             return;
         }
-        if self.views[self.model.kits[kit_index].id].blam.running {
+        let view = self.model.kits[kit_index].id;
+        if self.views[view].blam.running {
             return;
         }
-        let asset_rel = tag_path::from_input(self.views[self.model.kits[kit_index].id].blam.asset_path.trim())
+        let asset_rel = tag_path::from_input(self.views[view].blam.asset_path.trim())
             .trim_matches(tag_path::SEPARATOR)
             .to_owned();
         if asset_rel.is_empty() {
-            "Pick an asset data folder first".clone_into(&mut self.views[self.model.kits[kit_index].id].blam.status);
+            "Pick an asset data folder first".clone_into(&mut self.views[view].blam.status);
             return;
         }
         // The asset path becomes both the data folder read and the tag paths
         // written, so a `..` or a drive in it would write outside the kit.
         if !tag_path::stays_inside(&asset_rel) {
-            self.views[self.model.kits[kit_index].id].blam.status =
+            self.views[view].blam.status =
                 format!("{asset_rel} leaves the kit's data folder; pick a folder inside it");
             return;
         }
         let Some(layout) = self.model.kit_layout_for(kit_index) else {
-            "This workspace has no loose editing kit to import into".clone_into(&mut self.views[self.model.kits[kit_index].id].blam.status);
+            "This workspace has no loose editing kit to import into".clone_into(&mut self.views[view].blam.status);
             return;
         };
         let Some(tags_root) = self.model.loaded_tags_root_for(kit_index) else {
-            "This workspace has no loose tags folder to import into".clone_into(&mut self.views[self.model.kits[kit_index].id].blam.status);
+            "This workspace has no loose tags folder to import into".clone_into(&mut self.views[view].blam.status);
             return;
         };
         let Some(game) = self.model.kits[kit_index]
@@ -66,7 +67,7 @@ impl Baboon {
             .as_ref()
             .and_then(|source| source.game)
         else {
-            "This workspace's game is unknown, so no schemas can be chosen".clone_into(&mut self.views[self.model.kits[kit_index].id].blam.status);
+            "This workspace's game is unknown, so no schemas can be chosen".clone_into(&mut self.views[view].blam.status);
             return;
         };
         let names = self.model.kits[kit_index]
@@ -84,7 +85,7 @@ impl Baboon {
             .filter(|root| !root.as_os_str().is_empty())
             .map_or_else(locate_definitions_root, Path::to_path_buf);
         let asset_name = tag_path::name(&asset_rel).to_owned();
-        let blam = &self.views[self.model.kits[kit_index].id].blam;
+        let blam = &self.views[view].blam;
         let job = BlamImportJob {
             data_dir: layout.data.join(tag_path::to_relative(&asset_rel)),
             tags_root,
@@ -117,7 +118,7 @@ impl Baboon {
             ticked.push("structure");
         }
         let run_session = self.model.kits[kit_index].source_session;
-        let blam = &mut self.views[self.model.kits[kit_index].id].blam;
+        let blam = &mut self.views[view].blam;
         blam.running = true;
         blam.run_session = run_session;
         "Importing…".clone_into(&mut blam.status);
@@ -192,6 +193,7 @@ impl Baboon {
         let Some(kit_index) = current else {
             return true;
         };
+        let view = self.model.kits[kit_index].id;
         let created_count = created.len();
         let folder_seeds = self.model.kits[kit_index].folder_seeds();
         let mut kept = Vec::new();
@@ -214,14 +216,14 @@ impl Baboon {
             self.model.kits[kit_index].field_index.invalidate();
         }
         for label in &kept {
-            self.views[self.model.kits[kit_index].id].blam.push_log(
+            self.views[view].blam.push_log(
                 BlamLogKind::Info,
                 format!("{label}: open with unsaved changes, so it was left alone; reload it to see the import"),
             );
         }
         let mut failures = 0usize;
         for (label, result) in outcomes {
-            let blam = &mut self.views[self.model.kits[kit_index].id].blam;
+            let blam = &mut self.views[view].blam;
             match result {
                 Ok(summary) => blam.push_log(BlamLogKind::Good, format!("{label}: {summary}")),
                 Err(error) => {
@@ -237,7 +239,7 @@ impl Baboon {
         } else {
             format!("Imported {created_count} tag(s), {failures} pipeline(s) failed")
         };
-        let blam = &mut self.views[self.model.kits[kit_index].id].blam;
+        let blam = &mut self.views[view].blam;
         blam.push_log(
             if failures == 0 && created_count > 0 {
                 BlamLogKind::Good
@@ -264,6 +266,18 @@ fn progress(tx: &Sender<WorkerMessage>, stamp: KitStamp, ctx: &egui::Context, me
 }
 
 /// Append `({seconds}s)` so every finished pipeline says what it cost.
+/// File a built tag among those created, and its summary with how long it took.
+fn landed(
+    created: &mut Vec<(TagEntry, TagFile)>,
+    summary: String,
+    entry: TagEntry,
+    tag: TagFile,
+    started: std::time::Instant,
+) -> String {
+    created.push((entry, tag));
+    timed(&summary, started)
+}
+
 fn timed(summary: &str, started: std::time::Instant) -> String {
     format!("{summary} ({:.1}s)", started.elapsed().as_secs_f32())
 }
@@ -311,10 +325,7 @@ fn run_blam_import(
                 ),
             ))
         })
-        .map(|(summary, entry, tag)| {
-            created.push((entry, tag));
-            timed(&summary, started)
-        });
+        .map(|(summary, entry, tag)| landed(&mut created, summary, entry, tag, started));
         outcomes.push((label.to_owned(), result));
     }
     if job.collision {
@@ -348,10 +359,7 @@ fn run_blam_import(
                 ))
             },
         )
-        .map(|(summary, entry, tag)| {
-            created.push((entry, tag));
-            timed(&summary, started)
-        });
+        .map(|(summary, entry, tag)| landed(&mut created, summary, entry, tag, started));
         outcomes.push(("collision".to_owned(), result));
     }
     if job.physics {
@@ -385,10 +393,7 @@ fn run_blam_import(
                 ))
             },
         )
-        .map(|(summary, entry, tag)| {
-            created.push((entry, tag));
-            timed(&summary, started)
-        });
+        .map(|(summary, entry, tag)| landed(&mut created, summary, entry, tag, started));
         outcomes.push(("physics".to_owned(), result));
     }
     if job.structure {
