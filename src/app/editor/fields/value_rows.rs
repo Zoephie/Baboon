@@ -1,4 +1,4 @@
-//! Scalar, enum, bounds, color, and multi-component value rows.
+//! Scalar, enum, flags, bounds, color, and multi-component value rows.
 
 use super::*;
 
