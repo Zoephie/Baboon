@@ -435,7 +435,7 @@ mod shortcut_tests {
     fn readded_shortcut_clears_its_own_init_and_preserves_other_settings() {
         for (exe, init, other) in [("halo3_tag_test.exe", "init.txt", "editor_init.txt"),
             ("sapien.exe", "editor_init.txt", "init.txt")] {
-            let root = std::env::temp_dir().join(format!("baboon-shortcut-init-{}", uuid::Uuid::new_v4()));
+            let root = crate::core::test_kits::unique_temp_path("shortcut-init");
             fs::create_dir_all(&root).unwrap();
             let executable = root.join(exe);
             fs::write(&executable, []).unwrap();
@@ -454,7 +454,7 @@ mod shortcut_tests {
 
     #[test]
     fn shortcut_cleanup_leaves_unrelated_apps_and_missing_init_files_alone() {
-        let root = std::env::temp_dir().join(format!("baboon-shortcut-init-{}", uuid::Uuid::new_v4()));
+        let root = crate::core::test_kits::unique_temp_path("shortcut-init");
         fs::create_dir_all(&root).unwrap();
         prepare_shortcut_startup(&root.join("sapien.exe")).unwrap();
         assert!(!root.join("editor_init.txt").exists());

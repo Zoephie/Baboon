@@ -562,22 +562,12 @@ mod tests {
     fn empty_source() -> LoadedSourceData {
         LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: PathBuf::from("/nonexistent-baboon-view-test"),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         }
     }
 

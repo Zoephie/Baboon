@@ -149,7 +149,7 @@ impl Baboon {
         // are not.
         let kit = self.model.kits[self.model.active].id;
         self.close_tag_popups(kit, |_| true);
-        self.apply_loaded_source_identity(game);
+        self.apply_loaded_source_identity(self.model.active, game);
         if let Some((key, tag)) = initial_tag {
             let mut kit = self.kit_and_view(self.model.active);
             kit.kit.parsed_tags.insert(key.clone(), TagDocument::clean(tag));
@@ -204,10 +204,11 @@ impl Baboon {
 
     /// Apply the per-kit identity that follows from the freshly installed
     /// source: where its terminal runs, whether the terminal starts open for
-    /// this game, and which keyword sidecar it uses.
-    fn apply_loaded_source_identity(&mut self, game: Option<GameId>) {
+    /// this game, and which keyword sidecar it uses. `kit_index` is the kit
+    /// the source was installed in, not necessarily the focused one.
+    fn apply_loaded_source_identity(&mut self, kit_index: usize, game: Option<GameId>) {
         let terminal_open = game.is_some_and(|game| self.model.prefs.terminal_open_games.contains(game.as_str()));
-        let kit = &mut self.model.kits[self.model.active];
+        let kit = &mut self.model.kits[kit_index];
         let view = &mut self.views[kit.id];
         view.terminal.work_dir = kit
             .source
@@ -544,6 +545,23 @@ pub(in crate::app) fn loaded_source_status(source: &LoadedSourceData) -> String 
 }
 
 impl Baboon {
+    /// Switch to the kit already showing `path`, saying so: `true` when one
+    /// was, and the load is not needed.
+    fn switch_to_kit_for(&mut self, path: &Path) -> bool {
+        if !self.open_kit_for(path) {
+            return false;
+        }
+        self.model.info(format!("Switched to {}", path.display()));
+        true
+    }
+
+    /// What a loader hands its worker: the channel, the kit the load lands in
+    /// (the active one, reserved by [`Self::open_kit_for`]), and the default
+    /// tag names.
+    pub(in crate::app) fn source_load_parts(&self) -> (Sender<WorkerMessage>, KitId, Arc<TagNameIndex>) {
+        (self.tx.clone(), self.model.active_kit_id(), self.model.default_names.clone())
+    }
+
     pub(in crate::app) fn begin_load_single(&mut self, ctx: &egui::Context) {
         let Some(path) = rfd::FileDialog::new().set_title("Load Tag").pick_file() else {
             return;
@@ -554,13 +572,10 @@ impl Baboon {
     /// Loads the tag file at `path` into a reserved kit on a worker; the
     /// result lands through `handle_source_loaded`.
     pub(in crate::app) fn begin_load_single_path(&mut self, path: PathBuf, ctx: &egui::Context) {
-        if self.open_kit_for(&path) {
-            self.model.info(format!("Switched to {}", path.display()));
+        if self.switch_to_kit_for(&path) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         self.model.info(format!("Loading {}", path.display()));
         spawn_source_load(&tx, ctx, kit, None, move || {
             load_single_file(path, &names).map_err(|e| e.to_string())
@@ -596,13 +611,10 @@ impl Baboon {
             self.load_custom_editing_kit_profile(profile, ctx);
             return;
         }
-        if self.open_kit_for(&path) {
-            self.model.info(format!("Switched to {}", path.display()));
+        if self.switch_to_kit_for(&path) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         let definitions_root = locate_definitions_root();
         let ek_folder_aliases = self.model.prefs.ek_folder_aliases.clone();
         let folder_info = match resolve_folder_root(&path, &ek_folder_aliases) {
@@ -654,13 +666,10 @@ impl Baboon {
     /// Loads the cache file at `path` into a reserved kit on a worker; the
     /// result lands through `handle_source_loaded`.
     pub(in crate::app) fn begin_load_monolithic_path(&mut self, path: PathBuf, ctx: &egui::Context) {
-        if self.open_kit_for(&path) {
-            self.model.info(format!("Switched to {}", path.display()));
+        if self.switch_to_kit_for(&path) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         self.model.info(format!("Opening {}", path.display()));
         let recent_path = clean_recent_path(&path);
         spawn_source_load(&tx, ctx, kit, Some(recent_path), move || {
@@ -682,13 +691,10 @@ impl Baboon {
     /// Mounts a single IoStore container (`.utoc`) off the UI thread; completion
     /// is reported through `WorkerMessage::SourceLoaded` like the other loaders.
     pub(in crate::app) fn begin_load_iostore_container_path(&mut self, path: PathBuf, ctx: &egui::Context) {
-        if self.open_kit_for(&path) {
-            self.model.info(format!("Switched to {}", path.display()));
+        if self.switch_to_kit_for(&path) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         let definitions_root = locate_definitions_root();
         // Mount the container against the install's `Paks` directory. A mod
         // installed in `Paks/~mods` carries no directory index of its own, and
@@ -712,13 +718,10 @@ impl Baboon {
         requested: &Path,
         ctx: &egui::Context,
     ) {
-        if self.open_kit_for(requested) {
-            self.model.info(format!("Switched to {}", requested.display()));
+        if self.switch_to_kit_for(requested) {
             return;
         }
-        let tx = self.tx.clone();
-        let kit = self.model.active_kit_id();
-        let names = self.model.default_names.clone();
+        let (tx, kit, names) = self.source_load_parts();
         let definitions_root = locate_definitions_root();
         self.model.info(format!("Mounting containers in {}", paks_dir.display()));
         let recent_path = clean_recent_path(requested);
@@ -1940,15 +1943,9 @@ mod tests {
             location: TagEntryLocation::LooseFile(PathBuf::from(key)),
         };
         let refresh = |touched: Vec<TagEntry>, removed: Vec<&str>| EntryIndexRefresh {
-            entries: Vec::new(),
-            changed: true,
-            added: 0,
-            updated: 0,
-            removed: 0,
             touched,
             removed_keys: removed.into_iter().map(str::to_owned).collect(),
-            touched_dependencies: Vec::new(),
-            errors: Vec::new(),
+            ..EntryIndexRefresh::changed(Vec::new())
         };
         assert!(!refresh_touches_render_methods(&refresh(
             vec![entry(b"hlmt", "file:a.model")],
@@ -1977,24 +1974,16 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            game: GameId::from_id(game),
+            complete_scan: false,
+            chosen_kit_layout: chosen,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: tags.to_path_buf(),
                 game: GameId::from_id(game),
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: GameId::from_id(game),
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: chosen,
+            }, Vec::new())
         });
-        app.apply_loaded_source_identity(GameId::from_id(game));
+        app.apply_loaded_source_identity(app.model.active, GameId::from_id(game));
         app
     }
 
@@ -2162,22 +2151,12 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.clone(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         });
         let before = app.model.kits[0].generation;
         let stamp = app.model.kit_stamp();
@@ -2205,11 +2184,8 @@ mod tests {
     fn background_source_completion_preserves_the_focused_workspace_and_home() {
         let source = || LoadedSourceData {
             label: "Loading kit".to_owned(),
-            source: TagSource::SingleFile { path: PathBuf::from("second.model") },
-            names: TagNameIndex::default(), game: None,
-            entries: Vec::new().into(), tree: TagTree::default(), group_tree: TagTree::default(),
-            all_entries: Vec::new().into(), reverse_dependencies: None, initial_tag: None,
-            key_hints: Default::default(), complete_scan: false, chosen_kit_layout: None,
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::SingleFile { path: PathBuf::from("second.model") }, Vec::new())
         };
         for success in [false, true] {
             for home in [false, true] {
@@ -2254,20 +2230,10 @@ mod tests {
             second,
             Ok(LoadedSourceData {
                 label: "second".to_owned(),
-                source: TagSource::SingleFile {
-                    path: PathBuf::from("second.model"),
-                },
-                names: TagNameIndex::default(),
-                game: None,
-                entries: Vec::new().into(),
-                tree: TagTree::default(),
-                group_tree: TagTree::default(),
-                all_entries: Vec::new().into(),
-                reverse_dependencies: None,
-                initial_tag: None,
-                key_hints: Default::default(),
                 complete_scan: false,
-                chosen_kit_layout: None,
+                ..LoadedSourceData::for_test(TagSource::SingleFile {
+                    path: PathBuf::from("second.model"),
+                }, Vec::new())
             }),
             None,
             &egui::Context::default(),
@@ -2286,22 +2252,12 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.clone(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         });
         let stamp = app.model.kit_stamp();
 
@@ -2331,22 +2287,12 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let loose = |root: &Path| LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.to_path_buf(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         };
         let mut app = Baboon::for_test();
         app.install_loaded_source(loose(&root));
@@ -2408,22 +2354,14 @@ mod tests {
     // A folder path restored from a session holds '/', so on Windows, where
     // both separators work, a path joined as it was came out mixed.
 
-    /// Removes the fixture's folder however the test ends.
-    struct TempRoot(PathBuf);
-    impl Drop for TempRoot {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// A loose kit holding one shader directly in `objects/characters/brute`
     /// and one beneath it in `shaders`, installed with nothing scanned yet.
-    fn lazy_shader_kit(forward_slash_root: bool) -> (Baboon, TempRoot, TagFile) {
+    fn lazy_shader_kit(forward_slash_root: bool) -> (Baboon, crate::core::test_kits::TempDirGuard, TagFile) {
         let mut root = crate::core::test_kits::unique_temp_path("tag-key-refresh");
         if forward_slash_root {
             root = PathBuf::from(root.to_string_lossy().replace('\\', "/"));
         }
-        let cleanup = TempRoot(root.clone());
+        let cleanup = crate::core::test_kits::TempDirGuard::adopt(root.clone());
         let brute = root.join("objects").join("characters").join("brute");
         let tag = TagFile::new(crate::app::test_definition_path("halo2_mcc/shader.json")).unwrap();
         for folder in [brute.clone(), brute.join("shaders")] {
@@ -2433,22 +2371,13 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.clone(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            all_entries: Vec::new().into(),
-            tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
-            group_tree: TagTree::default(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         });
         (app, cleanup, tag)
     }
@@ -2456,7 +2385,7 @@ mod tests {
     #[test]
     fn f5_refresh_keeps_the_loaded_view_and_selection_and_relists_empty_folders() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let ctx = egui::Context::default();
         let kit_id = app.model.kits[0].id;
         {
@@ -2483,10 +2412,7 @@ mod tests {
         assert!(app.model.kits[0].index_jobs.refresh_browser);
         std::fs::create_dir_all(root.join("empty_new_folder")).unwrap();
         let scan = || crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        let refresh = |entries, changed| EntryIndexRefresh {
-            entries, changed, added: 0, updated: 0, removed: 0, touched: Vec::new(),
-            removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new()
-        };
+        let refresh = EntryIndexRefresh::of;
         app.handle_entry_index_refreshed(stamp, Ok(refresh(scan(), false)), &ctx);
         let source = app.model.kits[0].source.as_mut().unwrap();
         assert!(source.tree.children.iter().any(|node| node.label == "empty_new_folder"));
@@ -2511,7 +2437,7 @@ mod tests {
     #[test]
     fn an_index_refresh_that_removes_tags_refreshes_the_favourites() {
         let (mut app, cleanup, _tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let ctx = egui::Context::default();
         let gone = TagEntry {
             key: crate::core::tag_key::file_entry_key(&root.join("gone.shader")),
@@ -2522,17 +2448,14 @@ mod tests {
         };
         app.model.kits[0].active_favorite_entries = vec![gone];
         let scan = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        app.apply_entry_index_refresh(0, EntryIndexRefresh {
-            entries: scan, changed: true, added: 0, updated: 0, removed: 1, touched: Vec::new(),
-            removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new()
-        }, &ctx);
+        app.apply_entry_index_refresh(0, EntryIndexRefresh { removed: 1, ..EntryIndexRefresh::changed(scan) }, &ctx);
         assert!(app.model.kits[0].active_favorite_entries.is_empty());
     }
 
     #[test]
     fn repeated_index_refreshes_preserve_loaded_sidebar_and_folder_pane_trees() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let ctx = egui::Context::default();
         {
             let source = app.model.kits[0].source.as_mut().unwrap();
@@ -2553,10 +2476,7 @@ mod tests {
             crate::core::source::load_folder_node_entries(&root, &mut pane.tree.children[0], &mut source.entries, &source.names).unwrap();
         }
         let scan = || crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        let refresh = |entries, changed| EntryIndexRefresh {
-            entries, changed, added: 0, updated: 0, removed: 0, touched: Vec::new(),
-            removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new()
-        };
+        let refresh = EntryIndexRefresh::of;
         app.apply_entry_index_refresh(0, refresh(scan(), true), &ctx.clone());
         let generation = app.model.kits[0].generation;
         let snapshot = app.model.kits[0].source.as_ref().unwrap().all_entries.as_ptr();
@@ -2583,7 +2503,7 @@ mod tests {
     #[test]
     fn refreshing_a_scrolled_browser_does_not_clamp_it_back_to_the_top() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let bytes = tag.write_to_bytes().unwrap();
         for index in 0..80 {
             std::fs::write(root.join(format!("objects/characters/brute/tag_{index:03}.shader")), &bytes).unwrap();
@@ -2620,10 +2540,7 @@ mod tests {
         let before = draw(&app, Some(500.0));
         assert!(before > 400.0, "the test browser must actually be scrolled");
         let entries = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        app.apply_entry_index_refresh(0, EntryIndexRefresh {
-            entries, changed: true, added: 0, updated: 0, removed: 0, touched: Vec::new(),
-            removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new()
-        }, &ctx.clone());
+        app.apply_entry_index_refresh(0, EntryIndexRefresh::changed(entries), &ctx.clone());
         let after = draw(&app, None);
         assert!((before - after).abs() <= 1.0, "refresh moved the browser from {before} to {after}");
     }
@@ -2656,17 +2573,7 @@ mod tests {
             .unwrap();
             app.apply_entry_index_refresh(
                 0,
-                EntryIndexRefresh {
-                    entries,
-                    changed: true,
-                    added: 0,
-                    updated: 0,
-                    removed: 0,
-                    touched: Vec::new(),
-                    removed_keys: Vec::new(),
-                    touched_dependencies: Vec::new(),
-                    errors: Default::default(),
-                },
+                EntryIndexRefresh::changed(entries),
                 &ctx.clone(),
             );
             let source = app.model.kits[0].source.as_ref().unwrap();
@@ -2695,7 +2602,7 @@ mod tests {
     #[test]
     fn a_letter_case_rename_outside_baboon_carries_the_open_tag_to_its_new_key() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let old_key = full_scan_key(&root, r"objects\characters\brute\brute.shader");
         let bytes = tag.write_to_bytes().unwrap();
         let ctx = egui::Context::default();
@@ -2711,17 +2618,7 @@ mod tests {
         let entries = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
         app.apply_entry_index_refresh(
             0,
-            EntryIndexRefresh {
-                entries,
-                changed: true,
-                added: 0,
-                updated: 0,
-                removed: 0,
-                touched: Vec::new(),
-                removed_keys: Vec::new(),
-                touched_dependencies: Vec::new(),
-                errors: Vec::new(),
-            },
+            EntryIndexRefresh::changed(entries),
             &ctx,
         );
 
@@ -2741,7 +2638,7 @@ mod tests {
     #[cfg(windows)]
     fn assert_expanded_tag_survives_refresh(forward_slash_root: bool) {
         let (mut app, cleanup, tag) = lazy_shader_kit(forward_slash_root);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let mut node = crate::core::source::TagTreeNode {
             rel_path: PathBuf::from("objects/characters/brute").join("shaders"),
             ..Default::default()
@@ -2780,7 +2677,7 @@ mod tests {
     #[test]
     fn a_restored_folder_tabs_own_tag_keeps_its_tab_through_a_refresh() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let source = app.model.kits[0].source.as_mut().unwrap();
         let names = source.names.clone();
         let tree = crate::core::source::build_lazy_folder_tree_beneath(

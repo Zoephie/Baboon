@@ -61,6 +61,34 @@ pub(in crate::app) fn draw_tabbed_window_header(
     help_clicked
 }
 
+/// A centred, fixed-size confirmation window: no title bar, `title` in its
+/// icon header, then `body`. `id` is the window's [`egui::Id::unique`] salt and
+/// `width` its content width before [`window_width`]. Returns `false` once the
+/// header's Close was clicked; the body reports its own buttons.
+pub(in crate::app) fn confirm_window(
+    ctx: &egui::Context,
+    title: &str,
+    id: &str,
+    width: f32,
+    icon: ButtonIcon,
+    body: impl FnOnce(&mut Ui),
+) -> bool {
+    let mut open = true;
+    egui::Window::new(title)
+        .id(egui::Id::unique(id))
+        .collapsible(false)
+        .resizable(false)
+        .default_width(window_width(ctx, width))
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .title_bar(false)
+        .show(ctx, |ui| {
+            draw_icon_window_header(ui, title, icon, &mut open);
+            ui.add_space(8.0);
+            body(ui);
+        });
+    open
+}
+
 pub(in crate::app) fn draw_icon_window_header(
     ui: &mut Ui,
     title: &str,

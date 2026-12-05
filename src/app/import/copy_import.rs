@@ -1971,17 +1971,17 @@ fn apply_copy_import(
                 group,
             )
             .map_err(|e| format!("Could not read {}: {e}", file.target.display()))?;
-            let changed = rewrite_references_in_tag(&mut tag, &rewrites)
-                .map_err(|e| format!("Could not rewrite {}: {e}", file.target.display()))?;
+            let (changed, rebuild_error) =
+                rewrite_references_and_dependencies(&mut tag, &rewrites, schema.as_deref())
+                    .map_err(|e| format!("Could not rewrite {}: {e}", file.target.display()))?;
             if changed == 0 {
                 continue;
             }
-            if tag.classic_engine().is_none()
-                && let Some(schema) = schema.as_deref()
-            {
-                tag.rebuild_dependency_list(schema).map_err(|e| {
-                    format!("Could not rebuild dependencies for {}: {e}", file.target.display())
-                })?;
+            if let Some(e) = rebuild_error {
+                return Err(format!(
+                    "Could not rebuild dependencies for {}: {e}",
+                    file.target.display()
+                ));
             }
             transaction.will_modify(&file.target)?;
             tag.write_atomic(&file.target)

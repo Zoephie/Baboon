@@ -943,6 +943,7 @@ impl LoadedSourceData {
 
 /// Result of reconciling a cached folder index with current files on disk.
 /// `changed` describes index membership or fingerprints, not tag contents.
+#[cfg_attr(test, derive(Default))]
 pub struct EntryIndexRefresh {
     pub entries: Vec<TagEntry>,
     pub changed: bool,
@@ -960,6 +961,20 @@ pub struct EntryIndexRefresh {
     /// What could not be read or written while applying the refresh to the
     /// on-disk indexes, for the status line. Empty from the refresh itself.
     pub errors: Vec<String>,
+}
+
+#[cfg(test)]
+impl EntryIndexRefresh {
+    /// A refresh that found `entries` and nothing more: no counts, touched or
+    /// removed keys, dependencies or errors.
+    pub(crate) fn of(entries: Vec<TagEntry>, changed: bool) -> Self {
+        Self { entries, changed, ..Self::default() }
+    }
+
+    /// [`Self::of`] for a refresh that changed the index.
+    pub(crate) fn changed(entries: Vec<TagEntry>) -> Self {
+        Self::of(entries, true)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

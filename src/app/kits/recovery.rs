@@ -355,7 +355,7 @@ mod tests {
     #[test]
     fn saving_custom_recovery_folder_creates_missing_parents_and_keeps_existing_files() {
         let root =
-            std::env::temp_dir().join(format!("baboon-recovery-save-{}", uuid::Uuid::new_v4()));
+            crate::core::test_kits::unique_temp_path("recovery-save");
         fs::create_dir_all(root.join("tags")).unwrap();
         fs::create_dir_all(root.join("data")).unwrap();
         let mut draft = CustomEditingKitDraft::new();
@@ -374,10 +374,7 @@ mod tests {
 
     #[test]
     fn saving_invalid_or_uncreatable_recovery_folder_returns_an_error() {
-        let root = std::env::temp_dir().join(format!(
-            "baboon-recovery-save-error-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let root = crate::core::test_kits::unique_temp_path("recovery-save-error");
         fs::create_dir_all(root.join("tags")).unwrap();
         fs::create_dir_all(root.join("data")).unwrap();
         let mut draft = CustomEditingKitDraft::new();
@@ -461,7 +458,7 @@ mod tests {
     #[test]
     fn recovery_paths_validate_other_kits_and_follow_relative_root_changes() {
         let outer =
-            std::env::temp_dir().join(format!("baboon-recovery-profiles-{}", uuid::Uuid::new_v4()));
+            crate::core::test_kits::unique_temp_path("recovery-profiles");
         fs::create_dir_all(outer.join("first/tags")).unwrap();
         fs::create_dir_all(outer.join("second/tags")).unwrap();
         let outer = canonical_or_clean(&outer);

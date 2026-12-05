@@ -31,6 +31,9 @@ pub(in crate::app) struct ImportSourceFacts {
     /// several. Only a fact locks the Source game box; a guess asks the user
     /// to confirm it, so the box stays theirs to change.
     pub(in crate::app) game_is_settled: bool,
+    /// Whether `detected_game` came from the configured kit the path is in,
+    /// rather than from the tags themselves.
+    pub(in crate::app) game_from_kit: bool,
     /// What the source's tag paths are relative to, for a same-game copy.
     pub(in crate::app) layout: crate::core::kit_import::SourceLayout,
     /// Its files' names, sizes and times when resolved (`source_stamp`): a
@@ -263,6 +266,23 @@ pub(in crate::app) fn convert_tag_routed(
     )
 }
 
+/// Where the Port window's source game came from, which the short note beside
+/// its game box says.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum SourceGameOrigin {
+    /// Nothing yet: no source, or it was cleared.
+    #[default]
+    Unknown,
+    /// The kit the tags are in, were picked in, or were copied from.
+    Kit,
+    /// The tags themselves: a classic header or their layout.
+    Tags,
+    /// Nothing could tell, so the destination's game was taken.
+    Assumed,
+    /// The user picked it in the box.
+    ByHand,
+}
+
 pub(in crate::app) struct TagImportDialog {
     /// The workspace this lands in. A modeless dialog outlives the frame that
     /// opened it, so the user can focus another game in between; resolving this
@@ -282,6 +302,9 @@ pub(in crate::app) struct TagImportDialog {
     pub(in crate::app) facts: Option<ImportSourceFacts>,
     pub(in crate::app) source_game: String,
     pub(in crate::app) source_game_note: String,
+    /// Where `source_game` came from: what the short note beside the game box
+    /// says, without reading `source_game_note`'s prose.
+    pub(in crate::app) source_game_origin: SourceGameOrigin,
     /// The user picked `source_game` in the box. Checking the same path again
     /// keeps that choice unless the tags then say for certain what they are.
     pub(in crate::app) source_game_by_hand: bool,
@@ -485,6 +508,7 @@ impl Baboon {
             facts: None,
             source_game,
             source_game_note: String::new(),
+            source_game_origin: SourceGameOrigin::Unknown,
             source_game_by_hand: false,
             destination_rel: base.clone(),
             destination_base: base,
@@ -678,6 +702,7 @@ impl Baboon {
                 if let Some(note) = copied_from {
                     // Its game was set from the kit it came from.
                     dialog.source_game_note = note;
+                    dialog.source_game_origin = SourceGameOrigin::Kit;
                 } else if dialog.port_from.is_kit() && dialog.source_kit.is_some() {
                     // Picked in a kit: the tags are that kit's game, which
                     // the Source pane set.
@@ -687,6 +712,11 @@ impl Baboon {
                     // Another game's tags are converted as they're ported.
                     dialog.source_game = game;
                     dialog.source_game_note = note;
+                    dialog.source_game_origin = if facts.game_from_kit {
+                        SourceGameOrigin::Kit
+                    } else {
+                        SourceGameOrigin::Tags
+                    };
                     dialog.source_game_by_hand = false;
                 } else {
                     dialog.source_game = dialog.target_game.clone();
@@ -694,6 +724,7 @@ impl Baboon {
                         "Couldn't tell which game these are from, so they're taken as {}",
                         dialog.target_game
                     );
+                    dialog.source_game_origin = SourceGameOrigin::Assumed;
                     dialog.source_game_by_hand = false;
                 }
                 // Land the source under the folder this was raised on, keeping
@@ -834,6 +865,7 @@ fn resolve_import_source_job(
                 )
             })?;
         let detected = detect_import_game(&path, kit_roots, Some(&path), target_game);
+        let game_from_kit = kit_game(&path, kit_roots).is_some();
         return Ok(ImportSourceFacts {
             stamp: source_stamp(&path),
             included_stamp: None,
@@ -842,6 +874,7 @@ fn resolve_import_source_job(
             tag_files: 1,
             skipped_files: 0,
             game_is_settled: detected.as_ref().is_some_and(|(_, _, settled)| *settled),
+            game_from_kit,
             detected_game: detected.map(|(game, note, _)| (game, note)),
             layout,
         });
@@ -873,6 +906,7 @@ fn resolve_import_source_job(
         }
     }
     let detected = detect_folder_game(&path, kit_roots, &samples, target_game);
+    let game_from_kit = kit_game(&path, kit_roots).is_some();
     Ok(ImportSourceFacts {
         stamp,
         included_stamp: None,
@@ -881,6 +915,7 @@ fn resolve_import_source_job(
         tag_files,
         skipped_files,
         game_is_settled: detected.as_ref().is_some_and(|(_, _, settled)| *settled),
+        game_from_kit,
         detected_game: detected.map(|(game, note, _)| (game, note)),
         layout,
     })
@@ -937,6 +972,25 @@ fn detect_folder_game(
     first
 }
 
+/// The game of the innermost configured kit `path` is inside, when that game
+/// is a conversion profile: the first and surest rule of
+/// [`detect_import_game`].
+fn kit_game<'a>(path: &Path, kit_roots: &'a [(String, PathBuf)]) -> Option<&'a str> {
+    let normalized = normalize_conversion_path(path);
+    let mut best: Option<(usize, &str)> = None;
+    for (game, root) in kit_roots {
+        let root = normalize_conversion_path(root);
+        if path_within(&normalized, &root) {
+            let depth = root.components().count();
+            if best.is_none_or(|(seen, _)| depth > seen) {
+                best = Some((depth, game.as_str()));
+            }
+        }
+    }
+    best.map(|(_, game)| game)
+        .filter(|game| CONVERSION_PROFILES.contains(game))
+}
+
 /// Decide which game a source was authored for, preferring the answer that
 /// cannot be wrong.
 ///
@@ -950,25 +1004,13 @@ fn detect_import_game(
     sample: Option<&Path>,
     target_game: Option<&str>,
 ) -> Option<(String, String, bool)> {
-    let normalized = normalize_conversion_path(path);
-    let mut best: Option<(usize, &str)> = None;
-    for (game, root) in kit_roots {
-        let root = normalize_conversion_path(root);
-        if path_within(&normalized, &root) {
-            let depth = root.components().count();
-            if best.is_none_or(|(seen, _)| depth > seen) {
-                best = Some((depth, game.as_str()));
-            }
-        }
+    if let Some(game) = kit_game(path, kit_roots) {
+        return Some((
+            game.to_owned(),
+            format!("Inside the configured {game} editing kit"),
+            true,
+        ));
     }
-    if let Some((_, game)) = best
-        && CONVERSION_PROFILES.contains(&game) {
-            return Some((
-                game.to_owned(),
-                format!("Inside the configured {game} editing kit"),
-                true,
-            ));
-        }
 
     let sample = sample?;
     let bytes = fs::read(sample).ok()?;
@@ -1479,6 +1521,7 @@ mod tests {
             skipped_files: 0,
             detected_game: None,
             game_is_settled: settled,
+            game_from_kit: false,
             stamp: 0,
             included_stamp: None,
             layout: crate::core::kit_import::SourceLayout {

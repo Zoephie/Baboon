@@ -98,9 +98,15 @@ pub(crate) const SCRIPT_DOCS_FILE: &str = "script_docs.sqlite3";
 /// The script documentation schema this build reads.
 use crate::core::artifacts::SCRIPT_DOCS_SCHEMA_VERSION;
 
-/// Open the script documentation read-only, refusing a schema this build
-/// doesn't read. The Script Docs window and the script path checks share it.
-pub(crate) fn open_script_docs(path: &Path) -> Result<rusqlite::Connection, String> {
+/// Open the bundled SQLite database at `path` read-only, with the
+/// `schema_version` its `meta_table` records (`None` when the row is missing or
+/// not a number). Reading the row failing is an error naming `what`
+/// ("Could not read {what} schema"); the caller decides which versions it reads.
+pub(crate) fn open_readonly_with_schema_version(
+    path: &Path,
+    meta_table: &str,
+    what: &str,
+) -> Result<(rusqlite::Connection, Option<i64>), String> {
     use rusqlite::{Connection, OpenFlags, OptionalExtension};
     let connection = Connection::open_with_flags(
         path,
@@ -108,10 +114,23 @@ pub(crate) fn open_script_docs(path: &Path) -> Result<rusqlite::Connection, Stri
     )
     .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
     let version: Option<String> = connection
-        .query_row("SELECT value FROM metadata WHERE key='schema_version'", [], |row| row.get(0))
+        .query_row(
+            &format!("SELECT value FROM {meta_table} WHERE key='schema_version'"),
+            [],
+            |row| row.get(0),
+        )
         .optional()
-        .map_err(|error| format!("Could not read script documentation schema: {error}"))?;
-    if version.as_deref().and_then(|value| value.parse::<i64>().ok()) != Some(SCRIPT_DOCS_SCHEMA_VERSION) {
+        .map_err(|error| format!("Could not read {what} schema: {error}"))?;
+    let version = version.as_deref().and_then(|value| value.parse::<i64>().ok());
+    Ok((connection, version))
+}
+
+/// Open the script documentation read-only, refusing a schema this build
+/// doesn't read. The Script Docs window and the script path checks share it.
+pub(crate) fn open_script_docs(path: &Path) -> Result<rusqlite::Connection, String> {
+    let (connection, version) =
+        open_readonly_with_schema_version(path, "metadata", "script documentation")?;
+    if version != Some(SCRIPT_DOCS_SCHEMA_VERSION) {
         return Err(format!(
             "Unsupported script documentation schema in {} (expected version {}).",
             path.display(),

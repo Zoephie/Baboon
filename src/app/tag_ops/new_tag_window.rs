@@ -188,7 +188,7 @@ impl Dialog for NewTagDialog {
                                 .selected_text(&self.game)
                                 .width(ui.available_width()),
                             |ui| {
-                                for game in &games {
+                                for game in games {
                                     ui.selectable_value(&mut self.game, game.clone(), game);
                                 }
                             },

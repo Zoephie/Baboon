@@ -102,22 +102,13 @@ fn a_dotted_container_tag_answers_to_its_old_identity_too() {
     let mut app = Baboon::for_test();
     let source = |entries: Vec<TagEntry>| LoadedSourceData {
         label: "ce".to_owned(),
-        source: TagSource::LooseFolder {
+        entries: entries.into(),
+        complete_scan: false,
+        ..LoadedSourceData::for_test(TagSource::LooseFolder {
             root: PathBuf::from("/ce"),
             game: None,
             definitions_root: PathBuf::new(),
-        },
-        names: TagNameIndex::default(),
-        game: None,
-        entries: entries.into(),
-        tree: TagTree::default(),
-        group_tree: TagTree::default(),
-        all_entries: Vec::new().into(),
-        reverse_dependencies: None,
-        initial_tag: None,
-        key_hints: Default::default(),
-        complete_scan: false,
-        chosen_kit_layout: None,
+        }, Vec::new())
     };
     app.install_loaded_source(source(vec![entry("levels/v1.2/bitmaps/rock")]));
     let found = |app: &Baboon, identity: &str| {
@@ -1099,22 +1090,13 @@ fn compat_campaign_identities() {
     let mut app = Baboon::for_test();
     let mounted = |entries: Vec<TagEntry>| LoadedSourceData {
         label: "ce".to_owned(),
-        source: TagSource::LooseFolder {
+        entries: entries.into(),
+        complete_scan: false,
+        ..LoadedSourceData::for_test(TagSource::LooseFolder {
             root: PathBuf::from("/ce"),
             game: None,
             definitions_root: PathBuf::new(),
-        },
-        names: TagNameIndex::default(),
-        game: None,
-        entries: entries.into(),
-        tree: TagTree::default(),
-        group_tree: TagTree::default(),
-        all_entries: Vec::new().into(),
-        reverse_dependencies: None,
-        initial_tag: None,
-        key_hints: Default::default(),
-        complete_scan: false,
-        chosen_kit_layout: None,
+        }, Vec::new())
     };
     let rock = container("levels/v1.2/bitmaps/rock", b"bitm", "bitmap");
     app.install_loaded_source(mounted(vec![rock.clone()]));
@@ -1143,20 +1125,10 @@ fn an_overlay_that_cannot_be_placed_is_not_retried_every_frame() {
     let mut app = Baboon::for_test();
     app.install_loaded_source(LoadedSourceData {
         label: "test".to_owned(),
-        source: TagSource::SingleFile {
-            path: PathBuf::from("a.model"),
-        },
-        names: TagNameIndex::default(),
-        game: None,
-        entries: Vec::new().into(),
-        tree: TagTree::default(),
-        group_tree: TagTree::default(),
-        all_entries: Vec::new().into(),
-        reverse_dependencies: None,
-        initial_tag: None,
-        key_hints: Default::default(),
         complete_scan: false,
-        chosen_kit_layout: None,
+        ..LoadedSourceData::for_test(TagSource::SingleFile {
+            path: PathBuf::from("a.model"),
+        }, Vec::new())
     });
     let mut project = ActiveCampaignProject::fresh(PathBuf::from("recovery.baboon"), 0.0);
     project.pending_new_overlays.push(CampaignProjectOverlay {
@@ -1238,25 +1210,19 @@ impl CeKit {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
+            names: TagNameIndex::load_game(&locate_definitions_root(), GameId::CampaignEvolved)
+                .unwrap(),
+            game: Some(GameId::CampaignEvolved),
+            entries: entries.clone().into(),
+            all_entries: entries.clone().into(),
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::IoStoreContainerSet {
                 root: self.root.clone(),
                 containers: Vec::new(),
                 index: Default::default(),
                 packages: Default::default(),
                 shipped: Default::default(),
-            },
-            names: TagNameIndex::load_game(&locate_definitions_root(), GameId::CampaignEvolved)
-                .unwrap(),
-            game: Some(GameId::CampaignEvolved),
-            entries: entries.clone().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: entries.clone().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         });
         for entry in entries.iter().rev() {
             let tag = TagFile::new(definition("haloce_evolved", GROUP)).unwrap();
@@ -2686,24 +2652,19 @@ fn a_restored_copy_is_wrapped_in_its_source_or_not_at_all() {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "copy origin".to_owned(),
-            source: TagSource::IoStoreContainerSet {
-                root: PathBuf::from("C:/copy-origin/Paks"),
-                containers: Vec::new(),
-                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
-                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
-                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
             names: TagNameIndex::load_game(&definitions, GameId::CampaignEvolved).unwrap(),
             game: Some(GameId::CampaignEvolved),
             tree: crate::core::source::build_tree(&entries),
             group_tree: crate::core::source::build_group_tree(&entries),
             entries: entries.into(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(TagSource::IoStoreContainerSet {
+                root: PathBuf::from("C:/copy-origin/Paks"),
+                containers: Vec::new(),
+                index: Arc::new(crate::core::source::ContainerTagIndex::default()),
+                packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
+                shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
+            }, Vec::new())
         });
         app
     };

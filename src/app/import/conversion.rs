@@ -664,6 +664,14 @@ pub(in crate::app) fn run_folder_conversion_job(
     let mut failed = report.files.len();
     let mut processed = 0;
     let mut claimed_outputs = HashSet::<String>::new();
+    let run = RunCtx {
+        job,
+        definitions_root: &definitions_root,
+        target_tags_root: &target_tags_root,
+        kit_roots: &kit_roots,
+        destination_counts: &destination_counts,
+        wants_outside_report,
+    };
     while let Some(entry) = queue.pop_front() {
         if job.cancel.load(Ordering::Relaxed) {
             report.cancelled = true;
@@ -689,168 +697,14 @@ pub(in crate::app) fn run_folder_conversion_job(
             landed,
         );
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut output = destination?;
-            let key = normalize_conversion_path(&output)
-                .to_string_lossy()
-                .to_ascii_lowercase();
-            if destination_counts.get(&key).copied().unwrap_or(0) > 1 {
-                return Err(format!(
-                    "Multiple source tags map to the same destination: {}",
-                    output.display()
-                ));
-            }
-            let source_tag = read_entry(&job.source, &entry)
-                .map_err(|error| format!("Could not read source tag: {error:#}"))?;
-            if wants_outside_report {
-                collect_tag_dependency_refs(source_tag.root(), &mut discovered);
-            }
-            let mut draft = match convert_tag_outcome(
-                &source_tag,
-                &job.source_game,
-                &job.target_game,
-                &definitions_root,
-                &kit_roots,
+            convert_one(
+                &run,
                 &mut templates,
-            ) {
-                ConversionOutcome::Clean(draft) => *draft,
-                // Converts, but gives up audited data. Nothing is written until
-                // somebody has seen what goes and said to go ahead.
-                ConversionOutcome::Lossy { draft, .. } if !job.accept_loss => {
-                    return Ok(FileOutcome::HeldBack(
-                        draft.report.fail_closed_losses.clone(),
-                    ));
-                }
-                ConversionOutcome::Lossy { draft, .. } => *draft,
-                ConversionOutcome::Failed(error) => return Err(error),
-            };
-            // The planned name was a prediction; this is what the tag turned out
-            // to be. The two agree unless the direct pair was refused and the
-            // route renamed the class further than the direct pair would have, and
-            // a file whose extension disagrees with its own group header is one
-            // the destination's tools will not open.
-            output.set_extension(&draft.target_extension);
-            let dependency_schema =
-                crate::core::bundled::dependency_schema_path(&definitions_root, &job.target_game);
-            let companion_outputs = prepare_companion_outputs(
-                &mut draft,
-                &output,
-                &target_tags_root,
-                &dependency_schema,
-            )?;
-            let all_outputs = std::iter::once(&output)
-                .chain(companion_outputs.iter())
-                .collect::<Vec<_>>();
-            let mut local_outputs = HashSet::new();
-            for path in &all_outputs {
-                let key = normalize_conversion_path(path)
-                    .to_string_lossy()
-                    .to_ascii_lowercase();
-                if !local_outputs.insert(key.clone()) || claimed_outputs.contains(&key) {
-                    return Err(format!(
-                        "Multiple generated tags map to the same destination: {}",
-                        path.display()
-                    ));
-                }
-            }
-            claimed_outputs.extend(local_outputs);
-            // Asked before anything is written, and about every file the tag
-            // would land as: a companion left behind while its tag is replaced
-            // is a pair that no longer agrees.
-            if !job.replace.allows(&entry.key)
-                && let Some(existing) = all_outputs.iter().find(|path| path.exists())
-            {
-                return Ok(FileOutcome::Kept((*existing).clone()));
-            }
-            let overwritten = all_outputs.iter().any(|path| path.exists());
-            let native_layout_template = draft.native_layout_template.clone();
-            let route = draft.route.clone();
-            let left_behind = left_behind(&draft.report);
-            let conversion_details = draft
-                .report
-                .issues
-                .iter()
-                .map(|issue| {
-                    let kind = match issue.kind {
-                        ConversionIssueKind::Unsupported => "unsupported",
-                        ConversionIssueKind::Truncated => "truncated",
-                        ConversionIssueKind::DroppedReference => "dropped reference",
-                        ConversionIssueKind::Warning => "warning",
-                    };
-                    format!("{kind}: {} — {}", issue.path, issue.message)
-                })
-                .collect::<Vec<_>>();
-            for path in &all_outputs {
-                if let Some(parent) = path.parent() {
-                    fs::create_dir_all(parent).map_err(|error| {
-                        format!("Could not create {}: {error}", parent.display())
-                    })?;
-                }
-            }
-            // The main tag is serialised before any companion is written, so
-            // the usual failure -- a tag that will not serialise -- leaves
-            // nothing behind. If a companion or the main tag still fails to
-            // land, the companions written are put back as they were: on its
-            // own each is half of a pair, and one that replaced the kit's own
-            // would leave that pair disagreeing.
-            draft
-                .tag
-                .write_to_bytes()
-                .map_err(|error| format!("Could not save {}: {error}", output.display()))?;
-            let mut companions = CompanionWrites::default();
-            for (companion, path) in draft.companion_tags.iter().zip(&companion_outputs) {
-                let written = companions.write(path, || {
-                    companion
-                        .tag
-                        .write_atomic(path)
-                        .map_err(|error| format!("Could not save {}: {error}", path.display()))
-                });
-                if let Err(error) = written {
-                    companions.roll_back();
-                    return Err(error);
-                }
-            }
-            if let Err(error) = draft.tag.write_atomic(&output) {
-                companions.roll_back();
-                return Err(format!("Could not save {}: {error}", output.display()));
-            }
-            let status = if native_layout_template.is_some() {
-                FolderConversionFileStatus::NativeLayout
-            } else {
-                FolderConversionFileStatus::GeneratedLayout
-            };
-            let mut detail = if let Some(template) = native_layout_template {
-                format!("Started from kit tag: {}", template.display())
-            } else {
-                "Built from the target profile's own definitions".to_owned()
-            };
-            if !route.is_empty() {
-                // Named per file, not once per run: a folder can hold a mix, and
-                // "some of these took a detour" is not an answer.
-                let _ = write!(detail, " | routed via {}", route.join(" -> "));
-            }
-            if !conversion_details.is_empty() {
-                detail.push_str(" | ");
-                detail.push_str(&conversion_details.join("; "));
-            }
-            if !companion_outputs.is_empty() {
-                detail.push_str(" | generated companions: ");
-                detail.push_str(
-                    &companion_outputs
-                        .iter()
-                        .map(|path| path.display().to_string())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                );
-            }
-            Ok(FileOutcome::Written(FolderConversionFileResult {
-                source: source_label.clone(),
-                output: Some(output),
-                status,
-                overwritten,
-                detail,
-                left_behind,
-                route,
-            }))
+                &mut claimed_outputs,
+                &entry,
+                destination,
+                &mut discovered,
+            )
         }))
         .unwrap_or_else(|payload| {
             let detail = payload
@@ -984,6 +838,197 @@ pub(in crate::app) fn run_folder_conversion_job(
         report.unresolved_references.len(),
     )));
     Ok(report)
+}
+
+/// What every tag of one folder conversion run reads, for [`convert_one`].
+struct RunCtx<'a> {
+    job: &'a FolderConversionJob,
+    definitions_root: &'a Path,
+    target_tags_root: &'a Path,
+    /// The job's kits, with the destination's templates root as the target
+    /// game's.
+    kit_roots: &'a HashMap<String, PathBuf>,
+    /// How many tags of the run land on each destination (lower-cased): more
+    /// than one is a collision.
+    destination_counts: &'a HashMap<String, usize>,
+    /// Whether a tag's references are gathered for the outside-references
+    /// report (a cache run).
+    wants_outside_report: bool,
+}
+
+/// Convert one tag of a folder run to `destination` and write it, with its
+/// companions. The tags it references are added to `discovered` whether or
+/// not it converts; every file it lands as is claimed in `claimed_outputs`.
+fn convert_one(
+    run: &RunCtx<'_>,
+    templates: &mut NativeTemplateCache,
+    claimed_outputs: &mut HashSet<String>,
+    entry: &TagEntry,
+    destination: Result<PathBuf, String>,
+    discovered: &mut Vec<DependencyRef>,
+) -> Result<FileOutcome, String> {
+    let mut output = destination?;
+    let key = normalize_conversion_path(&output)
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    if run.destination_counts.get(&key).copied().unwrap_or(0) > 1 {
+        return Err(format!(
+            "Multiple source tags map to the same destination: {}",
+            output.display()
+        ));
+    }
+    let source_tag = read_entry(&run.job.source, entry)
+        .map_err(|error| format!("Could not read source tag: {error:#}"))?;
+    if run.wants_outside_report {
+        collect_tag_dependency_refs(source_tag.root(), discovered);
+    }
+    let mut draft = match convert_tag_outcome(
+        &source_tag,
+        &run.job.source_game,
+        &run.job.target_game,
+        run.definitions_root,
+        run.kit_roots,
+        templates,
+    ) {
+        ConversionOutcome::Clean(draft) => *draft,
+        // Converts, but gives up audited data. Nothing is written until
+        // somebody has seen what goes and said to go ahead.
+        ConversionOutcome::Lossy { draft, .. } if !run.job.accept_loss => {
+            return Ok(FileOutcome::HeldBack(
+                draft.report.fail_closed_losses.clone(),
+            ));
+        }
+        ConversionOutcome::Lossy { draft, .. } => *draft,
+        ConversionOutcome::Failed(error) => return Err(error),
+    };
+    // The planned name was a prediction; this is what the tag turned out
+    // to be. The two agree unless the direct pair was refused and the
+    // route renamed the class further than the direct pair would have, and
+    // a file whose extension disagrees with its own group header is one
+    // the destination's tools will not open.
+    output.set_extension(&draft.target_extension);
+    let dependency_schema =
+        crate::core::bundled::dependency_schema_path(run.definitions_root, &run.job.target_game);
+    let companion_outputs = prepare_companion_outputs(
+        &mut draft,
+        &output,
+        run.target_tags_root,
+        &dependency_schema,
+    )?;
+    let all_outputs = std::iter::once(&output)
+        .chain(companion_outputs.iter())
+        .collect::<Vec<_>>();
+    let mut local_outputs = HashSet::new();
+    for path in &all_outputs {
+        let key = normalize_conversion_path(path)
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        if !local_outputs.insert(key.clone()) || claimed_outputs.contains(&key) {
+            return Err(format!(
+                "Multiple generated tags map to the same destination: {}",
+                path.display()
+            ));
+        }
+    }
+    claimed_outputs.extend(local_outputs);
+    // Asked before anything is written, and about every file the tag
+    // would land as: a companion left behind while its tag is replaced
+    // is a pair that no longer agrees.
+    if !run.job.replace.allows(&entry.key)
+        && let Some(existing) = all_outputs.iter().find(|path| path.exists())
+    {
+        return Ok(FileOutcome::Kept((*existing).clone()));
+    }
+    let overwritten = all_outputs.iter().any(|path| path.exists());
+    let native_layout_template = draft.native_layout_template.clone();
+    let route = draft.route.clone();
+    let left_behind = left_behind(&draft.report);
+    let conversion_details = draft
+        .report
+        .issues
+        .iter()
+        .map(|issue| {
+            let kind = match issue.kind {
+                ConversionIssueKind::Unsupported => "unsupported",
+                ConversionIssueKind::Truncated => "truncated",
+                ConversionIssueKind::DroppedReference => "dropped reference",
+                ConversionIssueKind::Warning => "warning",
+            };
+            format!("{kind}: {} — {}", issue.path, issue.message)
+        })
+        .collect::<Vec<_>>();
+    for path in &all_outputs {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| {
+                format!("Could not create {}: {error}", parent.display())
+            })?;
+        }
+    }
+    // The main tag is serialised before any companion is written, so
+    // the usual failure -- a tag that will not serialise -- leaves
+    // nothing behind. If a companion or the main tag still fails to
+    // land, the companions written are put back as they were: on its
+    // own each is half of a pair, and one that replaced the kit's own
+    // would leave that pair disagreeing.
+    draft
+        .tag
+        .write_to_bytes()
+        .map_err(|error| format!("Could not save {}: {error}", output.display()))?;
+    let mut companions = CompanionWrites::default();
+    for (companion, path) in draft.companion_tags.iter().zip(&companion_outputs) {
+        let written = companions.write(path, || {
+            companion
+                .tag
+                .write_atomic(path)
+                .map_err(|error| format!("Could not save {}: {error}", path.display()))
+        });
+        if let Err(error) = written {
+            companions.roll_back();
+            return Err(error);
+        }
+    }
+    if let Err(error) = draft.tag.write_atomic(&output) {
+        companions.roll_back();
+        return Err(format!("Could not save {}: {error}", output.display()));
+    }
+    let status = if native_layout_template.is_some() {
+        FolderConversionFileStatus::NativeLayout
+    } else {
+        FolderConversionFileStatus::GeneratedLayout
+    };
+    let mut detail = if let Some(template) = native_layout_template {
+        format!("Started from kit tag: {}", template.display())
+    } else {
+        "Built from the target profile's own definitions".to_owned()
+    };
+    if !route.is_empty() {
+        // Named per file, not once per run: a folder can hold a mix, and
+        // "some of these took a detour" is not an answer.
+        let _ = write!(detail, " | routed via {}", route.join(" -> "));
+    }
+    if !conversion_details.is_empty() {
+        detail.push_str(" | ");
+        detail.push_str(&conversion_details.join("; "));
+    }
+    if !companion_outputs.is_empty() {
+        detail.push_str(" | generated companions: ");
+        detail.push_str(
+            &companion_outputs
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+    Ok(FileOutcome::Written(FolderConversionFileResult {
+        source: entry.display_path.clone(),
+        output: Some(output),
+        status,
+        overwritten,
+        detail,
+        left_behind,
+        route,
+    }))
 }
 
 /// What the walk for tags outside a converted folder reads: the source's

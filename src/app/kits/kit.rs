@@ -1116,22 +1116,12 @@ mod tests {
         loaded.requested_path = Some(kit_root.clone());
         loaded.source = Some(LoadedSourceData {
             label: "H3EK".to_owned(),
-            source: TagSource::LooseFolder {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: tags.clone(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         });
         assert!(super::requested_path_matches(&loaded, &tags));
         assert!(super::requested_path_matches(&loaded, &kit_root));
@@ -1149,18 +1139,8 @@ mod tests {
         // Single files, so loading starts no folder scan or watch.
         let source = |label: &str| LoadedSourceData {
             label: label.to_owned(),
-            source: TagSource::SingleFile { path: PathBuf::from(format!("{label}.model")) },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(TagSource::SingleFile { path: PathBuf::from(format!("{label}.model")) }, Vec::new())
         };
         let kit = app.model.active_kit_id();
         let mut seen = std::collections::HashSet::new();

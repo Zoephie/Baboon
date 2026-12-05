@@ -508,6 +508,7 @@ fn source_panel(
         {
             kit.game.as_str().clone_into(&mut dialog.source_game);
             dialog.source_game_note = format!("From {}", kit.name);
+            dialog.source_game_origin = SourceGameOrigin::Kit;
             dialog.copy = CopyImport::default();
         }
     } else {
@@ -524,11 +525,12 @@ fn source_panel(
         choices.extend(import_sources_for(&dialog.target_game).iter().map(|game| (*game).to_owned()));
         let mut chosen = dialog.source_game.clone();
         let game = dialog.source_game.clone();
-        let note = if dialog.facts_are_current() { dialog.source_game_note.clone() } else { String::new() };
-        game_box(ui, "port_tags_source_game", &game, &short_note(&note), !known && !busy, &choices, &mut chosen);
+        let origin = if dialog.facts_are_current() { dialog.source_game_origin } else { SourceGameOrigin::Unknown };
+        game_box(ui, "port_tags_source_game", &game, short_note(origin), !known && !busy, &choices, &mut chosen);
         if chosen != dialog.source_game {
             dialog.source_game = chosen;
             "Chosen by hand".clone_into(&mut dialog.source_game_note);
+            dialog.source_game_origin = SourceGameOrigin::ByHand;
             dialog.source_game_by_hand = true;
             dialog.copy = CopyImport::default();
         }
@@ -665,15 +667,12 @@ fn source_panel(
 }
 
 /// The note beside a known game: "from its kit", not the whole sentence.
-fn short_note(note: &str) -> String {
-    if note.starts_with("From ") || note.contains("kit") {
-        "from its kit".to_owned()
-    } else if note == "Chosen by hand" || note.is_empty() {
-        String::new()
-    } else if note.starts_with("Couldn't tell") {
-        "couldn't tell, so assumed".to_owned()
-    } else {
-        "from its tags".to_owned()
+fn short_note(origin: SourceGameOrigin) -> &'static str {
+    match origin {
+        SourceGameOrigin::Kit => "from its kit",
+        SourceGameOrigin::Tags => "from its tags",
+        SourceGameOrigin::Assumed => "couldn't tell, so assumed",
+        SourceGameOrigin::Unknown | SourceGameOrigin::ByHand => "",
     }
 }
 

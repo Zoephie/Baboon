@@ -8,7 +8,6 @@ impl Dialog for OverwriteConfirm {
     fn show(&mut self, cx: &Ctx, _: &AppReads) -> bool {
         let ctx = cx.egui;
         let (kit, key) = (self.kit, self.key.clone());
-        let mut open = true;
         let mut do_overwrite = false;
         let mut do_export = false;
         let mut cancel = false;
@@ -19,16 +18,13 @@ impl Dialog for OverwriteConfirm {
             .model
             .resolve_kit(kit)
             .and_then(|index| cx.model.container_label_for_tag(index, &key));
-        egui::Window::new("Overwrite game files?")
-            .id(egui::Id::unique("overwrite_confirm"))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(window_width(ctx, 520.0))
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .title_bar(false)
-            .show(ctx, |ui| {
-                crate::app::search::draw_icon_window_header(ui, "Overwrite game files?", ButtonIcon::Warning, &mut open);
-                ui.add_space(8.0);
+        let open = crate::app::ui_kit::window_header::confirm_window(
+            ctx,
+            "Overwrite game files?",
+            "overwrite_confirm",
+            520.0,
+            ButtonIcon::Warning,
+            |ui| {
                 ui.label(
                     RichText::new(match target.as_ref() {
                         Some((label, true)) => format!(
@@ -80,7 +76,8 @@ impl Dialog for OverwriteConfirm {
                         cancel = true;
                     }
                 });
-            });
+            },
+        );
         if do_overwrite {
             cx.send(ModsCommand::Overwrite {
                 kit,

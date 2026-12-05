@@ -87,7 +87,7 @@ pub(in crate::app) fn draw_sound_mini_player(cx: &Ctx<'_>, audio: &AudioState) {
             .and_then(|source| source.entry_for_key(&owner.key))
             .or_else(|| kit.active_favorite_entries.iter().find(|entry| entry.key == owner.key))
     });
-    let title = entry.map_or_else(|| playback.label.clone(), crate::app::browser::tag_tab_label);
+    let title = entry.map_or_else(|| playback.label.to_string(), crate::app::browser::tag_tab_label);
     let group_tag = entry.map(|entry| entry.group_tag);
     // The folder it is in, which the name alone may not tell apart.
     let folder = entry

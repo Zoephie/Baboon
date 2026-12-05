@@ -14,16 +14,12 @@ pub(super) fn draw_script_doc_tab(ui: &mut Ui, docs: &mut ScriptDocsUiState) {
         crate::app::ui_kit::ValueComboBox::from_id_salt("script_docs_game")
             .selected_text(
                 script_doc_games()
-                    .find(|game| game.as_str() == docs.game)
+                    .find(|game| *game == docs.game)
                     .map_or("Unknown game", GameFacts::display_name),
             )
             .show_ui(ui, |ui| {
                 for game in script_doc_games() {
-                    ui.selectable_value(
-                        &mut docs.game,
-                        game.as_str().to_owned(),
-                        game.display_name(),
-                    );
+                    ui.selectable_value(&mut docs.game, game, game.display_name());
                 }
             });
         ui.separator();
@@ -197,7 +193,10 @@ pub(super) fn draw_script_doc_detail(ui: &mut Ui, detail: &ScriptDocDetail) {
             ui.label(RichText::new("Examples").color(foundation_blue()).strong());
             if examples.is_empty() {
                 ui.label(
-                    RichText::new("No matching usage was found in the supplied HSC examples. Use the documented signature above as syntax.")
+                    RichText::new(
+                        "No matching usage was found in the supplied HSC examples. Use the \
+                         documented signature above as syntax.",
+                    )
                         .color(subtle_dark()),
                 );
             } else {

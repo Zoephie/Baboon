@@ -508,6 +508,23 @@ pub(super) struct Planner<'a> {
     pub(super) writes_string_ids: bool,
 }
 
+impl Planner<'_> {
+    /// [`append_patch`] into this plan, against its memory and the prior poke.
+    fn patch(&mut self, address: u64, expected: &[u8], edited: &[u8], path: &str) -> Result<(), String> {
+        append_patch(self.memory, &mut self.patches, self.prior, address, expected, edited, path)
+    }
+
+    /// [`append_string_id_patch`] into this plan, against its memory and the
+    /// prior poke.
+    fn patch_string_id(
+        &mut self,
+        string_ids: &RuntimeStringIdIndex,
+        change: StringIdChange<'_>,
+    ) -> Result<(), String> {
+        append_string_id_patch(self.memory, &mut self.patches, self.prior, string_ids, change)
+    }
+}
+
 /// A populated shipped reference: where it lives and what it names.
 pub(super) struct SurveyedReference {
     pub(super) field_address: u64,
@@ -608,10 +625,7 @@ impl Planner<'_> {
                     if before != after {
                         self.writes_string_ids = true;
                         let string_ids = self.string_ids.get()?;
-                        append_string_id_patch(
-                            self.memory,
-                            &mut self.patches,
-                            self.prior,
+                        self.patch_string_id(
                             &string_ids,
                             StringIdChange { address: field_address, before: &before, after: &after, path: &path },
                         )?;
@@ -630,10 +644,7 @@ impl Planner<'_> {
                             })
                     }) {
                         self.writes_string_ids = true;
-                        append_patch(
-                            self.memory,
-                            &mut self.patches,
-                            self.prior,
+                        self.patch(
                             field_address,
                             original,
                             original,
@@ -668,10 +679,7 @@ impl Planner<'_> {
                     {
                         return Err(format!("unverified field representation at {path}"));
                     }
-                    append_patch(
-                        self.memory,
-                        &mut self.patches,
-                        self.prior,
+                    self.patch(
                         field_address,
                         before,
                         after,
@@ -841,10 +849,7 @@ impl Planner<'_> {
                 "live data descriptor layout is not uniquely verified at {path}"
             ));
         }
-        append_patch(
-            self.memory,
-            &mut self.patches,
-            self.prior,
+        self.patch(
             candidates[0],
             before,
             after,
@@ -935,10 +940,7 @@ impl Planner<'_> {
             return Ok(());
         }
         let expected = self.reference_handle(before.as_ref(), path)?;
-        append_patch(
-            self.memory,
-            &mut self.patches,
-            self.prior,
+        self.patch(
             index_address,
             &expected.to_le_bytes(),
             &edited.to_le_bytes(),
@@ -1034,10 +1036,7 @@ impl Planner<'_> {
         }
         for fill in &fills {
             let index_address = checked_add(fill.field_address, TAG_REFERENCE_INDEX_OFFSET)?;
-            append_patch(
-                self.memory,
-                &mut self.patches,
-                self.prior,
+            self.patch(
                 index_address,
                 &NULL_TAG_INDEX.to_le_bytes(),
                 &fill.handle.to_le_bytes(),

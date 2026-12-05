@@ -159,6 +159,9 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
 }
 
 /// Move, Duplicate and Save As: choosing a destination.
+///
+/// [`RenameTagState::show`] sends every Rename that edits only the leaf to
+/// [`show_rename`], so a Rename here is always a Move (`whole_path_editable`).
 fn show_name_operation(this: &mut RenameTagState, cx: &Ctx) -> bool {
     let ctx = cx.egui;
     let mut open = true;
@@ -169,11 +172,8 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx) -> bool {
         let hover = apply_hover(state);
         let title = match state.operation {
             TagNameOperation::Duplicate => "Duplicate Tag",
-            TagNameOperation::Rename if state.whole_path_editable && state.is_new_container => {
-                "Move New Tag"
-            }
-            TagNameOperation::Rename if state.whole_path_editable => "Move Tag",
-            TagNameOperation::Rename if state.is_new_container => "Rename New Tag",
+            TagNameOperation::Rename if state.is_new_container => "Move New Tag",
+            TagNameOperation::Rename => "Move Tag",
             TagNameOperation::SaveAsOverlay if state.is_new_container => "Copy New Tag",
             TagNameOperation::SaveAsOverlay if state.is_container => "Save Tag As (New Copy)",
             _ => "Rename Tag",
@@ -181,8 +181,7 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx) -> bool {
         let icon = match state.operation {
             TagNameOperation::Duplicate => ButtonIcon::Duplicate,
             TagNameOperation::SaveAsOverlay => ButtonIcon::Copy,
-            TagNameOperation::Rename if state.whole_path_editable => ButtonIcon::Move,
-            TagNameOperation::Rename => ButtonIcon::Rename,
+            TagNameOperation::Rename => ButtonIcon::Move,
         };
         egui::Window::new(title)
             .constrain_to(window_work_area(ctx))
@@ -201,123 +200,34 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx) -> bool {
                         .monospace(),
                 );
                 ui.add_space(6.0);
-                if state.operation == TagNameOperation::Duplicate {
-                    ui.label(
-                        RichText::new("Destination leaf (parent and extension are fixed)")
-                            .color(subtle_dark())
-                            .small(),
-                    );
-                    ui.horizontal(|ui| {
-                        let parent = if state.fixed_parent.is_empty() {
-                            format!("(root){}", tag_path::SEPARATOR)
-                        } else {
-                            format!("{}{}", state.fixed_parent, tag_path::SEPARATOR)
-                        };
-                        ui.label(RichText::new(parent).color(subtle_dark()).monospace());
-                        let response = ui.add(
-                            crate::app::ui_kit::singleline_text_edit(&mut state.new_path_input)
-                                .id(egui::Id::unique("duplicate_tag_name"))
-                                .desired_width(330.0)
-                                .font(egui::TextStyle::Monospace),
-                        );
-                        if state.focus_input {
-                            response.request_focus();
-                            if let Some(mut text_state) =
-                                egui::TextEdit::load_state(ctx, response.id)
-                            {
-                                text_state.cursor.set_char_range(Some(
-                                    egui::text::CCursorRange::two(
-                                        egui::text::CCursor::new(0),
-                                        egui::text::CCursor::new(
-                                            state.new_path_input.chars().count(),
-                                        ),
-                                    ),
-                                ));
-                                text_state.store(ctx, response.id);
-                            }
-                            state.focus_input = false;
-                        }
-                        ui.label(
-                            RichText::new(format!(".{}", state.extension)).color(subtle_dark()),
-                        );
-                    });
+                destination_input(ui, cx, state);
+                // When the whole path is editable it keeps no parent from
+                // the old one — what is typed IS the destination.
+                let preview_parent = if state.operation == TagNameOperation::Duplicate {
+                    state.fixed_parent.as_str()
+                } else if state.whole_path_editable {
+                    ""
                 } else {
-                    ui.label(
-                        RichText::new(if state.whole_path_editable {
-                            "New path (folders allowed; extension is fixed)"
-                        } else {
-                            "New name (extension is fixed)"
-                        })
-                        .color(subtle_dark())
-                        .small(),
-                    );
-                    ui.horizontal(|ui| {
-                        // A whole path lists the kit's folders as it is
-                        // typed; a name alone has none to list.
-                        let completion = state
-                            .whole_path_editable
-                            .then(|| folder_completion(cx.model, state.kit))
-                            .flatten();
-                        let before = state.new_path_input.clone();
-                        add_completing(
-                            ui,
-                            crate::app::ui_kit::singleline_text_edit(&mut state.new_path_input)
-                                .desired_width(430.0)
-                                .font(egui::TextStyle::Monospace),
-                            egui::Id::unique("rename_tag_path"),
-                            completion.as_ref(),
-                            &before,
-                        );
-                        ui.label(
-                            RichText::new(format!(".{}", state.extension)).color(subtle_dark()),
-                        );
-                    });
-                }
-                let name_error = if state.operation == TagNameOperation::Rename
-                    && !state.whole_path_editable
-                    && !state.new_path_input.trim().is_empty()
-                {
-                    duplicate::validate_leaf_characters(
-                        &state.new_path_input,
-                        "Tag names",
-                        "Enter a name",
-                    )
-                    .err()
-                } else {
-                    None
+                    tag_path::parent(&state.old_display).unwrap_or("")
                 };
-                if let Some(error) = &name_error {
-                    ui.colored_label(ui.visuals().error_fg_color, error);
-                }
-                if state.operation != TagNameOperation::Rename || state.whole_path_editable {
-                    // When the whole path is editable it keeps no parent from
-                    // the old one — what is typed IS the destination.
-                    let preview_parent = if state.operation == TagNameOperation::Duplicate {
-                        state.fixed_parent.as_str()
-                    } else if state.whole_path_editable {
-                        ""
-                    } else {
-                        tag_path::parent(&state.old_display).unwrap_or("")
-                    };
-                    let preview_name = state.new_path_input.trim();
-                    let preview = if preview_name.is_empty() {
-                        "(enter a new name)".to_owned()
-                    } else {
-                        tag_path::join(
-                            preview_parent,
-                            &format!("{preview_name}.{}", state.extension),
-                        )
-                    };
-                    ui.add_space(3.0);
-                    ui.label(RichText::new("Preview").color(subtle_dark()).small());
-                    ui.label(
-                        RichText::new(preview)
-                            .color(text_dark())
-                            .monospace()
-                            .small(),
-                    );
-                    ui.add_space(8.0);
-                }
+                let preview_name = state.new_path_input.trim();
+                let preview = if preview_name.is_empty() {
+                    "(enter a new name)".to_owned()
+                } else {
+                    tag_path::join(
+                        preview_parent,
+                        &format!("{preview_name}.{}", state.extension),
+                    )
+                };
+                ui.add_space(3.0);
+                ui.label(RichText::new("Preview").color(subtle_dark()).small());
+                ui.label(
+                    RichText::new(preview)
+                        .color(text_dark())
+                        .monospace()
+                        .small(),
+                );
+                ui.add_space(8.0);
                 if state.operation == TagNameOperation::Duplicate {
                     ui.label(
                         RichText::new(
@@ -445,10 +355,9 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx) -> bool {
                             match state.operation {
                                 TagNameOperation::Duplicate => "Duplicate",
                                 TagNameOperation::SaveAsOverlay => "Save As",
-                                TagNameOperation::Rename if state.whole_path_editable => "Move",
-                                TagNameOperation::Rename => "Rename",
+                                TagNameOperation::Rename => "Move",
                             },
-                            !state.new_path_input.trim().is_empty() && name_error.is_none(),
+                            !state.new_path_input.trim().is_empty(),
                         )
                         .on_hover_text(hover)
                         .clicked()
@@ -464,6 +373,84 @@ fn show_name_operation(this: &mut RenameTagState, cx: &Ctx) -> bool {
         cx.send(TagOpsCommand::Rename);
     }
     open && !cancel
+}
+
+/// The destination field: a leaf beside a fixed parent for Duplicate, a whole
+/// path (with folder completion) or a name for the others.
+fn destination_input(ui: &mut Ui, cx: &Ctx, state: &mut RenameTagState) {
+    let ctx = cx.egui;
+    if state.operation == TagNameOperation::Duplicate {
+        ui.label(
+            RichText::new("Destination leaf (parent and extension are fixed)")
+                .color(subtle_dark())
+                .small(),
+        );
+        ui.horizontal(|ui| {
+            let parent = if state.fixed_parent.is_empty() {
+                format!("(root){}", tag_path::SEPARATOR)
+            } else {
+                format!("{}{}", state.fixed_parent, tag_path::SEPARATOR)
+            };
+            ui.label(RichText::new(parent).color(subtle_dark()).monospace());
+            let response = ui.add(
+                crate::app::ui_kit::singleline_text_edit(&mut state.new_path_input)
+                    .id(egui::Id::unique("duplicate_tag_name"))
+                    .desired_width(330.0)
+                    .font(egui::TextStyle::Monospace),
+            );
+            if state.focus_input {
+                response.request_focus();
+                if let Some(mut text_state) =
+                    egui::TextEdit::load_state(ctx, response.id)
+                {
+                    text_state.cursor.set_char_range(Some(
+                        egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(
+                                state.new_path_input.chars().count(),
+                            ),
+                        ),
+                    ));
+                    text_state.store(ctx, response.id);
+                }
+                state.focus_input = false;
+            }
+            ui.label(
+                RichText::new(format!(".{}", state.extension)).color(subtle_dark()),
+            );
+        });
+    } else {
+        ui.label(
+            RichText::new(if state.whole_path_editable {
+                "New path (folders allowed; extension is fixed)"
+            } else {
+                "New name (extension is fixed)"
+            })
+            .color(subtle_dark())
+            .small(),
+        );
+        ui.horizontal(|ui| {
+            // A whole path lists the kit's folders as it is
+            // typed; a name alone has none to list.
+            let completion = state
+                .whole_path_editable
+                .then(|| folder_completion(cx.model, state.kit))
+                .flatten();
+            let before = state.new_path_input.clone();
+            add_completing(
+                ui,
+                crate::app::ui_kit::singleline_text_edit(&mut state.new_path_input)
+                    .desired_width(430.0)
+                    .font(egui::TextStyle::Monospace),
+                egui::Id::unique("rename_tag_path"),
+                completion.as_ref(),
+                &before,
+            );
+            ui.label(
+                RichText::new(format!(".{}", state.extension)).color(subtle_dark()),
+            );
+        });
+    }
 }
 
 #[cfg(test)]

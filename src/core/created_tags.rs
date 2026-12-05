@@ -9,7 +9,8 @@
 //! files, so a game update or a reinstall never launders a shipped tag into a
 //! deletable one.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -17,7 +18,7 @@ use serde::{Deserialize, Serialize};
 const LEDGER_FILE: &str = "campaign_duplicates.json";
 const LEDGER_VERSION: u32 = 1;
 /// Suffix of the immutable backup Baboon leaves beside a container it writes to.
-/// The `duplicate` module allocates its slots from this same constant, so the
+/// [`next_free_backup_slot`] allocates its slots from this same constant, so the
 /// scan here finds exactly what that writes.
 pub(crate) const DUPLICATE_BACKUP_SUFFIX: &str = ".baboon-duplicate-backup";
 /// `-==--==--==--==-`, the IoStore TOC magic.
@@ -386,7 +387,7 @@ fn original_entry_count_in(utoc: &Path, listing: &[(String, PathBuf)]) -> Option
     let mut live: Option<Option<Vec<u8>>> = None;
     let mut lowest = None;
     for (name, path) in listing {
-        if !name.starts_with(&prefix) || name.ends_with(".manifest.json") {
+        if !name.starts_with(&prefix) || name.ends_with(DUPLICATE_BACKUP_MANIFEST_TAIL) {
             continue;
         }
         let Some(count) = toc_entry_count(path) else {
@@ -535,6 +536,156 @@ pub(crate) fn record_renamed_shipped_tag(utoc: &Path, ubulk_path: &str) -> Resul
 /// Hash a package path to the identity the runtime uses for it.
 pub(crate) fn package_id_for(package_path: &str) -> u64 {
     blam_tags::iostore::package::ue_types::FPackageId::from_name(package_path).0
+}
+
+const DUPLICATE_BACKUP_MANIFEST_TAIL: &str = ".manifest.json";
+#[cfg(test)]
+const DUPLICATE_BACKUP_MANIFEST_SUFFIX: &str = ".baboon-duplicate-backup.manifest.json";
+const DUPLICATE_BACKUP_VERSION: u32 = 1;
+/// How many immutable backups may pile up beside one container before Baboon
+/// stops writing to it. Enough for ordinary editing; low enough that a runaway
+/// loop cannot quietly fill a drive with copies of a shipped TOC.
+const MAX_BACKUP_SLOTS: u32 = 32;
+
+#[derive(Serialize)]
+struct DuplicateBackupManifest {
+    version: u32,
+    original_utoc_filename: String,
+    original_ucas_length: u64,
+}
+
+pub(crate) fn write_create_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut created = false;
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|error| format!("Could not create {}: {error}", path.display()))?;
+        created = true;
+        file.write_all(bytes)
+            .map_err(|error| format!("Could not write {}: {error}", path.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("Could not sync {}: {error}", path.display()))?;
+        Ok(())
+    })();
+    if result.is_err() && created {
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
+fn backup_sibling_path(utoc: &Path, suffix: &str) -> Result<PathBuf, String> {
+    let parent = utoc.parent().ok_or("Target UTOC has no parent directory")?;
+    let filename = utoc
+        .file_name()
+        .ok_or("Target UTOC has no filename")?
+        .to_string_lossy();
+    Ok(parent.join(format!("{filename}{suffix}")))
+}
+
+pub(crate) fn reset_readonly_and_remove(path: &Path) {
+    if let Ok(mut permissions) = fs::metadata(path).map(|metadata| metadata.permissions()) {
+        // Windows refuses to delete a read-only file. The file goes on the next line,
+        // so the wider Unix permissions this also grants never outlive it.
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        let _ = fs::set_permissions(path, permissions);
+    }
+    let _ = fs::remove_file(path);
+}
+
+/// The first backup slot beside `utoc` that is free.
+///
+/// Backups are immutable once written — an earlier one is the only record of a
+/// state the container can still be walked back to, so it is never overwritten.
+/// A container can be written to more than once (duplicate, delete, duplicate
+/// again), so each write takes the next free slot rather than failing because
+/// the first is taken.
+fn next_free_backup_slot(utoc: &Path) -> Result<(PathBuf, PathBuf), String> {
+    for attempt in 0..MAX_BACKUP_SLOTS {
+        let ordinal = match attempt {
+            0 => String::new(),
+            _ => format!("-{attempt}"),
+        };
+        let backup = backup_sibling_path(utoc, &format!("{DUPLICATE_BACKUP_SUFFIX}{ordinal}"))?;
+        let manifest = backup_sibling_path(
+            utoc,
+            &format!("{DUPLICATE_BACKUP_SUFFIX}{ordinal}{DUPLICATE_BACKUP_MANIFEST_TAIL}"),
+        )?;
+        if !backup.exists() && !manifest.exists() {
+            return Ok((backup, manifest));
+        }
+    }
+    Err(format!(
+        "{MAX_BACKUP_SLOTS} backups already exist beside {}; move or delete some before writing \
+         to this container again",
+        utoc.display()
+    ))
+}
+
+/// Create the immutable sibling backup immediately before in-place mutation.
+/// Existing backups are never removed or overwritten.
+pub(crate) fn create_duplicate_backup(utoc: &Path) -> Result<DuplicateBackupPaths, String> {
+    let original_utoc = fs::read(utoc)
+        .map_err(|error| format!("Could not read original UTOC {}: {error}", utoc.display()))?;
+    let ucas = utoc.with_extension("ucas");
+    let original_ucas_length = fs::metadata(&ucas)
+        .map_err(|error| {
+            format!(
+                "Could not inspect original UCAS {}: {error}",
+                ucas.display()
+            )
+        })?
+        .len();
+    let original_utoc_filename = utoc
+        .file_name()
+        .ok_or("Target UTOC has no filename")?
+        .to_string_lossy()
+        .into_owned();
+    let manifest = serde_json::to_vec(&DuplicateBackupManifest {
+        version: DUPLICATE_BACKUP_VERSION,
+        original_utoc_filename,
+        original_ucas_length,
+    })
+    .map_err(|error| format!("Could not encode duplicate backup manifest: {error}"))?;
+    let (backup, manifest_path) = next_free_backup_slot(utoc)?;
+    let mut created = Vec::new();
+    let result = (|| {
+        write_create_new(&backup, &original_utoc)?;
+        created.push(backup.clone());
+        write_create_new(&manifest_path, &manifest)?;
+        created.push(manifest_path.clone());
+        for path in [&backup, &manifest_path] {
+            let mut permissions = fs::metadata(path)
+                .map_err(|error| format!("Could not inspect backup {}: {error}", path.display()))?
+                .permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(path, permissions).map_err(|error| {
+                format!(
+                    "Could not make backup read-only {}: {error}",
+                    path.display()
+                )
+            })?;
+        }
+        Ok(DuplicateBackupPaths {
+            utoc: backup.clone(),
+            manifest: manifest_path.clone(),
+        })
+    })();
+    if result.is_err() {
+        for path in created.into_iter().rev() {
+            reset_readonly_and_remove(&path);
+        }
+    }
+    result
+}
+
+/// Paths of the immutable pre-mutation backup kept beside the target UTOC.
+#[derive(Clone, Debug)]
+pub(crate) struct DuplicateBackupPaths {
+    pub(crate) utoc: PathBuf,
+    pub(crate) manifest: PathBuf,
 }
 
 #[cfg(test)]
@@ -1000,5 +1151,76 @@ mod tests {
         assert!(empty.save_to(&damaged).is_err());
         assert_eq!(std::fs::read(&damaged).unwrap(), truncated);
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn duplicate_backup_is_exact_manifested_and_read_only() {
+        let root = crate::core::test_kits::unique_temp_path("duplicate-backup");
+        fs::create_dir_all(&root).unwrap();
+        let utoc = root.join("pakchunk7-WinGDK.utoc");
+        let ucas = root.join("pakchunk7-WinGDK.ucas");
+        let original = b"exact toc bytes\0\x01".to_vec();
+        fs::write(&utoc, &original).unwrap();
+        fs::write(&ucas, vec![4u8; 37]).unwrap();
+        let backup = create_duplicate_backup(&utoc).unwrap();
+        assert_eq!(fs::read(&backup.utoc).unwrap(), original);
+        assert_eq!(
+            backup.manifest.file_name().unwrap().to_string_lossy(),
+            "pakchunk7-WinGDK.utoc.baboon-duplicate-backup.manifest.json"
+        );
+        assert!(fs::metadata(&backup.utoc).unwrap().permissions().readonly());
+        assert!(
+            fs::metadata(&backup.manifest)
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(&backup.manifest).unwrap()).unwrap();
+        assert_eq!(manifest["version"], DUPLICATE_BACKUP_VERSION);
+        assert_eq!(manifest["original_ucas_length"], 37);
+
+        // A container can legitimately be written to more than once — duplicate,
+        // delete, duplicate again — so a second backup takes the next slot
+        // instead of failing, and never disturbs the first.
+        fs::write(&utoc, b"second generation").unwrap();
+        let second = create_duplicate_backup(&utoc).unwrap();
+        assert_ne!(second.utoc, backup.utoc);
+        assert_eq!(fs::read(&backup.utoc).unwrap(), original);
+        assert_eq!(fs::read(&second.utoc).unwrap(), b"second generation");
+        reset_readonly_and_remove(&second.manifest);
+        reset_readonly_and_remove(&second.utoc);
+        reset_readonly_and_remove(&backup.manifest);
+        reset_readonly_and_remove(&backup.utoc);
+        let _ = fs::remove_file(utoc);
+        let _ = fs::remove_file(ucas);
+        let _ = fs::remove_dir(&root);
+    }
+
+    #[test]
+    fn duplicate_backup_never_writes_over_an_occupied_slot() {
+        // A backup is the only record of a state the container can still be
+        // walked back to, so an occupied slot is stepped over, never reused —
+        // even when what occupies it is not something Baboon wrote.
+        let root = crate::core::test_kits::unique_temp_path("duplicate-backup-occupied-slot");
+        fs::create_dir_all(&root).unwrap();
+        let utoc = root.join("pakchunk8-WinGDK.utoc");
+        let ucas = root.join("pakchunk8-WinGDK.ucas");
+        fs::write(&utoc, b"original toc").unwrap();
+        fs::write(&ucas, b"ucas").unwrap();
+        let manifest = backup_sibling_path(&utoc, DUPLICATE_BACKUP_MANIFEST_SUFFIX).unwrap();
+        fs::write(&manifest, b"keep").unwrap();
+
+        let backup = create_duplicate_backup(&utoc).unwrap();
+        assert_ne!(backup.manifest, manifest);
+        assert_eq!(fs::read(&manifest).unwrap(), b"keep");
+        assert_eq!(fs::read(&backup.utoc).unwrap(), b"original toc");
+
+        reset_readonly_and_remove(&backup.manifest);
+        reset_readonly_and_remove(&backup.utoc);
+        let _ = fs::remove_file(manifest);
+        let _ = fs::remove_file(utoc);
+        let _ = fs::remove_file(ucas);
+        let _ = fs::remove_dir(&root);
     }
 }
