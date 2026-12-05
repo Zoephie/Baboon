@@ -171,7 +171,9 @@ impl Dx9Game for H2Game {
                         time: frame.time,
                         onset,
                     };
-                    for quad in at.quads(volume, draw) {
+                    let quads = &mut h2.scratch.volume_quads;
+                    at.quads(volume, draw, quads);
+                    for quad in quads.iter() {
                         draw_sprite_quad(gl, flares, camera, quad.corners, quad.color);
                     }
                 }
@@ -188,7 +190,9 @@ impl Dx9Game for H2Game {
                     };
                     gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
                     gen3_set_blend(gl, Gen3Blend::PreMultiplied);
-                    for quad in at.quads(arc, values, bones, view, frame.time) {
+                    let scratch = &mut h2.scratch.liquid;
+                    at.quads(arc, values, bones, view, frame.time, scratch);
+                    for quad in &scratch.quads {
                         draw_sprite_quad(gl, flares, camera, quad.corners, quad.color);
                     }
                 }
@@ -199,18 +203,23 @@ impl Dx9Game for H2Game {
                 .contrails
                 .iter()
                 .zip(&h2.textures.contrails);
-            for (index, (at, texture)) in contrails.enumerate() {
+            let quads = &mut h2.scratch.contrail_quads;
+            for (index, (at, textures)) in contrails.enumerate() {
                 if !frame.shown.is(paths::H2_CONTRAILS, index) {
                     continue;
                 }
-                let Some(texture) = texture else {
+                let image = h2.contrails.image(index, at);
+                let Some(texture) = textures.get(image).copied().flatten() else {
                     continue;
                 };
-                gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                 gen3_set_blend(gl, at.blend());
                 let colors = frame.change_colors_of_object(at.object);
-                for quad in h2.contrails.quads(index, at, view, &colors) {
-                    draw_sprite_quad(gl, flares, camera, quad.corners, quad.color);
+                h2.contrails.quads(index, at, view, &colors, quads);
+                // The sprite program takes one colour a quad: each corner's,
+                // as the vertex builder writes them, meet at their mean.
+                for quad in quads.iter() {
+                    draw_sprite_quad(gl, flares, camera, quad.corners, quad.mean_color());
                 }
             }
         }
@@ -258,11 +267,12 @@ impl Dx9Game for H2Game {
                     time: frame.time,
                     onset,
                 };
-                let sprites = at.sprites(draw, occlusion);
+                let sprites = &mut h2.scratch.flare_sprites;
+                at.sprites(draw, occlusion, sprites);
                 let Some(textures) = h2.textures.flares.get(index) else {
                     continue;
                 };
-                draw_flare_sprites(gl, flares, camera, view, &sprites, textures);
+                draw_flare_sprites(gl, flares, camera, view, sprites, textures);
             }
         }
     }

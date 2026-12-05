@@ -1,13 +1,12 @@
 //! Placing Halo 2's flares and lights on an object's markers, and the function values that scale them.
 
-use crate::app::model_preview::common::marker::markers_named;
-use crate::app::model_preview::common::attached::attachment_refs;
+use super::super::attachments::{LENS_FLARE_MARKERS, LIGHT_MARKERS, h2_attachments, h2_markers};
 use super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::flares::{H2Flare, H2FlareAt, H2FlareEffect, read_h2_flare};
 use super::light::{H2GelLight, H2Light, H2PointLight, ReadLight, read_h2_light};
 use super::{
     FunctionValues, H2EffectLight, H2EffectPart, MarkerFrame, elements, for_each_attached_part,
-    function_slot_of, object_input, part_markers, tag_function_at,
+    object_input, part_markers, tag_function_at,
 };
 use blam_tags::{TagFile, TagFunction, TagStruct};
 use std::sync::Arc;
@@ -147,8 +146,9 @@ fn place_h2_light(
     });
 }
 
-/// `render_submit_object_attachments`' `lens_flare`s, at every marker of their
-/// names, and `light_submit_lens_flares`' lights, which take the first. Then
+/// `render_submit_object_attachments`' `lens_flare`s, at up to eight markers
+/// of their names, and `light_submit_lens_flares`' lights, which take the
+/// first; no name is the object's origin (`h2_markers`). Then
 /// the lights its effects' events make, `effect_generate_part`'s only light,
 /// and their `lens_flare` parts, which `sub_515280` submits at every marker
 /// of their location: scale 1, tinted by the effect's color (its object's
@@ -163,23 +163,22 @@ pub(in crate::app::model_preview) fn read_h2_flares(
     let mut found = H2LightsFound::default();
     let lens_group = u32::from_be_bytes(*b"lens");
     let light_group = u32::from_be_bytes(*b"ligh");
-    for (group, path, attachment) in attachment_refs(object) {
-        let name = attachment.read_string_id("marker").unwrap_or_default();
-        let scale_by = attachment
-            .read_string_id("primary scale")
-            .unwrap_or_default();
-        let change_color = function_slot_of(attachment, "change color");
-        let mut named = markers_named(markers, &name);
+    for attachment in h2_attachments(object) {
+        let (group, path) = (attachment.group, attachment.path);
+        let (scale_by, change_color) = (attachment.scale_by, attachment.change_color);
         if group == light_group {
-            let Some(marker) = named.next() else {
+            let Some(marker) = h2_markers(markers, &attachment.marker, LIGHT_MARKERS)
+                .into_iter()
+                .next()
+            else {
                 continue;
             };
-            let (place, node) = frame(marker);
+            let (place, node) = frame(&marker);
             let at = H2LightPlace {
                 place,
                 node,
                 marker_scale: marker.scale,
-                only_under: marker.only_under.clone(),
+                only_under: marker.only_under,
                 scale_by,
                 change_color,
                 effect: None,
@@ -196,15 +195,15 @@ pub(in crate::app::model_preview) fn read_h2_flares(
         if flare.flags.only_first_person {
             continue;
         }
-        for marker in named {
-            let (place, node) = frame(marker);
+        for marker in h2_markers(markers, &attachment.marker, LENS_FLARE_MARKERS) {
+            let (place, node) = frame(&marker);
             found.flares.push(H2FlareAt {
                 object: owner,
                 node,
                 position: place.position,
                 forward: place.axes[0],
                 marker_scale: marker.scale,
-                only_under: marker.only_under.clone(),
+                only_under: marker.only_under,
                 scale_by: scale_by.clone(),
                 change_color,
                 light: None,

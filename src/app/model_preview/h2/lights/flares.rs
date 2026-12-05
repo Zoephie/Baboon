@@ -3,7 +3,7 @@
 use super::super::super::TagReader;
 use super::light::H2Light;
 use super::place::{attachment_value, scale_function};
-use crate::app::model_preview::common::flares::occlusion_inner_scale;
+use crate::app::model_preview::common::flares::{CoronaRotation, occlusion_inner_scale};
 use super::{
     FlareSprite, FunctionValues, H2EffectLight, H2EffectPart, Image, OcclusionOffset, ViewFrame,
     cross, dot, elements, has_flag, has_flag_in_any, lcg_step, lerp, posed_on,
@@ -57,7 +57,7 @@ pub(crate) struct H2Flare {
     /// The share of the outer patch a second test takes, if there is one.
     pub(super) inner_scale: Option<f32>,
     pub(super) corona_scale: [f32; 2],
-    pub(super) rotation_function: i128,
+    pub(super) rotation_function: CoronaRotation,
     pub(super) rotation_scale: f32,
     pub(super) reflections: Vec<H2Reflection>,
     pub(super) brightness: Option<Arc<TagFunction>>,
@@ -183,7 +183,7 @@ pub(super) fn read_h2_flare(reader: &TagReader, path: &str) -> Option<H2Flare> {
         occlusion_offset: OcclusionOffset::read(root, OcclusionOffset::None),
         inner_scale: occlusion_inner_scale(root),
         corona_scale: [unset_as_one(corona.i), unset_as_one(corona.j)],
-        rotation_function: root.read_int_any("rotation function").unwrap_or(0),
+        rotation_function: CoronaRotation::read(root),
         rotation_scale: root.read_real("rotation function scale").unwrap_or(0.0),
         reflections,
         brightness: scale_function(root, "brightness"),
@@ -206,8 +206,8 @@ fn from_view(view: &ViewFrame, point: [f32; 3]) -> [f32; 3] {
 /// `sub_92D350`: a corona's turn for how the marker sits against the view, in
 /// units of `atan2 * scale / pi`. The game's third view axis points back at the
 /// viewer's side as `-forward`, as Halo CE's does.
-fn corona_rotation(
-    function: i128,
+pub(super) fn corona_rotation(
+    function: CoronaRotation,
     scale: f32,
     to_light: [f32; 3],
     forward: [f32; 3],
@@ -216,14 +216,14 @@ fn corona_rotation(
     let turned = cross(cross(forward, view.right), forward);
     let back = view.forward.map(|axis| -axis);
     let (across, along) = match function {
-        1 => (dot(turned, view.forward), dot(forward, view.forward)),
-        2 => {
+        CoronaRotation::RotationA => (dot(turned, view.forward), dot(forward, view.forward)),
+        CoronaRotation::RotationB => {
             let behind = forward.map(|axis| -axis);
             (dot(behind, view.right), dot(behind, back))
         }
-        3 => (dot(to_light, turned), dot(to_light, forward)),
-        4 => (dot(to_light, view.right), dot(to_light, back)),
-        _ => return 0.0,
+        CoronaRotation::RotationTranslation => (dot(to_light, turned), dot(to_light, forward)),
+        CoronaRotation::Translation => (dot(to_light, view.right), dot(to_light, back)),
+        CoronaRotation::None => return 0.0,
     };
     if across == 0.0 {
         return 0.0;
@@ -355,8 +355,15 @@ impl H2FlareAt {
     }
 
     /// `lens_flare_draw_callback`. `occlusion` is `rasterizer_occlusion_get_result`
-    /// with the chained test, and of the outer test alone.
-    pub(crate) fn sprites(&self, draw: AttachmentDraw<'_>, occlusion: [f32; 2]) -> Vec<FlareSprite> {
+    /// with the chained test, and of the outer test alone. Into `sprites`,
+    /// cleared first.
+    pub(crate) fn sprites(
+        &self,
+        draw: AttachmentDraw<'_>,
+        occlusion: [f32; 2],
+        sprites: &mut Vec<FlareSprite>,
+    ) {
+        sprites.clear();
         let AttachmentDraw {
             values,
             change_colors,
@@ -371,11 +378,11 @@ impl H2FlareAt {
         let depth = dot(to_light, view.forward);
         // `sub_92DA00` drops it past its far fade.
         if flare.fade[0] != flare.fade[1] && flare.fade[1] <= depth {
-            return Vec::new();
+            return;
         }
         let scaled_by_marker = flare.flags.scale_by_marker;
         let Some(value) = self.value(values, time, onset) else {
-            return Vec::new();
+            return;
         };
         // A marker's scale takes the place of the attachment's, and of its color.
         let interpolation = if scaled_by_marker { 1.0 } else { value };
@@ -387,7 +394,7 @@ impl H2FlareAt {
         let external = match &self.light {
             Some(light) => {
                 let Some(diffuse) = light.diffuse_at(value, time) else {
-                    return Vec::new();
+                    return;
                 };
                 if scaled_by_marker { [1.0; 3] } else { diffuse }
             }
@@ -419,7 +426,7 @@ impl H2FlareAt {
             brightness *= function.evaluate(time, 0.0);
         }
         if brightness <= 0.0 {
-            return Vec::new();
+            return;
         }
         let color = flare.color.as_ref().map_or([1.0; 3], |function| {
             let color = function.evaluate_color(time, 0.0);
@@ -438,7 +445,6 @@ impl H2FlareAt {
         let screen_angle = dot(to_light, view.right).atan2(dot(to_light, view.up));
         let mirror: [f32; 3] =
             std::array::from_fn(|axis| (view.forward[axis] * depth - to_light[axis]) * 2.0);
-        let mut sprites = Vec::new();
         for (index, reflection) in flare.reflections.iter().enumerate() {
             let [low, high] = reflection.brightness;
             let scale = lerp(low, high, interpolation).clamp(0.0, 1.0);
@@ -486,7 +492,6 @@ impl H2FlareAt {
                 depth_tested: reflection.flags.occluded_by_solid_objects,
             });
         }
-        sprites
     }
 }
 

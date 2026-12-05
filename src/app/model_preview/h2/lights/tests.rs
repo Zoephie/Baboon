@@ -1,6 +1,7 @@
 use super::super::super::effects::EffectTimes;
 use super::*;
 use std::sync::Arc;
+use crate::app::model_preview::common::flares::CoronaRotation;
 
 /// What every kind of attachment reads for its `scale by`: full with no
 /// name, the object's value, and with none an idle object's input.
@@ -58,7 +59,20 @@ fn sprites_of(
         time: 0.0,
         onset: 0.0,
     };
-    at.sprites(draw, occlusion)
+    let mut sprites = vec![FlareSprite {
+        center: [9.0; 3],
+        extent: [1.0; 2],
+        rotation: 0.0,
+        color: [1.0; 3],
+        alpha: 1.0,
+        image: 0,
+        highlight: None,
+        tint: None,
+        depth_tested: false,
+    }];
+    // Cleared, not appended to: a slot's list carries the last frame's.
+    at.sprites(draw, occlusion, &mut sprites);
+    sprites
 }
 
 fn reflection(flags: ReflectionFlags) -> H2Reflection {
@@ -94,7 +108,7 @@ fn flare(flags: FlareFlags, reflections: Vec<H2Reflection>) -> H2FlareAt {
             occlusion_offset: OcclusionOffset::None,
             inner_scale: Some(0.5),
             corona_scale: [2.0, 3.0],
-            rotation_function: 0,
+            rotation_function: CoronaRotation::None,
             rotation_scale: 0.0,
             reflections,
             brightness: None,
@@ -480,4 +494,21 @@ fn a_distant_flare_halfway_through_its_cone_draws_at_half_brightness() {
     let half = sprite_alpha([-0.7, 0.51f32.sqrt(), 0.0]);
     assert!(full > 0.0);
     assert!((half / full - 0.5).abs() < 1e-3, "{half} of {full}");
+}
+
+/// WP15-03: a corona turns by the `rotation function` option it names, not
+/// a number: `translation` turns a flare off to the side, `none` never does.
+#[test]
+fn a_corona_turns_by_its_named_rotation_function() {
+    let view = ViewFrame {
+        eye: [0.0; 3],
+        forward: [1.0, 0.0, 0.0],
+        right: [0.0, -1.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+    };
+    let to_light = [5.0, -2.0, 0.0];
+    let forward = [-1.0, 0.0, 0.0];
+    let turn = |function| super::flares::corona_rotation(function, 1.0, to_light, forward, &view);
+    assert_eq!(turn(CoronaRotation::None), 0.0);
+    assert_ne!(turn(CoronaRotation::Translation), 0.0);
 }
