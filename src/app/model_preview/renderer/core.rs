@@ -9,7 +9,7 @@ use super::super::gl::scope::PostScope;
 use super::super::gl::target::ColorTarget;
 use super::super::gl::target::SceneTarget;
 use super::super::gl::texture::{
-    upload_black_cube, upload_black_flat, upload_placeholder_texture, upload_solid_volume,
+    upload_black_cube, upload_black_flat, upload_placeholder_texture, upload_solid,
 };
 use super::super::particles::{CheapGl, ParticleGl};
 use super::super::{
@@ -195,7 +195,7 @@ impl RenderCore {
             let context = gl_context_description(gl, version);
             eprintln!("model preview: {context}");
             // Made in this order so every texture keeps the name it had.
-            let black_array = upload_solid_volume(gl, glow::TEXTURE_2D_ARRAY, [0, 0, 0, 255]);
+            let black_array = upload_solid(gl, glow::TEXTURE_2D_ARRAY, [0, 0, 0, 255]);
             let black_flat = upload_black_flat(gl);
             Ok(Self {
                 gen3_targets: Vec::new(),
@@ -213,8 +213,8 @@ impl RenderCore {
                 cheap_gl: Tried::Untried,
                 sprites_advanced: false,
                 distortion_copy: None,
-                black_volume: upload_solid_volume(gl, glow::TEXTURE_3D, [0, 0, 0, 255]),
-                white_volume: upload_solid_volume(gl, glow::TEXTURE_3D, [255; 4]),
+                black_volume: upload_solid(gl, glow::TEXTURE_3D, [0, 0, 0, 255]),
+                white_volume: upload_solid(gl, glow::TEXTURE_3D, [255; 4]),
                 dx9: Dx9Gl::new(gl),
                 scene: None,
                 spare_scenes: Vec::new(),
