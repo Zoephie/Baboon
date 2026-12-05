@@ -101,6 +101,10 @@ pub(super) fn model_shader_sources(
 /// vertex array. Shared by the model and grid buffers so no attribute is
 /// ever left disabled and reading a stale constant (a disabled array reads
 /// `(0, 0, 0, 1)` — a phantom skinning weight on bone 1).
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(super) unsafe fn bind_preview_vertex_layout(
     gl: &glow::Context,
     program: glow::NativeProgram,
@@ -161,6 +165,10 @@ pub(in crate::app::model_preview) const PRT_WEIGHTS_ATTRIBUTE: u32 = 15;
 
 /// Link a pass with the main program's attribute locations, because the
 /// model's vertex array is bound to those.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn link_pass_program(
     gl: &glow::Context,
     main: glow::NativeProgram,

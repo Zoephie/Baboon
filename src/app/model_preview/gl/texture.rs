@@ -15,6 +15,10 @@ use super::super::common::image::{Image, ImageTexels, Sampler};
 /// there so the unit holds a complete texture. Complete means a non-mipmap
 /// minification filter. GL's default filter expects mipmaps, and with one
 /// level it would leave this texture as incomplete as texture 0.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn upload_placeholder_texture(
     gl: &glow::Context,
 ) -> Option<glow::NativeTexture> {
@@ -23,6 +27,10 @@ pub(in crate::app::model_preview) unsafe fn upload_placeholder_texture(
 
 /// A 1x1 texture of one color, nearest-filtered so it is complete, for a 2D
 /// `target` or a cube map (every face that color).
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn upload_solid(
     gl: &glow::Context,
     target: u32,
@@ -66,6 +74,10 @@ pub(in crate::app::model_preview) unsafe fn upload_solid(
 /// Mipmaps matter here beyond quality: a detail map tiling twenty times across
 /// a model aliases into noise without them, which is exactly where a preview
 /// looks worst.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn upload_image(
     gl: &glow::Context,
     image: &Image,
@@ -88,6 +100,10 @@ pub(in crate::app::model_preview) unsafe fn upload_image(
 }
 
 /// A 1x1 black 2D texture: the bloom a pass reads when none was drawn.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn upload_black_flat(
     gl: &glow::Context,
 ) -> Option<glow::NativeTexture> {
@@ -96,6 +112,10 @@ pub(in crate::app::model_preview) unsafe fn upload_black_flat(
 
 /// A 1x1 black cube, for passes whose cube map is not read: a reflection
 /// that adds nothing.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn upload_black_cube(
     gl: &glow::Context,
 ) -> Option<glow::NativeTexture> {
@@ -104,6 +124,10 @@ pub(in crate::app::model_preview) unsafe fn upload_black_cube(
 
 /// A 1x1x1 texture of one color for `target`, a volume or an array of 2D
 /// layers: a stand-in for a map that is not read.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn upload_solid_volume(
     gl: &glow::Context,
     target: u32,
@@ -137,12 +161,15 @@ pub(in crate::app::model_preview) unsafe fn upload_solid_volume(
 
 /// `d3d11_sampler_state_cache::get`: the border is transparent black, and
 /// anisotropic filters are trilinear with a limit.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn gen3_apply_sampler(
     gl: &glow::Context,
     target: u32,
     sampler: Sampler,
 ) {
-    const TEXTURE_MAX_ANISOTROPY: u32 = 0x84FE;
     let address = |mode| match mode {
         BitmapAddressMode::Clamp => glow::CLAMP_TO_EDGE,
         BitmapAddressMode::Mirror => glow::MIRRORED_REPEAT,
@@ -162,7 +189,7 @@ pub(in crate::app::model_preview) unsafe fn gen3_apply_sampler(
     unsafe {
         gl.tex_parameter_i32(target, glow::TEXTURE_MIN_FILTER, minify as i32);
         gl.tex_parameter_i32(target, glow::TEXTURE_MAG_FILTER, magnify as i32);
-        gl.tex_parameter_f32(target, TEXTURE_MAX_ANISOTROPY, anisotropy);
+        gl.tex_parameter_f32(target, glow::TEXTURE_MAX_ANISOTROPY, anisotropy);
         if target != glow::TEXTURE_CUBE_MAP {
             gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_S, address(sampler.address[0]));
             gl.tex_parameter_i32(target, glow::TEXTURE_WRAP_T, address(sampler.address[1]));
@@ -207,6 +234,10 @@ pub(in crate::app::model_preview) struct SamplerFallbacks {
 
 /// Bind `texture`, or the fallback for `kind`, to the active unit at the
 /// target a sampler of `kind` reads. A line or byte sampler has no fallback.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn bind_sampler(
     gl: &glow::Context,
     kind: crate::core::hlsl::parse::TextureKind,
@@ -233,6 +264,10 @@ pub(in crate::app::model_preview) unsafe fn bind_sampler(
 /// all for a bitmap built without mips (its `max mipmap level` of 1), which
 /// the game samples at its one level however small it draws. `None`
 /// generates a chain, for an image no bitmap stores levels of.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn upload_image_linear(
     gl: &glow::Context,
     image: &Image,

@@ -71,6 +71,10 @@ impl BloomUniforms {
 
 impl H2Bloom {
     /// The bloom's program and vertex array, or why they could not be made.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn new(
         gl: &glow::Context,
         version: &str,
@@ -102,6 +106,10 @@ impl H2Bloom {
     /// Add the glow of `scene`, whose alpha holds the mask, to the framebuffer
     /// bound for it; with `held`, the glow the last frame built, at the same
     /// size (`RenderCore::held_bloom`). Leaves that framebuffer bound.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn apply(
         &mut self,
         gl: &glow::Context,
@@ -224,6 +232,10 @@ fn after_bloom_state(show_backfaces: bool) -> PassState {
 
 /// Halo 2's bloom over `order`, after the wireframe and the sprites: the
 /// bloom layer written to the frame's alpha, and the glow added from it.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn draw_h2_bloom(
     core: &mut RenderCore,
     // Made on first use and kept, a failure too: it is not retried every

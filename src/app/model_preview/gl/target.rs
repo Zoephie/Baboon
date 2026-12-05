@@ -430,6 +430,9 @@ pub(in crate::app::model_preview) struct SceneTarget {
 }
 
 impl SceneTarget {
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn new(
         gl: &glow::Context,
         width: i32,
@@ -471,6 +474,9 @@ impl SceneTarget {
         }
     }
 
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn delete(&self, gl: &glow::Context) {
         unsafe {
             gl.delete_framebuffer(self.framebuffer);
@@ -484,6 +490,10 @@ impl SceneTarget {
 /// first colour attachment holds floats (a snapshot's frame, which must not
 /// clamp), else bytes. The window's own framebuffer is bytes. The read
 /// binding is put back as it was.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn framebuffer_texels(
     gl: &glow::Context,
     framebuffer: Option<glow::NativeFramebuffer>,
@@ -508,6 +518,10 @@ pub(in crate::app::model_preview) unsafe fn framebuffer_texels(
 /// The viewport of the framebuffer being drawn, copied into a texture of its
 /// size and its colour format. A blit, as what is drawn to may be
 /// multisampled.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn copy_frame(
     gl: &glow::Context,
     copy: &mut Option<ColorTarget>,

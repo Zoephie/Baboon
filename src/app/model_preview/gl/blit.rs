@@ -4,6 +4,10 @@ use eframe::glow::{self, HasContext as _};
 
 /// The depth and stencil, `size` of them, from `from` into `to`, which are
 /// left bound for reading and drawing.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn blit_depth(
     gl: &glow::Context,
     from: glow::NativeFramebuffer,
@@ -32,6 +36,10 @@ pub(in crate::app::model_preview) unsafe fn blit_depth(
 
 /// The vertex array a full-screen triangle draws from, which has none: made
 /// into `held` on first use.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn empty_vertex_array(
     gl: &glow::Context,
     held: &mut Option<glow::NativeVertexArray>,

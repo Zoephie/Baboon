@@ -4,7 +4,8 @@
 use super::super::renderer::{FrameCx, GameRender};
 
 /// The shared program's draw alone, for a frame of no game the preview
-/// shades, or one whose game's shading cannot draw.
+/// shades, or one whose game's shading cannot draw. Its steps rely on what
+/// [`GameRender`]'s `# Safety` section asks of a caller.
 #[derive(Default)]
 pub(in crate::app::model_preview) struct PlainRender;
 
