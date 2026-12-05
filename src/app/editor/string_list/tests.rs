@@ -2462,14 +2462,33 @@ fn shift_click_from_an_anchor_in_a_closed_group_extends_the_selection() {
 #[test]
 fn duplicate_and_empty_ids_are_problems() {
     let list = list_of(&[("a", "A"), ("b", "B")]);
-    assert!(id_problem(&list, 1, "a").is_some());
-    assert!(id_problem(&list, 0, "a").is_none());
-    assert!(id_problem(&list, 0, "").is_some());
-    assert!(id_problem(&list, 0, " a").is_some());
+    let ids = IdCounts::of(&list);
+    assert!(id_problem(&list, &ids, 1, "a").is_some());
+    assert!(id_problem(&list, &ids, 0, "a").is_none());
+    assert!(id_problem(&list, &ids, 0, "").is_some());
+    assert!(id_problem(&list, &ids, 0, " a").is_some());
+    // An id no string carries yet is no duplicate.
+    assert!(id_problem(&list, &ids, 0, "c").is_none());
     // The colour's quick answer agrees with the message's.
-    for (index, id) in [(1, "a"), (0, "a"), (0, ""), (0, " a")] {
-        assert_eq!(id_has_problem(&list, index, id), id_problem(&list, index, id).is_some(), "{index} {id:?}");
+    for (index, id) in [(1, "a"), (0, "a"), (0, ""), (0, " a"), (0, "c")] {
+        assert_eq!(id_has_problem(&list, &ids, index, id), id_problem(&list, &ids, index, id).is_some(), "{index} {id:?}");
     }
+}
+
+/// The id counts say how many *other* strings carry an id: a string's own id
+/// is not counted against it, and every duplicate is.
+#[test]
+fn id_counts_count_the_other_strings_with_an_id() {
+    let list = list_of(&[("a", "A"), ("a", "B"), ("a", "C"), ("b", "D")]);
+    let ids = IdCounts::of(&list);
+    assert_eq!(ids.others(&list, 0, "a"), 2);
+    assert_eq!(ids.others(&list, 3, "a"), 3);
+    assert_eq!(ids.others(&list, 3, "b"), 0);
+    assert_eq!(ids.others(&list, 0, "b"), 1);
+    assert_eq!(id_problem(&list, &ids, 0, "a").as_deref(),
+        Some("2 other strings have this id. Importing text into the tag sets one string per id."));
+    assert_eq!(id_problem(&list, &ids, 0, "b").as_deref(),
+        Some("1 other string has this id. Importing text into the tag sets one string per id."));
 }
 
 /// `select_pasted_rows` finds a pane's view by `string_list_view_id`; the
