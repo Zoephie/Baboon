@@ -47,7 +47,9 @@ impl H4Game {
                         old.delete(gl);
                         program
                     }
-                    None => crate::app::model_preview::gl::screen::screen_program(gl, WINDOW_COPY_FRAGMENT)?,
+                    None => crate::app::model_preview::gl::program::Linked::new(
+                        crate::app::model_preview::gl::screen::screen_program(gl, WINDOW_COPY_FRAGMENT)?,
+                    ),
                 };
                 // The program lives beside its target; with no target it is
                 // deleted rather than dropped, so a failing allocation does
@@ -55,7 +57,7 @@ impl H4Game {
                 let Some(target) =
                     ColorTarget::new(gl, size, Texels::RGBA16F, Sampling::LINEAR_CLAMPED)
                 else {
-                    gl.delete_program(program);
+                    gl.delete_program(program.program);
                     return None;
                 };
                 self.pane.hologram_window = Some((program, target));
@@ -66,12 +68,13 @@ impl H4Game {
             gl.disable(glow::BLEND);
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::SCISSOR_TEST);
-            gl.use_program(Some(*program));
+            gl.use_program(Some(program.program));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, Some(held));
-            gl.uniform_1_i32(gl.get_uniform_location(*program, "source").as_ref(), 0);
-            gl.uniform_4_f32_slice(gl.get_uniform_location(*program, "window").as_ref(), &window);
-            gl.uniform_2_f32(gl.get_uniform_location(*program, "size").as_ref(), size[0] as f32, size[1] as f32);
+            // Each looked up once for the program's life (`Linked`).
+            gl.uniform_1_i32(program.location(gl, "source").as_ref(), 0);
+            gl.uniform_4_f32_slice(program.location(gl, "window").as_ref(), &window);
+            gl.uniform_2_f32(program.location(gl, "size").as_ref(), size[0] as f32, size[1] as f32);
             gl.bind_vertex_array(Some(vertices));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));

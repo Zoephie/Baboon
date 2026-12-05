@@ -4,7 +4,7 @@
 //! reflections added through explicit shader 46.
 
 use super::super::super::gen3::state::Gen3State;
-use super::super::render::H4Game;
+use super::super::render::{FlareGeometry, H4Game};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext};
@@ -188,25 +188,37 @@ impl H4Game {
             // patches' program and vertex array are put back below.
             let _ = (!drawn.is_empty()).then(|| state.with_program(core, gl, &pass, |state, this, program| {
                 // `draw_textured_screen_quad`'s corners and texture coordinates.
-                let (vertex_array, buffer) = match self.flare_geometry {
-                    Some(geometry) => geometry,
-                    None => {
-                        let (Ok(vertex_array), Ok(buffer)) =
-                            (gl.create_vertex_array(), gl.create_buffer())
-                        else {
-                            return;
-                        };
-                        self.flare_geometry = Some((vertex_array, buffer));
-                        (vertex_array, buffer)
-                    }
+                if self.flare_geometry.is_none() {
+                    let (Ok(vertex_array), Ok(buffer)) =
+                        (gl.create_vertex_array(), gl.create_buffer())
+                    else {
+                        return;
+                    };
+                    self.flare_geometry = Some(FlareGeometry {
+                        vertex_array,
+                        buffer,
+                        laid_out_for: None,
+                    });
+                }
+                let Some(geometry) = self.flare_geometry.as_mut() else {
+                    return;
                 };
-                gl.bind_vertex_array(Some(vertex_array));
+                let buffer = geometry.buffer;
+                gl.bind_vertex_array(Some(geometry.vertex_array));
                 gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));
-                for (attribute, offset) in [("a_POSITION0", 0), ("a_TEXCOORD0", 8)] {
-                    if let Some(location) = gl.get_attrib_location(program.program, attribute) {
-                        gl.enable_vertex_attrib_array(location);
-                        gl.vertex_attrib_pointer_f32(location, 2, glow::FLOAT, false, 16, offset);
+                // The attributes are the vertex array's own: laid out once
+                // for each pass and program, not every frame.
+                let laid_out = geometry.laid_out_for.as_ref().is_some_and(|(known, linked)| {
+                    std::sync::Arc::ptr_eq(known, &pass) && *linked == program.program
+                });
+                if !laid_out {
+                    for (attribute, offset) in [("a_POSITION0", 0), ("a_TEXCOORD0", 8)] {
+                        if let Some(location) = gl.get_attrib_location(program.program, attribute) {
+                            gl.enable_vertex_attrib_array(location);
+                            gl.vertex_attrib_pointer_f32(location, 2, glow::FLOAT, false, 16, offset);
+                        }
                     }
+                    geometry.laid_out_for = Some((std::sync::Arc::clone(&pass), program.program));
                 }
                 gl.use_program(Some(program.program));
                 // `set_alpha_blend_mode(1)`: added.
