@@ -33,6 +33,7 @@ use navigation::*;
 pub(in crate::app) use navigation::invalidate_browser_navigation;
 
 pub(super) use filter::*;
+pub(in crate::app) use filter::FilterCache;
 pub(super) use folder_table::*;
 pub(super) use entry_kinds::*;
 pub(super) use tree::*;
