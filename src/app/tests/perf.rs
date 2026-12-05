@@ -704,11 +704,7 @@ fn perf_baseline() {
         match result {
             Ok((measured, setup)) => rows.push((scenario.name, measured, setup)),
             Err(panic) => {
-                let message = panic
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-                    .unwrap_or_else(|| "panicked".to_owned());
+                let message = panic_message(&*panic);
                 eprintln!("[perf] {} FAILED: {message}", scenario.name);
                 failures.push(format!("{}: {message}", scenario.name));
             }

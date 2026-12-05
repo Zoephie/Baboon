@@ -153,6 +153,33 @@ impl Harness {
         harness
     }
 
+    /// Draw in the dark theme when `dark`, else the light one, whatever the
+    /// system's is: what a shot taken in both themes sets first.
+    pub(super) fn with_theme(mut self, dark: bool) -> Self {
+        self.app.model.prefs.follow_system_theme = false;
+        self.app.model.prefs.dark_mode = dark;
+        self
+    }
+
+    /// A harness with a loose kit installed and Port Tags opened over it on
+    /// what `seed` stages ([`seed_port_review`], [`seed_port_conversion`]).
+    pub(super) fn port_tags(seed: fn(&mut Harness)) -> Self {
+        let mut h = Self::new();
+        h.frame(Vec::new());
+        loose_kit(&mut h);
+        h.frame(Vec::new());
+        seed(&mut h);
+        h
+    }
+
+    /// Where the window (or other area) with the unique id `id` was last
+    /// laid out; a panic when it is not showing.
+    pub(super) fn window_rect(&self, id: &str) -> egui::Rect {
+        self.ctx
+            .memory(|memory| memory.area_rect(egui::Id::unique(id)))
+            .unwrap_or_else(|| panic!("{id} is not showing"))
+    }
+
     /// Run one whole application frame with `events`, timed.
     pub(super) fn frame(&mut self, events: Vec<egui::Event>) -> FrameSample {
         self.run(events, false).0
@@ -364,6 +391,15 @@ impl Harness {
             .unwrap_or_else(|| panic!("{title:?} is not painted: {:?}", self.painted));
         self.click_at(crate::app::editor::header_chevron_center(rect))
     }
+}
+
+/// What a caught panic said, for a report that runs on past it.
+pub(super) fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_else(|| "panicked".to_owned())
 }
 
 pub(super) fn pointer_at(point: egui::Pos2) -> egui::Event {

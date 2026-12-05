@@ -252,9 +252,7 @@ fn app_shots_of_a_shader_page() {
     let game = std::env::var("BABOON_SHOT_GAME")
         .map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
     let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
-    let mut h = Harness::recording();
-    h.app.model.prefs.follow_system_theme = false;
-    h.app.model.prefs.dark_mode = std::env::var_os("BABOON_SHOT_DARK").is_some();
+    let mut h = Harness::recording().with_theme(std::env::var_os("BABOON_SHOT_DARK").is_some());
     h.frame(Vec::new());
     let entries = install_kit_subtree(&mut h, &root, game, &subtree);
     let key = entry_ending_with(&entries, &tag).key.clone();
@@ -503,9 +501,7 @@ fn app_shots_of_the_model_preview() {
         .map_or(GameId::Halo2, |id| id.parse().expect("a game id"));
     let dark = std::env::var_os("BABOON_SHOT_DARK").is_some();
     let theme = if dark { "dark" } else { "light" };
-    let mut h = Harness::recording();
-    h.app.model.prefs.follow_system_theme = false;
-    h.app.model.prefs.dark_mode = dark;
+    let mut h = Harness::recording().with_theme(dark);
     h.frame(Vec::new());
     let entries = install_kit_subtree(&mut h, &root, game, &subtree);
     let key = open_model_page(&mut h, &entries, &tag);
@@ -651,10 +647,8 @@ fn app_shots_of_the_sound_players() {
     // The whole window, then about half its width for the player's
     // two-row header.
     for (dark, width) in [(false, SCREEN.x), (true, SCREEN.x), (false, 960.0), (true, 960.0)] {
-        let mut h = Harness::recording();
+        let mut h = Harness::recording().with_theme(dark);
         h.screen = egui::vec2(width, SCREEN.y);
-        h.app.model.prefs.follow_system_theme = false;
-        h.app.model.prefs.dark_mode = dark;
         h.frame(Vec::new());
         let entries = install_kit_subtree(&mut h, &root, game, &subtree);
         let key_of = |path: &str| entry_ending_with(&entries, path).key.clone();
@@ -708,9 +702,7 @@ fn app_shots_of_git_review_loading() {
     };
     let dir = std::path::PathBuf::from(dir);
     for dark in [false, true] {
-        let mut h = Harness::recording();
-        h.app.model.prefs.follow_system_theme = false;
-        h.app.model.prefs.dark_mode = dark;
+        let mut h = Harness::recording().with_theme(dark);
         h.frame(Vec::new());
         staged_git_review(&mut h);
         let theme = if dark { "dark" } else { "light" };
@@ -753,9 +745,7 @@ fn app_shots_of_port_tags() {
             "port_tags_close",
             "port_tags_routed",
         ] {
-            let mut h = Harness::recording();
-            h.app.model.prefs.follow_system_theme = false;
-            h.app.model.prefs.dark_mode = dark;
+            let mut h = Harness::recording().with_theme(dark);
             h.frame(Vec::new());
             loose_kit(&mut h);
             h.frame(Vec::new());
@@ -871,10 +861,7 @@ fn app_shots_of_port_tags() {
             }
             if shot == "port_tags_losses_many" {
                 // Drawn taller, as someone reading a long list would.
-                let window = h
-                    .ctx
-                    .memory(|memory| memory.area_rect(egui::Id::unique("port_tags")))
-                    .expect("Port Tags is showing");
+                let window = h.window_rect("port_tags");
                 h.drag(egui::pos2(window.center().x, window.bottom() - 1.0), egui::vec2(0.0, 260.0));
                 h.idle(3);
                 // Open the biped and the weapon, so open and closed
@@ -914,10 +901,8 @@ fn app_shots_of_the_disk_banner() {
     let dir = std::path::PathBuf::from(dir);
     let subtree = tag.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned();
     for (dark, width) in [(false, SCREEN.x), (true, SCREEN.x), (false, 960.0), (true, 960.0)] {
-        let mut h = Harness::recording();
+        let mut h = Harness::recording().with_theme(dark);
         h.screen = egui::vec2(width, SCREEN.y);
-        h.app.model.prefs.follow_system_theme = false;
-        h.app.model.prefs.dark_mode = dark;
         h.frame(Vec::new());
         let entries = install_kit_subtree(&mut h, &root, GameId::Halo2, &subtree);
         let entry = entry_ending_with(&entries, &tag).clone();
@@ -985,9 +970,7 @@ fn app_shots_of_folder_keywords() {
         }
     };
     for dark in [false, true] {
-        let mut h = Harness::recording();
-        h.app.model.prefs.follow_system_theme = false;
-        h.app.model.prefs.dark_mode = dark;
+        let mut h = Harness::recording().with_theme(dark);
         h.frame(Vec::new());
         let entries = install_kit_subtree(&mut h, &root, game, &folder);
         let active = h.app.model.active;
@@ -1077,9 +1060,7 @@ fn app_shots_of_the_themes() {
         ("nightfall", true, "theme_nightfall.png"),
         ("assembly", true, "theme_assembly.png"),
     ] {
-        let mut h = Harness::recording();
-        h.app.model.prefs.follow_system_theme = false;
-        h.app.model.prefs.dark_mode = dark;
+        let mut h = Harness::recording().with_theme(dark);
         if dark {
             h.app.model.prefs.dark_theme = theme.to_owned();
         } else {
@@ -1138,9 +1119,7 @@ fn app_shots_of_the_interface_settings() {
         (BuiltIn::ClassicLight, "settings_classic_light.png"),
         (BuiltIn::Dark, "settings_dark.png"),
     ] {
-        let mut h = Harness::recording();
-        h.app.model.prefs.follow_system_theme = false;
-        h.app.model.prefs.dark_mode = built_in.appearance().is_dark();
+        let mut h = Harness::recording().with_theme(built_in.appearance().is_dark());
         if built_in.appearance().is_dark() {
             h.app.model.prefs.dark_theme = built_in.id().to_owned();
         } else {
@@ -1170,9 +1149,7 @@ fn app_shots_of_the_theme_editor() {
         (BuiltIn::Light, "theme_editor_light.png"),
         (BuiltIn::Dark, "theme_editor_dark.png"),
     ] {
-        let mut h = Harness::recording();
-        h.app.model.prefs.follow_system_theme = false;
-        h.app.model.prefs.dark_mode = built_in.appearance().is_dark();
+        let mut h = Harness::recording().with_theme(built_in.appearance().is_dark());
         for _ in 0..5 {
             h.frame(Vec::new());
         }

@@ -492,14 +492,7 @@ fn refresh_bitmap_shows_the_bitmap_changed_on_disk() {
         return;
     };
     let kit = std::path::PathBuf::from(kit.replace('/', std::path::MAIN_SEPARATOR_STR));
-    let root = std::env::temp_dir().join(format!(
-        "baboon-refresh-bitmap-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = crate::core::test_kits::guarded_temp_dir("refresh-bitmap");
     let folder = root.join("ui").join("refresh");
     std::fs::create_dir_all(&folder).unwrap();
     let tag = folder.join("picture.bitmap");
@@ -567,7 +560,6 @@ fn refresh_bitmap_shows_the_bitmap_changed_on_disk() {
         Some(false),
         "greyed out with unsaved edits",
     );
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Halo 2's brute biped, Game Shaders on and a clip playing, switched to

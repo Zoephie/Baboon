@@ -176,14 +176,6 @@ fn run_case(case: &Case) -> Result<(), String> {
     Ok(())
 }
 
-fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
-    panic
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-        .unwrap_or_else(|| "panicked".to_owned())
-}
-
 /// Run every `SHARDS`th case from `shard`, each on a fresh app, and report
 /// every failure at once.
 fn run_shard(shard: usize) {
