@@ -1749,6 +1749,7 @@ impl Model {
 mod tests {
     use super::*;
     use crate::app::kits::loading::replace_loaded_tree_scope;
+    use crate::app::references::dependencies::tests::entry;
 
     /// A held document whose file was deleted keeps its entry through an
     /// index refresh and is marked missing, as an open tab is.
@@ -2799,5 +2800,46 @@ mod tests {
             "child folders are respelled too"
         );
         assert_open_tag_survives_refresh(&mut app, &root, &key, tag);
+    }
+
+    fn loose_source_with_counts(label: &str, entries: Vec<TagEntry>) -> LoadedSourceData {
+        LoadedSourceData {
+            label: label.to_owned(),
+            game: Some(GameId::Halo3),
+            all_entries: entries.into(),
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
+                root: PathBuf::from("C:/kit/tags"),
+                game: Some(GameId::Halo3),
+                definitions_root: PathBuf::from("C:/kit/definitions"),
+            }, Vec::new())
+        }
+    }
+
+    #[test]
+    fn loose_folder_status_does_not_report_zero_loaded_tags_before_scan() {
+        let source = loose_source_with_counts("H3EK/tags (halo3_mcc)", Vec::new());
+
+        assert_eq!(
+            loaded_source_status(&source),
+            "Browsing tags from H3EK/tags (halo3_mcc)"
+        );
+    }
+
+    #[test]
+    fn loose_folder_status_uses_recursive_index_when_available() {
+        let shader = parse_group_tag("rmsh").unwrap();
+        let source = loose_source_with_counts(
+            "H3EK/tags (halo3_mcc)",
+            vec![
+                entry("objects\\a.shader", shader),
+                entry("objects\\b.shader", shader),
+            ],
+        );
+
+        assert_eq!(
+            loaded_source_status(&source),
+            "Found 2 tag(s) in H3EK/tags (halo3_mcc)"
+        );
     }
 }

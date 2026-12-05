@@ -325,7 +325,6 @@ fn function_paths(index: usize, function: usize) -> FunctionEditPaths {
     let base = format!("{block_path}[{function}]");
     FunctionEditPaths {
         data: FunctionDataStorage::DataField(format!("{base}/function/data")),
-        parameter_type: format!("{base}/type"),
         input_name: format!("{base}/input name"),
         range_name: format!("{base}/range name"),
         time_period: format!("{base}/time period"),
@@ -342,7 +341,7 @@ fn function_view(
     let mut view = FunctionView::from_function(curve);
     view.input_name.clone_from(&function.input_name);
     view.range_name.clone_from(&function.range_name);
-    view.output_index = Some(function_type_index(function.kind));
+    view.output = Some(FunctionOutput::Material(function.kind));
     view.time_period_in_seconds = function.time_period;
     view.with_edit(paths)
 }
@@ -501,7 +500,7 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
     rest.edit = editable.then(|| ShaderRowEdit {
         path: field_path(own.index, "vector"),
         current: transform_vector_text(own.parsed.vector),
-        kind: ShaderRowEditKind::StringId,
+        kind: ShaderRowEditKind::Text,
     });
     [scale_u, rest]
 }

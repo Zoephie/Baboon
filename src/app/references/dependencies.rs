@@ -238,64 +238,14 @@ impl Baboon {
                 processed: 0,
                 total,
             });
-            let worker_count = std::thread::available_parallelism()
-                .map(|count| count.get())
-                .unwrap_or(1)
-                .clamp(1, total.max(1));
-            // Each thread takes the next tag from one shared queue. Fixed
-            // slices of the sorted list left most threads idle while one
-            // ground through `scenarios\`, where the largest tags are.
-            let next = std::sync::atomic::AtomicUsize::new(0);
-            let processed = std::sync::atomic::AtomicUsize::new(0);
-
-            let mut index = ReverseDependencyIndex::default();
-            let mut answered = 0usize;
-            std::thread::scope(|scope| {
-                let mut handles = Vec::new();
-                for _ in 0..worker_count {
-                    let (entries, tag_source, next, processed) = (&entries, &tag_source, &next, &processed);
-                    let progress_tx = tx.clone();
-                    let progress_ctx = ctx.clone();
-                    handles.push(scope.spawn(move || {
-                        // Every tag taken, with its references if they could
-                        // be read.
-                        let mut results = Vec::new();
-                        loop {
-                            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(entry) = entries.get(at) else { break };
-                            results.push((entry.key.clone(), read_entry_dependencies(tag_source, entry).ok()));
-                            let processed_now =
-                                processed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                            if processed_now == total || processed_now % 32 == 0 {
-                                let _ = progress_tx.send(WorkerMessage::ReferenceIndexProgress {
-                                    stamp,
-                                    processed: processed_now,
-                                    total,
-                                });
-                                progress_ctx.request_repaint();
-                            }
-                        }
-                        results
-                    }));
-                }
-
-                // A thread that panicked loses the tags it had taken, and a tag
-                // that could not be read contributes no references. Both are
-                // counted instead of vanishing, so the index is reported (and
-                // not saved) as incomplete: anything referenced only by such a
-                // tag would otherwise show as unreferenced with no warning.
-                for handle in handles {
-                    if let Ok(results) = handle.join() {
-                        for (key, deps) in results {
-                            if let Some(deps) = deps {
-                                answered += 1;
-                                index.set_tag_dependencies(key, deps);
-                            }
-                        }
-                    }
-                }
+            let (index, missing) = build_reverse_dependency_index_parallel(&tag_source, &entries, |processed_now| {
+                let _ = tx.send(WorkerMessage::ReferenceIndexProgress {
+                    stamp,
+                    processed: processed_now,
+                    total,
+                });
+                ctx.request_repaint();
             });
-            let missing = total - answered;
             WorkerMessage::ReverseDependenciesBuilt {
                 stamp,
                 index,
@@ -307,6 +257,69 @@ impl Baboon {
             missing: entry_total,
         });
     }
+}
+
+/// The reference index of `entries` read from `source`, by one thread per
+/// core taking tags from a shared queue, and how many tags gave no answer
+/// (unreadable, or lost with a thread that panicked). `progress` hears the
+/// count done every 32 tags and at the end, from whichever thread got there.
+fn build_reverse_dependency_index_parallel(
+    tag_source: &TagSource,
+    entries: &[TagEntry],
+    progress: impl Fn(usize) + Sync,
+) -> (ReverseDependencyIndex, usize) {
+    let total = entries.len();
+    let worker_count = std::thread::available_parallelism()
+        .map(|count| count.get())
+        .unwrap_or(1)
+        .clamp(1, total.max(1));
+    // Each thread takes the next tag from one shared queue. Fixed
+    // slices of the sorted list left most threads idle while one
+    // ground through `scenarios\`, where the largest tags are.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let processed = std::sync::atomic::AtomicUsize::new(0);
+
+    let mut index = ReverseDependencyIndex::default();
+    let mut answered = 0usize;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..worker_count {
+            let (next, processed, progress) = (&next, &processed, &progress);
+            handles.push(scope.spawn(move || {
+                // Every tag taken, with its references if they could
+                // be read.
+                let mut results = Vec::new();
+                loop {
+                    let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(entry) = entries.get(at) else { break };
+                    results.push((entry.key.clone(), read_entry_dependencies(tag_source, entry).ok()));
+                    let processed_now =
+                        processed.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if processed_now == total || processed_now % 32 == 0 {
+                        progress(processed_now);
+                    }
+                }
+                results
+            }));
+        }
+
+        // A thread that panicked loses the tags it had taken, and a tag
+        // that could not be read contributes no references. Both are
+        // counted instead of vanishing, so the index is reported (and
+        // not saved) as incomplete: anything referenced only by such a
+        // tag would otherwise show as unreferenced with no warning.
+        for handle in handles {
+            if let Ok(results) = handle.join() {
+                for (key, deps) in results {
+                    if let Some(deps) = deps {
+                        answered += 1;
+                        index.set_tag_dependencies(key, deps);
+                    }
+                }
+            }
+        }
+    });
+    (index, total - answered)
 }
 
 /// A tag's bytes from before an edit made in place, for its undo step.
@@ -559,9 +572,7 @@ pub(in crate::app) fn build_dependency_candidate_index(
     let mut index: DependencyCandidateIndex = HashMap::new();
     let mut seen = HashSet::new();
     for entry in entries {
-        let Some(rel_path) = dependency_entry_reference_path(entry, names) else {
-            continue;
-        };
+        let rel_path = dependency_entry_reference_path(entry, names);
         if !seen.insert((entry.group_tag, rel_path.to_ascii_lowercase())) {
             continue;
         }
@@ -682,7 +693,7 @@ pub(in crate::app) fn reference_path_from_rel_file(
     group_tag: u32,
     names: &TagNameIndex,
 ) -> Option<String> {
-    reference_path_without_group_extension(&tag_path::relative_tag_path(rel_file), group_tag, names)
+    Some(reference_path_without_group_extension(&tag_path::relative_tag_path(rel_file), group_tag, names))
 }
 
 impl Model {
@@ -732,35 +743,42 @@ impl Model {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::app) mod tests {
     use crate::core::format::TagNameIndexExt as _;
     use super::*;
-    use crate::app::kits::loading::loaded_source_status;
     use crate::app::tag_ops::new_tag::new_container_package;
     use crate::app::tag_ops::new_tag::new_container_template_for;
     use crate::app::tag_ops::new_tag::normalize_container_tag_rel;
-    use crate::app::tag_ops::refactor::affected_move_rewrite_entries;
-    use crate::app::tag_ops::refactor::build_folder_reference_rewrites;
-    use crate::app::tag_ops::refactor::bytes_contain_any_ascii_case_insensitive;
-    use crate::app::tag_ops::refactor::rewrite_reference_needles;
 
-    fn entry(display_path: &str, group_tag: u32) -> TagEntry {
+    /// The shipped index build counts a tag it could not read as missing
+    /// rather than dropping it, and reports progress once all are done.
+    #[test]
+    fn the_reference_index_build_counts_unreadable_tags_as_missing() {
+        let source = TagSource::LooseFolder {
+            root: PathBuf::from("C:/no-such-kit/tags"),
+            game: None,
+            definitions_root: PathBuf::new(),
+        };
+        let entries = [
+            entry("no_such_folder\\missing.weapon", parse_group_tag("weap").unwrap()),
+            entry("no_such_folder\\missing.biped", parse_group_tag("bipd").unwrap()),
+        ];
+        let last = std::sync::Mutex::new(None);
+        let (index, missing) = build_reverse_dependency_index_parallel(&source, &entries, |done| {
+            *last.lock().unwrap() = Some(done);
+        });
+        assert_eq!(missing, entries.len());
+        assert_eq!(index.len(), 0);
+        assert_eq!(*last.lock().unwrap(), Some(entries.len()), "the last report is the total");
+    }
+
+    pub(in crate::app) fn entry(display_path: &str, group_tag: u32) -> TagEntry {
         TagEntry {
             key: format!("file:{display_path}"),
             display_path: display_path.to_owned(),
             group_tag,
             group_name: None,
             location: TagEntryLocation::LooseFile(tag_path::to_relative(display_path)),
-        }
-    }
-
-    fn abs_entry(root: &Path, display_path: &str, group_tag: u32) -> TagEntry {
-        TagEntry {
-            key: file_entry_key(&root.join(tag_path::to_relative(display_path))),
-            display_path: display_path.to_owned(),
-            group_tag,
-            group_name: None,
-            location: TagEntryLocation::LooseFile(root.join(tag_path::to_relative(display_path))),
         }
     }
 
@@ -777,55 +795,6 @@ mod tests {
         }
     }
 
-    fn loose_source_with_counts(label: &str, entries: Vec<TagEntry>) -> LoadedSourceData {
-        LoadedSourceData {
-            label: label.to_owned(),
-            source: TagSource::LooseFolder {
-                root: PathBuf::from("C:/kit/tags"),
-                game: Some(GameId::Halo3),
-                definitions_root: PathBuf::from("C:/kit/definitions"),
-            },
-            names: TagNameIndex::default(),
-            game: Some(GameId::Halo3),
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: entries.into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
-        }
-    }
-
-    #[test]
-    fn loose_folder_status_does_not_report_zero_loaded_tags_before_scan() {
-        let source = loose_source_with_counts("H3EK/tags (halo3_mcc)", Vec::new());
-
-        assert_eq!(
-            loaded_source_status(&source),
-            "Browsing tags from H3EK/tags (halo3_mcc)"
-        );
-    }
-
-    #[test]
-    fn loose_folder_status_uses_recursive_index_when_available() {
-        let shader = parse_group_tag("rmsh").unwrap();
-        let source = loose_source_with_counts(
-            "H3EK/tags (halo3_mcc)",
-            vec![
-                entry("objects\\a.shader", shader),
-                entry("objects\\b.shader", shader),
-            ],
-        );
-
-        assert_eq!(
-            loaded_source_status(&source),
-            "Found 2 tag(s) in H3EK/tags (halo3_mcc)"
-        );
-    }
-
     #[test]
     fn dependency_entry_reference_path_strips_only_group_extension() {
         let names = TagNameIndex::default();
@@ -833,7 +802,7 @@ mod tests {
         let entry = entry("objects\\weapons\\decal_road_1.bitmap.bitmap", bitmap);
 
         assert_eq!(
-            dependency_entry_reference_path(&entry, &names).unwrap(),
+            dependency_entry_reference_path(&entry, &names),
             "objects\\weapons\\decal_road_1.bitmap"
         );
     }
@@ -1050,123 +1019,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn folder_reference_rewrites_point_moved_tags_at_new_folder() {
-        let names = TagNameIndex::default();
-        let bitmap = parse_group_tag("bitm").unwrap();
-        let root = Path::new("C:/kit/tags");
-        let source = root.join("objects/old");
-        let destination = root.join("objects/new/old");
-        let entries = vec![abs_entry(
-            root,
-            "objects\\old\\decal_road_1.bitmap.bitmap",
-            bitmap,
-        )];
-
-        let rewrites =
-            build_folder_reference_rewrites(root, &source, &destination, &entries, &names);
-
-        assert_eq!(
-            rewrites
-                .get(&(bitmap, "objects\\old\\decal_road_1.bitmap".to_owned()))
-                .cloned(),
-            Some("objects\\new\\old\\decal_road_1.bitmap".to_owned())
-        );
-    }
-
-    #[test]
-    fn rewrite_reference_prefilter_matches_ascii_case_insensitively() {
-        let shader = parse_group_tag("rmsh").unwrap();
-        let mut rewrites = HashMap::new();
-        rewrites.insert(
-            (shader, "objects\\characters\\bugger\\bugger".to_owned()),
-            "zoeph_test\\bugger\\bugger".to_owned(),
-        );
-        let needles = rewrite_reference_needles(&rewrites);
-
-        assert!(bytes_contain_any_ascii_case_insensitive(
-            b"xx OBJECTS\\CHARACTERS\\BUGGER\\BUGGER yy",
-            &needles
-        ));
-        assert!(!bytes_contain_any_ascii_case_insensitive(
-            b"objects\\characters\\dervish\\dervish",
-            &needles
-        ));
-    }
-
-    #[test]
-    fn affected_move_entries_include_moved_tags_and_external_dependents() {
-        let shader = parse_group_tag("rmsh").unwrap();
-        let model = parse_group_tag("hlmt").unwrap();
-        let old_shader = entry("objects\\characters\\jackal\\jackal.shader", shader);
-        let new_shader = entry("zoeph_test\\jackal\\jackal.shader", shader);
-        let outside_model = entry("objects\\characters\\shared\\shared.model", model);
-        let unrelated = entry("objects\\characters\\brute\\brute.model", model);
-        let all_entries = vec![old_shader.clone(), outside_model.clone(), unrelated.clone()];
-        let old_entries = vec![old_shader.clone()];
-        let new_entries = vec![new_shader.clone()];
-        let mut rewrites = HashMap::new();
-        rewrites.insert(
-            (shader, "objects\\characters\\jackal\\jackal".to_owned()),
-            "zoeph_test\\jackal\\jackal".to_owned(),
-        );
-        let mut reverse = ReverseDependencyIndex::default();
-        reverse.set_tag_dependencies(
-            outside_model.key.clone(),
-            vec![DependencyRef {
-                group_tag: shader,
-                rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
-            }],
-        );
-        reverse.set_tag_dependencies(
-            old_shader.key,
-            vec![DependencyRef {
-                group_tag: shader,
-                rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
-            }],
-        );
-        reverse.set_tag_dependencies(unrelated.key.clone(), Vec::new());
-
-        let affected = affected_move_rewrite_entries(
-            &all_entries,
-            &old_entries,
-            &new_entries,
-            &rewrites,
-            Some(&reverse),
-        );
-        let affected_keys = affected
-            .into_iter()
-            .map(|entry| entry.key)
-            .collect::<HashSet<_>>();
-
-        assert_eq!(affected_keys.len(), 2);
-        assert!(affected_keys.contains(&new_shader.key));
-        assert!(affected_keys.contains(&outside_model.key));
-        reverse.clear_tag(&unrelated.key);
-        let uncertain = affected_move_rewrite_entries(&all_entries, &old_entries, &new_entries, &rewrites, Some(&reverse));
-        assert_eq!(uncertain.len(), 3, "a tag with unknown dependencies must still be checked");
-        assert!(uncertain.iter().any(|entry| entry.key == unrelated.key));
-    }
-
     fn loose(root: &Path, all_entries: Vec<TagEntry>) -> LoadedSourceData {
         LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            all_entries: all_entries.into(),
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.to_path_buf(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: all_entries.into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         }
     }
 
@@ -1221,20 +1083,11 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::SingleFile {
-                path: root.join("x"),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
             reverse_dependencies: Some(index),
-            initial_tag: None,
-            key_hints: Default::default(),
             complete_scan: false,
-            chosen_kit_layout: None,
+            ..LoadedSourceData::for_test(TagSource::SingleFile {
+                path: root.join("x"),
+            }, Vec::new())
         });
 
         app.apply_entry_index_refresh(
@@ -1407,7 +1260,7 @@ mod tests {
         // The model reference must land on the entry the browser shows.
         let model = find_entry(&loaded, *b"hlmt", "objects/characters/elite/elite.model").clone();
         let model_ref =
-            dependency_entry_reference_path(&model, &names).expect("model reference path");
+            dependency_entry_reference_path(&model, &names);
         let mut index = ReverseDependencyIndex::default();
         index.set_tag_dependencies(biped.key.clone(), deps);
         assert!(
@@ -1458,7 +1311,7 @@ mod tests {
         // must be among the referrers of its own model.
         let model = find_entry(&loaded, *b"hlmt", "objects/characters/elite/elite.model").clone();
         let model_ref =
-            dependency_entry_reference_path(&model, &names).expect("model reference path");
+            dependency_entry_reference_path(&model, &names);
         let referrers = index.dependents_for(model.group_tag, &model_ref);
         assert!(
             !referrers.is_empty(),
@@ -1468,9 +1321,7 @@ mod tests {
             .full_entry_set()
             .iter()
             .filter(|entry| {
-                dependency_entry_reference_path(entry, &names)
-                    .map(|rel| index.dependents_for(entry.group_tag, &rel).is_empty())
-                    .unwrap_or(false)
+                index.dependents_for(entry.group_tag, &dependency_entry_reference_path(entry, &names)).is_empty()
             })
             .count();
         eprintln!(

@@ -105,7 +105,7 @@ fn references(
     let entry = entries
         .iter()
         .find(|entry| matches!(&entry.location, TagEntryLocation::LooseFile(p) if p == path))?;
-    let reference = dependency_entry_reference_path(entry, names)?;
+    let reference = dependency_entry_reference_path(entry, names);
     Some(
         index
             .dependents_for(entry.group_tag, &reference)
@@ -417,11 +417,10 @@ fn run_batch(
         let mut referrers = HashSet::new();
         if moving {
             for entry in &all_before {
-                if matches!(&entry.location, TagEntryLocation::LooseFile(path) if roots.iter().any(|(source,_)| path.starts_with(source)))
-                    && let Some(path) = dependency_entry_reference_path(entry, names) {
-                        referrers
-                            .extend(index.dependents_for(entry.group_tag, &path).iter().cloned());
-                    }
+                if matches!(&entry.location, TagEntryLocation::LooseFile(path) if roots.iter().any(|(source,_)| path.starts_with(source))) {
+                    let path = dependency_entry_reference_path(entry, names);
+                    referrers.extend(index.dependents_for(entry.group_tag, &path).iter().cloned());
+                }
             }
         }
         // A rename has no review, so there is nothing to watch for changes
@@ -645,12 +644,8 @@ fn run_batch(
             .collect();
         let mut rewrites = HashMap::new();
         for (old, new) in old_entries.iter().zip(&new_entries) {
-            if let (Some(from), Some(to)) = (
-                dependency_entry_reference_path(old, names),
-                dependency_entry_reference_path(new, names),
-            ) {
-                rewrites.insert((old.group_tag, from.to_ascii_lowercase()), to);
-            }
+            let (from, to) = (dependency_entry_reference_path(old, names), dependency_entry_reference_path(new, names));
+            rewrites.insert((old.group_tag, from.to_ascii_lowercase()), to);
         }
         let rewrite_entries = if moving {
             affected_move_rewrite_entries(
@@ -920,7 +915,7 @@ fn moving_reference_needles(
             matches!(&entry.location, TagEntryLocation::LooseFile(path)
                 if roots.iter().any(|(source, _)| path.starts_with(source)))
         })
-        .filter_map(|entry| dependency_entry_reference_path(entry, names))
+        .map(|entry| dependency_entry_reference_path(entry, names))
         .map(|path| path.to_ascii_lowercase().into_bytes())
         .filter(|needle| !needle.is_empty() && seen.insert(needle.clone()))
         .collect()

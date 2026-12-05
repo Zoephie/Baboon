@@ -793,6 +793,15 @@ impl Model {
         self.kits[self.active].source.as_ref()
     }
 
+    /// The active kit's game, if its source says.
+    pub(in crate::app) fn source_game(&self) -> Option<GameId> {
+        self.source().and_then(|source| source.game)
+    }
+
+    pub(in crate::app) fn source_definitions_root(&self) -> Option<&std::path::Path> {
+        self.source().and_then(|source| source.source.definitions_root())
+    }
+
     pub(in crate::app) fn names(&self) -> &TagNameIndex {
         &self.kits[self.active].names
     }

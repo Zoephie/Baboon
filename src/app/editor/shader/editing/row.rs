@@ -556,7 +556,14 @@ fn draw_shader_default_flags(ui: &mut Ui, row: &ShaderGridRow, default_rect: egu
     paint_flag_panel(&defaults, default_rect);
     for (bit, option) in options.iter().enumerate() {
         let id = defaults.make_persistent_id(("shader_default_flag", bit));
-        draw_flag_option(&mut defaults, default_rect, bit, id, FlagOption { label: option, help: None, checked: mask & 1u64.checked_shl(bit as u32).unwrap_or(0) != 0, enabled: false });
+        let checked = mask & 1u64.checked_shl(bit as u32).unwrap_or(0) != 0;
+        draw_flag_option(
+            &mut defaults,
+            default_rect,
+            bit,
+            id,
+            FlagOption { label: option, help: None, checked, enabled: false },
+        );
     }
 }
 

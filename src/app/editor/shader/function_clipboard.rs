@@ -354,7 +354,10 @@ mod tests {
         assert_eq!(written(&paths.input_name), Some("time"));
         assert_eq!(written(&paths.range_name), Some("flicker"));
         assert_eq!(written(&paths.time_period), Some("2.5"));
-        assert_eq!(written(&paths.parameter_type), None, "the row keeps its output");
+        assert!(
+            !ops.pending.iter().any(|edit| edit.path.ends_with("/type")),
+            "the row keeps its output"
+        );
 
         assert_eq!(paste_onto_function(&copied, &view(scalar(1.0), None)).err(), Some("This function is read-only"), "no write paths");
     }

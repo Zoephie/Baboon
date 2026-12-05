@@ -108,10 +108,12 @@ impl Baboon {
                     ctx,
                 ),
                 WorkerMessage::TagCompareGit { request, update } => {
-                    self.handle_tag_compare_git(request, update)
+                    self.handle_tag_compare_git(request, update);
+                    false
                 }
                 WorkerMessage::GitReviewUpdated { kit, request, view } => {
-                    self.handle_git_review_updated(kit, request, view)
+                    self.handle_git_review_updated(kit, request, view);
+                    false
                 }
                 WorkerMessage::ChimpPackageLoaded {
                     stamp,
@@ -121,11 +123,13 @@ impl Baboon {
                 } => self.handle_chimp_package_loaded(stamp, mount, &package, result.map(|loaded| *loaded)),
                 WorkerMessage::TagLoaded { kit, epoch, key, result } => {
                     if self.model.resolve_kit(kit).is_some_and(|index| self.model.kits[index].tag_load_epoch == epoch) {
-                        self.handle_tag_loaded(kit, &key, result.map(|loaded| *loaded))
+                        self.handle_tag_loaded(kit, &key, result.map(|loaded| *loaded));
+                        false
                     } else { true }
                 }
                 WorkerMessage::OpenTagsChecked { kit, checks } => {
-                    self.handle_open_tags_checked(kit, checks, ctx)
+                    self.handle_open_tags_checked(kit, checks, ctx);
+                    false
                 }
                 WorkerMessage::RefJumpOccurrences {
                     kit,
@@ -135,7 +139,8 @@ impl Baboon {
                     result,
                 } => self.handle_ref_jump_occurrences(kit, index, &key, &target, result),
                 WorkerMessage::BitmapReimportFinished { run_id, kit, key, result } => {
-                    self.handle_bitmap_reimport_finished(run_id, kit, &key, result.map(|tag| *tag))
+                    self.handle_bitmap_reimport_finished(run_id, kit, &key, result.map(|tag| *tag));
+                    false
                 }
                 WorkerMessage::BlamImportProgress {
                     stamp,
@@ -182,19 +187,29 @@ impl Baboon {
                     phase,
                     done,
                     total,
-                } => self.handle_chimp_level_progress(kit, job, phase, done, total),
+                } => {
+                    self.handle_chimp_level_progress(kit, job, phase, done, total);
+                    false
+                }
                 WorkerMessage::ContainerDumpProgress { stamp, done, total } => {
-                    self.handle_container_dump_progress(stamp, done, total)
+                    self.handle_container_dump_progress(stamp, done, total);
+                    false
                 }
                 WorkerMessage::ContainerDumpFinished { stamp, result } => {
-                    self.handle_container_dump_finished(stamp, result)
+                    self.handle_container_dump_finished(stamp, result);
+                    false
                 }
-                WorkerMessage::ExportFinished(result) => self.handle_export_finished(result),
+                WorkerMessage::ExportFinished(result) => {
+                    self.handle_export_finished(result);
+                    false
+                }
                 WorkerMessage::ChimpExportFinished { kit, result } => {
-                    self.handle_chimp_export_finished(kit, result)
+                    self.handle_chimp_export_finished(kit, result);
+                    false
                 }
                 WorkerMessage::ChimpLevelExportFinished { job, result } => {
-                    self.handle_chimp_level_export_finished(job, result)
+                    self.handle_chimp_level_export_finished(job, result);
+                    false
                 }
                 WorkerMessage::PokePreflightFinished { kit, key, preflight, result } => {
                     self.handle_poke_preflight(kit, &key, preflight, result);
@@ -345,7 +360,10 @@ impl Baboon {
                     stamp,
                     path,
                     result,
-                } => self.handle_entry_index_saved(stamp, &path, result),
+                } => {
+                    self.handle_entry_index_saved(stamp, &path, result);
+                    false
+                }
             };
         }
     }

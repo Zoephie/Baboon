@@ -128,9 +128,9 @@ pub(super) fn draw_strings_frame(
     // shrink to their rows, with the footer immediately underneath.
     let footer_height = BUTTON_HEIGHT + 12.0;
     let body_height = (ui.available_height() - footer_height - HEADER_HEIGHT - ui.spacing().item_spacing.y * 2.0).max(0.0);
-    let _table_rect = ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
+    ui.scope_builder(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(
         ui.cursor().min, Vec2::new(ui.available_width(), body_height + HEADER_HEIGHT),
-    )), |ui| draw_table(ui, cache, &syntax, editable, edit, view, &mut actions)).inner;
+    )), |ui| draw_table(ui, cache, &syntax, editable, edit, view, &mut actions));
 
     let footer_background = ui.painter().add(egui::Shape::Noop);
     let footer = egui::Frame::NONE
@@ -234,7 +234,7 @@ pub(super) fn draw_strings_frame(
     }) { view.scroll_to = Some(index); }
 }
 
-/// Draw the table; returns the rect it took.
+/// Draw the table.
 pub(super) fn draw_table(
     ui: &mut Ui,
     cache: &ListCache,
@@ -243,10 +243,11 @@ pub(super) fn draw_table(
     edit: &mut FieldEditContext<'_>,
     view: &mut StringListView,
     actions: &mut ToolbarActions,
-) -> egui::Rect {
+) {
     if view.grouped == Some(true) {
-        return egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui|
-            draw_table_contents(ui, cache, syntax, editable, edit, view, actions)).inner;
+        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(8, 0)).show(ui, |ui|
+            draw_table_contents(ui, cache, syntax, editable, edit, view, actions));
+        return;
     }
     draw_table_contents(ui, cache, syntax, editable, edit, view, actions)
 }
@@ -307,7 +308,7 @@ pub(super) fn string_find_marks(
 pub(super) fn draw_table_contents(
     ui: &mut Ui, cache: &ListCache, syntax: &TextSyntax, editable: bool,
     edit: &mut FieldEditContext<'_>, view: &mut StringListView, actions: &mut ToolbarActions,
-) -> egui::Rect {
+) {
     let list = &cache.list;
     let structural = editable && !(list.storage == Storage::HudMessages && edit.hud_message_usage.locked(edit.expert_mode));
     if let Some(index) = view.scroll_to {
@@ -581,7 +582,6 @@ pub(super) fn draw_table_contents(
     if let Some(drop) = out.drop_move.take() {
         apply_drop(drop, list, &layout, edit, view);
     }
-    egui::Rect::from_min_max(top, ui.min_rect().max.max(top))
 }
 
 /// What every row of one frame's strings table draws with.
@@ -738,7 +738,15 @@ pub(super) fn draw_group_header_row(
         view.selected = group.indices.iter().copied().collect();
         view.anchor = group.indices.iter().min().copied();
         // Resolve boundaries against all sections, even during Find filtering.
-        let full = display::layout(list, &(0..list.entries.len()).collect::<Vec<_>>(), display::LayoutOptions { grouped: true, sort: view.sort, descending: view.descending, expanded: &view.expanded, filtered: false, editable });
+        let options = display::LayoutOptions {
+            grouped: true,
+            sort: view.sort,
+            descending: view.descending,
+            expanded: &view.expanded,
+            filtered: false,
+            editable,
+        };
+        let full = display::layout(list, &(0..list.entries.len()).collect::<Vec<_>>(), options);
         let owner = full.groups.iter().position(|g|g.prefix==group.prefix).unwrap();
         ctx.data_mut(|data|data.insert_temp(response.id.with("group menu target"),GroupMenuTarget {
             prefix:group.prefix.clone(),indices:view.selected.clone(),
@@ -902,13 +910,19 @@ pub(super) fn draw_entry_row(
     if !editable && group.is_some_and(|g| layout.groups[g].members.last() == Some(&index)) {
         row_painter.hline(current_rect.x_range(), current_rect.bottom(), Stroke::new(1.0, foundation_block_edge()));
     }
-    if let Some(active) = row_clipboard::active(ctx).filter(|active| edit.string_row_document.as_ref() == Some(&active.source) && active.revision == cache.revision.edit && active.indices.contains(&index)) {
+    if let Some(active) = row_clipboard::active(ctx).filter(|active| {
+        edit.string_row_document.as_ref() == Some(&active.source)
+            && active.revision == cache.revision.edit
+            && active.indices.contains(&index)
+    }) {
         // The sizing pass can offer effectively unbounded table
         // cells. Bound the path before generating individual dashes.
         let rect = row_response.rect.intersect(row_painter.clip_rect()).intersect(ctx.content_rect()).shrink(1.0);
         if rect.is_positive() && rect.is_finite() {
             let offset = ctx.input(|input| (input.time * 18.0).rem_euclid(12.0) as f32);
-            row_painter.extend(egui::Shape::dashed_line_with_offset(&[rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()], egui::Stroke::new(1.6, active.border_color()), &[6.0], &[6.0], offset));
+            let outline = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
+            let stroke = egui::Stroke::new(1.6, active.border_color());
+            row_painter.extend(egui::Shape::dashed_line_with_offset(&outline, stroke, &[6.0], &[6.0], offset));
             // The marching border animates only while the window
             // has focus; copy mode can stay on indefinitely, and
             // 30 repaints a second behind another window is waste.

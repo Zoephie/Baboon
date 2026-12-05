@@ -630,14 +630,14 @@ impl Baboon {
         &mut self,
         kit: KitId,
         result: Result<String, String>,
-    ) -> bool {
+    ) {
         if let Some(count) = self.chimp.exports_in_flight.get_mut(&kit) {
             *count = count.saturating_sub(1);
             if *count == 0 {
                 self.chimp.exports_in_flight.remove(&kit);
             }
         }
-        self.handle_export_finished(result)
+        self.handle_export_finished(result);
     }
 
     fn chimp_export_world(&self, kit: KitId) -> Result<Arc<World>, String> {

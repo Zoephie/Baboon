@@ -773,7 +773,7 @@ pub(in crate::app) fn draw_tag_body(
         cx.set_status(status);
     }
     if let Some(request) = open_request {
-        cx.send(ReferencesCommand::Open(request));
+        cx.send(ReferencesCommand::Open { kit: kit_id, request });
     }
     if !sound_queue.is_empty() {
         cx.send(AudioCommand::Queue(sound_queue));

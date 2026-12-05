@@ -5,19 +5,48 @@ use crate::core::bundled::locate_definitions_root;
 
 /// A Halo 3 string list holding `texts` as English, ids `s0`, `s1`, …
 pub(super) fn string_list_tag(texts: &[&str]) -> TagFile {
+    let ids: Vec<String> = (0..texts.len()).map(|index| format!("s{index}")).collect();
+    let pairs: Vec<(&str, &str)> = ids.iter().map(String::as_str).zip(texts.iter().copied()).collect();
+    string_list_tag_with_ids(&pairs)
+}
+
+/// A Halo 3 string list holding each `(id, text)` with `text` as English;
+/// each entry has as many languages as the list does.
+pub(super) fn string_list_tag_with_ids(texts: &[(&str, &str)]) -> TagFile {
     let path = locate_definitions_root().join("halo3_mcc/multilingual_unicode_string_list.json");
     let mut tag = TagFile::new(path).unwrap();
+    let list = strings::read_string_list(&tag).unwrap();
     let entries = texts
         .iter()
-        .enumerate()
-        .map(|(index, text)| {
-            let mut texts = vec![None; 12];
-            texts[0] = Some((*text).to_owned());
-            StringEntry { id: Some(format!("s{index}")), texts }
+        .map(|(id, text)| {
+            let mut entry = list.new_entry();
+            entry.texts[0] = Some((*text).to_owned());
+            entry.id = Some((*id).to_owned());
+            entry
         })
         .collect();
     strings::apply_string_list_edits(&mut tag, None, &[StringListEdit::Insert { at: 0, entries }]).unwrap();
     tag
+}
+
+/// Find's render snapshot for `query` in the test string list `tag_key`
+/// (scope `test`, Halo 3, multilingual): `kind` is its one matching cell,
+/// `active` the jump it shows, and `languages` the list's languages.
+pub(super) fn find_snapshot(
+    query: &str,
+    tag_key: &str,
+    kind: FindTargetKind,
+    active: Option<FindOccurrence>,
+    languages: &[&str],
+) -> Arc<FindRenderSnapshot> {
+    Arc::new(FindRenderSnapshot {
+        query: query.to_owned(), match_case: false, whole_word: false, active,
+        matching_cells: Arc::new([(tag_key.to_owned(), String::new(), kind)].into_iter().collect()),
+        string_context: Some(StringFindContext { selected: BTreeSet::new(), kit: KitId(1), tag_key: tag_key.to_owned(),
+            scope: "test".to_owned(), game: Some(GameId::Halo3), definitions_root: None, language: 0,
+            languages: languages.iter().map(|language| (*language).to_owned()).collect(), has_ids: true, editor_active: true }),
+        filter_results: true,
+    })
 }
 
 /// Draws the Strings tab over frames on one context, as a pane does.

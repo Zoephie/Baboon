@@ -23,17 +23,17 @@ impl Baboon {
         kit: KitId,
         key: &str,
         result: Result<(TagFile, Option<DiskStamp>), String>,
-    ) -> bool {
+    ) {
         // Routed by kit id rather than generation: a parsed document stays
         // valid across a source reload, and must land in the kit that asked
         // for it even if the user has since switched to another.
         let Some(index) = self.model.resolve_kit(kit) else {
-            return true;
+            return;
         };
         self.model.kits[index].loading_tags.remove(key);
         let disk_reload = self.model.kits[index].disk.reloads.remove(key);
         if !self.model.kits[index].document_is_wanted(key) {
-            return true;
+            return;
         }
         match result {
             Ok((tag, stamp)) => {
@@ -44,7 +44,7 @@ impl Baboon {
                 if disk_reload != Some(DiskReload::DiscardEdits)
                     && self.model.kits[index].parsed_tags.get(key).is_some_and(|doc| doc.dirty.is_set())
                 {
-                    return false;
+                    return;
                 }
                 // A read again (after a rename, say) leaves the status alone:
                 // it holds what the action that asked for it said. One read
@@ -124,7 +124,6 @@ impl Baboon {
                 self.model.error(message);
             }
         }
-        false
     }
 
     /// Applies `WorkerMessage::BitmapReimportFinished` and reloads an open bitmap document.
@@ -134,7 +133,7 @@ impl Baboon {
         kit: KitId,
         key: &str,
         result: Result<TagFile, String>,
-    ) -> bool {
+    ) {
         // The terminal reset is global and must run even when the owning kit
         // has closed, so it happens before the routing check. A reimport the
         // user stopped has already freed the terminal, perhaps for a command
@@ -143,7 +142,7 @@ impl Baboon {
             self.kit_tools.terminal.finish_run();
         }
         let Some(index) = self.model.resolve_kit(kit) else {
-            return true;
+            return;
         };
         match result {
             Ok(tag) => {
@@ -158,7 +157,6 @@ impl Baboon {
             }
             Err(error) => self.model.error(format!("Bitmap reimport failed: {error}")),
         }
-        false
     }
 }
 

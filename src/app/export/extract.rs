@@ -42,11 +42,10 @@ impl Baboon {
         // fine for one hop and quadratic inside a recursion.
         let mut by_dependency_key: HashMap<String, &TagEntry> = HashMap::new();
         for entry in source.full_entry_set() {
-            if let Some(rel) = dependency_entry_reference_path(entry, self.model.names()) {
-                by_dependency_key
-                    .entry(crate::core::source::dependency_key(entry.group_tag, &rel))
-                    .or_insert(entry);
-            }
+            let rel = dependency_entry_reference_path(entry, self.model.names());
+            by_dependency_key
+                .entry(crate::core::source::dependency_key(entry.group_tag, &rel))
+                .or_insert(entry);
         }
         let report = tag_reference_tree_text(index, &by_dependency_key, &root);
         self.model.set_status(match fs::write(&output, report) {

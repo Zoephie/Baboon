@@ -286,7 +286,7 @@ impl Baboon {
         // The referenced tag's dependency path, so a clicked row can jump to the
         // exact field that points here.
         let ref_target =
-            dependency_entry_reference_path(&entry, self.model.names()).map(|rel| (entry.group_tag, rel));
+            Some((entry.group_tag, dependency_entry_reference_path(&entry, self.model.names())));
         match self.model.references_to_entry(&entry) {
             Some(entries) => {
                 let note = entries
@@ -333,7 +333,7 @@ impl Model {
     pub(in crate::app) fn references_to_entry(&self, entry: &TagEntry) -> Option<Vec<TagEntry>> {
         let source = self.source()?;
         let index = source.reverse_dependencies.as_ref()?;
-        let rel = dependency_entry_reference_path(entry, self.names())?;
+        let rel = dependency_entry_reference_path(entry, self.names());
         let referrer_keys = index
             .dependents_for(entry.group_tag, &rel)
             .iter()
@@ -358,9 +358,7 @@ impl Model {
             .full_entry_set()
             .iter()
             .filter(|entry| {
-                dependency_entry_reference_path(entry, self.names())
-                    .map(|rel| index.dependents_for(entry.group_tag, &rel).is_empty())
-                    .unwrap_or(false)
+                index.dependents_for(entry.group_tag, &dependency_entry_reference_path(entry, self.names())).is_empty()
             })
             .cloned()
             .collect();
@@ -382,11 +380,10 @@ impl Model {
         let deps = index.dependencies_of(key);
         let mut by_key: HashMap<String, &TagEntry> = HashMap::new();
         for entry in source.full_entry_set() {
-            if let Some(rel) = dependency_entry_reference_path(entry, self.names()) {
-                by_key
-                    .entry(crate::core::source::dependency_key(entry.group_tag, &rel))
-                    .or_insert(entry);
-            }
+            let rel = dependency_entry_reference_path(entry, self.names());
+            by_key
+                .entry(crate::core::source::dependency_key(entry.group_tag, &rel))
+                .or_insert(entry);
         }
         let mut children: Vec<TagEntry> = Vec::new();
         let mut missing: Vec<String> = Vec::new();

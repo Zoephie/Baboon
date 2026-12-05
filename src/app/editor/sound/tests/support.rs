@@ -31,29 +31,7 @@ pub(super) fn samples(index: usize, frames: usize) -> Vec<u8> {
 /// A Halo CE sound: one pitch range of `permutations` permutations, each
 /// `frames` frames of inline mono PCM, named `perm_{index}`.
 pub(super) fn ce_sound(permutations: usize, frames: usize) -> TagFile {
-    let mut tag = new_tag_for("haloce_mcc", "sound");
-    let mut root = tag.root_mut();
-    let mut field = root.field_path_mut("pitch ranges").expect("pitch ranges");
-    let mut ranges = field.as_block_mut().expect("pitch ranges is a block");
-    ranges.add_element();
-    let mut range = ranges.element_mut(0).expect("the pitch range");
-    let mut field = range.field_path_mut("permutations").expect("permutations");
-    let mut block = field.as_block_mut().expect("permutations is a block");
-    for index in 0..permutations {
-        block.add_element();
-        let mut permutation = block.element_mut(index).expect("the permutation");
-        permutation
-            .field_path_mut("name")
-            .expect("permutation name")
-            .set(TagFieldData::String(format!("perm_{index}")))
-            .expect("set the permutation name");
-        permutation
-            .field_path_mut("samples")
-            .expect("permutation samples")
-            .set(TagFieldData::Data(samples(index, frames)))
-            .expect("set the samples");
-    }
-    tag
+    crate::app::tests::fixture::ce_sound_with_samples(permutations, |index| samples(index, frames))
 }
 
 /// Draw the CE sound player for a few frames; see [`run_drawing`].

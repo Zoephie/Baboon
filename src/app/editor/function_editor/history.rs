@@ -126,7 +126,9 @@ mod tests {
         view.function = editor.into_function();
         view.input_name = "time".to_owned();
         view.range_name = "random".to_owned();
-        view.output_index = Some(2);
+        view.output = Some(FunctionOutput::RenderMethod(
+            blam_tags::render_method::RenderMethodAnimatedParameterType::ScaleUniform,
+        ));
         history.observe(&view, false);
         history.step(&mut view, false);
         assert!(FunctionSnapshot::from_view(&view) == original);

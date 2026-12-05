@@ -140,6 +140,10 @@ pub(in crate::app) enum ShaderRowEditKind {
     Int,
     /// String-id text box (renders identically to Scalar; parsing is type-driven).
     StringId,
+    /// Free text box for a field the field parser reads whole: a vector's
+    /// components, a reference that isn't a bitmap, or `NONE`. Drawn as
+    /// `StringId` is; only a string id gets the material-name reset.
+    Text,
     /// Bitmap tag reference (text + browse + Clear).
     BitmapRef {
         group_tag: u32,

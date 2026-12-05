@@ -221,6 +221,9 @@ pub(super) fn text_cell(
     let font_id = ui.style().text_styles[&TextStyle::Monospace].clone();
     let colors = TokenColors::new();
     let wrap = edit.string_list_wrap_text;
+    // The layouter's last analysis and the text it read, reused below when
+    // the text is still that: analysing it twice a frame per cell was waste.
+    let mut laid_out = None;
     let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
         let analysis = strings::analyze(buffer.as_str(), syntax);
         let mut job = highlighted_job(buffer.as_str(), &analysis, syntax, &font_id, &colors);
@@ -229,6 +232,7 @@ pub(super) fn text_cell(
         }
         let mut job = string_find_job(ui, buffer.as_str(), job, &scope, &tag_key, FindTargetKind::StringText { index, language }, syntax);
         if wrap { job.wrap.max_width = wrap_width; }
+        laid_out = Some((buffer.as_str().to_owned(), analysis));
         ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
     let background = ui.painter().add(egui::Shape::Noop);
@@ -251,7 +255,10 @@ pub(super) fn text_cell(
             .show(ui)
     });
     // Judged on the text as this frame's typing left it.
-    let analysis = strings::analyze(&draft.text, syntax);
+    let analysis = match laid_out {
+        Some((text, analysis)) if text == draft.text => analysis,
+        _ => strings::analyze(&draft.text, syntax),
+    };
     let errors = analysis.has_errors();
     let text = analysis.text.clone();
     let units = text.encode_utf16().count();
@@ -259,7 +266,12 @@ pub(super) fn text_cell(
     paint_cell_fill(ui, background, rect, (errors || too_long).then(invalid_value_fill), !editable || !interactive);
     let response = output.response.response.clone();
     let response = if errors {
-        response.on_hover_text(if list.storage == Storage::HudMessages { "Unknown HUD token or invalid escape. Use % followed by a button, action or custom substitution; %% represents a literal percent." } else { "The tool would refuse this text: a literal & is &&, and a glyph is &name or &U+XXXX." })
+        response.on_hover_text(if list.storage == Storage::HudMessages {
+            "Unknown HUD token or invalid escape. Use % followed by a button, action or custom substitution; \
+             %% represents a literal percent."
+        } else {
+            "The tool would refuse this text: a literal & is &&, and a glyph is &name or &U+XXXX."
+        })
     } else if too_long {
         response.on_hover_text(format!("{units} characters: the tool keeps only the first {max_units}."))
     } else {

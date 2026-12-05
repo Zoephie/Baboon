@@ -127,12 +127,25 @@ enum SentDraft {
     Draft(u64),
 }
 
-/// A hash of `value`'s `Debug`, to tell one draft from the next.
-fn draft_signature(value: &impl std::fmt::Debug) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    format!("{value:?}").hash(&mut hasher);
-    hasher.finish()
+impl SentDraft {
+    /// The draft `value`, by its hash, to tell one draft from the next.
+    fn of(value: &impl std::hash::Hash) -> Self {
+        use std::hash::Hasher;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        value.hash(&mut hasher);
+        Self::Draft(hasher.finish())
+    }
+
+    /// Whether this differs from what the live draft `id` last sent; when it
+    /// does, it is recorded as sent.
+    fn changed_for(self, cx: &Ctx, id: egui::Id) -> bool {
+        let last = cx.egui.data(|data| data.get_temp::<SentDraft>(id)).unwrap_or(SentDraft::Nothing);
+        if self == last {
+            return false;
+        }
+        cx.egui.data_mut(|data| data.insert_temp(id, self));
+        true
+    }
 }
 
 /// The color picker popup over a field, and the kit it was opened from: its
@@ -157,17 +170,18 @@ impl ColorPopupWindow {
     fn send_draft(&self, cx: &Ctx) {
         let Some(live) = &self.live else { return };
         let id = egui::Id::unique(("live_color_draft", live.draft_id));
-        let last = cx.egui.data(|data| data.get_temp::<SentDraft>(id)).unwrap_or(SentDraft::Nothing);
         let draft = self
             .popup
             .as_ref()
             .filter(|popup| popup.picked_another())
             .and_then(|popup| Some((popup.draft_result()?, popup.channels())));
-        let now = draft.as_ref().map_or(SentDraft::Nothing, |(_, channels)| SentDraft::Draft(draft_signature(channels)));
-        if now == last {
+        // By bits: a float has no Hash, and any change is a new draft.
+        let now = draft
+            .as_ref()
+            .map_or(SentDraft::Nothing, |(_, channels)| SentDraft::of(&channels.map(f32::to_bits)));
+        if !now.changed_for(cx, id) {
             return;
         }
-        cx.egui.data_mut(|data| data.insert_temp(id, now));
         match draft {
             // A function editor's own colour: its draft, not the tag's.
             Some((ColorPopupResult::FunctionDraftColor { target, argb }, _)) => {
@@ -280,18 +294,17 @@ impl FunctionPopupWindow {
     fn send_draft(&self, cx: &Ctx) {
         let Some(live) = &self.live else { return };
         let id = egui::Id::unique(("live_function_draft", live.draft_id));
-        let last = cx.egui.data(|data| data.get_temp::<SentDraft>(id)).unwrap_or(SentDraft::Nothing);
         let batch = self.popup.as_ref().and_then(|popup| popup.batch(true));
+        // Hashed in place: no Debug text of the function bytes each frame.
         let now = batch.as_ref().map_or(SentDraft::Nothing, |batch| {
-            SentDraft::Draft(draft_signature(&(
+            SentDraft::of(&(
                 batch.edits.iter().map(|edit| (&edit.path, &edit.input)).collect::<Vec<_>>(),
                 batch.data_ops.iter().map(|op| (&op.block_path, &op.data)).collect::<Vec<_>>(),
-            )))
+            ))
         });
-        if now == last {
+        if !now.changed_for(cx, id) {
             return;
         }
-        cx.egui.data_mut(|data| data.insert_temp(id, now));
         cx.send(EditorCommand::DraftPreview {
             kit: self.kit,
             preview: live.preview.clone(),

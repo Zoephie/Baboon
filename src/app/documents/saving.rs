@@ -17,12 +17,11 @@ impl Baboon {
     /// and one finishing while a level export runs used to clear the level's
     /// progress and release the container-write guard while its worker was
     /// still reading. Only the level export's own message ends it.
-    pub(in crate::app) fn handle_export_finished(&mut self, result: Result<String, String>) -> bool {
+    pub(in crate::app) fn handle_export_finished(&mut self, result: Result<String, String>) {
         self.model.set_status(match result {
             Ok(message) => Status::info(message),
             Err(error) => Status::error(error),
         });
-        false
     }
 
     /// Applies `WorkerMessage::ChimpLevelExportFinished`: ends the level job
@@ -31,7 +30,7 @@ impl Baboon {
         &mut self,
         job: u64,
         result: Result<String, String>,
-    ) -> bool {
+    ) {
         if self
             .chimp.chimp_level_job
             .as_ref()
@@ -39,7 +38,7 @@ impl Baboon {
         {
             self.chimp.chimp_level_job = None;
         }
-        self.handle_export_finished(result)
+        self.handle_export_finished(result);
     }
 
     /// Applies `WorkerMessage::ChimpLevelProgress`.
@@ -54,20 +53,20 @@ impl Baboon {
         phase: ChimpLevelPhase,
         done: usize,
         total: usize,
-    ) -> bool {
+    ) {
         if !self.model.kits.iter().any(|existing| existing.id == kit) {
             if self.chimp.chimp_level_job.as_ref().is_some_and(|job| job.id == job_id) {
                 self.chimp.chimp_level_job = None;
             }
-            return true;
+            return;
         }
         let Some(job) = self.chimp.chimp_level_job.as_mut() else {
-            return false;
+            return;
         };
         // Only the current job's own progress: another export's would make
         // the bar jump between the two.
         if job.id != job_id || job.kit != kit {
-            return true;
+            return;
         }
         // A new phase restarts the clock: an estimate carried over from reading
         // cells would describe work that is already finished.
@@ -77,7 +76,6 @@ impl Baboon {
         }
         job.done = done;
         job.total = total;
-        false
     }
 
     /// Applies `WorkerMessage::ContainerDumpProgress`.
@@ -86,20 +84,19 @@ impl Baboon {
         stamp: KitStamp,
         done: usize,
         total: usize,
-    ) -> bool {
+    ) {
         if self.model.resolve_stamp(stamp).is_none() {
-            return true;
+            return;
         }
         let Some(job) = self
             .export.container_dump_job
             .as_mut()
             .filter(|job| job.kit == stamp.kit)
         else {
-            return false;
+            return;
         };
         job.done = done;
         job.total = total;
-        false
     }
 
     /// Applies `WorkerMessage::ContainerDumpFinished`.
@@ -113,7 +110,7 @@ impl Baboon {
         &mut self,
         stamp: KitStamp,
         result: Result<ContainerDumpReport, String>,
-    ) -> bool {
+    ) {
         if self
             .export.container_dump_job
             .as_ref()
@@ -173,7 +170,6 @@ impl Baboon {
                 });
             }
         }
-        false
     }
 
     /// Applies `WorkerMessage::EntryIndexSaved`, rejecting stale source generations.
@@ -182,10 +178,10 @@ impl Baboon {
         stamp: KitStamp,
         path: &Path,
         result: Result<(), String>,
-    ) -> bool {
+    ) {
         // Reports through the global status line only.
         let Some(kit_index) = self.model.resolve_stamp(stamp) else {
-            return true;
+            return;
         };
         match result {
             Ok(()) => {
@@ -197,7 +193,6 @@ impl Baboon {
                 self.model.error(format!("Index save failed: {} ({error})", path.display()));
             }
         }
-        false
     }
 }
 

@@ -4,6 +4,9 @@
 use super::*;
 use crate::app::documents::saving::lexical_normalize_path;
 use std::fmt::Write as _;
+use crate::app::kits::terminal::trim_terminal_lines;
+use crate::app::kits::TerminalLineEntry;
+use crate::app::browser::{FilterCache, FolderDateCache};
 
 impl Baboon {
     /// Starts a filesystem refactoring transaction from a captured source snapshot.
@@ -1874,6 +1877,155 @@ fn remove_made_paths(made: &[PathBuf]) -> Vec<String> {
     left
 }
 
+impl Baboon {
+    /// Applies `WorkerMessage::FolderRefactorProgress` to the visible refactor state.
+    pub(in crate::app) fn handle_folder_refactor_progress(
+        &mut self,
+        progress: FolderRefactorProgress,
+    ) -> bool {
+        self.model.info(format!("{}: {}", progress.label, progress.phase));
+        self.tag_ops.folder_refactor = Some(progress);
+        false
+    }
+
+    /// Applies `WorkerMessage::FolderRefactorFinished` and remaps open state after moves.
+    ///
+    /// Everything here lands on the kit the refactor was started in. It used to
+    /// land on the active kit, so a move that finished after the user switched
+    /// workspaces rebuilt the *other* game's browser from these results and
+    /// dropped its open documents and unsaved edit buffers along the way.
+    pub(in crate::app) fn handle_folder_refactor_finished(
+        &mut self,
+        stamp: KitStamp,
+        result: Result<FolderRefactorFinished, String>,
+        ctx: &egui::Context,
+    ) -> bool {
+        self.tag_ops.folder_refactor = None;
+        self.tag_ops.folder_merge = None;
+        let done = match result {
+            Ok(done) => done,
+            Err(error) => {
+                // A failure straight out of a review window is easy to miss in
+                // the status line, so it gets a window of its own. Cancelling
+                // is the user's own doing and needs no notice.
+                if !error.contains("cancelled") {
+                    self.dialogs.open(crate::app::shell::OperationNotice {
+                        title: "File Operation Stopped".to_owned(),
+                        message: error.clone(),
+                        // A loose-folder refactor that stops may have moved
+                        // files, or failed to put them back; the message says
+                        // which, and a fixed "nothing changed" would contradict it.
+                        failure_note: None,
+                    });
+                }
+                self.model.error(error);
+                return false;
+            }
+        };
+        // The kit was closed or reloaded while the job ran: the work on disk is
+        // done, but there is no longer anything here to apply it to.
+        let Some(kit_index) = self.model.resolve_stamp(stamp) else {
+            self.model.info(done.status);
+            return false;
+        };
+        if let Some(source) = self.model.kits[kit_index].source.as_mut() {
+            source.entries.clear();
+            source.all_entries = done.all_entries.into();
+            source.tree = done.tree;
+            source.group_tree = crate::core::source::build_group_tree(&source.all_entries);
+            source.reverse_dependencies = done.reverse_dependencies;
+            // The worker already persisted changed rows. Saving full indexes
+            // here would repeat O(all tags) work while blocking the UI.
+        }
+        if done.moved {
+            let moved_folders: Vec<_> = if done.moved_folders.is_empty() {
+                done.moved_folder.iter().collect()
+            } else {
+                done.moved_folders.iter().collect()
+            };
+            self.remap_favorites_for_folders(
+                kit_index,
+                &done.old_to_new_keys,
+                &moved_folders
+                    .iter()
+                    .map(|(from, to)| (from.as_path(), to.as_path()))
+                    .collect::<Vec<_>>(),
+            );
+            let kit_id = self.model.kits[kit_index].id;
+            for (from, to) in &moved_folders {
+                self.views[kit_id].browser.remap_folder_browser_paths(from, to);
+            }
+            self.kit_and_view(kit_index).remap_tag_keys(&done.old_to_new_keys);
+            // Keywords are filed by tag key: they move with the tags, and a
+            // folder's with the folder.
+            let root = self.model.loaded_tags_root_for(kit_index);
+            let keywords = &mut self.model.kits[kit_index].keywords;
+            keywords.rekey_tags(
+                done.old_to_new_keys
+                    .iter()
+                    .map(|(old, new)| (old.as_str(), new.as_str())),
+            );
+            if let Some(root) = root {
+                for (from, to) in &moved_folders {
+                    keywords.rekey_folder(
+                        &crate::core::tag_key::folder_entry_key(&root, &tag_path::relative_tag_path(from)),
+                        &crate::core::tag_key::folder_entry_key(&root, &tag_path::relative_tag_path(to)),
+                    );
+                }
+            }
+            keywords.save_if_dirty();
+        }
+        let kit = &mut self.model.kits[kit_index];
+        let view = &mut self.views[kit.id];
+        // Keep the last rendered documents until replacement reads finish.
+        // Clearing them first collapses every pane to a one-line placeholder,
+        // clamps its scroll offset, and never starts a new load.
+        let parsed = std::mem::take(&mut kit.parsed_tags);
+        kit.parsed_tags = parsed.into_iter().map(|(key, document)| {
+            let key = done.old_to_new_keys.get(&key).cloned().unwrap_or(key);
+            (key, document)
+        }).filter(|(key, _)| kit.open_tabs.contains(key)).collect();
+        kit.loading_tags.clear();
+        kit.tag_load_epoch = kit.tag_load_epoch.wrapping_add(1);
+        view.caches.bitmap_previews.clear();
+        view.caches.model_previews.clear();
+        view.edit_buffers.clear();
+        view.find_filter_applied.clear();
+        kit.generation = kit.generation.wrapping_add(1);
+        // Every tree and search result names paths that just moved.
+        view.browser.filter_cache = FilterCache::default();
+        for pane in view.browser.folder_browsers.values_mut() {
+            pane.cached_generation = u64::MAX;
+            pane.cached_source_len = usize::MAX;
+            pane.tree = TagTree::default();
+            pane.group_tree = TagTree::default();
+            pane.group_tree_for = None;
+            pane.filter_cache = FilterCache::default();
+            pane.date_cache = FolderDateCache::default();
+        }
+        let open_tags: Vec<_> = kit
+            .open_tabs
+            .iter()
+            .filter(|key| {
+                kit.source
+                    .as_ref()
+                    .is_some_and(|source| source.entry_for_key(key).is_some())
+            })
+            .cloned()
+            .collect();
+        for key in open_tags {
+            self.load_tag_in(kit_index, key, &ctx.clone(), true);
+        }
+        self.kit_tools.terminal
+            .lines
+            .extend(done.lines.into_iter().map(TerminalLineEntry::new));
+        trim_terminal_lines(&mut self.kit_tools.terminal.lines);
+        self.kit_tools.terminal.scroll_to_bottom = true;
+        self.model.info(done.status);
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -1889,7 +2041,8 @@ mod tests {
 
     use crate::app::loose_fixture::*;
     use super::*;
-    use crate::app::browser::BrowserAction;
+    use crate::app::browser::{BrowserAction, BrowserSearchScope, folder_pane_key};
+    use crate::app::references::dependencies::tests::entry;
 
     /// A quick copy that fails part way takes back what it made: the first
     /// item's copy and the folder made for it go, and the error says nothing
@@ -3438,5 +3591,223 @@ mod tests {
         assert_ne!(app.model.kits[0].generation, generation);
         assert!(app.dialogs.get::<DeleteConfirm>().is_none());
         assert!(!favourite(&app), "a deleted favourite is no longer listed");
+    }
+
+    /// A folder renamed while docked browsers show it, or folders inside
+    /// it: the panes follow with their view choices, the tags' keywords move
+    /// with them, and another workspace's keywords are left alone.
+    #[test]
+    fn folder_rename_preserves_views_and_keywords_in_the_originating_workspace() {
+        let mut app = Baboon::for_test();
+        let root = PathBuf::from("C:/test-tags");
+        app.install_loaded_source(LoadedSourceData {
+            label: "test".into(),
+            source: TagSource::LooseFolder {
+                root: root.clone(),
+                game: None,
+                definitions_root: locate_definitions_root(),
+            },
+            names: TagNameIndex::default(),
+            game: None,
+            entries: Vec::new().into(),
+            tree: TagTree::default(),
+            group_tree: TagTree::default(),
+            all_entries: Vec::new().into(),
+            reverse_dependencies: None,
+            initial_tag: None,
+            key_hints: Default::default(),
+            complete_scan: true,
+            chosen_kit_layout: None,
+        });
+        for path in [
+            "objects/brute",
+            "objects/brute/bitmaps",
+            "objects/brute_other",
+        ] {
+            app.handle_browser_action(
+                BrowserAction::OpenFolderBrowser {
+                    rel_path: path.into(),
+                    label: path.rsplit('/').next().unwrap().into(),
+                    open_in_new_tab: true,
+                },
+                egui::Context::default(),
+            );
+        }
+        let pane_key = folder_pane_key(Path::new("objects/brute"));
+        let kit0 = app.model.kits[0].id;
+        let pane = app.views[kit0].browser.folder_browsers.get_mut(&pane_key).unwrap();
+        pane.assets_view = true;
+        pane.asset_bitmaps = false;
+        pane.filter = "armor".into();
+        pane.search_scope = BrowserSearchScope {
+            tags: true,
+            folders: false,
+            keywords: true,
+        };
+        let old_key = format!("file:{}", root.join("objects/brute/armor.bitmap").display());
+        let new_key = format!("file:{}", root.join("objects/elite/armor.bitmap").display());
+        app.model.kits[0].keywords.add(&old_key, "wip");
+        let folder_key = |path: &str| {
+            crate::core::tag_key::folder_entry_key(&root, &tag_path::relative_tag_path(Path::new(path)))
+        };
+        app.model.kits[0].keywords.add(&folder_key("objects/brute"), "covenant");
+        app.model.kits[0].keywords.add(&folder_key("objects/brute/bitmaps"), "textures");
+        app.model.kits[0].keywords.add(&folder_key("objects/brute_other"), "other");
+        app.kit_and_view(0).open_tag_pane(&old_key);
+        let stamp = app.model.kit_stamp();
+        app.add_kit();
+        app.model.kits[1].keywords.add(&old_key, "other kit");
+        app.handle_folder_refactor_finished(
+            stamp,
+            Ok(FolderRefactorFinished {
+                status: "Renamed".into(),
+                lines: Vec::new(),
+                tree: TagTree::default(),
+                all_entries: Vec::new(),
+                reverse_dependencies: None,
+                old_to_new_keys: HashMap::from([(old_key.clone(), new_key.clone())]),
+                moved: true,
+                moved_folder: Some(("objects/brute".into(), "objects/elite".into())),
+                moved_folders: Vec::new(),
+            }),
+            &egui::Context::default(),
+        );
+        assert_eq!(app.model.active, 1);
+        let kit = &app.model.kits[0];
+        let view = &app.views[kit0];
+        let pane = &view.browser.folder_browsers[&pane_key];
+        assert_eq!(pane.rel_path, Path::new("objects/elite"));
+        assert_eq!(pane.label, "elite");
+        assert!(pane.assets_view && !pane.asset_bitmaps);
+        assert_eq!(pane.filter, "armor");
+        assert!(pane.search_scope.keywords);
+        assert_eq!(pane.cached_generation, u64::MAX);
+        assert!(kit.open_tabs.contains(&pane_key));
+        assert!(kit.open_tabs.contains(&new_key));
+        assert_eq!(kit.keywords.keywords(&new_key), &["wip"]);
+        assert!(kit.keywords.keywords(&old_key).is_empty());
+        // The folder's keywords, and its folders', follow it; a sibling
+        // whose name only starts the same keeps its own.
+        assert_eq!(kit.keywords.keywords(&folder_key("objects/elite")), &["covenant"]);
+        assert_eq!(kit.keywords.keywords(&folder_key("objects/elite/bitmaps")), &["textures"]);
+        assert!(kit.keywords.keywords(&folder_key("objects/brute")).is_empty());
+        assert_eq!(kit.keywords.keywords(&folder_key("objects/brute_other")), &["other"]);
+        assert_eq!(
+            view.browser.folder_browsers[&folder_pane_key(Path::new("objects/brute/bitmaps"))].rel_path,
+            Path::new("objects/elite/bitmaps")
+        );
+        assert_eq!(
+            view.browser.folder_browsers[&folder_pane_key(Path::new("objects/brute_other"))].rel_path,
+            Path::new("objects/brute_other")
+        );
+        assert_eq!(app.model.kits[1].keywords.keywords(&old_key), &["other kit"]);
+    }
+
+    fn abs_entry(root: &Path, display_path: &str, group_tag: u32) -> TagEntry {
+        TagEntry {
+            key: file_entry_key(&root.join(tag_path::to_relative(display_path))),
+            display_path: display_path.to_owned(),
+            group_tag,
+            group_name: None,
+            location: TagEntryLocation::LooseFile(root.join(tag_path::to_relative(display_path))),
+        }
+    }
+
+    #[test]
+    fn folder_reference_rewrites_point_moved_tags_at_new_folder() {
+        let names = TagNameIndex::default();
+        let bitmap = parse_group_tag("bitm").unwrap();
+        let root = Path::new("C:/kit/tags");
+        let source = root.join("objects/old");
+        let destination = root.join("objects/new/old");
+        let entries = vec![abs_entry(
+            root,
+            "objects\\old\\decal_road_1.bitmap.bitmap",
+            bitmap,
+        )];
+
+        let rewrites =
+            build_folder_reference_rewrites(root, &source, &destination, &entries, &names);
+
+        assert_eq!(
+            rewrites
+                .get(&(bitmap, "objects\\old\\decal_road_1.bitmap".to_owned()))
+                .cloned(),
+            Some("objects\\new\\old\\decal_road_1.bitmap".to_owned())
+        );
+    }
+
+    #[test]
+    fn rewrite_reference_prefilter_matches_ascii_case_insensitively() {
+        let shader = parse_group_tag("rmsh").unwrap();
+        let mut rewrites = HashMap::new();
+        rewrites.insert(
+            (shader, "objects\\characters\\bugger\\bugger".to_owned()),
+            "zoeph_test\\bugger\\bugger".to_owned(),
+        );
+        let needles = rewrite_reference_needles(&rewrites);
+
+        assert!(bytes_contain_any_ascii_case_insensitive(
+            b"xx OBJECTS\\CHARACTERS\\BUGGER\\BUGGER yy",
+            &needles
+        ));
+        assert!(!bytes_contain_any_ascii_case_insensitive(
+            b"objects\\characters\\dervish\\dervish",
+            &needles
+        ));
+    }
+
+    #[test]
+    fn affected_move_entries_include_moved_tags_and_external_dependents() {
+        let shader = parse_group_tag("rmsh").unwrap();
+        let model = parse_group_tag("hlmt").unwrap();
+        let old_shader = entry("objects\\characters\\jackal\\jackal.shader", shader);
+        let new_shader = entry("zoeph_test\\jackal\\jackal.shader", shader);
+        let outside_model = entry("objects\\characters\\shared\\shared.model", model);
+        let unrelated = entry("objects\\characters\\brute\\brute.model", model);
+        let all_entries = vec![old_shader.clone(), outside_model.clone(), unrelated.clone()];
+        let old_entries = vec![old_shader.clone()];
+        let new_entries = vec![new_shader.clone()];
+        let mut rewrites = HashMap::new();
+        rewrites.insert(
+            (shader, "objects\\characters\\jackal\\jackal".to_owned()),
+            "zoeph_test\\jackal\\jackal".to_owned(),
+        );
+        let mut reverse = ReverseDependencyIndex::default();
+        reverse.set_tag_dependencies(
+            outside_model.key.clone(),
+            vec![DependencyRef {
+                group_tag: shader,
+                rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
+            }],
+        );
+        reverse.set_tag_dependencies(
+            old_shader.key,
+            vec![DependencyRef {
+                group_tag: shader,
+                rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
+            }],
+        );
+        reverse.set_tag_dependencies(unrelated.key.clone(), Vec::new());
+
+        let affected = affected_move_rewrite_entries(
+            &all_entries,
+            &old_entries,
+            &new_entries,
+            &rewrites,
+            Some(&reverse),
+        );
+        let affected_keys = affected
+            .into_iter()
+            .map(|entry| entry.key)
+            .collect::<HashSet<_>>();
+
+        assert_eq!(affected_keys.len(), 2);
+        assert!(affected_keys.contains(&new_shader.key));
+        assert!(affected_keys.contains(&outside_model.key));
+        reverse.clear_tag(&unrelated.key);
+        let uncertain = affected_move_rewrite_entries(&all_entries, &old_entries, &new_entries, &rewrites, Some(&reverse));
+        assert_eq!(uncertain.len(), 3, "a tag with unknown dependencies must still be checked");
+        assert!(uncertain.iter().any(|entry| entry.key == unrelated.key));
     }
 }

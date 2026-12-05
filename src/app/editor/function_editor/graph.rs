@@ -1252,8 +1252,6 @@ impl FunctionDataStorage {
 pub(in crate::app) struct FunctionEditPaths {
     /// Backing storage for the raw `mapping_function` blob.
     pub(in crate::app) data: FunctionDataStorage,
-    /// `type` — the Output enum (`RenderMethodAnimatedParameterType`).
-    pub(in crate::app) parameter_type: String,
     /// `input name` — string_id.
     pub(in crate::app) input_name: String,
     /// `range name` — string_id.
@@ -1264,6 +1262,17 @@ pub(in crate::app) struct FunctionEditPaths {
     pub(in crate::app) block_path: String,
     /// Index of this animated parameter within `block_path`.
     pub(in crate::app) block_index: usize,
+}
+
+/// What a function drives, named by the enum of the block it came from: a
+/// render method's animated parameter, a material's function parameter, or
+/// a Halo 2 shader's animation property. Their indices mean different
+/// things, so they are never compared across sources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum FunctionOutput {
+    RenderMethod(blam_tags::render_method::RenderMethodAnimatedParameterType),
+    Material(blam_tags::material::MaterialFunctionType),
+    Halo2(blam_tags::render_method::Halo2ShaderAnimationType),
 }
 
 #[derive(Clone)]
@@ -1277,10 +1286,9 @@ pub(in crate::app) struct FunctionView {
     pub(in crate::app) function_inputs: Option<std::sync::Arc<blam_tags::string_editor::Menu>>,
     pub(in crate::app) input_name: String,
     pub(in crate::app) range_name: String,
-    /// Output enum index (`RenderMethodAnimatedParameterType`), when the
-    /// view came from an animated parameter. Preserves the shader row's
-    /// output assignment when writing the function back.
-    pub(in crate::app) output_index: Option<i32>,
+    /// What the function drives, when the view came from an animated
+    /// parameter, in its own block's enum. Nothing edits it yet.
+    pub(in crate::app) output: Option<FunctionOutput>,
     pub(in crate::app) time_period_in_seconds: f32,
     /// Tag write targets. `None` when the function has no resolvable
     /// path (material parameter blocks, template summaries) → the editor
@@ -1301,8 +1309,9 @@ fn paste_shape_refusal(source: &TagFunction, editor: &TagFunctionEditor) -> &'st
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+    use super::super::h3::tests::constant_editor;
     use blam_tags::PeriodicParams;
 
     fn interactive_graph_frame(
@@ -2174,5 +2183,451 @@ mod tests {
         assert_eq!(editor.borrow().color_graph_type(), ColorGraphType::TwoColor);
         assert_eq!(editor.borrow().get_color(0), Some(0xff112233));
         assert_eq!(editor.borrow().get_color(1), Some(0xff445566));
+    }
+
+    /// One frame of the function editor's graph at the origin.
+    fn graph_frame(
+        ctx: &egui::Context,
+        editor: &mut TagFunctionEditor,
+        selected: &mut (usize, usize),
+        events: Vec<egui::Event>,
+    ) {
+        graph_frame_with_modifiers(ctx, editor, selected, events, egui::Modifiers::NONE);
+    }
+
+    fn graph_frame_with_modifiers(
+        ctx: &egui::Context,
+        editor: &mut TagFunctionEditor,
+        selected: &mut (usize, usize),
+        mut events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
+    ) {
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
+        let _ = crate::app::run_ui_test(
+            ctx,
+            egui::RawInput {
+                events,
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(800.0, 600.0),
+                )),
+                ..Default::default()
+            },
+            |_| {
+                egui::Area::new(egui::Id::unique("function_graph_test"))
+                    .fixed_pos(egui::Pos2::ZERO)
+                    .show(ctx, |ui| {
+                        draw_foundation_graph(ui, editor, true, &mut selected.0, &mut selected.1);
+                    });
+            },
+        );
+    }
+
+    fn graph_screen((x, y): (f32, f32)) -> egui::Pos2 {
+        let plot = egui::Rect::from_min_size(egui::Pos2::ZERO, FUNCTION_GRAPH_SIZE)
+            .shrink2(FUNCTION_PLOT_INSET);
+        egui::pos2(
+            egui::lerp(plot.left()..=plot.right(), x),
+            egui::lerp(plot.bottom()..=plot.top(), y),
+        )
+    }
+
+    #[test]
+    fn repeated_clicks_cycle_overlapping_points_and_handles_without_retargeting_drags() {
+        for halo2 in [false, true] {
+            for point in [0, 1] {
+                let ctx = egui::Context::default();
+                let mut editor = if halo2 {
+                    let mut editor = TagFunctionEditor::from_function(
+                        h2_tag_function(&h2_constant_scalar_function_data(1.0, None)).unwrap(),
+                    );
+                    editor.set_function_type(FunctionType::Spline).unwrap();
+                    editor
+                } else {
+                    let mut editor = constant_editor();
+                    editor.set_master_type(EngineMasterType::Curve).unwrap();
+                    editor
+                        .set_curve_segment_type(0, 0, CurveSegmentType::Spline)
+                        .unwrap();
+                    editor
+                };
+                set_function_ranged(&mut editor, true);
+                if !halo2 {
+                    editor
+                        .set_curve_segment_type(1, 0, CurveSegmentType::Spline)
+                        .unwrap();
+                }
+                let value = if point == 0 {
+                    editor.curve_control_point(0, point).unwrap()
+                } else {
+                    (0.25, 0.5)
+                };
+                for graph in 0..2 {
+                    editor.set_curve_control_point(graph, point, value).unwrap();
+                }
+                let original = editor.to_bytes();
+                let mut selected = (0, point);
+                graph_frame(&ctx, &mut editor, &mut selected, vec![]);
+                graph_frame(&ctx, &mut editor, &mut selected, vec![]);
+                let pos = graph_screen(value);
+                for graph in [1, 0, 1] {
+                    graph_frame(
+                        &ctx,
+                        &mut editor,
+                        &mut selected,
+                        vec![egui::Event::PointerMoved(pos)],
+                    );
+                    for pressed in [true, false] {
+                        graph_frame(
+                            &ctx,
+                            &mut editor,
+                            &mut selected,
+                            vec![egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: egui::Modifiers::NONE,
+                            }],
+                        );
+                    }
+                    assert_eq!(selected, (graph, point));
+                    assert_eq!(
+                        editor.to_bytes(),
+                        original,
+                        "cycling only changes selection"
+                    );
+                }
+                graph_frame(
+                    &ctx,
+                    &mut editor,
+                    &mut selected,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                let end = pos + Vec2::new(0.0, if value.1 > 0.5 { 30.0 } else { -30.0 });
+                graph_frame(
+                    &ctx,
+                    &mut editor,
+                    &mut selected,
+                    vec![egui::Event::PointerMoved(end)],
+                );
+                graph_frame(
+                    &ctx,
+                    &mut editor,
+                    &mut selected,
+                    vec![egui::Event::PointerButton {
+                        pos: end,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+                assert_eq!(
+                    selected,
+                    (1, point),
+                    "dragging keeps the selected overlap target"
+                );
+                assert_eq!(editor.curve_control_point(0, point), Some(value));
+                assert_ne!(editor.curve_control_point(1, point), Some(value));
+            }
+        }
+    }
+
+    #[test]
+    fn alt_and_shift_drag_handles_without_adding_or_deleting_points() {
+        let ctx = egui::Context::default();
+        let mut editor = constant_editor();
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
+        editor
+            .set_curve_segment_type(0, 0, CurveSegmentType::Spline)
+            .unwrap();
+        let anchor = insert_function_point(&mut editor, 0, 0.5).unwrap();
+        let mut selected = (0, 0);
+        graph_frame(&ctx, &mut editor, &mut selected, vec![]);
+        for (modifiers, target, mode) in [
+            (egui::Modifiers::ALT, (0.75, 0.65), CurvePointMode::Corner),
+            (egui::Modifiers::SHIFT, (0.7, 0.6), CurvePointMode::Smooth),
+        ] {
+            let start = graph_screen(editor.curve_control_point(0, anchor + 1).unwrap());
+            let end = graph_screen(target);
+            graph_frame_with_modifiers(
+                &ctx,
+                &mut editor,
+                &mut selected,
+                vec![egui::Event::PointerMoved(start)],
+                modifiers,
+            );
+            graph_frame_with_modifiers(
+                &ctx,
+                &mut editor,
+                &mut selected,
+                vec![egui::Event::PointerButton {
+                    pos: start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                }],
+                modifiers,
+            );
+            for _ in 0..2 {
+                graph_frame_with_modifiers(
+                    &ctx,
+                    &mut editor,
+                    &mut selected,
+                    vec![egui::Event::PointerMoved(end)],
+                    modifiers,
+                );
+            }
+            graph_frame_with_modifiers(
+                &ctx,
+                &mut editor,
+                &mut selected,
+                vec![egui::Event::PointerButton {
+                    pos: end,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                }],
+                modifiers,
+            );
+            assert_eq!(selected, (0, anchor + 1));
+            assert_eq!(editor.curve_segment_count(0), Some(2));
+            assert_eq!(editor.curve_join_mode(0, 1), Some(mode));
+        }
+        let a = editor.curve_control_point(0, anchor - 1).unwrap();
+        let b = editor.curve_control_point(0, anchor + 1).unwrap();
+        assert!((a.0 + b.0 - 1.0).abs() < 0.001 && (a.1 + b.1 - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn adding_and_removing_points_requires_shift_and_alt() {
+        let ctx = egui::Context::default();
+        let mut editor = constant_editor();
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
+        let mut selected = (0, 0);
+        graph_frame(&ctx, &mut editor, &mut selected, vec![]);
+        let pos = graph_screen((0.5, 0.5));
+        for modifiers in [
+            egui::Modifiers::NONE,
+            egui::Modifiers::SHIFT,
+            egui::Modifiers::ALT,
+        ] {
+            graph_frame_with_modifiers(
+                &ctx,
+                &mut editor,
+                &mut selected,
+                vec![egui::Event::PointerMoved(pos)],
+                modifiers,
+            );
+            for pressed in [true, false] {
+                graph_frame_with_modifiers(
+                    &ctx,
+                    &mut editor,
+                    &mut selected,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers,
+                    }],
+                    modifiers,
+                );
+            }
+            let expected = if modifiers.shift { 2 } else { 1 };
+            assert_eq!(editor.curve_segment_count(0), Some(expected));
+        }
+    }
+
+    #[test]
+    fn control_drag_snaps_to_grid_intersections() {
+        let ctx = egui::Context::default();
+        let mut editor = constant_editor();
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
+        editor
+            .set_curve_segment_type(0, 0, CurveSegmentType::Spline)
+            .unwrap();
+        let mut selected = (0, 0);
+        let start = graph_screen(editor.curve_control_point(0, 1).unwrap());
+        let end = graph_screen((0.26, 0.44));
+        graph_frame(&ctx, &mut editor, &mut selected, vec![]);
+        graph_frame(
+            &ctx,
+            &mut editor,
+            &mut selected,
+            vec![egui::Event::PointerMoved(start)],
+        );
+        graph_frame_with_modifiers(
+            &ctx,
+            &mut editor,
+            &mut selected,
+            vec![egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            egui::Modifiers::CTRL,
+        );
+        for _ in 0..2 {
+            graph_frame_with_modifiers(
+                &ctx,
+                &mut editor,
+                &mut selected,
+                vec![egui::Event::PointerMoved(end)],
+                egui::Modifiers::CTRL,
+            );
+        }
+        let value = editor.curve_control_point(0, 1).unwrap();
+        assert!(
+            (value.0 - 0.3).abs() < 0.001 && (value.1 - 0.4).abs() < 0.001,
+            "{value:?}"
+        );
+    }
+
+    /// Press at `from`, move to `to` in steps, release: a user's drag.
+    fn graph_drag(editor: &mut TagFunctionEditor, from: (f32, f32), to: (f32, f32)) -> (usize, usize) {
+        let ctx = egui::Context::default();
+        let mut selected = (0, 0);
+        let (start, end) = (graph_screen(from), graph_screen(to));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        graph_frame(&ctx, editor, &mut selected, vec![]);
+        graph_frame(
+            &ctx,
+            editor,
+            &mut selected,
+            vec![egui::Event::PointerMoved(start)],
+        );
+        graph_frame(&ctx, editor, &mut selected, vec![button(start, true)]);
+        for step in 1..=10 {
+            let pos = start + (end - start) * (step as f32 / 10.0);
+            graph_frame(
+                &ctx,
+                editor,
+                &mut selected,
+                vec![egui::Event::PointerMoved(pos)],
+            );
+        }
+        graph_frame(&ctx, editor, &mut selected, vec![button(end, false)]);
+        graph_frame(&ctx, editor, &mut selected, vec![]);
+        selected
+    }
+
+    pub(in crate::app::editor::function_editor) fn h2_editor(kind: FunctionType) -> TagFunctionEditor {
+        TagFunctionEditor::from_function(TagFunction::H2(H2Function::new(kind)))
+    }
+
+    /// The points after one Shift-press (which adds a point) on the curve
+    /// near the plot's top, whose pointer ends at `to_y` before release.
+    ///
+    /// Adding needs the press inside the plot and on the curve, and the plot
+    /// is inset further from the graph's edge than egui's default click
+    /// distance, so the click distance is widened: a press on the curve can
+    /// then slip off the widget and still be a click, which is the case the
+    /// graph has to tell apart from a drag.
+    fn shift_press_on_the_curve(to_y: f32) -> Vec<(f32, f32)> {
+        let mut editor = constant_editor();
+        editor.set_master_type(EngineMasterType::Curve).unwrap();
+        let ctx = egui::Context::default();
+        ctx.options_mut(|options| options.input_options.max_click_dist = 40.0);
+        let mut selected = (0, 0);
+        // The new curve rises from (0, 0) to (1, 1): near its top end, but
+        // clear of the end point, so the press adds a point below the top.
+        let x = 0.95;
+        let start = graph_screen((x, editor.function().evaluate_shape(x, 0.0)));
+        let end = egui::pos2(start.x, to_y);
+        let shift = egui::Modifiers::SHIFT;
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: shift,
+        };
+        let mut frame = |events| graph_frame_with_modifiers(&ctx, &mut editor, &mut selected, events, shift);
+        frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(start)]);
+        frame(vec![button(start, true)]);
+        frame(vec![egui::Event::PointerMoved(end)]);
+        frame(vec![]);
+        frame(vec![button(end, false)]);
+        frame(vec![]);
+        let count = editor.curve_control_point_count(0).unwrap();
+        (0..count).filter_map(|point| editor.curve_control_point(0, point)).collect()
+    }
+
+    /// A click that slips a few points off the graph adds its point where a
+    /// steady click does. egui 0.36 starts a drag as soon as the pointer leaves
+    /// the widget, even within click distance, and that drag pulled the new
+    /// point to the top edge.
+    #[test]
+    fn a_click_that_slips_off_the_graph_is_still_a_click() {
+        let steady = shift_press_on_the_curve(graph_screen((0.95, 0.95)).y + 1.0);
+        assert_eq!(steady.len(), 3, "the steady click added no point, so this compares nothing");
+        assert!(
+            steady.iter().any(|&(x, y)| (x - 0.95).abs() < 0.01 && (y - 0.95).abs() < 0.01),
+            "the click adds its point on the curve: {steady:?}"
+        );
+        let slipped = shift_press_on_the_curve(-5.2);
+        assert_eq!(slipped, steady);
+    }
+
+    #[test]
+    fn dragging_an_h2_linear_key_point_holds_it_between_its_neighbours() {
+        let mut editor = h2_editor(FunctionType::LinearKey);
+        let before = editor.curve_control_point(0, 1).unwrap();
+        let selected = graph_drag(&mut editor, before, (0.95, 0.5));
+
+        assert_eq!(
+            selected,
+            (0, 1),
+            "the drag picked the point under the pointer"
+        );
+        let (x, y) = editor.curve_control_point(0, 1).unwrap();
+        assert_eq!(
+            x,
+            editor.curve_control_point(0, 2).unwrap().0,
+            "stopped at the next point"
+        );
+        assert!((y - 0.5).abs() < 0.01, "y follows the pointer ({y})");
+    }
+
+    #[test]
+    fn dragging_an_h2_end_point_moves_it_only_vertically() {
+        let mut editor = h2_editor(FunctionType::Spline);
+        graph_drag(&mut editor, (0.0, 1.0), (0.5, 0.25));
+        let (x, y) = editor.curve_control_point(0, 0).unwrap();
+        assert_eq!(x, 0.0);
+        assert!((y - 0.25).abs() < 0.01, "y follows the pointer ({y})");
+    }
+
+    #[test]
+    fn a_drag_from_empty_space_moves_no_point() {
+        // Before the fix a press away from every point still dragged whatever
+        // point was selected (point 0 here).
+        let mut editor = h2_editor(FunctionType::Spline);
+        let before = editor.to_bytes();
+        graph_drag(&mut editor, (0.5, 0.5), (0.9, 0.1));
+        assert_eq!(editor.to_bytes(), before);
+    }
+
+    #[test]
+    fn clicking_empty_graph_space_adds_no_h2_point() {
+        let mut editor = h2_editor(FunctionType::LinearKey);
+        let before = editor.to_bytes();
+        graph_drag(&mut editor, (0.5, 0.1), (0.5, 0.1));
+        assert_eq!(editor.curve_control_point_count(0), Some(4));
+        assert_eq!(
+            editor.to_bytes(),
+            before,
+            "a click away from every point changes nothing"
+        );
     }
 }

@@ -1646,24 +1646,14 @@ mod tests {
     fn find_all_tags_searches_again_in_another_kit_of_the_same_shape() {
         let container = || LoadedSourceData {
             label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::IoStoreContainerSet {
                 root: PathBuf::from("C:/find-signature-test/Paks"),
                 containers: Vec::new(),
                 index: Arc::new(crate::core::source::ContainerTagIndex::default()),
                 packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
                 shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         };
         let mut app = Baboon::for_test();
         app.install_loaded_source(container());
@@ -1691,24 +1681,14 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "Campaign Evolved".to_owned(),
-            source: TagSource::IoStoreContainerSet {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::IoStoreContainerSet {
                 root: PathBuf::from("C:/find-open-tab-test/Paks"),
                 containers: Vec::new(),
                 index: Arc::new(crate::core::source::ContainerTagIndex::default()),
                 packages: Arc::new(crate::core::source::ContainerPackageIndex::default()),
                 shipped: Arc::new(crate::core::source::ShippedTagIndex::default()),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         });
         app.search.find.query = "marine".to_owned();
         let ctx = egui::Context::default();

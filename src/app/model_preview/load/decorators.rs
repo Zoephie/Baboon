@@ -37,8 +37,7 @@ pub(super) fn load_decorator_set(
     set.layout = layout;
     set.placements = scatter(&set, layout);
     let material = RenderModelPreviewMaterial {
-        shader_path: crate::app::references::dependency_entry_reference_path(entry, names)
-            .unwrap_or_default(),
+        shader_path: crate::app::references::dependency_entry_reference_path(entry, names),
         shader_group: u32::from_be_bytes(DECORATOR_SET_GROUP),
         ..Default::default()
     };
@@ -108,8 +107,7 @@ pub(super) fn load_detail_object_collection(
     let mut collection = read_halo_ce_collection(tag, reader)?;
     collection.instances = scatter_halo_ce(&collection, layout);
     let material = RenderModelPreviewMaterial {
-        shader_path: crate::app::references::dependency_entry_reference_path(entry, names)
-            .unwrap_or_default(),
+        shader_path: crate::app::references::dependency_entry_reference_path(entry, names),
         shader_group: u32::from_be_bytes(DETAIL_OBJECT_COLLECTION_GROUP),
         ..Default::default()
     };

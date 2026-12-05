@@ -297,7 +297,6 @@ mod tests {
         blob.set_color(3, 0x0044_5566);
         let paths = FunctionEditPaths {
             data: FunctionDataStorage::DataField("parameters[0]/animated parameters[0]/function/data".to_owned()),
-            parameter_type: "parameters[0]/animated parameters[0]/type".to_owned(),
             input_name: "parameters[0]/animated parameters[0]/input name".to_owned(),
             range_name: "parameters[0]/animated parameters[0]/range name".to_owned(),
             time_period: "parameters[0]/animated parameters[0]/time period".to_owned(),
@@ -336,7 +335,6 @@ mod tests {
         blob.set_color(3, 0x0044_5566);
         let paths = FunctionEditPaths {
             data: FunctionDataStorage::DataField("parameters[0]/animated parameters[0]/function/data".to_owned()),
-            parameter_type: "parameters[0]/animated parameters[0]/type".to_owned(),
             input_name: "parameters[0]/animated parameters[0]/input name".to_owned(),
             range_name: "parameters[0]/animated parameters[0]/range name".to_owned(),
             time_period: "parameters[0]/animated parameters[0]/time period".to_owned(),
@@ -426,7 +424,6 @@ mod tests {
         let function = TagFunction::parse(&bytes).unwrap();
         let view = FunctionView::from_function(function).with_edit(FunctionEditPaths {
             data: FunctionDataStorage::DataField("function/data".to_owned()),
-            parameter_type: String::new(),
             input_name: String::new(),
             range_name: String::new(),
             time_period: String::new(),
@@ -451,7 +448,6 @@ mod tests {
         let function = h2_tag_function(&bytes).unwrap();
         let view = FunctionView::from_function(function).with_edit(FunctionEditPaths {
             data: FunctionDataStorage::Halo2ByteBlock("parameters[0]/function/data".to_owned()),
-            parameter_type: String::new(),
             input_name: String::new(),
             range_name: String::new(),
             time_period: String::new(),

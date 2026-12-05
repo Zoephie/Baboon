@@ -9,7 +9,7 @@ impl FunctionView {
             function,
             input_name: String::new(),
             range_name: String::new(),
-            output_index: None,
+            output: None,
             time_period_in_seconds: 0.0,
             edit: None,
             function_inputs: None,
@@ -25,12 +25,7 @@ impl FunctionView {
             function,
             input_name: animated.input_name.clone(),
             range_name: animated.range_name.clone(),
-            output_index: animated.parameter_type.and_then(|kind| {
-                OUTPUT_TYPE_OPTIONS
-                    .iter()
-                    .find(|(_, name)| name.eq_ignore_ascii_case(kind.name()))
-                    .map(|(value, _)| *value)
-            }),
+            output: animated.parameter_type.map(|kind| FunctionOutput::RenderMethod(kind.get())),
             time_period_in_seconds: animated.time_period_in_seconds,
             edit: None,
             function_inputs: None,
@@ -188,7 +183,7 @@ impl FunctionPopup {
 #[derive(Clone, PartialEq)]
 pub(in crate::app) struct FunctionSnapshot {
     pub(super) data: Vec<u8>,
-    pub(super) output_index: Option<i32>,
+    pub(super) output: Option<FunctionOutput>,
     pub(super) input_name: String,
     pub(super) range_name: String,
     pub(super) time_period: f32,
@@ -198,7 +193,7 @@ impl FunctionSnapshot {
     pub(in crate::app) fn from_view(view: &FunctionView) -> Self {
         Self {
             data: view.data_bytes(),
-            output_index: view.output_index,
+            output: view.output,
             input_name: view.input_name.clone(),
             range_name: view.range_name.clone(),
             time_period: view.time_period_in_seconds,

@@ -203,12 +203,7 @@ pub(in crate::app) fn draw_sound_looping_player(
                     } else {
                         let items = extract_items(*group, path).unwrap_or_default();
                         if !items.is_empty() {
-                            clicked.extract = Some(ExtractRequest {
-                                skipped: 0,
-                                items,
-                                tags_root: tags_root.map(std::path::Path::to_path_buf),
-                                label: leaf.clone(),
-                            });
+                            clicked.extract = Some(sound_extract_request(items, tags_root, leaf.clone()));
                         }
                     }
                 }
@@ -236,9 +231,7 @@ pub(in crate::app) fn draw_sound_looping_player(
                     } else {
                         clicked.extract = Some(ExtractRequest {
                             skipped,
-                            items,
-                            tags_root: tags_root.map(std::path::Path::to_path_buf),
-                            label: tag_key_name(edit.tag_key),
+                            ..sound_extract_request(items, tags_root, tag_key_name(edit.tag_key))
                         });
                     }
                 }

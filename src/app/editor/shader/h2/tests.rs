@@ -20,6 +20,29 @@ fn h2_template_parameter_rows(
         .collect()
 }
 
+/// A Halo 2 shader template with one category named `category` holding one
+/// parameter per entry, each given its `name` and then its `(field, value)`
+/// edits in order.
+fn h2_template(category: &str, parameters: &[(&str, &[(&str, &str)])]) -> TagFile {
+    let mut template =
+        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
+    let add = |template: &mut TagFile, path: &str| {
+        apply_one_block_op(template, &BlockOp { path: path.to_owned(), kind: BlockOpKind::Add })
+            .unwrap();
+    };
+    add(&mut template, "categories");
+    apply_field_edit(&mut template, "categories[0]/name", category).unwrap();
+    for (index, (name, fields)) in parameters.iter().enumerate() {
+        add(&mut template, "categories[0]/parameters");
+        let parameter = format!("categories[0]/parameters[{index}]");
+        apply_field_edit(&mut template, &format!("{parameter}/name"), name).unwrap();
+        for (field, value) in *fields {
+            apply_field_edit(&mut template, &format!("{parameter}/{field}"), value).unwrap();
+        }
+    }
+    template
+}
+
 fn first_halo2_byte_block_function_row(
     model: &ShaderEditorModel,
 ) -> Option<(Vec<u8>, String)> {
@@ -72,6 +95,7 @@ fn shader_row_edit_kind_name(kind: &ShaderRowEditKind) -> &'static str {
         ShaderRowEditKind::Scalar => "scalar",
         ShaderRowEditKind::Int => "int",
         ShaderRowEditKind::StringId => "string_id",
+        ShaderRowEditKind::Text => "text",
         ShaderRowEditKind::BitmapRef { .. } => "bitmap_ref",
         ShaderRowEditKind::ShaderTemplateRef => "shader_template_ref",
         ShaderRowEditKind::StructuralRef { .. } => "structural_ref",
@@ -178,12 +202,11 @@ fn h2_shader_template_reference_for_test(tag: &TagFile) -> Option<String> {
 
 struct H2FunctionEditSummary {
     bytes: Vec<u8>,
-    output_index: Option<i32>,
+    output: Option<FunctionOutput>,
     input_name: String,
     range_name: String,
     time_period: f32,
     data_path: String,
-    parameter_type_path: String,
     input_name_path: String,
     range_name_path: String,
     time_period_path: String,
@@ -209,12 +232,11 @@ fn first_h2_function_edit_summary(
         };
         return Some(H2FunctionEditSummary {
             bytes: view.function.to_bytes(),
-            output_index: view.output_index,
+            output: view.output,
             input_name: view.input_name.clone(),
             range_name: view.range_name.clone(),
             time_period: view.time_period_in_seconds,
             data_path: data_path.clone(),
-            parameter_type_path: edit.parameter_type.clone(),
             input_name_path: edit.input_name.clone(),
             range_name_path: edit.range_name.clone(),
             time_period_path: edit.time_period.clone(),
@@ -894,39 +916,10 @@ fn h2ek_shader_template_rows_drive_visible_parameters() {
 #[test]
 fn h2ek_shader_3d_bitmap_template_rows_include_z_transform() {
     let shader = h2_classic_shader_tag();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "transparent").unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories[0]/parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "noyze0").unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "0").unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/bitmap type",
-        "3D",
-    )
-    .unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/bitmap animation flags",
-        "5",
-    )
-    .unwrap();
+    let template = h2_template(
+        "transparent",
+        &[("noyze0", &[("type", "0"), ("bitmap type", "3D"), ("bitmap animation flags", "5")])],
+    );
 
     let labels = h2_template_row_labels_for_test(&shader, &template);
 
@@ -947,39 +940,10 @@ fn h2ek_shader_3d_bitmap_template_rows_include_z_transform() {
 #[test]
 fn h2ek_shader_missing_function_rows_are_numeric_create_fields() {
     let shader = h2_classic_shader_tag();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "transparent").unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories[0]/parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "noyze0").unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "0").unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/bitmap animation flags",
-        "5",
-    )
-    .unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/bitmap scale",
-        "7.5",
-    )
-    .unwrap();
+    let template = h2_template(
+        "transparent",
+        &[("noyze0", &[("type", "0"), ("bitmap animation flags", "5"), ("bitmap scale", "7.5")])],
+    );
 
     assert_eq!(
         h2_template_row_edit_kind_for_test(&shader, &template, "noyze0_scale"),
@@ -1051,33 +1015,10 @@ fn h2ek_shader_existing_constant_function_rows_stay_numeric() {
         },
     Some(crate::core::game::GameId::Halo2))
     .unwrap();
-    let mut template =
-        TagFile::new(test_definition_path("halo2_mcc/shader_template.json")).unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/name", "transparent").unwrap();
-    apply_one_block_op(
-        &mut template,
-        &BlockOp {
-            path: "categories[0]/parameters".to_owned(),
-            kind: BlockOpKind::Add,
-        },
-    )
-    .unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/name", "noyze0").unwrap();
-    apply_field_edit(&mut template, "categories[0]/parameters[0]/type", "0").unwrap();
-    apply_field_edit(
-        &mut template,
-        "categories[0]/parameters[0]/bitmap animation flags",
-        "1",
-    )
-    .unwrap();
+    let mut template = h2_template(
+        "transparent",
+        &[("noyze0", &[("type", "0"), ("bitmap animation flags", "1")])],
+    );
 
     assert_eq!(
         h2_template_row_edit_kind_for_test(&shader, &template, "noyze0_scale"),
@@ -1767,16 +1708,16 @@ fn an_h2_packed_block_index_reads_as_a_nine_bit_start_and_seven_bit_count() {
 /// scale x, and value/colour animations carry none.
 #[test]
 fn an_h2_animation_type_selects_the_overlay_transform_tool_writes() {
-    assert_eq!(h2_overlay_transform_index(0), Some(1));
-    assert_eq!(h2_overlay_transform_index(1), Some(1));
-    assert_eq!(h2_overlay_transform_index(4), Some(4));
-    assert_eq!(h2_overlay_transform_index(5), Some(5));
-    assert_eq!(h2_overlay_transform_index(8), Some(7));
-    assert_eq!(h2_overlay_transform_index(10), Some(9));
-    assert_eq!(h2_overlay_transform_index(11), None);
-    assert_eq!(h2_overlay_transform_index(12), None);
-    assert_eq!(h2_overlay_transform_index(13), Some(0));
-    assert_eq!(h2_overlay_transform_index(14), None);
+    use Halo2ShaderAnimationType as T;
+    assert_eq!(h2_overlay_transform_index(T::BitmapScaleUniform), Some(1));
+    assert_eq!(h2_overlay_transform_index(T::BitmapScaleX), Some(1));
+    assert_eq!(h2_overlay_transform_index(T::BitmapTranslationX), Some(4));
+    assert_eq!(h2_overlay_transform_index(T::BitmapTranslationY), Some(5));
+    assert_eq!(h2_overlay_transform_index(T::BitmapRotationAxisX), Some(7));
+    assert_eq!(h2_overlay_transform_index(T::BitmapRotationAxisZ), Some(9));
+    assert_eq!(h2_overlay_transform_index(T::Value), None);
+    assert_eq!(h2_overlay_transform_index(T::Color), None);
+    assert_eq!(h2_overlay_transform_index(T::BitmapIndex), Some(0));
 }
 
 #[test]
@@ -2146,17 +2087,16 @@ fn h2ek_shader_function_row_exposes_byte_block_and_wrapper_paths() {
     let summary = first_h2_function_edit_summary(&model).expect("function row");
 
     assert_eq!(summary.bytes, bytes);
-    assert_eq!(summary.output_index, Some(8));
+    assert_eq!(
+        summary.output,
+        Some(FunctionOutput::Halo2(Halo2ShaderAnimationType::BitmapRotationAxisX))
+    );
     assert_eq!(summary.input_name, "time");
     assert_eq!(summary.range_name, "random");
     assert_eq!(summary.time_period, 2.5);
     assert_eq!(
         summary.data_path,
         "parameters[0]/animation properties[0]/function/data"
-    );
-    assert_eq!(
-        summary.parameter_type_path,
-        "parameters[0]/animation properties[0]/type"
     );
     assert_eq!(
         summary.input_name_path,

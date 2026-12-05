@@ -159,8 +159,28 @@ pub(in crate::app) fn new_tag_for(game: &str, group: &str) -> TagFile {
 /// waveform has shape. Inline samples are what CE plays from, so the
 /// player and its waveform work with no sound bank or audio files.
 pub(in crate::app) fn synthetic_ce_sound(permutations: usize, seconds: f32) -> TagFile {
-    let mut tag = new_tag_for("haloce_mcc", "sound");
     let frames = (22_050.0 * seconds) as usize;
+    ce_sound_with_samples(permutations, |index| {
+        let mut samples = Vec::with_capacity(frames * 2);
+        for frame in 0..frames {
+            let t = frame as f32 / 22_050.0;
+            let envelope = 0.5 + 0.5 * (t * 0.7 + index as f32).sin();
+            let value = (t * (220.0 + 40.0 * index as f32) * std::f32::consts::TAU).sin()
+                * envelope
+                * 20_000.0;
+            samples.extend_from_slice(&(value as i16).to_be_bytes());
+        }
+        samples
+    })
+}
+
+/// A Halo CE sound whose one pitch range holds `permutations` permutations
+/// named `perm_{index}`, each holding `samples(index)` as its inline samples.
+pub(in crate::app) fn ce_sound_with_samples(
+    permutations: usize,
+    samples: impl Fn(usize) -> Vec<u8>,
+) -> TagFile {
+    let mut tag = new_tag_for("haloce_mcc", "sound");
     let mut root = tag.root_mut();
     let mut field = root.field_path_mut("pitch ranges").expect("pitch ranges");
     let mut ranges = field.as_block_mut().expect("pitch ranges is a block");
@@ -176,19 +196,10 @@ pub(in crate::app) fn synthetic_ce_sound(permutations: usize, seconds: f32) -> T
             .expect("permutation name")
             .set(TagFieldData::String(format!("perm_{index}")))
             .expect("set the permutation name");
-        let mut samples = Vec::with_capacity(frames * 2);
-        for frame in 0..frames {
-            let t = frame as f32 / 22_050.0;
-            let envelope = 0.5 + 0.5 * (t * 0.7 + index as f32).sin();
-            let value = (t * (220.0 + 40.0 * index as f32) * std::f32::consts::TAU).sin()
-                * envelope
-                * 20_000.0;
-            samples.extend_from_slice(&(value as i16).to_be_bytes());
-        }
         permutation
             .field_path_mut("samples")
             .expect("permutation samples")
-            .set(TagFieldData::Data(samples))
+            .set(TagFieldData::Data(samples(index)))
             .expect("set the samples");
     }
     tag

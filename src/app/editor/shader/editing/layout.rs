@@ -306,7 +306,10 @@ pub(super) fn shader_optional_arguments_confirmation(
                 ui, "Disable Optional Argument?", ButtonIcon::Other,
             );
             ui.add_space(12.0);
-            ui.label(format!("Disabling '{label}' on '{row_label}' will remove its saved value and any animation. Enabling it again will start from the default."));
+            ui.label(format!(
+                "Disabling '{label}' on '{row_label}' will remove its saved value and any animation. \
+                 Enabling it again will start from the default."
+            ));
             ui.add_space(12.0);
             popup_footer(ui, |ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

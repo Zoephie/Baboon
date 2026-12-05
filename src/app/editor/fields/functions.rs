@@ -732,7 +732,6 @@ pub(in crate::app) fn foundation_function_edit_paths(
             FunctionEncoding::H2 => FunctionDataStorage::Halo2ByteBlock(data_path.to_owned()),
             FunctionEncoding::Blob => FunctionDataStorage::DataField(data_path.to_owned()),
         },
-        parameter_type: String::new(),
         input_name: String::new(),
         range_name: String::new(),
         time_period: String::new(),

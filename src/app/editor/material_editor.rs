@@ -824,7 +824,7 @@ fn draw_shader_reference_row(
                     cx.open_dialog(TagReferencePickerWindow { state, kit: kit.id, shader_switch: Some(target), opened_at: None });
                 }
                 if let Some(request) = open {
-                    cx.send(ReferencesCommand::Open(request));
+                    cx.send(ReferencesCommand::Open { kit: kit.id, request });
                 }
             }
             (_, slots) => {
@@ -836,11 +836,14 @@ fn draw_shader_reference_row(
                         .on_hover_text("Open the shader in a tab of its own. Its edits go with it.")
                         .clicked()
                     {
-                        cx.send(ReferencesCommand::Open(OpenTagRequest {
-                            group_tag: material.key.group,
-                            rel_path: material.path.clone(),
-                            float: false,
-                        }));
+                        cx.send(ReferencesCommand::Open {
+                            kit: kit.id,
+                            request: OpenTagRequest {
+                                group_tag: material.key.group,
+                                rel_path: material.path.clone(),
+                                float: false,
+                            },
+                        });
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(egui::Label::new(RichText::new(&material.path).color(subtle_dark())).truncate()).on_hover_text(why);
