@@ -1318,27 +1318,6 @@ mod tests {
         }
     }
 
-    /// A chain of three nodes a unit apart along x, as bind matrices.
-    fn chain() -> (Vec<RenderModelPreviewNode>, Vec<Matrix4>) {
-        let nodes: Vec<RenderModelPreviewNode> = (0..3)
-            .map(|index| RenderModelPreviewNode {
-                name: format!("node {index}"),
-                parent: index as i16 - 1,
-                ..Default::default()
-            })
-            .collect();
-        let matrices = (0..3)
-            .map(|index| {
-                Matrix4::from_loc_rot_scale(
-                    point([index as f32, 0.0, 0.0]),
-                    RealQuaternion::IDENTITY,
-                    1.0,
-                )
-            })
-            .collect();
-        (nodes, matrices)
-    }
-
     fn near(a: [f32; 3], b: [f32; 3]) -> bool {
         (0..3).all(|axis| (a[axis] - b[axis]).abs() < 1e-4)
     }
@@ -1362,7 +1341,6 @@ mod tests {
     /// right-handed twist of −8° is within, one of +8° is held at none.
     #[test]
     fn a_ragdolls_twist_is_held_in_havoks_measure() {
-        let degrees = |value: f32| value.to_radians();
         let twist_of = |turn: RealQuaternion| 2.0 * turn.i.atan2(turn.w);
         let range = [0.0, degrees(10.0)];
         let quarter = std::f32::consts::FRAC_PI_2;
@@ -1543,7 +1521,7 @@ mod tests {
     /// joint and all below it; a plain click selects one alone.
     #[test]
     fn the_selection_adds_takes_out_and_takes_all_below() {
-        let (nodes, _) = chain();
+        let (nodes, _) = line(3);
         let mut edit = PoseEdit::default();
         edit.select_only(Some(0));
         edit.toggle_selected(2);
@@ -1580,7 +1558,7 @@ mod tests {
     /// up: the tip swings a half turn round from where it pointed.
     #[test]
     fn nested_turns_add_up() {
-        let (nodes, base) = chain();
+        let (nodes, base) = line(3);
         let mut edit = PoseEdit::default();
         for joint in [1, 2] {
             rotate(&nodes, &base, &mut edit, joint, GLOBAL_AXES[2], std::f32::consts::FRAC_PI_2, &[]);
@@ -1596,7 +1574,7 @@ mod tests {
     /// Back to 1, nothing is scaled; Reset undoes a scale.
     #[test]
     fn a_scale_carries_down_and_leaves_the_joint_where_it_stands() {
-        let (nodes, base) = chain();
+        let (nodes, base) = line(3);
         let mut edit = PoseEdit::default();
         edit.set_scale(1, 2.0);
         assert!(edit.is_posed());
@@ -1618,7 +1596,7 @@ mod tests {
     /// now are: a target only the longer bone can reach is reached.
     #[test]
     fn a_scaled_chain_reaches_with_its_scaled_lengths() {
-        let (nodes, base) = chain();
+        let (nodes, base) = line(3);
         let mut edit = PoseEdit::default();
         edit.set_scale(1, 2.0);
         // 2.6 from the root: past the unscaled reach of 2, in the scaled 3.
@@ -1644,7 +1622,7 @@ mod tests {
     /// and keeps every bone's length; the root stays.
     #[test]
     fn a_turn_swings_what_hangs_below_and_keeps_lengths() {
-        let (nodes, mut matrices) = chain();
+        let (nodes, mut matrices) = line(3);
         let mut edit = PoseEdit::default();
         let quarter = swing([1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 0.0]).unwrap();
         edit.turn_by(1, Some(&matrices[0].clone()), quarter);
@@ -1662,7 +1640,7 @@ mod tests {
     /// parent turns beneath it, as over an animation.
     #[test]
     fn a_turn_rides_its_parent() {
-        let (nodes, bind) = chain();
+        let (nodes, bind) = line(3);
         let mut edit = PoseEdit::default();
         let quarter = swing([1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [1.0, 1.0, 0.0]).unwrap();
         edit.turn_by(1, Some(&bind[0].clone()), quarter);
