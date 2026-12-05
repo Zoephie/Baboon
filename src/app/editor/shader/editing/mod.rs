@@ -82,7 +82,7 @@ pub(super) fn reset_op_for_row(row: &ShaderGridRow) -> Option<BlockOp> {
         return None;
     }
     let row_edit = row.edit.as_ref()?;
-    if value::creates_its_element(&row_edit.kind) {
+    if row_edit.kind.creates_element() {
         return None;
     }
     // A sampler field is one setting of the bitmap parameter: deleting the
