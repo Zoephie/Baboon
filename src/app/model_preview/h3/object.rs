@@ -1,6 +1,5 @@
 //! A Halo 3 or ODST object's own features, read when it opens.
 
-use super::super::cloth::ClothGame;
 use super::super::common::marker::own_marker_frame;
 use super::super::{RenderModelPreview, TagReader};
 use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
@@ -27,9 +26,24 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         frame: &frame,
         name: None,
     };
-    if super::super::gen3::attached::cloth_alone(&cx, preview, ClothGame::Halo3, [0.0; 3]) {
+    // Kept first: the shared reader turns VISR on with it, as do the
+    // extension weapons and any later attachment, whose screen effects read
+    // VISR with the object's class.
+    if reader.game_shaders() {
+        preview.h3.vision_class = Some(super::super::h3::vision::vision_class(model_tag));
+    }
+    // What hangs on any Halo 3 object, read as an attached one is, under no
+    // name and on owner 0 (WP16b-06). The game has no fixed order between an
+    // object's own contrails and those its particles carry -- the transparency
+    // renderer sorts by layer and depth (Ares `render_transparents.cpp`
+    // 582-680) -- so the shared reader keeps creation order: own strips first.
+    super::attached::read_h3_attached_features(&cx, preview);
+    // Without Game Shaders, its cloth alone, which the shared reader read.
+    if !reader.game_shaders() {
         return;
     }
+    // Its shield by the `.model` it opened with, which the shared reader
+    // finds only through an object's `model` reference.
     preview.h3.shield = model
         .root()
         .read_tag_ref_path("shield impact parameter override")
@@ -41,53 +55,6 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         Some(model.root()),
         preview.h3.shield.clone(),
     )];
-    preview.h3.lights =
-        super::super::h3::lights::read_h3_lights(reader, model_tag, 0, &preview.markers, frame);
-    preview.gen3.flares = super::super::gen3::effects::flares::read_h3_flares(
-        reader,
-        model_tag,
-        0,
-        &preview.markers,
-        frame,
-    );
-    preview
-        .gen3
-        .flares
-        .extend(super::lights::light_flares(&preview.h3.lights));
-    preview.gen3.light_volumes = super::super::gen3::effects::light_volumes::read_h3_light_volumes(
-        reader,
-        model_tag,
-        0,
-        &preview.markers,
-        frame,
-    );
-    let systems =
-        super::super::particles::read_particles(reader, model_tag, 0, &preview.markers, frame);
-    preview.particles = systems.into_iter().map(Arc::new).collect();
-    let strips = super::super::gen3::effects::strips::read_h3_strips(
-        reader,
-        model_tag,
-        0,
-        &preview.markers,
-        frame,
-    );
-    preview.gen3.strips = strips.into_iter().map(Arc::new).collect();
-    let carried = super::super::particles::carried_strips(&preview.particles);
-    preview.gen3.strips.extend(carried);
-    preview.gen3.screen_effects = super::super::gen3::effects::screen::read_h3_screen_effects(
-        reader,
-        model_tag,
-        0,
-        &preview.markers,
-        frame,
-    );
-    super::super::gen3::effects::screen::add_screen_shader_materials(preview);
-    preview.antennas =
-        super::super::antennas::read_antennas(reader, model_tag, &preview.markers, &frame, None);
-    super::super::cloth::read_cloth(&cx, preview, ClothGame::Halo3, [0.0; 3]);
-    // Kept before the extension weapons and any later attachment, whose
-    // screen effects read VISR with it.
-    preview.h3.vision_class = Some(super::super::h3::vision::vision_class(model_tag));
     super::super::weapons::attached::read_extension_weapons(&cx, preview);
     // After the extension weapons, whose screen effects join the object's:
     // `screen_effect_sample` (ODST tag_test 0x14059A6D0) sums every live

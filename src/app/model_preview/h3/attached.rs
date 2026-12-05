@@ -1,4 +1,5 @@
-//! What hangs on a Halo 3 or ODST object attached to another.
+//! What hangs on a Halo 3 or ODST object attached to another, or on the one
+//! opened (`name` none; `h3::object` adds what is only its own).
 
 use super::super::cloth::ClothGame;
 use super::super::gen3::attached::{

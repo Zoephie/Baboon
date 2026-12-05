@@ -974,3 +974,50 @@ fn without_game_shaders_an_object_reads_no_effects_or_functions() {
         assert_eq!(off.preview.weapon_ik.len(), on.preview.weapon_ik.len(), "{what}");
     }
 }
+
+/// With `BLAM_TEST_H3EK`: an opened Halo 3 object reads what hangs on it
+/// through the attached reader (WP16b-06), which lists its own strips before
+/// the ones its particles carry -- creation order, the only order the game
+/// has for exact ties (the transparency renderer sorts by layer and depth).
+/// At least one of these objects has both kinds, or nothing here watches the
+/// order.
+#[test]
+fn kit_h3_object_lists_its_own_strips_before_the_carried_ones() {
+    let Some(root) = kit_root(GameId::Halo3) else {
+        return;
+    };
+    let objects: [(&str, &str, [u8; 4]); 7] = [
+        ("objects\\weapons\\support_high\\rocket_launcher\\projectiles\\rocket", "projectile", *b"proj"),
+        ("objects\\weapons\\turret\\missile_pod\\projectiles\\missile_pod_missile", "projectile", *b"proj"),
+        ("objects\\weapons\\grenade\\firebomb_grenade\\projectiles\\firebomb_grenade", "projectile", *b"proj"),
+        ("objects\\weapons\\pistol\\plasma_pistol\\projectiles\\plasma_pistol_charged_bolt", "projectile", *b"proj"),
+        ("objects\\weapons\\grenade\\frag_grenade\\frag_grenade", "projectile", *b"proj"),
+        ("objects\\weapons\\support_high\\spartan_laser\\projectiles\\spartan_laser_beam", "projectile", *b"proj"),
+        ("objects\\vehicles\\banshee\\banshee", "vehicle", *b"vehi"),
+    ];
+    let mut both = Vec::new();
+    for (path, extension, group) in objects {
+        let data = kit_preview(&root, GameId::Halo3, path, extension, group);
+        let carried = super::super::particles::carried_strips(&data.preview.particles);
+        let kinds: Vec<bool> = data
+            .preview
+            .gen3
+            .strips
+            .iter()
+            .filter(|strip| strip.object == 0)
+            .map(|strip| carried.iter().any(|known| std::sync::Arc::ptr_eq(known, strip)))
+            .collect();
+        let first_carried = kinds.iter().position(|&kind| kind).unwrap_or(kinds.len());
+        assert!(
+            kinds[first_carried..].iter().all(|&kind| kind),
+            "{path}: an own strip after a carried one: {kinds:?}"
+        );
+        if first_carried > 0 && first_carried < kinds.len() {
+            both.push(path);
+        }
+    }
+    assert!(
+        !both.is_empty(),
+        "no object here has both own and carried strips, so the order is unwatched"
+    );
+}
