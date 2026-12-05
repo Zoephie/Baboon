@@ -97,16 +97,34 @@ struct GroupRename {
     pending_merge: Option<String>,
 }
 
+/// What a string list's caches were built from, as the editor passes it: the
+/// document and its edit revision, the kit's generation and the render-method
+/// epoch. Any of them moving means the tag, or what it is read against, may
+/// have changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RevisionKey {
+    document: u64,
+    edit: u64,
+    kit_generation: u64,
+    render_method_epoch: u64,
+}
+
+impl From<(u64, u64, u64, u64)> for RevisionKey {
+    fn from((document, edit, kit_generation, render_method_epoch): (u64, u64, u64, u64)) -> Self {
+        Self { document, edit, kit_generation, render_method_epoch }
+    }
+}
+
 #[derive(Clone)]
 struct GroupMenuTarget {
     prefix: String,
     indices: BTreeSet<usize>,
     below: usize,
-    revision: (u64, u64, u64, u64),
+    revision: RevisionKey,
 }
 
 struct TableLayout {
-    revision: (u64, u64, u64, u64),
+    revision: RevisionKey,
     visible: Arc<Vec<usize>>,
     grouped: bool,
     collect_ungrouped: bool,
@@ -139,7 +157,7 @@ fn table_layout(cache: &ListCache, view: &mut StringListView, editable: bool) ->
 
 #[derive(Clone, PartialEq)]
 struct WrapLayout {
-    revision: (u64, u64, u64, u64),
+    revision: RevisionKey,
     language: usize,
     widths: Vec<f32>,
     font: egui::FontId,
@@ -287,7 +305,7 @@ impl CompletionView {
 
 /// The tag's strings, read once per change to the tag.
 struct ListCache {
-    revision: (u64, u64, u64, u64),
+    revision: RevisionKey,
     list: Arc<StringList>,
     /// Find's matching cells while Filter Results is enabled.
     filter_key: Option<Arc<FindMatchingCells>>,
@@ -322,14 +340,15 @@ pub(super) fn draw_string_list_tag(
     expert_mode: bool,
     edit: &mut FieldEditContext<'_>,
 ) -> bool {
+    let document_revision = RevisionKey::from(document_revision);
     let view_id = edit.widget_id("string list view");
     let mut view: StringListView = ui.data_mut(|data| data.get_temp(view_id)).unwrap_or_default();
-    if view.document != Some(document_revision.0) {
+    if view.document != Some(document_revision.document) {
         // Reload/discard replaces the document, not its still-open pane.
         // Keep presentation choices, but forget indices and drafts tied to
         // the old contents. Closing/reopening gets a new tile scope instead.
         view = StringListView {
-            tab: view.tab, language: view.language, document: Some(document_revision.0),
+            tab: view.tab, language: view.language, document: Some(document_revision.document),
             grouped: view.grouped, collect_ungrouped: view.collect_ungrouped,
             sort: view.sort, descending: view.descending,
             expanded: view.expanded, id_column_width: view.id_column_width,
@@ -337,7 +356,7 @@ pub(super) fn draw_string_list_tag(
         };
     }
     let history_epoch=ui.data(|data|data.get_temp::<u64>(egui::Id::unique((
-        "string list history epoch",document_revision.0)))).unwrap_or_default();
+        "string list history epoch",document_revision.document)))).unwrap_or_default();
     if view.history_epoch != history_epoch {
         view.history_epoch=history_epoch;
         view.selected.clear();
@@ -409,7 +428,7 @@ fn cached_list(
     ui: &Ui,
     edit: &FieldEditContext<'_>,
     tag: &TagFile,
-    revision: (u64, u64, u64, u64),
+    revision: RevisionKey,
     view: &mut StringListView,
 ) -> Option<Arc<ListCache>> {
     let cache_id = edit.widget_id("string list cache");
@@ -531,7 +550,7 @@ fn draw_strings_frame(
     let structural = editable && !(list.storage == Storage::HudMessages && edit.hud_message_usage.locked(expert_mode));
     view.selected.retain(|&index| index < list.entries.len());
     let mut actions = ToolbarActions::default();
-    if view.group_rename.as_ref().is_some_and(|rename|rename.content_stamp != (cache.revision.0,cache.revision.1)) {
+    if view.group_rename.as_ref().is_some_and(|rename|rename.content_stamp != (cache.revision.document,cache.revision.edit)) {
         view.group_rename = None;
         set_status(edit,"The string list changed. Open Rename Group again to use its current strings.".into());
     }
@@ -1268,7 +1287,7 @@ fn draw_table_contents(
                 if !editable && group.is_some_and(|g| layout.groups[g].members.last() == Some(&index)) {
                     row_painter.hline(current_rect.x_range(), current_rect.bottom(), Stroke::new(1.0, foundation_block_edge()));
                 }
-                if let Some(active) = row_clipboard::active(&ctx).filter(|active| edit.string_row_document.as_ref() == Some(&active.source) && active.revision == cache.revision.1 && active.indices.contains(&index)) {
+                if let Some(active) = row_clipboard::active(&ctx).filter(|active| edit.string_row_document.as_ref() == Some(&active.source) && active.revision == cache.revision.edit && active.indices.contains(&index)) {
                     // The sizing pass can offer effectively unbounded table
                     // cells. Bound the path before generating individual dashes.
                     let rect = row_response.rect.intersect(row_painter.clip_rect()).intersect(ctx.content_rect()).shrink(1.0);
@@ -1764,7 +1783,7 @@ fn draw_group_menu(ui: &mut Ui, cache: &ListCache, target: &GroupMenuTarget, _sy
     if icon_text_button(ui,ButtonIcon::Rename,"Rename Group",change)
         .on_disabled_hover_text("Finish or cancel the current string edit before renaming a group.").clicked() {
         view.group_rename=Some(GroupRename {prefix:target.prefix.clone(),text:target.prefix.clone(),
-            content_stamp:(cache.revision.0,cache.revision.1),focus:true,error:None,pending_merge:None});
+            content_stamp:(cache.revision.document,cache.revision.edit),focus:true,error:None,pending_merge:None});
         ui.ctx().request_repaint(); ui.close();
     }
     if icon_text_button(ui,ButtonIcon::Duplicate,"Duplicate Group",change).clicked() {
@@ -3019,7 +3038,7 @@ mod tests {
     #[test]
     fn a_wrapped_list_relays_only_the_strings_an_edit_changed() {
         let layout = |revision: u64, width: f32| WrapLayout {
-            revision: (1, revision, 0, 0),
+            revision: RevisionKey::from((1, revision, 0, 0)),
             language: 0,
             widths: vec![40.0, width],
             font: egui::FontId::monospace(12.0),
