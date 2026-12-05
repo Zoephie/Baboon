@@ -121,12 +121,20 @@ pub(crate) struct AppliedDeferredOps {
     pub(crate) model_variants_changed: bool,
 }
 
-/// Apply one frame's deferred edits to `doc`. Any edit at all opens (or
-/// extends) an undo window first; a frame with none closes it.
+/// Apply one frame's deferred edits to `doc`. Any edit at all takes (or
+/// extends) an undo step first; a frame with none closes the window.
 ///
 /// The undo decision used to list the op kinds by hand, and missed the H2
 /// shader-parameter and function-data ops: the H2 shader grid's main edits
 /// changed the tag with no snapshot to undo to.
+///
+/// The step is held aside while the batch runs and kept only if the batch
+/// marked the tag dirty: a batch whose every op failed before touching the
+/// tag used to push a step that undid nothing and clear the redo history.
+/// That leans on every op path touching `dirty` whenever it changed the tag,
+/// including a failure part-way and a caught panic; each op loop below says
+/// how it does.
+///
 /// Apply one frame's edits to `doc`, resolving typed tag references against `game`.
 ///
 /// The game has to come from the caller because a `TagDocument` does not carry one:
@@ -199,13 +207,19 @@ pub(crate) fn apply_deferred_ops(
     if doc.tag.is_halo5() {
         return apply_halo5_ops(doc, ops, parsed, label, unchanged, game);
     }
-    let undoable = doc.journal.begin_edit(&doc.tag, label);
+    let revision = doc.dirty.revision();
+    let undoable = doc.journal.begin_pending_edit(&doc.tag, label);
     if ops.change_layout() {
         doc.note_layout_change();
     }
     let mut applied = apply_ops_to(&mut doc.tag, &mut doc.dirty, ops, parsed, game);
-    if !undoable {
-        note_not_undoable(&mut applied);
+    if doc.dirty.revision() == revision {
+        doc.journal.discard_pending_edit();
+    } else {
+        doc.journal.commit_pending_edit();
+        if !undoable {
+            note_not_undoable(&mut applied);
+        }
     }
     applied.outcomes.extend(unchanged);
     applied
@@ -427,15 +441,26 @@ fn without_option_names(value: blam_tags::TagFieldData) -> blam_tags::TagFieldDa
 }
 
 /// Apply a frame's string list edits as one rebuild of the tag's strings.
+///
+/// The rebuild can fail after it has started writing (a reference that will
+/// not take its value, the substitution pairs after the strings), so a
+/// failure marks the tag dirty when the strings no longer read back as they
+/// did.
 fn apply_string_list_ops(tag: &mut TagFile, ops: &[StringListOp], dirty: &mut Dirty) -> Option<String> {
     let game = ops.first()?.game;
     let edits: Vec<_> = ops.iter().map(|op| op.edit.clone()).collect();
+    let before = blam_tags::string_list::try_read_string_list(tag);
     match catch_edit_unwind(|| apply_string_list_edits(tag, game, &edits)) {
         Ok(summary) => {
             dirty.touch();
             Some(summary)
         }
-        Err(error) => Some(format!("String list edit failed: {error}")),
+        Err(error) => {
+            if blam_tags::string_list::try_read_string_list(tag) != before {
+                dirty.touch();
+            }
+            Some(format!("String list edit failed: {error}"))
+        }
     }
 }
 
@@ -469,9 +494,15 @@ fn apply_parsed_pending_edits(
     let mut parsed = parsed.into_iter();
     for edit in edits {
         let value = parsed.next().flatten();
-        let result = catch_edit_unwind(|| match value {
+        // A setter refuses before it writes; a panic part-way may have
+        // changed the tag, so it counts as a change.
+        let result = caught_edit_panic(|| match value {
             Some(value) => set_field_value(tag, &edit.path, value),
             None => apply_field_edit_in_game(tag, &edit.path, &edit.input, game),
+        })
+        .unwrap_or_else(|panic| {
+            dirty.touch();
+            Err(panic)
         });
         match &result {
             Ok(()) => {
@@ -662,18 +693,55 @@ pub(crate) fn apply_h2_shader_param_ops(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
-        let result = catch_edit_unwind(|| apply_one_h2_shader_param_op(tag, &op, game));
+        let started = h2_shader_param_op_failure_may_change(tag, &op);
+        // A panic part-way may have changed the tag, so it counts as started.
+        let (result, started) = caught_edit_panic(|| apply_one_h2_shader_param_op(tag, &op, game))
+            .map_or_else(|panic| (Err(panic), true), |result| (result, started));
         match result {
             Ok(msg) => {
                 dirty.touch();
                 status = Some(msg);
             }
             Err(error) => {
+                if started {
+                    dirty.touch();
+                }
                 status = Some(format!("H2 shader edit failed: {error}"));
             }
         }
     }
     status
+}
+
+/// Whether `op` failing could leave `tag` changed. An element the op creates
+/// is deleted again when it fails, taking whatever was written into it; what
+/// it writes into elements that were already there stays. That is a function
+/// byte block replaced in place, which starts writing once the bytes parse
+/// (as [`apply_function_data_ops`] judges it).
+fn h2_shader_param_op_failure_may_change(tag: &TagFile, op: &H2ShaderParamOp) -> bool {
+    match op {
+        H2ShaderParamOp::EditFunctionData { data, .. } => H2Function::parse(data).is_ok(),
+        H2ShaderParamOp::EnsureAnimationProperty {
+            parameters_block_path,
+            parameter_name,
+            animation_type_index,
+            initial_function_data,
+            ..
+        } => {
+            H2Function::parse(initial_function_data).is_ok()
+                && h2_shader_parameter_index(tag, parameters_block_path, parameter_name).is_some_and(
+                    |parameter| {
+                        h2_animation_property_index(
+                            tag,
+                            &format!("{parameters_block_path}[{parameter}]/animation properties"),
+                            *animation_type_index,
+                        )
+                        .is_some()
+                    },
+                )
+        }
+        H2ShaderParamOp::EditTemplateBackedValue { .. } => false,
+    }
 }
 
 /// Apply one Halo 2 shader-parameter op, resolving a typed tag reference against
@@ -2190,59 +2258,76 @@ mod tests {
         assert_eq!(after, before, "the second edit puts the value back");
     }
 
-    /// Every kind of deferred op must open an undo window, not just the ones
-    /// someone remembered to list. The H2 shader grid's value edits and the
-    /// function editor's byte-block writes go through the two kinds the old
-    /// hand-written condition left out, so they changed the tag with nothing
-    /// to undo to. Whether the op then applies is beside the point here: the
-    /// snapshot is taken before it runs.
+    /// A batch takes an undo step when it changes the tag, whatever kinds of
+    /// op it holds: the step is kept because the batch marked the tag dirty,
+    /// not because someone listed the op's kind (the H2 shader grid's and the
+    /// function editor's kinds were once left off such a list). A batch whose
+    /// every op fails before touching the tag takes none and leaves the redo
+    /// history alone; it used to push a step that undid nothing.
     #[test]
-    fn every_deferred_op_kind_opens_an_undo_window() {
-        let mut h2_param = document();
-        apply_deferred_ops(
-            &mut h2_param,
-            DeferredOps {
+    fn a_batch_takes_an_undo_step_only_when_it_changes_the_tag() {
+        // A document with a redo step to lose.
+        let with_redo = || {
+            let mut doc = document();
+            doc.journal.begin_edit(&doc.tag, "earlier");
+            doc.journal.end_edit_window();
+            let (bytes, _) = doc.journal.undo(&doc.tag).unwrap();
+            doc.tag = TagFile::read_from_bytes(&bytes).unwrap();
+            assert!(doc.journal.can_redo());
+            doc
+        };
+        let failing = [
+            ("H2 shader parameter op", DeferredOps {
                 h2_shader_param_ops: vec![H2ShaderParamOp::EditFunctionData {
                     block_path: "missing".to_owned(),
                     data: Vec::new(),
                 }],
                 ..DeferredOps::default()
-            },
-            "Edit", None);
-        assert!(h2_param.journal.can_undo(), "H2 shader parameter op");
-
-        let mut function_data = document();
-        let applied = apply_deferred_ops(
-            &mut function_data,
-            DeferredOps {
+            }),
+            ("function data op", DeferredOps {
                 function_data_ops: vec![FunctionDataOp {
                     block_path: "missing".to_owned(),
                     data: Vec::new(),
                 }],
                 ..DeferredOps::default()
-            },
-            "Edit", None);
-        assert!(function_data.journal.can_undo(), "function data op");
-        assert!(
-            applied
-                .status
-                .is_some_and(|status| status.starts_with("Function edit failed for missing")),
-            "the function data op never ran"
-        );
-
-        let mut string_list = document();
-        let applied = apply_deferred_ops(
-            &mut string_list,
-            DeferredOps {
+            }),
+            ("string list edit", DeferredOps {
                 string_list_ops: vec![StringListOp { game: None, edit: StringListEdit::Remove { indices: vec![0] } }],
+                ..DeferredOps::default()
+            }),
+            ("field edit", DeferredOps {
+                pending: vec![PendingFieldEdit { path: "missing".to_owned(), input: "1".to_owned() }],
+                ..DeferredOps::default()
+            }),
+        ];
+        for (kind, ops) in failing {
+            let mut doc = with_redo();
+            let applied = apply_deferred_ops(&mut doc, ops, "Edit", None);
+            assert!(applied.status.is_some(), "{kind}: the op ran and failed");
+            assert!(!doc.journal.can_undo(), "{kind}: no step for a batch that changed nothing");
+            assert!(doc.journal.can_redo(), "{kind}: the redo history survives");
+            assert!(!doc.journal.is_coalescing(), "{kind}: the next edit starts a step of its own");
+            assert!(!doc.dirty.is_set(), "{kind}");
+        }
+
+        let mut changed = with_redo();
+        let path = {
+            let root = changed.tag.root();
+            let field = root.fields().find(|f| f.type_name() == "long integer").expect("a long integer at the root");
+            blam_tags::TagFieldPath::default().with_field(&field).to_string()
+        };
+        apply_deferred_ops(
+            &mut changed,
+            DeferredOps {
+                pending: vec![
+                    PendingFieldEdit { path: "missing".to_owned(), input: "1".to_owned() },
+                    PendingFieldEdit { path, input: "7".to_owned() },
+                ],
                 ..DeferredOps::default()
             },
             "Edit", None);
-        assert!(string_list.journal.can_undo(), "string list edit");
-        assert!(
-            applied.status.is_some_and(|status| status.starts_with("String list edit failed")),
-            "a render model is no string list"
-        );
+        assert!(changed.journal.can_undo(), "a batch with one landed edit takes its step");
+        assert!(!changed.journal.can_redo(), "and drops the redo branch");
 
         let mut untouched = document();
         apply_deferred_ops(&mut untouched, DeferredOps::default(), "Edit", None);

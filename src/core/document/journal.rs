@@ -100,6 +100,19 @@ pub(crate) struct EditJournal {
     /// not snapshot the state it left, so the step that would go back to it
     /// is missing. The step itself still happened; the caller tells the user.
     opposite_lost: bool,
+    /// The step [`EditJournal::begin_pending_edit`] took for a batch not yet
+    /// known to change anything. Until the caller settles it, neither stack
+    /// has moved: the redo branch is still there for a batch that turns out
+    /// to change nothing.
+    pending: Option<PendingStep>,
+}
+
+/// A step taken before a batch whose outcome is not known yet.
+enum PendingStep {
+    Recorded(Snapshot),
+    /// The document could not be snapshotted; committing still clears the
+    /// redo branch, as the edit lands either way.
+    Unrecorded,
 }
 
 impl Default for EditJournal {
@@ -113,6 +126,7 @@ impl Default for EditJournal {
             revision: 0,
             base_id: None,
             opposite_lost: false,
+            pending: None,
         }
     }
 }
@@ -163,24 +177,51 @@ impl EditJournal {
     /// False when the document could not be snapshotted, so the edit about
     /// to apply can't be undone: the caller tells the user.
     pub(crate) fn begin_edit(&mut self, document: &impl JournalDocument, label: &str) -> bool {
+        let recorded = self.begin_pending_edit(document, label);
+        self.commit_pending_edit();
+        recorded
+    }
+
+    /// [`Self::begin_edit`] for a batch that may turn out to change nothing:
+    /// the step is held aside until [`Self::commit_pending_edit`] pushes it
+    /// (clearing the redo branch) or [`Self::discard_pending_edit`] drops it,
+    /// which the caller does before anything else reads the journal.
+    pub(crate) fn begin_pending_edit(&mut self, document: &impl JournalDocument, label: &str) -> bool {
         if self.coalescing {
             return true;
         }
-        let recorded = match document.snapshot_bytes() {
-            Some(bytes) => {
-                self.push_capped(Snapshot::new(Arc::new(bytes), label.to_owned()));
-                true
-            }
-            None => false,
-        };
+        let snapshot = document
+            .snapshot_bytes()
+            .map(|bytes| Snapshot::new(Arc::new(bytes), label.to_owned()));
+        let recorded = snapshot.is_some();
+        self.pending = Some(snapshot.map_or(PendingStep::Unrecorded, PendingStep::Recorded));
+        self.coalescing = true;
+        recorded
+    }
+
+    /// The batch a pending step was taken for changed the document: push the
+    /// step and drop the redo branch. Nothing to do without a pending step
+    /// (the batch joined a step already pushed).
+    pub(crate) fn commit_pending_edit(&mut self) {
+        let Some(pending) = self.pending.take() else { return };
+        if let PendingStep::Recorded(snapshot) = pending {
+            self.push_capped(snapshot);
+        }
         // The edit applies whether or not its own step could be recorded, so
         // the redo branch it leaves behind is gone either way.
         if !self.redo.is_empty() {
             self.redo.clear();
             self.revision = self.revision.wrapping_add(1);
         }
-        self.coalescing = true;
-        recorded
+    }
+
+    /// The batch a pending step was taken for changed nothing: drop the step
+    /// and close the window it opened, leaving both stacks as they were. A
+    /// batch that joined an open window has no pending step and keeps it open.
+    pub(crate) fn discard_pending_edit(&mut self) {
+        if self.pending.take().is_some() {
+            self.coalescing = false;
+        }
     }
 
     /// The stacks as they stand, for the session's recovery project. Oldest
@@ -204,6 +245,7 @@ impl EditJournal {
         self.redo = redo;
         self.base_id = None;
         self.coalescing = false;
+        self.pending = None;
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -500,6 +542,45 @@ mod tests {
         assert!(!journal.is_coalescing(), "the next edit starts a step of its own");
         assert!(!journal.record_step(None, "Import"));
         assert_eq!(journal.stacks().0.len(), 2, "no step without bytes");
+    }
+
+    /// A pending step leaves both stacks alone until it is settled:
+    /// discarded, the redo branch survives and the next edit starts a step of
+    /// its own; committed, it is an ordinary step.
+    #[test]
+    fn a_pending_step_moves_nothing_until_it_is_committed() {
+        let mut journal = EditJournal::default();
+        journal.begin_edit(&Bytes(vec![1]), "first");
+        journal.end_edit_window();
+        assert!(journal.undo(&Bytes(vec![2])).is_some());
+        let revision = journal.revision();
+
+        assert!(journal.begin_pending_edit(&Bytes(vec![1]), "nothing"));
+        journal.discard_pending_edit();
+        assert!(journal.can_redo(), "a batch that changed nothing keeps the redo branch");
+        assert!(!journal.can_undo());
+        assert!(!journal.is_coalescing(), "the window it opened is closed");
+        assert_eq!(journal.revision(), revision);
+
+        assert!(journal.begin_pending_edit(&Bytes(vec![1]), "something"));
+        journal.commit_pending_edit();
+        assert!(!journal.can_redo());
+        assert_eq!(journal.peek_undo().map(|bytes| bytes.as_slice()), Some([1u8].as_slice()));
+
+        // Joining a window already open takes no step, so discarding keeps it.
+        assert!(journal.begin_pending_edit(&Bytes(vec![3]), "more"));
+        journal.discard_pending_edit();
+        assert!(journal.is_coalescing());
+        assert_eq!(journal.stacks().0.len(), 1);
+
+        // A step that could not be snapshotted still drops the redo branch
+        // once committed, and only then.
+        journal.end_edit_window();
+        assert!(journal.undo(&Bytes(vec![4])).is_some());
+        assert!(!journal.begin_pending_edit(&Unserializable, "unrecorded"));
+        assert!(journal.can_redo());
+        journal.commit_pending_edit();
+        assert!(!journal.can_redo());
     }
 
     #[test]
