@@ -175,9 +175,9 @@ fn fmod_language_picker_lists_the_catalog_and_disables_missing_banks() {
 /// `AudioState::run_extract`, and validate the WAV that lands on disk.
 ///
 /// Run with:
-///   CE_PAKS=/path/to/Meteorite/Content/Paks cargo test ce_extract -- --ignored --nocapture
+///   BLAM_TEST_CE_PAKS=/path/to/Meteorite/Content/Paks cargo test ce_extract -- --ignored --nocapture
 #[test]
-#[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+#[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
 fn ce_extract_writes_a_valid_wav() {
     use crate::app::audio::AudioState;
     use crate::app::export::sound_extract::{ExtractItem, ExtractRequest, ExtractSource};
@@ -187,8 +187,8 @@ fn ce_extract_writes_a_valid_wav() {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    let Ok(root) = std::env::var("CE_PAKS") else {
-        eprintln!("skip: CE_PAKS not set");
+    let Ok(root) = std::env::var("BLAM_TEST_CE_PAKS") else {
+        eprintln!("skip: BLAM_TEST_CE_PAKS not set");
         return;
     };
     let root = PathBuf::from(root);

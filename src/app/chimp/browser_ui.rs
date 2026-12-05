@@ -1203,9 +1203,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn real_file_types_filter_and_texture_preview() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let index = index_chimp_package_types(&world);
         assert_eq!(index.package_types.len(), world.packages().len());

@@ -1191,9 +1191,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn real_package_rebuilds_into_a_readable_overlay() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let mut browser = ChimpView::default();
         browser.refresh_filter(&world);

@@ -2190,9 +2190,9 @@ mod tests {
     /// from the number. Flipping is the mistake, so pin the direction against a
     /// set whose rows are told apart by their authored resolution.
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn udim_rows_are_numbered_downward_from_the_top() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let package = world
             .packages()
@@ -2254,9 +2254,9 @@ mod tests {
     /// reassembled while still compressed, split back into UDIM blocks, and
     /// written with their full mip chain.
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn real_udim_virtual_texture_extracts_to_numbered_dds_files() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let target = std::env::var("CE_TEXTURE_PACKAGE")
             .unwrap_or_else(|_| "T_MI_FloodTank_Default_D".to_owned())
@@ -2358,9 +2358,9 @@ mod tests {
     /// Turning the split off writes one stitched image covering every UDIM
     /// block, for an engine that cannot import a numbered set.
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn unsplit_udim_exports_one_stitched_image() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let package = world
             .packages()
@@ -2402,9 +2402,9 @@ mod tests {
     /// A mesh's textures follow the format chosen in the prompt, not a fixed
     /// TIFF, and land beside the mesh in `textures2d`.
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn mesh_textures_use_the_chosen_image_format() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let index = index_chimp_package_types(&world);
         let mesh = world
@@ -2457,9 +2457,9 @@ mod tests {
     /// Scratch helper: export a texture to DDS and report each file's header.
     /// `CE_TEXTURE_PACKAGE` picks it, `CE_TEXTURE_DDS_DIR` says where.
     #[test]
-    #[ignore = "manual check; set CE_PAKS and CE_TEXTURE_DDS_DIR"]
+    #[ignore = "manual check; set BLAM_TEST_CE_PAKS and CE_TEXTURE_DDS_DIR"]
     fn real_texture_to_dds_report() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let directory =
             std::path::PathBuf::from(std::env::var("CE_TEXTURE_DDS_DIR").expect("set dir"));
         std::fs::create_dir_all(&directory).unwrap();
@@ -2521,9 +2521,9 @@ mod tests {
     /// `CE_TEXTURE_PACKAGE` picks the texture, `CE_TEXTURE_MIP` the level and
     /// `CE_TEXTURE_PNG` the output path.
     #[test]
-    #[ignore = "manual visual check; set CE_PAKS and CE_TEXTURE_PNG"]
+    #[ignore = "manual visual check; set BLAM_TEST_CE_PAKS and CE_TEXTURE_PNG"]
     fn real_texture_mip_to_png() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let out = std::env::var("CE_TEXTURE_PNG").expect("set CE_TEXTURE_PNG");
         let level: usize = std::env::var("CE_TEXTURE_MIP")
             .ok()
@@ -2553,9 +2553,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn real_meshes_preview_and_extract_to_jms_and_actorx() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let type_index = index_chimp_package_types(&world);
 
@@ -2652,9 +2652,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn real_spiritdropship_nanite_export_is_complete() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         let package = world
             .packages()

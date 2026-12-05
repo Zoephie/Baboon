@@ -696,16 +696,16 @@ mod tests {
     /// resolves to. Ignored by default — it needs the shipped game.
     ///
     /// Run with:
-    ///   CE_PAKS=/path/to/Meteorite/Content/Paks cargo test ce_audio -- --ignored --nocapture
+    ///   BLAM_TEST_CE_PAKS=/path/to/Meteorite/Content/Paks cargo test ce_audio -- --ignored --nocapture
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn resolves_and_decodes_real_sound_tags() {
         use blam_tags::iostore::IoStoreArchive;
         use std::path::PathBuf;
         use std::sync::Arc;
 
         let root = PathBuf::from(
-            std::env::var("CE_PAKS").expect("set CE_PAKS to the game's Content/Paks"),
+            std::env::var("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS to the game's Content/Paks"),
         );
 
         let mut utocs: Vec<PathBuf> = std::fs::read_dir(&root)
@@ -870,16 +870,16 @@ mod tests {
     /// the guard is a floor on how much of the game resolves, not a spot check.
     ///
     /// Run with:
-    ///   CE_PAKS=/path/to/Meteorite/Content/Paks cargo test ce_audio -- --ignored --nocapture
+    ///   BLAM_TEST_CE_PAKS=/path/to/Meteorite/Content/Paks cargo test ce_audio -- --ignored --nocapture
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn most_sound_tags_resolve_to_media() {
         use blam_tags::iostore::IoStoreArchive;
         use std::path::PathBuf;
         use std::sync::Arc;
 
         let root = PathBuf::from(
-            std::env::var("CE_PAKS").expect("set CE_PAKS to the game's Content/Paks"),
+            std::env::var("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS to the game's Content/Paks"),
         );
         let mut utocs: Vec<PathBuf> = std::fs::read_dir(&root)
             .expect("read paks dir")

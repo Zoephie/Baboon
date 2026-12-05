@@ -1319,9 +1319,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Campaign Evolved install plus CE_PAKS and CE_USMAP"]
+    #[ignore = "requires a Campaign Evolved install plus BLAM_TEST_CE_PAKS and CE_USMAP"]
     fn real_custom_usmap_mounts_and_decodes_a_package() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let path = PathBuf::from(std::env::var_os("CE_USMAP").expect("set CE_USMAP"));
         let world = World::open(root, load_chimp_usmap(Some(&path)).unwrap()).unwrap();
         let package = world
@@ -1511,9 +1511,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a Campaign Evolved install; set CE_PAKS"]
+    #[ignore = "requires a Campaign Evolved install; set BLAM_TEST_CE_PAKS"]
     fn real_header_ladder_matches_the_whole_package() {
-        let root = std::env::var_os("CE_PAKS").expect("set CE_PAKS");
+        let root = std::env::var_os("BLAM_TEST_CE_PAKS").expect("set BLAM_TEST_CE_PAKS");
         let world = World::open(root, Usmap::meteorite().unwrap()).unwrap();
         for package in world.packages() {
             let fast = chimp_package_header(&world, package)
