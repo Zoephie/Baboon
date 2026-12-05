@@ -64,7 +64,7 @@ fn a_superseded_decode_is_cached_but_not_played() {
     );
 
     audio.apply_job(decoded(2, None));
-    assert_eq!(audio.status.as_deref(), Some("no audio output device"));
+    assert_eq!(audio.status_text(), Some("no audio output device"));
     assert_eq!(audio.jobs.running, 0);
 }
 
@@ -118,8 +118,7 @@ fn extraction_without_fmod_banks_is_cancelled_before_writing() {
 
     assert!(
         audio
-            .status
-            .as_deref()
+            .status_text()
             .is_some_and(|status| status.starts_with("Extraction cancelled — FMOD banks"))
     );
     assert!(!output.exists());
@@ -142,7 +141,7 @@ fn player_reports_the_missing_fmod_bank_location() {
 
     audio.process(&egui::Context::default());
 
-    let status = audio.status.as_deref().expect("visible player error");
+    let status = audio.status_text().expect("visible player error");
     assert!(status.starts_with("FMOD audio unavailable:"));
     let expected = root.join("fmod").join("pc").display().to_string();
     assert!(
@@ -170,7 +169,7 @@ fn player_uses_the_tags_own_kit_instead_of_the_active_kit() {
 
     audio.process(&egui::Context::default());
 
-    let status = audio.status.as_deref().expect("visible player error");
+    let status = audio.status_text().expect("visible player error");
     let expected = root.join("fmod").join("pc").display().to_string();
     let wrong = root
         .join("other-kit")
@@ -212,8 +211,7 @@ fn language_fallback_does_not_overwrite_the_play_request() {
     audio.process(&egui::Context::default());
     assert!(
         audio
-            .status
-            .as_deref()
+            .status_text()
             .is_some_and(|status| status.starts_with("FMOD audio unavailable:")),
         "the preserved Play action was not processed: {:?}",
         audio.status
@@ -246,7 +244,7 @@ fn player_retries_a_failed_fmod_open_without_a_restart() {
     let second = audio.status.clone().expect("retried bank error");
 
     assert_ne!(first, second, "the original missing-bank result was cached");
-    assert!(second.contains("read header"), "{second}");
+    assert!(second.text().contains("read header"), "{second}");
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -563,7 +561,7 @@ fn a_status_line_shows_only_in_the_tab_that_caused_it() {
         },
     });
     audio.process(&egui::Context::default());
-    assert_eq!(audio.status.as_deref(), Some("no source loaded"));
+    assert_eq!(audio.status_text(), Some("no source loaded"));
     assert!(audio.status_is_for(&a));
     assert!(
         !audio.status_is_for(&b),
@@ -583,7 +581,7 @@ fn a_status_line_shows_only_in_the_tab_that_caused_it() {
     audio.follow_tabs(|owner| owner != &a);
     assert!(audio.status.is_none(), "closing a left its status behind");
 
-    audio.apply_job(AudioDone::Extracted("extracted 3 file(s)".to_owned()));
+    audio.apply_job(AudioDone::Extracted(Status::info("extracted 3 file(s)")));
     assert!(audio.status_is_for(&a) && audio.status_is_for(&b));
 }
 
@@ -639,7 +637,7 @@ fn a_preview_decodes_without_disturbing_playback() {
             false,
             1.0,
         )),
-        status: Some("\u{25B6} a".to_owned()),
+        status: Some(Status::info("\u{25B6} a")),
         status_owner: Some(a.clone()),
         wwise_deferred: Some(deferred_event("event", &a, "/kit-a/tags")),
         play_request: 5,
@@ -659,7 +657,7 @@ fn a_preview_decodes_without_disturbing_playback() {
         panic!("the preview did not land");
     };
     assert_eq!((waveform.channels(), waveform.frames()), (2, 1500));
-    assert_eq!(audio.status.as_deref(), Some("\u{25B6} a"));
+    assert_eq!(audio.status_text(), Some("\u{25B6} a"));
     assert!(audio.status_is_for(&a) && !audio.status_is_for(&b));
     assert_eq!(audio.play_request, 5, "the preview superseded a play");
     assert!(
@@ -946,7 +944,7 @@ fn a_failed_wwise_load_tells_the_waiting_tab_why() {
     };
     audio.process(&egui::Context::default());
     assert_eq!(
-        audio.status.as_deref(),
+        audio.status_text(),
         Some("Wwise audio unavailable: no .pck under sound\\pc")
     );
     assert!(audio.status_is_for(&a) && !audio.status_is_for(&b));
@@ -971,13 +969,13 @@ fn a_failed_wwise_load_nobody_waits_on_says_nothing() {
     let (load, _tx) = wwise_load("/kit-a/tags", Some(Err("broken".to_owned())));
     let mut audio = AudioState {
         wwise_loading: Some(load),
-        status: Some("\u{25B6} b".to_owned()),
+        status: Some(Status::info("\u{25B6} b")),
         status_owner: Some(b.clone()),
         request_owner: Some(owner(1, "file:a.sound")),
         ..Default::default()
     };
     audio.process(&egui::Context::default());
-    assert_eq!(audio.status.as_deref(), Some("\u{25B6} b"));
+    assert_eq!(audio.status_text(), Some("\u{25B6} b"));
     assert!(audio.status_is_for(&b));
 }
 
@@ -1105,7 +1103,7 @@ fn a_play_that_cannot_start_says_why_instead_of_playing() {
             return;
         }
         audio.play_decoded(pcm(0), "empty", None, None);
-        assert_eq!(audio.status.as_deref(), Some("nothing to play: the sound has no audio"));
+        assert_eq!(audio.status_text(), Some("nothing to play: the sound has no audio"));
         assert!(audio.engine.is_some(), "a sound with no audio says nothing about the device");
     });
 }

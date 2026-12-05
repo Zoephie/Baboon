@@ -35,6 +35,7 @@ pub(super) use waveform::{Waveform, channel_labels};
 use crate::app::export::sound_extract::{ExtractRequest, ExtractSource, extract_status_line, write_wav_pcm16};
 
 use crate::app::shell::worker::spawn_worker;
+use crate::app::status::Status;
 
 /// Decode a tag-inline classic stream (CE/H2) to interleaved PCM. Shared by the
 /// audition (`PlayInline`) and extraction paths.
@@ -694,8 +695,9 @@ impl Voice {
 
     /// Play from where the playhead is — from the start once it has reached
     /// the end — on a new sink if the last one has run dry. The error says
-    /// why nothing plays, for the status line.
-    fn play(&mut self, engine: &Engine, volume: f32) -> Result<(), String> {
+    /// why nothing plays, for the status line: a caution for a sound with
+    /// nothing to play, an error for a sink that would not open.
+    fn play(&mut self, engine: &Engine, volume: f32) -> Result<(), Status> {
         // From the playhead while it is inside the region (the whole sound
         // when there is none), else from the region's start.
         let position = self.position();
@@ -708,12 +710,12 @@ impl Voice {
             return Ok(());
         }
         if let Some(reason) = self.unplayable() {
-            return Err(reason.to_owned());
+            return Err(Status::warning(reason));
         }
         self.shared.seek.store(NO_SEEK, Ordering::Relaxed);
         self.shared.frame.store(start, Ordering::Relaxed);
         let sink = Sink::try_new(&engine.handle)
-            .map_err(|error| format!("could not start playback: {error}"))?;
+            .map_err(|error| Status::error(format!("could not start playback: {error}")))?;
         sink.set_volume(volume);
         sink.append(PcmSource::new(self.pcm.clone(), self.shared.clone(), start));
         self.sink = Some(sink);
@@ -894,8 +896,9 @@ pub(super) struct AudioState {
     pub(super) language: Option<String>,
     /// Set by the sound-player UI; drained by [`AudioState::process`].
     pub(super) pending: VecDeque<SoundRequest>,
-    /// Last user-facing status line (bank/resolve/playback result).
-    pub(super) status: Option<String>,
+    /// Last user-facing status line (bank/resolve/playback result). The
+    /// player shows an error on a line of its own.
+    pub(super) status: Option<Status>,
     /// The tab whose action produced `status`; `None` for one no tab did.
     /// Only that tab's player shows it, so a failure in one kit does not
     /// read as another's.
@@ -1019,7 +1022,7 @@ enum AudioDone {
         preview: bool,
         result: Result<Arc<Waveform>, String>,
     },
-    Extracted(String),
+    Extracted(Status),
     /// A job that panicked: its text, for the status line. It still counts
     /// as finished, or the player would wait on it for the session.
     Crashed(String),
@@ -1118,7 +1121,7 @@ fn preflight_fmod_banks(
 
 /// Decode and write every item in a batch. Runs on a worker; returns the
 /// status line.
-fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> String {
+fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> Status {
     let total = request.items.len();
     let mut ok = 0usize;
     let mut first_err: Option<String> = None;
@@ -1131,7 +1134,7 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> String {
     // bank cancels atomically instead of leaving a partial export behind.
     let fmod_by_language = match preflight_fmod_banks(&request, sources.tags_root.as_deref()) {
         Ok(banks) => banks,
-        Err(error) => return format!("Extraction cancelled — {error}"),
+        Err(error) => return Status::error(format!("Extraction cancelled — {error}")),
     };
 
     let mut wwise_by_language: HashMap<Option<String>, Result<WwiseBanks, String>> =
@@ -1199,7 +1202,9 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> String {
             }
         }
     }
-    extract_status_line(&label, ok, total, skipped, first_err.as_deref())
+    let line = extract_status_line(&label, ok, total, skipped, first_err.as_deref());
+    // Some written and some not reads as a caution, not a failure.
+    if first_err.is_some() { Status::warning(line) } else { Status::info(line) }
 }
 
 /// Prefers the engine's `fmod bank subsound id hash` (`id`), which uniquely
@@ -1272,7 +1277,7 @@ impl AudioState {
         } else {
             self.play_request += 1;
             self.decode_owner.clone_from(&owner);
-            self.status = Some(format!("decoding {label}\u{2026}"));
+            self.status = Some(Status::info(format!("decoding {label}\u{2026}")));
         }
         let request = self.play_request;
         self.spawn_job(ctx, move || {
@@ -1312,7 +1317,7 @@ impl AudioState {
                 self.status_owner = None;
             }
             AudioDone::Crashed(error) => {
-                self.status = Some(format!("The audio job failed: {error}"));
+                self.status = Some(Status::error(format!("The audio job failed: {error}")));
                 self.status_owner = None;
             }
             AudioDone::Decoded {
@@ -1344,7 +1349,7 @@ impl AudioState {
                     Ok(pcm) => pcm,
                     Err(error) => {
                         if request == self.play_request {
-                            self.status = Some(format!("decode failed: {error}"));
+                            self.status = Some(Status::error(format!("decode failed: {error}")));
                             self.status_owner = owner;
                         }
                         return;
@@ -1426,7 +1431,7 @@ impl AudioState {
             tags_root: request.tags_root.clone(),
             ce_media: self.ce_media.clone(),
         };
-        self.status = Some(format!("extracting {}\u{2026}", request.label));
+        self.status = Some(Status::info(format!("extracting {}\u{2026}", request.label)));
         self.status_owner = None;
         self.spawn_job(ctx, move || {
             AudioDone::Extracted(
@@ -1434,7 +1439,7 @@ impl AudioState {
                     extract_batch(request, &sources)
                 }))
                 .unwrap_or_else(|panic| {
-                    format!("extraction failed: {}", crate::app::shell::worker::panic_text(&panic))
+                    Status::error(format!("extraction failed: {}", crate::app::shell::worker::panic_text(&panic)))
                 }),
             )
         });
@@ -1532,7 +1537,7 @@ impl AudioState {
             return;
         }
         match failure {
-            Some(error) => self.status = Some(format!("Wwise audio unavailable: {error}")),
+            Some(error) => self.status = Some(Status::error(format!("Wwise audio unavailable: {error}"))),
             None => self.play_event(&deferred.event_name, &deferred.label, ctx),
         }
     }
@@ -1545,7 +1550,7 @@ impl AudioState {
             return;
         }
         let Some(banks) = self.wwise.clone() else {
-            self.status = Some("resolve failed: no Wwise .pck under <game>/sound/pc".to_owned());
+            self.status = Some(Status::error("resolve failed: no Wwise .pck under <game>/sound/pc"));
             return;
         };
         let name = event_name.to_owned();
@@ -1696,7 +1701,7 @@ impl AudioState {
         if self.wwise_loading.is_some() {
             let before = self.status.clone();
             self.poll_wwise_load(ctx);
-            self.claim_status(before.as_deref());
+            self.claim_status(before.as_ref());
         }
         if self.is_playing() {
             ctx.request_repaint_after(Duration::from_millis(16));
@@ -1731,7 +1736,7 @@ impl AudioState {
         } else {
             self.handle(action, ctx);
         }
-        self.claim_status(before.as_deref());
+        self.claim_status(before.as_ref());
     }
 
     /// The waveform the requesting tab has previewed for the requested clip,
@@ -1804,7 +1809,7 @@ impl AudioState {
                 && matches!(slot.state, PreviewState::Pending)
             {
                 slot.state =
-                    PreviewState::Failed(reason.unwrap_or_else(|| "no audio to show".to_owned()));
+                    PreviewState::Failed(reason.map_or_else(|| "no audio to show".to_owned(), |reason| reason.text().to_owned()));
             }
         }
     }
@@ -1854,10 +1859,16 @@ impl AudioState {
 
     /// A status line the work just done changed belongs to the tab it was
     /// done for, whose player alone shows it.
-    fn claim_status(&mut self, before: Option<&str>) {
-        if self.status.as_deref() != before {
+    fn claim_status(&mut self, before: Option<&Status>) {
+        if self.status.as_ref() != before {
             self.status_owner = self.request_owner.clone();
         }
+    }
+
+    /// The status line's words, without its kind.
+    #[cfg(test)]
+    pub(in crate::app) fn status_text(&self) -> Option<&str> {
+        self.status.as_ref().map(Status::text)
     }
 
     /// Whether `owner`'s player shows the status line: one it caused, or one
@@ -1891,7 +1902,7 @@ impl AudioState {
                 } else {
                     let volume = self.volume.0;
                     if let Err(error) = self.ensure_engine() {
-                        self.status = Some(error);
+                        self.status = Some(Status::error(error));
                         return;
                     }
                     let engine = self.engine.as_ref().expect("ensured");
@@ -1998,7 +2009,7 @@ impl AudioState {
                     stopped = true;
                 }
                 if stopped {
-                    self.status = Some("stopped".to_owned());
+                    self.status = Some(Status::info("stopped"));
                 }
                 return;
             }
@@ -2022,7 +2033,7 @@ impl AudioState {
                 tags_root,
             } => {
                 let Some(tags_root) = tags_root else {
-                    self.status = Some("no source loaded".to_owned());
+                    self.status = Some(Status::warning("no source loaded"));
                     return;
                 };
                 // Banks already built for this source + language? Resolve now.
@@ -2046,7 +2057,7 @@ impl AudioState {
                     clip: self.request_clip.clone(),
                     root: tags_root,
                 });
-                self.status = Some("loading sound banks\u{2026}".to_owned());
+                self.status = Some(Status::info("loading sound banks\u{2026}"));
                 return;
             }
             SoundAction::PlayCeMedia {
@@ -2068,24 +2079,24 @@ impl AudioState {
             } => (id, key, label, tags_root),
         };
         let Some(tags_root) = tags_root else {
-            self.status = Some("no source loaded".to_owned());
+            self.status = Some(Status::warning("no source loaded"));
             return;
         };
 
         let banks = match self.ensure_banks(&tags_root) {
             Ok(banks) => banks,
             Err(error) => {
-                self.status = Some(format!(
+                self.status = Some(Status::error(format!(
                     "FMOD audio unavailable: {error}. Add the appropriate .fsb banks under the editing kit's fmod\\pc folder."
-                ));
+                )));
                 return;
             }
         };
         let Some((bank, sub)) = resolve_bank(banks, id, &key) else {
             let language = self.language.as_deref().unwrap_or("the default language");
-            self.status = Some(format!(
+            self.status = Some(Status::error(format!(
                 "FMOD audio unavailable: '{label}' was not found in the opened banks for {language}. The matching language bank or .fsb.info may be missing from the editing kit's fmod\\pc folder."
-            ));
+            )));
             return;
         };
         if let Some(pcm) = self.cache.get(&(bank, sub)) {
@@ -2117,7 +2128,7 @@ impl AudioState {
         self.decode_owner = None;
         let volume = self.volume.0;
         if let Err(error) = self.ensure_engine() {
-            self.status = Some(error);
+            self.status = Some(Status::error(error));
             return;
         }
         let engine = self.engine.as_ref().expect("ensured");
@@ -2138,7 +2149,7 @@ impl AudioState {
         voice.set_region(region);
         let played = voice.play(engine, volume);
         self.voice = Some(voice);
-        self.status = Some(format!("\u{25B6} {label}  ({secs:.2}s)"));
+        self.status = Some(Status::info(format!("\u{25B6} {label}  ({secs:.2}s)")));
         self.report_play(played);
         self.status_owner = owner;
     }
@@ -2147,7 +2158,7 @@ impl AudioState {
     /// A playable sound whose sink would not open means the stream behind
     /// the default device has died though the device keeps its name, so the
     /// engine is dropped for the next play to reopen.
-    fn report_play(&mut self, played: Result<(), String>) {
+    fn report_play(&mut self, played: Result<(), Status>) {
         if let Err(error) = played {
             self.status = Some(error);
             if self.voice.as_ref().is_some_and(|voice| voice.unplayable().is_none()) {
@@ -2167,7 +2178,7 @@ impl AudioState {
                 && failure.language == self.language
                 && !self.wwise_loading_for(tags_root)
         }) {
-            self.status = Some(format!("Wwise audio unavailable: {}", failure.error));
+            self.status = Some(Status::error(format!("Wwise audio unavailable: {}", failure.error)));
             return;
         }
         self.preview_waits_on_banks = true;

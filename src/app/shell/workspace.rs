@@ -143,7 +143,7 @@ impl Baboon {
         if let Some(request) = self.export.pending_sound_extract.take() {
             self.audio.run_extract(request, ctx);
             if let Some(status) = self.audio.status.clone() {
-                self.model.info(status);
+                self.model.set_status(status);
             }
         }
         self.process_pending_tool_import(ctx);

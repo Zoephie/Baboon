@@ -24,6 +24,25 @@ fn an_extract_status_names_the_tag_rather_than_its_key() {
     assert_eq!(tag_key_name(r"cache:sound\loop\x"), "x");
 }
 
+/// The player's error line takes a status by its kind, not its words: a
+/// failure worded unlike any FMOD message is on it, and an info line that
+/// starts like one is not (WP07c-16).
+#[test]
+fn the_sound_error_line_follows_the_status_kind_not_its_wording() {
+    use crate::app::status::Status;
+    let mut sinks = crate::app::editor::state::EditSinks::default();
+    let mut edit = FieldEditContext::read_only(&mut sinks, "test", "test");
+    let failure = Status::error("Wwise audio unavailable: no .pck under sound\\pc");
+    edit.sound_status = Some(&failure);
+    assert_eq!(sound_error_status(&edit), Some(&failure));
+    let note = Status::info("FMOD audio unavailable: only a test's words");
+    edit.sound_status = Some(&note);
+    assert_eq!(sound_error_status(&edit), None);
+    let caution = Status::warning("nothing to play: the sound has no audio");
+    edit.sound_status = Some(&caution);
+    assert_eq!(sound_error_status(&edit), None);
+}
+
 /// English spelled as `None` by one game and `"english"` by another, or
 /// in another letter case, is the same language: no pane re-commits it.
 #[test]

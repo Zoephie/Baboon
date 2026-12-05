@@ -717,7 +717,7 @@ pub(in crate::app) struct FieldEditContext<'a> {
     /// Each action is stamped with this pane's tab.
     pub(in crate::app) sound_play_request: super::audio::SoundRequests<'a>,
     /// Last sound-player status line (bank/resolve/playback result), for display.
-    pub(in crate::app) sound_status: Option<&'a str>,
+    pub(in crate::app) sound_status: Option<&'a Status>,
     /// Current playback volume (linear: 1.0 is as recorded, up to the audio
     /// layer's limit of 10), for the sound-player slider.
     pub(in crate::app) sound_volume: f32,

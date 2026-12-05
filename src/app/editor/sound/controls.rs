@@ -83,14 +83,14 @@ pub(in crate::app::editor) fn draw_sound_output_controls(
         draw_sound_language_picker(ui, edit, languages);
     }
     if let Some(status) = edit.sound_status.filter(|_| error_status.is_none()) {
-        ui.label(RichText::new(status).color(subtle_dark()));
+        ui.label(RichText::new(status.text()).color(subtle_dark()));
     }
 }
 
 /// The player's status line, when no error stands in for it.
 pub(in crate::app::editor) fn draw_sound_status(ui: &mut Ui, edit: &FieldEditContext<'_>) {
     if let Some(status) = edit.sound_status.filter(|_| sound_error_status(edit).is_none()) {
-        ui.label(RichText::new(status).color(subtle_dark()));
+        ui.label(RichText::new(status.text()).color(subtle_dark()));
     }
 }
 
@@ -303,15 +303,11 @@ pub(super) fn fallback_language_differs(before: Option<&str>, fallback: Option<&
 }
 
 /// A status line that reports a failure, which [`draw_sound_errors`] shows on
-/// its own line rather than beside the controls.
-pub(super) fn sound_error_status<'a>(edit: &FieldEditContext<'a>) -> Option<&'a str> {
-    edit.sound_status.filter(|status| {
-        status.starts_with("FMOD audio unavailable:")
-            || status.starts_with("decode failed:")
-            || status.starts_with("resolve failed:")
-            || status.starts_with("Extraction cancelled")
-            || *status == "no audio output device"
-    })
+/// its own line rather than beside the controls. Told by its kind, set where
+/// the message is written, so rewording a message cannot move it off this
+/// line.
+pub(super) fn sound_error_status<'a>(edit: &FieldEditContext<'a>) -> Option<&'a Status> {
+    edit.sound_status.filter(|status| status.is_error())
 }
 
 /// The player's failure line, and the missing-language-bank warning.

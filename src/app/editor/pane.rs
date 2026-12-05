@@ -548,7 +548,7 @@ pub(in crate::app) fn draw_tag_body(
             &mut sound_queue,
             Some(sound_owner.clone()),
         ),
-        sound_status: audio.status.as_deref().filter(|_| sound_status_shown),
+        sound_status: audio.status.as_ref().filter(|_| sound_status_shown),
         sound_volume,
         sound_speed,
         sound_playback,

@@ -827,7 +827,7 @@ fn h3_sound_player_action_reaches_playback() {
     audio.process(&egui::Context::default());
     audio.wait_for_audio_jobs();
     assert!(
-        audio.status.as_deref().is_some_and(|status| status.starts_with('\u{25B6}')),
+        audio.status_text().is_some_and(|status| status.starts_with('\u{25B6}')),
         "normal player path did not reach playback: {:?}",
         audio.status
     );
@@ -977,7 +977,7 @@ fn h3_all_language_extraction_reads_the_explicit_english_bank() {
     audio.wait_for_audio_jobs();
     assert_eq!(walkdir(&out).len(), total, "{:?}", audio.status);
     assert!(
-        audio.status.as_deref().is_some_and(|status| status
+        audio.status_text().is_some_and(|status| status
             .starts_with(&format!("extracted {total}/{total}"))),
         "{:?}",
         audio.status
