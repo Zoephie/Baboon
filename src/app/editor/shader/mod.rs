@@ -74,6 +74,17 @@ pub(in crate::app) struct ShaderGridRow {
     /// material bitmap override's transform), the edit its Clear writes in
     /// place: the shader's declared value, never a delete of the element.
     field_reset: Option<PendingFieldEdit>,
+    /// The row's range control, worked out the first time the row is drawn
+    /// and kept while the model is (a create row's starts by parsing its
+    /// default function). Rows are not changed once drawn.
+    range_control: std::sync::OnceLock<Option<ShaderRangeControl>>,
+}
+
+impl ShaderGridRow {
+    /// The row's range control ([`shader_range_control`]), computed once.
+    fn range_control(&self) -> Option<&ShaderRangeControl> {
+        self.range_control.get_or_init(|| shader_range_control(self)).as_ref()
+    }
 }
 
 /// What a shader's template does to one row, or a template's own lock on it.
@@ -675,6 +686,7 @@ pub(in crate::app) fn build_shader_editor_model(
             constant_function_view: None,
             template: None,
             field_reset: None,
+            range_control: Default::default(),
         });
         let reference_path = append_field_path(&edit_prefix, "reference");
         if let Some(extension) = blam_tags::paths::group_tag_to_extension(group_tag)
@@ -705,6 +717,7 @@ pub(in crate::app) fn build_shader_editor_model(
                 constant_function_view: None,
                 template: None,
                 field_reset: None,
+                range_control: Default::default(),
             });
         }
     }

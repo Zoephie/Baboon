@@ -689,6 +689,7 @@ mod tests {
             constant_function_view: None,
             template: None,
             field_reset: None,
+            range_control: Default::default(),
         }
     }
 

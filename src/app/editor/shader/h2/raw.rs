@@ -49,6 +49,7 @@ pub(super) fn h2_compact_parameter_row(
         constant_function_view: None,
         template: None,
         field_reset: None,
+        range_control: Default::default(),
     })
 }
 
@@ -95,6 +96,7 @@ pub(super) fn h2_raw_parameter_rows(root: TagStruct<'_>) -> Vec<ShaderGridRow> {
         constant_function_view: None,
         template: None,
         field_reset: None,
+        range_control: Default::default(),
     }]
 }
 
@@ -225,6 +227,7 @@ pub(super) fn h2_shader_row_from_field(
         constant_function_view: None,
         template: None,
         field_reset: None,
+        range_control: Default::default(),
     })
 }
 

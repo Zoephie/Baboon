@@ -805,6 +805,7 @@ pub(in crate::app) fn shader_bitmap_row(
         constant_function_view: None,
         template: None,
         field_reset: None,
+        range_control: Default::default(),
     }
 }
 
@@ -1063,6 +1064,7 @@ pub(in crate::app) fn shader_scalar_row(
             constant_function_view: None,
             template: None,
             field_reset: None,
+            range_control: Default::default(),
         };
     }
 
@@ -1096,6 +1098,7 @@ pub(in crate::app) fn shader_scalar_row(
         constant_function_view: None,
         template: None,
         field_reset: None,
+        range_control: Default::default(),
     }
 }
 
@@ -1293,6 +1296,7 @@ pub(in crate::app) fn shader_color_row(
                     constant_function_view: None,
                     template: None,
                     field_reset: None,
+                    range_control: Default::default(),
                 };
                 row.constant_function_view = Some(view);
                 return row;
@@ -1339,6 +1343,7 @@ pub(in crate::app) fn shader_color_row(
         constant_function_view: None,
         template: None,
         field_reset: None,
+        range_control: Default::default(),
     }
 }
 
@@ -1425,6 +1430,7 @@ pub(in crate::app) fn shader_alpha_row(
         constant_function_view: None,
         template: None,
         field_reset: None,
+        range_control: Default::default(),
     }
 }
 
@@ -1635,6 +1641,7 @@ pub(in crate::app) fn shader_plain_value_row(
         constant_function_view: None,
         template: None,
         field_reset: None,
+        range_control: Default::default(),
     }
 }
 
@@ -1663,6 +1670,7 @@ pub(in crate::app) fn shader_function_grid_row(
         constant_function_view: None,
         template: None,
         field_reset: None,
+        range_control: Default::default(),
     }
 }
 
@@ -1716,6 +1724,7 @@ fn constant_function_scalar_row(
         constant_function_view: Some(view),
         template: None,
         field_reset: None,
+        range_control: Default::default(),
     }
 }
 
