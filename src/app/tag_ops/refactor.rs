@@ -500,10 +500,13 @@ impl Baboon {
         else {
             return;
         };
-        let root = lexical_normalize_path(&root);
         let destination_parent = lexical_normalize_path(&destination_parent);
-        // In any letter case, as the folder Move/Copy checks.
-        let Some(folder_rel) = crate::core::tag_key::path_relative_to(&destination_parent, &root) else {
+        // In any letter case, as the folder Move/Copy checks. The root is
+        // normalized for the comparison only: the job keeps it as the kit
+        // gave it, which is how every key of the kit is spelled.
+        let Some(folder_rel) =
+            crate::core::tag_key::path_relative_to(&destination_parent, &lexical_normalize_path(&root))
+        else {
             self.picked_outside_kit(&destination_parent, std::slice::from_ref(path), false);
             return;
         };
@@ -668,12 +671,16 @@ pub(in crate::app) fn run_tag_rename_job_with(
     } = snapshot;
     let label = job_label;
     send_folder_refactor_progress(tx, &label, "Preparing", None);
-    let root = lexical_normalize_path(root);
+    // The root and the tag's path as the kit spells them, never normalized:
+    // the new key is built from them, and has to be the key the next scan
+    // makes (see `core::tag_key`). Path comparisons go by component, which
+    // passes over `.` and separator spelling anyway.
+    let root = root.to_path_buf();
 
     let TagEntryLocation::LooseFile(old_path) = &entry.location else {
         return Err("Only loose-folder tags can be renamed".to_owned());
     };
-    let old_path = lexical_normalize_path(old_path);
+    let old_path = old_path.clone();
     if !old_path.is_file() {
         return Err(format!("Source tag not found: {}", old_path.display()));
     }
@@ -690,7 +697,8 @@ pub(in crate::app) fn run_tag_rename_job_with(
     {
         return Err("Destination path is not a valid relative path".to_owned());
     }
-    let new_path = lexical_normalize_path(&tag_path::resolve_tag_path(&root, new_rel, &extension));
+    // No `.` or `..` segment (refused above), so nothing to normalize.
+    let new_path = tag_path::resolve_tag_path(&root, new_rel, &extension);
     if !new_path.starts_with(&root) {
         return Err("Destination escapes the tags folder".to_owned());
     }
@@ -948,15 +956,21 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
     } = snapshot;
     let FolderMove { rel_path, destination_parent, new_name, move_folder } = folder;
     send_folder_refactor_progress(tx, label, "Preparing", None);
-    let root = lexical_normalize_path(root);
-    let source_rel = validate_relative_folder_path(rel_path)?;
-    let source = lexical_normalize_path(&root.join(&source_rel));
+    // The root as the kit spells it, never normalized: every key this job
+    // hands back is built from it, and has to be the key the next scan makes
+    // (see `core::tag_key`). Only the relative parts are normalized.
+    let root = root.to_path_buf();
+    let source_rel = lexical_normalize_path(&validate_relative_folder_path(rel_path)?);
+    let source = root.join(&source_rel);
     if !source.is_dir() {
         return Err(format!("Folder not found: {}", source.display()));
     }
     // Rebased onto the root as stored, so a picker that spelled the kit's
     // folder in another letter case still compares equal to `source` below.
-    let destination_parent = crate::core::tag_key::path_relative_to(&lexical_normalize_path(destination_parent), &root)
+    let destination_parent = crate::core::tag_key::path_relative_to(
+        &lexical_normalize_path(destination_parent),
+        &lexical_normalize_path(&root),
+    )
         .map(|relative| root.join(relative))
         .ok_or_else(|| "Choose a destination inside the loaded tags folder".to_owned())?;
     let folder_name = source
@@ -966,7 +980,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
         Some(name) => std::ffi::OsStr::new(name),
         None => folder_name,
     };
-    let destination = lexical_normalize_path(&destination_parent.join(folder_name));
+    let destination = destination_parent.join(folder_name);
     if destination == source {
         return Err("Source and destination are the same folder".to_owned());
     }
@@ -3006,6 +3020,46 @@ mod tests {
             app.begin_rename_tag(&ctx());
             assert_eq!(app.model.status, refusal, "{input:?}");
         }
+    }
+
+    /// A refactor keys what it moved the way the next scan will: from the
+    /// kit's root as given, never its lexical normalization. A root holding a
+    /// `.` (or, on Windows, typed with `/`) used to come back as keys no scan
+    /// produces, and the moved tag read as "no longer in the source".
+    #[test]
+    fn a_moved_tag_keeps_the_roots_spelling_in_its_key() {
+        let kit = kit("refactor-root-as-given");
+        let root = kit.root.join(".").join("objects").join("..");
+        let names = kit.names();
+        let scan = |rel: &str| {
+            crate::core::source::scan_folder_subtree_entries(&root, Path::new(rel), &names).unwrap()
+        };
+        let entry = scan("objects")
+            .into_iter()
+            .find(|entry| entry.display_path == RENDER)
+            .expect("the crate is scanned under the dotted root");
+        assert!(entry.key.contains(".."), "the premise: the scan keeps the root's spelling: {}", entry.key);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let done = run_tag_rename_job_in(
+            RefactorSnapshot {
+                root: &root,
+                names: &names,
+                game: Some(GameId::Halo3),
+                all_entries: Vec::new().into(),
+                reverse_dependencies: None,
+            },
+            None,
+            &entry,
+            "objects\\moved\\crate",
+            "Moving tag".to_owned(),
+            &tx,
+        )
+        .expect("the move runs");
+        let rescanned = scan("objects")
+            .into_iter()
+            .find(|entry| entry.display_path == "objects\\moved\\crate.render_model")
+            .expect("the moved crate is scanned");
+        assert_eq!(done.old_to_new_keys.get(&entry.key), Some(&rescanned.key));
     }
 
     /// A tag move refused by its checks changed nothing, so the last import
