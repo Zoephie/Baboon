@@ -262,7 +262,7 @@ impl Baboon {
                 && let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&context.tag_key)
                     && let Some(list) = strings::read_string_list(&doc.tag) {
                     self.search.find.selection_run = Some(StringSelectionRun {
-                        query, context, document_stamp: format!("{:?}", doc.content_stamp()),
+                        query, context, document_stamp: doc.content_stamp(),
                         document_id: doc.id, rows: list.entries, changed: false,
                     });
                 }
@@ -721,7 +721,7 @@ impl Baboon {
         if let Some(run) = &mut self.search.find.selection_run {
             let doc = &self.model.kits[index].parsed_tags[&run.context.tag_key];
             if let Some(list) = strings::read_string_list(&doc.tag) { run.rows = list.entries; }
-            run.document_stamp = format!("{:?}", doc.content_stamp());
+            run.document_stamp = doc.content_stamp();
             run.changed = false;
         }
         // Preserve captured filter membership. Only retire processed matches
@@ -834,7 +834,7 @@ impl Baboon {
         if self.search.find.strings.is_some() {
             if let Some(list) = strings::read_string_list(&doc.tag) {
                 let mapping = (0..list.entries.len()).map(Some).collect();
-                let stamp = format!("{:?}", doc.content_stamp());
+                let stamp = doc.content_stamp();
                 let hud_messages = list.storage == strings::Storage::HudMessages;
                 self.rebase_selected_string_find(list.entries, hud_messages, Some(mapping), stamp);
             }

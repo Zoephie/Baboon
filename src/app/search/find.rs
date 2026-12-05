@@ -820,7 +820,7 @@ impl Baboon {
                 if !same_context || run.context.kit != self.model.active_kit_id() { return None; }
                 let doc = self.model.kits[self.model.active].parsed_tags.get(&run.context.tag_key)?;
                 if doc.id != run.document_id { return None; }
-                let stamp = format!("{:?}", doc.content_stamp());
+                let stamp = doc.content_stamp();
                 if stamp == run.document_stamp { Some((stamp, None)) }
                 else {
                     blam_tags::string_list::read_string_list(&doc.tag).map(|list| {
@@ -1088,9 +1088,16 @@ impl Baboon {
                 if loose_folder_unscanned(source) {
                     return None;
                 }
-                let mut keys = kit.parsed_tags.keys().collect::<Vec<_>>();
-                keys.sort();
-                keys.into_iter().for_each(&mut hash_tag);
+                // Every loaded document, in no particular order: each is
+                // hashed alone and the hashes summed, which the map's order
+                // cannot move, rather than collecting and sorting every key
+                // each frame.
+                let documents = kit.parsed_tags.iter().fold(0u64, |sum, (tag_key, doc)| {
+                    let mut tag = std::collections::hash_map::DefaultHasher::new();
+                    (tag_key, doc.content_stamp()).hash(&mut tag);
+                    sum.wrapping_add(tag.finish())
+                });
+                (kit.parsed_tags.len(), documents).hash(&mut hasher);
                 (kit.generation, source.entries.len(), source.all_entries.len()).hash(&mut hasher);
             }
         }
@@ -1245,23 +1252,26 @@ impl Baboon {
             // The kit's id as well as its generation: generations count per
             // kit, so two kits of matching shape could otherwise share a
             // signature and one would show the other's closed-tag hits.
-            let signature = format!(
-                "{:?}|{}|{:?}|{}|{}|{}|{}|{}|{}",
-                kit.id,
-                kit.generation,
-                self.search.find.look_in,
-                self.search.find.match_case,
-                self.search.find.whole_word,
-                self.model.prefs.expert_mode,
-                self.search.find.query,
-                entries.len(),
-                entries
-                    .first()
-                    .map(|entry| entry.key.as_str())
-                    .unwrap_or(""),
-            );
+            // Hashed, as the results key is, rather than written out.
+            let signature = {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                (
+                    kit.id,
+                    kit.generation,
+                    self.search.find.look_in,
+                    self.search.find.match_case,
+                    self.search.find.whole_word,
+                    self.model.prefs.expert_mode,
+                    &self.search.find.query,
+                    entries.len(),
+                    entries.first().map(|entry| entry.key.as_str()).unwrap_or(""),
+                )
+                    .hash(&mut hasher);
+                hasher.finish()
+            };
             let fresh =
-                (self.search.find.all_signature.as_deref() != Some(signature.as_str())).then(|| {
+                (self.search.find.all_signature != Some(signature)).then(|| {
                     let order = entries.iter().map(|entry| entry.key.clone()).collect();
                     (entries.to_vec(), order)
                 });
@@ -1587,7 +1597,7 @@ mod tests {
         app.search.find.query = "needle".into();
         app.search.find.all_requested = true;
         app.search.find.searching = true;
-        app.search.find.all_signature = Some("kit a".into());
+        app.search.find.all_signature = Some(1);
         let mut stamp = app.model.kit_stamp();
         stamp.generation = stamp.generation.wrapping_add(1);
         let request_id = app.search.find.all_request_id;
@@ -1634,7 +1644,7 @@ mod tests {
 
         app.model.active = 0;
         app.refresh_all_tag_find(&ctx);
-        let first = app.search.find.all_signature.clone();
+        let first = app.search.find.all_signature;
         app.model.active = 1;
         app.refresh_all_tag_find(&ctx);
 
@@ -1673,7 +1683,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.refresh_all_tag_find(&ctx);
         let request = app.search.find.all_request_id;
-        let signature = app.search.find.all_signature.clone();
+        let signature = app.search.find.all_signature;
 
         let tag = TagFile::new(crate::core::test_kits::definitions().join("halo3_mcc/test_tag.json")).unwrap();
         app.model.kits[0]
@@ -1684,6 +1694,12 @@ mod tests {
         assert!(signature.is_some());
         assert_eq!(app.search.find.all_signature, signature);
         assert_eq!(app.search.find.all_request_id, request, "no new worker search was started");
+
+        // A new query does need the kit read again.
+        app.search.find.query = "elite".to_owned();
+        app.refresh_all_tag_find(&ctx);
+        assert_ne!(app.search.find.all_signature, signature);
+        assert_ne!(app.search.find.all_request_id, request, "a new worker search was started");
     }
 
     /// A full scan that failed is not restarted by Find every frame at the
