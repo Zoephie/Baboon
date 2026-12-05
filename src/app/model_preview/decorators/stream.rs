@@ -33,6 +33,11 @@ pub(crate) struct DecoratorStreamVertex {
     pub axis: [f32; 3],
 }
 
+// SAFETY: `repr(C)`, thirteen `f32`s at their natural alignment, nothing
+// between or after them (the size is checked below).
+unsafe impl super::super::gl::buffer::GpuBytes for DecoratorStreamVertex {}
+const _: () = assert!(std::mem::size_of::<DecoratorStreamVertex>() == 13 * 4);
+
 /// Where the stream's inputs arrive: the four the slot's vertex array has
 /// free past the preview's own seven, short of the PRT streams' 11 to 15.
 /// Halo 2's `TEXCOORD4` and Halo CE's `COLOR1` share one.

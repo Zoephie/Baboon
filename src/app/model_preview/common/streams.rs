@@ -60,7 +60,7 @@ pub(in crate::app::model_preview) trait VertexStream: Sync {
 ///
 /// `gl` must be current on this thread, `buffer` made in it and alive, and
 /// the vertex array the attributes belong to bound.
-pub(in crate::app::model_preview) unsafe fn upload_float_stream<T>(
+pub(in crate::app::model_preview) unsafe fn upload_float_stream<T: super::super::gl::buffer::GpuBytes>(
     gl: &glow::Context,
     buffer: glow::NativeBuffer,
     data: Option<&[T]>,

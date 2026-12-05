@@ -129,6 +129,11 @@ pub(crate) struct RenderModelPreviewVertex {
     pub node_weights: [f32; 4],
 }
 
+// SAFETY: `repr(C)`, twenty-two `f32`s at their natural alignment, nothing
+// between or after them (the size is checked below).
+unsafe impl super::gl::buffer::GpuBytes for RenderModelPreviewVertex {}
+const _: () = assert!(std::mem::size_of::<RenderModelPreviewVertex>() == 22 * 4);
+
 /// The shader one material draws with, as named by the render_model.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RenderModelPreviewMaterial {
