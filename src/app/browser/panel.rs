@@ -292,9 +292,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
                 kit_index,
                 keyword_key.as_deref(),
                 &mut pane,
-                header_entries,
-                is_loose,
-                is_container,
+                FolderHeaderSource { entries: header_entries, is_loose, is_container },
                 &mut action,
             );
             ui.add_space(PANE_HEADER_BOTTOM_SPACE);
@@ -433,8 +431,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
                     &pane,
                     &pane.filter_cache.entries,
                     pane.filter_cache.signature(),
-                    bitmap_library,
-                    model_library,
+                    AssetLibraries { bitmaps: bitmap_library, models: model_library },
                 );
                 if let Some(state) = end_multi(ui) { pane.selection = state.selection; }
                 return;
@@ -457,32 +454,29 @@ pub(in crate::app) fn draw_folder_browser_pane(
                         pane.date_cache.clone(),
                         &mut pane.table_layout,
                     );
+                    let reads = FolderPaneTree {
+                        pane_key,
+                        kit: kit_id,
+                        generation,
+                        is_loose,
+                        is_container,
+                        scanning,
+                        scan_failure,
+                        selected: selected.as_deref(),
+                        show_prefixes: show_browser_prefixes,
+                        folders_before_tags,
+                        double_click_to_open,
+                        favorite_keys: &favorite_keys,
+                        search_root,
+                        keywords: &table_keywords,
+                    };
                     if pane.mode == BrowserMode::Flat {
-                        flat::draw(
-                            ui, &mut pane, pane_key, kit_id, source, generation,
-                            folders_before_tags, double_click_to_open, &favorite_keys,
-                            &table_keywords, search_root, scanning, scan_failure,
-                            &mut need_scan, &mut action,
-                        );
+                        flat::draw(ui, &mut pane, source, &reads, &mut need_scan, &mut action);
                     } else { draw_folder_pane_tree(
                         ui,
                         &mut pane,
-                        pane_key,
                         source,
-                        &FolderPaneTree {
-                            generation,
-                            is_loose,
-                            is_container,
-                            scanning,
-                            scan_failure,
-                            selected: selected.as_deref(),
-                            show_prefixes: show_browser_prefixes,
-                            folders_before_tags,
-                            double_click_to_open,
-                            favorite_keys: &favorite_keys,
-                            search_root,
-                            keywords: &table_keywords,
-                        },
+                        &reads,
                         &mut need_scan,
                         &mut load_requests,
                         &mut action,
@@ -710,37 +704,40 @@ pub(super) fn index_wait_label(failure: Option<&str>, waiting: &str) -> String {
     }
 }
 
-/// What a folder pane's tree reads besides the pane itself.
-struct FolderPaneTree<'a> {
-    generation: u64,
-    is_loose: bool,
-    is_container: bool,
-    scanning: bool,
+/// What a folder pane's tree, or its Flat list, reads besides the pane
+/// itself.
+pub(super) struct FolderPaneTree<'a> {
+    /// The pane's key, which salts its widget ids.
+    pub(super) pane_key: &'a str,
+    pub(super) kit: KitId,
+    pub(super) generation: u64,
+    pub(super) is_loose: bool,
+    pub(super) is_container: bool,
+    pub(super) scanning: bool,
     /// Why the full index failed at this generation, if it did.
-    scan_failure: Option<&'a str>,
-    selected: Option<&'a str>,
-    show_prefixes: bool,
-    folders_before_tags: bool,
-    double_click_to_open: bool,
-    favorite_keys: &'a HashSet<String>,
+    pub(super) scan_failure: Option<&'a str>,
+    pub(super) selected: Option<&'a str>,
+    pub(super) show_prefixes: bool,
+    pub(super) folders_before_tags: bool,
+    pub(super) double_click_to_open: bool,
+    pub(super) favorite_keys: &'a HashSet<String>,
     /// A loose folder's root, which a folder search walks.
-    search_root: Option<&'a Path>,
-    keywords: &'a Arc<std::collections::BTreeMap<String, Vec<String>>>,
+    pub(super) search_root: Option<&'a Path>,
+    pub(super) keywords: &'a Arc<std::collections::BTreeMap<String, Vec<String>>>,
 }
 
 /// A folder pane's tree, inside its table: the lazy folder tree when nothing
 /// filters it, otherwise the pane's groups or its search results.
-#[allow(clippy::too_many_arguments)]
 fn draw_folder_pane_tree(
     ui: &mut Ui,
     pane: &mut FolderBrowserState,
-    pane_key: &str,
     source: &LoadedSourceData,
     reads: &FolderPaneTree<'_>,
     need_scan: &mut bool,
     load_requests: &mut Vec<PathBuf>,
     action: &mut Option<BrowserAction>,
 ) {
+    let pane_key = reads.pane_key;
     let game = source.game;
     let filter = pane.search_query();
     let groups_mode = pane.mode == BrowserMode::Groups;
@@ -1664,18 +1661,25 @@ fn draw_folder_browser_controls(
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The folder's tags and its source's kind, which decide what a folder
+/// pane's header offers.
+#[derive(Clone, Copy)]
+struct FolderHeaderSource<'a> {
+    entries: &'a [TagEntry],
+    is_loose: bool,
+    is_container: bool,
+}
+
 fn draw_folder_pane_header(
     cx: &Ctx,
     ui: &mut Ui,
     kit_index: usize,
     keyword_key: Option<&str>,
     pane: &mut FolderBrowserState,
-    entries: &[TagEntry],
-    is_loose: bool,
-    is_container: bool,
+    source: FolderHeaderSource<'_>,
     action: &mut Option<BrowserAction>,
 ) {
+    let FolderHeaderSource { entries, is_loose, is_container } = source;
     // Taken before the layout branches on width, so the keyword bar keeps its
     // draft and focus whichever spot it lands in.
     let keyword_pane = ui.scope_id();

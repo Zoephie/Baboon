@@ -609,7 +609,13 @@ pub(super) fn asset_grid_order(
 
 /// A mixed folder grid using the same cells, caches, workers and commands as
 /// the standalone bitmap and model libraries: a folder pane's Asset Browser.
-#[allow(clippy::too_many_arguments)]
+/// The kit's two thumbnail libraries, whose caches and workers a folder's
+/// Asset Browser shares.
+pub(in crate::app) struct AssetLibraries<'a> {
+    pub(in crate::app) bitmaps: &'a mut ThumbnailLibrary<Bitmaps>,
+    pub(in crate::app) models: &'a mut ThumbnailLibrary<Models>,
+}
+
 pub(in crate::app) fn draw_folder_asset_grid(
     cx: &Ctx,
     ui: &mut Ui,
@@ -618,9 +624,9 @@ pub(in crate::app) fn draw_folder_asset_grid(
     pane: &FolderBrowserState,
     entries: &[TagEntry],
     entries_signature: Option<u64>,
-    bitmaps: &mut ThumbnailLibrary<Bitmaps>,
-    models: &mut ThumbnailLibrary<Models>,
+    libraries: AssetLibraries<'_>,
 ) {
+    let AssetLibraries { bitmaps, models } = libraries;
     let order = asset_grid_order(ui, cx.model.kits[kit_index].id, pane_key, pane, entries, entries_signature);
     let visible: Vec<&TagEntry> = order.iter().map(|&index| &entries[index]).collect();
     // In place, and pruned only when the rows are a new list: cloning the
@@ -1680,8 +1686,10 @@ mod tests {
                             &pane,
                             &entries,
                             None,
-                            &mut view.bitmap_browser,
-                            &mut view.model_browser,
+                            AssetLibraries {
+                                bitmaps: &mut view.bitmap_browser,
+                                models: &mut view.model_browser,
+                            },
                         );
                     });
                 },

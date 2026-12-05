@@ -645,8 +645,7 @@ fn folder_header_hover_target_spans_the_available_row() {
                 actual = show_folder_tree_header(
                     ui,
                     "characters",
-                    "characters",
-                    text_dark(),
+                    FolderHeaderLabel { text: "characters", color: text_dark() },
                     test_opening(false, false),
                     false,
                     None,
@@ -821,8 +820,7 @@ fn a_tree_folder_row_in_a_folder_tab_or_the_navigation_takes_dropped_items() {
                             show_folder_tree_header(
                                 ui,
                                 "dest",
-                                "dest",
-                                text_dark(),
+                                FolderHeaderLabel { text: "dest", color: text_dark() },
                                 test_opening(false, false),
                                 false,
                                 Some(Path::new("objects/dest")),
@@ -887,9 +885,9 @@ fn nested_folder_headers_keep_their_own_guides_enabled() {
     let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             begin_folder_chevron_collection(ui);
-            show_folder_tree_header(ui, "outer", "outer", text_dark(), test_opening(true, true), false, None, |ui| {
+            show_folder_tree_header(ui, "outer", FolderHeaderLabel { text: "outer", color: text_dark() }, test_opening(true, true), false, None, |ui| {
                 nested_guide_enabled = ui.visuals().indent_has_left_vline;
-                show_folder_tree_header(ui, "inner", "inner", text_dark(), test_opening(true, true), false, None, |_| {});
+                show_folder_tree_header(ui, "inner", FolderHeaderLabel { text: "inner", color: text_dark() }, test_opening(true, true), false, None, |_| {});
             });
         });
     });
@@ -1374,8 +1372,7 @@ fn a_folder_stays_open_when_prefixes_are_shown() {
                 show_folder_tree_header(
                     ui,
                     "objects",
-                    label,
-                    text_dark(),
+                    FolderHeaderLabel { text: label, color: text_dark() },
                     test_opening(false, false),
                     false,
                     None,

@@ -787,8 +787,7 @@ fn draw_tree_node_lazy_block(
     let response = show_folder_tree_header(
         ui,
         &node.label,
-        &folder_label,
-        folder_label_color(ui, node),
+        FolderHeaderLabel { text: &folder_label, color: folder_label_color(ui, node) },
         HeaderOpening::new(FolderOpening::Remembered(None), &node.rel_path, on_path),
         is_current_folder(selected, &node.rel_path),
         Some(&node.rel_path),
@@ -938,8 +937,7 @@ fn draw_tree_node_block(
         show_folder_tree_header(
             ui,
             &node.label,
-            &folder_label,
-            folder_label_color(ui, node),
+            FolderHeaderLabel { text: &folder_label, color: folder_label_color(ui, node) },
             header_opening,
             is_current_folder(selected, &node.rel_path),
             Some(&node.rel_path),
@@ -1116,20 +1114,26 @@ fn show_relocated_browser_tree_body<R>(
     }
 }
 
+/// A folder header's text as shown (with any group prefix) and its colour.
+#[derive(Clone, Copy)]
+pub(in crate::app::browser) struct FolderHeaderLabel<'a> {
+    pub(in crate::app::browser) text: &'a str,
+    pub(in crate::app::browser) color: Color32,
+}
+
 /// `id_source` is the folder's name, never its displayed label: the label
 /// gains a `[folder]` prefix when prefixes are shown, and keying the open
 /// state on it made toggling "Show prefixes" forget every expanded folder.
-#[allow(clippy::too_many_arguments)]
 fn show_folder_tree_header<R>(
     ui: &mut Ui,
     id_source: &str,
-    label: &str,
-    label_color: Color32,
+    label: FolderHeaderLabel<'_>,
     opening: HeaderOpening,
     current: bool,
     folder_path: Option<&Path>,
     add_body: impl FnOnce(&mut Ui) -> R,
 ) -> egui::Response {
+    let FolderHeaderLabel { text: label, color: label_color } = label;
     #[cfg(test)]
     TREE_ROWS_LAID_OUT.with(|count| count.set(count.get() + 1));
     let id = opening.state_id(ui, id_source);

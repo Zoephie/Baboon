@@ -84,24 +84,27 @@ pub(super) fn immediate_folders<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     ui: &mut Ui,
     pane: &mut FolderBrowserState,
-    pane_key: &str,
-    kit: KitId,
     source: &LoadedSourceData,
-    generation: u64,
-    folders_first: bool,
-    double_click: bool,
-    favorites: &HashSet<String>,
-    keywords: &Arc<std::collections::BTreeMap<String, Vec<String>>>,
-    search_root: Option<&Path>,
-    scanning: bool,
-    scan_failure: Option<&str>,
+    reads: &super::panel::FolderPaneTree<'_>,
     need_scan: &mut bool,
     action: &mut Option<BrowserAction>,
 ) {
+    let super::panel::FolderPaneTree {
+        pane_key,
+        kit,
+        generation,
+        folders_before_tags: folders_first,
+        double_click_to_open: double_click,
+        favorite_keys: favorites,
+        keywords,
+        search_root,
+        scanning,
+        scan_failure,
+        ..
+    } = *reads;
     if source.source.is_loose_folder() && !source.complete_scan {
         // Asked for once: while the scan runs, asking every frame (the
         // spinner repaints) is a command per frame for nothing.
@@ -697,17 +700,23 @@ mod tests {
                         draw(
                             ui,
                             &mut pane,
-                            &self.pane,
-                            kit,
                             &self.source,
-                            1,
-                            true,
-                            true,
-                            &HashSet::new(),
-                            &self.keywords,
-                            self.source.source.loose_root(),
-                            false,
-                            None,
+                            &crate::app::browser::panel::FolderPaneTree {
+                                pane_key: &self.pane,
+                                kit,
+                                generation: 1,
+                                is_loose: false,
+                                is_container: false,
+                                scanning: false,
+                                scan_failure: None,
+                                selected: None,
+                                show_prefixes: false,
+                                folders_before_tags: true,
+                                double_click_to_open: true,
+                                favorite_keys: &HashSet::new(),
+                                search_root: self.source.source.loose_root(),
+                                keywords: &self.keywords,
+                            },
                             &mut false,
                             &mut self.action,
                         );
@@ -738,17 +747,23 @@ mod tests {
                 draw(
                     ui,
                     &mut pane,
-                    &self.pane,
-                    kit,
                     source,
-                    1,
-                    true,
-                    true,
-                    &HashSet::new(),
-                    &self.keywords,
-                    None,
-                    scanning,
-                    None,
+                    &crate::app::browser::panel::FolderPaneTree {
+                        pane_key: &self.pane,
+                        kit,
+                        generation: 1,
+                        is_loose: false,
+                        is_container: false,
+                        scanning: scanning,
+                        scan_failure: None,
+                        selected: None,
+                        show_prefixes: false,
+                        folders_before_tags: true,
+                        double_click_to_open: true,
+                        favorite_keys: &HashSet::new(),
+                        search_root: None,
+                        keywords: &self.keywords,
+                    },
                     &mut need_scan,
                     &mut action,
                 );
