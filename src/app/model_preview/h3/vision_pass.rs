@@ -10,6 +10,7 @@ use super::super::gen3::effects::screen::Gen3ScreenSettings;
 use super::super::gen3::pipeline::{PictureCopies, view_projection};
 use super::super::gen3::render::Gen3Cx;
 use super::super::gen3::state::Gen3State;
+use super::super::gl::pass_state::PassState;
 use super::super::gl::screen::screen_program;
 use super::super::gl::texture::upload_image_linear;
 use super::render::H3Game;
@@ -153,8 +154,11 @@ impl H3Game {
             gl.uniform_1_f32(spot("blur_step").as_ref(), blur.step);
             gl.uniform_2_f32_slice(spot("center_falloff").as_ref(), &blur.center_falloff);
             gl.uniform_4_f32_slice(spot("window").as_ref(), &window);
-            gl.disable(glow::BLEND);
-            gl.bind_vertex_array(Some(state.empty_array(gl)));
+            let empty = state.empty_array(gl);
+            PassState::new()
+                .disable(glow::BLEND)
+                .bind_vertex_array(empty)
+                .apply(gl);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
         }
     }
@@ -209,9 +213,12 @@ impl H3Game {
             gl.uniform_4_f32_slice(spot("ping_color").as_ref(), &constants.ping_color);
             gl.uniform_4_f32_slice(spot("window").as_ref(), &window);
             // `_alpha_blend_multiply_add`, which is premultiplied.
-            gl.enable(glow::BLEND);
-            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-            gl.bind_vertex_array(Some(state.empty_array(gl)));
+            let empty = state.empty_array(gl);
+            PassState::new()
+                .enable(glow::BLEND)
+                .blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA)
+                .bind_vertex_array(empty)
+                .apply(gl);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
         }
     }
