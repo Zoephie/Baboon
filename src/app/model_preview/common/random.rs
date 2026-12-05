@@ -34,13 +34,37 @@ pub(in crate::app::model_preview) fn high24_over_2_24(state: u32) -> f32 {
     (state >> 8) as f32 / 16_777_216.0
 }
 
+/// A stand-in for `real_random`, new each frame and each call site: `time`'s
+/// bits and `salt` hashed, then [`high24_over_2_24`]. Not a game generator;
+/// the shield and Reach's composite use it for draws that change every frame.
+pub(in crate::app::model_preview) fn hashed_real(time: f32, salt: u32) -> f32 {
+    let mut bits = time.to_bits() ^ salt.wrapping_mul(0x9E37_79B9);
+    bits ^= bits >> 16;
+    bits = bits.wrapping_mul(0x7FEB_352D);
+    bits ^= bits >> 15;
+    bits = bits.wrapping_mul(0x846C_A68B);
+    bits ^= bits >> 16;
+    high24_over_2_24(bits)
+}
+
+/// The seeds of the `index`th strip or tracer: the generator seeded by a hash
+/// of `index`, stepped once for each seed, each read by [`high24_over_2_24`].
+pub(in crate::app::model_preview) fn indexed_seeds<const N: usize>(index: usize) -> [f32; N] {
+    let mut random = (index as u32).wrapping_mul(2_654_435_761) | 1;
+    std::array::from_fn(|_| {
+        random = lcg_step(random);
+        high24_over_2_24(random)
+    })
+}
+
 /// `real_internal_random_range`'s generator, seeded so a preview repeats.
 #[derive(Debug, Clone, Copy)]
 pub(in crate::app::model_preview) struct Random(pub(in crate::app::model_preview) u32);
 
 impl Random {
     pub(in crate::app::model_preview) fn next(&mut self) -> f32 {
-        self.bits() as f32 / 65_535.0
+        self.0 = lcg_step(self.0);
+        high16_over_65535(self.0)
     }
 
     /// `_random`: the next state's high 16 bits, which [`Self::next`] scales.
@@ -72,6 +96,14 @@ pub(in crate::app::model_preview) fn random_direction3d(mut next: impl FnMut() -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hashed_real_moves_with_time_and_call() {
+        let a = hashed_real(1.0, 0);
+        assert!((0.0..1.0).contains(&a));
+        assert_ne!(a, hashed_real(1.0, 1));
+        assert_ne!(a, hashed_real(2.0, 0));
+    }
 
     /// The shared sphere draw gives the bits each game's own spelling gave:
     /// `range(-1, 1)` and `range(0, τ)` against `2n - 1` and `nτ`.

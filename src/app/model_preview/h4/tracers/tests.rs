@@ -4,6 +4,7 @@ use super::properties::{
     TRACER_SEED_2, TracerProperty, TracerState, state_named,
 };
 use super::*;
+use crate::app::model_preview::common::random::indexed_seeds;
 use crate::app::model_preview::harness::kit::{kit_source, tags_under};
 use crate::core::game::GameId;
 use blam_tags::TagFunction;
@@ -327,7 +328,7 @@ fn profiles_die_a_row_at_a_time() {
 
 #[test]
 fn two_tracers_get_different_seeds_inside_the_unit_range() {
-    let (first, second) = (seeds_of(0), seeds_of(1));
+    let (first, second) = (indexed_seeds::<2>(0), indexed_seeds::<2>(1));
     assert_ne!(first, second);
     assert!(
         first
@@ -373,7 +374,7 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
         only_under: None,
         scale_by: String::new(),
         secondary_by: String::new(),
-        seeds: seeds_of(0),
+        seeds: indexed_seeds(0),
         times: Arc::new(EffectTimes::read_nothing()),
         event: 0,
         lod: TracerLod::read(tag.root()),

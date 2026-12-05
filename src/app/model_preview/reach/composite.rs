@@ -92,7 +92,7 @@ impl ReachGame {
             self.noise_frame = self.noise_frame.wrapping_add(1);
             let frame_number = self.noise_frame as f32;
             let random =
-                [0, 1].map(|salt| super::super::gen3::shield::real_random(frame_number, salt));
+                [0, 1].map(|salt| super::super::common::random::hashed_real(frame_number, salt));
             let [x, y] = reach_noise_offset(self.noise_frame, random);
             gl.uniform_2_f32(
                 at("noise_offset").as_ref(),

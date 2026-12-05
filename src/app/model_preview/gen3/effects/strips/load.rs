@@ -4,9 +4,9 @@ use crate::app::model_preview::common::marker::markers_named;
 use super::super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::{
     EffectTimes, MarkerFrame, SpriteShader, elements, for_each_attached_part, has_flag,
-    high24_over_2_24, lcg_step, part_frame, read_ends, read_part_placement, read_sprite_shader,
-    slerped, tag_function_at,
+    part_frame, read_ends, read_part_placement, read_sprite_shader, slerped, tag_function_at,
 };
+use crate::app::model_preview::common::random::indexed_seeds;
 use crate::app::model_preview::effects::part_is_made;
 use blam_tags::{TagFunction, TagStruct};
 use std::sync::Arc;
@@ -504,14 +504,6 @@ pub(crate) struct Gen3StripAt {
     pub(super) kind: Arc<StripKind>,
 }
 
-fn seeds_of(index: usize) -> [f32; OWN_SEEDS] {
-    let mut random = (index as u32).wrapping_mul(2654435761) | 1;
-    std::array::from_fn(|_| {
-        random = lcg_step(random);
-        high24_over_2_24(random)
-    })
-}
-
 /// The beams and contrails of an object's attached effects, one at each marker
 /// of a location.
 pub(in crate::app::model_preview) fn read_h3_strips(
@@ -569,7 +561,7 @@ pub(in crate::app::model_preview) fn read_h3_strips(
                     only_under: marker.only_under.clone(),
                     scale_by: part.effect.scale_by.clone(),
                     secondary_by: part.effect.secondary_by.clone(),
-                    seeds: seeds_of(strips.len()),
+                    seeds: indexed_seeds(strips.len()),
                     times: Arc::clone(&part.times),
                     event: part.event,
                     look: Arc::clone(&look),
@@ -624,7 +616,7 @@ pub(in crate::app::model_preview) fn read_carried_strips(
                     only_under: None,
                     scale_by: String::new(),
                     secondary_by: String::new(),
-                    seeds: seeds_of(strips.len()),
+                    seeds: indexed_seeds(strips.len()),
                     times: Arc::clone(&times),
                     event: at,
                     look: Arc::new(look),
