@@ -247,9 +247,11 @@ impl Gen3Definition {
     }
 
     /// The `blend_mode` category's choice, as each game's bake reads its name:
-    /// Halo 3's `blend_mode_from_string` ignoring case, Reach's
-    /// `get_alpha_blend_mode_by_name` (0x141167210) minding it. Without the
-    /// category Reach blends `shader_glass` and nothing else.
+    /// a prefix match, case and all, first entry wins, in Halo 3's
+    /// `blend_mode_from_string` (a `strncmp` loop) and Reach's
+    /// `get_alpha_blend_mode_by_name` (0x141167210) alike, each against its
+    /// own table. Without the category Reach blends `shader_glass` and
+    /// nothing else.
     pub(crate) fn blend_of(&self, options: &[usize], glass: bool) -> Gen3Blend {
         let Some(name) = self.chosen("blend_mode", options) else {
             return if glass && self.dialect == RenderMethodDialect::Reach {

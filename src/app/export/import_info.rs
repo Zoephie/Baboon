@@ -103,12 +103,14 @@ struct ImportInfoWritten {
 
 /// Write `tag`'s import-info files under `output`.
 fn write_import_info_files(tag: &TagFile, output: &Path) -> anyhow::Result<ImportInfoWritten> {
-    let info = import_info::import_info_struct(tag).ok_or_else(|| {
-        anyhow::anyhow!(
+    if import_info::import_info_struct(tag).is_none() {
+        anyhow::bail!(
             "tag has no import info stream or root `import info` block; there is no baked import source to extract"
-        )
-    })?;
-    let files = import_info::files(&info)
+        );
+    }
+    // `tag_files` turns the size and checksum check on for the gen3 `info`
+    // stream, the files whose recorded values follow the tools' rule.
+    let files = import_info::tag_files(tag)
         .ok_or_else(|| anyhow::anyhow!("`info` stream is missing the `files` block"))?;
     if files.is_empty() {
         anyhow::bail!("import-info `files` block is empty");
@@ -121,6 +123,7 @@ fn write_import_info_files(tag: &TagFile, output: &Path) -> anyhow::Result<Impor
     let mut failures = Vec::new();
     let mut used = std::collections::HashSet::new();
     let mut renamed = Vec::new();
+    let mut mismatched = Vec::new();
 
     for file in &files {
         let source_path = &file.path;
@@ -153,9 +156,14 @@ fn write_import_info_files(tag: &TagFile, output: &Path) -> anyhow::Result<Impor
         // Streamed into a temp file that replaces `target` only once the
         // whole stream has decoded: a corrupt stream found part-way through
         // leaves no truncated file that looks like a source file.
-        match file.write_to(&target) {
-            Ok(size) => {
-                total_decompressed += size;
+        // A size or checksum that disagrees with the tag is reported, not
+        // refused: the bytes are still what the tag holds.
+        match file.write_to_checked(&target) {
+            Ok(extracted) => {
+                if let Some(mismatch) = extracted.mismatch {
+                    mismatched.push(format!("{}: {mismatch}", target.display()));
+                }
+                total_decompressed += extracted.size;
                 written += 1;
             }
             Err(error) => failures.push(format!("{}: {error}", target.display())),
@@ -177,6 +185,14 @@ fn write_import_info_files(tag: &TagFile, output: &Path) -> anyhow::Result<Impor
     );
     if !renamed.is_empty() {
         let _ = write!(message, "; renamed {} to keep files apart", renamed.join(", "));
+    }
+    if !mismatched.is_empty() {
+        let _ = write!(
+            message,
+            "; {} not matching their recorded size or checksum: {}",
+            mismatched.len(),
+            mismatched.join("; ")
+        );
     }
     if !failures.is_empty() {
         let _ = write!(message, "; failed {}", failures.join("; "));
@@ -268,6 +284,7 @@ mod tests {
             size: 0,
             checksum: 0,
             zipped: b"not a zlib stream at all",
+            checked: false,
         };
         assert!(file.write_to(&target).is_err());
         assert!(!target.exists());

@@ -302,7 +302,7 @@ fn ce_extract_writes_a_valid_wav() {
 #[test]
 #[ignore]
 fn sound_player_permutations_resolve_and_decode() {
-    use blam_tags::audio::{SoundBanks, decode_subsound};
+    use blam_tags::audio::SoundBanks;
     // Overridable so the same check runs against any game's tags + banks.
     let root = std::env::var("SND_TAGS_ROOT")
         .unwrap_or_else(|_| crate::core::test_kits::tag_path("halo3_mcc", "").to_owned());
@@ -338,12 +338,7 @@ fn sound_player_permutations_resolve_and_decode() {
     let mut resolved = 0usize;
     for name in &names {
         if let Some((bank_index, sub_index)) = banks.resolve(name) {
-            let bank = banks.bank(bank_index);
-            let sub = &bank.subsounds[sub_index];
-            let data = bank.read_subsound_data(sub_index).unwrap();
-            let pcm =
-                decode_subsound(&data, sub.channels, sub.frequency, sub.setup_hash, sub.num_samples)
-                    .unwrap();
+            let pcm = banks.decode(bank_index, sub_index).unwrap();
             assert!(pcm.frame_count() > 0, "'{name}' decoded to nothing");
             resolved += 1;
         }
@@ -804,17 +799,7 @@ fn h3_sound_player_action_reaches_playback() {
         .and_then(|id| banks.resolve_by_id(id))
         .or_else(|| banks.resolve(key))
         .expect("resolve H3 player row");
-    let bank = banks.bank(bank_index);
-    let sub = &bank.subsounds[sub_index];
-    let data = bank.read_subsound_data(sub_index).expect("read H3 subsound");
-    let pcm = blam_tags::audio::decode_subsound(
-        &data,
-        sub.channels,
-        sub.frequency,
-        sub.setup_hash,
-        sub.num_samples,
-    )
-    .expect("decode H3 player row");
+    let pcm = banks.decode(bank_index, sub_index).expect("decode H3 player row");
     let peak = pcm
         .samples
         .iter()

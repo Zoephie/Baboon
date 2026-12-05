@@ -22,7 +22,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use blam_tags::audio::{DecodedPcm, SoundBanks, WwiseBanks, decode_subsound, downmix_to_stereo};
+use blam_tags::audio::{DecodedPcm, SoundBanks, WwiseBanks, downmix_to_stereo};
 use eframe::egui;
 use rodio::cpal::traits::HostTrait;
 use rodio::{DeviceTrait, OutputStream, OutputStreamHandle, Sink, Source};
@@ -1076,17 +1076,6 @@ fn decode_ce_media(
     crate::core::source::ce_audio::decode_media_bytes(media, &bytes).map_err(|error| format!("{error:#}"))
 }
 
-fn decode_bank_subsound(
-    banks: &SoundBanks,
-    bank_index: usize,
-    sub_index: usize,
-) -> Result<DecodedPcm, String> {
-    let bank = banks.bank(bank_index);
-    let sub = &bank.subsounds[sub_index];
-    let data = bank.read_subsound_data(sub_index)?;
-    decode_subsound(&data, sub.channels, sub.frequency, sub.setup_hash, sub.num_samples)
-}
-
 /// What an extraction batch reads from, captured on the UI thread.
 struct ExtractSources {
     tags_root: Option<PathBuf>,
@@ -1183,7 +1172,7 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> Status {
                     .expect("FMOD extraction dependencies were preflighted");
                 match resolve_bank(banks, id, &key) {
                     None => Err(format!("'{key}' not in bank")),
-                    Some((bank, sub)) => decode_bank_subsound(banks, bank, sub)
+                    Some((bank, sub)) => banks.decode(bank, sub)
                         .and_then(|pcm| write(&item.out_path, &pcm)),
                 }
             }
@@ -2145,7 +2134,7 @@ impl AudioState {
             sub,
         };
         self.spawn_decode(label, Some(cache), ctx, move || {
-            decode_bank_subsound(&banks, bank, sub).map(SoundDecode::from)
+            banks.decode(bank, sub).map(SoundDecode::from)
         });
     }
 
