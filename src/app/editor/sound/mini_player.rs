@@ -329,14 +329,14 @@ fn elide_start(ui: &egui::Ui, text: &str, width: f32) -> String {
     if fits(text) {
         return text.to_owned();
     }
-    let chars: Vec<char> = text.chars().collect();
-    for start in 1..chars.len() {
-        let shown = format!("\u{2026}{}", chars[start..].iter().collect::<String>());
-        if fits(&shown) {
-            return shown;
-        }
-    }
-    "\u{2026}".to_owned()
+    // The first character kept, searched by halves: dropping a character
+    // from the front never widens the text, so whether a suffix fits only
+    // turns from no to yes once. Trying every start laid out up to one
+    // string per character, every frame a sound plays.
+    let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).skip(1).collect();
+    let shown = |start: usize| format!("\u{2026}{}", &text[start..]);
+    let first_fit = starts.partition_point(|&start| !fits(&shown(start)));
+    starts.get(first_fit).map_or_else(|| "\u{2026}".to_owned(), |&start| shown(start))
 }
 
 /// Seconds as m:ss.

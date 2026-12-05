@@ -138,14 +138,16 @@ impl<'a> TagPathCompletion<'a> {
     }
 
     /// One folder's listing, read again at most once a second: the list is
-    /// drawn every frame it is open.
-    fn listing(&self, ctx: &egui::Context, folder: &str) -> FolderListing {
+    /// drawn every frame it is open. Shared, so a frame's read is a reference
+    /// count rather than two copies of a folder that can hold thousands of
+    /// tags.
+    fn listing(&self, ctx: &egui::Context, folder: &str) -> std::sync::Arc<FolderListing> {
         let catalog = self.catalog;
         match catalog {
             Catalog::Loose { root, .. } => crate::app::ui_kit::file_cache::recheck_cached(
                 ctx,
                 ("tag_path_completion", root, folder),
-                || list_folder(catalog, folder),
+                || std::sync::Arc::new(list_folder(catalog, folder)),
             ),
             Catalog::Entries(entries) => crate::app::ui_kit::file_cache::recheck_cached(
                 ctx,
@@ -155,7 +157,7 @@ impl<'a> TagPathCompletion<'a> {
                     if let Some(seeds) = self.seed_folders {
                         add_seed_folders(&mut listing, folder, seeds.iter().map(String::as_str));
                     }
-                    listing
+                    std::sync::Arc::new(listing)
                 },
             ),
         }

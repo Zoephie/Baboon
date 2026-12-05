@@ -42,6 +42,10 @@ pub(super) struct Layout {
     /// Actually displayed entry rows, for shift-selection.
     pub entries: Vec<usize>,
     section_starts: Vec<usize>,
+    /// Each storage index's group, built with the layout so
+    /// [`Self::group_for`] is a lookup: a drag asks it for every selected
+    /// index every frame.
+    group_of: Vec<Option<usize>>,
 }
 
 /// How the table lays out its rows: grouped by string id prefix or flat, its
@@ -136,6 +140,7 @@ pub(super) fn layout_with_ungrouped(
         rows: Vec::new(),
         entries: Vec::new(),
         section_starts: Vec::new(),
+        group_of: Vec::new(),
     };
     for (first, _, prefix, indices, members) in sections {
         if !prefix.as_ref().is_some_and(String::is_empty) { result.section_starts.push(first); }
@@ -172,6 +177,7 @@ pub(super) fn layout_with_ungrouped(
     if editable {
         result.rows.push(Row::Add);
     }
+    result.index_groups();
     result
 }
 
@@ -234,7 +240,20 @@ impl Layout {
     }
 
     pub fn group_for(&self, index: usize) -> Option<usize> {
-        self.groups.iter().position(|group| group.indices.contains(&index))
+        self.group_of.get(index).copied().flatten()
+    }
+
+    /// Fill [`Self::group_of`] from the groups, the first group holding an
+    /// index winning as the scan it replaces did.
+    fn index_groups(&mut self) {
+        let len = self.groups.iter().flat_map(|group| group.indices.iter()).max().map_or(0, |max| max + 1);
+        let mut group_of = vec![None; len];
+        for (group, members) in self.groups.iter().enumerate() {
+            for &index in &members.indices {
+                group_of[index].get_or_insert(group);
+            }
+        }
+        self.group_of = group_of;
     }
 
     /// Include collapsed groups in the same order as their displayed members.
@@ -390,6 +409,7 @@ mod tests {
             ],
             entries: vec![0, 1, 4],
             section_starts: Vec::new(),
+            group_of: Vec::new(),
         };
         assert_eq!(layout.display_order(), [0, 1, 3, 2, 4]);
     }

@@ -342,12 +342,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
     };
 
     if preview.texture_dirty || preview.texture.is_none() {
-        let rgba = filtered_bitmap_rgba(&data, preview);
-
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [data.width as usize, data.height as usize],
-            &rgba,
-        );
+        let image = filtered_bitmap_image(&data, preview);
         if let Some(texture) = preview.texture.as_mut() {
             texture.set(image, egui::TextureOptions::NEAREST);
         } else {
@@ -1296,29 +1291,70 @@ pub(in crate::app) fn decode_bitmap_level(level: BitmapLevel) -> anyhow::Result<
     })
 }
 
+#[cfg(test)]
 pub(in crate::app) fn filtered_bitmap_rgba(
     data: &BitmapPreviewData,
     preview: &BitmapPreviewState,
 ) -> Vec<u8> {
-    let alpha_only =
-        !preview.show_red && !preview.show_green && !preview.show_blue && preview.show_alpha;
+    let filter = ChannelFilter::new(preview);
     let mut out = data.rgba.clone();
     for pixel in out.as_chunks_mut::<4>().0.iter_mut() {
-        let [r, g, b, a] = [pixel[0], pixel[1], pixel[2], pixel[3]];
-        if alpha_only {
-            pixel[0] = a;
-            pixel[1] = a;
-            pixel[2] = a;
-            pixel[3] = 255;
-        } else {
-            pixel[0] = if preview.show_red { r } else { 0 };
-            pixel[1] = if preview.show_green { g } else { 0 };
-            pixel[2] = if preview.show_blue { b } else { 0 };
-
-            pixel[3] = if preview.show_alpha { a } else { 255 };
-        }
+        *pixel = filter.apply(*pixel);
     }
     out
+}
+
+/// The preview image with its channel toggles applied, built in one pass
+/// straight into egui's pixels: no filtered copy of the RGBA first.
+fn filtered_bitmap_image(data: &BitmapPreviewData, preview: &BitmapPreviewState) -> egui::ColorImage {
+    let filter = ChannelFilter::new(preview);
+    let pixels = data
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| {
+            let [r, g, b, a] = filter.apply(*pixel);
+            egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+        })
+        .collect();
+    egui::ColorImage::new([data.width as usize, data.height as usize], pixels)
+}
+
+/// Which channels the preview shows, as [`filtered_bitmap_rgba`] applies them
+/// to one pixel.
+#[derive(Clone, Copy)]
+struct ChannelFilter {
+    red: bool,
+    green: bool,
+    blue: bool,
+    alpha: bool,
+    alpha_only: bool,
+}
+
+impl ChannelFilter {
+    fn new(preview: &BitmapPreviewState) -> Self {
+        Self {
+            red: preview.show_red,
+            green: preview.show_green,
+            blue: preview.show_blue,
+            alpha: preview.show_alpha,
+            alpha_only: !preview.show_red && !preview.show_green && !preview.show_blue && preview.show_alpha,
+        }
+    }
+
+    fn apply(self, [r, g, b, a]: [u8; 4]) -> [u8; 4] {
+        if self.alpha_only {
+            [a, a, a, 255]
+        } else {
+            [
+                if self.red { r } else { 0 },
+                if self.green { g } else { 0 },
+                if self.blue { b } else { 0 },
+                if self.alpha { a } else { 255 },
+            ]
+        }
+    }
 }
 
 #[cfg(test)]

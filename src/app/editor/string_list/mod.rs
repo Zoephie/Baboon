@@ -322,8 +322,18 @@ pub(super) fn draw_string_list_tag(
     expert_mode: bool,
     edit: &mut FieldEditContext<'_>,
 ) -> bool {
+    // What the list shows comes from the document's own contents: the kit's
+    // generation (bumped by closing any tag, index installs, renames) and the
+    // render-method epoch (any shader edit in the kit) do not change a string.
+    // Keyed on the whole revision, every cache below re-decoded the list,
+    // rebuilt its layout and re-wrapped every string on those events, and an
+    // open group menu said the group had changed. HUD locking, the one kit
+    // fact the table reads, is read live each frame.
+    let document_revision = DrawRevision { kit_generation: 0, render_method_epoch: 0, ..document_revision };
     let view_id = edit.widget_id("string list view");
-    let mut view: StringListView = ui.data_mut(|data| data.get_temp(view_id)).unwrap_or_default();
+    // Taken out and put back at the end rather than copied out and in: the
+    // view holds the selection and drafts, two whole copies a frame.
+    let mut view: StringListView = ui.data_mut(|data| data.remove_temp(view_id)).unwrap_or_default();
     if view.document != Some(document_revision.document) {
         // Reload/discard replaces the document, not its still-open pane.
         // Keep presentation choices, but forget indices and drafts tied to
@@ -443,12 +453,19 @@ fn cached_list(
 }
 
 pub(in crate::app) fn publish_find_context(ui: &Ui, kit: KitId, edit: &FieldEditContext<'_>) {
-    let Some(view) = ui.data(|data| data.get_temp::<StringListView>(edit.widget_id("string list view"))) else { return; };
     let Some(cache) = ui.data(|data| data.get_temp::<Arc<ListCache>>(edit.widget_id("string list cache"))) else { return; };
-    let context = StringFindContext { selected: view.selected.clone(), kit, tag_key: edit.tag_key.to_owned(), scope: edit.view_scope.to_owned(), game: edit.game,
-        definitions_root: edit.definitions_root.map(Path::to_path_buf), language: view.language,
+    // Read in place: the pane drew (and stored) its view just before this,
+    // and copying the whole view out each frame only to read three fields
+    // cost a copy of the selection set besides the one the context keeps.
+    let view_id = edit.widget_id("string list view");
+    let Some((selected, language, editor_active)) = ui.data_mut(|data| {
+        let view = data.get_temp_mut_or_default::<StringListView>(view_id);
+        view.document.is_some().then(|| (view.selected.clone(), view.language, view.tab == StringListTab::Strings))
+    }) else { return; };
+    let context = StringFindContext { selected, kit, tag_key: edit.tag_key.to_owned(), scope: edit.view_scope.to_owned(), game: edit.game,
+        definitions_root: edit.definitions_root.map(Path::to_path_buf), language,
         languages: cache.list.languages.iter().map(|language| language.name.clone()).collect(),
-        has_ids: cache.list.storage.has_ids(), editor_active: view.tab == StringListTab::Strings };
+        has_ids: cache.list.storage.has_ids(), editor_active };
     let id = string_find_context_id(kit, edit.tag_key);
     let other_pane = ui.data(|data| data.get_temp::<StringFindContext>(id)).is_some_and(|previous| previous.scope != context.scope);
     // In split views retain the last interacted pane instead of whichever

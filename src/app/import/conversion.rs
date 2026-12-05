@@ -588,12 +588,13 @@ pub(in crate::app) fn run_folder_conversion_job(
 
     // The index a reference resolves through. Built for a cache run whatever
     // it converts, because working out what the run left behind needs it.
-    let by_key: HashMap<String, TagEntry> = match &job.scope {
+    // Borrows the job's shared entry list rather than copying every entry.
+    let by_key: HashMap<String, &TagEntry> = match &job.scope {
         FolderConversionScope::CacheSubtree { entries: all, .. } => all
             .iter()
             .filter_map(|entry| match &entry.location {
                 TagEntryLocation::Monolithic { name, group_tag } => {
-                    Some((folded_cache_key(*group_tag, name), entry.clone()))
+                    Some((folded_cache_key(*group_tag, name), entry))
                 }
                 _ => None,
             })
@@ -963,7 +964,7 @@ pub(in crate::app) fn run_folder_conversion_job(
 /// the source game's groups and the definitions to read them with.
 #[derive(Clone, Copy)]
 struct OutsideWalk<'a> {
-    by_key: &'a HashMap<String, TagEntry>,
+    by_key: &'a HashMap<String, &'a TagEntry>,
     converted: &'a HashSet<String>,
     destination_root: &'a Path,
     source_groups: &'a GameTagIndex,
@@ -995,7 +996,8 @@ fn discover_outside_references(
     let mut unresolved = BTreeSet::new();
     let mut cancelled = false;
     let mut found: Vec<OutsideReference> = Vec::new();
-    let mut seen: HashSet<String> = converted.clone();
+    // The tags this run converts count as seen without copying their set.
+    let mut seen: HashSet<String> = HashSet::new();
     let mut queue: VecDeque<DependencyRef> = seed_refs.into();
     while let Some(reference) = queue.pop_front() {
         if job.cancel.load(Ordering::Relaxed) {
@@ -1014,7 +1016,7 @@ fn discover_outside_references(
             ));
             continue;
         };
-        if !seen.insert(entry.key.clone()) {
+        if converted.contains(&entry.key) || !seen.insert(entry.key.clone()) {
             continue;
         }
         // Already in the kit, from an earlier run or from the kit's own tags.
