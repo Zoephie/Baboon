@@ -14,7 +14,8 @@ impl Dialog for DeleteConfirm {
         // Scripts that name the tag lose it too. A container tag has none.
         let scripts = match self.kind {
             DeleteKind::Loose => {
-                let path = self.display_path.clone();
+                // Runs only when the check starts, so the path is borrowed there.
+                let path = &self.display_path;
                 super::script_fixes::ScriptCheck::rows_for(&mut self.scripts, cx, self.kit, |_| {
                     crate::core::script_paths::ScriptChanges::deleting([path.as_str()])
                 })

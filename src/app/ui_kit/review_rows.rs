@@ -135,7 +135,7 @@ fn paint_item_row(
 pub(in crate::app) fn draw_references_box(
     ui: &mut Ui,
     title: &str,
-    rows: &[(String, u32)],
+    rows: &[(impl AsRef<str>, u32)],
     scripts: &ScriptRows,
     notes: &[String],
     game: Option<GameId>,
@@ -153,7 +153,7 @@ pub(in crate::app) fn draw_references_box(
                 ui,
                 RowIcon::Tag(Some(*group)),
                 game,
-                path,
+                path.as_ref(),
                 REFERENCE_ROW_HEIGHT,
             ),
             None => draw_script_row(ui, &scripts.rows[row - rows.len()], game),
@@ -604,17 +604,20 @@ pub(in crate::app) fn rename_table_row(
 }
 
 /// Display paths with their tag groups, read from each path's extension.
-pub(in crate::app) fn referrer_rows(
-    paths: &[String],
+///
+/// The paths are borrowed: a window builds these rows every frame it draws,
+/// and a widely referenced shader has hundreds of referrers.
+pub(in crate::app) fn referrer_rows<'a>(
+    paths: &'a [String],
     names: &crate::core::format::TagNameIndex,
-) -> Vec<(String, u32)> {
+) -> Vec<(&'a str, u32)> {
     paths
         .iter()
         .map(|path| {
             let group = crate::core::tag_path::split_extension(path)
                 .and_then(|(_, extension)| names.group_tag_for(extension))
                 .unwrap_or(0);
-            (path.clone(), group)
+            (path.as_str(), group)
         })
         .collect()
 }

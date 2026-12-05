@@ -87,19 +87,21 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
         .and_then(|index| cx.model.kits[index].source.as_ref());
     let game = source.and_then(|source| source.source.game());
     let group = source.and_then(|source| source.names.group_tag_for(&state.extension));
-    let current = tag_path::name(tag_path::without_extension(&state.old_display)).to_owned();
+    // Borrowed from the state, as everything this builds each frame is
+    // where it can be.
+    let current = tag_path::name(tag_path::without_extension(&state.old_display));
     let hover = apply_hover(state);
     // A Campaign Evolved container is copied or rewritten rather than having
     // its referrers fixed: say what happens instead of listing references.
-    let notes = if state.is_new_container {
-        Some(("This tag has not been saved yet, so it simply moves to the new name; nothing is written.".to_owned(),
-            Some("It is written when you Save it or Export Mod.".to_owned())))
+    let notes: Option<(std::borrow::Cow<'_, str>, Option<&str>)> = if state.is_new_container {
+        Some(("This tag has not been saved yet, so it simply moves to the new name; nothing is written.".into(),
+            Some("It is written when you Save it or Export Mod.")))
     } else if let Some(pak) = &state.in_place_pak {
-        Some((format!("Moves this tag inside {pak}, the pack that already holds it. No new container is written."),
-            Some("That pack is backed up first. Only tags Baboon created can be moved this way; the game's own are copied into an overlay instead, because moving one would break every reference to it.".to_owned())))
+        Some((format!("Moves this tag inside {pak}, the pack that already holds it. No new container is written.").into(),
+            Some("That pack is backed up first. Only tags Baboon created can be moved this way; the game's own are copied into an overlay instead, because moving one would break every reference to it.")))
     } else if state.is_container {
-        Some(("This is one of the game's own tags, so it is copied to the new name in an overlay container rather than moved. Moving it would break every reference to it, and a pak cannot forward them.".to_owned(),
-            Some("A higher-priority overlay container is written; base game files are never modified.".to_owned())))
+        Some(("This is one of the game's own tags, so it is copied to the new name in an overlay container rather than moved. Moving it would break every reference to it, and a pak cannot forward them.".into(),
+            Some("A higher-priority overlay container is written; base game files are never modified.")))
     } else {
         None
     };
@@ -115,7 +117,8 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
     let scripts = if state.is_container {
         Default::default()
     } else {
-        let old = state.old_display.clone();
+        // Runs only when the check starts, so the path is borrowed there.
+        let old = &state.old_display;
         super::script_fixes::ScriptCheck::rows_for(&mut state.scripts, cx, state.kit, |_| {
             crate::core::script_paths::ScriptChanges::renaming([(old.as_str(), None)])
         })
@@ -137,8 +140,8 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
                     input: &mut state.new_path_input,
                     focus: &mut state.focus_input,
                     field_id: egui::Id::unique("rename_tag_name"),
-                    current: &current,
-                    location: state.old_display.clone(),
+                    current,
+                    location: state.old_display.as_str().into(),
                     extension: Some(&state.extension),
                     icon: crate::app::ui_kit::review_rows::RowIcon::Tag(group),
                     game,
