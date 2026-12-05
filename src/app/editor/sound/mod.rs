@@ -2729,36 +2729,53 @@ fn draw_referenced_sound_cell(
     click
 }
 
-/// Cross-game-normalized overview of a `dialogue` (`udlg`) tag: one row per
-/// vocalization with its identifier and referenced sound(s), each clickable to
-/// open the sound tag. Reads whichever layout the game uses — the `sound`
-/// reference sits directly on the vocalization (H2/H3/ODST) or nested under a
-/// per-vocalization `stimuli` block (Reach/H4/H2A). Classic Halo CE has no
-/// vocalization block (fixed per-context fields), so that is noted and the
-/// field tree shown.
-pub(in crate::app) fn draw_dialogue_summary(
-    ui: &mut Ui,
-    tag: &TagFile,
-    edit: &mut FieldEditContext<'_>,
-) {
-    let root = tag.root();
-    let Some(vocalizations) = find_block_field(&root, "vocali") else {
-        ui.label(
-            RichText::new(
-                "Classic Halo CE dialogue: fixed per-context sound references (no vocalization \
-                 block). Edit them in the field tree below.",
-            )
-            .color(subtle_dark()),
-        );
-        ui.add_space(6.0);
-        return;
-    };
+/// How many vocalizations a dialogue's overview lists.
+const DIALOGUE_MAX_ROWS: usize = 600;
 
-    const MAX_ROWS: usize = 600;
+/// What a dialogue's overview shows: its vocalizations (up to
+/// [`DIALOGUE_MAX_ROWS`]) with the sounds each references, and every
+/// referenced sound as a clip of one player.
+struct DialogueModel {
+    total: usize,
+    rows: Vec<DialogueRow>,
+    total_sounds: usize,
+    clips: Vec<PlayerClip>,
+    clip_refs: Vec<(u32, String)>,
+    row_clips: Vec<Vec<Option<usize>>>,
+}
+
+/// The dialogue's [`DialogueModel`], or `None` for a Halo CE dialogue, which
+/// has no vocalization block. Walking hundreds of vocalizations and naming
+/// each clip is kept per document revision and language (the clips' ids name
+/// it) rather than redone every frame; a context without a revision builds
+/// it every time.
+fn dialogue_model(ui: &Ui, tag: &TagFile, edit: &FieldEditContext<'_>) -> Option<std::sync::Arc<DialogueModel>> {
+    type Cached = ((u64, u64), Option<String>, Option<std::sync::Arc<DialogueModel>>);
+    let id = egui::Id::unique(("dialogue_model", edit.tag_key));
+    let cacheable = edit.document_revision != (0, 0);
+    if cacheable
+        && let Some((revision, language, model)) = ui.data(|data| data.get_temp::<Cached>(id))
+        && revision == edit.document_revision
+        && language.as_deref() == edit.sound_language
+    {
+        return model;
+    }
+    let model = build_dialogue_model(tag, edit.sound_language).map(std::sync::Arc::new);
+    if cacheable {
+        let language = edit.sound_language.map(str::to_owned);
+        ui.data_mut(|data| data.insert_temp::<Cached>(id, (edit.document_revision, language, model.clone())));
+    }
+    model
+}
+
+/// [`dialogue_model`], built from the tag.
+fn build_dialogue_model(tag: &TagFile, language: Option<&str>) -> Option<DialogueModel> {
+    let root = tag.root();
+    let vocalizations = find_block_field(&root, "vocali")?;
     let total = vocalizations.len();
     let mut rows: Vec<DialogueRow> = Vec::new();
     let mut total_sounds = 0usize;
-    for index in 0..total.min(MAX_ROWS) {
+    for index in 0..total.min(DIALOGUE_MAX_ROWS) {
         let Some(vocal) = vocalizations.element(index) else {
             continue;
         };
@@ -2788,15 +2805,6 @@ pub(in crate::app) fn draw_dialogue_summary(
         rows.push(DialogueRow { name, sounds });
     }
 
-    let mut clicked = ReferencedSoundClick::default();
-    // Copies so the grid closure needn't borrow `edit`.
-    let game = edit.game;
-    let tags_root = edit.tags_root;
-    let kit_layout = edit.kit_layout;
-    let defs = edit.definitions_root;
-    let language = edit.sound_language;
-    let container_source = edit.ce_paks_root.is_some();
-    let languages = language_choices(ui.ctx(), edit, None);
     // Every referenced sound is a clip in one player; a row's ▶ plays its
     // sound through it.
     let language_key = language.unwrap_or("");
@@ -2820,6 +2828,44 @@ pub(in crate::app) fn draw_dialogue_summary(
         }
         row_clips.push(ids);
     }
+    Some(DialogueModel { total, rows, total_sounds, clips, clip_refs, row_clips })
+}
+
+/// Cross-game-normalized overview of a `dialogue` (`udlg`) tag: one row per
+/// vocalization with its identifier and referenced sound(s), each clickable to
+/// open the sound tag. Reads whichever layout the game uses — the `sound`
+/// reference sits directly on the vocalization (H2/H3/ODST) or nested under a
+/// per-vocalization `stimuli` block (Reach/H4/H2A). Classic Halo CE has no
+/// vocalization block (fixed per-context fields), so that is noted and the
+/// field tree shown.
+pub(in crate::app) fn draw_dialogue_summary(
+    ui: &mut Ui,
+    tag: &TagFile,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let Some(model) = dialogue_model(ui, tag, edit) else {
+        ui.label(
+            RichText::new(
+                "Classic Halo CE dialogue: fixed per-context sound references (no vocalization \
+                 block). Edit them in the field tree below.",
+            )
+            .color(subtle_dark()),
+        );
+        ui.add_space(6.0);
+        return;
+    };
+    let DialogueModel { total, rows, total_sounds, clips, clip_refs, row_clips } = &*model;
+    let (total, total_sounds) = (*total, *total_sounds);
+
+    let mut clicked = ReferencedSoundClick::default();
+    // Copies so the grid closure needn't borrow `edit`.
+    let game = edit.game;
+    let tags_root = edit.tags_root;
+    let kit_layout = edit.kit_layout;
+    let defs = edit.definitions_root;
+    let language = edit.sound_language;
+    let container_source = edit.ce_paks_root.is_some();
+    let languages = language_choices(ui.ctx(), edit, None);
     let mut play = |index: usize| {
         let (group, path) = &clip_refs[index];
         referenced_clip_play(
@@ -2835,7 +2881,7 @@ pub(in crate::app) fn draw_dialogue_summary(
     egui::CollapsingHeader::new(
         RichText::new(format!(
             "Dialogue Overview ({total} vocalizations, {})",
-            partial_count(total_sounds, "sounds", (total > MAX_ROWS).then_some("vocalizations").map(|rows| (MAX_ROWS, rows)))
+            partial_count(total_sounds, "sounds", (total > DIALOGUE_MAX_ROWS).then_some("vocalizations").map(|rows| (DIALOGUE_MAX_ROWS, rows)))
         ))
         .strong()
         .color(text_dark()),
@@ -2848,7 +2894,7 @@ pub(in crate::app) fn draw_dialogue_summary(
             ui.horizontal(|ui| draw_sound_output_controls(ui, edit, &languages, true));
             draw_sound_errors(ui, edit);
         } else {
-            draw_clip_player(ui, None, edit, "dialogue", &clips, &languages, &mut play);
+            draw_clip_player(ui, None, edit, "dialogue", clips, &languages, &mut play);
             // Its player in sight keeps the mini player away, as a card's does.
             if ui.is_rect_visible(ui.min_rect()) {
                 mini_player::mark_player_on_screen(ui.ctx());
@@ -2879,7 +2925,7 @@ pub(in crate::app) fn draw_dialogue_summary(
                             }
 
                             ui.end_row();
-                            for (row, row_clips) in rows.iter().zip(&row_clips) {
+                            for (row, row_clips) in rows.iter().zip(row_clips.iter()) {
                                 ui.label(RichText::new(&row.name).color(text_dark()));
                                 let click = draw_referenced_sound_cell(
                                     ui,
@@ -2897,11 +2943,11 @@ pub(in crate::app) fn draw_dialogue_summary(
                                 ui.end_row();
                             }
                         });
-                    if total > MAX_ROWS {
+                    if total > DIALOGUE_MAX_ROWS {
                         ui.label(
                             RichText::new(format!(
                                 "… {} more vocalizations not shown",
-                                total - MAX_ROWS
+                                total - DIALOGUE_MAX_ROWS
                             ))
                             .color(subtle_dark()),
                         );
@@ -2909,7 +2955,7 @@ pub(in crate::app) fn draw_dialogue_summary(
                 });
         });
     });
-    clicked.apply(&ui.ctx().clone(), edit, "dialogue", &clips, &mut play);
+    clicked.apply(&ui.ctx().clone(), edit, "dialogue", clips, &mut play);
     ui.add_space(6.0);
 }
 
