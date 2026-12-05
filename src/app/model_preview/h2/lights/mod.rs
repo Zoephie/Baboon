@@ -5,7 +5,7 @@
 
 use super::super::common::color::rgb_colors_interpolate;
 use super::super::common::fields::{
-    elements, function_slot_of, has_flag, has_flag_in_any,
+    elements, has_flag, has_flag_in_any,
 };
 use super::super::common::image::Image;
 use super::super::common::named_function::tag_function_at;

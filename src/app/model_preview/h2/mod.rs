@@ -3,6 +3,7 @@
 //! shader passes, which Halo CE's share, are in `dx9`.
 
 pub(in crate::app::model_preview) mod attached;
+mod attachments;
 pub(super) mod bloom;
 pub(in crate::app::model_preview) mod cloth;
 pub(super) mod contrails;
