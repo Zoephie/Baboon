@@ -153,17 +153,31 @@ pub(crate) fn apply_deferred_ops(
     for edit in &ops.pending {
         *edits_per_path.entry(edit.path.clone()).or_default() += 1;
     }
-    let unchanged: Vec<FieldEditOutcome> = ops
-        .pending
-        .extract_if(.., |edit| {
-            edits_per_path.get(&edit.path) == Some(&1) && edit_changes_nothing(&doc.tag, edit, game)
-        })
-        .map(|edit| FieldEditOutcome {
-            path: edit.path,
-            input: edit.input,
-            result: Ok(()),
-        })
-        .collect();
+    // The value each edit left in `ops.pending` was parsed to here, if it
+    // was, so applying it does not parse it again.
+    let mut parsed = Vec::with_capacity(ops.pending.len());
+    let mut unchanged = Vec::new();
+    for edit in std::mem::take(&mut ops.pending) {
+        let current_and_parsed = (edits_per_path.get(&edit.path) == Some(&1))
+            .then(|| parse_against_current(&doc.tag, &edit, game))
+            .flatten();
+        let value = match current_and_parsed {
+            Some((current, value)) => {
+                if same_stored_value(current, &value) {
+                    unchanged.push(FieldEditOutcome {
+                        path: edit.path,
+                        input: edit.input,
+                        result: Ok(()),
+                    });
+                    continue;
+                }
+                Some(value)
+            }
+            None => None,
+        };
+        ops.pending.push(edit);
+        parsed.push(value);
+    }
     if ops.is_empty() && !unchanged.is_empty() {
         return AppliedDeferredOps {
             status: None,
@@ -183,13 +197,13 @@ pub(crate) fn apply_deferred_ops(
         return refused_batch(ops, unchanged, &error);
     }
     if doc.tag.is_halo5() {
-        return apply_halo5_ops(doc, ops, label, unchanged, game);
+        return apply_halo5_ops(doc, ops, parsed, label, unchanged, game);
     }
     let undoable = doc.journal.begin_edit(&doc.tag, label);
     if ops.change_layout() {
         doc.note_layout_change();
     }
-    let mut applied = apply_ops_to(&mut doc.tag, &mut doc.dirty, ops, game);
+    let mut applied = apply_ops_to(&mut doc.tag, &mut doc.dirty, ops, parsed, game);
     if !undoable {
         note_not_undoable(&mut applied);
     }
@@ -214,6 +228,7 @@ fn note_not_undoable(applied: &mut AppliedDeferredOps) {
 fn apply_halo5_ops(
     doc: &mut TagDocument,
     ops: DeferredOps,
+    parsed: Vec<Option<TagFieldData>>,
     label: &str,
     unchanged: Vec<FieldEditOutcome>,
     game: Option<crate::core::game::GameId>,
@@ -230,7 +245,7 @@ fn apply_halo5_ops(
         Err(error) => return refused_batch(ops, unchanged, &error.to_string()),
     };
     let mut trial_dirty = Dirty::default();
-    let mut applied = apply_ops_to(&mut trial, &mut trial_dirty, ops, game);
+    let mut applied = apply_ops_to(&mut trial, &mut trial_dirty, ops, parsed, game);
     if let Err(error) = trial.write_to_bytes() {
         let reason = error.to_string();
         for outcome in &mut applied.outcomes {
@@ -287,10 +302,13 @@ fn block_edit_targets(ops: &DeferredOps) -> Result<Option<Arc<IndexTargets>>, St
     }
 }
 
+/// Apply `ops` to `tag`. `parsed` runs beside `ops.pending`: the value each
+/// field edit was already parsed to, if it was.
 fn apply_ops_to(
     tag: &mut TagFile,
     dirty: &mut Dirty,
     ops: DeferredOps,
+    parsed: Vec<Option<TagFieldData>>,
     game: Option<crate::core::game::GameId>,
 ) -> AppliedDeferredOps {
     let targets = match block_edit_targets(&ops) {
@@ -308,7 +326,7 @@ fn apply_ops_to(
         function_data_ops,
         string_list_ops,
     } = ops;
-    let applied = apply_pending_edits(tag, pending, dirty, game);
+    let applied = apply_parsed_pending_edits(tag, pending, parsed, dirty, game);
     let mut status = applied.status;
     let mut keep = |next: Option<String>| {
         if next.is_some() {
@@ -340,34 +358,57 @@ fn apply_ops_to(
     }
 }
 
-/// Whether `edit` would set its field to the value the field already holds,
-/// by [`same_stored_value`].
-fn edit_changes_nothing(
+/// The value `edit`'s field holds and the value the edit parses to, for
+/// telling whether it changes anything ([`same_stored_value`]). `None` when
+/// the path does not resolve, the field holds no value, or the input does not
+/// parse; the edit then applies (and fails) as usual.
+fn parse_against_current(
     tag: &TagFile,
     edit: &PendingFieldEdit,
     game: Option<crate::core::game::GameId>,
-) -> bool {
+) -> Option<(TagFieldData, TagFieldData)> {
     let root = tag.root();
-    let Some(field) = root.field_path(&edit.path) else {
-        return false;
-    };
-    let (Some(current), Ok(parsed)) =
-        (field.value(), parse_gui_field_value_in_game(&field, &edit.input, game))
-    else {
-        return false;
-    };
-    same_stored_value(current, parsed)
+    let field = root.field_path(&edit.path)?;
+    let current = field.value()?;
+    let parsed = parse_gui_field_value_in_game(&field, &edit.input, game).ok()?;
+    Some((current, parsed))
 }
 
 /// Whether two values of a field store the same thing. The option names an
-/// enum or flags value read from the tag carries are left out, as a parsed
-/// value has none. `==` settles every unequal pair, but it takes `0.0` and
-/// `-0.0` as equal, and an edit that only flips a zero's sign still changes
-/// the tag: the `Debug` forms, which print floats exactly, confirm an equal
-/// pair.
-fn same_stored_value(current: blam_tags::TagFieldData, parsed: blam_tags::TagFieldData) -> bool {
-    let (current, parsed) = (without_option_names(current), without_option_names(parsed));
-    current == parsed && format!("{current:?}") == format!("{parsed:?}")
+/// enum or flags value read from the tag carries are left out of `current`;
+/// a parsed value has none. `==` settles every unequal pair, but it takes
+/// `0.0` and `-0.0` as equal, and an edit that only flips a zero's sign still
+/// changes the tag, so the floats an equal pair holds are compared by their
+/// bits as well.
+fn same_stored_value(current: TagFieldData, parsed: &TagFieldData) -> bool {
+    let current = without_option_names(current);
+    current == *parsed && float_bits(&current) == float_bits(parsed)
+}
+
+/// The bits of every float `value` holds, in order, zero-padded; all zeros
+/// for a value with none. Only for telling apart values `==` calls equal,
+/// which differ at most in a zero's sign.
+fn float_bits(value: &TagFieldData) -> [u32; 4] {
+    use blam_tags::TagFieldData as D;
+    let floats = match value {
+        D::Angle(v) | D::Real(v) | D::RealSlider(v) | D::RealFraction(v) => [*v, 0.0, 0.0, 0.0],
+        D::RealPoint2d(p) => [p.x, p.y, 0.0, 0.0],
+        D::RealPoint3d(p) => [p.x, p.y, p.z, 0.0],
+        D::RealVector2d(v) => [v.i, v.j, 0.0, 0.0],
+        D::RealVector3d(v) => [v.i, v.j, v.k, 0.0],
+        D::RealQuaternion(q) => [q.i, q.j, q.k, q.w],
+        D::RealEulerAngles2d(e) => [e.yaw, e.pitch, 0.0, 0.0],
+        D::RealEulerAngles3d(e) => [e.yaw, e.pitch, e.roll, 0.0],
+        D::RealPlane2d(p) => [p.i, p.j, p.d, 0.0],
+        D::RealPlane3d(p) => [p.i, p.j, p.k, p.d],
+        D::RealRgbColor(c) => [c.red, c.green, c.blue, 0.0],
+        D::RealArgbColor(c) => [c.alpha, c.red, c.green, c.blue],
+        D::RealHsvColor(c) => [c.hue, c.saturation, c.value, 0.0],
+        D::RealAhsvColor(c) => [c.alpha, c.hue, c.saturation, c.value],
+        D::AngleBounds(b) | D::RealBounds(b) | D::FractionBounds(b) => [b.lower, b.upper, 0.0, 0.0],
+        _ => [0.0; 4],
+    };
+    floats.map(f32::to_bits)
 }
 
 /// `value` with the option names an enum or flags value resolves to dropped,
@@ -398,17 +439,40 @@ fn apply_string_list_ops(tag: &mut TagFile, ops: &[StringListOp], dirty: &mut Di
     }
 }
 
+/// Apply `edits` in order, parsing each. Production goes through
+/// [`apply_deferred_ops`]; this is the field-edit path on its own, for tests.
+#[cfg(test)]
 pub(crate) fn apply_pending_edits(
     tag: &mut TagFile,
     edits: Vec<PendingFieldEdit>,
     dirty: &mut Dirty,
     game: Option<crate::core::game::GameId>,
 ) -> AppliedFieldEdits {
+    let parsed = std::iter::repeat_with(|| None).take(edits.len()).collect();
+    apply_parsed_pending_edits(tag, edits, parsed, dirty, game)
+}
+
+/// [`apply_pending_edits`], where `parsed[i]`, when set, is the value
+/// `edits[i]` was already parsed to against this tag, set without parsing
+/// the input again. The values come from the tag as it stood before the
+/// batch, for paths no other edit in it names, so the edits before can only
+/// have changed other fields' values.
+fn apply_parsed_pending_edits(
+    tag: &mut TagFile,
+    edits: Vec<PendingFieldEdit>,
+    parsed: Vec<Option<TagFieldData>>,
+    dirty: &mut Dirty,
+    game: Option<crate::core::game::GameId>,
+) -> AppliedFieldEdits {
     let mut status = None;
     let mut outcomes = Vec::with_capacity(edits.len());
+    let mut parsed = parsed.into_iter();
     for edit in edits {
-        let result =
-            catch_edit_unwind(|| apply_field_edit_in_game(tag, &edit.path, &edit.input, game));
+        let value = parsed.next().flatten();
+        let result = catch_edit_unwind(|| match value {
+            Some(value) => set_field_value(tag, &edit.path, value),
+            None => apply_field_edit_in_game(tag, &edit.path, &edit.input, game),
+        });
         match &result {
             Ok(()) => {
                 dirty.touch();
@@ -1129,6 +1193,15 @@ pub(crate) fn apply_field_edit_in_game(
         return Err("field data is absent in this tag version".to_owned());
     }
     let value = parse_gui_field_value_in_game(&field_ref, input, game)?;
+    field.set(value).map_err(|error| format!("{error:?}"))
+}
+
+/// Set the field at `path` to `value`, already parsed for it.
+fn set_field_value(tag: &mut TagFile, path: &str, value: TagFieldData) -> Result<(), String> {
+    let mut root = tag.root_mut();
+    let mut field = root
+        .field_path_mut(path)
+        .ok_or_else(|| "field path no longer resolves".to_owned())?;
     field.set(value).map_err(|error| format!("{error:?}"))
 }
 
@@ -1915,7 +1988,7 @@ mod tests {
             ..Default::default()
         };
         let mut dirty = Dirty::default();
-        apply_ops_to(&mut tag, &mut dirty, ops, Some(GameId::Halo3));
+        apply_ops_to(&mut tag, &mut dirty, ops, Vec::new(), Some(GameId::Halo3));
 
         assert_eq!(parameter_count(&tag), 1, "the delete still applied");
         let root = tag.root();
@@ -2075,20 +2148,25 @@ mod tests {
         use blam_tags::TagFieldData as D;
         let named = D::ShortEnum { value: 2, name: Some("two".to_owned()) };
         let parsed = D::ShortEnum { value: 2, name: None };
-        assert!(same_stored_value(named, parsed));
+        assert!(same_stored_value(named, &parsed));
         let named = D::WordFlags { value: 5, names: vec![(0, "a".to_owned()), (2, "c".to_owned())] };
         let parsed = D::WordFlags { value: 5, names: Vec::new() };
-        assert!(same_stored_value(named, parsed));
+        assert!(same_stored_value(named, &parsed));
         let other = D::WordFlags { value: 4, names: Vec::new() };
-        assert!(!same_stored_value(D::WordFlags { value: 5, names: Vec::new() }, other));
+        assert!(!same_stored_value(D::WordFlags { value: 5, names: Vec::new() }, &other));
     }
 
     #[test]
     fn a_zero_whose_sign_flips_is_a_change() {
         use blam_tags::TagFieldData as D;
-        assert!(same_stored_value(D::Real(0.0), D::Real(0.0)));
-        assert!(!same_stored_value(D::Real(0.0), D::Real(-0.0)));
-        assert!(!same_stored_value(D::Real(1.0), D::Real(2.0)));
+        assert!(same_stored_value(D::Real(0.0), &D::Real(0.0)));
+        assert!(!same_stored_value(D::Real(0.0), &D::Real(-0.0)));
+        assert!(!same_stored_value(D::Real(1.0), &D::Real(2.0)));
+        let point = |z: f32| D::RealPoint3d(blam_tags::math::RealPoint3d { x: 1.0, y: 2.0, z });
+        assert!(same_stored_value(point(0.0), &point(0.0)));
+        assert!(!same_stored_value(point(0.0), &point(-0.0)), "a composite's zero counts too");
+        let bounds = |lower: f32| D::RealBounds(blam_tags::math::Bounds { lower, upper: 1.0 });
+        assert!(!same_stored_value(bounds(-0.0), &bounds(0.0)));
     }
 
     #[test]
