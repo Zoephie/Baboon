@@ -7,10 +7,10 @@ use super::super::super::{
 use super::super::errors::append_model_errors;
 use super::ass::ass_to_preview;
 use super::{
-    COLLISION_COLOR, COLLISION_REGION, Overflow, PORTAL_COLOR, VertexBase, append_jms_triangles,
+    COLLISION_COLOR, COLLISION_REGION, Overflow, PORTAL_COLOR, append_jms_triangles,
     empty_preview, ensure_preview_region, face_normal, finish_preview, point, push_derived_batch,
 };
-use crate::app::model_preview::common::geometry::expand_preview_bounds_local;
+use crate::app::model_preview::common::geometry::{part_indices, push_vertices, valid_triangles};
 use crate::app::model_preview::load::part_draws;
 use blam_tags::geometry::{CompressionBounds, read_compression_bounds_at};
 use blam_tags::math::RealVector3d;
@@ -318,33 +318,21 @@ fn append_sbsp_mesh(
     placement: &InstancePlacement,
     flip: bool,
 ) {
-    let Some(vertex_base) = VertexBase::of(
-        preview.vertices.len(),
-        mesh.vertices.len(),
-        Overflow::RefusesAppend,
-    ) else {
+    let vertices = mesh.vertices.iter().map(|vertex| RenderModelPreviewVertex {
+        position: placement.apply(point(&vertex.position)),
+        normal: placement.rotate(vector(&vertex.normal)),
+        texcoord: [vertex.texcoord.x, vertex.texcoord.y],
+        tangent: placement.rotate(vector(&vertex.tangent)),
+        binormal: placement.rotate(vector(&vertex.binormal)),
+        // BSPs are static; zero weights keep the skinning path inert.
+        ..Default::default()
+    });
+    let Some(vertex_base) = push_vertices(preview, vertices, Overflow::RefusesAppend) else {
         return;
     };
-    preview.vertices.reserve(mesh.vertices.len());
-    for vertex in &mesh.vertices {
-        let position = placement.apply(point(&vertex.position));
-        expand_preview_bounds_local(&mut preview.bounds_min, &mut preview.bounds_max, position);
-        preview.vertices.push(RenderModelPreviewVertex {
-            position,
-            normal: placement.rotate(vector(&vertex.normal)),
-            texcoord: [vertex.texcoord.x, vertex.texcoord.y],
-            tangent: placement.rotate(vector(&vertex.tangent)),
-            binormal: placement.rotate(vector(&vertex.binormal)),
-            // BSPs are static; zero weights keep the skinning path inert.
-            ..Default::default()
-        });
-    }
     for part in &mesh.parts {
-        let start = part.index_start as usize;
-        let end = start
-            .saturating_add(part.index_count as usize)
-            .min(mesh.indices.len());
-        if start >= end {
+        let source = part_indices(&mesh.indices, part.index_start as usize, part.index_count as usize);
+        if source.is_empty() {
             continue;
         }
         // Only the parts the game's colour passes draw: no lightmap-only
@@ -356,10 +344,7 @@ fn append_sbsp_mesh(
         let Some(indices) = render_indices.get_mut(part.material_index as usize) else {
             continue;
         };
-        for triangle in mesh.indices[start..end].as_chunks::<3>().0.iter() {
-            if triangle.iter().any(|&i| i as usize >= mesh.vertices.len()) {
-                continue;
-            }
+        for triangle in valid_triangles(source, mesh.vertices.len()) {
             let (b, c) = if flip { (2, 1) } else { (1, 2) };
             indices.push(vertex_base.offset(triangle[0]));
             indices.push(vertex_base.offset(triangle[b]));

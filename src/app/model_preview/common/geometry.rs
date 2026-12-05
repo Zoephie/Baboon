@@ -1,7 +1,7 @@
 //! Appending geometry to a preview: where an append's indices count from, and
 //! what each append does once the vertices no longer fit a 32-bit index.
 
-use super::super::RenderModelPreview;
+use super::super::{RenderModelPreview, RenderModelPreviewVertex};
 
 /// What an append does when the preview's vertices, with its own, outgrow a
 /// `u32` index.
@@ -55,6 +55,46 @@ impl VertexBase {
     pub(in crate::app::model_preview) fn checked_offset(self, index: u32) -> Option<u32> {
         self.first.checked_add(index)
     }
+}
+
+/// Append `vertices` to `preview`, growing its bounds over each, and return
+/// where their indices count from; `None`, and nothing appended, when `rule`
+/// refuses them.
+pub(in crate::app::model_preview) fn push_vertices(
+    preview: &mut RenderModelPreview,
+    vertices: impl ExactSizeIterator<Item = RenderModelPreviewVertex>,
+    rule: Overflow,
+) -> Option<VertexBase> {
+    let base = VertexBase::of(preview.vertices.len(), vertices.len(), rule)?;
+    preview.vertices.reserve(vertices.len());
+    for vertex in vertices {
+        expand_preview_bounds_local(&mut preview.bounds_min, &mut preview.bounds_max, vertex.position);
+        preview.vertices.push(vertex);
+    }
+    Some(base)
+}
+
+/// A part's indices: `count` of them from `start`, cut at the end of
+/// `indices`; none when it starts past the end.
+pub(in crate::app::model_preview) fn part_indices(indices: &[u32], start: usize, count: usize) -> &[u32] {
+    let end = start.saturating_add(count).min(indices.len());
+    indices.get(start..end).unwrap_or_default()
+}
+
+/// The whole triangles of `indices` whose corners all name one of
+/// `vertex_count` vertices: a triangle naming one the mesh lacks is left
+/// out whole, so those after it keep their corners, and a trailing index or
+/// two that make no triangle are left out.
+pub(in crate::app::model_preview) fn valid_triangles(
+    indices: &[u32],
+    vertex_count: usize,
+) -> impl Iterator<Item = [u32; 3]> + '_ {
+    indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(move |corners| corners.iter().all(|&index| (index as usize) < vertex_count))
+        .copied()
 }
 
 /// A preview with nothing in it yet: bounds every append can only shrink
@@ -124,6 +164,28 @@ mod tests {
                 "{rule:?}: the count overflows"
             );
         }
+    }
+
+    #[test]
+    fn appended_vertices_grow_the_bounds_and_count_from_those_before() {
+        let mut preview = empty_preview();
+        let at = |position| RenderModelPreviewVertex { position, ..Default::default() };
+        let first = push_vertices(&mut preview, [at([1.0, 2.0, 3.0])].into_iter(), Overflow::RefusesAppend);
+        assert_eq!(first.map(|base| base.offset(0)), Some(0));
+        let second = push_vertices(&mut preview, [at([-1.0, 5.0, 0.0])].into_iter(), Overflow::DropsTriangle);
+        assert_eq!(second.map(|base| base.offset(0)), Some(1));
+        assert_eq!(preview.vertices.len(), 2);
+        assert_eq!((preview.bounds_min, preview.bounds_max), ([-1.0, 2.0, 0.0], [1.0, 5.0, 3.0]));
+    }
+
+    #[test]
+    fn a_part_is_cut_at_the_end_and_keeps_only_whole_valid_triangles() {
+        let indices = [0, 1, 2, 0, 9, 1, 2, 1, 0, 1];
+        assert_eq!(part_indices(&indices, 3, 100), &indices[3..]);
+        assert!(part_indices(&indices, 20, 3).is_empty(), "starts past the end");
+        assert_eq!(part_indices(&indices, usize::MAX, 3), &[] as &[u32]);
+        let kept: Vec<_> = valid_triangles(&indices, 3).collect();
+        assert_eq!(kept, [[0, 1, 2], [2, 1, 0]], "the one naming 9 and the trailing index go");
     }
 
     #[test]
