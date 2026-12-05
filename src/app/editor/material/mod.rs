@@ -15,20 +15,14 @@ thread_local! {
 
 pub(in crate::app) fn draw_material_tag(
     ui: &mut Ui,
-    tag: &TagFile,
-    document_revision: DrawRevision,
-    entry: &TagEntry,
-    names: &TagNameIndex,
-    source: Option<&TagSource>,
-    rmdf_cache: &mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
-    rmop_cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
-    shader_templates: &mut ShaderTemplateCache,
-    h2_templates: &mut H2TemplateCache,
-    color_popup: &mut Option<MaterialColorPopup>,
-    function_popup: &mut Option<FunctionPopup>,
+    drawn: DrawnTag<'_>,
+    shader_state: &mut ShaderPageState<'_>,
     expert_mode: bool,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let DrawnTag { tag, revision: document_revision, entry, names, source, .. } = drawn;
+    let ShaderPageState { rmdf_cache, rmop_cache, shader_templates, h2_templates, color_popup, function_popup } =
+        shader_state;
     let is_shader = uses_shader_grid(entry, &bundled_group_hierarchy(edit.game));
     let is_material = is_material_tag(entry);
     Frame::NONE
@@ -523,17 +517,22 @@ mod tests {
                         |edit| {
                             draw_material_tag(
                                 ui,
-                                &tag,
-                                revision,
-                                &entry,
-                                &names,
-                                Some(&source),
-                                &mut rmdf_cache,
-                                &mut rmop_cache,
-                                &mut ShaderTemplateCache::default(),
-                                &mut h2_templates,
-                                &mut None,
-                                &mut None,
+                                DrawnTag {
+                                    tag: &tag,
+                                    revision,
+                                    entry: &entry,
+                                    names: &names,
+                                    source: Some(&source),
+                                    source_game: None,
+                                },
+                                &mut ShaderPageState {
+                                    rmdf_cache: &mut rmdf_cache,
+                                    rmop_cache: &mut rmop_cache,
+                                    shader_templates: &mut ShaderTemplateCache::default(),
+                                    h2_templates: &mut h2_templates,
+                                    color_popup: &mut None,
+                                    function_popup: &mut None,
+                                },
                                 false,
                                 edit,
                             );

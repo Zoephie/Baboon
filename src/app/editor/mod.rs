@@ -72,30 +72,54 @@ pub(in crate::app) struct DrawRevision {
     pub(in crate::app) render_method_epoch: u64,
 }
 
+/// The tag a page draws and what it is read against: the document, its
+/// draw revision, its browser entry, the kit's names, and the source it came
+/// from with that source's game.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct DrawnTag<'a> {
+    pub(in crate::app) tag: &'a TagFile,
+    pub(in crate::app) revision: DrawRevision,
+    pub(in crate::app) entry: &'a TagEntry,
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) source: Option<&'a TagSource>,
+    pub(in crate::app) source_game: Option<GameId>,
+}
+
+/// What a shader or material page keeps between frames: the render-method
+/// caches the shader grid is built from, and the grid's open colour and
+/// function popups.
+pub(in crate::app) struct ShaderPageState<'a> {
+    pub(in crate::app) rmdf_cache: &'a mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
+    pub(in crate::app) rmop_cache: &'a mut HashMap<String, Option<Arc<RenderMethodOption>>>,
+    pub(in crate::app) shader_templates: &'a mut ShaderTemplateCache,
+    pub(in crate::app) h2_templates: &'a mut H2TemplateCache,
+    pub(in crate::app) color_popup: &'a mut Option<MaterialColorPopup>,
+    pub(in crate::app) function_popup: &'a mut Option<FunctionPopup>,
+}
+
+/// How a tag page is drawn.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct TagPageMode {
+    pub(in crate::app) expert_mode: bool,
+    /// Drawn as a pane of its own (a tab): the tag's header line (group,
+    /// version, endian), which expert mode shows over its fields, and a
+    /// scroll area of its own. Drawn inside another view (the Material
+    /// Editor's card), neither: it takes the height it needs, and that view
+    /// scrolls.
+    pub(in crate::app) own_pane: bool,
+}
+
 pub(super) fn draw_tag(
     ui: &mut Ui,
-    tag: &TagFile,
-    document_revision: DrawRevision,
-    entry: &TagEntry,
-    names: &TagNameIndex,
-    source: Option<&TagSource>,
-    source_game: Option<GameId>,
-    rmdf_cache: &mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
-    rmop_cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
-    shader_templates: &mut ShaderTemplateCache,
-    h2_templates: &mut H2TemplateCache,
-    color_popup: &mut Option<MaterialColorPopup>,
-    function_popup: &mut Option<FunctionPopup>,
+    drawn: DrawnTag<'_>,
+    shader_state: &mut ShaderPageState<'_>,
     model_preview: &mut ModelPreviewState,
     model_setup_width: &mut f32,
-    expert_mode: bool,
-    // Drawn as a pane of its own (a tab): the tag's header line (group,
-    // version, endian), which expert mode shows over its fields, and a scroll
-    // area of its own. Drawn inside another view (the Material Editor's
-    // card), neither: it takes the height it needs, and that view scrolls.
-    own_pane: bool,
+    mode: TagPageMode,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let DrawnTag { tag, revision: document_revision, entry, names, source_game, .. } = drawn;
+    let TagPageMode { expert_mode, own_pane } = mode;
     let is_object_family = is_object_family_group(entry.group_tag, source_game);
     let is_shaderish = !supports_field_search(entry, &bundled_group_hierarchy(source_game));
     let is_model = is_previewable_geometry_group_for_game(entry.group_tag, names, source_game);
@@ -136,25 +160,7 @@ pub(super) fn draw_tag(
         return;
     }
 
-    draw_tag_fields_scroll(
-        ui,
-        tag,
-        document_revision,
-        entry,
-        names,
-        source,
-        rmdf_cache,
-        rmop_cache,
-        shader_templates,
-        h2_templates,
-        color_popup,
-        function_popup,
-        expert_mode,
-        edit,
-        is_object_family,
-        is_shaderish,
-     own_pane,
-    );
+    draw_tag_fields_scroll(ui, drawn, shader_state, mode, edit, is_object_family, is_shaderish);
 }
 
 fn draw_model_tag_panel_tabs(ui: &mut Ui, model_preview: &mut ModelPreviewState, group_tag: u32) {
@@ -315,24 +321,16 @@ fn view_tab_button_optional_icon(
 
 fn draw_tag_fields_scroll(
     ui: &mut Ui,
-    tag: &TagFile,
-    document_revision: DrawRevision,
-    entry: &TagEntry,
-    names: &TagNameIndex,
-    source: Option<&TagSource>,
-    rmdf_cache: &mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
-    rmop_cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
-    shader_templates: &mut ShaderTemplateCache,
-    h2_templates: &mut H2TemplateCache,
-    color_popup: &mut Option<MaterialColorPopup>,
-    function_popup: &mut Option<FunctionPopup>,
-    expert_mode: bool,
+    drawn: DrawnTag<'_>,
+    shader_state: &mut ShaderPageState<'_>,
+    // As `draw_tag`'s: `own_pane` false draws the fields at their full height.
+    mode: TagPageMode,
     edit: &mut FieldEditContext<'_>,
     is_object_family: bool,
     is_shaderish: bool,
-    // As `draw_tag`'s: false draws the fields at their full height.
-    own_pane: bool,
 ) {
+    let DrawnTag { tag, entry, names, .. } = drawn;
+    let TagPageMode { expert_mode, own_pane } = mode;
     let scroll_height = ui.available_height().max(0.0);
     if is_shaderish {
         // The Guerilla-style shader grid is the single editing surface — no
@@ -347,22 +345,7 @@ fn draw_tag_fields_scroll(
                 if !is_shader {
                     ui.set_min_width(TAG_FIELD_SCROLL_MIN_WIDTH);
                 }
-                draw_material_tag(
-                    ui,
-                    tag,
-                    document_revision,
-                    entry,
-                    names,
-                    source,
-                    rmdf_cache,
-                    rmop_cache,
-                    shader_templates,
-                    h2_templates,
-                    color_popup,
-                    function_popup,
-                    expert_mode,
-                    edit,
-                );
+                draw_material_tag(ui, drawn, shader_state, expert_mode, edit);
         };
         if !own_pane {
             if is_shader {
@@ -510,6 +493,23 @@ const TAG_FIELD_SCROLL_MIN_WIDTH: f32 = 980.0;
 mod responsive_page_tests {
     use super::*;
 
+    /// Draws a tag's fields page in its own pane, with empty shader caches
+    /// and no names or source, as `draw_tag` would.
+    fn draw_test_fields_page(ui: &mut Ui, tag: &TagFile, entry: &TagEntry, edit: &mut FieldEditContext<'_>, is_shaderish: bool) {
+        let names = TagNameIndex::default();
+        let drawn = DrawnTag { tag, revision: DrawRevision::default(), entry, names: &names, source: None, source_game: None };
+        let mut state = ShaderPageState {
+            rmdf_cache: &mut HashMap::new(),
+            rmop_cache: &mut HashMap::new(),
+            shader_templates: &mut ShaderTemplateCache::default(),
+            h2_templates: &mut H2TemplateCache::default(),
+            color_popup: &mut None,
+            function_popup: &mut None,
+        };
+        let mode = TagPageMode { expert_mode: false, own_pane: true };
+        draw_tag_fields_scroll(ui, drawn, &mut state, mode, edit, false, is_shaderish);
+    }
+
     #[test]
     fn field_page_scroll_survives_a_tag_path_change_in_the_same_pane() {
         let tag =
@@ -545,25 +545,7 @@ mod responsive_page_tests {
                             } else {
                                 "moved.damage_effect"
                             };
-                            draw_tag_fields_scroll(
-                                ui,
-                                &tag,
-                                DrawRevision::default(),
-                                entry,
-                                &TagNameIndex::default(),
-                                None,
-                                &mut HashMap::new(),
-                                &mut HashMap::new(),
-                                &mut ShaderTemplateCache::default(),
-                                &mut H2TemplateCache::default(),
-                                &mut None,
-                                &mut None,
-                                false,
-                                edit,
-                                false,
-                                false,
-                             true,
-                            );
+                            draw_test_fields_page(ui, &tag, entry, edit, false);
                         });
                     });
                 },
@@ -627,9 +609,7 @@ mod responsive_page_tests {
                 }, |ui| {
                     fields::with_test_edit_context(|edit| {
                         edit.game = GameId::from_id("halo2_mcc");
-                        draw_tag_fields_scroll(ui, &tag, DrawRevision::default(), &entry,
-                            &TagNameIndex::default(), None, &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(),
-                            &mut H2TemplateCache::default(), &mut None, &mut None, false, edit, false, true, true);
+                        draw_test_fields_page(ui, &tag, &entry, edit, true);
                     });
                 });
                 let lines: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
@@ -665,9 +645,7 @@ mod responsive_page_tests {
                 }, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         fields::with_test_edit_context(|edit| {
-                            draw_tag_fields_scroll(ui, &tag, DrawRevision::default(), &entry,
-                                &TagNameIndex::default(), None, &mut HashMap::new(), &mut HashMap::new(), &mut ShaderTemplateCache::default(),
-                                &mut H2TemplateCache::default(), &mut None, &mut None, false, edit, false, false, true);
+                            draw_test_fields_page(ui, &tag, &entry, edit, false);
                         });
                     });
                 });
