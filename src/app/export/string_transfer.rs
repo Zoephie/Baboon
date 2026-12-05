@@ -184,6 +184,8 @@ fn plan_rows(list: &StringList, rows: Vec<ImportRow>, mut languages: BTreeSet<us
         }
     }
     let mut after = if mode == ImportMode::Amend { list.entries.clone() } else { Vec::new() };
+    // The old index of each entry in `after`, or `None` for one this import adds.
+    let mut origin: Vec<Option<usize>> = if mode == ImportMode::Amend { (0..list.entries.len()).map(Some).collect() } else { Vec::new() };
     let mut updated = 0;
     let mut added = 0;
     let mut cleared = 0;
@@ -214,21 +216,58 @@ fn plan_rows(list: &StringList, rows: Vec<ImportRow>, mut languages: BTreeSet<us
         if let Some(index) = old {
             if entry != list.entries[index] { updated += 1; }
             if mode == ImportMode::Amend { after[index] = entry; }
-            else { kept_order.push(index); after.push(entry); }
-        } else { added += 1; after.push(entry); }
+            else { kept_order.push(index); after.push(entry); origin.push(Some(index)); }
+        } else { added += 1; after.push(entry); origin.push(None); }
     }
     let reordered = moved_rows(&kept_order);
     let removed = if mode == ImportMode::Replace {
         if list.storage == Storage::Classic { list.entries.len().saturating_sub(after.len()) }
         else { existing.keys().filter(|id| !seen.contains(*id)).count() }
     } else { 0 };
-    let edits = if after == list.entries { Vec::new() } else {
-        let mut edits = Vec::new();
-        if !list.entries.is_empty() { edits.push(StringListEdit::Remove { indices: (0..list.entries.len()).collect() }); }
-        if !after.is_empty() { edits.push(StringListEdit::Insert { at: 0, entries: after }); }
-        edits
-    };
+    let edits = if after == list.entries { Vec::new() } else { list_edits(&list.entries, after, &origin) };
     Ok(StringImportPlan { edits, updated, added, removed, files, cleared, reordered, notes })
+}
+
+/// The edits that turn `before` into `after`, where `origin[i]` is the index in
+/// `before` that `after[i]` came from (`None` for a new entry).
+///
+/// When the kept entries stay at their own indices, ahead of every new one,
+/// each changed cell is one `SetText` (or `SetId`), the dropped tail one
+/// `Remove`, and the new entries one `Insert` at the end: the journal holds what
+/// changed, and every entry keeps whatever the tag stores beside its texts.
+/// Anything else (a reorder, a removal in the middle, a new entry between kept
+/// ones) is the whole list removed and inserted again. Journals written in that
+/// shape by older versions, for every edit, still apply as they did: this only
+/// changes what new edits record.
+fn list_edits(before: &[StringEntry], after: Vec<StringEntry>, origin: &[Option<usize>]) -> Vec<StringListEdit> {
+    let kept = origin.iter().take_while(|old| old.is_some()).count();
+    let in_place = origin[..kept].iter().enumerate().all(|(at, old)| *old == Some(at))
+        && origin[kept..].iter().all(Option::is_none)
+        // `SetId` cannot take an id away; Classic entries have none to take.
+        && (0..kept).all(|at| after[at].id == before[at].id || after[at].id.is_some());
+    if !in_place {
+        let mut edits = Vec::new();
+        if !before.is_empty() { edits.push(StringListEdit::Remove { indices: (0..before.len()).collect() }); }
+        if !after.is_empty() { edits.push(StringListEdit::Insert { at: 0, entries: after }); }
+        return edits;
+    }
+    let mut edits = Vec::new();
+    for (index, (old, new)) in before.iter().zip(&after).enumerate() {
+        if let Some(id) = new.id.as_ref().filter(|id| old.id.as_ref() != Some(*id)) {
+            edits.push(StringListEdit::SetId { index, id: id.clone() });
+        }
+        for (language, text) in new.texts.iter().enumerate() {
+            let text = text.as_deref().unwrap_or_default();
+            // Empty and absent are one state to the engine (`SetText` with "" clears).
+            if old.texts.get(language).and_then(Option::as_deref).unwrap_or_default() != text {
+                edits.push(StringListEdit::SetText { index, language, text: text.to_owned() });
+            }
+        }
+    }
+    if kept < before.len() { edits.push(StringListEdit::Remove { indices: (kept..before.len()).collect() }); }
+    let added = after.into_iter().skip(kept).collect::<Vec<_>>();
+    if !added.is_empty() { edits.push(StringListEdit::Insert { at: kept, entries: added }); }
+    edits
 }
 
 /// How many of the kept rows changed their order relative to each other.
@@ -470,6 +509,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// An import that changes cells in place journals one `SetText` per
+    /// changed cell (and appends with one `Insert`), not the whole list
+    /// removed and inserted again; one that reorders still does the latter.
+    /// Either shape, and the old remove-all/insert-all shape older versions
+    /// journalled for every import, lands on the same list.
+    #[test]
+    fn an_in_place_import_journals_only_the_changed_cells() {
+        let (tag, _) = fixture(GameId::Halo3);
+        let before = strings::read_string_list(&tag).unwrap();
+        let csv = "String ID,English Text\r\ns1,Changed\r\nnew_id,Added\r\n";
+        let syntax = crate::app::strings_syntax::text_syntax(None, Some(GameId::Halo3));
+        let plan = plan_csv_import(&before, csv.as_bytes(), ImportMode::Amend, &syntax).unwrap();
+        assert!(matches!(plan.edits.as_slice(), [
+            StringListEdit::SetText { index: 1, language: 0, text },
+            StringListEdit::Insert { at: 3, entries },
+        ] if text == "Changed" && entries.len() == 1), "{:?}", plan.edits);
+        let (tag, _) = fixture(GameId::Halo3);
+        let (amend, _) = imported(tag, GameId::Halo3, csv, ImportMode::Amend);
+
+        // The shape older versions journalled for the same import still applies
+        // to the same result, so undo steps and recovery journals they wrote
+        // replay unchanged.
+        let (mut old_shape, _) = fixture(GameId::Halo3);
+        let mut after = before.entries.clone();
+        after[1].texts[0] = Some("Changed".to_owned());
+        let mut added = StringEntry { id: Some("new_id".to_owned()), texts: vec![None; before.languages.len()] };
+        added.texts[0] = Some("Added".to_owned());
+        after.push(added);
+        strings::apply_string_list_edits(&mut old_shape, Some(GameId::Halo3), &[
+            StringListEdit::Remove { indices: (0..before.entries.len()).collect() },
+            StringListEdit::Insert { at: 0, entries: after },
+        ]).unwrap();
+        assert_eq!(strings::read_string_list(&old_shape).unwrap().entries, amend.entries);
+
+        // The disagreeing case: a Replace that reorders rewrites the list.
+        let plan = plan_csv_import(&before, b"String ID,English Text\ns2,x\ns0,y\n", ImportMode::Replace, &syntax).unwrap();
+        assert!(matches!(plan.edits.first(), Some(StringListEdit::Remove { indices }) if indices.len() == before.entries.len()), "{:?}", plan.edits);
+        // A Replace that keeps the leading rows in order drops only the tail.
+        let plan = plan_csv_import(&before, b"String ID,English Text\ns0,x\n", ImportMode::Replace, &syntax).unwrap();
+        assert!(plan.edits.iter().all(|edit| !matches!(edit, StringListEdit::Insert { .. })), "{:?}", plan.edits);
+        assert!(matches!(plan.edits.last(), Some(StringListEdit::Remove { indices }) if *indices == (1..before.entries.len()).collect::<Vec<_>>()), "{:?}", plan.edits);
     }
 
     #[test]
