@@ -2,6 +2,7 @@
 //! start through the Last Opened Windows prompt.
 
 use super::*;
+use crate::app::kits::loading::loose_entry_key_for_canonical_path;
 use crate::app::prefs::{
     browser_mode_from_str, browser_mode_str, browser_sort_from_str, browser_sort_str,
 };
@@ -179,15 +180,16 @@ pub(in crate::app) struct LastOpenedWindowsKit {
     pub(in crate::app) was_active: bool,
 }
 
-/// Launch-time restore prompt backed by `last_session.json`. OK reloads each
-/// saved kit's source; as each async load completes, that kit's queued tag and
+/// Launch-time restore prompt backed by `last_session.json`. Restore Selected
+/// reloads each checked kit's source; as each async load completes, that kit's queued tag and
 /// folder panes are reopened through their normal paths. Restores are independent,
 /// so the kits can finish loading in any order.
 pub(in crate::app) struct LastOpenedWindowsPrompt {
     /// Identifies this saved snapshot, so a skipped session is recorded once.
     pub(in crate::app) recents_token: Option<String>,
     pub(in crate::app) kits: Vec<LastOpenedWindowsKit>,
-    /// "Don't ask again": on OK, remember as Always; on Cancel, as Never.
+    /// "Don't ask again": on Restore Selected, remember as Always; on Close
+    /// All, as Never.
     pub(in crate::app) dont_ask_again: bool,
 }
 
@@ -196,7 +198,7 @@ impl LastOpenedWindowsKit {
         saved: LastSessionKit,
         profile: Option<&CustomEditingKitProfile>,
         aliases: &[crate::core::source::EkFolderAlias],
-    ) -> Option<Self> {
+    ) -> Self {
         let availability_path = profile
             .map(|profile| profile.root.as_path())
             .unwrap_or(&saved.source_path);
@@ -259,7 +261,7 @@ impl LastOpenedWindowsKit {
                 LastOpenedFolderEntry { folder, checked: available, available }
             })
             .collect::<Vec<_>>();
-        Some(Self {
+        Self {
             checked: source_available,
             source_kind: saved.source_kind,
             source_path: saved.source_path,
@@ -282,7 +284,7 @@ impl LastOpenedWindowsKit {
             bitmap_library_open: saved.bitmap_library_open && source_available,
             model_library_open: saved.model_library_open && source_available,
             was_active: saved.was_active,
-        })
+        }
     }
 
     pub(in crate::app) fn checked_tags(&self) -> Vec<LastSessionTag> {
@@ -321,7 +323,7 @@ impl LastOpenedWindowsPrompt {
         let kits = session
             .kits
             .into_iter()
-            .filter_map(|saved| {
+            .map(|saved| {
                 let profile = saved
                     .profile_id
                     .as_deref()
@@ -413,8 +415,6 @@ pub(in crate::app) fn last_session_recents_token() -> Option<String> {
     use sha2::{Digest, Sha256};
     Some(format!("{:x}", Sha256::digest(fs::read(last_session_path()).ok()?)))
 }
-use crate::app::kits::loading::loose_entry_key_for_canonical_path;
-
 impl Baboon {
     /// Snapshot every kit's source and open tag/folder panes for the restore prompt.
     ///
@@ -666,7 +666,9 @@ impl Baboon {
     /// because that was the last session anything had recorded.
     ///
     /// This runs on every shutdown, including the ordinary one that already
-    /// saved a moment earlier — the write is the same document either way. It
+    /// saved a moment earlier: it repeats that write with a new `saved_at`,
+    /// which is harmless because the recents token
+    /// ([`last_session_recents_token`]) is only taken at startup. It
     /// cannot prompt: the loop is already exiting and `LoopExiting` cannot be
     /// vetoed, so unsaved tag edits still go unremarked on a Cmd+Q.
     pub(in crate::app) fn persist_session_on_exit(&mut self) {
@@ -1185,8 +1187,9 @@ fn parse_last_session(value: &Value) -> Option<LastSessionState> {
     Some(LastSessionState { kits })
 }
 
-/// Parse one kit's `{source, tags}` object. Both format versions use the same
-/// shape for this part, which is what makes the v1 upgrade a one-liner.
+/// Parse one kit's `{source, tags}` object: the whole document in versions 1
+/// and 2, and each entry of its `kits` array in versions 3 to 6, which keep
+/// this shape.
 fn parse_session_kit(value: &Value) -> Option<LastSessionKit> {
     let source = value.get("source")?;
     let source_kind = LastSessionSourceKind::from_str(source.get("kind")?.as_str()?.trim())?;
@@ -1347,10 +1350,11 @@ fn parse_session_kit(value: &Value) -> Option<LastSessionKit> {
 }
 
 /// Persist every kit's source and open tag/folder panes for the launch-time restore
-/// prompt, along with which of them was focused. Written from the confirmed
-/// app-exit path and again as the event loop tears down, so a quit that never
-/// asks the window to close — macOS Cmd+Q — still records the session; a crash
-/// leaves the previous one intact.
+/// prompt, along with which of them was focused. Written after every Campaign
+/// Evolved project autosave, from the confirmed app-exit path, and again as
+/// the event loop tears down, so a quit that never asks the window to close —
+/// macOS Cmd+Q — still records the session; a crash leaves the previous one
+/// intact.
 pub(in crate::app) fn save_last_session(session: &LastSessionState) -> Result<(), String> {
     let path = last_session_path();
     if let Some(parent) = path.parent() {
