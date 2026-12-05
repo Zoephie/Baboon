@@ -7,10 +7,12 @@ mod h2;
 mod h3;
 mod interaction;
 mod history;
+mod state;
 
 pub(in crate::app) use graph::*;
 pub(in crate::app) use h2::*;
 pub(in crate::app) use h3::*;
+pub(in crate::app) use state::*;
 use interaction::*;
 pub(in crate::app) use interaction::set_function_ranged;
 pub(in crate::app) use history::InlineFunctionGesture;
