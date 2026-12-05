@@ -444,13 +444,24 @@ pub(in crate::app) struct StringSelectionRun {
     pub(in crate::app) changed: bool,
 }
 
+/// One open document a Replace capture holds, with the stamps it had when
+/// they were last taken: compared as numbers, not as their `Debug` text.
+pub(in crate::app) struct CapturedDocument {
+    pub(in crate::app) key: String,
+    pub(in crate::app) id: u64,
+    /// [`TagDocument::layout_stamp`](crate::core::document::TagDocument::layout_stamp).
+    pub(in crate::app) layout: (u64, u64),
+    /// [`TagDocument::content_stamp`](crate::core::document::TagDocument::content_stamp).
+    pub(in crate::app) content: (u64, u64),
+}
+
 /// Membership stays fixed until the next explicit Find. Content stamps
 /// distinguish our validated replacements from other edits needing a refresh.
 pub(in crate::app) struct ReplaceRun {
     pub(in crate::app) query: FindQuery,
     pub(in crate::app) kit: crate::app::kits::KitId,
     pub(in crate::app) selected_tag: Option<String>,
-    pub(in crate::app) documents: Vec<(String, u64, String, String)>,
+    pub(in crate::app) documents: Vec<CapturedDocument>,
     pub(in crate::app) matching_cells: std::sync::Arc<FindMatchingCells>,
     pub(in crate::app) changed: bool,
 }
