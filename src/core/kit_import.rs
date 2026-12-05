@@ -9,7 +9,7 @@
 //! names the same tag in the source and in the kit.
 
 use crate::core::folder_merge::{self as disk, Choice, Fingerprint, Plan, PlannedFile};
-use crate::core::tag_key::key_identity;
+use crate::core::tag_key::{key_identity, path_relative_to};
 use crate::core::tag_path;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -31,10 +31,12 @@ pub(crate) struct SourceLayout {
 impl SourceLayout {
     /// The picked file or folder as a tag path in its own kit: empty when it
     /// is the whole `tags` folder.
+    ///
+    /// Letter case aside, as [`source_layout`] matched the two: a failed
+    /// exact comparison would otherwise read as the whole folder.
     pub fn picked_rel(&self) -> String {
-        self.picked
-            .strip_prefix(&self.tags_root)
-            .map(tag_path::relative_tag_path)
+        path_relative_to(&self.picked, &self.tags_root)
+            .map(|rel| tag_path::relative_tag_path(&rel))
             .unwrap_or_default()
     }
 }
@@ -69,8 +71,17 @@ pub(crate) fn source_layout(picked: &Path, kit_tags_roots: &[PathBuf]) -> Source
         })
         .max_by_key(|root| root.components().count());
     if let Some(root) = kit {
+        // Spelled as the picked path spells it: the kit's root was matched
+        // letter case and separators aside, and callers measure `picked`
+        // against `tags_root` with plain path comparisons (a picker returning
+        // `...\Tags\objects` for a kit typed as `...\tags`).
+        let root_key = comparable(root);
+        let tags_root = picked
+            .ancestors()
+            .find(|folder| comparable(folder) == root_key)
+            .map_or_else(|| root.clone(), Path::to_path_buf);
         return SourceLayout {
-            tags_root: root.clone(),
+            tags_root,
             picked: picked.to_owned(),
             data: None,
         };
@@ -363,16 +374,23 @@ fn expected_prefix<'a>(
         while let Some(separator) = key[cut..].find('\\') {
             let split = cut + separator;
             if stems.contains(&(*group, key[split + 1..].to_owned())) {
-                let vote = votes.entry(key[..split].to_owned()).or_insert((0, path[..split].to_owned()));
+                let vote = votes.entry(key[..split].to_owned()).or_insert_with(|| (0, path[..split].to_owned()));
                 vote.0 += 1;
             }
             cut = split + 1;
         }
     }
+    // A tie goes to the shallowest prefix, then the first by name, rather
+    // than to whichever the map happened to visit last.
     votes
-        .into_values()
-        .max_by_key(|(count, _)| *count)
-        .map(|(_, prefix)| prefix)
+        .into_iter()
+        .max_by(|(a_key, (a_count, _)), (b_key, (b_count, _))| {
+            a_count
+                .cmp(b_count)
+                .then_with(|| b_key.matches('\\').count().cmp(&a_key.matches('\\').count()))
+                .then_with(|| b_key.cmp(a_key))
+        })
+        .map(|(_, (_, prefix))| prefix)
 }
 
 /// What an import will do, once every clash has a choice.
@@ -410,10 +428,17 @@ pub(crate) fn plan(
     let mut replaced = Vec::new();
     let mut identical = 0;
     let mut skipped = 0;
+    let mut targets = HashSet::new();
     for (item, choice) in items.iter().zip(choices) {
         // Checked again here, as the last step before anything is written.
         if !tag_path::stays_inside(&item.target_rel) {
             return Err(outside_the_kit(&item.target_rel));
+        }
+        // The clash scan looks at the disk only, so two incoming tags with
+        // one target both read as no clash, and the later would silently
+        // replace the earlier.
+        if !targets.insert(key_identity(&item.target_rel)) {
+            return Err(format!("Two incoming tags would both be copied to {}", item.target_rel));
         }
         let target = kit_tags_root.join(tag_path::to_relative(&item.target_rel));
         let mut land = |rel: &str| landed.push((item.group_tag, item.rel.clone(), rel.to_owned()));
@@ -505,6 +530,47 @@ pub(crate) fn keep_both_name(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn two_incoming_tags_with_one_target_are_refused() {
+        let item = |source: &str, target: &str| Incoming {
+            source: PathBuf::from(source),
+            rel: target.to_owned(),
+            target_rel: target.to_owned(),
+            group_tag: 1,
+            clash: Clash::None,
+        };
+        let items = [item("a", r"objects\a.weapon"), item("b", r"Objects\A.weapon")];
+        let error = plan(&items, &[None, None], Path::new("kit")).unwrap_err();
+        assert!(error.contains("both be copied"), "{error}");
+    }
+
+    #[test]
+    fn a_tied_reference_prefix_goes_to_the_shallowest() {
+        let item = |rel: &str| Incoming {
+            source: PathBuf::new(),
+            rel: rel.to_owned(),
+            target_rel: rel.to_owned(),
+            group_tag: 1,
+            clash: Clash::None,
+        };
+        let items = [item(r"b\x.weapon"), item(r"x.weapon")];
+        let references = [(1, r"a\b\x".to_owned())];
+        assert_eq!(expected_prefix(&items, references.iter()), Some("a".to_owned()));
+    }
+
+    /// A kit root typed in one letter case and a picked folder in another
+    /// still give the folder's own tag path, and a root spelled the way the
+    /// picked path spells it, not the whole tags folder.
+    #[test]
+    fn a_folder_picked_in_another_letter_case_is_measured_from_its_kit() {
+        let kit = PathBuf::from("Kits").join("H3EK").join("tags");
+        let picked = PathBuf::from("Kits").join("H3EK").join("Tags").join("objects");
+        let layout = source_layout(&picked, std::slice::from_ref(&kit));
+        assert_eq!(layout.tags_root, PathBuf::from("Kits").join("H3EK").join("Tags"));
+        assert_eq!(layout.picked_rel(), "objects");
+        assert!(layout.picked.strip_prefix(&layout.tags_root).is_ok());
+    }
 
     struct Folders(PathBuf);
     impl Folders {

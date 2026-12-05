@@ -195,7 +195,7 @@ impl KeywordCatalog {
             match read_catalog(path) {
                 Ok(entries) => self.entries = entries,
                 Err(error) => {
-                    self.notice = Some(error);
+                    self.notice = Some(error.message());
                     writable = false;
                 }
             }
@@ -361,12 +361,31 @@ impl KeywordCatalog {
             self.dirty = false;
             return;
         };
-        if let Ok(on_disk) = read_catalog(&path) {
-            for entry in on_disk {
-                if self.position(&entry.name).is_none() && !self.forgotten(&entry) {
-                    self.entries.push(entry);
+        match read_catalog(&path) {
+            Ok(on_disk) => {
+                for entry in on_disk {
+                    if self.position(&entry.name).is_none() && !self.forgotten(&entry) {
+                        self.entries.push(entry);
+                    }
                 }
             }
+            // Possibly passing: keep the changes and try again later rather
+            // than write over a file whose keywords this one never merged.
+            Err(CatalogError::Unreadable(error)) => {
+                self.note_failure(format!("Keywords not saved: {error}"));
+                return;
+            }
+            // Broken since it loaded (another Baboon's crash, a hand edit):
+            // kept aside rather than written over, as the sidecars are.
+            Err(CatalogError::Unparseable(error)) => match crate::core::keywords::set_aside(&path) {
+                Ok(kept) => {
+                    self.notice = Some(format!("{error}; it was kept as {} and a new one started.", kept.display()));
+                }
+                Err(move_error) => {
+                    self.note_failure(format!("Keywords not saved: {error}, and it could not be moved aside ({move_error})."));
+                    return;
+                }
+            },
         }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -383,29 +402,48 @@ impl KeywordCatalog {
             }
             // Possibly passing (a sharing violation, say): the changes stay
             // unsaved and are tried again later, telling the user once.
-            Err(error) => {
-                let message = format!("Keywords not saved to {}: {error}", path.display());
-                if self.last_failure.as_deref() != Some(message.as_str()) {
-                    self.notice = Some(message.clone());
-                    self.last_failure = Some(message);
-                }
-            }
+            Err(error) => self.note_failure(format!("Keywords not saved to {}: {error}", path.display())),
+        }
+    }
+
+    /// Tell the user about a failed save, unless it failed the same way last time.
+    fn note_failure(&mut self, message: String) {
+        if self.last_failure.as_deref() != Some(message.as_str()) {
+            self.notice = Some(message.clone());
+            self.last_failure = Some(message);
+        }
+    }
+}
+
+/// Why the catalog's file couldn't be read: worth retrying, or broken.
+enum CatalogError {
+    Unreadable(String),
+    Unparseable(String),
+}
+
+impl CatalogError {
+    fn message(self) -> String {
+        match self {
+            Self::Unreadable(message) | Self::Unparseable(message) => message,
         }
     }
 }
 
 /// The catalog at `path`; a missing file is empty, not an error.
-fn read_catalog(path: &Path) -> Result<Vec<KeywordInfo>, String> {
+fn read_catalog(path: &Path) -> Result<Vec<KeywordInfo>, CatalogError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {
-            return Err(format!("Could not read the keyword list {}: {error}", path.display()));
+            return Err(CatalogError::Unreadable(format!(
+                "Could not read the keyword list {}: {error}",
+                path.display()
+            )));
         }
     };
-    serde_json::from_str::<CatalogFile>(&text)
-        .map(|file| file.keywords)
-        .map_err(|error| format!("Could not parse the keyword list {}: {error}", path.display()))
+    serde_json::from_str::<CatalogFile>(&text).map(|file| file.keywords).map_err(|error| {
+        CatalogError::Unparseable(format!("Could not parse the keyword list {}: {error}", path.display()))
+    })
 }
 
 #[cfg(test)]
@@ -417,6 +455,22 @@ mod tests {
 
     fn names(catalog: &KeywordCatalog) -> Vec<&str> {
         catalog.entries().iter().map(|entry| entry.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_catalog_broken_after_it_loaded_is_set_aside_rather_than_written_over() {
+        let dir = unique_temp_dir("keyword-catalog-broken");
+        let path = dir.join("keywords.json");
+        let mut catalog = KeywordCatalog::default();
+        catalog.load_at(Some(path.clone()));
+        catalog.ensure("rock");
+        std::fs::write(&path, "not json").unwrap();
+        catalog.save_if_dirty();
+        let kept = dir.join("keywords.json.unreadable");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "not json", "the broken file is kept");
+        assert!(catalog.take_notice().is_some());
+        assert!(!catalog.is_dirty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Keywords keep their spelling, sort in the user's order, and a

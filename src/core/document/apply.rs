@@ -122,10 +122,18 @@ pub(crate) fn apply_deferred_ops(
     // An edit that sets a field to the value it already holds changes
     // nothing: taken as an edit, it marked the tag modified, took an undo step
     // and cleared the redo history. It still reports as applied, so the box
-    // it came from settles.
+    // it came from settles. Judged against the tag before the batch, so only
+    // for a path no other edit in the batch names: in `[P = 5, P = 3]` with P
+    // at 3, the second edit undoes the first.
+    let mut edits_per_path: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for edit in &ops.pending {
+        *edits_per_path.entry(edit.path.clone()).or_default() += 1;
+    }
     let unchanged: Vec<FieldEditOutcome> = ops
         .pending
-        .extract_if(.., |edit| edit_changes_nothing(&doc.tag, edit, game))
+        .extract_if(.., |edit| {
+            edits_per_path.get(&edit.path) == Some(&1) && edit_changes_nothing(&doc.tag, edit, game)
+        })
         .map(|edit| FieldEditOutcome {
             path: edit.path,
             input: edit.input,
@@ -153,13 +161,26 @@ pub(crate) fn apply_deferred_ops(
     if doc.tag.is_halo5() {
         return apply_halo5_ops(doc, ops, label, unchanged, game);
     }
-    doc.journal.begin_edit(&doc.tag, label);
+    let undoable = doc.journal.begin_edit(&doc.tag, label);
     if ops.change_layout() {
         doc.note_layout_change();
     }
     let mut applied = apply_ops_to(&mut doc.tag, &mut doc.dirty, ops, game);
+    if !undoable {
+        note_not_undoable(&mut applied);
+    }
     applied.outcomes.extend(unchanged);
     applied
+}
+
+/// Say on the status line that an edit applied without an undo step, which
+/// happens when the tag could not be serialized for its snapshot.
+fn note_not_undoable(applied: &mut AppliedDeferredOps) {
+    const MESSAGE: &str = "This edit cannot be undone: the tag could not be saved for its undo step.";
+    applied.status = Some(match applied.status.take() {
+        Some(status) => format!("{status} {MESSAGE}"),
+        None => MESSAGE.to_owned(),
+    });
 }
 
 /// Halo 5 tags are patched into their original bytes, so a string_id, reference
@@ -194,7 +215,9 @@ fn apply_halo5_ops(
         applied.status = Some(format!("Edit refused: {reason}"));
         applied.model_variants_changed = false;
     } else if trial_dirty.is_set() {
-        doc.journal.begin_edit(&doc.tag, label);
+        if !doc.journal.begin_edit(&doc.tag, label) {
+            note_not_undoable(&mut applied);
+        }
         if change_layout {
             doc.note_layout_change();
         }
@@ -268,12 +291,14 @@ fn apply_ops_to(
             status = next;
         }
     };
-    // String cell commits address the rows drawn this frame, before a drag
+    // Every op kind below carries element indices taken from the layout the
+    // pane drew this frame (string cells, `parameters[N]/animated parameters`,
+    // a variant index, a function's block path), so all of them apply before
+    // the block ops: a Delete, Insert, Reorder or Paste in the same batch
+    // would otherwise shift element N first and the op would land on another
+    // element, or fail to resolve. String cells also go before a drag
     // reorders the complete entries (including all language offsets).
     keep(apply_string_list_ops(tag, &string_list_ops, dirty));
-    if let Some(targets) = targets {
-        keep(apply_block_ops_with_targets(tag, block_ops, dirty, &targets));
-    }
     keep(apply_shader_ops(tag, shader_ops, dirty));
     keep(apply_shader_param_ops(tag, shader_param_ops, dirty));
     keep(apply_h2_shader_param_ops(tag, h2_shader_param_ops, dirty, game));
@@ -281,6 +306,9 @@ fn apply_ops_to(
     let model_variants_changed = variant_status.is_some();
     keep(variant_status);
     keep(apply_function_data_ops(tag, function_data_ops, dirty));
+    if let Some(targets) = targets {
+        keep(apply_block_ops_with_targets(tag, block_ops, dirty, &targets));
+    }
     AppliedDeferredOps {
         status,
         outcomes: applied.outcomes,
@@ -290,7 +318,8 @@ fn apply_ops_to(
 
 /// Whether `edit` would set its field to the value the field already holds.
 /// Compared through the values' `Debug` forms, which are exact: `TagFieldData`
-/// has no equality of its own.
+/// has no equality of its own. The option names an enum or flags value read
+/// from the tag carries are left out, as a parsed value has none.
 fn edit_changes_nothing(
     tag: &TagFile,
     edit: &PendingFieldEdit,
@@ -305,7 +334,22 @@ fn edit_changes_nothing(
     else {
         return false;
     };
-    format!("{current:?}") == format!("{parsed:?}")
+    format!("{:?}", without_option_names(current)) == format!("{:?}", without_option_names(parsed))
+}
+
+/// `value` with the option names an enum or flags value resolves to dropped,
+/// leaving only what is stored.
+fn without_option_names(value: blam_tags::TagFieldData) -> blam_tags::TagFieldData {
+    use blam_tags::TagFieldData as D;
+    match value {
+        D::CharEnum { value, .. } => D::CharEnum { value, name: None },
+        D::ShortEnum { value, .. } => D::ShortEnum { value, name: None },
+        D::LongEnum { value, .. } => D::LongEnum { value, name: None },
+        D::ByteFlags { value, .. } => D::ByteFlags { value, names: Vec::new() },
+        D::WordFlags { value, .. } => D::WordFlags { value, names: Vec::new() },
+        D::LongFlags { value, .. } => D::LongFlags { value, names: Vec::new() },
+        other => other,
+    }
 }
 
 /// Apply a frame's string list edits as one rebuild of the tag's strings.
@@ -358,7 +402,9 @@ pub(crate) fn apply_block_ops_with_targets(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
-        let (result, started) = apply_block_op_reporting(tag, &op, targets);
+        // A panic part-way may have changed the tag, so it counts as started.
+        let (result, started) = caught_edit_panic(|| apply_block_op_reporting(tag, &op, targets))
+            .unwrap_or_else(|panic| (Err(panic), true));
         match result {
             Ok(msg) => {
                 dirty.touch();
@@ -405,9 +451,18 @@ pub(crate) fn apply_function_data_ops(
     status
 }
 
+/// Run one edit, turning an engine panic into an error. Engine setters have
+/// panicked on real tags before, and without this one would take down the UI
+/// thread rather than fail the edit.
 fn catch_edit_unwind<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-        .map_err(|panic| panic_message(&*panic))?
+    caught_edit_panic(f)?
+}
+
+/// Run `f`, returning its value, or the panic's message as an error. For a
+/// caller that must tell a panic (which may have left the tag half-changed)
+/// from an ordinary failure.
+fn caught_edit_panic<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|panic| panic_message(&*panic))
 }
 
 fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
@@ -510,11 +565,7 @@ pub(crate) fn apply_h2_shader_param_ops(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            apply_one_h2_shader_param_op(tag, &op, game)
-        }))
-        .map_err(|panic| panic_message(&*panic))
-        .and_then(|result| result);
+        let result = catch_edit_unwind(|| apply_one_h2_shader_param_op(tag, &op, game));
         match result {
             Ok(msg) => {
                 dirty.touch();
@@ -1045,13 +1096,18 @@ pub(crate) fn apply_shader_ops(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
-        match apply_one_shader_op(tag, &op) {
-            Ok(msg) => {
+        match caught_edit_panic(|| apply_one_shader_op(tag, &op)) {
+            Ok(Ok(msg)) => {
                 dirty.touch();
                 status = Some(msg);
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 status = Some(format!("Shader op failed: {error}"));
+            }
+            // A panic part-way may have changed the tag.
+            Err(panic) => {
+                dirty.touch();
+                status = Some(format!("Shader op failed: {panic}"));
             }
         }
     }
@@ -1065,13 +1121,18 @@ pub(crate) fn apply_shader_param_ops(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
-        match apply_one_shader_param_op(tag, &op) {
-            Ok(msg) => {
+        match caught_edit_panic(|| apply_one_shader_param_op(tag, &op)) {
+            Ok(Ok(msg)) => {
                 dirty.touch();
                 status = Some(msg);
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 status = Some(format!("Shader param op failed: {error}"));
+            }
+            // A panic part-way may have changed the tag.
+            Err(panic) => {
+                dirty.touch();
+                status = Some(format!("Shader param op failed: {panic}"));
             }
         }
     }
@@ -1089,16 +1150,21 @@ pub(crate) fn apply_model_variant_ops(
         // create removes its new element on failure (`with_new_element`).
         let rebuilds = matches!(op, ModelVariantOp::Update { variant_index, .. }
             if tag.root().field_path(&format!("variants[{variant_index}]")).is_some());
-        match apply_one_model_variant_op(tag, &op) {
-            Ok(msg) => {
+        match caught_edit_panic(|| apply_one_model_variant_op(tag, &op)) {
+            Ok(Ok(msg)) => {
                 dirty.touch();
                 status = Some(msg);
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 if rebuilds {
                     dirty.touch();
                 }
                 status = Some(format!("Model variant edit failed: {error}"));
+            }
+            // A panic part-way may have changed the tag.
+            Err(panic) => {
+                dirty.touch();
+                status = Some(format!("Model variant edit failed: {panic}"));
             }
         }
     }
@@ -1403,6 +1469,20 @@ mod tests {
             root.read_int_any("short block index").unwrap(),
             root.read_int_any("long block index").unwrap(),
         ]
+    }
+
+    /// A panic inside an edit becomes an error naming it, distinct from the
+    /// edit's own result, so the op loops can fail the edit instead of the UI
+    /// thread.
+    #[test]
+    fn a_panicking_edit_is_caught_as_an_internal_edit_panic() {
+        let caught = caught_edit_panic(|| -> Result<(), String> { panic!("engine setter broke") });
+        assert_eq!(caught, Err("internal edit panic: engine setter broke".to_owned()));
+        assert_eq!(caught_edit_panic(|| Err::<(), _>("refused".to_owned())), Ok(Err("refused".to_owned())));
+        assert_eq!(
+            catch_edit_unwind(|| -> Result<(), String> { panic!("again") }),
+            Err("internal edit panic: again".to_owned())
+        );
     }
 
     #[test]
@@ -1722,6 +1802,42 @@ mod tests {
         assert_eq!(parameter_count(&tag), before + 1);
     }
 
+    /// A shader op addresses the parameter the pane drew. A Delete of an
+    /// earlier parameter in the same batch must not shift it out from under
+    /// the op first.
+    #[test]
+    fn a_shader_op_lands_on_the_parameter_it_named_when_the_batch_also_deletes_one() {
+        let schema = locate_definitions_root().join("halo3_mcc/shader.json");
+        let mut tag = TagFile::new(schema).unwrap();
+        add_elements_at(&mut tag, PARAMETERS, 2);
+        apply_field_edit(&mut tag, &format!("{PARAMETERS}[0]/parameter name"), "first").unwrap();
+        apply_field_edit(&mut tag, &format!("{PARAMETERS}[1]/parameter name"), "second").unwrap();
+        let ops = DeferredOps {
+            index_targets: Some(Ok(std::sync::Arc::new(Default::default()))),
+            block_ops: vec![BlockOp { path: PARAMETERS.to_owned(), kind: BlockOpKind::Delete(0) }],
+            shader_ops: vec![ShaderOp {
+                animated_block_path: format!("{PARAMETERS}[1]/animated parameters"),
+                output_type_index: 0,
+                initial_function_hex: format!("01{}", "00".repeat(31)),
+                wrapper_fields: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let mut dirty = Dirty::default();
+        apply_ops_to(&mut tag, &mut dirty, ops, Some(GameId::Halo3));
+
+        assert_eq!(parameter_count(&tag), 1, "the delete still applied");
+        let root = tag.root();
+        let survivor = format!("{PARAMETERS}[0]");
+        let name = format!("{:?}", root.field_path(&format!("{survivor}/parameter name")).unwrap().value().unwrap());
+        assert!(name.contains("second"), "the surviving parameter is the one the op named: {name}");
+        let functions = root
+            .field_path(&format!("{survivor}/animated parameters"))
+            .and_then(|field| field.as_block())
+            .map(|block| block.len());
+        assert_eq!(functions, Some(1), "the function was added to the parameter the pane drew");
+    }
+
     /// An empty Halo 5 tag, built as the engine's own tests build one. The
     /// string list has both a fixed array of scalars and a block at its root.
     fn halo5_document() -> TagDocument {
@@ -1863,6 +1979,43 @@ mod tests {
         TagDocument::clean(TagFile::new(schema).unwrap())
     }
 
+    #[test]
+    fn an_enum_or_flags_value_named_as_it_stands_changes_nothing() {
+        use blam_tags::TagFieldData as D;
+        let named = D::ShortEnum { value: 2, name: Some("two".to_owned()) };
+        let parsed = D::ShortEnum { value: 2, name: None };
+        assert_eq!(format!("{:?}", without_option_names(named)), format!("{:?}", without_option_names(parsed)));
+        let named = D::WordFlags { value: 5, names: vec![(0, "a".to_owned()), (2, "c".to_owned())] };
+        let parsed = D::WordFlags { value: 5, names: Vec::new() };
+        assert_eq!(format!("{:?}", without_option_names(named)), format!("{:?}", without_option_names(parsed)));
+        let other = D::WordFlags { value: 4, names: Vec::new() };
+        assert_ne!(
+            format!("{:?}", without_option_names(D::WordFlags { value: 5, names: Vec::new() })),
+            format!("{:?}", without_option_names(other))
+        );
+    }
+
+    #[test]
+    fn a_later_edit_to_the_same_path_in_a_batch_still_applies() {
+        let mut doc = document();
+        let path = {
+            let root = doc.tag.root();
+            let field = root.fields().find(|f| f.type_name() == "long integer").expect("a long integer at the root");
+            blam_tags::TagFieldPath::default().with_field(&field).to_string()
+        };
+        let before = format!("{:?}", doc.tag.root().field_path(&path).unwrap().value().unwrap());
+        let ops = DeferredOps {
+            pending: vec![
+                PendingFieldEdit { path: path.clone(), input: "5".to_owned() },
+                PendingFieldEdit { path: path.clone(), input: "0".to_owned() },
+            ],
+            ..Default::default()
+        };
+        apply_deferred_ops(&mut doc, ops, "Edit", None);
+        let after = format!("{:?}", doc.tag.root().field_path(&path).unwrap().value().unwrap());
+        assert_eq!(after, before, "the second edit puts the value back");
+    }
+
     /// Every kind of deferred op must open an undo window, not just the ones
     /// someone remembered to list. The H2 shader grid's value edits and the
     /// function editor's byte-block writes go through the two kinds the old
@@ -1997,7 +2150,8 @@ mod tests {
                 ..DeferredOps::default()
             },
             "Edit", None);
-        assert_eq!(applied.status.as_deref(), Some("Edited string 0"));
+        // A batch reports how many edits it made, not just its last one.
+        assert_eq!(applied.status.as_deref(), Some("2 edits"));
         assert!(doc.dirty.revision() > 0, "marked modified");
         let list = blam_tags::string_list::read_string_list(&doc.tag).unwrap();
         assert_eq!(list.entries[0].texts[1].as_deref(), Some("押す"));
@@ -2007,7 +2161,6 @@ mod tests {
     }
 
     // Foundation unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     #[test]
     fn block_index_value_reads_all_variants() {
@@ -2021,7 +2174,6 @@ mod tests {
     }
 
     // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     /// Regression (skip-if-absent): clearing a classic Halo CE tag_reference to
     /// NONE — or saving a freshly-created reference — must reset the inline
@@ -2034,7 +2186,7 @@ mod tests {
     /// Baboon load→edit→save path (read_tag_at_path → apply_field_edit →
     /// write_atomic) that the field reported.
     #[test]
-    #[ignore]
+    #[ignore = "reads a real Halo CE kit tag (characters\\crewman\\shaders\\crewman_body.shader_model)"]
     fn ce_shader_model_clear_reference_saves() {
         let defs = crate::core::test_kits::definitions();
         let tag_path = std::path::Path::new(crate::core::test_kits::tag_path(
@@ -2402,6 +2554,9 @@ mod tests {
         // Reading a tag can panic inside the engine's geometry decoder on this
         // build. That is not what this test is about, so it is caught, counted,
         // and named rather than allowed to end the sweep at the first one.
+        // The panic hook is process-wide: while it is replaced, panics in any
+        // test running beside this one print nothing. Run this sweep on its own
+        // (`cargo test a_monolithic_tag_edit_is_stored_big_endian -- --ignored`).
         let previous_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(|_| {}));
         // Distinctive enough that finding its 4 bytes in a tag is not a
@@ -2429,7 +2584,7 @@ mod tests {
             };
             assert_eq!(tag.endian, Endian::Be, "a monolithic build is big-endian");
             assert!(
-                is_editable_tag(entry, &tag),
+                is_editable_tag(entry),
                 "every tag in the build must be editable"
             );
             assert!(

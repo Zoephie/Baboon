@@ -84,16 +84,23 @@ jobs:
           # libopus is NOT needed — it's vendored + statically compiled.
           sudo apt-get install -y libxkbcommon-dev libasound2-dev libxcb1-dev
 
+      # Only the app ships, so only the app is built (the helper binaries
+      # that regenerate the bundled databases are not). `--locked` builds the
+      # committed Cargo.lock rather than whatever resolves today.
       - name: Build release
-        run: cargo build --release
+        run: cargo build --release --locked --bin Baboon
 
       - name: Stage artifact
         shell: bash
         run: |
           mkdir -p staging/${{ matrix.artifact }}
           cp target/release/${{ matrix.binary }} staging/${{ matrix.artifact }}/
-          cp -r definitions staging/${{ matrix.artifact }}/
-          cp -r docs staging/${{ matrix.artifact }}/
+          # build.rs mirrors definitions/ and docs/ beside the binary with
+          # only the files the app reads (no submodule .git, no planning
+          # notes), and the app runs against those copies in development too.
+          # Shipping the same copies keeps the two layouts identical.
+          cp -r target/release/definitions staging/${{ matrix.artifact }}/
+          cp -r target/release/docs staging/${{ matrix.artifact }}/
           cp README.md staging/${{ matrix.artifact }}/
 
       - name: Archive (tar.gz)

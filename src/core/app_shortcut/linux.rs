@@ -280,6 +280,14 @@ fn resolve_icon(
     None
 }
 
+/// The icon file the desktop entry for `path` names, resolved through the
+/// current icon theme.
+///
+/// This blocks: it runs `gsettings` and reads every `.desktop` file in the XDG
+/// data folders. It is called from the UI thread, which is accepted because
+/// the caller caches the answer per path, failures included, so each shortcut
+/// pays it once per session and a frame stalls at most on the first draw of a
+/// new shortcut.
 pub(super) fn icon_for_app(path: &Path) -> Option<PathBuf> {
     let data = data_dirs();
     let icon = entry_in_dirs(path, &data)?.icon?;

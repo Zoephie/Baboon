@@ -41,29 +41,37 @@ fn note_probe() {
 }
 
 fn locate_definitions_root_uncached() -> PathBuf {
+    // The repo's own submodule first, as build.rs copies it: a sibling
+    // checkout beside the repo can be at any other commit, and tests (which run
+    // from target/*/deps, with no copy beside them) read whatever they find.
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    locate_beside_exe(
+        "definitions",
+        &[manifest.join("definitions"), manifest.join("..").join("definitions")],
+    )
+}
+
+/// The folder `name` beside the running executable, which is where a release
+/// install puts it; else the first of the checkout's `dev` candidates that
+/// exists. When none does, the answer is the path beside the executable (or the
+/// first candidate, when the executable's folder is unknown), so the "missing"
+/// message names where the install should have put it.
+fn locate_beside_exe(name: &str, dev: &[PathBuf]) -> PathBuf {
     let mut expected = None;
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent() {
-            let beside_exe = exe_dir.join("definitions");
+            let beside_exe = exe_dir.join(name);
             if beside_exe.is_dir() {
                 return beside_exe;
             }
             expected = Some(beside_exe);
         }
-    // The repo's own submodule first, as build.rs copies it: a sibling
-    // checkout beside the repo can be at any other commit, and tests (which run
-    // from target/*/deps, with no copy beside them) read whatever they find.
-    let dev_at_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("definitions");
-    if dev_at_manifest.is_dir() {
-        return dev_at_manifest;
+    if let Some(found) = dev.iter().find(|candidate| candidate.is_dir()) {
+        return found.clone();
     }
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("definitions");
-    if dev.is_dir() {
-        return dev;
-    }
-    expected.unwrap_or(dev_at_manifest)
+    expected
+        .or_else(|| dev.first().cloned())
+        .unwrap_or_else(|| PathBuf::from(name))
 }
 
 pub(crate) fn definitions_missing_message(path: &Path) -> String {
@@ -114,20 +122,7 @@ pub(crate) fn locate_help_docs_root() -> PathBuf {
 }
 
 fn locate_help_docs_root_uncached() -> PathBuf {
-    let mut expected = None;
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(exe_dir) = exe.parent() {
-            let beside_exe = exe_dir.join("docs");
-            if beside_exe.is_dir() {
-                return beside_exe;
-            }
-            expected = Some(beside_exe);
-        }
-    let dev_at_manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs");
-    if dev_at_manifest.is_dir() {
-        return dev_at_manifest;
-    }
-    expected.unwrap_or(dev_at_manifest)
+    locate_beside_exe("docs", &[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs")])
 }
 
 #[cfg(test)]
@@ -153,6 +148,23 @@ mod tests {
             "402 calls re-probed the install: one probe per root is all the process \
              can ever need, because the answer is where the executable sits"
         );
+    }
+
+    /// Without a folder of that name beside the executable, the checkout's
+    /// candidates are tried in order, and a missing folder is reported where the
+    /// install should have put it.
+    #[test]
+    fn a_folder_missing_beside_the_exe_falls_back_to_the_first_dev_candidate_that_exists() {
+        let name = "baboon-no-such-bundled-folder";
+        let existing = crate::core::test_kits::unique_temp_dir("bundled-dev-candidate");
+        let missing = existing.join("missing");
+        assert_eq!(locate_beside_exe(name, &[missing.clone(), existing.clone()]), existing);
+
+        let reported = locate_beside_exe(name, &[missing]);
+        assert_eq!(reported.file_name().and_then(|leaf| leaf.to_str()), Some(name));
+        let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
+        assert_eq!(reported.parent().map(Path::to_path_buf), exe_dir);
+        let _ = std::fs::remove_dir_all(&existing);
     }
 
     use blam_tags::TagFile;

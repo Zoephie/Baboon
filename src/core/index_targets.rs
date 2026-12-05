@@ -23,29 +23,32 @@ pub(crate) fn load(
         None if halo5 => root.join(crate::core::format::HALO5_DEFINITIONS),
         None => root.to_path_buf(),
     };
-    load_directory(&path, game.is_none() && !halo5)
+    load_directory(path, game.is_none() && !halo5)
 }
 
-fn load_directory(path: &Path, all_games: bool) -> Result<Arc<IndexTargets>, String> {
+/// Taking the path by value, so a hit (every pane, every frame) costs only
+/// the lookup rather than another copy of the path for `entry`.
+fn load_directory(path: PathBuf, all_games: bool) -> Result<Arc<IndexTargets>, String> {
     type Cached = Result<Arc<IndexTargets>, String>;
     static TABLES: OnceLock<Mutex<HashMap<(PathBuf, bool), Cached>>> = OnceLock::new();
     let mut tables = TABLES
         .get_or_init(Default::default)
         .lock()
         .map_err(|_| "Index-target metadata cache is unavailable.".to_owned())?;
-    tables
-        .entry((path.to_path_buf(), all_games))
-        .or_insert_with(|| {
-            let targets = if all_games {
-                IndexTargets::load_all(path)
-            } else {
-                IndexTargets::load(path)
-            };
-            targets
-                .map(Arc::new)
-                .map_err(|error| format!("Cannot load index-target metadata: {error}"))
-        })
-        .clone()
+    let key = (path, all_games);
+    if let Some(cached) = tables.get(&key) {
+        return cached.clone();
+    }
+    let targets = if all_games {
+        IndexTargets::load_all(&key.0)
+    } else {
+        IndexTargets::load(&key.0)
+    };
+    let targets = targets
+        .map(Arc::new)
+        .map_err(|error| format!("Cannot load index-target metadata: {error}"));
+    tables.insert(key, targets.clone());
+    targets
 }
 
 #[cfg(test)]

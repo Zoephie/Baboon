@@ -132,8 +132,14 @@ fn parse_signature(signature: &str) -> Option<(String, String, Vec<String>)> {
     if name.is_empty() {
         return None;
     }
+    // The return type, then the parameter types, read after the name: the
+    // comparison functions are named `<` and `<=`, which would otherwise
+    // open a type of their own.
     let mut types = Vec::new();
-    let mut remaining = inner;
+    if !return_type.is_empty() {
+        types.push(return_type.clone());
+    }
+    let mut remaining = &rest[name_end..];
     while let Some(start) = remaining.find('<') {
         remaining = &remaining[start + 1..];
         let Some(end) = remaining.find('>') else {
@@ -161,9 +167,9 @@ pub fn extract_examples(
         if bytes[start] != b'(' {
             continue;
         }
-        if let Some(end) = matching_paren(&clean, start) {
+        if let Some(end) = matching_paren(&clean, start, MAX_EXAMPLE_LEN) {
             let code = clean[start..=end].trim();
-            if code.len() <= 600 && code.lines().count() <= 12
+            if code.len() <= MAX_EXAMPLE_LEN && code.lines().count() <= 12
                 && let Some(name) = lisp_call_name(code)
                     && documented.contains(name)
                 {
@@ -175,9 +181,9 @@ pub fn extract_examples(
         if !documented.contains(name) || declaration_context(&clean, name_start) {
             continue;
         }
-        if let Some(end) = matching_paren(&clean, paren_start) {
+        if let Some(end) = matching_paren(&clean, paren_start, MAX_EXAMPLE_LEN) {
             let code = clean[name_start..=end].trim();
-            if code.len() <= 600 && code.lines().count() <= 12 {
+            if code.len() <= MAX_EXAMPLE_LEN && code.lines().count() <= 12 {
                 candidates.insert(example(name, source_file, name_start, code, &offsets));
             }
         }
@@ -200,11 +206,20 @@ fn line_offsets(text: &str) -> Vec<usize> {
     offsets
 }
 
-fn matching_paren(text: &str, start: usize) -> Option<usize> {
+/// The longest call kept as an example, in bytes.
+const MAX_EXAMPLE_LEN: usize = 600;
+
+/// The bracket closing the one at `start`, within `limit` bytes of it. The
+/// limit keeps an unbalanced bracket from sending every later `(` to the
+/// end of the file.
+fn matching_paren(text: &str, start: usize, limit: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut quoted = false;
     let mut escaped = false;
     for (relative, character) in text[start..].char_indices() {
+        if relative >= limit {
+            return None;
+        }
         if quoted {
             if escaped {
                 escaped = false;
@@ -356,6 +371,26 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// The one `.txt` in a game's folder: its function document. A second
+/// would be read as an example file and never parsed, so it is an error.
+fn game_document(files: &[PathBuf], directory: &Path) -> Result<PathBuf, String> {
+    let mut documents = files
+        .iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("txt")));
+    let document = documents
+        .next()
+        .ok_or_else(|| format!("missing global document in {}", directory.display()))?;
+    if let Some(other) = documents.next() {
+        return Err(format!(
+            "{} holds more than one .txt document ({} and {})",
+            directory.display(),
+            document.display(),
+            other.display()
+        ));
+    }
+    Ok(document.clone())
+}
+
 pub fn build_database(source_root: &Path, output: &Path) -> Result<(), String> {
     let temp = output.with_extension("sqlite3.tmp");
     if temp.exists() {
@@ -377,14 +412,7 @@ pub fn build_database(source_root: &Path, output: &Path) -> Result<(), String> {
     for (sort_order, (folder, game_id, title)) in GAMES.iter().enumerate() {
         let directory = source_root.join(folder);
         let mut files = sorted_files(&directory)?;
-        let doc_path = files
-            .iter()
-            .find(|path| {
-                path.extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
-            })
-            .cloned()
-            .ok_or_else(|| format!("missing global document in {}", directory.display()))?;
+        let doc_path = game_document(&files, &directory)?;
         transaction
             .execute(
                 "INSERT INTO games(id,title,sort_order) VALUES(?1,?2,?3)",
@@ -506,6 +534,13 @@ fn insert_type_usage(
     Ok(())
 }
 
+/// The script documentation schema.
+///
+/// Not every column is read by the app. `games.title`, `games.sort_order`,
+/// `source_files.kind` and `source_files.sha256` are provenance: they record
+/// what the database was built from, for a person inspecting it with SQL (and
+/// for this crate's tests). Keep them in step with the import, but nothing in
+/// Baboon depends on them.
 fn create_schema(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(
         "PRAGMA journal_mode=DELETE;
@@ -541,6 +576,32 @@ mod tests {
         assert_eq!(parsed.globals.len(), 1);
         assert_eq!(parsed.globals[0].name, "debug_enabled");
         assert_eq!(parsed.globals[0].value_type, "boolean");
+    }
+
+    #[test]
+    fn a_game_folder_with_two_documents_is_refused() {
+        let directory = Path::new("game");
+        let one = [directory.join("a.txt"), directory.join("b.hsc")];
+        assert_eq!(game_document(&one, directory), Ok(directory.join("a.txt")));
+        let two = [directory.join("a.txt"), directory.join("b.TXT")];
+        assert!(game_document(&two, directory).is_err());
+    }
+
+    #[test]
+    fn a_comparison_named_with_angle_brackets_reads_only_its_real_types() {
+        let (return_type, name, types) = parse_signature("(<boolean> <= <number> <number>)").unwrap();
+        assert_eq!((return_type.as_str(), name.as_str()), ("boolean", "<="));
+        assert_eq!(types, ["boolean", "number", "number"]);
+        let (_, name, types) = parse_signature("(<boolean> < <real> <real>)").unwrap();
+        assert_eq!(name, "<");
+        assert_eq!(types, ["boolean", "real", "real"]);
+    }
+
+    #[test]
+    fn an_unbalanced_bracket_stops_looking_at_the_example_limit() {
+        let text = format!("({}", "x ".repeat(1000));
+        assert_eq!(matching_paren(&text, 0, MAX_EXAMPLE_LEN), None);
+        assert_eq!(matching_paren("(a (b) c)", 0, MAX_EXAMPLE_LEN), Some(8));
     }
 
     /// A Lisp head with a compound first argument is not a C call.
@@ -652,7 +713,8 @@ mod tests {
     #[test]
     fn committed_database_contains_every_game_and_valid_sources() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/script_docs.sqlite3");
-        let connection = Connection::open(path).unwrap();
+        // Read-only: a read-write open would create an empty file in `docs/`.
+        let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let version: i64 = connection
             .query_row(
                 "SELECT CAST(value AS INTEGER) FROM metadata WHERE key='schema_version'",

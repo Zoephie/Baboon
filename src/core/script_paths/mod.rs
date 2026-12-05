@@ -353,7 +353,7 @@ pub(crate) fn fix_scripts(
                 .set(TagFieldData::Data(text))
                 .map_err(|error| {
                     format!(
-                        "Could not update a script in {}: {error:?}",
+                        "Could not update a script in {}: {error}",
                         entry.display_path
                     )
                 })?;

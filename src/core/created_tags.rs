@@ -1,6 +1,4 @@
 //! Ledger of Campaign Evolved tags this installation created by duplication.
-//! It owns the record of what Baboon authored inside a container; container
-//! mutation, eligibility presentation, and workflow coordination belong elsewhere.
 //!
 //! A duplicated container tag is indistinguishable from a shipped one once it is
 //! in the pak: it mounts as an ordinary `TagEntryLocation::Container`, the
@@ -122,8 +120,11 @@ pub(crate) struct CreatedTagRecord {
 }
 
 impl CreatedTagRecord {
+    /// Both paths compare in any letter case: the container's is a Windows
+    /// path a folder picker or the mount may spell differently.
     fn addresses(&self, utoc_path: &Path, ubulk_path: &str) -> bool {
-        Path::new(&self.utoc_path) == utoc_path && self.ubulk_path.eq_ignore_ascii_case(ubulk_path)
+        crate::core::tag_key::path_identity(Path::new(&self.utoc_path)) == crate::core::tag_key::path_identity(utoc_path)
+            && self.ubulk_path.eq_ignore_ascii_case(ubulk_path)
     }
 }
 
@@ -588,7 +589,16 @@ mod tests {
                     "Meteorite/Content/Tags/objects/COPY-biped.ubulk",
                 )
                 .is_some(),
-            "container paths are matched case-insensitively, as the mount stores them"
+            "package paths are matched case-insensitively, as the mount stores them"
+        );
+        assert!(
+            ledger
+                .find(
+                    Path::new("c:/game/paks/PAKCHUNK240-WinGDK.utoc"),
+                    "Meteorite/Content/Tags/objects/copy-biped.ubulk",
+                )
+                .is_some(),
+            "the container's path is matched in any letter case too"
         );
         assert!(
             ledger

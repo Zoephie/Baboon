@@ -64,6 +64,9 @@ haloce_evolved,haloreach_mcc,render_method_template,,,,,,hard_blocked,group,halo
 haloce_evolved,haloreach_mcc,render_model,,,,,,hard_blocked,group,haloce_evolved does not define this group
 haloce_evolved,haloreach_mcc,render_water_ripple,,,,,,hard_blocked,group,haloce_evolved does not define this group
 haloce_evolved,haloreach_mcc,sandbox_text_value_pair_definition,,,,,,hard_blocked,group,haloce_evolved does not define this group
+haloce_evolved,haloreach_mcc,scenario,giant_pathfinding_data_block,bsp2d root,long integer,bsp2d root,long block index,hard_blocked,schema,long integer (4-byte Integer) faces long block index (4-byte BlockIndex)
+haloce_evolved,haloreach_mcc,scenario,scenario_players_block_struct#78,insertion point index,short block index,insertion point index,short integer,hard_blocked,schema,short block index (2-byte BlockIndex) faces short integer (2-byte Integer)
+haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_pvs_block,structure bsp mask,long block flags,structure bsp mask,long integer,hard_blocked,schema,long block flags (4-byte Flags) faces long integer (4-byte Integer)
 haloce_evolved,haloreach_mcc,scenario_ai_zones_cache,,,,,,hard_blocked,group,haloreach_mcc does not define this group
 haloce_evolved,haloreach_mcc,scenario_cubemap_resource,,,,,,hard_blocked,group,haloce_evolved does not define this group
 haloce_evolved,haloreach_mcc,scenario_decals_resource,,,,,,hard_blocked,group,haloce_evolved does not define this group
@@ -75,6 +78,8 @@ haloce_evolved,haloreach_mcc,scenario_lightmap_bsp_data,,,,,,hard_blocked,group,
 haloce_evolved,haloreach_mcc,scenario_lights_resource,,,,,,hard_blocked,group,haloce_evolved does not define this group
 haloce_evolved,haloreach_mcc,scenario_pathfinding,,,,,,hard_blocked,group,haloreach_mcc does not define this group
 haloce_evolved,haloreach_mcc,scenario_sky_references_resource,,,,,,hard_blocked,group,haloce_evolved does not define this group
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,collision_kd_hierarchy_static_hash_table_headers_block,bsp mask,long block flags,bsp mask,short integer,hard_blocked,schema,long block flags (4-byte Flags) faces short integer (2-byte Integer)
+haloce_evolved,haloreach_mcc,scenario_structure_bsp,giant_pathfinding_data_block,bsp2d root,long integer,bsp2d root,long block index,hard_blocked,schema,long integer (4-byte Integer) faces long block index (4-byte BlockIndex)
 haloce_evolved,haloreach_mcc,scenario_structure_lighting_resource,,,,,,hard_blocked,group,haloce_evolved does not define this group
 haloce_evolved,haloreach_mcc,scenario_wetness_bsp_data,,,,,,hard_blocked,group,haloce_evolved does not define this group
 haloce_evolved,haloreach_mcc,scenario_zone_sets_audibility,,,,,,hard_blocked,group,haloreach_mcc does not define this group
@@ -180,6 +185,9 @@ haloreach_mcc,haloce_evolved,render_method_template,,,,,,hard_blocked,group,halo
 haloreach_mcc,haloce_evolved,render_model,,,,,,hard_blocked,group,haloce_evolved does not define this group
 haloreach_mcc,haloce_evolved,render_water_ripple,,,,,,hard_blocked,group,haloce_evolved does not define this group
 haloreach_mcc,haloce_evolved,sandbox_text_value_pair_definition,,,,,,hard_blocked,group,haloce_evolved does not define this group
+haloreach_mcc,haloce_evolved,scenario,giant_pathfinding_data_block,bsp2d root,long block index,bsp2d root,long integer,hard_blocked,schema,long block index (4-byte BlockIndex) faces long integer (4-byte Integer)
+haloreach_mcc,haloce_evolved,scenario,scenario_players_block#78,insertion point index,short integer,insertion point index,short block index,hard_blocked,schema,short integer (2-byte Integer) faces short block index (2-byte BlockIndex)
+haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_pvs_block,structure bsp mask,long integer,structure bsp mask,long block flags,hard_blocked,schema,long integer (4-byte Integer) faces long block flags (4-byte Flags)
 haloreach_mcc,haloce_evolved,scenario_ai_zones_cache,,,,,,hard_blocked,group,haloreach_mcc does not define this group
 haloreach_mcc,haloce_evolved,scenario_cubemap_resource,,,,,,hard_blocked,group,haloce_evolved does not define this group
 haloreach_mcc,haloce_evolved,scenario_decals_resource,,,,,,hard_blocked,group,haloce_evolved does not define this group
@@ -191,6 +199,8 @@ haloreach_mcc,haloce_evolved,scenario_lightmap_bsp_data,,,,,,hard_blocked,group,
 haloreach_mcc,haloce_evolved,scenario_lights_resource,,,,,,hard_blocked,group,haloce_evolved does not define this group
 haloreach_mcc,haloce_evolved,scenario_pathfinding,,,,,,hard_blocked,group,haloreach_mcc does not define this group
 haloreach_mcc,haloce_evolved,scenario_sky_references_resource,,,,,,hard_blocked,group,haloce_evolved does not define this group
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,collision_kd_hierarchy_static_hash_table_headers_block,bsp mask,short integer,bsp mask,long block flags,hard_blocked,schema,short integer (2-byte Integer) faces long block flags (4-byte Flags)
+haloreach_mcc,haloce_evolved,scenario_structure_bsp,giant_pathfinding_data_block,bsp2d root,long block index,bsp2d root,long integer,hard_blocked,schema,long block index (4-byte BlockIndex) faces long integer (4-byte Integer)
 haloreach_mcc,haloce_evolved,scenario_structure_lighting_resource,,,,,,hard_blocked,group,haloce_evolved does not define this group
 haloreach_mcc,haloce_evolved,scenario_wetness_bsp_data,,,,,,hard_blocked,group,haloce_evolved does not define this group
 haloreach_mcc,haloce_evolved,scenario_zone_sets_audibility,,,,,,hard_blocked,group,haloreach_mcc does not define this group
@@ -244,13 +254,8 @@ haloce_evolved,haloreach_mcc,ai_globals,ai_globals_data_block_struct,resurrectio
 haloce_evolved,haloreach_mcc,big_battle_creature,character_physics_struct,clambering physics,struct,,,source_only,schema,
 haloce_evolved,haloreach_mcc,biped,biped_block_struct#0,moving turning speed,angle,,,source_only,schema,
 haloce_evolved,haloreach_mcc,biped,character_physics_struct,clambering physics,struct,,,source_only,schema,
-haloce_evolved,haloreach_mcc,biped,contact_point_block,marker name,string id,,,source_only,schema,
-haloce_evolved,haloreach_mcc,biped,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,biped,object_block_struct#2,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,biped,object_block_struct#2,object secondary flags,word flags,,,source_only,schema,
-haloce_evolved,haloreach_mcc,biped,unit_camera_struct,camera marker name,string id,,,source_only,schema,
-haloce_evolved,haloreach_mcc,biped,unit_seat_block,label,string id,,,source_only,schema,
-haloce_evolved,haloreach_mcc,biped,unit_seat_block,marker name,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,biped,unit_seat_block,seat dependencies,block,,,source_only,schema,
 haloce_evolved,haloreach_mcc,biped,unit_seat_block,seat dependency operator,char enum,,,source_only,schema,
 haloce_evolved,haloreach_mcc,biped,unit_seat_block,seat switch options,block,,,source_only,schema,
@@ -287,32 +292,24 @@ haloce_evolved,haloreach_mcc,character,character_swarm_block,avoidance range,rea
 haloce_evolved,haloreach_mcc,character,character_swarm_block,avoidance steering scalar,real fraction,,,source_only,schema,
 haloce_evolved,haloreach_mcc,character,character_vitality_block,stun threshold,real,,,source_only,schema,
 haloce_evolved,haloreach_mcc,character,character_vitality_block,stun time bounds,real bounds,,,source_only,schema,
-haloce_evolved,haloreach_mcc,crate,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,crate,object_block_struct#1,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,crate,object_block_struct#1,object secondary flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,creature,character_physics_struct,clambering physics,struct,,,source_only,schema,
-haloce_evolved,haloreach_mcc,creature,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,creature,object_block_struct#1,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,creature,object_block_struct#1,object secondary flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,damage_effect,damage_effect_block_struct#0,damage headshot multiplier (shielded),real,,,source_only,schema,
 haloce_evolved,haloreach_mcc,damage_effect,damage_effect_block_struct#0,damage headshot multiplier (unshielded),real,,,source_only,schema,
-haloce_evolved,haloreach_mcc,device,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,device,object_block_struct#1,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,device,object_block_struct#1,object secondary flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,device_control,device_struct_definition,device flags,long flags,,,source_only,schema,
-haloce_evolved,haloreach_mcc,device_control,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,device_control,object_block_struct#2,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,device_control,object_block_struct#2,object secondary flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,device_machine,device_struct_definition,device flags,long flags,,,source_only,schema,
-haloce_evolved,haloreach_mcc,device_machine,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,device_machine,object_block_struct#2,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,device_machine,object_block_struct#2,object secondary flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,device_terminal,device_struct_definition,device flags,long flags,,,source_only,schema,
-haloce_evolved,haloreach_mcc,device_terminal,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,device_terminal,object_block_struct#2,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,device_terminal,object_block_struct#2,object secondary flags,word flags,,,source_only,schema,
-haloce_evolved,haloreach_mcc,effect,effect_locations_block,marker name,string id,,,source_only,schema,
-haloce_evolved,haloreach_mcc,effect_scenery,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,effect_scenery,object_block_struct#1,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,effect_scenery,object_block_struct#1,object secondary flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,equipment,equipment_struct_definition#0,flashlight,block,,,source_only,schema,
@@ -325,13 +322,11 @@ haloce_evolved,haloreach_mcc,equipment,equipment_type_sprint_block,deactivated b
 haloce_evolved,haloreach_mcc,equipment,equipment_type_sprint_block,queued expiry time (airborne),real,,,source_only,schema,
 haloce_evolved,haloreach_mcc,equipment,equipment_type_sprint_block,queued expiry time (crouching),real,,,source_only,schema,
 haloce_evolved,haloreach_mcc,equipment,equipment_type_sprint_block,queued expiry time (movement stunned),real,,,source_only,schema,
-haloce_evolved,haloreach_mcc,equipment,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,equipment,item_struct_definition,faction,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,equipment,item_struct_definition,item detonation damage effect,tag reference,,,source_only,schema,
 haloce_evolved,haloreach_mcc,equipment,item_struct_definition,item flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,equipment,object_block_struct#2,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,equipment,object_block_struct#2,object secondary flags,word flags,,,source_only,schema,
-haloce_evolved,haloreach_mcc,equipment,unit_camera_struct,camera marker name,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,game_engine_settings_definition,game_engine_campaign_variant_block,ai traits,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,game_engine_settings_definition,game_engine_campaign_variant_block,encounter remix initial random seed,dword integer,,,source_only,schema,
 haloce_evolved,haloreach_mcc,game_engine_settings_definition,game_engine_campaign_variant_block,encounter remix team matching rule,char enum,,,source_only,schema,
@@ -341,12 +336,8 @@ haloce_evolved,haloreach_mcc,game_engine_settings_definition,game_engine_campaig
 haloce_evolved,haloreach_mcc,game_engine_settings_definition,game_engine_campaign_variant_block,player 2 traits,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,game_engine_settings_definition,game_engine_campaign_variant_block,player 3 traits,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,game_engine_settings_definition,game_engine_campaign_variant_block,player 4 traits,string id,,,source_only,schema,
-haloce_evolved,haloreach_mcc,giant,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,giant,object_block_struct#2,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,giant,object_block_struct#2,object secondary flags,word flags,,,source_only,schema,
-haloce_evolved,haloreach_mcc,giant,unit_camera_struct,camera marker name,string id,,,source_only,schema,
-haloce_evolved,haloreach_mcc,giant,unit_seat_block,label,string id,,,source_only,schema,
-haloce_evolved,haloreach_mcc,giant,unit_seat_block,marker name,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,giant,unit_seat_block,seat dependencies,block,,,source_only,schema,
 haloce_evolved,haloreach_mcc,giant,unit_seat_block,seat dependency operator,char enum,,,source_only,schema,
 haloce_evolved,haloreach_mcc,giant,unit_seat_block,seat switch options,block,,,source_only,schema,
@@ -409,7 +400,6 @@ haloce_evolved,haloreach_mcc,globals,player_information_block,maximum melee yaw 
 haloce_evolved,haloreach_mcc,globals,player_representation_block,faction,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,globals,player_representation_block,intrinsic primary equipment,tag reference,,,source_only,schema,
 haloce_evolved,haloreach_mcc,globals,player_representation_block,intrinsic secondary equipment,tag reference,,,source_only,schema,
-haloce_evolved,haloreach_mcc,item,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,item,item_struct_definition,faction,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,item,object_block_struct#1,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,item,object_block_struct#1,object secondary flags,word flags,,,source_only,schema,
@@ -421,9 +411,7 @@ haloce_evolved,haloreach_mcc,model_animation_graph,animation_ik_set_item,ik weig
 haloce_evolved,haloreach_mcc,model_animation_graph,new_animation_blend_screen_block_struct,secondary weight source object function,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,model_animation_graph,new_animation_blend_screen_block_struct,secondary weight source,short enum,,,source_only,schema,
 haloce_evolved,haloreach_mcc,model_animation_graph,shared_model_animation_block,authored frame rate,char enum,,,source_only,schema,
-haloce_evolved,haloreach_mcc,object,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,player_model_customization_globals,player_model_customization_globals_struct_definition,object customization selections,block,,,source_only,schema,
-haloce_evolved,haloreach_mcc,projectile,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,projectile,object_block_struct#1,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,projectile,object_block_struct#1,object secondary flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,rumble,rumble_definition_struct,primary trigger rumble,struct,,,source_only,schema,
@@ -432,7 +420,6 @@ haloce_evolved,haloreach_mcc,scenario,ai_spawn_conditions_struct,flags,byte flag
 haloce_evolved,haloreach_mcc,scenario,ai_spawn_conditions_struct,player count range,short integer bounds,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,cell_block_struct,grenade type name,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,cell_block_struct,swarm count,short integer,,,source_only,schema,
-haloce_evolved,haloreach_mcc,scenario,giant_pathfinding_data_block,bsp2d root,long integer,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,pf_jump_seam_block,flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,player_representation_block,faction,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,player_representation_block,intrinsic primary equipment,tag reference,,,source_only,schema,
@@ -452,7 +439,6 @@ haloce_evolved,haloreach_mcc,scenario,scenario_cutscene_title_struct,name2,strin
 haloce_evolved,haloreach_mcc,scenario,scenario_cutscene_title_struct,name3,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_cutscene_title_struct,transition type,short enum,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_players_block_struct#78,campaign player slot,char enum,,,source_only,schema,
-haloce_evolved,haloreach_mcc,scenario,scenario_players_block_struct#78,insertion point index,short block index,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_profiles_block,starting grenades,array,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_scenery_datum_struct_v4,pathfinding references,block,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_structure_bsp_reference_block,world bounds x,real bounds,,,source_only,schema,
@@ -460,7 +446,6 @@ haloce_evolved,haloreach_mcc,scenario,scenario_structure_bsp_reference_block,wor
 haloce_evolved,haloreach_mcc,scenario,scenario_structure_bsp_reference_block,world bounds z,real bounds,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_terminal_block,collectible data,struct,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_weapon_block,collectible data,struct,,,source_only,schema,
-haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_pvs_block,structure bsp mask,long block flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,spawn_points_block_struct,grenade type name,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,spawn_points_block_struct,swarm spawn volume,real vector 3d,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario,squads_block_struct,allowed placement flags,word flags,,,source_only,schema,
@@ -505,8 +490,6 @@ haloce_evolved,haloreach_mcc,scenario_sound_scenery_resource,scenario_structure_
 haloce_evolved,haloreach_mcc,scenario_sound_scenery_resource,scenario_structure_bsp_reference_block,world bounds y,real bounds,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario_sound_scenery_resource,scenario_structure_bsp_reference_block,world bounds z,real bounds,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,collision_kd_hierarchy_static_hash_table_headers_block,bsp index,char integer,,,source_only,schema,
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,collision_kd_hierarchy_static_hash_table_headers_block,bsp mask,long block flags,,,source_only,schema,
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,giant_pathfinding_data_block,bsp2d root,long integer,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,pf_jump_seam_block,flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,structure_bsp_cluster_block_struct,flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario_vehicles_resource,scenario_structure_bsp_reference_block,world bounds x,real bounds,,,source_only,schema,
@@ -516,7 +499,6 @@ haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_structure_bsp_re
 haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_structure_bsp_reference_block,world bounds y,real bounds,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_structure_bsp_reference_block,world bounds z,real bounds,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_weapon_block,collectible data,struct,,,source_only,schema,
-haloce_evolved,haloreach_mcc,scenery,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenery,object_block_struct#1,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,scenery,object_block_struct#1,object secondary flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,simulated_input,simulated_input_stick_struct,amplitude function,struct,,,source_only,schema,
@@ -525,19 +507,14 @@ haloce_evolved,haloreach_mcc,simulated_input,simulated_input_stick_struct,desire
 haloce_evolved,haloreach_mcc,simulated_input,simulated_input_stick_struct,flags,byte flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,simulated_input,simulated_input_stick_struct,inverse amplitude function,struct,,,source_only,schema,
 haloce_evolved,haloreach_mcc,simulated_input,simulated_input_stick_struct,max accumulated value,real,,,source_only,schema,
-haloce_evolved,haloreach_mcc,sound_scenery,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,sound_scenery,object_block_struct#1,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,sound_scenery,object_block_struct#1,object secondary flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,squad_template,ai_spawn_conditions_struct,flags,byte flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,squad_template,ai_spawn_conditions_struct,player count range,short integer bounds,,,source_only,schema,
 haloce_evolved,haloreach_mcc,squad_template,cell_template_block_struct,grenade type name,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,squad_template,cell_template_block_struct,swarm count,short integer,,,source_only,schema,
-haloce_evolved,haloreach_mcc,unit,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,unit,object_block_struct#1,object flags,long flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,unit,object_block_struct#1,object secondary flags,word flags,,,source_only,schema,
-haloce_evolved,haloreach_mcc,unit,unit_camera_struct,camera marker name,string id,,,source_only,schema,
-haloce_evolved,haloreach_mcc,unit,unit_seat_block,label,string id,,,source_only,schema,
-haloce_evolved,haloreach_mcc,unit,unit_seat_block,marker name,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,unit,unit_seat_block,seat dependencies,block,,,source_only,schema,
 haloce_evolved,haloreach_mcc,unit,unit_seat_block,seat dependency operator,char enum,,,source_only,schema,
 haloce_evolved,haloreach_mcc,unit,unit_seat_block,seat switch options,block,,,source_only,schema,
@@ -545,7 +522,6 @@ haloce_evolved,haloreach_mcc,unit,unit_struct_definition,additional nodes,struct
 haloce_evolved,haloreach_mcc,unit,unit_struct_definition,grenade type name,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,unit,unit_struct_definition,stun sprinting penalty,real,,,source_only,schema,
 haloce_evolved,haloreach_mcc,unit,unit_struct_definition,unit label,string id,,,source_only,schema,
-haloce_evolved,haloreach_mcc,vehicle,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,havok_vehicle_physics_struct,pitch damping,real,,,source_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,havok_vehicle_physics_struct,roll damping,real,,,source_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,havok_vehicle_physics_struct,yaw damping,real,,,source_only,schema,
@@ -555,9 +531,6 @@ haloce_evolved,haloreach_mcc,vehicle,object_block_struct#2,object flags,long fla
 haloce_evolved,haloreach_mcc,vehicle,object_block_struct#2,object secondary flags,word flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,revenant_block,steering control,struct,,,source_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,space_fighter_block,camera aiming type,char enum,,,source_only,schema,
-haloce_evolved,haloreach_mcc,vehicle,unit_camera_struct,camera marker name,string id,,,source_only,schema,
-haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,label,string id,,,source_only,schema,
-haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,marker name,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,seat dependencies,block,,,source_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,seat dependency operator,char enum,,,source_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,seat switch options,block,,,source_only,schema,
@@ -583,7 +556,6 @@ haloce_evolved,haloreach_mcc,vehicle,vehicle_steering_control_struct,steering ra
 haloce_evolved,haloreach_mcc,vehicle,vehicle_steering_control_struct,vehicle approx velocity max,real,,,source_only,schema,
 haloce_evolved,haloreach_mcc,wave_template,ai_spawn_conditions_struct,flags,byte flags,,,source_only,schema,
 haloce_evolved,haloreach_mcc,wave_template,ai_spawn_conditions_struct,player count range,short integer bounds,,,source_only,schema,
-haloce_evolved,haloreach_mcc,weapon,global_object_attachment_block,marker,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,weapon,item_struct_definition,faction,string id,,,source_only,schema,
 haloce_evolved,haloreach_mcc,weapon,item_struct_definition,item detonation damage effect,tag reference,,,source_only,schema,
 haloce_evolved,haloreach_mcc,weapon,item_struct_definition,item flags,long flags,,,source_only,schema,
@@ -605,8 +577,6 @@ haloreach_mcc,haloce_evolved,big_battle_creature,big_battle_creature_block_struc
 haloreach_mcc,haloce_evolved,big_battle_creature,big_battle_creature_block_struct,imposter model,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,biped,biped_group#0,flags,long flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,biped,biped_group#0,reanimation\morph muffins,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,biped,contact_point_block,marker name,old string id,,,source_only,schema,
-haloreach_mcc,haloce_evolved,biped,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,biped,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,biped,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,biped,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -619,11 +589,8 @@ haloreach_mcc,haloce_evolved,biped,object_struct_definition#2,flags,long flags,,
 haloreach_mcc,haloce_evolved,biped,object_struct_definition#2,generic name list,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,biped,object_struct_definition#2,secondary flags,word flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,biped,object_struct_definition#2,widgets,block,,,source_only,schema,
-haloreach_mcc,haloce_evolved,biped,unit_camera_struct,camera marker name,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,biped,unit_camera_track_block,screen effect,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,biped,unit_screen_effect_block,screen effect,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,biped,unit_seat_block,label,old string id,,,source_only,schema,
-haloreach_mcc,haloce_evolved,biped,unit_seat_block,marker name,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,biped,unit_struct_definition,assasination start damage response,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,biped,unit_struct_definition,flags,long flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,biped,unit_struct_definition,more damn nodes,struct,,,source_only,schema,
@@ -665,7 +632,6 @@ haloreach_mcc,haloce_evolved,cinematic,cinematic_block_struct,scenario and zone 
 haloreach_mcc,haloce_evolved,cinematic_scene,cinematic_extra_camera_frame_block,flags,long flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,cinematic_scene,cinematic_shot_block,lighting,block,,,source_only,schema,
 haloreach_mcc,haloce_evolved,cinematic_scene,cinematic_shot_screen_effect_block,screen effect,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,crate,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,crate,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,crate,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,crate,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -682,7 +648,6 @@ haloreach_mcc,haloce_evolved,creature,creature_struct_definition#0,big battle we
 haloreach_mcc,haloce_evolved,creature,creature_struct_definition#0,big battle weapon emitter,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,creature,creature_struct_definition#0,big battle weapon offset 2,real point 3d,,,source_only,schema,
 haloreach_mcc,haloce_evolved,creature,creature_struct_definition#0,big battle weapon offset,real point 3d,,,source_only,schema,
-haloreach_mcc,haloce_evolved,creature,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,creature,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,creature,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,creature,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -699,7 +664,6 @@ haloreach_mcc,haloce_evolved,damage_effect,damage_effect_group#0,rider direct da
 haloreach_mcc,haloce_evolved,damage_effect,damage_effect_group#0,rider maximum transfer damage scale,real,,,source_only,schema,
 haloreach_mcc,haloce_evolved,damage_effect,damage_effect_group#0,rider minimum transfer damage scale,real,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device,device_struct_definition,lightmap flags,word flags,,,source_only,schema,
-haloreach_mcc,haloce_evolved,device,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -714,7 +678,6 @@ haloreach_mcc,haloce_evolved,device,object_struct_definition#1,secondary flags,w
 haloreach_mcc,haloce_evolved,device,object_struct_definition#1,widgets,block,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_control,device_struct_definition,flags,long flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_control,device_struct_definition,lightmap flags,word flags,,,source_only,schema,
-haloreach_mcc,haloce_evolved,device_control,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_control,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_control,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_control,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -730,7 +693,6 @@ haloreach_mcc,haloce_evolved,device_control,object_struct_definition#2,widgets,b
 haloreach_mcc,haloce_evolved,device_machine,device_machine_struct_definition,collision response,short enum,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_machine,device_struct_definition,flags,long flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_machine,device_struct_definition,lightmap flags,word flags,,,source_only,schema,
-haloreach_mcc,haloce_evolved,device_machine,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_machine,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_machine,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_machine,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -746,7 +708,6 @@ haloreach_mcc,haloce_evolved,device_machine,object_struct_definition#2,widgets,b
 haloreach_mcc,haloce_evolved,device_terminal,device_struct_definition,flags,long flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_terminal,device_struct_definition,lightmap flags,word flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_terminal,device_terminal_struct_definition,bitmap,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,device_terminal,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_terminal,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_terminal,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,device_terminal,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -761,9 +722,7 @@ haloreach_mcc,haloce_evolved,device_terminal,object_struct_definition#2,secondar
 haloreach_mcc,haloce_evolved,device_terminal,object_struct_definition#2,widgets,block,,,source_only,schema,
 haloreach_mcc,haloce_evolved,effect,effect_block_struct,runtime lightprobe_death_delay,real,,,source_only,schema,
 haloreach_mcc,haloce_evolved,effect,effect_event_block,particle systems,block,,,source_only,schema,
-haloreach_mcc,haloce_evolved,effect,effect_locations_block,marker name,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,effect_globals,effect_globals_struct_definition,grunt birthday effect,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,effect_scenery,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,effect_scenery,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,effect_scenery,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,effect_scenery,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -776,7 +735,6 @@ haloreach_mcc,haloce_evolved,effect_scenery,object_struct_definition#1,flags,lon
 haloreach_mcc,haloce_evolved,effect_scenery,object_struct_definition#1,generic name list,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,effect_scenery,object_struct_definition#1,secondary flags,word flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,effect_scenery,object_struct_definition#1,widgets,block,,,source_only,schema,
-haloreach_mcc,haloce_evolved,equipment,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,equipment,item_struct_definition,detonation damage effect,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,equipment,item_struct_definition,flags,long flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,equipment,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
@@ -791,9 +749,7 @@ haloreach_mcc,haloce_evolved,equipment,object_struct_definition#2,flags,long fla
 haloreach_mcc,haloce_evolved,equipment,object_struct_definition#2,generic name list,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,equipment,object_struct_definition#2,secondary flags,word flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,equipment,object_struct_definition#2,widgets,block,,,source_only,schema,
-haloreach_mcc,haloce_evolved,equipment,unit_camera_struct,camera marker name,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,equipment,unit_camera_track_block,screen effect,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,giant,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,giant,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,giant,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,giant,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -806,11 +762,8 @@ haloreach_mcc,haloce_evolved,giant,object_struct_definition#2,flags,long flags,,
 haloreach_mcc,haloce_evolved,giant,object_struct_definition#2,generic name list,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,giant,object_struct_definition#2,secondary flags,word flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,giant,object_struct_definition#2,widgets,block,,,source_only,schema,
-haloreach_mcc,haloce_evolved,giant,unit_camera_struct,camera marker name,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,giant,unit_camera_track_block,screen effect,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,giant,unit_screen_effect_block,screen effect,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,giant,unit_seat_block,label,old string id,,,source_only,schema,
-haloreach_mcc,haloce_evolved,giant,unit_seat_block,marker name,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,giant,unit_struct_definition,assasination start damage response,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,giant,unit_struct_definition,flags,long flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,giant,unit_struct_definition,more damn nodes,struct,,,source_only,schema,
@@ -855,7 +808,6 @@ haloreach_mcc,haloce_evolved,globals,player_control_block,pegged zoom supression
 haloreach_mcc,haloce_evolved,globals,player_information_block,night vision off,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,globals,player_information_block,night vision on,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,globals,sound_globals_block,sound mix mastering,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,item,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,item,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,item,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,item,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -900,7 +852,6 @@ haloreach_mcc,haloce_evolved,multiplayer_globals,multiplayer_runtime_block,hill 
 haloreach_mcc,haloce_evolved,multiplayer_globals,multiplayer_runtime_block,maximum frag count,long integer,,,source_only,schema,
 haloreach_mcc,haloce_evolved,multiplayer_globals,multiplayer_runtime_block,maximum plasma count,long integer,,,source_only,schema,
 haloreach_mcc,haloce_evolved,multiplayer_globals,multiplayer_universal_block,sandbox object properties values,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,object,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,object,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,object,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,object,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -913,7 +864,6 @@ haloreach_mcc,haloce_evolved,object,object_struct_definition#0,generic name list
 haloreach_mcc,haloce_evolved,object,object_struct_definition#0,widgets,block,,,source_only,schema,
 haloreach_mcc,haloce_evolved,player_model_customization_globals,player_model_customization_globals_struct_definition,elite render model,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,player_model_customization_globals,player_model_customization_globals_struct_definition,spartan render model,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,projectile,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,projectile,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,projectile,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,projectile,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -980,7 +930,6 @@ haloreach_mcc,haloce_evolved,render_method,render_method_postprocess_block,textu
 haloreach_mcc,haloce_evolved,render_method,render_method_struct_definition,definition,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,render_method,render_method_struct_definition,parameters,block,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,editor_comment_block,type,long enum,,,source_only,schema,
-haloreach_mcc,haloce_evolved,scenario,giant_pathfinding_data_block,bsp2d root,long block index,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,patrol_point_block,activity variant,short integer,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,patrol_point_block,activity,short enum,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_acoustics_ambience_definition,cutoff distance,real,,,source_only,schema,
@@ -999,7 +948,6 @@ haloreach_mcc,haloce_evolved,scenario,scenario_cluster_data_block,weather proper
 haloreach_mcc,haloce_evolved,scenario,scenario_control_struct,DON'T TOUCH THIS,short integer,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_designer_zone_block,budget_reference,block,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_object_datum_struct,transform flags,word flags,,,source_only,schema,
-haloreach_mcc,haloce_evolved,scenario,scenario_players_block#78,insertion point index,short integer,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_scenery_datum_struct_v4,Lightmapping policy,short enum,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_scenery_datum_struct_v4,ai spawning squad,short block index,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_scenery_datum_struct_v4,havok mopp index,short integer,,,source_only,schema,
@@ -1063,7 +1011,6 @@ haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_block,planar fog visibil
 haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_bsp_pvs_block,attached sky indices,block,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_bsp_pvs_block,mutiple skies visible bitvector,block,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_bsp_pvs_block,visible sky indices,block,,,source_only,schema,
-haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_pvs_block,structure bsp mask,long integer,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,sound_distance_parameters_struct,attack distance,real,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,sound_distance_parameters_struct,don't obstruct distance,real,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario,sound_distance_parameters_struct,don't play distance,real,,,source_only,schema,
@@ -1224,8 +1171,6 @@ haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,sound_distance_para
 haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,sound_distance_parameters_struct,sustain end distance,real,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,sound_scenery_datum_struct,override outer cone gain,real,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,collision_kd_hierarchy_static_hash_table_headers_block,bsp index,short integer,,,source_only,schema,
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,collision_kd_hierarchy_static_hash_table_headers_block,bsp mask,short integer,,,source_only,schema,
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,giant_pathfinding_data_block,bsp2d root,long block index,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,global_geometry_material_block,imported material index,long integer,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,global_geometry_material_block,lightmap additive transparency color,long integer,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,global_geometry_material_block,lightmap analytical light absorb,real,,,source_only,schema,
@@ -1323,7 +1268,6 @@ haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_structure_bsp_re
 haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_structure_bsp_reference_block,size class,long enum,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_structure_bsp_reference_block,structure vertex sink,real,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_structure_bsp_reference_block,wind,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,scenery,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenery,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenery,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,scenery,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -1407,7 +1351,6 @@ haloreach_mcc,haloce_evolved,sound_mix,sound_mix_block_struct,first person middl
 haloreach_mcc,haloce_evolved,sound_mix,sound_mix_block_struct,first person right side mix,struct,,,source_only,schema,
 haloreach_mcc,haloce_evolved,sound_mix,sound_mix_block_struct,first person surround mix,struct,,,source_only,schema,
 haloreach_mcc,haloce_evolved,sound_mix,sound_mix_block_struct,global mix,struct,,,source_only,schema,
-haloreach_mcc,haloce_evolved,sound_scenery,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,sound_scenery,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,sound_scenery,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,sound_scenery,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -1429,7 +1372,6 @@ haloreach_mcc,haloce_evolved,structure_design,structure_design_block_struct,rend
 haloreach_mcc,haloce_evolved,structure_design,structure_water_instances_block,fog color,real argb color,,,source_only,schema,
 haloreach_mcc,haloce_evolved,structure_design,structure_water_instances_block,fog murkiness,real,,,source_only,schema,
 haloreach_mcc,haloce_evolved,style,style_struct_definition,Combat status decay options,short enum,,,source_only,schema,
-haloreach_mcc,haloce_evolved,unit,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,unit,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,unit,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,unit,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -1442,11 +1384,8 @@ haloreach_mcc,haloce_evolved,unit,object_struct_definition#1,flags,long flags,,,
 haloreach_mcc,haloce_evolved,unit,object_struct_definition#1,generic name list,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,unit,object_struct_definition#1,secondary flags,word flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,unit,object_struct_definition#1,widgets,block,,,source_only,schema,
-haloreach_mcc,haloce_evolved,unit,unit_camera_struct,camera marker name,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,unit,unit_camera_track_block,screen effect,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,unit,unit_screen_effect_block,screen effect,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,unit,unit_seat_block,label,old string id,,,source_only,schema,
-haloreach_mcc,haloce_evolved,unit,unit_seat_block,marker name,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,unit,unit_struct_definition,more damn nodes,struct,,,source_only,schema,
 haloreach_mcc,haloce_evolved,user_interface_globals_definition,user_interface_globals_definition_struct_definition,active roster settings,block,,,source_only,schema,
 haloreach_mcc,haloce_evolved,user_interface_globals_definition,user_interface_globals_definition_struct_definition,campaign state screen scripts,block,,,source_only,schema,
@@ -1475,7 +1414,6 @@ haloreach_mcc,haloce_evolved,user_interface_shared_globals_definition,user_inter
 haloreach_mcc,haloce_evolved,user_interface_shared_globals_definition,user_interface_shared_globals_definition_struct_definition,shadow color,real argb color,,,source_only,schema,
 haloreach_mcc,haloce_evolved,user_interface_shared_globals_definition,user_interface_shared_globals_definition_struct_definition,text color,real argb color,,,source_only,schema,
 haloreach_mcc,haloce_evolved,user_interface_shared_globals_definition,user_interface_shared_globals_definition_struct_definition,vertical blur factor,real,,,source_only,schema,
-haloreach_mcc,haloce_evolved,vehicle,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,multiplayer_object_block,boundary standard shader,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,multiplayer_object_block,box opaque shader,tag reference,,,source_only,schema,
@@ -1489,11 +1427,8 @@ haloreach_mcc,haloce_evolved,vehicle,object_struct_definition#2,generic name lis
 haloreach_mcc,haloce_evolved,vehicle,object_struct_definition#2,secondary flags,word flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,object_struct_definition#2,widgets,block,,,source_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,revenant_block,steering animation,struct,,,source_only,schema,
-haloreach_mcc,haloce_evolved,vehicle,unit_camera_struct,camera marker name,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,unit_camera_track_block,screen effect,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,unit_screen_effect_block,screen effect,tag reference,,,source_only,schema,
-haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,label,old string id,,,source_only,schema,
-haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,marker name,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,unit_struct_definition,assasination start damage response,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,unit_struct_definition,flags,long flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,unit_struct_definition,more damn nodes,struct,,,source_only,schema,
@@ -1506,7 +1441,6 @@ haloreach_mcc,haloce_evolved,weapon,aim_assist_struct#21,magnetism angle,angle,,
 haloreach_mcc,haloce_evolved,weapon,aim_assist_struct#21,magnetism falloff range,real,,,source_only,schema,
 haloreach_mcc,haloce_evolved,weapon,aim_assist_struct#21,magnetism near falloff range,real,,,source_only,schema,
 haloreach_mcc,haloce_evolved,weapon,aim_assist_struct#21,magnetism range,real,,,source_only,schema,
-haloreach_mcc,haloce_evolved,weapon,global_object_attachment_block,marker,old string id,,,source_only,schema,
 haloreach_mcc,haloce_evolved,weapon,item_struct_definition,detonation damage effect,tag reference,,,source_only,schema,
 haloreach_mcc,haloce_evolved,weapon,item_struct_definition,flags,long flags,,,source_only,schema,
 haloreach_mcc,haloce_evolved,weapon,multiplayer_object_block,boundary opaque shader,tag reference,,,source_only,schema,
@@ -1712,7 +1646,12 @@ haloreach_mcc,haloce_evolved,vehicle,flight_surface_struct,pivot axis,char enum,
 haloreach_mcc,haloce_evolved,vehicle,flight_surface_struct,rotation axis,char enum,rotation axis,char enum,option_loss,schema,no counterpart for: foward
 haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,flags,long flags,flags,long flags,option_loss,schema,no counterpart for: not valid without driver
 haloreach_mcc,haloce_evolved,wave_template,ai_spawn_conditions_struct,difficulty flags,word flags,difficulty flags,byte flags,option_loss,schema,re-encoded from 2 to 1 bytes
+haloce_evolved,haloreach_mcc,biped,contact_point_block,marker name,string id,marker name,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,biped,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,biped,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,biped,unit_seat_block,flags,long flags,flags,long flags,type_changed_safe,schema,31 option(s) move ordinal
+haloce_evolved,haloreach_mcc,biped,unit_seat_block,label,string id,label,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,biped,unit_seat_block,marker name,string id,marker name,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_frame,byte integer,allied_ft_leader_frame,char integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_sequence,byte integer,allied_ft_leader_sequence,char integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,chud_globals_definition,chud_globals_definition_struct_definition,allied_ft_leader_should_orient,byte integer,allied_ft_leader_should_orient,char integer,type_changed_safe,schema,SameWidthInteger
@@ -1750,14 +1689,29 @@ haloce_evolved,haloreach_mcc,collision_model,surfaces_block_struct,best plane ca
 haloce_evolved,haloreach_mcc,collision_model,surfaces_block_struct,first edge,word integer,first edge,short integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,collision_model,surfaces_block_struct,plane index,word integer,plane index,short integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,collision_model,vertices_block,first edge,word integer,first edge,short integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,crate,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,creature,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,device,device_struct_definition,device flags,long flags,flags,long flags,type_changed_safe,schema,2 option(s) move ordinal
+haloce_evolved,haloreach_mcc,device,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,device_control,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,device_machine,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,device_terminal,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,effect,effect_block_struct,fixed random seed,dword integer,fixed random seed,long integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,effect,effect_locations_block,marker name,string id,marker name,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,effect_globals,effect_component_holdback_block,How many available at this priority,dword integer,How many available at this priority,long integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,effect_globals,effect_component_holdback_block,absolute count,dword integer,absolute count,long integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,effect_globals,effect_component_holdbacks_block,overall budget,dword integer,overall budget,long integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,effect_scenery,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,equipment,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,equipment,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,game_engine_settings_definition,game_engine_team_options_team_block,number of fireteams,byte integer,number of fireteams,char integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,game_medal_globals,game_medal_block_struct,sequence index,byte integer,sequence index,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,giant,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,giant,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,giant,unit_seat_block,flags,long flags,flags,long flags,type_changed_safe,schema,31 option(s) move ordinal
+haloce_evolved,haloreach_mcc,giant,unit_seat_block,label,string id,label,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,giant,unit_seat_block,marker name,string id,marker name,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,item,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,model,global_damage_section_block,flags,long flags,flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
 haloce_evolved,haloreach_mcc,model,model_variant_region_block,runtime flags,byte integer,runtime flags,char integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,model_animation_graph,animation_ik_chain_events_struct,chain index,byte integer,chain index,char integer,type_changed_safe,schema,SameWidthInteger
@@ -1773,6 +1727,8 @@ haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,
 haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,vertex1,byte integer,vertex1,char integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,vertex2,byte integer,vertex2,char integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,model_animation_graph,triangulation_triangle_block,vertex3,byte integer,vertex3,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,object,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,projectile,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,render_method,constant_buffer_indices_block,pixel,word integer,pixel,short integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,render_method,constant_buffer_indices_block,vertex,word integer,vertex,short integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,render_method,render_method_locked_parameter_block,animated parameter flags,dword integer,animated parameter flags,long integer,type_changed_safe,schema,SameWidthInteger
@@ -1870,6 +1826,7 @@ haloce_evolved,haloreach_mcc,scenario_vehicles_resource,scenario_object_node_ori
 haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_object_datum_struct,placement flags,long flags,placement flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
 haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_object_node_orientations_bit_vector_block,data,byte integer,data,char integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_weapon_datum_struct,flags,long flags,flags,long flags,type_changed_safe,schema,2 option(s) move ordinal
+haloce_evolved,haloreach_mcc,scenery,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,shader,constant_buffer_indices_block,pixel,word integer,pixel,short integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,shader,constant_buffer_indices_block,vertex,word integer,vertex,short integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,shader,render_method_locked_parameter_block,animated parameter flags,dword integer,animated parameter flags,long integer,type_changed_safe,schema,SameWidthInteger
@@ -1892,16 +1849,31 @@ haloce_evolved,haloreach_mcc,shader_terrain,render_method_routing_info_block,typ
 haloce_evolved,haloreach_mcc,shader_terrain,tag_block_index_struct,block index data,word integer,block index data,short integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,sound_classes,sound_class_block_struct,flags,byte flags,flags,word flags,type_changed_safe,schema,2 option(s) move ordinal
 haloce_evolved,haloreach_mcc,sound_classes,sound_class_block_struct,internal flags,byte flags,internal flags,word flags,type_changed_safe,schema,3 option(s) move ordinal
+haloce_evolved,haloreach_mcc,sound_scenery,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,squad_template,ai_spawn_conditions_struct,difficulty flags,byte flags,difficulty flags,word flags,type_changed_safe,schema,re-encoded from 1 to 2 bytes
 haloce_evolved,haloreach_mcc,structure_design,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,SameWidthInteger
 haloce_evolved,haloreach_mcc,structure_seams,mopp_code_data_definition_block,mopp data,byte integer,mopp data,char integer,type_changed_safe,schema,SameWidthInteger
+haloce_evolved,haloreach_mcc,unit,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,unit,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,unit,unit_seat_block,flags,long flags,flags,long flags,type_changed_safe,schema,31 option(s) move ordinal
+haloce_evolved,haloreach_mcc,unit,unit_seat_block,label,string id,label,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,unit,unit_seat_block,marker name,string id,marker name,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,vehicle,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,vehicle,unit_camera_struct,camera marker name,string id,camera marker name,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,flags,long flags,flags,long flags,type_changed_safe,schema,31 option(s) move ordinal
+haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,label,string id,label,old string id,type_changed_safe,schema,SameStringId
+haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,marker name,string id,marker name,old string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,wave_template,ai_spawn_conditions_struct,difficulty flags,byte flags,difficulty flags,word flags,type_changed_safe,schema,re-encoded from 1 to 2 bytes
+haloce_evolved,haloreach_mcc,weapon,global_object_attachment_block,marker,string id,marker,old string id,type_changed_safe,schema,SameStringId
 haloreach_mcc,haloce_evolved,ai_dialogue_globals,vocalization_patterns_block,cause actor type,short enum,cause actor type,short enum,type_changed_safe,schema,17 option(s) move ordinal
 haloreach_mcc,haloce_evolved,ai_dialogue_globals,vocalization_patterns_block,subject actor type,short enum,subject actor type,short enum,type_changed_safe,schema,17 option(s) move ordinal
 haloreach_mcc,haloce_evolved,big_battle_creature,character_physics_struct,flags,long flags,flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
 haloreach_mcc,haloce_evolved,biped,character_physics_struct,flags,long flags,flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
+haloreach_mcc,haloce_evolved,biped,contact_point_block,marker name,old string id,marker name,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,biped,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,biped,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,biped,unit_seat_block,label,old string id,label,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,biped,unit_seat_block,marker name,old string id,marker name,string id,type_changed_safe,schema,SameStringId
 haloreach_mcc,haloce_evolved,character,character_general_block,type,short enum,type,short enum,type_changed_safe,schema,17 option(s) move ordinal
 haloreach_mcc,haloce_evolved,chud_definition,chud_widget_base_struct,scripting class,char enum,scripting class,char enum,type_changed_safe,schema,9 option(s) move ordinal
 haloreach_mcc,haloce_evolved,chud_definition,chud_widget_update_cache_block,scripting class,char enum,scripting class,char enum,type_changed_safe,schema,9 option(s) move ordinal
@@ -1943,14 +1915,29 @@ haloreach_mcc,haloce_evolved,collision_model,surfaces_block_struct,first edge,sh
 haloreach_mcc,haloce_evolved,collision_model,surfaces_block_struct,flags,byte flags,flags,word flags,type_changed_safe,schema,re-encoded from 1 to 2 bytes
 haloreach_mcc,haloce_evolved,collision_model,surfaces_block_struct,plane index,short integer,plane index,word integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,collision_model,vertices_block,first edge,short integer,first edge,word integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,crate,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
 haloreach_mcc,haloce_evolved,creature,character_physics_struct,flags,long flags,flags,long flags,type_changed_safe,schema,9 option(s) move ordinal
+haloreach_mcc,haloce_evolved,creature,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,device,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,device_control,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,device_machine,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,device_terminal,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
 haloreach_mcc,haloce_evolved,effect,effect_block_struct,fixed random seed,long integer,fixed random seed,dword integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,effect,effect_locations_block,marker name,old string id,marker name,string id,type_changed_safe,schema,SameStringId
 haloreach_mcc,haloce_evolved,effect_globals,effect_component_holdback_block,How many available at this priority,long integer,How many available at this priority,dword integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,effect_globals,effect_component_holdback_block,absolute count,long integer,absolute count,dword integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,effect_globals,effect_component_holdbacks_block,overall budget,long integer,overall budget,dword integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,effect_scenery,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
 haloreach_mcc,haloce_evolved,equipment,equipment_group#0,flags,long flags,flags,long flags,type_changed_safe,schema,24 option(s) move ordinal
+haloreach_mcc,haloce_evolved,equipment,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,equipment,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,SameStringId
 haloreach_mcc,haloce_evolved,game_engine_settings_definition,game_engine_team_options_team_block,number of fireteams,char integer,number of fireteams,byte integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,game_medal_globals,game_medal_block_struct,sequence index,char integer,sequence index,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,giant,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,giant,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,giant,unit_seat_block,label,old string id,label,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,giant,unit_seat_block,marker name,old string id,marker name,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,item,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
 haloreach_mcc,haloce_evolved,model,model_variant_region_block,runtime flags,char integer,runtime flags,byte integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_chain_events_struct,chain index,char integer,chain index,byte integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_chain_events_struct,effector transform data index,char integer,effector transform data index,byte integer,type_changed_safe,schema,SameWidthInteger
@@ -1967,6 +1954,8 @@ haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,
 haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,vertex1,char integer,vertex1,byte integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,vertex2,char integer,vertex2,byte integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,model_animation_graph,triangulation_triangle_block,vertex3,char integer,vertex3,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,object,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,projectile,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
 haloreach_mcc,haloce_evolved,render_method,constant_buffer_indices_block,pixel,short integer,pixel,word integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,render_method,constant_buffer_indices_block,vertex,short integer,vertex,word integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,render_method,render_method_locked_parameter_block,animated parameter flags,long integer,animated parameter flags,dword integer,type_changed_safe,schema,SameWidthInteger
@@ -2069,6 +2058,7 @@ haloreach_mcc,haloce_evolved,scenario_vehicles_resource,scenario_object_node_ori
 haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_object_datum_struct,can attach to bsp flags,word block flags,can attach to bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_object_datum_struct,manual bsp flags,word block flags,manual bsp flags,long block flags,type_changed_safe,schema,re-encoded from 2 to 4 bytes
 haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_object_node_orientations_bit_vector_block,data,char integer,data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,scenery,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
 haloreach_mcc,haloce_evolved,shader,constant_buffer_indices_block,pixel,short integer,pixel,word integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,shader,constant_buffer_indices_block,vertex,short integer,vertex,word integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,shader,render_method_locked_parameter_block,animated parameter flags,long integer,animated parameter flags,dword integer,type_changed_safe,schema,SameWidthInteger
@@ -2089,10 +2079,21 @@ haloreach_mcc,haloce_evolved,shader_terrain,render_method_routing_info_block,des
 haloreach_mcc,haloce_evolved,shader_terrain,render_method_routing_info_block,source index,char integer,source index,byte integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,shader_terrain,render_method_routing_info_block,type specific,char integer,type specific,byte integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,shader_terrain,tag_block_index_struct,block index data,short integer,block index data,word integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,sound_scenery,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
 haloreach_mcc,haloce_evolved,structure_design,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,SameWidthInteger
 haloreach_mcc,haloce_evolved,structure_seams,mopp_code_data_definition_block,mopp data,char integer,mopp data,byte integer,type_changed_safe,schema,SameWidthInteger
+haloreach_mcc,haloce_evolved,unit,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,unit,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,unit,unit_seat_block,label,old string id,label,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,unit,unit_seat_block,marker name,old string id,marker name,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,vehicle,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,vehicle,unit_camera_struct,camera marker name,old string id,camera marker name,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,label,old string id,label,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,marker name,old string id,marker name,string id,type_changed_safe,schema,SameStringId
+haloreach_mcc,haloce_evolved,weapon,global_object_attachment_block,marker,old string id,marker,string id,type_changed_safe,schema,SameStringId
 haloce_evolved,haloreach_mcc,character,character_charge_block,berserk cooldown,real,Beserk cooldown,real,renamed_provable,schema_alias,was `Beserk cooldown`
 haloce_evolved,haloreach_mcc,character,character_charge_block,melee leap delay timer,real,melee delay timer,real,renamed_provable,schema_alias,was `melee delay timer`
+haloce_evolved,haloreach_mcc,equipment,equipment_struct_definition#0,motion tracker noise,block,moition tracker noise,block,renamed_provable,schema_alias,was `moition tracker noise`
 haloce_evolved,haloreach_mcc,equipment,equipment_type_ammo_pack_block,extra grenades (first slot),long integer,extra frags,long integer,renamed_provable,schema_alias,was `extra frags`
 haloce_evolved,haloreach_mcc,equipment,equipment_type_ammo_pack_block,extra grenades (second slot),long integer,extra plasma,long integer,renamed_provable,schema_alias,was `extra plasma`
 haloce_evolved,haloreach_mcc,item,item_struct_definition,item detonation damage effect,tag reference,detonation damage effect,tag reference,renamed_provable,schema_alias,was `detonation damage effect`
@@ -2110,6 +2111,7 @@ haloce_evolved,haloreach_mcc,scenario_ai_resource,tasks_block_struct,activation 
 haloce_evolved,haloreach_mcc,squad_template,ai_spawn_conditions_struct,survival round range,short integer bounds,round range,short integer bounds,renamed_provable,schema_alias,was `round range`
 haloce_evolved,haloreach_mcc,squad_template,ai_spawn_conditions_struct,survival set range,short integer bounds,set range,short integer bounds,renamed_provable,schema_alias,was `set range`
 haloce_evolved,haloreach_mcc,unit,unit_struct_definition,assassination start damage response,tag reference,assasination start damage response,tag reference,renamed_provable,schema_alias,was `assasination start damage response`
+haloce_evolved,haloreach_mcc,unit,unit_struct_definition,boarding melee,struct,your momma,struct,renamed_provable,schema_alias,was `your momma`
 haloce_evolved,haloreach_mcc,vehicle,chopper_block,wheel circumference,real,wheel circumferance,real,renamed_provable,schema_alias,was `wheel circumferance`
 haloce_evolved,haloreach_mcc,vehicle,revenant_block,drag coefficient,real,drag coeficient,real,renamed_provable,schema_alias,was `drag coeficient`
 haloce_evolved,haloreach_mcc,vehicle,vtol_speed_interpolated_block,drag coefficient,real,drag coeficient,real,renamed_provable,schema_alias,was `drag coeficient`
@@ -2117,6 +2119,7 @@ haloce_evolved,haloreach_mcc,wave_template,ai_spawn_conditions_struct,survival r
 haloce_evolved,haloreach_mcc,wave_template,ai_spawn_conditions_struct,survival set range,short integer bounds,set range,short integer bounds,renamed_provable,schema_alias,was `set range`
 haloreach_mcc,haloce_evolved,character,character_charge_block,Beserk cooldown,real,berserk cooldown,real,renamed_provable,schema_alias,was `Beserk cooldown`
 haloreach_mcc,haloce_evolved,character,character_charge_block,melee delay timer,real,melee leap delay timer,real,renamed_provable,schema_alias,was `melee delay timer`
+haloreach_mcc,haloce_evolved,equipment,equipment_group#0,moition tracker noise,block,motion tracker noise,block,renamed_provable,schema_alias,was `moition tracker noise`
 haloreach_mcc,haloce_evolved,equipment,equipment_type_ammo_pack_block,extra frags,long integer,extra grenades (first slot),long integer,renamed_provable,schema_alias,was `extra frags`
 haloreach_mcc,haloce_evolved,equipment,equipment_type_ammo_pack_block,extra plasma,long integer,extra grenades (second slot),long integer,renamed_provable,schema_alias,was `extra plasma`
 haloreach_mcc,haloce_evolved,item,item_struct_definition,detonation damage effect,tag reference,item detonation damage effect,tag reference,renamed_provable,schema_alias,was `detonation damage effect`
@@ -2134,6 +2137,7 @@ haloreach_mcc,haloce_evolved,squad_template,ai_spawn_conditions_struct,round ran
 haloreach_mcc,haloce_evolved,squad_template,ai_spawn_conditions_struct,set range,short integer bounds,survival set range,short integer bounds,renamed_provable,schema_alias,was `set range`
 haloreach_mcc,haloce_evolved,unit,unit_struct_definition,assasination start damage response,tag reference,assassination start damage response,tag reference,renamed_provable,schema_alias,was `assasination start damage response`
 haloreach_mcc,haloce_evolved,unit,unit_struct_definition,flags,long flags,unit flags,long flags,renamed_provable,schema_alias,was `flags`
+haloreach_mcc,haloce_evolved,unit,unit_struct_definition,your momma,struct,boarding melee,struct,renamed_provable,schema_alias,was `your momma`
 haloreach_mcc,haloce_evolved,vehicle,chopper_block,wheel circumferance,real,wheel circumference,real,renamed_provable,schema_alias,was `wheel circumferance`
 haloreach_mcc,haloce_evolved,vehicle,revenant_block,drag coeficient,real,drag coefficient,real,renamed_provable,schema_alias,was `drag coeficient`
 haloreach_mcc,haloce_evolved,vehicle,vtol_speed_interpolated_block,drag coeficient,real,drag coefficient,real,renamed_provable,schema_alias,was `drag coeficient`
@@ -2146,8 +2150,6 @@ haloce_evolved,haloreach_mcc,big_battle_creature,big_battle_creature_block_struc
 haloce_evolved,haloreach_mcc,big_battle_creature,big_battle_creature_block_struct,,,imposter model,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,biped,biped_block_struct#0,,,moving turning speed,angle,target_only,schema,
 haloce_evolved,haloreach_mcc,biped,biped_block_struct#0,,,reanimation\morph muffins,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,biped,contact_point_block,,,marker name,old string id,target_only,schema,
-haloce_evolved,haloreach_mcc,biped,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,biped,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,biped,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,biped,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2160,11 +2162,8 @@ haloce_evolved,haloreach_mcc,biped,object_block_struct#2,,,flags,long flags,targ
 haloce_evolved,haloreach_mcc,biped,object_block_struct#2,,,generic name list,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,biped,object_block_struct#2,,,secondary flags,word flags,target_only,schema,
 haloce_evolved,haloreach_mcc,biped,object_block_struct#2,,,widgets,block,target_only,schema,
-haloce_evolved,haloreach_mcc,biped,unit_camera_struct,,,camera marker name,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,biped,unit_camera_track_block,,,screen effect,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,biped,unit_screen_effect_block,,,screen effect,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,biped,unit_seat_block,,,label,old string id,target_only,schema,
-haloce_evolved,haloreach_mcc,biped,unit_seat_block,,,marker name,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,biped,unit_struct_definition,,,assasination start damage response,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,biped,unit_struct_definition,,,flags,long flags,target_only,schema,
 haloce_evolved,haloreach_mcc,biped,unit_struct_definition,,,more damn nodes,struct,target_only,schema,
@@ -2206,7 +2205,6 @@ haloce_evolved,haloreach_mcc,cinematic,cinematic_block_struct,,,scenario and zon
 haloce_evolved,haloreach_mcc,cinematic_scene,cinematic_extra_camera_frame_block,,,flags,long flags,target_only,schema,
 haloce_evolved,haloreach_mcc,cinematic_scene,cinematic_shot_block,,,lighting,block,target_only,schema,
 haloce_evolved,haloreach_mcc,cinematic_scene,cinematic_shot_screen_effect_block,,,screen effect,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,crate,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,crate,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,crate,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,crate,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2223,7 +2221,6 @@ haloce_evolved,haloreach_mcc,creature,creature_block_struct#0,,,big battle weapo
 haloce_evolved,haloreach_mcc,creature,creature_block_struct#0,,,big battle weapon emitter,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,creature,creature_block_struct#0,,,big battle weapon offset 2,real point 3d,target_only,schema,
 haloce_evolved,haloreach_mcc,creature,creature_block_struct#0,,,big battle weapon offset,real point 3d,target_only,schema,
-haloce_evolved,haloreach_mcc,creature,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,creature,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,creature,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,creature,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2240,7 +2237,6 @@ haloce_evolved,haloreach_mcc,damage_effect,damage_effect_block_struct#0,,,rider 
 haloce_evolved,haloreach_mcc,damage_effect,damage_effect_block_struct#0,,,rider maximum transfer damage scale,real,target_only,schema,
 haloce_evolved,haloreach_mcc,damage_effect,damage_effect_block_struct#0,,,rider minimum transfer damage scale,real,target_only,schema,
 haloce_evolved,haloreach_mcc,device,device_struct_definition,,,lightmap flags,word flags,target_only,schema,
-haloce_evolved,haloreach_mcc,device,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,device,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,device,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,device,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2255,7 +2251,6 @@ haloce_evolved,haloreach_mcc,device,object_block_struct#1,,,secondary flags,word
 haloce_evolved,haloreach_mcc,device,object_block_struct#1,,,widgets,block,target_only,schema,
 haloce_evolved,haloreach_mcc,device_control,device_struct_definition,,,flags,long flags,target_only,schema,
 haloce_evolved,haloreach_mcc,device_control,device_struct_definition,,,lightmap flags,word flags,target_only,schema,
-haloce_evolved,haloreach_mcc,device_control,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,device_control,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,device_control,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,device_control,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2271,7 +2266,6 @@ haloce_evolved,haloreach_mcc,device_control,object_block_struct#2,,,widgets,bloc
 haloce_evolved,haloreach_mcc,device_machine,device_machine_struct_definition,,,collision response,short enum,target_only,schema,
 haloce_evolved,haloreach_mcc,device_machine,device_struct_definition,,,flags,long flags,target_only,schema,
 haloce_evolved,haloreach_mcc,device_machine,device_struct_definition,,,lightmap flags,word flags,target_only,schema,
-haloce_evolved,haloreach_mcc,device_machine,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,device_machine,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,device_machine,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,device_machine,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2287,7 +2281,6 @@ haloce_evolved,haloreach_mcc,device_machine,object_block_struct#2,,,widgets,bloc
 haloce_evolved,haloreach_mcc,device_terminal,device_struct_definition,,,flags,long flags,target_only,schema,
 haloce_evolved,haloreach_mcc,device_terminal,device_struct_definition,,,lightmap flags,word flags,target_only,schema,
 haloce_evolved,haloreach_mcc,device_terminal,device_terminal_struct_definition,,,bitmap,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,device_terminal,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,device_terminal,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,device_terminal,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,device_terminal,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2302,9 +2295,7 @@ haloce_evolved,haloreach_mcc,device_terminal,object_block_struct#2,,,secondary f
 haloce_evolved,haloreach_mcc,device_terminal,object_block_struct#2,,,widgets,block,target_only,schema,
 haloce_evolved,haloreach_mcc,effect,effect_block_struct,,,runtime lightprobe_death_delay,real,target_only,schema,
 haloce_evolved,haloreach_mcc,effect,effect_event_block,,,particle systems,block,target_only,schema,
-haloce_evolved,haloreach_mcc,effect,effect_locations_block,,,marker name,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,effect_globals,effect_globals_struct_definition,,,grunt birthday effect,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,effect_scenery,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,effect_scenery,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,effect_scenery,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,effect_scenery,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2317,7 +2308,6 @@ haloce_evolved,haloreach_mcc,effect_scenery,object_block_struct#1,,,flags,long f
 haloce_evolved,haloreach_mcc,effect_scenery,object_block_struct#1,,,generic name list,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,effect_scenery,object_block_struct#1,,,secondary flags,word flags,target_only,schema,
 haloce_evolved,haloreach_mcc,effect_scenery,object_block_struct#1,,,widgets,block,target_only,schema,
-haloce_evolved,haloreach_mcc,equipment,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,equipment,item_struct_definition,,,detonation damage effect,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,equipment,item_struct_definition,,,flags,long flags,target_only,schema,
 haloce_evolved,haloreach_mcc,equipment,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
@@ -2332,9 +2322,7 @@ haloce_evolved,haloreach_mcc,equipment,object_block_struct#2,,,flags,long flags,
 haloce_evolved,haloreach_mcc,equipment,object_block_struct#2,,,generic name list,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,equipment,object_block_struct#2,,,secondary flags,word flags,target_only,schema,
 haloce_evolved,haloreach_mcc,equipment,object_block_struct#2,,,widgets,block,target_only,schema,
-haloce_evolved,haloreach_mcc,equipment,unit_camera_struct,,,camera marker name,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,equipment,unit_camera_track_block,,,screen effect,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,giant,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,giant,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,giant,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,giant,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2347,11 +2335,8 @@ haloce_evolved,haloreach_mcc,giant,object_block_struct#2,,,flags,long flags,targ
 haloce_evolved,haloreach_mcc,giant,object_block_struct#2,,,generic name list,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,giant,object_block_struct#2,,,secondary flags,word flags,target_only,schema,
 haloce_evolved,haloreach_mcc,giant,object_block_struct#2,,,widgets,block,target_only,schema,
-haloce_evolved,haloreach_mcc,giant,unit_camera_struct,,,camera marker name,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,giant,unit_camera_track_block,,,screen effect,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,giant,unit_screen_effect_block,,,screen effect,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,giant,unit_seat_block,,,label,old string id,target_only,schema,
-haloce_evolved,haloreach_mcc,giant,unit_seat_block,,,marker name,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,giant,unit_struct_definition,,,assasination start damage response,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,giant,unit_struct_definition,,,flags,long flags,target_only,schema,
 haloce_evolved,haloreach_mcc,giant,unit_struct_definition,,,more damn nodes,struct,target_only,schema,
@@ -2396,7 +2381,6 @@ haloce_evolved,haloreach_mcc,globals,player_control_block,,,pegged zoom supressi
 haloce_evolved,haloreach_mcc,globals,player_information_block,,,night vision off,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,globals,player_information_block,,,night vision on,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,globals,sound_globals_block,,,sound mix mastering,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,item,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,item,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,item,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,item,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2441,7 +2425,6 @@ haloce_evolved,haloreach_mcc,multiplayer_globals,multiplayer_runtime_block,,,hil
 haloce_evolved,haloreach_mcc,multiplayer_globals,multiplayer_runtime_block,,,maximum frag count,long integer,target_only,schema,
 haloce_evolved,haloreach_mcc,multiplayer_globals,multiplayer_runtime_block,,,maximum plasma count,long integer,target_only,schema,
 haloce_evolved,haloreach_mcc,multiplayer_globals,multiplayer_universal_block,,,sandbox object properties values,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,object,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,object,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,object,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,object,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2454,7 +2437,6 @@ haloce_evolved,haloreach_mcc,object,object_block_struct#0,,,generic name list,ta
 haloce_evolved,haloreach_mcc,object,object_block_struct#0,,,widgets,block,target_only,schema,
 haloce_evolved,haloreach_mcc,player_model_customization_globals,player_model_customization_globals_struct_definition,,,elite render model,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,player_model_customization_globals,player_model_customization_globals_struct_definition,,,spartan render model,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,projectile,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,projectile,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,projectile,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,projectile,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2521,7 +2503,6 @@ haloce_evolved,haloreach_mcc,render_method,render_method_postprocess_block,,,tex
 haloce_evolved,haloreach_mcc,render_method,render_method_struct_definition,,,definition,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,render_method,render_method_struct_definition,,,parameters,block,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,editor_comment_block,,,type,long enum,target_only,schema,
-haloce_evolved,haloreach_mcc,scenario,giant_pathfinding_data_block,,,bsp2d root,long block index,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,patrol_point_block,,,activity variant,short integer,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,patrol_point_block,,,activity,short enum,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_acoustics_ambience_definition,,,cutoff distance,real,target_only,schema,
@@ -2578,7 +2559,6 @@ haloce_evolved,haloreach_mcc,scenario,scenario_cluster_data_block,,,weather prop
 haloce_evolved,haloreach_mcc,scenario,scenario_control_struct,,,DON'T TOUCH THIS,short integer,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_designer_zone_block,,,budget_reference,block,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_object_datum_struct,,,transform flags,word flags,target_only,schema,
-haloce_evolved,haloreach_mcc,scenario,scenario_players_block_struct#78,,,insertion point index,short integer,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_scenery_datum_struct_v4,,,Lightmapping policy,short enum,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_scenery_datum_struct_v4,,,havok mopp index,short integer,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_scenery_datum_struct_v4,,,pathfinding references,block,target_only,schema,
@@ -2604,7 +2584,6 @@ haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_block,,,planar fog visib
 haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_bsp_pvs_block,,,attached sky indices,block,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_bsp_pvs_block,,,mutiple skies visible bitvector,block,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_bsp_pvs_block,,,visible sky indices,block,target_only,schema,
-haloce_evolved,haloreach_mcc,scenario,scenario_zone_set_pvs_block,,,structure bsp mask,long integer,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,sound_distance_parameters_struct,,,attack distance,real,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,sound_distance_parameters_struct,,,don't obstruct distance,real,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario,sound_distance_parameters_struct,,,don't play distance,real,target_only,schema,
@@ -2765,8 +2744,6 @@ haloce_evolved,haloreach_mcc,scenario_sound_scenery_resource,sound_distance_para
 haloce_evolved,haloreach_mcc,scenario_sound_scenery_resource,sound_distance_parameters_struct,,,sustain end distance,real,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario_sound_scenery_resource,sound_scenery_datum_struct,,,override outer cone gain,real,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,collision_kd_hierarchy_static_hash_table_headers_block,,,bsp index,short integer,target_only,schema,
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,collision_kd_hierarchy_static_hash_table_headers_block,,,bsp mask,short integer,target_only,schema,
-haloce_evolved,haloreach_mcc,scenario_structure_bsp,giant_pathfinding_data_block,,,bsp2d root,long block index,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,global_geometry_material_block,,,imported material index,long integer,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,global_geometry_material_block,,,lightmap additive transparency color,long integer,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario_structure_bsp,global_geometry_material_block,,,lightmap analytical light absorb,real,target_only,schema,
@@ -2864,7 +2841,6 @@ haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_structure_bsp_re
 haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_structure_bsp_reference_block,,,size class,long enum,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_structure_bsp_reference_block,,,structure vertex sink,real,target_only,schema,
 haloce_evolved,haloreach_mcc,scenario_weapons_resource,scenario_structure_bsp_reference_block,,,wind,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,scenery,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,scenery,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,scenery,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,scenery,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2948,7 +2924,6 @@ haloce_evolved,haloreach_mcc,sound_mix,sound_mix_block_struct,,,first person mid
 haloce_evolved,haloreach_mcc,sound_mix,sound_mix_block_struct,,,first person right side mix,struct,target_only,schema,
 haloce_evolved,haloreach_mcc,sound_mix,sound_mix_block_struct,,,first person surround mix,struct,target_only,schema,
 haloce_evolved,haloreach_mcc,sound_mix,sound_mix_block_struct,,,global mix,struct,target_only,schema,
-haloce_evolved,haloreach_mcc,sound_scenery,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,sound_scenery,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,sound_scenery,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,sound_scenery,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2970,7 +2945,6 @@ haloce_evolved,haloreach_mcc,structure_design,structure_design_block_struct,,,re
 haloce_evolved,haloreach_mcc,structure_design,structure_water_instances_block,,,fog color,real argb color,target_only,schema,
 haloce_evolved,haloreach_mcc,structure_design,structure_water_instances_block,,,fog murkiness,real,target_only,schema,
 haloce_evolved,haloreach_mcc,style,style_struct_definition,,,Combat status decay options,short enum,target_only,schema,
-haloce_evolved,haloreach_mcc,unit,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,unit,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,unit,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,unit,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -2983,11 +2957,8 @@ haloce_evolved,haloreach_mcc,unit,object_block_struct#1,,,flags,long flags,targe
 haloce_evolved,haloreach_mcc,unit,object_block_struct#1,,,generic name list,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,unit,object_block_struct#1,,,secondary flags,word flags,target_only,schema,
 haloce_evolved,haloreach_mcc,unit,object_block_struct#1,,,widgets,block,target_only,schema,
-haloce_evolved,haloreach_mcc,unit,unit_camera_struct,,,camera marker name,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,unit,unit_camera_track_block,,,screen effect,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,unit,unit_screen_effect_block,,,screen effect,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,unit,unit_seat_block,,,label,old string id,target_only,schema,
-haloce_evolved,haloreach_mcc,unit,unit_seat_block,,,marker name,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,unit,unit_struct_definition,,,more damn nodes,struct,target_only,schema,
 haloce_evolved,haloreach_mcc,user_interface_globals_definition,user_interface_globals_definition_struct_definition,,,active roster settings,block,target_only,schema,
 haloce_evolved,haloreach_mcc,user_interface_globals_definition,user_interface_globals_definition_struct_definition,,,campaign state screen scripts,block,target_only,schema,
@@ -3016,7 +2987,6 @@ haloce_evolved,haloreach_mcc,user_interface_shared_globals_definition,user_inter
 haloce_evolved,haloreach_mcc,user_interface_shared_globals_definition,user_interface_shared_globals_definition_struct_definition,,,shadow color,real argb color,target_only,schema,
 haloce_evolved,haloreach_mcc,user_interface_shared_globals_definition,user_interface_shared_globals_definition_struct_definition,,,text color,real argb color,target_only,schema,
 haloce_evolved,haloreach_mcc,user_interface_shared_globals_definition,user_interface_shared_globals_definition_struct_definition,,,vertical blur factor,real,target_only,schema,
-haloce_evolved,haloreach_mcc,vehicle,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,multiplayer_object_block,,,boundary standard shader,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,multiplayer_object_block,,,box opaque shader,tag reference,target_only,schema,
@@ -3030,16 +3000,12 @@ haloce_evolved,haloreach_mcc,vehicle,object_block_struct#2,,,generic name list,t
 haloce_evolved,haloreach_mcc,vehicle,object_block_struct#2,,,secondary flags,word flags,target_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,object_block_struct#2,,,widgets,block,target_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,revenant_block,,,steering animation,struct,target_only,schema,
-haloce_evolved,haloreach_mcc,vehicle,unit_camera_struct,,,camera marker name,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,unit_camera_track_block,,,screen effect,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,unit_screen_effect_block,,,screen effect,tag reference,target_only,schema,
-haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,,,label,old string id,target_only,schema,
-haloce_evolved,haloreach_mcc,vehicle,unit_seat_block,,,marker name,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,unit_struct_definition,,,assasination start damage response,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,unit_struct_definition,,,flags,long flags,target_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,unit_struct_definition,,,more damn nodes,struct,target_only,schema,
 haloce_evolved,haloreach_mcc,vehicle,unit_struct_definition,,,your momma,struct,target_only,schema,
-haloce_evolved,haloreach_mcc,weapon,global_object_attachment_block,,,marker,old string id,target_only,schema,
 haloce_evolved,haloreach_mcc,weapon,item_struct_definition,,,detonation damage effect,tag reference,target_only,schema,
 haloce_evolved,haloreach_mcc,weapon,item_struct_definition,,,flags,long flags,target_only,schema,
 haloce_evolved,haloreach_mcc,weapon,multiplayer_object_block,,,boundary opaque shader,tag reference,target_only,schema,
@@ -3082,13 +3048,8 @@ haloreach_mcc,haloce_evolved,ai_globals,ai_globals_data_block_struct,,,resurrect
 haloreach_mcc,haloce_evolved,big_battle_creature,character_physics_struct,,,clambering physics,struct,target_only,schema,
 haloreach_mcc,haloce_evolved,biped,biped_group#0,,,flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,biped,character_physics_struct,,,clambering physics,struct,target_only,schema,
-haloreach_mcc,haloce_evolved,biped,contact_point_block,,,marker name,string id,target_only,schema,
-haloreach_mcc,haloce_evolved,biped,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,biped,object_struct_definition#2,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,biped,object_struct_definition#2,,,object secondary flags,word flags,target_only,schema,
-haloreach_mcc,haloce_evolved,biped,unit_camera_struct,,,camera marker name,string id,target_only,schema,
-haloreach_mcc,haloce_evolved,biped,unit_seat_block,,,label,string id,target_only,schema,
-haloreach_mcc,haloce_evolved,biped,unit_seat_block,,,marker name,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,biped,unit_seat_block,,,seat dependencies,block,target_only,schema,
 haloreach_mcc,haloce_evolved,biped,unit_seat_block,,,seat dependency operator,char enum,target_only,schema,
 haloreach_mcc,haloce_evolved,biped,unit_seat_block,,,seat switch options,block,target_only,schema,
@@ -3125,32 +3086,24 @@ haloreach_mcc,haloce_evolved,character,character_swarm_block,,,avoidance range,r
 haloreach_mcc,haloce_evolved,character,character_swarm_block,,,avoidance steering scalar,real fraction,target_only,schema,
 haloreach_mcc,haloce_evolved,character,character_vitality_block,,,stun threshold,real,target_only,schema,
 haloreach_mcc,haloce_evolved,character,character_vitality_block,,,stun time bounds,real bounds,target_only,schema,
-haloreach_mcc,haloce_evolved,crate,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,crate,object_struct_definition#1,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,crate,object_struct_definition#1,,,object secondary flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,creature,character_physics_struct,,,clambering physics,struct,target_only,schema,
-haloreach_mcc,haloce_evolved,creature,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,creature,object_struct_definition#1,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,creature,object_struct_definition#1,,,object secondary flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,damage_effect,damage_effect_group#0,,,damage headshot multiplier (shielded),real,target_only,schema,
 haloreach_mcc,haloce_evolved,damage_effect,damage_effect_group#0,,,damage headshot multiplier (unshielded),real,target_only,schema,
-haloreach_mcc,haloce_evolved,device,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,device,object_struct_definition#1,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,device,object_struct_definition#1,,,object secondary flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,device_control,device_struct_definition,,,device flags,long flags,target_only,schema,
-haloreach_mcc,haloce_evolved,device_control,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,device_control,object_struct_definition#2,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,device_control,object_struct_definition#2,,,object secondary flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,device_machine,device_struct_definition,,,device flags,long flags,target_only,schema,
-haloreach_mcc,haloce_evolved,device_machine,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,device_machine,object_struct_definition#2,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,device_machine,object_struct_definition#2,,,object secondary flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,device_terminal,device_struct_definition,,,device flags,long flags,target_only,schema,
-haloreach_mcc,haloce_evolved,device_terminal,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,device_terminal,object_struct_definition#2,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,device_terminal,object_struct_definition#2,,,object secondary flags,word flags,target_only,schema,
-haloreach_mcc,haloce_evolved,effect,effect_locations_block,,,marker name,string id,target_only,schema,
-haloreach_mcc,haloce_evolved,effect_scenery,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,effect_scenery,object_struct_definition#1,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,effect_scenery,object_struct_definition#1,,,object secondary flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,equipment,equipment_group#0,,,flashlight,block,target_only,schema,
@@ -3163,13 +3116,11 @@ haloreach_mcc,haloce_evolved,equipment,equipment_type_sprint_block,,,deactivated
 haloreach_mcc,haloce_evolved,equipment,equipment_type_sprint_block,,,queued expiry time (airborne),real,target_only,schema,
 haloreach_mcc,haloce_evolved,equipment,equipment_type_sprint_block,,,queued expiry time (crouching),real,target_only,schema,
 haloreach_mcc,haloce_evolved,equipment,equipment_type_sprint_block,,,queued expiry time (movement stunned),real,target_only,schema,
-haloreach_mcc,haloce_evolved,equipment,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,equipment,item_struct_definition,,,faction,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,equipment,item_struct_definition,,,item detonation damage effect,tag reference,target_only,schema,
 haloreach_mcc,haloce_evolved,equipment,item_struct_definition,,,item flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,equipment,object_struct_definition#2,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,equipment,object_struct_definition#2,,,object secondary flags,word flags,target_only,schema,
-haloreach_mcc,haloce_evolved,equipment,unit_camera_struct,,,camera marker name,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,game_engine_settings_definition,game_engine_campaign_variant_block,,,ai traits,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,game_engine_settings_definition,game_engine_campaign_variant_block,,,encounter remix initial random seed,dword integer,target_only,schema,
 haloreach_mcc,haloce_evolved,game_engine_settings_definition,game_engine_campaign_variant_block,,,encounter remix team matching rule,char enum,target_only,schema,
@@ -3179,12 +3130,8 @@ haloreach_mcc,haloce_evolved,game_engine_settings_definition,game_engine_campaig
 haloreach_mcc,haloce_evolved,game_engine_settings_definition,game_engine_campaign_variant_block,,,player 2 traits,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,game_engine_settings_definition,game_engine_campaign_variant_block,,,player 3 traits,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,game_engine_settings_definition,game_engine_campaign_variant_block,,,player 4 traits,string id,target_only,schema,
-haloreach_mcc,haloce_evolved,giant,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,giant,object_struct_definition#2,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,giant,object_struct_definition#2,,,object secondary flags,word flags,target_only,schema,
-haloreach_mcc,haloce_evolved,giant,unit_camera_struct,,,camera marker name,string id,target_only,schema,
-haloreach_mcc,haloce_evolved,giant,unit_seat_block,,,label,string id,target_only,schema,
-haloreach_mcc,haloce_evolved,giant,unit_seat_block,,,marker name,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,giant,unit_seat_block,,,seat dependencies,block,target_only,schema,
 haloreach_mcc,haloce_evolved,giant,unit_seat_block,,,seat dependency operator,char enum,target_only,schema,
 haloreach_mcc,haloce_evolved,giant,unit_seat_block,,,seat switch options,block,target_only,schema,
@@ -3247,7 +3194,6 @@ haloreach_mcc,haloce_evolved,globals,player_information_block,,,maximum melee ya
 haloreach_mcc,haloce_evolved,globals,player_representation_block,,,faction,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,globals,player_representation_block,,,intrinsic primary equipment,tag reference,target_only,schema,
 haloreach_mcc,haloce_evolved,globals,player_representation_block,,,intrinsic secondary equipment,tag reference,target_only,schema,
-haloreach_mcc,haloce_evolved,item,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,item,item_struct_definition,,,faction,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,item,object_struct_definition#1,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,item,object_struct_definition#1,,,object secondary flags,word flags,target_only,schema,
@@ -3259,9 +3205,7 @@ haloreach_mcc,haloce_evolved,model_animation_graph,animation_ik_set_item,,,ik we
 haloreach_mcc,haloce_evolved,model_animation_graph,new_animation_blend_screen_block_struct,,,secondary weight source object function,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,model_animation_graph,new_animation_blend_screen_block_struct,,,secondary weight source,short enum,target_only,schema,
 haloreach_mcc,haloce_evolved,model_animation_graph,shared_model_animation_block,,,authored frame rate,char enum,target_only,schema,
-haloreach_mcc,haloce_evolved,object,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,player_model_customization_globals,player_model_customization_globals_struct_definition,,,object customization selections,block,target_only,schema,
-haloreach_mcc,haloce_evolved,projectile,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,projectile,object_struct_definition#1,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,projectile,object_struct_definition#1,,,object secondary flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,rumble,rumble_definition_struct,,,primary trigger rumble,struct,target_only,schema,
@@ -3270,7 +3214,6 @@ haloreach_mcc,haloce_evolved,scenario,ai_spawn_conditions_struct,,,flags,byte fl
 haloreach_mcc,haloce_evolved,scenario,ai_spawn_conditions_struct,,,player count range,short integer bounds,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,cell_block_struct,,,grenade type name,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,cell_block_struct,,,swarm count,short integer,target_only,schema,
-haloreach_mcc,haloce_evolved,scenario,giant_pathfinding_data_block,,,bsp2d root,long integer,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,pf_jump_seam_block,,,flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,player_representation_block,,,faction,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,player_representation_block,,,intrinsic primary equipment,tag reference,target_only,schema,
@@ -3279,7 +3222,6 @@ haloreach_mcc,haloce_evolved,scenario,scenario_cutscene_title_struct,,,name2,str
 haloreach_mcc,haloce_evolved,scenario,scenario_cutscene_title_struct,,,name3,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_cutscene_title_struct,,,transition type,short enum,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_players_block#78,,,campaign player slot,char enum,target_only,schema,
-haloreach_mcc,haloce_evolved,scenario,scenario_players_block#78,,,insertion point index,short block index,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_profiles_block,,,starting grenades,array,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_scenery_datum_struct_v4,,,ai spawning squad,short block index,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_struct_definition#0,,,cutscene spline points,block,target_only,schema,
@@ -3298,7 +3240,6 @@ haloreach_mcc,haloce_evolved,scenario,scenario_structure_bsp_reference_block,,,w
 haloreach_mcc,haloce_evolved,scenario,scenario_structure_bsp_reference_block,,,world bounds z,real bounds,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_terminal_block,,,collectible data,struct,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,scenario_weapon_block,,,collectible data,struct,target_only,schema,
-haloreach_mcc,haloce_evolved,scenario,scenario_zone_set_pvs_block,,,structure bsp mask,long block flags,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,spawn_points_block_struct,,,grenade type name,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,spawn_points_block_struct,,,swarm spawn volume,real vector 3d,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario,squads_block_struct,,,allowed placement flags,word flags,target_only,schema,
@@ -3343,8 +3284,6 @@ haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,scenario_structure_
 haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,scenario_structure_bsp_reference_block,,,world bounds y,real bounds,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario_sound_scenery_resource,scenario_structure_bsp_reference_block,,,world bounds z,real bounds,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,collision_kd_hierarchy_static_hash_table_headers_block,,,bsp index,char integer,target_only,schema,
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,collision_kd_hierarchy_static_hash_table_headers_block,,,bsp mask,long block flags,target_only,schema,
-haloreach_mcc,haloce_evolved,scenario_structure_bsp,giant_pathfinding_data_block,,,bsp2d root,long integer,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,pf_jump_seam_block,,,flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario_structure_bsp,structure_bsp_cluster_block_struct,,,flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario_vehicles_resource,scenario_structure_bsp_reference_block,,,world bounds x,real bounds,target_only,schema,
@@ -3354,7 +3293,6 @@ haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_structure_bsp_re
 haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_structure_bsp_reference_block,,,world bounds y,real bounds,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_structure_bsp_reference_block,,,world bounds z,real bounds,target_only,schema,
 haloreach_mcc,haloce_evolved,scenario_weapons_resource,scenario_weapon_block,,,collectible data,struct,target_only,schema,
-haloreach_mcc,haloce_evolved,scenery,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,scenery,object_struct_definition#1,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,scenery,object_struct_definition#1,,,object secondary flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,simulated_input,simulated_input_stick_struct,,,amplitude function,struct,target_only,schema,
@@ -3363,19 +3301,14 @@ haloreach_mcc,haloce_evolved,simulated_input,simulated_input_stick_struct,,,desi
 haloreach_mcc,haloce_evolved,simulated_input,simulated_input_stick_struct,,,flags,byte flags,target_only,schema,
 haloreach_mcc,haloce_evolved,simulated_input,simulated_input_stick_struct,,,inverse amplitude function,struct,target_only,schema,
 haloreach_mcc,haloce_evolved,simulated_input,simulated_input_stick_struct,,,max accumulated value,real,target_only,schema,
-haloreach_mcc,haloce_evolved,sound_scenery,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,sound_scenery,object_struct_definition#1,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,sound_scenery,object_struct_definition#1,,,object secondary flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,squad_template,ai_spawn_conditions_struct,,,flags,byte flags,target_only,schema,
 haloreach_mcc,haloce_evolved,squad_template,ai_spawn_conditions_struct,,,player count range,short integer bounds,target_only,schema,
 haloreach_mcc,haloce_evolved,squad_template,cell_template_block_struct,,,grenade type name,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,squad_template,cell_template_block_struct,,,swarm count,short integer,target_only,schema,
-haloreach_mcc,haloce_evolved,unit,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,unit,object_struct_definition#1,,,object flags,long flags,target_only,schema,
 haloreach_mcc,haloce_evolved,unit,object_struct_definition#1,,,object secondary flags,word flags,target_only,schema,
-haloreach_mcc,haloce_evolved,unit,unit_camera_struct,,,camera marker name,string id,target_only,schema,
-haloreach_mcc,haloce_evolved,unit,unit_seat_block,,,label,string id,target_only,schema,
-haloreach_mcc,haloce_evolved,unit,unit_seat_block,,,marker name,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,unit,unit_seat_block,,,seat dependencies,block,target_only,schema,
 haloreach_mcc,haloce_evolved,unit,unit_seat_block,,,seat dependency operator,char enum,target_only,schema,
 haloreach_mcc,haloce_evolved,unit,unit_seat_block,,,seat switch options,block,target_only,schema,
@@ -3383,7 +3316,6 @@ haloreach_mcc,haloce_evolved,unit,unit_struct_definition,,,additional nodes,stru
 haloreach_mcc,haloce_evolved,unit,unit_struct_definition,,,grenade type name,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,unit,unit_struct_definition,,,stun sprinting penalty,real,target_only,schema,
 haloreach_mcc,haloce_evolved,unit,unit_struct_definition,,,unit label,string id,target_only,schema,
-haloreach_mcc,haloce_evolved,vehicle,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,havok_vehicle_physics_struct,,,pitch damping,real,target_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,havok_vehicle_physics_struct,,,roll damping,real,target_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,havok_vehicle_physics_struct,,,yaw damping,real,target_only,schema,
@@ -3393,9 +3325,6 @@ haloreach_mcc,haloce_evolved,vehicle,object_struct_definition#2,,,object flags,l
 haloreach_mcc,haloce_evolved,vehicle,object_struct_definition#2,,,object secondary flags,word flags,target_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,revenant_block,,,steering control,struct,target_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,space_fighter_block,,,camera aiming type,char enum,target_only,schema,
-haloreach_mcc,haloce_evolved,vehicle,unit_camera_struct,,,camera marker name,string id,target_only,schema,
-haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,,,label,string id,target_only,schema,
-haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,,,marker name,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,,,seat dependencies,block,target_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,,,seat dependency operator,char enum,target_only,schema,
 haloreach_mcc,haloce_evolved,vehicle,unit_seat_block,,,seat switch options,block,target_only,schema,
@@ -3423,7 +3352,6 @@ haloreach_mcc,haloce_evolved,wave_template,ai_spawn_conditions_struct,,,flags,by
 haloreach_mcc,haloce_evolved,wave_template,ai_spawn_conditions_struct,,,player count range,short integer bounds,target_only,schema,
 haloreach_mcc,haloce_evolved,weapon,aim_assist_struct#21,,,autoaim,struct,target_only,schema,
 haloreach_mcc,haloce_evolved,weapon,aim_assist_struct#21,,,magnetism,struct,target_only,schema,
-haloreach_mcc,haloce_evolved,weapon,global_object_attachment_block,,,marker,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,weapon,item_struct_definition,,,faction,string id,target_only,schema,
 haloreach_mcc,haloce_evolved,weapon,item_struct_definition,,,item detonation damage effect,tag reference,target_only,schema,
 haloreach_mcc,haloce_evolved,weapon,item_struct_definition,,,item flags,long flags,target_only,schema,
@@ -7257,7 +7185,6 @@ haloce_evolved,haloreach_mcc,equipment,equipment_struct_definition#0,laser desig
 haloce_evolved,haloreach_mcc,equipment,equipment_struct_definition#0,looping effect,tag reference,looping effect,tag reference,identical,schema,
 haloce_evolved,haloreach_mcc,equipment,equipment_struct_definition#0,min deployment distance,real,min deployment distance,real,identical,schema,
 haloce_evolved,haloreach_mcc,equipment,equipment_struct_definition#0,minimum activation energy,real,minimum activation energy,real,identical,schema,
-haloce_evolved,haloreach_mcc,equipment,equipment_struct_definition#0,motion tracker noise,block,moition tracker noise,block,identical,schema,
 haloce_evolved,haloreach_mcc,equipment,equipment_struct_definition#0,movement speed domain,real,movement speed domain,real,identical,schema,
 haloce_evolved,haloreach_mcc,equipment,equipment_struct_definition#0,movement speed to energy rate,struct,movement speed to energy rate,struct,identical,schema,
 haloce_evolved,haloreach_mcc,equipment,equipment_struct_definition#0,multiplayer powerup,block,multiplayer powerup,block,identical,schema,
@@ -15508,7 +15435,6 @@ haloce_evolved,haloreach_mcc,unit,unit_struct_definition,assassination weapon an
 haloce_evolved,haloreach_mcc,unit,unit_struct_definition,assassination weapon out marker,string id,assassination weapon out marker,string id,identical,schema,
 haloce_evolved,haloreach_mcc,unit,unit_struct_definition,assassination weapon stow marker,string id,assassination weapon stow marker,string id,identical,schema,
 haloce_evolved,haloreach_mcc,unit,unit_struct_definition,assassination weapon,tag reference,assassination weapon,tag reference,identical,schema,
-haloce_evolved,haloreach_mcc,unit,unit_struct_definition,boarding melee,struct,your momma,struct,identical,schema,
 haloce_evolved,haloreach_mcc,unit,unit_struct_definition,boost,struct,boost,struct,identical,schema,
 haloce_evolved,haloreach_mcc,unit,unit_struct_definition,campaign metagame bucket,block,campaign metagame bucket,block,identical,schema,
 haloce_evolved,haloreach_mcc,unit,unit_struct_definition,casual aiming modifier,real fraction,casual aiming modifier,real fraction,identical,schema,
@@ -20635,7 +20561,6 @@ haloreach_mcc,haloce_evolved,equipment,equipment_group#0,laser designation,block
 haloreach_mcc,haloce_evolved,equipment,equipment_group#0,looping effect,tag reference,looping effect,tag reference,identical,schema,
 haloreach_mcc,haloce_evolved,equipment,equipment_group#0,min deployment distance,real,min deployment distance,real,identical,schema,
 haloreach_mcc,haloce_evolved,equipment,equipment_group#0,minimum activation energy,real,minimum activation energy,real,identical,schema,
-haloreach_mcc,haloce_evolved,equipment,equipment_group#0,moition tracker noise,block,motion tracker noise,block,identical,schema,
 haloreach_mcc,haloce_evolved,equipment,equipment_group#0,movement speed domain,real,movement speed domain,real,identical,schema,
 haloreach_mcc,haloce_evolved,equipment,equipment_group#0,movement speed to energy rate,struct,movement speed to energy rate,struct,identical,schema,
 haloreach_mcc,haloce_evolved,equipment,equipment_group#0,multiplayer powerup,block,multiplayer powerup,block,identical,schema,
@@ -28949,7 +28874,6 @@ haloreach_mcc,haloce_evolved,unit,unit_struct_definition,target tracking,block,t
 haloreach_mcc,haloce_evolved,unit,unit_struct_definition,terminal velocity fall ratio,real fraction,terminal velocity fall ratio,real fraction,identical,schema,
 haloreach_mcc,haloce_evolved,unit,unit_struct_definition,unit camera,struct,unit camera,struct,identical,schema,
 haloreach_mcc,haloce_evolved,unit,unit_struct_definition,weapons,block,weapons,block,identical,schema,
-haloreach_mcc,haloce_evolved,unit,unit_struct_definition,your momma,struct,boarding melee,struct,identical,schema,
 haloreach_mcc,haloce_evolved,unit,unit_weapon_block,position,long enum,position,long enum,identical,schema,
 haloreach_mcc,haloce_evolved,unit,unit_weapon_block,weapon,tag reference,weapon,tag reference,identical,schema,
 haloreach_mcc,haloce_evolved,unit,water_physics_drag_properties_struct,angular damping,real,angular damping,real,identical,schema,

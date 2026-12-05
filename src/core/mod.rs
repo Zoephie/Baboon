@@ -41,22 +41,34 @@ mod tests {
     // `crate::app` or `crate::window_state`, whether named directly or reached
     // by climbing out of `core` with `super::`.
 
+    /// The UI's crates, each with the names it goes by: egui's family
+    /// (`egui_extras`, `egui_tiles`, `egui_glow`, ...) is matched by prefix.
+    const UI_CRATES: [&str; 7] = ["egui", "eframe", "epaint", "emath", "ecolor", "rfd", "winit"];
+
     /// Forbidden paths in a file `depth` modules below the crate root
-    /// (`core/mod.rs` is 1, `core/source/mod.rs` is 2), with comments ignored.
+    /// (`core/mod.rs` is 1, `core/source/mod.rs` is 2), with comments and
+    /// string literals ignored.
     fn layering_problems(label: &str, depth: usize, text: &str) -> Vec<String> {
         let code = without_comments(text);
+        // `crate :: app` is `crate::app`.
+        let code = code.split("::").map(str::trim).collect::<Vec<_>>().join("::");
+        let identifiers: Vec<&str> = code
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|word| !word.is_empty())
+            .collect();
         let mut problems = Vec::new();
-        for word in ["egui", "eframe", "crate::app", "crate::window_state"] {
-            let mut rest = code.as_str();
-            while let Some(at) = rest.find(word) {
-                let before = rest[..at].chars().next_back();
-                let after = rest[at + word.len()..].chars().next();
-                let boundary = |c: Option<char>| !c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-                if boundary(before) && boundary(after) {
-                    problems.push(format!("{label} uses `{word}`"));
-                    break;
-                }
-                rest = &rest[at + word.len()..];
+        for ui_crate in UI_CRATES {
+            let family = format!("{ui_crate}_");
+            let found = identifiers.iter().find(|word| {
+                **word == ui_crate || (ui_crate == "egui" && word.starts_with(&family))
+            });
+            if let Some(found) = found {
+                problems.push(format!("{label} uses `{found}`"));
+            }
+        }
+        for module in ["app", "window_state"] {
+            if crate_paths(&code).contains(&module) {
+                problems.push(format!("{label} uses `crate::{module}`"));
             }
         }
         let climb_out = "super::".repeat(depth);
@@ -66,16 +78,97 @@ mod tests {
         problems
     }
 
+    /// The first segment of every path from `crate::`, grouped imports
+    /// (`crate::{app::x, core::y}`) included.
+    fn crate_paths(code: &str) -> Vec<&str> {
+        let head = |text: &str| -> usize {
+            text.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(text.len())
+        };
+        let mut heads = Vec::new();
+        let mut rest = code;
+        while let Some(at) = rest.find("crate::") {
+            let before = rest[..at].chars().next_back();
+            rest = &rest[at + "crate::".len()..];
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let Some(group) = rest.strip_prefix('{') else {
+                heads.push(&rest[..head(rest)]);
+                continue;
+            };
+            // The group's own segments, at its top level only.
+            let mut depth = 0usize;
+            let mut start = 0;
+            for (index, c) in group.char_indices() {
+                match c {
+                    '{' => depth += 1,
+                    '}' if depth == 0 => {
+                        let part = group[start..index].trim_start();
+                        heads.push(&part[..head(part)]);
+                        break;
+                    }
+                    '}' => depth -= 1,
+                    ',' if depth == 0 => {
+                        let part = group[start..index].trim_start();
+                        heads.push(&part[..head(part)]);
+                        start = index + 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        heads
+    }
+
+    /// `text` without its comments, and with every string and character
+    /// literal emptied, so neither a `"/*"` nor a message naming a crate
+    /// reads as code.
     fn without_comments(text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
-        while !rest.is_empty() {
+        while let Some(c) = rest.chars().next() {
+            let identifier_before = out.chars().next_back().is_some_and(|c| c.is_alphanumeric() || c == '_');
             if let Some(after) = rest.strip_prefix("//") {
                 rest = after.find('\n').map_or("", |end| &after[end..]);
             } else if let Some(after) = rest.strip_prefix("/*") {
                 rest = after.find("*/").map_or("", |end| &after[end + 2..]);
+            } else if let Some(raw) = rest.strip_prefix('r').filter(|raw| !identifier_before && raw.trim_start_matches('#').starts_with('"')) {
+                // `r"..."` and `r#"..."#`: no escapes, closed by the quote
+                // and as many `#`.
+                let hashes = raw.len() - raw.trim_start_matches('#').len();
+                let close = format!("\"{}", "#".repeat(hashes));
+                let body = &raw[hashes + 1..];
+                rest = body.find(&close).map_or("", |end| &body[end + close.len()..]);
+                out.push_str("\"\"");
+            } else if let Some(body) = rest.strip_prefix('"') {
+                let mut escaped = false;
+                let end = body.char_indices().find(|&(_, c)| {
+                    let closes = !escaped && c == '"';
+                    escaped = !escaped && c == '\\';
+                    closes
+                });
+                rest = end.map_or("", |(end, _)| &body[end + 1..]);
+                out.push_str("\"\"");
+            } else if let Some(body) = rest.strip_prefix('\'') {
+                // A character literal, or else a lifetime, which stays.
+                let mut chars = body.char_indices();
+                let literal_end = match chars.next() {
+                    // The escaped character may itself be a quote: `'\''`.
+                    Some((_, '\\')) => body.get(2..).and_then(|after| after.find('\'')).map(|end| end + 3),
+                    Some((_, _)) => chars.next().filter(|&(_, c)| c == '\'').map(|(end, _)| end + 1),
+                    None => None,
+                };
+                match literal_end {
+                    Some(end) => {
+                        rest = &body[end..];
+                        out.push_str("' '");
+                    }
+                    None => {
+                        out.push('\'');
+                        rest = body;
+                    }
+                }
             } else {
-                let c = rest.chars().next().unwrap();
                 out.push(c);
                 rest = &rest[c.len_utf8()..];
             }
@@ -133,5 +226,35 @@ mod tests {
         assert!(layering_problems("a.rs", 2, "use super::format::x;").is_empty());
         assert!(layering_problems("a.rs", 2, "// see crate::app::Baboon\n/* egui */").is_empty());
         assert!(layering_problems("a.rs", 2, "let not_egui_x = crate::application;").is_empty());
+    }
+
+    #[test]
+    fn the_layering_check_sees_grouped_and_spaced_imports() {
+        assert_eq!(
+            layering_problems("a.rs", 2, "use crate::{core::x, app::shell::Y};"),
+            ["a.rs uses `crate::app`"]
+        );
+        assert_eq!(layering_problems("a.rs", 2, "use crate :: window_state :: S;"), ["a.rs uses `crate::window_state`"]);
+        assert!(layering_problems("a.rs", 2, "use crate::{core::{app_shortcut, x}};").is_empty());
+    }
+
+    #[test]
+    fn the_layering_check_sees_egui_s_sibling_crates() {
+        assert_eq!(layering_problems("a.rs", 2, "use egui_extras::TableBuilder;"), ["a.rs uses `egui_extras`"]);
+        assert_eq!(layering_problems("a.rs", 2, "fn f() { rfd::FileDialog::new(); }"), ["a.rs uses `rfd`"]);
+    }
+
+    #[test]
+    fn a_string_holding_a_comment_opener_hides_no_code() {
+        assert_eq!(
+            layering_problems("a.rs", 2, "let at = rest.find(\"/*\"); crate::app::x();"),
+            ["a.rs uses `crate::app`"]
+        );
+        assert_eq!(
+            layering_problems("a.rs", 2, "let at = rest.find(r#\"/*\"#); let c = '\"'; let q = '\\''; crate::app::x();"),
+            ["a.rs uses `crate::app`"]
+        );
+        assert!(layering_problems("a.rs", 2, "let message = \"egui is the UI\";").is_empty());
+        assert!(layering_problems("a.rs", 2, "fn f<'a>(x: &'a str) {}").is_empty());
     }
 }

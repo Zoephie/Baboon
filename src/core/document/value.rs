@@ -23,7 +23,12 @@ use crate::core::source::{TagEntry, TagEntryLocation};
 /// Editability used to be gated on saveability, which made a monolithic tag
 /// build viewable and nothing else — its values could not even be selected and
 /// copied, because a read-only row is painted text rather than a text box.
-pub(crate) fn is_editable_tag(entry: &TagEntry, _tag: &TagFile) -> bool {
+///
+/// Every location answers `true` today, so the gates built on this never
+/// close. It is kept, rather than deleted with them, as the one place a new
+/// location has to state its answer, and it asks only the entry: nothing about
+/// the parsed tag bears on it.
+pub(crate) fn is_editable_tag(entry: &TagEntry) -> bool {
     // Matched rather than defaulted so a new location has to state its answer.
     match entry.location {
         // Loose tags are edited in place; container (Campaign Evolved) tags are
@@ -172,13 +177,13 @@ fn parse_gui_field_value_inner(
         TagFieldType::WordInteger => parse_value(trimmed, "u16").map(TagFieldData::WordInteger),
         TagFieldType::DwordInteger => parse_value(trimmed, "u32").map(TagFieldData::DwordInteger),
         TagFieldType::QwordInteger => parse_value(trimmed, "u64").map(TagFieldData::QwordInteger),
-        TagFieldType::Tag => parse_group_tag(trimmed)
+        TagFieldType::Tag => parse_tag_value(trimmed)
             .map(TagFieldData::Tag)
-            .ok_or_else(|| "expected 1..=4 ASCII group tag".to_owned()),
+            .ok_or_else(|| "expected 1..=4 ASCII group tag, NONE, or 0x and eight hex digits".to_owned()),
         // Typed in the selected unit, always stored in radians. The display side
         // (`foundation::fmt_angle`) is the other half of this; the two are kept
         // honest by `angle_fields_round_trip_through_degrees`.
-        TagFieldType::Angle => parse_value(trimmed, "f32")
+        TagFieldType::Angle => parse_real(trimmed, "f32")
             .map(|typed: f32| TagFieldData::Angle(angle_to_radians(typed))),
         TagFieldType::ShortIntegerBounds => {
             let (lower, upper) = parse_short_bounds(trimmed, "short bounds")?;
@@ -275,9 +280,9 @@ fn parse_gui_field_value_inner(
                 },
             ))
         }
-        TagFieldType::Real => parse_value(trimmed, "f32").map(TagFieldData::Real),
-        TagFieldType::RealSlider => parse_value(trimmed, "f32").map(TagFieldData::RealSlider),
-        TagFieldType::RealFraction => parse_value(trimmed, "f32").map(TagFieldData::RealFraction),
+        TagFieldType::Real => parse_real(trimmed, "f32").map(TagFieldData::Real),
+        TagFieldType::RealSlider => parse_real(trimmed, "f32").map(TagFieldData::RealSlider),
+        TagFieldType::RealFraction => parse_real(trimmed, "f32").map(TagFieldData::RealFraction),
         TagFieldType::CharEnum => Ok(TagFieldData::CharEnum {
             value: narrow(parse_enum_value(field, trimmed)?, "char enum")?,
             name: None,
@@ -333,8 +338,11 @@ fn parse_gui_field_value_inner(
         TagFieldType::CustomLongBlockIndex => Ok(TagFieldData::CustomLongBlockIndex(
             parse_block_index(trimmed)?,
         )),
-        TagFieldType::String => Ok(TagFieldData::String(trimmed.to_owned())),
-        TagFieldType::LongString => Ok(TagFieldData::LongString(trimmed.to_owned())),
+        // Text is stored as typed: a space at either end is part of the
+        // string, and the box shows it, so trimming would write something
+        // other than what the user sees.
+        TagFieldType::String => Ok(TagFieldData::String(input.to_owned())),
+        TagFieldType::LongString => Ok(TagFieldData::LongString(input.to_owned())),
         TagFieldType::StringId => Ok(TagFieldData::StringId(StringIdData {
             string: parse_none_string(trimmed),
         })),
@@ -442,15 +450,32 @@ pub(crate) fn parse_value<T: std::str::FromStr>(
         .map_err(|_| format!("expected {expected} value"))
 }
 
+/// A typed float, refused when it only overflowed to infinity: `1e39` is
+/// no real a person meant. NaN and infinity spelled out are kept, so a
+/// stored one, shown as `NaN` or `inf`, survives its edit box.
+fn finite_f32(input: &str) -> Option<f32> {
+    let value: f32 = input.parse().ok()?;
+    let spelled = || {
+        let lower = input.to_ascii_lowercase();
+        lower.contains("nan") || lower.contains("inf")
+    };
+    (value.is_finite() || spelled()).then_some(value)
+}
+
+/// [`finite_f32`], or an error naming what was expected.
+pub(crate) fn parse_real(input: &str, expected: &str) -> Result<f32, String> {
+    finite_f32(input).ok_or_else(|| format!("expected {expected} value"))
+}
+
 /// Parse exactly `N` comma-separated float channels (used for color values).
 pub(crate) fn parse_color_channels<const N: usize>(
     input: &str,
 ) -> Result<[f32; N], String> {
     let parts: Vec<f32> = input
         .split(',')
-        .map(|part| part.trim().parse::<f32>())
-        .collect::<Result<_, _>>()
-        .map_err(|_| format!("expected {N} comma-separated color channels"))?;
+        .map(|part| finite_f32(part.trim()))
+        .collect::<Option<_>>()
+        .ok_or_else(|| format!("expected {N} comma-separated color channels"))?;
     parts
         .try_into()
         .map_err(|_: Vec<f32>| format!("expected {N} comma-separated color channels"))
@@ -463,7 +488,7 @@ pub(crate) fn parse_rgb_or_argb_color_channels(
         .split(',')
         .map(str::trim)
         .filter(|part| !part.is_empty())
-        .map(|part| parse_value::<f32>(part, "color channel"))
+        .map(|part| parse_real(part, "color channel"))
         .collect::<Result<Vec<_>, _>>()?;
     match parts.as_slice() {
         [r, g, b] => Ok((1.0, *r, *g, *b)),
@@ -491,9 +516,9 @@ pub(crate) fn parse_float_channels<const N: usize>(
     };
     let values = parts
         .into_iter()
-        .map(|part| part.parse::<f32>())
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| format!("expected {N} values for {expected}"))?;
+        .map(finite_f32)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| format!("expected {N} values for {expected}"))?;
     values
         .try_into()
         .map_err(|_: Vec<f32>| format!("expected {N} values for {expected}"))
@@ -504,14 +529,8 @@ pub(crate) fn parse_float_bounds(
     expected: &str,
 ) -> Result<(f32, f32), String> {
     let (lower, upper) = parse_bounds_parts(input, expected)?;
-    Ok((
-        lower
-            .parse()
-            .map_err(|_| format!("expected {expected} as lower..upper"))?,
-        upper
-            .parse()
-            .map_err(|_| format!("expected {expected} as lower..upper"))?,
-    ))
+    let bound = |text: &str| finite_f32(text).ok_or_else(|| format!("expected {expected} as lower..upper"));
+    Ok((bound(lower)?, bound(upper)?))
 }
 
 pub(crate) fn parse_short_bounds(
@@ -556,8 +575,30 @@ pub(crate) fn parse_bounds_parts<'a>(
     Ok((lower, upper))
 }
 
-pub(crate) fn parse_none_string(input: &str) -> String {
+/// A typed `tag` field, in every spelling its display writes: `NONE` (any
+/// case) for -1, nothing for 0, `0x` and eight hex digits for a value that
+/// isn't four printable characters, and otherwise one to four characters.
+fn parse_tag_value(input: &str) -> Option<u32> {
     if input.eq_ignore_ascii_case("none") {
+        return Some(u32::MAX);
+    }
+    if input.is_empty() {
+        return Some(0);
+    }
+    // Ten characters, so never a group tag, which has at most four.
+    if let Some(hex) = input.strip_prefix("0x").or_else(|| input.strip_prefix("0X"))
+        && hex.len() == 8
+    {
+        return u32::from_str_radix(hex, 16).ok();
+    }
+    parse_group_tag(input)
+}
+
+/// A typed string_id: empty, or the display's own `NONE`, is NONE. `none`
+/// in lower case is a real string id (the engine has one), so only that
+/// exact spelling clears it.
+pub(crate) fn parse_none_string(input: &str) -> String {
+    if input == "NONE" {
         String::new()
     } else {
         input.to_owned()
@@ -677,14 +718,27 @@ pub(crate) fn parse_tag_reference_in_game(
             group_tag_and_name: None,
         });
     }
-    if let Some((group, path)) = input.split_once(':') {
+    // A pasted file path (`C:\HREK\tags\x.weapon`) is no tag path: only
+    // a group of one to four ASCII characters before the colon, and a path
+    // that stays inside the tags folder, make a reference.
+    if let Some((group, path)) = input.split_once(':')
+        && (1..=4).contains(&group.len())
+        && group.is_ascii()
+    {
         let group_tag = parse_group_tag(group)
             .ok_or_else(|| "tag reference group must be 1..=4 ASCII chars".to_owned())?;
+        let path = tag_path::from_input(path);
+        if !tag_path::stays_inside(&path) {
+            return Err(format!("{path:?} is a file path, not a tag path inside the tags folder"));
+        }
         return Ok(TagReferenceData {
-            group_tag_and_name: Some((group_tag, tag_path::from_input(path))),
+            group_tag_and_name: Some((group_tag, path)),
         });
     }
     let input = tag_path::from_input(input);
+    if !tag_path::stays_inside(&input) {
+        return Err(format!("{input:?} is a file path, not a tag path inside the tags folder"));
+    }
     let Some((path, extension)) = tag_path::split_extension(&input) else {
         return Err("expected <path>.<group> or GROUP:<path>".to_owned());
     };
@@ -794,7 +848,7 @@ const FALLBACK_GROUPS: &[(&str, &str)] = &[
 fn fallback_extension_to_group_tag(extension: &str) -> Option<u32> {
     FALLBACK_GROUPS
         .iter()
-        .find(|(name, _)| *name == extension)
+        .find(|(name, _)| name.eq_ignore_ascii_case(extension))
         .and_then(|(_, fourcc)| parse_group_tag(fourcc))
 }
 
@@ -808,6 +862,55 @@ mod tests {
     use crate::core::document::apply::apply_field_edit;
     use crate::core::source::NewContainerTemplate;
     use crate::core::test_kits::test_definition_path;
+
+    #[test]
+    fn a_pasted_file_path_is_refused_as_a_tag_reference() {
+        for input in [r"C:\HREK\tags\objects\foo.weapon", r":objects\foo", r"weap:\objects\foo", "/Users/me/tags/foo.weapon"] {
+            assert!(parse_tag_reference(input).is_err(), "{input}");
+        }
+        assert_eq!(
+            parse_tag_reference(r"weap:objects\foo").map(|reference| reference.group_tag_and_name),
+            Ok(Some((u32::from_be_bytes(*b"weap"), r"objects\foo".to_owned())))
+        );
+    }
+
+    #[test]
+    fn a_tag_field_round_trips_none_zero_and_unprintable_values() {
+        for value in [u32::MAX, 0, u32::from_be_bytes(*b"bipd"), u32::from_be_bytes(*b"mo  "), 0x0102_0304] {
+            let mut text = String::new();
+            crate::core::format::write_tag_value(&mut text, value);
+            assert_eq!(parse_tag_value(&text), Some(value), "{value:#X} shown as {text:?}");
+        }
+        assert_eq!(parse_tag_value("none"), Some(u32::MAX));
+    }
+
+    #[test]
+    fn a_float_that_overflows_is_refused_but_a_spelled_infinity_is_kept() {
+        assert!(parse_real("1e39", "f32").is_err());
+        assert_eq!(parse_real("2.5", "f32"), Ok(2.5));
+        assert!(parse_real("inf", "f32").is_ok_and(f32::is_infinite));
+        assert!(parse_real("NaN", "f32").is_ok_and(f32::is_nan));
+        assert!(parse_float_bounds("0 to 1e39", "real bounds").is_err());
+        assert!(parse_float_channels::<3>("1, 2, 1e39", "real point").is_err());
+        assert!(parse_color_channels::<3>("1, 1e39, 0").is_err());
+    }
+
+    #[test]
+    fn a_string_id_spelled_none_in_lower_case_is_a_real_string() {
+        assert_eq!(parse_none_string("none"), "none");
+        assert_eq!(parse_none_string("NONE"), "");
+        assert_eq!(parse_none_string(""), "");
+    }
+
+    #[test]
+    fn a_typed_extension_resolves_in_any_letter_case() {
+        let scenario = Some((u32::from_be_bytes(*b"scnr"), r"levels\foo".to_owned()));
+        let parsed = |input: &str, game| {
+            parse_tag_reference_in_game(input, game).map(|reference| reference.group_tag_and_name)
+        };
+        assert_eq!(parsed(r"levels\foo.Scenario", None), Ok(scenario.clone()));
+        assert_eq!(parsed(r"levels\foo.SCENARIO", Some(crate::core::game::GameId::Halo3)), Ok(scenario));
+    }
 
     /// The extension is read from the tag's name only. A dot in a folder was
     /// taken as one: `levels\a.b\c` parsed as group `b\c` at `levels\a`.
@@ -942,6 +1045,16 @@ mod tests {
         panic!("no fresh Halo 3 tag has an enum option with markup outside a block");
     }
 
+    #[test]
+    fn a_typed_string_keeps_the_spaces_at_its_ends() {
+        for wanted in [TagFieldType::String, TagFieldType::LongString] {
+            with_field(wanted, |field| {
+                let parsed = parse_gui_field_value_in_game(field, " padded text ", None);
+                assert!(matches!(&parsed, Ok(TagFieldData::String(text) | TagFieldData::LongString(text)) if text == " padded text "), "{parsed:?}");
+            });
+        }
+    }
+
     /// A typed value that does not fit its field is an error. These were `as`
     /// casts, which wrap: 200 in a char block index became -56 and 0x1FF in
     /// byte flags became 0xFF, both written without a word.
@@ -998,7 +1111,6 @@ mod tests {
     }
 
     // Editor unit and fixture tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
 
     #[test]
     fn euler_angle_parser_accepts_complete_tuples_and_rejects_invalid_input() {
@@ -1058,7 +1170,7 @@ mod tests {
         };
 
         assert!(
-            is_editable_tag(&entry, &tag),
+            is_editable_tag(&entry),
             "a newly created container tag must be editable"
         );
 
@@ -1110,7 +1222,7 @@ mod tests {
         });
 
         assert!(
-            is_editable_tag(&monolithic, &tag),
+            is_editable_tag(&monolithic),
             "a monolithic build's fields and block controls must be live"
         );
         assert!(!is_saveable_tag(&monolithic, &tag));
@@ -1125,7 +1237,7 @@ mod tests {
         // round-trip for these bytes wherever they came from.
         let loose_be =
             camera_track_entry(TagEntryLocation::LooseFile("example.camera_track".into()));
-        assert!(is_editable_tag(&loose_be, &tag));
+        assert!(is_editable_tag(&loose_be));
         assert!(
             unsaveable_reason(&loose_be, &tag).is_some_and(|reason| reason.contains("big-endian"))
         );

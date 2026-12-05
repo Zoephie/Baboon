@@ -1,5 +1,4 @@
 //! Tag trees, folder scanning, and entry discovery.
-//! It owns source identity, discovery, indexing, and source-aware reads; editor presentation and application workflow state belong elsewhere.
 
 use super::*;
 
@@ -32,11 +31,7 @@ pub fn build_tree_beneath(entries: &[TagEntry], folder: &Path) -> TagTree {
     }
     let parent: PathBuf = prefix.iter().collect();
     TagTree {
-        children: root
-            .children
-            .into_iter()
-            .map(|(label, node)| finish_node(label, node, &parent))
-            .collect(),
+        children: finish_children(root.children, &parent),
         entries: root.entries,
     }
 }
@@ -58,7 +53,7 @@ pub fn build_lazy_folder_tree_beneath(
     let folder: PathBuf = folder.components().collect();
     let children = list_direct_child_nodes(root, &folder)?;
     let mut direct_entries = scan_folder_direct_entries(root, &root.join(&folder), names)?;
-    direct_entries.sort_by_key(|a| natural_key(&a.display_path));
+    direct_entries.sort_by_cached_key(|a| natural_key(&a.display_path));
 
     let mut indices = Vec::with_capacity(direct_entries.len());
     for entry in direct_entries {
@@ -180,11 +175,7 @@ pub fn build_tree_with_folders(entries: &[TagEntry], extra_folders: &[String]) -
     }
 
     TagTree {
-        children: root
-            .children
-            .into_iter()
-            .map(|(label, node)| finish_node(label, node, Path::new("")))
-            .collect(),
+        children: finish_children(root.children, Path::new("")),
         entries: root.entries,
     }
 }
@@ -215,11 +206,7 @@ fn build_group_tree_from_indices(
         root.children.entry(label).or_default().entries.push(index);
     }
     TagTree {
-        children: root
-            .children
-            .into_iter()
-            .map(|(label, node)| finish_node(label, node, Path::new("")))
-            .collect(),
+        children: finish_children(root.children, Path::new("")),
         entries: root.entries,
     }
 }
@@ -441,7 +428,11 @@ pub fn scan_folder_subtree_entries_with_progress<F>(
 where
     F: Fn(EntryIndexScanProgress) + Sync,
 {
-    let folder = root.join(rel_path);
+    // Respelled as the sibling scanners do: a folder restored from the
+    // session can come back spelled with '/', which joined to a Windows root
+    // as it is would key its tags differently from a full scan.
+    let rel_path: PathBuf = rel_path.components().collect();
+    let folder = root.join(&rel_path);
     let mut paths = Vec::new();
     for item in WalkDir::new(&folder).follow_links(false) {
         let Some(item) = walk_item(item)? else {
@@ -468,6 +459,10 @@ where
     let mut probed = Vec::new();
     let processed = AtomicUsize::new(0);
     let matched = AtomicUsize::new(0);
+    // The count last reported. Workers report under this lock, and only a
+    // count above it, so the reports are monotonic however the threads
+    // interleave. It's taken once every 256 files.
+    let reported = std::sync::Mutex::new(0usize);
 
     std::thread::scope(|scope| -> Result<()> {
         let mut handles = Vec::new();
@@ -475,6 +470,7 @@ where
             let progress = &progress;
             let processed = &processed;
             let matched = &matched;
+            let reported = &reported;
             handles.push(scope.spawn(move || -> Result<Vec<(PathBuf, u32)>> {
                 let mut chunk_entries = Vec::new();
                 for path in chunk {
@@ -489,11 +485,15 @@ where
                     }
                     let processed_now = processed.fetch_add(1, Ordering::Relaxed) + 1;
                     if processed_now == total || processed_now.is_multiple_of(256) {
-                        progress(EntryIndexScanProgress {
-                            processed: processed_now,
-                            total,
-                            matched: matched.load(Ordering::Relaxed),
-                        });
+                        let mut last = reported.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if processed_now > *last {
+                            *last = processed_now;
+                            progress(EntryIndexScanProgress {
+                                processed: processed_now,
+                                total,
+                                matched: matched.load(Ordering::Relaxed),
+                            });
+                        }
                     }
                 }
                 Ok(chunk_entries)
@@ -527,7 +527,7 @@ where
             location: TagEntryLocation::LooseFile(path),
         });
     }
-    entries.sort_by_key(|a| natural_key(&a.display_path));
+    entries.sort_by_cached_key(|a| natural_key(&a.display_path));
     Ok(entries)
 }
 
@@ -634,32 +634,6 @@ pub fn loose_file_entry(
 }
 
 // ── Index persistence ─────────────────────────────────────────────────────────
-
-#[cfg(test)]
-fn scan_folder_entries(root: &Path, names: &TagNameIndex) -> Result<Vec<TagEntry>> {
-    let mut entries = Vec::new();
-    for item in WalkDir::new(root).follow_links(false) {
-        let item = item?;
-        if !item.file_type().is_file() {
-            continue;
-        }
-        let path = item.into_path();
-        let Some(group_tag) = probe_tag_group(&path)? else {
-            continue;
-        };
-        let rel = path.strip_prefix(root).unwrap_or(path.as_path());
-        let group_name = names.name_for(group_tag).map(str::to_owned);
-        let display_path = display_path_with_friendly_extension(rel, group_tag, names);
-        entries.push(TagEntry {
-            key: file_entry_key(&path),
-            display_path,
-            group_tag,
-            group_name,
-            location: TagEntryLocation::LooseFile(path),
-        });
-    }
-    Ok(entries)
-}
 
 pub(crate) fn build_folder_directory_tree(root: &Path) -> Result<TagTree> {
     Ok(TagTree { children: list_direct_child_nodes(root, Path::new(""))?, ..Default::default() })
@@ -776,7 +750,7 @@ fn list_direct_child_nodes(root: &Path, rel_path: &Path) -> Result<Vec<TagTreeNo
         let label = item.file_name().to_string_lossy().into_owned();
         children.push(build_folder_node(rel_path.join(label)));
     }
-    children.sort_by_key(|a| natural_key(&a.label));
+    children.sort_by_cached_key(|a| natural_key(&a.label));
     Ok(children)
 }
 
@@ -899,13 +873,21 @@ pub(super) fn folder_holds_halo5_tags(root: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// A node's children in natural order, letter case aside, as every source
+/// sorts its entries: the map's own order is byte order, which put `Zeta`
+/// before `alpha`. Same-named children keep the map's order.
+fn finish_children(
+    children: std::collections::BTreeMap<String, TreeBuildNode>,
+    parent: &Path,
+) -> Vec<TagTreeNode> {
+    let mut children: Vec<(String, TreeBuildNode)> = children.into_iter().collect();
+    children.sort_by_cached_key(|(label, _)| natural_key(label));
+    children.into_iter().map(|(label, node)| finish_node(label, node, parent)).collect()
+}
+
 fn finish_node(label: String, node: TreeBuildNode, parent: &Path) -> TagTreeNode {
     let rel_path = parent.join(&label);
-    let children = node
-        .children
-        .into_iter()
-        .map(|(child_label, child)| finish_node(child_label, child, &rel_path))
-        .collect();
+    let children = finish_children(node.children, &rel_path);
     TagTreeNode {
         label,
         rel_path,
@@ -1217,6 +1199,36 @@ mod tests {
     }
 
     #[test]
+    fn a_built_trees_folders_sort_naturally_whatever_their_case() {
+        let entry = |display_path: &str| TagEntry {
+            key: format!("file:{display_path}"),
+            display_path: display_path.to_owned(),
+            group_tag: 0,
+            group_name: None,
+            location: TagEntryLocation::LooseFile(PathBuf::from(display_path)),
+        };
+        let entries = [entry(r"Zeta\a.bitmap"), entry(r"alpha\b.bitmap")];
+        let tree = build_tree_beneath(&entries, Path::new(""));
+        let labels: Vec<&str> = tree.children.iter().map(|node| node.label.as_str()).collect();
+        assert_eq!(labels, ["alpha", "Zeta"]);
+    }
+
+    /// A subtree typed with '/' keys its tags as the full scan does. On
+    /// Windows the separator used to survive into the key.
+    #[test]
+    fn a_subtree_spelled_with_slashes_keys_its_tags_as_the_full_scan() {
+        let root = temp_dir("subtree_slashes");
+        fs::create_dir_all(root.join("objects").join("characters")).unwrap();
+        write_fake_tag(&root.join("objects").join("characters").join("test.biped"), *b"bipd");
+        let index = TagNameIndex::default();
+        let full = scan_folder_subtree_entries(&root, Path::new(""), &index).unwrap();
+        let subtree = scan_folder_subtree_entries(&root, Path::new("objects/characters"), &index).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let keys = |entries: &[TagEntry]| entries.iter().map(|entry| entry.key.clone()).collect::<Vec<_>>();
+        assert_eq!(keys(&subtree), keys(&full));
+    }
+
+    #[test]
     fn scans_loose_folder_with_header_probe() {
         let root = temp_dir("scan");
         fs::create_dir_all(root.join("objects/characters")).unwrap();
@@ -1224,7 +1236,7 @@ mod tests {
         fs::write(root.join("not_a_tag.txt"), b"hello").unwrap();
 
         let index = TagNameIndex::default();
-        let entries = scan_folder_entries(&root, &index).unwrap();
+        let entries = scan_folder_subtree_entries(&root, Path::new(""), &index).unwrap();
         fs::remove_dir_all(&root).unwrap();
 
         assert_eq!(entries.len(), 1);
@@ -1339,13 +1351,23 @@ mod tests {
     /// The refresh fans its per-file work out across every core, so its result
     /// must not depend on how the files happened to be split between workers.
     ///
-    /// Enough files to guarantee more than one chunk on any machine, with a
+    /// Run with one worker and with seven, so the comparison holds on any
+    /// machine (chunking follows the worker count, not the file count: a
+    /// one-core runner made one chunk however many files there were), over a
     /// mix of tags, non-tags, and a changed file, so the merged counts and the
     /// final ordering are exercised rather than a single worker's happy path.
     #[test]
     fn entry_index_refresh_is_the_same_however_it_is_split_across_workers() {
-        let root = temp_dir("index_refresh_parallel");
-        let game = unique_game("index_refresh_parallel");
+        for workers in [1, 7] {
+            crate::core::source::ENTRY_REFRESH_WORKERS.with(|count| count.set(Some(workers)));
+            entry_index_refresh_split_across_workers(workers);
+        }
+        crate::core::source::ENTRY_REFRESH_WORKERS.with(|count| count.set(None));
+    }
+
+    fn entry_index_refresh_split_across_workers(workers: usize) {
+        let root = temp_dir(&format!("index_refresh_parallel_{workers}"));
+        let game = unique_game(&format!("index_refresh_parallel_{workers}"));
         fs::create_dir_all(root.join("objects")).unwrap();
         for i in 0..400 {
             write_fake_tag(&root.join(format!("objects/tag{i:03}.model")), *b"hlmt");
@@ -1714,7 +1736,8 @@ mod tests {
     }
 
     /// A tag that cannot be opened (locked by another program, or unreadable)
-    /// is left out of a scan and a refresh; it used to fail both outright.
+    /// is left out of a scan, and a refresh keeps the entry it already had
+    /// rather than counting it deleted; it used to fail both outright.
     #[cfg(unix)]
     #[test]
     fn an_unreadable_tag_is_skipped_not_fatal() {
@@ -1741,7 +1764,8 @@ mod tests {
         let scanned = scanned.expect("the scan survives one unreadable tag");
         assert_eq!(scanned.len(), 1);
         let refreshed = refreshed.expect("so does the refresh");
-        assert_eq!(refreshed.entries.len(), 1);
+        assert_eq!(refreshed.entries.len(), 2, "the known tag keeps its entry while it can't be read");
+        assert_eq!(refreshed.removed, 0);
     }
 
     /// A refresh names what changed, so only those tags are rewritten: the
@@ -1911,6 +1935,45 @@ mod tests {
         assert_eq!(
             loaded.dependents_for(u32::from_be_bytes(*b"bitm"), "objects\\tex"),
             &[tag_key]
+        );
+    }
+
+    /// Deleting one tag takes its references out of the saved reverse index,
+    /// so the next launch does not load it back as a referrer.
+    #[test]
+    fn deleting_a_tags_row_removes_its_saved_references() {
+        let root = temp_dir("delete_row_references");
+        let game = unique_game("delete_row_references");
+        fs::create_dir_all(root.join("objects")).unwrap();
+        let tag_key = file_entry_key(&root.join("objects/a.model"));
+        let mut index = ReverseDependencyIndex::default();
+        index.set_tag_dependencies(
+            tag_key.clone(),
+            vec![DependencyRef {
+                group_tag: u32::from_be_bytes(*b"bitm"),
+                rel_path: "objects\\tex".to_owned(),
+            }],
+        );
+        // A second tag keeps the index non-empty once the first is gone.
+        let kept_key = file_entry_key(&root.join("objects/b.model"));
+        index.set_tag_dependencies(kept_key.clone(), Vec::new());
+        save_reverse_dependency_index(&game, &root, &index).unwrap();
+
+        let deleted = delete_entry_index_row(&game, &root, &tag_key).unwrap();
+        let loaded = load_reverse_dependency_index(&game, &root);
+
+        remove_test_index(&game);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(deleted, "the folder has an index, so the row delete ran");
+        let loaded = loaded.expect("the reverse index is still there");
+        assert_eq!(loaded.dependencies_of(&kept_key), &[], "the other tag is untouched");
+        assert_eq!(loaded.len(), 1, "only the other tag is indexed");
+        assert!(
+            loaded
+                .dependents_for(u32::from_be_bytes(*b"bitm"), "objects\\tex")
+                .is_empty(),
+            "the deleted tag still refers to what it pointed at"
         );
     }
 
@@ -2558,20 +2621,5 @@ mod tests {
         let tree = build_group_tree(&entries);
 
         assert_eq!(tree.children[0].label, "weapon weap");
-    }
-
-    #[test]
-    fn builds_field_summaries_from_fixture_when_present() {
-        let fixture = PathBuf::from("dump/storm_knight/storm_knight.biped");
-        if !fixture.exists() {
-            return;
-        }
-        let tag = TagFile::read(&fixture).unwrap();
-        let rows = field_row_summaries(&tag, &TagNameIndex::default(), 24);
-        assert!(!rows.is_empty());
-        assert!(
-            rows.iter()
-                .any(|r| r.contains("block") || r.contains("struct"))
-        );
     }
 }

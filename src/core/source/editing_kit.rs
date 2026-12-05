@@ -1,5 +1,4 @@
 //! Editing-kit folder resolution, aliases, and game detection.
-//! It owns source identity, discovery, indexing, and source-aware reads; editor presentation and application workflow state belong elsewhere.
 
 use super::*;
 use crate::core::game::{GameId, game_for_kit_folder, game_for_saved_id};
@@ -66,20 +65,24 @@ fn find_tags_folder(selected_root: &Path) -> Option<PathBuf> {
         return Some(direct);
     }
 
+    // The shallowest match, ties broken by name, so which folder is browsed
+    // doesn't depend on the order the file system lists them in.
     WalkDir::new(selected_root)
         .min_depth(1)
         .max_depth(3)
         .follow_links(false)
+        .sort_by_file_name()
         .into_iter()
         .filter_map(Result::ok)
-        .find(|entry| {
+        .filter(|entry| {
             entry.file_type().is_dir()
                 && entry
                     .file_name()
                     .to_str()
                     .is_some_and(|name| name.eq_ignore_ascii_case("tags"))
         })
-        .map(|entry| entry.into_path())
+        .min_by_key(walkdir::DirEntry::depth)
+        .map(walkdir::DirEntry::into_path)
 }
 
 fn is_tags_folder(path: &Path) -> bool {
@@ -153,4 +156,19 @@ fn folder_source_label(
         let _ = write!(label, " ({game})");
     }
     label
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::test_kits::unique_temp_dir;
+
+    #[test]
+    fn the_shallowest_tags_folder_is_found_whatever_the_listing_order() {
+        let root = unique_temp_dir("find-tags-folder");
+        std::fs::create_dir_all(root.join("aa").join("deep").join("tags")).unwrap();
+        std::fs::create_dir_all(root.join("zz").join("tags")).unwrap();
+        assert_eq!(find_tags_folder(&root), Some(root.join("zz").join("tags")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

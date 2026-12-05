@@ -1,5 +1,4 @@
 //! Persistent entry and reverse-dependency indexes.
-//! It owns source identity, discovery, indexing, and source-aware reads; editor presentation and application workflow state belong elsewhere.
 
 use super::*;
 
@@ -7,6 +6,10 @@ use super::*;
 thread_local! {
     pub(crate) static ENTRY_INDEX_WRITES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static ENTRY_REFRESH_FILE_CHECKS: std::cell::RefCell<Option<std::sync::Arc<AtomicUsize>>> = const { std::cell::RefCell::new(None) };
+    /// How many workers the refresh splits its files across, in place of one
+    /// per core: a test of the split has to choose it, as a one-core runner
+    /// would otherwise only ever make one chunk.
+    pub(crate) static ENTRY_REFRESH_WORKERS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Returns the legacy per-game JSON entry-index path used for migration.
@@ -25,7 +28,18 @@ pub fn reverse_dependency_index_path(game: &str) -> PathBuf {
 
 /// Returns the shared SQLite index path used by current entry/dependency caches.
 pub fn index_db_path() -> PathBuf {
-    app_cache_path("indexes.sqlite3", "Baboon", "baboon")
+    // Tests write and delete index rows for their temporary kits. Pointed at
+    // the developer's real cache, a test that panicked before cleaning up left
+    // its rows there; a database of their own in the temp folder keeps the
+    // real one untouched.
+    #[cfg(test)]
+    {
+        std::env::temp_dir().join("baboon-tests").join("indexes.sqlite3")
+    }
+    #[cfg(not(test))]
+    {
+        app_cache_path("indexes.sqlite3", "Baboon", "baboon")
+    }
 }
 
 /// Sidecar file storing user keywords for a game's tags (kept outside the tag
@@ -109,6 +123,12 @@ impl ReadStamp {
     /// and the next refresh reads it again.
     pub fn take(entry: &TagEntry) -> Self {
         Self(entry_file_path(entry).and_then(|path| file_fingerprint(path).ok().flatten()))
+    }
+
+    /// No fingerprint: the row is written without one, so the next refresh
+    /// treats the tag as changed and reads it again.
+    pub fn unknown() -> Self {
+        Self(None)
     }
 }
 
@@ -291,18 +311,18 @@ fn upsert_entry_row(
     Ok(())
 }
 
-/// Remove one tag's row from an existing index. Like
-/// [`upsert_entry_index_row`], a folder with no index is left without one.
+/// Remove one tag's row from an existing index, with its references, in one
+/// transaction. Like [`upsert_entry_index_row`], a folder with no index is
+/// left without one.
+///
+/// The references go too. Left behind, the next launch loads the deleted tag
+/// back as a referrer of everything it pointed at, and no refresh removes it:
+/// with its entry row gone it never reaches the refresh's removed keys.
 pub fn delete_entry_index_row(game: &str, root: &Path, key: &str) -> Result<bool> {
-    let conn = open_index_db()?;
-    let Some(source_id) = source_id(&conn, game, root)? else {
+    let Some(mut writer) = EntryIndexWriter::open(game, root)? else {
         return Ok(false);
     };
-    conn.execute(
-        "DELETE FROM entries WHERE source_id = ?1 AND key = ?2",
-        params![source_id, key],
-    )
-    .context("delete entry index row")?;
+    writer.delete_with_dependencies(key)?;
     Ok(true)
 }
 
@@ -505,7 +525,11 @@ fn parse_entry_index(
     let mut entries = Vec::with_capacity(items.len());
     let mut fingerprints = HashMap::new();
     for item in items {
-        let entry = entry_from_index_item(item)?;
+        // A corrupt row is skipped, not fatal, as in the database: its file
+        // is still on disk, so the next refresh finds it again.
+        let Some(entry) = entry_from_index_item(item) else {
+            continue;
+        };
         if let Some(rel_path) = index_item_relative_path(root, item, &entry)
             && let Some(fingerprint) = fingerprint_from_index_item(item)
         {
@@ -513,14 +537,23 @@ fn parse_entry_index(
         }
         entries.push(entry);
     }
+    entries.sort_by_cached_key(|entry| natural_key(&entry.display_path));
     Some((entries, fingerprints))
+}
+
+/// Whether `error` says a file is gone, rather than there but unreadable.
+fn is_not_found(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+    })
 }
 
 fn entry_from_index_item(item: &serde_json::Value) -> Option<TagEntry> {
     let key = item.get("key")?.as_str()?.to_owned();
     // The JSON index wrote display paths with `/`, before they were tag paths.
     let display_path = item.get("display_path")?.as_str()?.replace('/', "\\");
-    let group_tag = item.get("group_tag")?.as_u64()? as u32;
+    // A value too wide for a group tag is corrupt, not some other group.
+    let group_tag = u32::try_from(item.get("group_tag")?.as_u64()?).ok()?;
     let group_name = item
         .get("group_name")
         .and_then(|v| v.as_str())
@@ -542,7 +575,7 @@ fn fingerprint_from_index_item(item: &serde_json::Value) -> Option<EntryFingerpr
     Some(EntryFingerprint {
         size: item.get("size")?.as_u64()?,
         modified_secs: item.get("modified_secs")?.as_u64()?,
-        modified_nanos: item.get("modified_nanos")?.as_u64()? as u32,
+        modified_nanos: u32::try_from(item.get("modified_nanos")?.as_u64()?).ok()?,
     })
 }
 
@@ -605,8 +638,10 @@ fn refresh_entry_index_from_cache_with_progress(
 
     let worker_count = std::thread::available_parallelism()
         .map(|count| count.get())
-        .unwrap_or(1)
-        .clamp(1, paths.len().max(1));
+        .unwrap_or(1);
+    #[cfg(test)]
+    let worker_count = ENTRY_REFRESH_WORKERS.with(std::cell::Cell::get).unwrap_or(worker_count);
+    let worker_count = worker_count.clamp(1, paths.len().max(1));
     let chunk_size = paths.len().div_ceil(worker_count).max(1);
     let added = AtomicUsize::new(0);
     let updated = AtomicUsize::new(0);
@@ -663,6 +698,15 @@ fn refresh_entry_index_from_cache_with_progress(
                     let known = cached_by_rel.contains_key(&rel_key);
                     let probed = match loose_file_entry(root, path, names) {
                         Ok(probed) => probed,
+                        // A known tag that is there but can't be opened is
+                        // usually being saved by a tool right now: it keeps
+                        // its entry and old fingerprint, so the next refresh
+                        // reads it again, rather than counting as deleted.
+                        Err(error) if known && crate::core::source::skippable_file_error(&error) && !is_not_found(&error) => {
+                            let cached = cached_by_rel.get(&rel_key).cloned();
+                            resolved.push((rel_key, cached, false));
+                            continue;
+                        }
                         Err(error) if crate::core::source::skippable_file_error(&error) => continue,
                         Err(error) => return Err(error),
                     };
@@ -864,7 +908,7 @@ fn load_reverse_dependency_index_from_json(
             .iter()
             .filter_map(|dep| {
                 Some(DependencyRef {
-                    group_tag: dep.get("group_tag")?.as_u64()? as u32,
+                    group_tag: u32::try_from(dep.get("group_tag")?.as_u64()?).ok()?,
                     rel_path: dep.get("rel_path")?.as_str()?.to_owned(),
                 })
             })
@@ -1050,23 +1094,25 @@ fn load_entry_index_from_conn(
             let modified_nanos: Option<i64> = row.get(7)?;
             let location =
                 file_key_path(&key).map(|abs| TagEntryLocation::LooseFile(abs.to_path_buf()));
+            // A value out of its type's range is a corrupt row, never
+            // silently truncated into some other value.
             let fingerprint = match (size, modified_secs, modified_nanos) {
-                (Some(size), Some(modified_secs), Some(modified_nanos))
-                    if size >= 0 && modified_secs >= 0 && modified_nanos >= 0 =>
-                {
-                    Some(EntryFingerprint {
-                        size: size as u64,
-                        modified_secs: modified_secs as u64,
-                        modified_nanos: modified_nanos as u32,
-                    })
+                (Some(size), Some(modified_secs), Some(modified_nanos)) => {
+                    match (u64::try_from(size), u64::try_from(modified_secs), u32::try_from(modified_nanos)) {
+                        (Ok(size), Ok(modified_secs), Ok(modified_nanos)) => {
+                            Some(EntryFingerprint { size, modified_secs, modified_nanos })
+                        }
+                        _ => None,
+                    }
                 }
                 _ => None,
             };
+            let group_tag = u32::try_from(group_tag).ok();
             Ok((
-                location.map(|location| TagEntry {
+                location.zip(group_tag).map(|(location, group_tag)| TagEntry {
                     key,
                     display_path,
-                    group_tag: group_tag as u32,
+                    group_tag,
                     group_name,
                     location,
                 }),
@@ -1093,6 +1139,10 @@ fn load_entry_index_from_conn(
         }
         entries.push(entry);
     }
+    // SQL's NOCASE order is not the natural order every source keeps its
+    // entries in (a separator sorts differently), and `insert_entry_sorted`
+    // relies on that order to put a new tag beside its neighbours.
+    entries.sort_by_cached_key(|entry| natural_key(&entry.display_path));
     Some((entries, fingerprints))
 }
 
@@ -1182,18 +1232,16 @@ fn load_reverse_dependency_index_from_db(
         .ok()?;
     let rows = stmt
         .query_map(params![source_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                DependencyRef {
-                    group_tag: row.get::<_, i64>(1)? as u32,
-                    rel_path: row.get(2)?,
-                },
-            ))
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?))
         })
         .ok()?;
     for row in rows {
-        let (tag_key, dep) = row.ok()?;
-        grouped.entry(tag_key).or_default().push(dep);
+        let (tag_key, group_tag, rel_path) = row.ok()?;
+        // A group tag out of range is a corrupt row, not some other group.
+        let Ok(group_tag) = u32::try_from(group_tag) else {
+            continue;
+        };
+        grouped.entry(tag_key).or_default().push(DependencyRef { group_tag, rel_path });
     }
     if grouped.is_empty() {
         return None;
@@ -1214,29 +1262,6 @@ pub(crate) fn normalize_dependency_path(rel_path: &str) -> String {
 }
 
 #[cfg(test)]
-/// Produces bounded, stable field summaries for search indexing and reports.
-pub fn field_row_summaries(tag: &TagFile, names: &TagNameIndex, limit: usize) -> Vec<String> {
-    let mut rows = Vec::new();
-    for field in tag.root().fields().take(limit) {
-        let kind = if let Some(value) = field.value() {
-            crate::core::format::format_value(names, &value, false)
-        } else if let Some(block) = field.as_block() {
-            format!("block [{} elements]", block.len())
-        } else if let Some(array) = field.as_array() {
-            format!("array [{} elements]", array.len())
-        } else if field.as_struct().is_some() {
-            "struct".to_owned()
-        } else if let Some(resource) = field.as_resource() {
-            format!("resource {:?}", resource.kind())
-        } else {
-            "container".to_owned()
-        };
-        rows.push(format!("{}:{}={kind}", field.name(), field.type_name()));
-    }
-    rows
-}
-
-#[cfg(test)]
 mod tests {
     //! The saved spelling of every entry key and index root key, checked against
     //! fixed strings and the synthetic samples in `testdata/compat`.
@@ -1247,7 +1272,26 @@ mod tests {
     //! tags. Each golden is a literal, so a change to how a key is built fails here.
 
     use super::*;
+
+    /// Tests keep their index rows out of the developer's real cache.
+    #[test]
+    fn tests_write_their_own_index_database() {
+        let path = index_db_path();
+        assert!(path.starts_with(std::env::temp_dir()), "{}", path.display());
+        assert_ne!(path, app_cache_path("indexes.sqlite3", "Baboon", "baboon"));
+    }
     use std::path::MAIN_SEPARATOR;
+
+    #[test]
+    fn a_legacy_group_tag_too_wide_for_32_bits_is_refused_rather_than_truncated() {
+        let item = |group_tag: u64| {
+            serde_json::json!({ "key": "file:/k/a.bitmap", "display_path": "a.bitmap", "group_tag": group_tag })
+        };
+        assert_eq!(entry_from_index_item(&item(0x6269_746D)).map(|entry| entry.group_tag), Some(0x6269_746D));
+        assert!(entry_from_index_item(&item(0x1_6269_746D)).is_none());
+        let fingerprint = serde_json::json!({ "size": 1, "modified_secs": 2, "modified_nanos": 1u64 << 40 });
+        assert!(fingerprint_from_index_item(&fingerprint).is_none());
+    }
 
     fn samples() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/compat/samples")
@@ -1554,8 +1598,17 @@ mod tests {
             parse_entry_index(h3_root, &sample_json("legacy_index/halo3_mcc_index.json"))
                 .expect("halo3 index");
         assert_eq!(entries.len(), 2);
+        // Listed in path order, as the browser lists them, not file order.
+        let paths: Vec<_> = entries.iter().map(|entry| entry.display_path.as_str()).collect();
         assert_eq!(
-            entries[0].key,
+            paths,
+            [
+                r"objects\characters\masterchief\masterchief.model",
+                r"objects\weapons\rifle\assault_rifle\assault_rifle.weapon",
+            ]
+        );
+        assert_eq!(
+            entries[1].key,
             sample_json("tag_keys.json")["file_windows"].as_str().unwrap()
         );
         assert_eq!(fingerprints.len(), 1, "only the item with size and time");
@@ -1567,16 +1620,14 @@ mod tests {
             .is_none(),
             "an index saved for another root is not this one's"
         );
-        // One item without `file:` discards the whole legacy index. A known
-        // hazard, pinned so a change to it is a decision rather than an accident.
+        // An item without `file:` is skipped, not the whole legacy index: its
+        // file is still on disk, so the next refresh finds it again.
         let reach_root = Path::new("C:/Kits/HREK/tags");
-        assert!(
-            parse_entry_index(
-                reach_root,
-                &sample_json("legacy_index/haloreach_mcc_index.json")
-            )
-            .is_none()
-        );
+        let (entries, _) =
+            parse_entry_index(reach_root, &sample_json("legacy_index/haloreach_mcc_index.json"))
+                .expect("reach index");
+        let paths: Vec<_> = entries.iter().map(|entry| entry.display_path.as_str()).collect();
+        assert_eq!(paths, [r"objects\characters\elite\elite.biped"]);
     }
     /// A saved entry whose folder is spelled in another case than on disk
     /// (as an earlier move can leave) comes back spelled as the disk has it,

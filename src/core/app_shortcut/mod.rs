@@ -7,7 +7,6 @@ use std::{path::Path, process::Command};
 
 #[cfg(any(target_os = "linux", test))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-#[path = "app_shortcut/linux.rs"]
 mod linux;
 
 #[cfg(not(windows))]
@@ -139,6 +138,11 @@ pub(crate) fn display_name(path: &Path) -> Option<String> {
     None
 }
 
+/// Image files beside an app, named like it, that stand in for its icon when
+/// the platform has none: `tool.png`, `tool.svg` or `tool.ico` for `tool`.
+/// Every platform reads the same list.
+pub(crate) const ICON_SIDECAR_EXTENSIONS: [&str; 3] = ["png", "svg", "ico"];
+
 #[cfg(not(windows))]
 pub(crate) fn native_icon(path: &Path) -> Option<AppIcon> {
     if !path.exists() {
@@ -171,7 +175,7 @@ pub(crate) fn native_icon(path: &Path) -> Option<AppIcon> {
         return Some(AppIcon::File(icon));
     }
     // Portable sidecars also support unpacked applications and custom tools.
-    for extension in ["png", "svg", "ico"] {
+    for extension in ICON_SIDECAR_EXTENSIONS {
         let candidate = path.with_extension(extension);
         if candidate.is_file() {
             return Some(AppIcon::File(candidate));

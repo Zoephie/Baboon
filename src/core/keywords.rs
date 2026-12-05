@@ -95,7 +95,16 @@ pub(crate) struct KeywordStore {
     touched: BTreeSet<String>,
     /// A problem with the sidecar the user has not been told about yet.
     notice: Option<String>,
+    /// The last save failure the user was told about. The shell takes
+    /// `notice` every frame, so telling only once has to compare with this.
+    last_failure: Option<String>,
+    /// When a failed save may next touch the disk, so a failing disk isn't
+    /// hit on every frame.
+    retry_at: Option<std::time::Instant>,
 }
+
+/// How long a failed keyword save waits before trying the disk again.
+const SAVE_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
 impl KeywordStore {
     /// Load the sidecar for `game` (clears state for `None` / non-folder sources).
@@ -177,6 +186,9 @@ impl KeywordStore {
 
     /// Takes `keyword` off the tag under every spelling of its key.
     pub(crate) fn remove(&mut self, tag_key: &str, keyword: &str) {
+        // Stored keywords are trimmed and lowercase, as `add` makes them.
+        let keyword = keyword_key(keyword);
+        let keyword = keyword.as_str();
         if !self.keywords(tag_key).iter().any(|existing| existing == keyword) {
             return;
         }
@@ -540,6 +552,9 @@ impl KeywordStore {
         if self.touched.is_empty() {
             return;
         }
+        if self.retry_at.is_some_and(|at| std::time::Instant::now() < at) {
+            return;
+        }
         let Some(path) = self.path.clone() else {
             self.touched.clear();
             return;
@@ -552,13 +567,10 @@ impl KeywordStore {
                 // Possibly transient (a sharing violation, a permission
                 // change): keep the changes and try again on a later frame,
                 // telling the user once.
-                let message = format!(
+                self.note_save_failure(format!(
                     "Keywords not saved: could not read {}: {error}",
                     path.display()
-                );
-                if self.notice.as_deref() != Some(message.as_str()) {
-                    self.notice = Some(message);
-                }
+                ));
                 return;
             }
             Err(SidecarError::Unparseable(error)) => match set_aside(&path) {
@@ -568,10 +580,12 @@ impl KeywordStore {
                         path.display(),
                         kept.display()
                     ));
-                    BTreeMap::new()
+                    // The new file starts from what this kit holds, so the
+                    // tags it didn't change this time aren't dropped from it.
+                    (*self.by_tag).clone()
                 }
                 Err(move_error) => {
-                    self.notice = Some(format!(
+                    self.note_save_failure(format!(
                         "Keywords not saved: {} could not be parsed ({error}) or moved aside ({move_error}).",
                         path.display()
                     ));
@@ -601,13 +615,24 @@ impl KeywordStore {
             .map_err(|error| error.to_string())
             .and_then(|text| write_atomic(&path, &text));
         match result {
-            Ok(()) => self.touched.clear(),
-            Err(error) => {
-                let message = format!("Keywords not saved to {}: {error}", path.display());
-                if self.notice.as_deref() != Some(message.as_str()) {
-                    self.notice = Some(message);
-                }
+            Ok(()) => {
+                self.touched.clear();
+                self.last_failure = None;
+                self.retry_at = None;
             }
+            Err(error) => {
+                self.note_save_failure(format!("Keywords not saved to {}: {error}", path.display()));
+            }
+        }
+    }
+
+    /// Hold the next save off a while, and tell the user about `message`
+    /// unless it's the failure they were last told about.
+    fn note_save_failure(&mut self, message: String) {
+        self.retry_at = Some(std::time::Instant::now() + SAVE_RETRY);
+        if self.last_failure.as_deref() != Some(message.as_str()) {
+            self.notice = Some(message.clone());
+            self.last_failure = Some(message);
         }
     }
 }
@@ -709,22 +734,69 @@ pub(crate) fn set_aside(path: &std::path::Path) -> std::io::Result<std::path::Pa
 /// Replace `path` with `text` so a crash leaves either the old file or the
 /// new one, never a truncated one.
 pub(crate) fn write_atomic(path: &std::path::Path, text: &str) -> Result<(), String> {
+    write_bytes_atomic(path, text.as_bytes()).map_err(|error| error.to_string())
+}
+
+/// Replace `path` with `bytes` so a crash or a failed write leaves either the
+/// old file or the new one, never a truncated one.
+pub(crate) fn write_bytes_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    let mut file =
-        atomic_write_file::AtomicWriteFile::open(path).map_err(|error| error.to_string())?;
-    file.write_all(text.as_bytes())
-        .map_err(|error| error.to_string())?;
-    file.commit().map_err(|error| error.to_string())
+    let mut file = atomic_write_file::AtomicWriteFile::open(path)?;
+    file.write_all(bytes)?;
+    file.commit()
 }
 
 #[cfg(test)]
 mod tests {
     //! Unit tests for keyword-store normalization and lookup.
-    //! It owns test-only characterization and does not participate in runtime application behavior.
 
     use super::*;
     use serde_json::{Value, json};
     use crate::core::test_kits::{compat_json, compat_samples, unique_temp_dir};
+
+    #[test]
+    fn an_unreadable_sidecar_is_reported_once_and_not_reread_every_frame() {
+        let dir = unique_temp_dir("keywords-unreadable");
+        // A folder where the file should be reads as an error, not as empty.
+        let path = dir.join("keywords.json");
+        std::fs::create_dir_all(&path).unwrap();
+        let mut store = KeywordStore::default();
+        store.load_at(Some(path));
+        let _ = store.take_notice();
+        store.add("file:a", "rock");
+        store.save_if_dirty();
+        assert!(store.take_notice().is_some());
+        assert!(store.retry_at.is_some(), "a failure holds the next attempt off");
+        store.retry_at = None;
+        store.save_if_dirty();
+        assert_eq!(store.take_notice(), None, "the same failure is told once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_sidecar_set_aside_keeps_the_tags_this_kit_did_not_change() {
+        let dir = unique_temp_dir("keywords-set-aside");
+        let path = dir.join("keywords.json");
+        std::fs::write(&path, r#"{"file:a": ["rock"]}"#).unwrap();
+        let mut store = KeywordStore::default();
+        store.load_at(Some(path.clone()));
+        std::fs::write(&path, "not json").unwrap();
+        store.add("file:b", "tree");
+        store.save_if_dirty();
+        assert_eq!(store.keywords("file:a"), ["rock"]);
+        let saved: BTreeMap<String, Vec<String>> =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.get("file:a").map(Vec::as_slice), Some(&["rock".to_owned()][..]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removing_a_keyword_matches_it_as_adding_spelled_it() {
+        let mut store = KeywordStore::default();
+        store.add("file:a", "Rock");
+        store.remove("file:a", "  ROCK ");
+        assert!(store.keywords("file:a").is_empty());
+    }
 
     /// A folder move renames many tags at once; done as one batch, every
     /// tag's keywords land where renaming each in turn would put them,
@@ -1029,6 +1101,8 @@ mod tests {
 
         std::fs::remove_dir_all(&path).unwrap();
         std::fs::write(&path, "{\"file:a\": [\"hero\"]}").unwrap();
+        // A failed save holds the next attempt off a while; skip the wait.
+        store.retry_at = None;
         store.save_if_dirty();
         let mut reloaded = KeywordStore::default();
         reloaded.load_at(Some(path));
@@ -1060,6 +1134,8 @@ mod tests {
             eprintln!("skipping: the read-only folder was still writable");
             return;
         }
+        // A failed save holds the next attempt off a while; skip the wait.
+        store.retry_at = None;
         store.save_if_dirty();
         let mut reloaded = KeywordStore::default();
         reloaded.load_at(Some(path));

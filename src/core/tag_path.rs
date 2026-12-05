@@ -27,7 +27,9 @@ pub(crate) fn parent(path: &str) -> Option<&str> {
 
 /// Whether `path` is the folder `folder` or beneath it: `objects\props`
 /// holds `objects\props\crate` but not `objects\props_old`. Letter case
-/// counts, so callers compare lowercased keys.
+/// counts, so callers compare lowercased keys. An empty `folder` holds only
+/// the empty path, not the whole tags folder: a caller that means the top of
+/// the tags folder tests for it first.
 pub(crate) fn is_within(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with(SEPARATOR))
 }
@@ -58,13 +60,34 @@ pub(crate) fn strip_folder_ignore_case<'a>(path: &'a str, folder: &str) -> Optio
 /// no `.` or `..` segment, nothing that names a drive (`C:`) or starts at a
 /// root, and no `/`, which macOS and Linux would split on. Everything that
 /// turns a typed or read tag path into a file to write checks this first.
+///
+/// Each segment must also be a name Windows can create: none of `<>"|?*`,
+/// no control characters, no trailing `.` or space, and no device name
+/// (`CON`, `NUL`, `COM1`, ...) with or without an extension, which opens the
+/// device instead of a file.
 pub(crate) fn stays_inside(path: &str) -> bool {
     !path.starts_with(SEPARATOR)
         && !path.starts_with('/')
         && segments(path).all(|segment| {
             let trimmed = segment.trim();
-            trimmed != "." && trimmed != ".." && !segment.contains([':', '/'])
+            trimmed != "." && trimmed != ".." && !segment.contains([':', '/']) && segment_is_portable(segment)
         })
+}
+
+/// Whether Windows can create a file or folder named `segment`.
+fn segment_is_portable(segment: &str) -> bool {
+    if segment.ends_with(['.', ' '])
+        || segment.contains(['<', '>', '"', '|', '?', '*'])
+        || segment.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let stem = segment.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|digit| digit.len() == 1 && digit.bytes().all(|byte| (b'1'..=b'9').contains(&byte)))
+    };
+    !(matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT"))
 }
 
 /// A tag path's last segment: `objects\props\crate` is `crate`.
@@ -153,6 +176,16 @@ mod tests {
             "objects/../evil",
         ] {
             assert!(!stays_inside(escaping), "{escaping}");
+        }
+    }
+
+    #[test]
+    fn a_name_windows_cannot_create_or_that_opens_a_device_is_refused() {
+        for bad in [r"objects\con", r"objects\NUL.weapon", r"com1\x", "lpt9.bitmap", r"a\b?.weapon", r"trailing.\x", r"space \x", "a*b"] {
+            assert!(!stays_inside(bad), "{bad}");
+        }
+        for good in [r"objects\console.weapon", r"com10\x", r"conduit\nul_box.scenery", "lpt0.bitmap"] {
+            assert!(stays_inside(good), "{good}");
         }
     }
 

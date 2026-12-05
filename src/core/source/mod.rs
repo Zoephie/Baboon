@@ -1,5 +1,4 @@
 //! Tag-source discovery, loading, indexing, and browser-tree construction.
-//! It owns source identity, discovery, indexing, and source-aware reads; editor presentation and application workflow state belong elsewhere.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -332,14 +331,14 @@ impl ContainerPackageIndex {
         removed
     }
 
-    /// Number of indexed packages. Part of the type's surface and asserted on
-    /// by the container integration tests; the app itself only ever looks up.
-    #[allow(dead_code)]
+    /// Number of indexed packages, which the container tests assert on; the
+    /// app itself only ever looks up.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.by_package.len()
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.by_package.is_empty()
     }
@@ -634,10 +633,12 @@ impl LoadedSourceData {
             // The loaded folders keep their rows: only the entry's own folder
             // gains it (see `insert_loaded_folder_entry`).
             tree::insert_loaded_folder_entry(&mut self.tree, root, &self.entries, index);
-            // An empty `all_entries` is a folder not scanned yet, not an empty
-            // one: the scan will find this tag, and there is no index to add it
-            // to (`upsert_entry_index_row` will not create one).
-            if !self.all_entries.is_empty() {
+            // An empty `all_entries` is a folder not scanned yet, unless its
+            // scan completed and found nothing: then this is its first tag,
+            // and leaving it out kept the list empty for good. Before a scan
+            // the scan will find it, and there is no index to add it to
+            // (`upsert_entry_index_row` will not create one).
+            if self.complete_scan || !self.all_entries.is_empty() {
                 self.all_entries.retain(|existing| existing.key != key);
                 insert_entry_sorted(&mut self.all_entries, entry.clone());
                 if let Some(game) = self.game.map(GameId::as_str) {
@@ -653,7 +654,7 @@ impl LoadedSourceData {
         }
         self.entries.retain(|existing| existing.key != key);
         insert_entry_sorted(&mut self.entries, entry.clone());
-        if !self.all_entries.is_empty() {
+        if self.complete_scan || !self.all_entries.is_empty() {
             self.all_entries.retain(|existing| existing.key != key);
             insert_entry_sorted(&mut self.all_entries, entry);
         }
@@ -925,7 +926,6 @@ struct TreeBuildNode {
     pending: bool,
 }
 
-/// Loads one self-describing tag file as an isolated source.
 pub mod ce_audio;
 mod editing_kit;
 mod index;

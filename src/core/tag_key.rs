@@ -44,6 +44,29 @@ pub(crate) fn path_identity(path: &std::path::Path) -> String {
     key_identity(&path.to_string_lossy())
 }
 
+/// `path` relative to `root`, or `None` when it is not `root` or inside it.
+///
+/// Compared component by component in any ASCII letter case, as
+/// [`path_identity`] compares: a folder picker or a typed path can spell a
+/// folder differently from the root a kit stored (`d:\h3ek\tags` against
+/// `D:\H3EK\Tags`), and `Path::strip_prefix` would call those unrelated.
+pub(crate) fn path_relative_to(path: &Path, root: &Path) -> Option<std::path::PathBuf> {
+    let mut rest = path.components();
+    for wanted in root.components() {
+        let found = rest.next()?;
+        if !found.as_os_str().eq_ignore_ascii_case(wanted.as_os_str()) {
+            return None;
+        }
+    }
+    Some(rest.as_path().to_path_buf())
+}
+
+/// Whether `path` is `root` or inside it, letter case aside; see
+/// [`path_relative_to`].
+pub(crate) fn path_within(path: &Path, root: &Path) -> bool {
+    path_relative_to(path, root).is_some()
+}
+
 /// Whether two keys are spelled the same, separators aside: a saved key is
 /// reused only when it still matches the file's letter case.
 pub(crate) fn same_spelling(a: &str, b: &str) -> bool {
@@ -89,5 +112,28 @@ pub(crate) fn same_entry_key(a: &str, b: &str) -> bool {
     #[cfg(not(windows))]
     {
         a == b
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_spelled_in_another_letter_case_is_still_within_its_root() {
+        let root = Path::new("/Kits/H3EK/Tags");
+        assert!(path_within(Path::new("/kits/h3ek/tags/objects"), root));
+        assert_eq!(
+            path_relative_to(Path::new("/kits/h3ek/tags/objects/sky"), root),
+            Some(Path::new("objects/sky").to_path_buf())
+        );
+        assert!(path_within(root, root));
+    }
+
+    #[test]
+    fn a_sibling_that_shares_a_prefix_is_not_within_the_root() {
+        let root = Path::new("/Kits/H3EK/tags");
+        assert!(!path_within(Path::new("/Kits/H3EK/tags_backup/objects"), root));
+        assert!(!path_within(Path::new("/Kits/H3EK"), root));
     }
 }

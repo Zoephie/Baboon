@@ -1,5 +1,4 @@
 //! Human-readable formatting for tag groups, fields, and schema-backed values.
-//! It owns deterministic display formatting and name lookup; source I/O and UI state belong elsewhere.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -235,7 +234,7 @@ fn write_value(index: &TagNameIndex, out: &mut String, value: &TagFieldData, hex
         TagFieldData::WordInteger(v) => write_int(out, *v as i128, *v as u128, 4, hex),
         TagFieldData::DwordInteger(v) => write_int(out, *v as i128, *v as u128, 8, hex),
         TagFieldData::QwordInteger(v) => write_int(out, *v as i128, *v as u128, 16, hex),
-        TagFieldData::Tag(v) => out.push_str(&format_group_tag(*v)),
+        TagFieldData::Tag(v) => write_tag_value(out, *v),
 
         TagFieldData::CharEnum { value, name } => write_enum(out, *value as i64, name.as_deref()),
         TagFieldData::ShortEnum { value, name } => write_enum(out, *value as i64, name.as_deref()),
@@ -348,6 +347,21 @@ pub fn group_label(index: &TagNameIndex, group_tag: u32) -> String {
     }
 }
 
+/// A `tag` field's value as it is typed back: `NONE` for -1, nothing for
+/// 0, the four characters when they are all printable, and the hex value
+/// otherwise, so every value survives a round trip through its edit box.
+pub(crate) fn write_tag_value(out: &mut String, value: u32) {
+    use std::fmt::Write;
+    match value {
+        u32::MAX => out.push_str("NONE"),
+        0 => {}
+        _ if value.to_be_bytes().iter().all(|byte| (0x20..=0x7E).contains(byte)) => {
+            out.push_str(&format_group_tag(value));
+        }
+        _ => write!(out, "0x{value:08X}").unwrap(),
+    }
+}
+
 fn write_string_id(out: &mut String, s: &StringIdData) {
     use std::fmt::Write;
     if s.string.is_empty() {
@@ -413,11 +427,33 @@ fn write_block_index(out: &mut String, value: i64) {
     }
 }
 
+/// `bytes` as space-separated uppercase hex pairs (`01 AB FF`). Drawn every
+/// frame while a resource row is expanded, so it writes into one buffer
+/// rather than a string per byte.
+pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 3);
+    for (index, byte) in bytes.iter().enumerate() {
+        if index > 0 {
+            out.push(' ');
+        }
+        let _ = write!(out, "{byte:02X}");
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn hex_bytes_are_spaced_uppercase_pairs() {
+        assert_eq!(hex_bytes(&[]), "");
+        assert_eq!(hex_bytes(&[0x01]), "01");
+        assert_eq!(hex_bytes(&[0x01, 0xAB, 0xFF]), "01 AB FF");
+    }
 
     /// Halo 5 reuses fourccs like `weat` for other groups. The first mapping
     /// wins and folders merge sorted, so a game after `halo5_guardians` is the
@@ -499,10 +535,7 @@ mod tests {
         );
     }
 
-    // Shader model, editing, and thumbnail unit tests.
-    // It owns test-only characterization and does not participate in runtime application behavior.
-
-        /// The extension a tag reference is typed with has to resolve to a group tag,
+    /// The extension a tag reference is typed with has to resolve to a group tag,
     /// and that used to come from a hand-written table in the value parser — which
     /// had no `render_method_definition`, so committing a shader's definition was
     /// refused as an unknown group and the row changed nothing. The answer now

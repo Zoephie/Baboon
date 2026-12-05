@@ -34,7 +34,9 @@ pub(crate) struct Translated {
     /// Uniforms the entry point reads: name, then type.
     pub(crate) uniforms: Vec<(String, Type)>,
     pub(crate) textures: Vec<(String, TextureKind)>,
-    /// What a caller must feed; the preview binds these by name.
+    /// The vertex inputs the entry reads. The preview binds its attributes
+    /// by the GLSL names the source declares, so only tests and the shader
+    /// sweeps read this list.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) attributes: Vec<Interface>,
 }
@@ -187,6 +189,24 @@ fn array_suffix(ty: &Type) -> String {
         Some(length) => format!("[{length}]"),
         None => String::new(),
     }
+}
+
+/// The item of a flat-stored nested array starting at `offset` in `base`.
+/// An item that is itself an array reads as a constructor over all the leaves
+/// it holds (GLSL 4.10 has no arrays of arrays, so every level is the same
+/// flat run), remembering where it starts so it can be indexed further.
+fn flat_item(base: &str, offset: String, item: &Type) -> Code {
+    let Some(length) = flat_length(item) else {
+        return Code::new(format!("{base}[{offset}]"), item.clone());
+    };
+    let mut leaf = item;
+    while let Type::Array(inner, _) = leaf {
+        leaf = inner;
+    }
+    let items: Vec<_> = (0..length).map(|at| format!("{base}[{offset} + {at}]")).collect();
+    let mut code = Code::new(format!("{}[{length}]({})", glsl_base(leaf), items.join(", ")), item.clone());
+    code.flat = Some((base.to_owned(), offset));
+    code
 }
 
 fn flat_length(ty: &Type) -> Option<usize> {
@@ -369,6 +389,28 @@ fn varying_name(semantic: &str) -> String {
     format!("v_{}", semantic.to_ascii_uppercase())
 }
 
+/// A whole row of a nested array (`n[i]` of `float4 n[4][3]`) is read as a
+/// constructor over the flat storage, which is no place to write to. Element
+/// writes (`n[i][j]`) go to the storage itself and are fine.
+fn refuse_row_write(target: &Code) -> Result<(), String> {
+    if target.flat.is_some() && matches!(target.ty, Type::Array(..)) {
+        return Err("assignment to a whole row of a nested array".to_owned());
+    }
+    Ok(())
+}
+
+/// An array-typed vertex input, interpolant or output (`float4 t[2] :
+/// TEXCOORD0`). HLSL gives each element the next semantic index; the stage
+/// interface here declares one value per semantic, so the array would lose
+/// its suffix and be assigned to a single vector, which GLSL rejects. Refused
+/// so the preview falls back rather than failing to compile.
+fn refuse_array_interface(ty: &Type, semantic: &str) -> Result<(), String> {
+    if matches!(ty, Type::Array(..)) {
+        return Err(format!("array interface values are not supported ({semantic})"));
+    }
+    Ok(())
+}
+
 fn target_index(semantic: &str) -> Option<usize> {
     let upper = semantic.to_ascii_uppercase();
     let digits = upper.strip_prefix("SV_TARGET").or_else(|| upper.strip_prefix("COLOR"))?;
@@ -380,7 +422,10 @@ impl Emitter<'_> {
         let mut ty = variable.ty.clone();
         for dimension in variable.dimensions.iter().rev() {
             let length = dimension.as_ref().map(|dimension| self.constant(dimension)).transpose()?;
-            ty = Type::Array(Box::new(ty), length.map(|length| length as usize));
+            let length = length
+                .map(|length| usize::try_from(length).map_err(|_| format!("array length {length} is negative")))
+                .transpose()?;
+            ty = Type::Array(Box::new(ty), length);
         }
         Ok(ty)
     }
@@ -398,15 +443,23 @@ impl Emitter<'_> {
                 self.constant(&init)
             }
             Expression::Cast(_, value) => self.constant(value),
-            Expression::Unary(mark, value) if &**mark == "-" => Ok(-self.constant(value)?),
+            Expression::Unary(mark, value) if &**mark == "-" => {
+                self.constant(value)?.checked_neg().ok_or_else(|| "a constant overflows".to_owned())
+            }
             Expression::Binary(mark, left, right) => {
                 let (left, right) = (self.constant(left)?, self.constant(right)?);
+                // Kit source can hold any constant: an overflow is an error,
+                // never a panic or a silently wrapped length.
+                let overflow = || "a constant overflows".to_owned();
                 match &**mark {
-                    "+" => Ok(left + right),
-                    "-" => Ok(left - right),
-                    "*" => Ok(left * right),
+                    "+" => left.checked_add(right).ok_or_else(overflow),
+                    "-" => left.checked_sub(right).ok_or_else(overflow),
+                    "*" => left.checked_mul(right).ok_or_else(overflow),
                     "/" => left.checked_div(right).ok_or_else(|| "divides by zero".to_owned()),
-                    "<<" => Ok(left << right),
+                    "<<" => u32::try_from(right)
+                        .ok()
+                        .and_then(|shift| left.checked_shl(shift))
+                        .ok_or_else(overflow),
                     _ => Err(format!("{mark} in a constant")),
                 }
             }
@@ -640,6 +693,34 @@ impl Emitter<'_> {
             return self.convert(value, ty);
         };
         match ty {
+            // A nested array is stored flat, so its initializer is one run of
+            // leaves whatever its braces: `{{a, b}, {c, d}}` for `float2 g[2][2]`
+            // is `vec2[4](a, b, c, d)`, matching the declaration `vec2 g[4]`.
+            Type::Array(element, length) if matches!(**element, Type::Array(..)) => {
+                let mut leaf: &Type = element;
+                while let Type::Array(inner, _) = leaf {
+                    leaf = inner;
+                }
+                let mut flat = Vec::new();
+                self.flatten(items, &mut flat)?;
+                let mut leaves = Vec::new();
+                if flat.iter().all(|code| code.ty == *leaf) {
+                    leaves.extend(flat.into_iter().map(|code| code.text));
+                } else if flat.iter().all(|code| matches!(code.ty, Type::Scalar(_))) {
+                    for chunk in flat.chunks(component_count(leaf).max(1)) {
+                        let inner: Vec<_> = chunk.iter().map(|code| code.text.clone()).collect();
+                        leaves.push(format!("{}({})", glsl_base(leaf), inner.join(", ")));
+                    }
+                } else {
+                    return Err("a nested array initializer mixing shapes".to_owned());
+                }
+                let per_item = flat_length(element).unwrap_or(1).max(1);
+                let outer = length.unwrap_or(leaves.len().div_ceil(per_item));
+                Ok(Code::new(
+                    format!("{}[{}]({})", glsl_base(leaf), leaves.len(), leaves.join(", ")),
+                    Type::Array(element.clone(), Some(outer)),
+                ))
+            }
             Type::Array(element, length) => {
                 let length = length.unwrap_or(items.len());
                 let mut parts = Vec::with_capacity(length);
@@ -694,7 +775,11 @@ impl Emitter<'_> {
         let done = |text: String| Ok(Code::new(text, to.clone()));
         match (&value.ty, to) {
             (Type::Scalar(from), Type::Scalar(scalar)) => match (from, scalar) {
-                (Scalar::Int, Scalar::Float) => done(if value.text.parse::<i64>().is_ok() {
+                // A leading zero makes an integer literal octal, which a
+                // float literal would read as decimal.
+                (Scalar::Int, Scalar::Float) => done(if value.text.parse::<i64>().is_ok()
+                    && !(value.text.len() > 1 && value.text.starts_with('0'))
+                {
                     float_text(&value.text)
                 } else {
                     format!("float({})", value.text)
@@ -729,11 +814,19 @@ impl Emitter<'_> {
                 done(format!("{}({shape})", glsl_base(to)))
             }
             (Type::Matrix(..), Type::Matrix(..)) => done(format!("{}({})", glsl_base(to), value.text)),
-            (Type::Matrix(_, 1, _), Type::Vector(..)) => {
-                let row = Code::new(format!("{}[0]", value.text), Type::Vector(Scalar::Float, 4));
+            (Type::Matrix(scalar, 1, columns), Type::Vector(..)) => {
+                // The row has the matrix's own width and scalar, so a
+                // narrower row still widens to the wanted vector.
+                let row = Code::new(format!("{}[0]", value.text), Type::Vector(*scalar, *columns));
                 self.convert(row, to)
             }
+            // HLSL's `(S)x` fills every member with x; only zero is
+            // spelled here, so any other value is refused, not zeroed.
             (Type::Scalar(_), Type::Named(_) | Type::Array(..)) => {
+                let literal = value.text.trim_end_matches(['u', 'U', 'f', 'F', 'h', 'H', 'l', 'L']);
+                if literal.parse::<f64>().ok() != Some(0.0) {
+                    return Err(format!("filling {to:?} with {} is not supported", value.text));
+                }
                 let zero = self.zero(to)?;
                 done(zero)
             }
@@ -1148,7 +1241,15 @@ impl Emitter<'_> {
     fn binary(&mut self, mark: &str, left: Code, right: Code) -> Result<Code, String> {
         if matches!(mark, "&&" | "||") {
             let (left, right) = (self.truth_of(left)?, self.truth_of(right)?);
-            if let Type::Vector(_, size) = left.ty {
+            // Either side may be the vector; the scalar side splats, and two
+            // vectors meet at the narrower width, as in arithmetic.
+            let size = match (&left.ty, &right.ty) {
+                (Type::Vector(_, a), Type::Vector(_, b)) => Some((*a).min(*b)),
+                (Type::Vector(_, size), _) | (_, Type::Vector(_, size)) => Some(*size),
+                _ => None,
+            };
+            if let Some(size) = size {
+                let left = self.convert(left, &Type::Vector(Scalar::Bool, size))?;
                 let right = self.convert(right, &Type::Vector(Scalar::Bool, size))?;
                 let glsl = if mark == "&&" { "min" } else { "max" };
                 let text = format!(
@@ -1239,7 +1340,13 @@ impl Emitter<'_> {
                 self.assign_parts(ty, parts, value)
             }
             Expression::Assign(mark, target, value) => {
+                // A compound assignment writes the target's text on both sides
+                // of `=`, so a side effect in it would run twice.
+                if &**mark != "=" && self.has_side_effect(target) {
+                    return Err(format!("side effect in an assigned value ({mark})"));
+                }
                 let target = self.expression(target)?;
+                refuse_row_write(&target)?;
                 let mut value = self.convert_init(value, &target.ty)?;
                 if &**mark != "=" {
                     let operation = mark.trim_end_matches('=');
@@ -1266,6 +1373,16 @@ impl Emitter<'_> {
                     };
                     let first = self.convert(first, &wide)?;
                     let second = self.convert(second, &wide)?;
+                    // `mix` selects by a `bvec` only for floats before GLSL
+                    // 4.50; other shapes pick each component themselves.
+                    if scalar_of(&wide) != Some(Scalar::Float) {
+                        let parts: Vec<String> = ["x", "y", "z", "w"][..size]
+                            .iter()
+                            .map(|c| format!("(({}).{c} ? ({}).{c} : ({}).{c})", condition.text, first.text, second.text))
+                            .collect();
+                        let text = format!("{}({})", glsl_base(&wide), parts.join(", "));
+                        return Ok(Code::new(text, wide));
+                    }
                     let text = format!("mix({}, {}, {})", second.text, first.text, condition.text);
                     return Ok(Code::new(text, wide));
                 }
@@ -1388,23 +1505,21 @@ impl Emitter<'_> {
 
     fn index(&mut self, object: &Code, index: &Code) -> Result<Code, String> {
         if let Some((base, offset)) = &object.flat {
-            let at = format!("{offset} + {}", index.text);
             let Type::Array(element, _) = &object.ty else {
                 return Err("flat value is not an array".to_owned());
             };
-            return Ok(Code::new(format!("{base}[{at}]"), (**element).clone()));
+            // One step of a nested array advances by everything an item holds.
+            let at = match flat_length(element) {
+                Some(stride) => format!("{offset} + ({}) * {stride}", index.text),
+                None => format!("{offset} + {}", index.text),
+            };
+            return Ok(flat_item(base, at, element));
         }
         match &object.ty {
             Type::Array(element, _) => {
-                if let Type::Array(inner, Some(length)) = &**element {
-                    let offset = format!("({}) * {length}", index.text);
-                    let items: Vec<_> = (0..*length)
-                        .map(|item| format!("{}[{offset} + {item}]", object.text))
-                        .collect();
-                    let text = format!("{}[{length}]({})", glsl_base(inner), items.join(", "));
-                    let mut code = Code::new(text, (**element).clone());
-                    code.flat = Some((object.text.clone(), offset));
-                    return Ok(code);
+                if let Some(stride) = flat_length(element) {
+                    let offset = format!("({}) * {stride}", index.text);
+                    return Ok(flat_item(&object.text, offset, element));
                 }
                 Ok(Code::new(format!("{}[{}]", object.text, index.text), (**element).clone()))
             }
@@ -1415,10 +1530,39 @@ impl Emitter<'_> {
                 Ok(Code::new(format!("{}[{}]", object.text, index.text), Type::Vector(*scalar, *columns)))
             }
             Type::Structured(element) => {
-                let loader = self.structured_loader(&object.text, element)?;
-                Ok(Code::new(format!("{loader}({})", index.text), (**element).clone()))
+                let loader = self.structured_loader(element)?;
+                Ok(Code::new(format!("{loader}({}, {})", object.text, index.text), (**element).clone()))
             }
             other => Err(format!("cannot index {other:?}")),
+        }
+    }
+
+    /// Whether evaluating `expression` changes something: an increment or
+    /// decrement, an assignment, or a call to one of the program's own
+    /// functions (intrinsics have no side effects). Such an expression cannot
+    /// be written twice where HLSL evaluates it once.
+    fn has_side_effect(&self, expression: &Expression) -> bool {
+        match expression {
+            Expression::Number(_) | Expression::Name(_) => false,
+            Expression::Unary(mark, inner) => matches!(&**mark, "++" | "--") || self.has_side_effect(inner),
+            Expression::Postfix(..) | Expression::Assign(..) => true,
+            Expression::Call(name, arguments) => {
+                self.program.functions.iter().any(|function| *function.name == **name)
+                    || arguments.iter().any(|argument| self.has_side_effect(argument))
+            }
+            Expression::Binary(_, left, right) | Expression::Comma(left, right) | Expression::Index(left, right) => {
+                self.has_side_effect(left) || self.has_side_effect(right)
+            }
+            Expression::Ternary(condition, first, second) => {
+                self.has_side_effect(condition) || self.has_side_effect(first) || self.has_side_effect(second)
+            }
+            Expression::Cast(_, inner) | Expression::Member(inner, _) => self.has_side_effect(inner),
+            Expression::Construct(_, parts) | Expression::List(parts) => {
+                parts.iter().any(|part| self.has_side_effect(part))
+            }
+            Expression::Method(object, _, arguments) => {
+                self.has_side_effect(object) || arguments.iter().any(|argument| self.has_side_effect(argument))
+            }
         }
     }
 
@@ -1448,10 +1592,17 @@ impl Emitter<'_> {
             }
             if parameter.direction == Direction::In {
                 passed.push(self.convert(value, &ty)?.text);
+            } else if refuse_row_write(&value).is_err() {
+                return Err("a whole row of a nested array passed as an out argument".to_owned());
             } else if value.ty == ty {
                 passed.push(value.text);
             } else {
-                // `out` through a different shape needs somewhere to land.
+                // `out` through a different shape needs somewhere to land, and
+                // the argument is then written twice: read into the temporary
+                // and written back from it. HLSL evaluates it once.
+                if arguments.get(at).is_some_and(|argument| self.has_side_effect(argument)) {
+                    return Err(format!("side effect in an {} argument", if parameter.direction == Direction::InOut { "inout" } else { "out" }));
+                }
                 let temporary = self.temporary();
                 let mut line = format!("{};\n", declaration(&ty, &temporary));
                 if parameter.direction == Direction::InOut {
@@ -1510,8 +1661,11 @@ impl Emitter<'_> {
             "ddx" | "ddx_fine" | "ddx_coarse" => Some("dFdx"),
             "ddy" | "ddy_fine" | "ddy_coarse" => Some("dFdy"),
             "abs" | "sign" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh"
-            | "exp" | "exp2" | "log" | "log2" | "sqrt" | "floor" | "ceil" | "round" | "trunc" | "fwidth"
+            | "exp" | "exp2" | "log" | "log2" | "sqrt" | "floor" | "ceil" | "trunc" | "fwidth"
             | "radians" | "degrees" | "normalize" => Some(name),
+            // HLSL rounds a half to the even neighbour; GLSL's `round` leaves
+            // that direction to the driver, `roundEven` does not.
+            "round" => Some("roundEven"),
             _ => None,
         };
         if let Some(glsl) = renamed {
@@ -1532,16 +1686,26 @@ impl Emitter<'_> {
                 Ok(Code::new(format!("clamp({}, 0.0, 1.0)", texts[0]), ty))
             }
             "lerp" => {
-                let t = values.pop().ok_or("lerp takes three")?;
+                // A vector weight widens scalar ends to its shape, as HLSL
+                // promotes all three; a scalar weight stays scalar, which
+                // GLSL's `mix` takes against vector ends.
+                if matches!(values[2].ty, Type::Scalar(_)) {
+                    let t = values.pop().ok_or("lerp takes three")?;
+                    let (texts, ty) = self.unified(values, float)?;
+                    let t = self.convert(t, &single)?;
+                    return Ok(Code::new(format!("mix({}, {}, {})", texts[0], texts[1], t.text), ty));
+                }
                 let (texts, ty) = self.unified(values, float)?;
-                let t = match t.ty {
-                    Type::Scalar(_) => self.convert(t, &single)?,
-                    _ => self.convert(t, &ty)?,
-                };
-                Ok(Code::new(format!("mix({}, {}, {})", texts[0], texts[1], t.text), ty))
+                Ok(Code::new(format!("mix({}, {}, {})", texts[0], texts[1], texts[2]), ty))
+            }
+            // HLSL's `ldexp` takes a float exponent and returns x * 2^e;
+            // GLSL's wants an integer one, so the product is spelled out.
+            "ldexp" => {
+                let (texts, ty) = self.unified(values, float)?;
+                Ok(Code::new(format!("({} * exp2({}))", texts[0], texts[1]), ty))
             }
             "min" | "max" | "clamp" | "step" | "smoothstep" | "pow" | "atan2" | "fmod" | "reflect"
-            | "ldexp" | "distance" => {
+            | "distance" => {
                 let integers = matches!(name, "min" | "max" | "clamp");
                 let (texts, ty) = self.unified(values, if integers { None } else { float })?;
                 let glsl = match name {
@@ -1664,8 +1828,19 @@ impl Emitter<'_> {
                 let unsigned = name == "asuint";
                 let scalar = if unsigned { Scalar::Uint } else { Scalar::Int };
                 let ty = with_scalar(&value.ty, scalar);
-                let glsl = if unsigned { "floatBitsToUint" } else { "floatBitsToInt" };
-                Ok(Code::new(format!("{glsl}({})", value.text), ty))
+                // Only a float needs its bits reinterpreted; the other
+                // integer kind keeps its bits through a plain constructor.
+                match scalar_of(&value.ty) {
+                    Some(from) if from == scalar => Ok(Code::new(value.text, ty)),
+                    Some(Scalar::Int | Scalar::Uint) => {
+                        Ok(Code::new(format!("{}({})", glsl_base(&ty), value.text), ty))
+                    }
+                    _ => {
+                        let value = self.convert(value, &with_scalar(&ty, Scalar::Float))?;
+                        let glsl = if unsigned { "floatBitsToUint" } else { "floatBitsToInt" };
+                        Ok(Code::new(format!("{glsl}({})", value.text), ty))
+                    }
+                }
             }
             "tex2D" | "tex3D" | "texCUBE" => {
                 let (texture, coordinate) = two(values)?;
@@ -1703,20 +1878,25 @@ impl Emitter<'_> {
         }
     }
 
-    /// The function that reads element `i` of `StructuredBuffer` `buffer`: its
-    /// fields' words in order, packed as D3D packs a structured buffer
-    /// (4-byte aligned, no padding to 16).
-    fn structured_loader(&mut self, buffer: &str, element: &Type) -> Result<String, String> {
-        let name = format!("hlsl_load_{buffer}");
+    /// The function that reads element `i` of a `StructuredBuffer` of
+    /// `element`: its fields' words in order, packed as D3D packs a structured
+    /// buffer (4-byte aligned, no padding to 16).
+    ///
+    /// The buffer is the loader's parameter and the loader is named for the
+    /// element type, not the buffer: a buffer reached through a function's
+    /// parameter is not in scope in a global function, and two parameters
+    /// sharing a name could hold different element types.
+    fn structured_loader(&mut self, element: &Type) -> Result<String, String> {
+        let base = glsl_base(element);
+        let name = format!("hlsl_load_{base}");
         if self.loaders.contains(&name) {
             return Ok(name);
         }
         let mut body = String::new();
         let mut word = 0usize;
-        self.load_fields(buffer, element, "r", &mut word, &mut body)?;
-        let base = glsl_base(element);
+        self.load_fields("hlsl_buffer", element, "r", &mut word, &mut body)?;
         let text = format!(
-            "{base} {name}(int i) {{\n    {base} r;\n    int w = i * {word};\n{body}    return r;\n}}\n"
+            "{base} {name}(usamplerBuffer hlsl_buffer, int i) {{\n    {base} r;\n    int w = i * {word};\n{body}    return r;\n}}\n"
         );
         self.function_text.push(text);
         self.loaders.insert(name.clone());
@@ -1884,8 +2064,10 @@ impl Emitter<'_> {
             "GetDimensions" => {
                 let rest: Vec<Code> = parts.collect();
                 // (mip, width, height, levels) or (width, height).
+                // HLSL's mip is a uint; `textureSize` takes an int and GLSL
+                // converts neither way on its own.
                 let (level, sizes) = match rest.len() {
-                    4 | 5 => (rest[0].text.clone(), &rest[1..3]),
+                    4 | 5 => (self.convert(rest[0].clone(), &Type::Scalar(Scalar::Int))?.text, &rest[1..3]),
                     _ => ("0".to_owned(), &rest[..2.min(rest.len())]),
                 };
                 let mut writes = Vec::new();
@@ -1989,10 +2171,16 @@ impl Emitter<'_> {
         let Some(semantic) = semantic else {
             return Ok(());
         };
+        refuse_array_interface(ty, semantic)?;
         let upper = system_semantic(&semantic.to_ascii_uppercase());
         let source = match (self.stage, upper.as_str()) {
-            (Stage::Pixel, "SV_POSITION" | "VPOS") => "gl_FragCoord".to_owned(),
-            (Stage::Pixel, "SV_ISFRONTFACE" | "VFACE") => "gl_FrontFacing".to_owned(),
+            // D3D's position carries clip-space w, where GL's carries 1/w;
+            // D3D9's VPOS is the pixel's corner, GL's the pixel's center.
+            (Stage::Pixel, "SV_POSITION") => "vec4(gl_FragCoord.xyz, 1.0 / gl_FragCoord.w)".to_owned(),
+            (Stage::Pixel, "VPOS") => "floor(gl_FragCoord.xy)".to_owned(),
+            (Stage::Pixel, "SV_ISFRONTFACE") => "gl_FrontFacing".to_owned(),
+            // D3D9's VFACE is a sign: negative for a back face.
+            (Stage::Pixel, "VFACE") => "(gl_FrontFacing ? 1.0 : -1.0)".to_owned(),
             (Stage::Pixel, "SV_CLIPDISTANCE") => return Ok(()),
             (Stage::Vertex, "SV_VERTEXID") => "gl_VertexID".to_owned(),
             (Stage::Vertex, "SV_INSTANCEID") => "gl_InstanceID".to_owned(),
@@ -2018,8 +2206,10 @@ impl Emitter<'_> {
             }
         };
         let source_type = match upper.as_str() {
-            "SV_POSITION" | "VPOS" => Type::Vector(Scalar::Float, 4),
-            "SV_ISFRONTFACE" | "VFACE" => Type::Scalar(Scalar::Bool),
+            "SV_POSITION" => Type::Vector(Scalar::Float, 4),
+            "VPOS" => Type::Vector(Scalar::Float, 2),
+            "SV_ISFRONTFACE" => Type::Scalar(Scalar::Bool),
+            "VFACE" => Type::Scalar(Scalar::Float),
             "SV_VERTEXID" | "SV_INSTANCEID" => Type::Scalar(Scalar::Int),
             _ => ty.clone(),
         };
@@ -2048,6 +2238,7 @@ impl Emitter<'_> {
         let Some(semantic) = semantic else {
             return Ok(());
         };
+        refuse_array_interface(ty, semantic)?;
         let upper = system_semantic(&semantic.to_ascii_uppercase());
         match (self.stage, upper.as_str()) {
             (Stage::Vertex, "SV_POSITION" | "POSITION" | "POSITION0") => {
@@ -2150,6 +2341,52 @@ mod tests {
     fn pixel(body: &str) -> String {
         let source = format!("float4 m[2]; float4x3 t;\n{body}\n");
         glsl(&source, "main_ps", Stage::Pixel).source
+    }
+
+    /// An assigned value with a side effect is refused where it would be
+    /// written twice: a compound assignment, and an `inout` argument of
+    /// another shape (read into a temporary and written back). Plain
+    /// assignment and side-effect-free indices still translate.
+    #[test]
+    fn a_side_effect_in_a_twice_written_value_is_refused() {
+        let attempt = |body: &str| {
+            let source = format!("static float4 m[2];\n{body}\n");
+            let mut include = |_: &str, _: &str| None;
+            let tokens = Preprocessor::new(&[], &mut include).run(&source).unwrap();
+            translate(&parse(&tokens).unwrap(), "main_ps", Stage::Pixel).map(|done| done.source)
+        };
+        let error = attempt(
+            "float4 main_ps(float4 a : TEXCOORD0) : SV_Target { int i = 0; m[i++] += a; return m[0]; }",
+        )
+        .unwrap_err();
+        assert!(error.contains("side effect"), "{error}");
+        let error = attempt(
+            "void f(inout float3 x) { x += 1; }\n\
+             float4 main_ps(float4 a : TEXCOORD0) : SV_Target { int i = 0; f(m[i++]); return m[0]; }",
+        )
+        .unwrap_err();
+        assert!(error.contains("side effect"), "{error}");
+        attempt("float4 main_ps(float4 a : TEXCOORD0) : SV_Target { int i = 1; m[i] += a; m[i++] = a; return m[0]; }")
+            .expect("a compound assignment through a plain index, and a plain assignment, translate");
+    }
+
+    /// An array interpolant would be declared as one vector and assigned an
+    /// array, which GLSL rejects; it is refused instead, on either stage.
+    #[test]
+    fn an_array_interface_value_is_refused() {
+        let attempt = |source: &str, entry: &str, stage: Stage| {
+            let mut include = |_: &str, _: &str| None;
+            let tokens = Preprocessor::new(&[], &mut include).run(source).unwrap();
+            translate(&parse(&tokens).unwrap(), entry, stage)
+        };
+        let vertex = "struct O { float4 p : SV_Position; float4 t[2] : TEXCOORD0; };\n\
+            O main_vs(float4 p : POSITION) { O o; o.p = p; o.t[0] = p; o.t[1] = p; return o; }\n";
+        let error = attempt(vertex, "main_vs", Stage::Vertex).map(|done| done.source).unwrap_err();
+        assert!(error.contains("array interface"), "{error}");
+        let pixel = "struct I { float4 t[2] : TEXCOORD0; };\n\
+            float4 main_ps(I i) : SV_Target { return i.t[0] + i.t[1]; }\n";
+        let error = attempt(pixel, "main_ps", Stage::Pixel).map(|done| done.source).unwrap_err();
+        assert!(error.contains("array interface"), "{error}");
     }
 
     #[test]
@@ -2263,7 +2500,7 @@ mod tests {
         let program = parse(&tokens).unwrap();
         let arguments = &program.pass_function("t", "p", "ps").unwrap().arguments;
         let text = translate_with(&program, "main_ps", Stage::Pixel, arguments).unwrap().source;
-        assert!(text.contains("hlsl_p0 = gl_FragCoord;"), "{text}");
+        assert!(text.contains("hlsl_p0 = vec4(gl_FragCoord.xyz, 1.0 / gl_FragCoord.w);"), "{text}");
         assert!(text.contains("hlsl_p1 = true;"), "{text}");
         assert!(text.contains("hlsl_p2 = 2.0;"), "{text}");
         assert!(translate_with(&program, "main_ps", Stage::Pixel, &arguments[..1]).is_err());
@@ -2321,6 +2558,19 @@ mod tests {
         assert_eq!(translated.textures, [("b".to_owned(), TextureKind::Flat)]);
     }
 
+    /// A buffer passed to a function is read through that function's own
+    /// parameter, and two buffers of one element type share one loader.
+    #[test]
+    fn a_structured_buffer_parameter_is_passed_to_its_loader() {
+        let source = "struct s { float4 pos; };\nStructuredBuffer<s> b;\nStructuredBuffer<s> c;\n\
+                      float4 at(StructuredBuffer<s> l, int i) { return l[i].pos; }\n\
+                      float4 main_vs(uint id : SV_VertexID) : SV_Position { return at(b, id) + c[id].pos; }\n";
+        let text = glsl(source, "main_vs", Stage::Vertex).source;
+        assert!(text.contains("hlsl_load_T_s(l_l, "), "the parameter is passed in: {text}");
+        assert!(text.contains("hlsl_load_T_s(c, "), "{text}");
+        assert_eq!(text.matches("T_s hlsl_load_T_s(").count(), 1, "one loader per element type: {text}");
+    }
+
     /// A `StructuredBuffer<T>[i]` reads `T`'s fields from `i` times its
     /// size in words, each word a texel; a field of a type it cannot hold
     /// fails.
@@ -2332,10 +2582,11 @@ mod tests {
         let text = &translated.source;
         assert!(text.contains("uniform usamplerBuffer b;"), "{text}");
         assert!(text.contains("int w = i * 7;"), "seven words to an element: {text}");
-        assert!(text.contains("r.pos = uintBitsToFloat(uvec4(texelFetch(b, w + 0).r, texelFetch(b, w + 1).r, texelFetch(b, w + 2).r, texelFetch(b, w + 3).r));"), "{text}");
-        assert!(text.contains("r.vel = uvec2(texelFetch(b, w + 4).r, texelFetch(b, w + 5).r);"), "{text}");
-        assert!(text.contains("r.k = int(texelFetch(b, w + 6).r);"), "{text}");
-        assert!(text.contains("hlsl_load_b("), "{text}");
+        assert!(text.contains("r.pos = uintBitsToFloat(uvec4(texelFetch(hlsl_buffer, w + 0).r, texelFetch(hlsl_buffer, w + 1).r, texelFetch(hlsl_buffer, w + 2).r, texelFetch(hlsl_buffer, w + 3).r));"), "{text}");
+        assert!(text.contains("r.vel = uvec2(texelFetch(hlsl_buffer, w + 4).r, texelFetch(hlsl_buffer, w + 5).r);"), "{text}");
+        assert!(text.contains("r.k = int(texelFetch(hlsl_buffer, w + 6).r);"), "{text}");
+        assert!(text.contains("T_s hlsl_load_T_s(usamplerBuffer hlsl_buffer, int i)"), "{text}");
+        assert!(text.contains("hlsl_load_T_s(b, "), "the global buffer is passed in: {text}");
         assert_eq!(translated.textures, [("b".to_owned(), TextureKind::Bytes)]);
         let mut include = |_: &str, _: &str| None;
         let matrix = "struct m { float4x4 x; };\nStructuredBuffer<m> b;\nfloat4 main_vs(uint id : SV_VertexID) : SV_Position { return b[id].x[0]; }\n";
@@ -2377,12 +2628,52 @@ mod tests {
         assert!(!translated.source.contains("nope"));
     }
 
+    /// Three levels flatten as two do: a row steps over everything it holds,
+    /// and an initializer is one run of leaves matching the flat declaration.
+    #[test]
+    fn a_three_level_array_is_indexed_and_initialized_flat() {
+        let source = "float4 a[2][3][4];\nfloat4 main_vs(float4 p : POSITION) : SV_Position { return a[1][2][3]; }\n";
+        let text = glsl(source, "main_vs", Stage::Vertex).source;
+        assert!(text.contains("uniform vec4 a[24];"), "{text}");
+        assert!(text.contains("a[(1) * 12 + (2) * 4 + 3]"), "the element read: {text}");
+
+        let source = "float4 main_vs(float4 p : POSITION) : SV_Position { float2 g[2][2] = {{p.xy, p.zw}, {p.xy, p.zw}}; return float4(g[1][0], 0, 1); }\n";
+        let text = glsl(source, "main_vs", Stage::Vertex).source;
+        assert!(text.contains("vec2 l_g[4]"), "{text}");
+        assert!(!text.contains("vec2[2](vec2[2]"), "no array of arrays: {text}");
+        assert!(text.contains("vec2[4]("), "one run of leaves: {text}");
+    }
+
     #[test]
     fn nested_arrays_are_stored_flat() {
         let source = "float4 n[4][3];\nfloat4 main_vs(float4 p : POSITION) : SV_Position { float4 r[3] = n[1]; return n[2][1]; }\n";
         let text = glsl(source, "main_vs", Stage::Vertex).source;
         assert!(text.contains("uniform vec4 n[12];"), "{text}");
-        assert!(text.contains("n[(1) * 3 + 1 ]") || text.contains("n[(2) * 3 + 1]"), "{text}");
+        assert!(text.contains("vec4[3](n[(1) * 3 + 0], n[(1) * 3 + 1], n[(1) * 3 + 2])"), "the row copy: {text}");
+        assert!(text.contains("n[(2) * 3 + 1]"), "the element read: {text}");
+    }
+
+    /// A whole row of a flattened nested array cannot be written: the write
+    /// is refused, rather than assigning to the constructor that reads it.
+    /// Writing one element still translates.
+    #[test]
+    fn writing_a_whole_row_of_a_nested_array_is_refused() {
+        let attempt = |body: &str| {
+            let source = format!("static float4 n[4][3];\nvoid f(out float4 r[3]) {{ r[0] = 0; r[1] = 0; r[2] = 0; }}\n{body}\n");
+            let mut include = |_: &str, _: &str| None;
+            let tokens = Preprocessor::new(&[], &mut include).run(&source).unwrap();
+            translate(&parse(&tokens).unwrap(), "main_vs", Stage::Vertex).map(|done| done.source)
+        };
+        let error = attempt(
+            "float4 main_vs(float4 p : POSITION) : SV_Position { float4 row[3] = { p, p, p }; n[1] = row; return n[1][0]; }",
+        )
+        .unwrap_err();
+        assert!(error.contains("whole row"), "{error}");
+        let error = attempt("float4 main_vs(float4 p : POSITION) : SV_Position { f(n[1]); return n[1][0]; }").unwrap_err();
+        assert!(error.contains("whole row"), "{error}");
+        let text = attempt("float4 main_vs(float4 p : POSITION) : SV_Position { n[1][2] = p; return n[1][2]; }")
+            .expect("an element write translates");
+        assert!(text.contains("n[(1) * 3 + 2] = "), "{text}");
     }
 
     #[test]
@@ -2424,6 +2715,108 @@ mod tests {
     #[test]
     fn writing_out_through_another_shape_goes_by_way_of_a_copy() {
         let source = pixel("void f(out float3 a) { a = 1; } float4 main_ps() : SV_Target { float4 b = 0; f(b); return b; }");
-        assert!(source.contains("hlsl_t1"), "{source}");
+        let at = |text: &str| source.find(text).unwrap_or_else(|| panic!("no {text} in {source}"));
+        let (declared, called, written) = (at("vec3 hlsl_t1;"), at("(hlsl_t1)"), at("l_b = vec4(hlsl_t1, 0);"));
+        assert!(declared < called && called < written, "declared, called, then written back: {source}");
+    }
+
+    fn attempt(source: &str) -> Result<Translated, String> {
+        let mut include = |_: &str, _: &str| None;
+        let tokens = Preprocessor::new(&[], &mut include).run(source)?;
+        translate(&parse(&tokens)?, "main_ps", Stage::Pixel)
+    }
+
+    #[test]
+    fn a_one_row_matrix_widens_its_row_to_a_wider_vector() {
+        let source = pixel("float1x3 r; float4 main_ps() : SV_Target { float4 v = r; return v; }");
+        assert!(source.contains("vec4(r[0], 0)"), "{source}");
+    }
+
+    #[test]
+    fn an_integer_vector_ternary_picks_each_component_without_mix() {
+        let source = pixel(
+            "float4 main_ps(int4 a : TEXCOORD0, int4 b : TEXCOORD1, float4 c : TEXCOORD2) : SV_Target { int4 r = (c > 0) ? a : b; return r; }",
+        );
+        assert!(source.contains("ivec4(("), "{source}");
+        assert!(!source.contains("mix(l_b, l_a"), "{source}");
+    }
+
+    #[test]
+    fn a_struct_filled_from_a_nonzero_scalar_is_refused_rather_than_zeroed() {
+        let shader = |value: &str| {
+            format!(
+                "struct S {{ float a; float b; }};\nfloat4 main_ps() : SV_Target {{ S s = (S){value}; return s.a; }}\n"
+            )
+        };
+        assert!(attempt(&shader("0")).is_ok());
+        assert!(attempt(&shader("1")).is_err());
+    }
+
+    #[test]
+    fn vface_is_negative_for_a_back_face() {
+        let source = pixel("float4 main_ps(float f : VFACE) : SV_Target { return f; }");
+        assert!(source.contains("(gl_FrontFacing ? 1.0 : -1.0)"), "{source}");
+    }
+
+    #[test]
+    fn vpos_is_the_pixels_corner() {
+        let source = pixel("float4 main_ps(float2 p : VPOS) : SV_Target { return p.xyxy; }");
+        assert!(source.contains("floor(gl_FragCoord.xy)"), "{source}");
+    }
+
+    #[test]
+    fn round_rounds_halves_to_even() {
+        let source = pixel("float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return round(a); }");
+        assert!(source.contains("roundEven(l_a)"), "{source}");
+    }
+
+    #[test]
+    fn a_vector_weight_widens_scalar_lerp_ends() {
+        let source = pixel("float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return lerp(0, 1, a); }");
+        assert!(source.contains("mix(vec4(0.0), vec4(1.0), l_a)"), "{source}");
+    }
+
+    #[test]
+    fn ldexp_scales_by_a_power_of_two_without_an_integer_exponent() {
+        let source = pixel("float4 main_ps(float4 a : TEXCOORD0) : SV_Target { return ldexp(a, 2); }");
+        assert!(source.contains("(l_a * exp2(vec4(2.0)))"), "{source}");
+    }
+
+    #[test]
+    fn asuint_of_an_integer_keeps_its_bits_without_a_float_reinterpretation() {
+        let source = pixel("float4 main_ps(int4 i : TEXCOORD0) : SV_Target { uint4 u = asuint(i); return u; }");
+        assert!(source.contains("uvec4(l_i)"), "{source}");
+        assert!(!source.contains("floatBitsToUint(l_i)"), "{source}");
+    }
+
+    #[test]
+    fn a_scalar_and_a_vector_combine_logically_as_vectors() {
+        let source = pixel(
+            "float4 main_ps(float4 a : TEXCOORD0, float b : TEXCOORD1) : SV_Target { bool4 c = (b > 0) && (a > 0); return c; }",
+        );
+        assert!(source.contains("bvec4(min(ivec4(bvec4("), "{source}");
+    }
+
+    #[test]
+    fn get_dimensions_hands_texture_size_an_integer_mip() {
+        let source = pixel(
+            "Texture2D t; float4 main_ps() : SV_Target { uint w; uint h; uint l; t.GetDimensions(1u, w, h, l); return w; }",
+        );
+        assert!(source.contains("textureSize(t, int(1u))"), "{source}");
+    }
+
+    #[test]
+    fn a_negative_or_overflowing_array_length_is_refused_rather_than_wrapped() {
+        assert!(attempt("float4 n[-1];\nfloat4 main_ps() : SV_Target { return n[0]; }\n").is_err());
+        assert!(
+            attempt("float4 n[9223372036854775807 * 2];\nfloat4 main_ps() : SV_Target { return n[0]; }\n").is_err()
+        );
+        assert!(attempt("float4 n[1 << 99];\nfloat4 main_ps() : SV_Target { return n[0]; }\n").is_err());
+    }
+
+    #[test]
+    fn an_octal_integer_literal_keeps_its_value_as_a_float() {
+        let source = pixel("float4 main_ps() : SV_Target { float f = 010; return f; }");
+        assert!(source.contains("float(010)"), "{source}");
     }
 }

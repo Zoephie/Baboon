@@ -50,7 +50,19 @@ fn logical_lines(source: &str) -> Vec<String> {
         } else if byte == b'"' {
             quoted = true;
         } else if byte == b'/' && bytes.get(at + 1) == Some(&b'/') {
+            // Lines are spliced before comments go, so a `//` comment
+            // ending in a backslash swallows the next line too.
             while at < bytes.len() && bytes[at] != b'\n' {
+                if bytes[at] == b'\\' {
+                    let mut next = at + 1;
+                    while bytes.get(next).is_some_and(|byte| matches!(byte, b' ' | b'\t' | b'\r')) {
+                        next += 1;
+                    }
+                    if bytes.get(next) == Some(&b'\n') {
+                        at = next + 1;
+                        continue;
+                    }
+                }
                 at += 1;
             }
             continue;
@@ -278,6 +290,10 @@ impl<'a> Preprocessor<'a> {
                 _ => {}
             }
         }
+        // An open conditional would quietly drop the rest of the file.
+        if !conditionals.is_empty() {
+            return Err(format!("#if never closes in {}", if path.is_empty() { "the source" } else { path }));
+        }
         self.flush(&mut pending)
     }
 
@@ -360,6 +376,9 @@ impl<'a> Preprocessor<'a> {
         if arguments.len() < parameters.len() && !(parameters.len() == 1 && arguments.is_empty()) {
             return Err(format!("{name} takes {} arguments", parameters.len()));
         }
+        if arguments.len() > parameters.len() {
+            return Err(format!("{name} takes {} arguments, given {}", parameters.len(), arguments.len()));
+        }
         let mut body = Vec::with_capacity(definition.body.len());
         for token in &definition.body {
             let position = (token.kind == TokenKind::Identifier)
@@ -372,9 +391,13 @@ impl<'a> Preprocessor<'a> {
             let argument = arguments.get(position).map_or(&[][..], Vec::as_slice);
             // fxc expands an argument even beside `##`, unlike C, and the
             // kit relies on it: `CALC_MATERIAL(material_type)`.
-            body.extend(self.expand(argument.iter().cloned().collect())?);
-            if argument.is_empty() {
+            // An argument that expands to nothing still keeps its
+            // neighbours apart: they must not paste together.
+            let expanded = self.expand(argument.iter().cloned().collect())?;
+            if expanded.is_empty() {
                 body.push(Token::new(TokenKind::Text, ""));
+            } else {
+                body.extend(expanded);
             }
         }
         Ok(paste(body))
@@ -398,7 +421,11 @@ impl<'a> Preprocessor<'a> {
         }
         let expanded = self.expand(painted(&resolved))?;
         let mut reader = ConditionReader { tokens: &expanded, at: 0 };
-        Ok(reader.ternary()? != 0)
+        let value = reader.ternary()?;
+        if reader.at < expanded.len() {
+            return Err(format!("#if {} has more after its expression", text.trim()));
+        }
+        Ok(value != 0)
     }
 }
 
@@ -483,13 +510,15 @@ impl ConditionReader<'_> {
     }
 
     fn binary(&mut self, level: usize) -> Result<i64, String> {
-        const LEVELS: [&[&str]; 8] = [
+        const LEVELS: [&[&str]; 10] = [
             &["||"],
             &["&&"],
             &["|"],
+            &["^"],
             &["&"],
             &["==", "!="],
             &["<", ">", "<=", ">="],
+            &["<<", ">>"],
             &["+", "-"],
             &["*", "/", "%"],
         ];
@@ -506,6 +535,7 @@ impl ConditionReader<'_> {
                 "||" => i64::from(left != 0 || right != 0),
                 "&&" => i64::from(left != 0 && right != 0),
                 "|" => left | right,
+                "^" => left ^ right,
                 "&" => left & right,
                 "==" => i64::from(left == right),
                 "!=" => i64::from(left != right),
@@ -513,9 +543,13 @@ impl ConditionReader<'_> {
                 ">" => i64::from(left > right),
                 "<=" => i64::from(left <= right),
                 ">=" => i64::from(left >= right),
-                "+" => left + right,
-                "-" => left - right,
-                "*" => left * right,
+                // Kit source can hold any value: arithmetic wraps rather
+                // than panics, and a shift out of range is an error.
+                "<<" => u32::try_from(right).ok().and_then(|shift| left.checked_shl(shift)).ok_or("#if shifts too far")?,
+                ">>" => u32::try_from(right).ok().and_then(|shift| left.checked_shr(shift)).ok_or("#if shifts too far")?,
+                "+" => left.wrapping_add(right),
+                "-" => left.wrapping_sub(right),
+                "*" => left.wrapping_mul(right),
                 "/" => left.checked_div(right).ok_or("#if divides by zero")?,
                 _ => left.checked_rem(right).ok_or("#if divides by zero")?,
             };
@@ -528,7 +562,13 @@ impl ConditionReader<'_> {
             return Ok(i64::from(self.unary()? == 0));
         }
         if self.eat("-") {
-            return Ok(-self.unary()?);
+            return Ok(self.unary()?.wrapping_neg());
+        }
+        if self.eat("+") {
+            return self.unary();
+        }
+        if self.eat("~") {
+            return Ok(!self.unary()?);
         }
         if self.eat("(") {
             let value = self.ternary()?;
@@ -540,6 +580,7 @@ impl ConditionReader<'_> {
         let token = self.peek().ok_or("#if ends early")?;
         let value = match token.kind {
             TokenKind::Number => number_value(&token.text).unwrap_or(0),
+            TokenKind::Punctuation => return Err(format!("#if has a stray {}", token.text)),
             _ => 0,
         };
         self.at += 1;
@@ -552,6 +593,8 @@ pub(crate) fn number_value(text: &str) -> Option<i64> {
     let digits = text.trim_end_matches(['u', 'U', 'l', 'L']);
     match digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X")) {
         Some(hex) => i64::from_str_radix(hex, 16).ok(),
+        // As in C and fxc, a leading zero makes the rest octal.
+        None if digits.len() > 1 && digits.starts_with('0') => i64::from_str_radix(&digits[1..], 8).ok(),
         None => digits.parse().ok(),
     }
 }
@@ -617,6 +660,60 @@ mod tests {
     fn comments_and_continuations_vanish() {
         let source = "#define A 1 \\\n 2 // gone\nA /* also\n gone */ 3\n";
         assert_eq!(text(source, &[]), "1 2 3");
+    }
+
+    fn attempt(source: &str) -> Result<Vec<Token>, String> {
+        let mut include = |_: &str, _: &str| None;
+        Preprocessor::new(&[], &mut include).run(source)
+    }
+
+    #[test]
+    fn an_if_that_never_closes_is_refused_rather_than_dropping_the_rest() {
+        assert!(attempt("#if 0\nhidden\n").is_err());
+        assert!(attempt("#ifdef nothing\n#else\nshown\n").is_err());
+    }
+
+    #[test]
+    fn a_macro_given_too_many_arguments_is_refused() {
+        assert!(attempt("#define f(x) x\nf(1, 2)\n").is_err());
+    }
+
+    #[test]
+    fn if_arithmetic_wraps_rather_than_panicking() {
+        assert_eq!(text("#if 9223372036854775807 + 1 < 0\nwrapped\n#endif\n", &[]), "wrapped");
+        assert_eq!(text("#if -(-9223372036854775807 - 1) < 0\nwrapped\n#endif\n", &[]), "wrapped");
+    }
+
+    #[test]
+    fn if_reads_shifts_exclusive_or_and_complement() {
+        assert_eq!(text("#define A 2\n#if A << 2 == 8\nyes\n#else\nno\n#endif\n", &[]), "yes");
+        assert_eq!(text("#if (6 ^ 3) == 5\nyes\n#else\nno\n#endif\n", &[]), "yes");
+        assert_eq!(text("#if ~0 == -1\nyes\n#else\nno\n#endif\n", &[]), "yes");
+        assert_eq!(text("#if 16 >> 2 == 4\nyes\n#else\nno\n#endif\n", &[]), "yes");
+    }
+
+    #[test]
+    fn an_if_with_tokens_left_over_or_a_stray_mark_is_refused() {
+        assert!(attempt("#if 1 2\n#endif\n").is_err());
+        assert!(attempt("#if * 1\n#endif\n").is_err());
+    }
+
+    #[test]
+    fn a_leading_zero_reads_as_octal() {
+        assert_eq!(number_value("010"), Some(8));
+        assert_eq!(number_value("0"), Some(0));
+        assert_eq!(text("#if 010 == 8\nyes\n#else\nno\n#endif\n", &[]), "yes");
+    }
+
+    #[test]
+    fn an_argument_that_expands_to_nothing_keeps_its_neighbours_apart() {
+        let source = "#define EMPTY\n#define C(a, b, c) a ## b c\nC(x, EMPTY, y)\n";
+        assert_eq!(text(source, &[]), "x y");
+    }
+
+    #[test]
+    fn a_line_comment_ending_in_a_backslash_swallows_the_next_line() {
+        assert_eq!(text("a // note \\\nhidden\nb\n", &[]), "a b");
     }
 
     #[test]

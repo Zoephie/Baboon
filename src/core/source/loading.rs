@@ -1,5 +1,4 @@
 //! Tag source loading and source-aware tag reads.
-//! It owns source identity, discovery, indexing, and source-aware reads; editor presentation and application workflow state belong elsewhere.
 
 use super::*;
 use crate::core::document::disk::DiskStamp;
@@ -163,7 +162,7 @@ pub fn load_monolithic_blob_index(
             },
         });
     }
-    entries.sort_by_key(|a| natural_key(&a.display_path));
+    entries.sort_by_cached_key(|a| natural_key(&a.display_path));
     let label = root
         .file_name()
         .and_then(|s| s.to_str())
@@ -485,6 +484,13 @@ pub fn mount_additional_container(
     Ok(contributed)
 }
 
+/// Point `existing` at where `entry` reads the same tag from, keeping
+/// `existing`'s key (see [`layer_entry`] for why the key stays).
+fn supersede_entry(existing: &mut TagEntry, entry: &TagEntry) {
+    existing.location = entry.location.clone();
+    existing.group_name.clone_from(&entry.group_name);
+}
+
 /// Lay one newly mounted entry over an existing list, last-wins.
 ///
 /// A superseded entry keeps its own `key`. The key is this application's
@@ -497,10 +503,7 @@ fn layer_entry(entries: &mut Vec<TagEntry>, entry: &TagEntry) {
         existing.group_tag == entry.group_tag && existing.display_path == entry.display_path
     });
     match superseded {
-        Some(position) => {
-            entries[position].location = entry.location.clone();
-            entries[position].group_name.clone_from(&entry.group_name);
-        }
+        Some(position) => supersede_entry(&mut entries[position], entry),
         None => {
             insert_entry_sorted(entries, entry.clone());
         }
@@ -630,13 +633,13 @@ fn build_container_set(
                 shipped.insert(&e.path, container_index);
             }
             match seen.get(&dedup_key) {
+                // A later container overriding a tag is what a mod does. The
+                // tag keeps the key it was first mounted under, as it does when
+                // a mod is mounted later (`layer_entry`): otherwise a tab saved
+                // after an export carries the base pak's key, and the next
+                // launch's full mount files the tag under the mod's.
                 Some(&existing) => {
-                    // Overlap should be near-zero; note it rather than hide it.
-                    eprintln!(
-                        "container tag collision on {}: {} overrides earlier pack",
-                        entry.display_path, chunk_label
-                    );
-                    entries[existing] = entry;
+                    supersede_entry(&mut entries[existing], &entry);
                 }
                 None => {
                     seen.insert(dedup_key, entries.len());
@@ -662,8 +665,13 @@ fn build_container_set(
     if !opened_any {
         anyhow::bail!("no readable IoStore containers found in {}", root.display());
     }
+    // Containers that opened but carried no tag (audio-only or Blueprint-only
+    // mods, or a non-Halo container) are not kept, which can leave nothing.
+    if containers.is_empty() {
+        anyhow::bail!("no Halo tags found in {}", root.display());
+    }
 
-    entries.sort_by_key(|a| natural_key(&a.display_path));
+    entries.sort_by_cached_key(|a| natural_key(&a.display_path));
     let mods = containers.iter().filter(|c| c.is_mod).count();
     let label = format!(
         "{} ({} packs{})",
@@ -919,8 +927,12 @@ pub fn mounted_containers_at(source: &TagSource, out_utoc: &Path) -> Vec<usize> 
 }
 
 fn chunk_number(utoc: &Path) -> u32 {
+    // The engine's mount order reads the stem in lowercase; so does this,
+    // so `PakChunk7` ranks where the game mounts it.
     utoc.file_stem()
         .and_then(|s| s.to_str())
+        .map(str::to_ascii_lowercase)
+        .as_deref()
         .and_then(|s| s.strip_prefix("pakchunk"))
         .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
         .and_then(|s| s.parse().ok())
@@ -1150,10 +1162,13 @@ fn read_halo5_with_layout(bytes: &[u8], group_tag: u32) -> Result<TagFile> {
 }
 
 fn read_non_classic_tag(path: &Path) -> Result<TagFile> {
-    let mut header = [0u8; 64];
-    if let Ok(mut file) = File::open(path) {
-        let read = file.read(&mut header)?;
-        if blam_tags::halo5::looks_like_halo5(&header[..read]) {
+    if let Ok(file) = File::open(path) {
+        // Up to 64 bytes however many reads it takes: one `read` may return
+        // fewer, which would let a classic tag past the check below.
+        let mut header = Vec::with_capacity(64);
+        file.take(64).read_to_end(&mut header)?;
+        let read = header.len();
+        if blam_tags::halo5::looks_like_halo5(&header) {
             let group = super::tree::halo5_group_for_path(path)
                 .context("Halo 5 tags are identified by their group extension")?;
             return read_halo5_with_layout(&std::fs::read(path)?, group);
@@ -1187,6 +1202,13 @@ mod tests {
     use blam_tags::TagFieldData;
     use crate::core::bundled::locate_definitions_root;
     use crate::core::document::apply::apply_field_edit;
+
+    #[test]
+    fn a_chunk_number_reads_whatever_the_letter_case() {
+        assert_eq!(chunk_number(Path::new("pakchunk7-Windows.utoc")), 7);
+        assert_eq!(chunk_number(Path::new("PakChunk7-Windows.utoc")), 7);
+        assert_eq!(chunk_number(Path::new("mymod_P.utoc")), u32::MAX);
+    }
 
     /// A mod's directory index can name anything; a multi-byte character
     /// across the prefix length is left alone rather than sliced through.
@@ -1490,6 +1512,29 @@ mod tests {
         ));
     }
 
+    /// A container that opens but carries no tag leaves nothing mounted, which
+    /// is an error rather than an empty source labelled "(0 packs)".
+    #[test]
+    fn a_mount_that_keeps_no_container_is_an_error() {
+        let dir = crate::core::test_kits::unique_temp_dir("ce-tagless-container");
+        let utoc = dir.join("audioonly_P.utoc");
+        let mut writer = blam_tags::iostore::writer::OverrideContainerWriter::new("../../../");
+        writer.add_chunk(
+            blam_tags::iostore::writer::make_chunk_id(7, 0, blam_tags::iostore::writer::CHUNK_TYPE_BULK_DATA),
+            vec![3; 64],
+        );
+        writer.write(&utoc).expect("write a tagless container");
+        let definitions = locate_definitions_root();
+        let names = TagNameIndex::load_from_definitions(&definitions);
+        let mounted = load_iostore_container(utoc, None, &names, &definitions);
+        let _ = std::fs::remove_dir_all(&dir);
+        let error = match mounted {
+            Ok(source) => panic!("a tagless container mounted as {:?}", source.label),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("no Halo tags"), "{error}");
+    }
+
     #[test]
     fn a_tag_only_the_mod_carries_is_added_in_sorted_position() {
         let mut entries = vec![
@@ -1575,6 +1620,7 @@ mod tests {
         static ROOT: std::sync::LazyLock<&'static str> =
             std::sync::LazyLock::new(|| crate::core::test_kits::leak(&crate::core::test_kits::ce_install()));
         if !Path::new(*ROOT).is_dir() {
+            eprintln!("skipping: set BLAM_TEST_CE to the Campaign Evolved install");
             return;
         }
         assert_eq!(
@@ -1758,26 +1804,28 @@ mod tests {
         // Caught, so the mod is removed from the install even if mounting it
         // panics.
         let opened = std::panic::catch_unwind(|| load_iostore_container(out.clone(), None, &names, &defs));
+        // The mounted source holds the container's files open, and Windows
+        // won't delete an open file: take what the checks need and drop it
+        // before removing the mod.
+        let outcome = opened.map(|result| {
+            result.map(|opened| {
+                let listed = opened.entries.iter().any(|entry| match &entry.location {
+                    TagEntryLocation::Container { rel_path: p, .. } => *p == rel_path,
+                    _ => false,
+                });
+                (opened.entries.len(), listed)
+            })
+        });
         for ext in ["utoc", "ucas", "pak"] {
             let _ = std::fs::remove_file(out.with_extension(ext));
         }
-        let opened = opened
+        let (count, listed) = outcome
             .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
             .expect("mount the exported mod on its own");
 
-        assert!(
-            !opened.entries.is_empty(),
-            "opening a mod container listed no tags at all"
-        );
-        let listed = opened.entries.iter().any(|entry| match &entry.location {
-            TagEntryLocation::Container { rel_path: p, .. } => *p == rel_path,
-            _ => false,
-        });
+        assert!(count > 0, "opening a mod container listed no tags at all");
         assert!(listed, "the overridden tag {rel_path} was not listed");
-        eprintln!(
-            "mod container listed {} tag(s); found {rel_path}",
-            opened.entries.len()
-        );
+        eprintln!("mod container listed {count} tag(s); found {rel_path}");
     }
 
     /// Mods are commonly installed in a folder under `Paks` — `~mods`, `~.mods`
@@ -2118,9 +2166,9 @@ mod tests {
 mod halo5_tests {
     use super::*;
     #[test]
-    #[ignore = "requires an extracted Halo 5 tag dump; set HALO5_TEST_DUMP"]
+    #[ignore = "requires an extracted Halo 5 tag dump; set BLAM_TEST_H5_DUMP"]
     fn extracted_xbox_tag_uses_standard_source_document_and_snapshot_reads() {
-        let root = std::env::var_os("HALO5_TEST_DUMP").expect("set HALO5_TEST_DUMP");
+        let root = std::env::var_os("BLAM_TEST_H5_DUMP").expect("set BLAM_TEST_H5_DUMP");
         let path =
             PathBuf::from(root).join("tag_dump/objects/characters/grunt_mecha/grunt_mecha.biped");
         let original = std::fs::read(&path).unwrap();

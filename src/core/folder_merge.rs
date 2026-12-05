@@ -22,16 +22,19 @@ pub(crate) struct Fingerprint {
     pub size: u64,
     pub modified: Option<SystemTime>,
     pub readonly: bool,
-    digest: Vec<u8>,
+    /// The file's SHA-256, for a fingerprint taken with contents; `None`
+    /// for a metadata-only one, which can't say two files match.
+    digest: Option<[u8; 32]>,
 }
 
 impl Fingerprint {
     /// Whether two files hold the same bytes, whenever each was written.
-    /// Only meaningful for fingerprints taken with contents.
+    /// False unless both fingerprints were taken with contents.
     pub fn same_contents(&self, other: &Fingerprint) -> bool {
         !self.directory
             && !other.directory
             && self.size == other.size
+            && self.digest.is_some()
             && self.digest == other.digest
     }
 }
@@ -66,8 +69,9 @@ fn fingerprint_inner(
             path.display()
         ));
     }
-    let mut digest = Sha256::new();
+    let mut digest = None;
     if contents && meta.is_file() {
+        let mut hasher = Sha256::new();
         let mut file =
             fs::File::open(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
         let mut buffer = [0; 65536];
@@ -79,15 +83,16 @@ fn fingerprint_inner(
             if n == 0 {
                 break;
             }
-            digest.update(&buffer[..n]);
+            hasher.update(&buffer[..n]);
         }
+        digest = Some(hasher.finalize().into());
     }
     Ok(Fingerprint {
         directory: meta.is_dir(),
         size: meta.len(),
         modified: meta.modified().ok(),
         readonly: meta.permissions().readonly(),
-        digest: digest.finalize().to_vec(),
+        digest,
     })
 }
 
@@ -250,6 +255,11 @@ impl FolderListings {
     }
 }
 
+/// How a complete rollback's message ends, so a caller can tell a rollback
+/// that put every file back from one that could not, without its own copy of
+/// the wording drifting away from this one.
+pub(crate) const ROLLBACK_COMPLETE: &str = "Recovery copies were retained.";
+
 impl Inventory {
     #[cfg(test)]
     pub fn scan(
@@ -356,14 +366,16 @@ impl Inventory {
         let mut replace = false;
         // Reserve unsuffixed sibling names too, even if their source files have
         // not been visited yet. Keep Both must not steal an incoming filename.
-        let occupied = || {
-            let mut occupied = reserved.clone();
-            occupied.extend(self.roots.iter().map(|(_, target)| path_key(target)));
+        // Only these few are collected; `reserved`, which holds every item
+        // planned so far, is consulted in place rather than copied.
+        let also_occupied = || {
+            let mut occupied: HashSet<String> = self.roots.iter().map(|(_, target)| path_key(target)).collect();
             if let Some(siblings) = source.parent().and_then(|parent| self.children.get(parent)) {
                 occupied.extend(
                     siblings
                         .iter()
-                        .map(|p| path_key(&requested.with_file_name(p.file_name().unwrap()))),
+                        .filter_map(|p| p.file_name())
+                        .map(|name| path_key(&requested.with_file_name(name))),
                 );
             }
             occupied
@@ -389,12 +401,16 @@ impl Inventory {
                         return Err("A file/folder mismatch cannot be replaced".into());
                     }
                     Choice::KeepBoth => {
-                        target = unused_name_in(requested, info.directory, &occupied(), listings)?
+                        let also = also_occupied();
+                        let taken = |key: &str| reserved.contains(key) || also.contains(key);
+                        target = unused_name_in(requested, info.directory, &taken, listings)?
                     }
                 }
             }
         } else if reserved.contains(&path_key(&target)) {
-            target = unused_name_in(&target, info.directory, &occupied(), listings)?;
+            let also = also_occupied();
+            let taken = |key: &str| reserved.contains(key) || also.contains(key);
+            target = unused_name_in(&target, info.directory, &taken, listings)?;
         }
         reserved.insert(path_key(&target));
         if info.directory {
@@ -444,14 +460,14 @@ pub(crate) fn unused_name(
     directory: bool,
     reserved: &HashSet<String>,
 ) -> Result<PathBuf, String> {
-    unused_name_in(path, directory, reserved, &mut FolderListings::default())
+    unused_name_in(path, directory, &|key| reserved.contains(key), &mut FolderListings::default())
 }
 
 /// [`unused_name`], probing candidates through `listings`.
 fn unused_name_in(
     path: &Path,
     directory: bool,
-    reserved: &HashSet<String>,
+    taken: &dyn Fn(&str) -> bool,
     listings: &mut FolderListings,
 ) -> Result<PathBuf, String> {
     let leaf = path.file_name().ok_or("Path has no leaf")?;
@@ -468,7 +484,7 @@ fn unused_name_in(
             name.push(ext);
         }
         let candidate = path.with_file_name(name);
-        if !reserved.contains(&path_key(&candidate)) && listings.matching_path(&candidate)?.is_none() {
+        if !taken(&path_key(&candidate)) && listings.matching_path(&candidate)?.is_none() {
             return Ok(candidate);
         }
     }
@@ -755,7 +771,7 @@ impl Transaction {
         let failed = self.restore();
         if failed.is_empty() {
             self.remove_directory();
-            format!("{error}; changes rolled back. Recovery copies were retained.")
+            format!("{error}; changes rolled back. {ROLLBACK_COMPLETE}")
         } else {
             format!(
                 "{error}; could not restore: {}. Rollback copies retained at {}",
@@ -949,6 +965,20 @@ impl Drop for Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metadata_only_fingerprints_never_claim_the_same_contents() {
+        let dir = crate::core::test_kits::unique_temp_dir("merge-fingerprint");
+        let (a, b) = (dir.join("a"), dir.join("b"));
+        fs::write(&a, b"one").unwrap();
+        fs::write(&b, b"two").unwrap();
+        let (meta_a, meta_b) = (metadata_fingerprint(&a).unwrap(), metadata_fingerprint(&b).unwrap());
+        assert!(!meta_a.same_contents(&meta_b), "equal sizes alone say nothing");
+        assert!(!fingerprint(&a).unwrap().same_contents(&fingerprint(&b).unwrap()));
+        assert!(fingerprint(&a).unwrap().same_contents(&fingerprint(&a).unwrap()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     struct Tree(PathBuf);
     impl Tree {
         fn new() -> Self {

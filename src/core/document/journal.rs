@@ -1,5 +1,4 @@
 //! Per-document undo/redo journal, shared by tags and Chimp's packages.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 //!
 //! Documents are snapshotted as the bytes that restore them
 //! ([`JournalDocument`]): a tag serialized (`write_to_bytes`) and restored by
@@ -34,6 +33,14 @@ pub(crate) struct Snapshot {
     pub(crate) id: u64,
     pub(crate) bytes: Arc<Vec<u8>>,
     pub(crate) label: String,
+    /// On a redo step: the id of the undo step whose undo made it. Redoing
+    /// puts the document back in that step's state, so the undo step the redo
+    /// pushes takes that id back. A save is remembered by the id of the step
+    /// on top of the undo stack, and with a fresh id there, "edit, Save, undo,
+    /// redo" left a tag that matches its file marked modified. The id is still
+    /// unique: the step that held it left the stacks when it was undone.
+    /// In memory only; a step read back from a recovery file has none.
+    restores_as: Option<u64>,
 }
 
 /// The next snapshot id. Never reused within a process, and raised past every
@@ -47,6 +54,7 @@ impl Snapshot {
             id: NEXT_SNAPSHOT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             bytes,
             label,
+            restores_as: None,
         }
     }
 
@@ -54,7 +62,7 @@ impl Snapshot {
     /// under.
     pub(crate) fn restored(id: u64, bytes: Arc<Vec<u8>>, label: String) -> Self {
         NEXT_SNAPSHOT_ID.fetch_max(id.saturating_add(1), std::sync::atomic::Ordering::Relaxed);
-        Self { id, bytes, label }
+        Self { id, bytes, label, restores_as: None }
     }
 }
 
@@ -123,15 +131,28 @@ impl EditJournal {
     /// Capture a pre-edit snapshot before applying a batch. No-op while already
     /// coalescing a run, so a continuous drag yields a single undo entry.
     /// Clears the redo stack (a new edit invalidates any redo history).
-    pub(crate) fn begin_edit(&mut self, document: &impl JournalDocument, label: &str) {
+    ///
+    /// False when the document could not be snapshotted, so the edit about
+    /// to apply can't be undone: the caller tells the user.
+    pub(crate) fn begin_edit(&mut self, document: &impl JournalDocument, label: &str) -> bool {
         if self.coalescing {
-            return;
+            return true;
         }
-        if let Some(bytes) = document.snapshot_bytes() {
-            self.push_capped(Snapshot::new(Arc::new(bytes), label.to_owned()));
+        let recorded = match document.snapshot_bytes() {
+            Some(bytes) => {
+                self.push_capped(Snapshot::new(Arc::new(bytes), label.to_owned()));
+                true
+            }
+            None => false,
+        };
+        // The edit applies whether or not its own step could be recorded, so
+        // the redo branch it leaves behind is gone either way.
+        if !self.redo.is_empty() {
             self.redo.clear();
+            self.revision = self.revision.wrapping_add(1);
         }
         self.coalescing = true;
+        recorded
     }
 
     /// The stacks as they stand, for the session's recovery project. Oldest
@@ -192,6 +213,25 @@ impl EditJournal {
         !self.undo.is_empty()
     }
 
+    /// The bytes [`Self::undo`] would return, without taking the step: a
+    /// caller that has to parse them first takes the step only once they
+    /// parse, so a failure leaves the history as it was.
+    pub(crate) fn peek_undo(&self) -> Option<&Arc<Vec<u8>>> {
+        self.undo.last().map(|snapshot| &snapshot.bytes)
+    }
+
+    /// The bytes [`Self::redo`] would return, without taking the step.
+    pub(crate) fn peek_redo(&self) -> Option<&Arc<Vec<u8>>> {
+        self.redo.last().map(|snapshot| &snapshot.bytes)
+    }
+
+    /// An undo step holding `bytes` as they are, for tests of what happens
+    /// when a step cannot be restored.
+    #[cfg(test)]
+    pub(crate) fn push_undo_bytes_for_test(&mut self, bytes: Vec<u8>, label: &str) {
+        self.push_capped(Snapshot::new(Arc::new(bytes), label.to_owned()));
+    }
+
     pub(crate) fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
@@ -201,12 +241,9 @@ impl EditJournal {
     pub(crate) fn undo(&mut self, current: &impl JournalDocument) -> Option<(Arc<Vec<u8>>, String)> {
         let snapshot = self.undo.pop()?;
         if let Some(bytes) = current.snapshot_bytes() {
-            let _ = push_capped_into(
-                &mut self.redo,
-                self.limit,
-                self.byte_limit,
-                Snapshot::new(Arc::new(bytes), snapshot.label.clone()),
-            );
+            let mut redo = Snapshot::new(Arc::new(bytes), snapshot.label.clone());
+            redo.restores_as = Some(snapshot.id);
+            let _ = push_capped_into(&mut self.redo, self.limit, self.byte_limit, redo);
         }
         self.coalescing = false;
         self.revision = self.revision.wrapping_add(1);
@@ -221,7 +258,15 @@ impl EditJournal {
                 &mut self.undo,
                 self.limit,
                 self.byte_limit,
-                Snapshot::new(Arc::new(bytes), snapshot.label.clone()),
+                match snapshot.restores_as {
+                    Some(id) => Snapshot {
+                        id,
+                        bytes: Arc::new(bytes),
+                        label: snapshot.label.clone(),
+                        restores_as: None,
+                    },
+                    None => Snapshot::new(Arc::new(bytes), snapshot.label.clone()),
+                },
             )
         {
             self.base_id = Some(evicted);
@@ -266,6 +311,33 @@ mod tests {
     use blam_tags::TagFile;
 
     use super::*;
+
+    struct Bytes(Vec<u8>);
+
+    impl JournalDocument for Bytes {
+        fn snapshot_bytes(&self) -> Option<Vec<u8>> {
+            Some(self.0.clone())
+        }
+    }
+
+    struct Unserializable;
+
+    impl JournalDocument for Unserializable {
+        fn snapshot_bytes(&self) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    #[test]
+    fn an_edit_whose_snapshot_fails_still_discards_the_redo_branch() {
+        let mut journal = EditJournal::default();
+        journal.begin_edit(&Bytes(vec![1]), "first");
+        journal.end_edit_window();
+        assert!(journal.undo(&Bytes(vec![2])).is_some());
+        assert!(journal.can_redo());
+        assert!(!journal.begin_edit(&Unserializable, "second"), "the edit is reported as not undoable");
+        assert!(!journal.can_redo(), "a redo would restore another branch over this edit");
+    }
 
     fn fresh_model() -> TagFile {
         TagFile::new("definitions/halo2_mcc/model.json").unwrap()
@@ -382,8 +454,9 @@ mod tests {
         assert!(journal.can_undo());
     }
 
-    /// A step keeps its id through undo and a restart, and a step made after
-    /// a restore cannot take an id the restored file already holds.
+    /// A step keeps its id through a restart, a step made after a restore
+    /// cannot take an id the restored file already holds, and the redo step an
+    /// undo leaves is a step of its own.
     #[test]
     fn steps_keep_their_ids_and_new_ones_never_collide() {
         let restored = Snapshot::restored(1_000_000, Arc::new(vec![1]), "old".to_owned());
@@ -403,5 +476,44 @@ mod tests {
             pushed,
             "the redo step is a new step"
         );
+    }
+
+    /// Redo puts the document back in the state the undone step named, so
+    /// the step on top of the undo stack is that step again, id included.
+    #[test]
+    fn redo_brings_back_the_id_of_the_step_it_undid() {
+        let mut journal = EditJournal::default();
+        journal.begin_edit(&Bytes(vec![1]), "edit");
+        journal.end_edit_window();
+        let before = journal.top_id();
+        assert!(journal.undo(&Bytes(vec![2])).is_some());
+        assert_ne!(journal.top_id(), before);
+        assert!(journal.redo(&Bytes(vec![1])).is_some());
+        assert_eq!(journal.top_id(), before);
+    }
+
+    /// Edit, Save, undo, redo puts the tag back exactly as saved, so it is not
+    /// modified and closing it asks nothing.
+    #[test]
+    fn undo_then_redo_back_to_the_saved_state_leaves_the_tag_unmodified() {
+        let mut doc = crate::core::document::TagDocument::clean(fresh_model());
+        doc.journal.begin_edit(&doc.tag, "Add variant");
+        add_variant(&mut doc.tag);
+        doc.dirty.touch();
+        doc.journal.end_edit_window();
+        doc.mark_saved();
+        assert!(!doc.dirty.is_set());
+
+        let (bytes, _) = doc.journal.undo(&doc.tag).expect("an undo step");
+        doc.tag = TagFile::read_from_bytes(&bytes).unwrap();
+        doc.dirty.touch();
+        doc.settle_after_step();
+        assert!(doc.dirty.is_set(), "undone past the save");
+
+        let (bytes, _) = doc.journal.redo(&doc.tag).expect("a redo step");
+        doc.tag = TagFile::read_from_bytes(&bytes).unwrap();
+        doc.dirty.touch();
+        doc.settle_after_step();
+        assert!(!doc.dirty.is_set(), "redone back to exactly what was saved");
     }
 }

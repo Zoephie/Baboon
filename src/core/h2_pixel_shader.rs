@@ -321,7 +321,17 @@ fn preprocess(section: &str, alpha_test: Option<AlphaTest>) -> Result<Vec<String
             *taken = true;
         } else if trimmed.starts_with("#endif") {
             stack.pop().ok_or("#endif with no #if")?;
-        } else if !trimmed.starts_with('#') && enclosing {
+        } else if trimmed.starts_with("#if") && !enclosing {
+            // A conditional this code can't read is harmless while dead,
+            // but its `#endif` must close it rather than the one around it.
+            stack.push((false, true));
+        } else if trimmed.starts_with('#') {
+            // `#const` binds a constant in the header and changes no code;
+            // any other directive would be silently dropped here.
+            if enclosing && !trimmed.starts_with("#const") {
+                return Err(format!("Unsupported directive: {}", trimmed.trim_end()));
+            }
+        } else if enclosing {
             lines.push(line.to_owned());
         }
     }
@@ -439,10 +449,22 @@ pub(crate) fn translate_statement(code: &str, alpha_test: Option<AlphaTest>) -> 
             {
                 end += 1;
             }
+            // An exponent belongs to the number: `1e-3`, not `1` and `e`.
+            let mut exponent = false;
+            if matches!(bytes.get(end), Some(b'e' | b'E')) {
+                let digits = end + 1 + usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+                if bytes.get(digits).is_some_and(u8::is_ascii_digit) {
+                    end = digits;
+                    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+                        end += 1;
+                    }
+                    exponent = true;
+                }
+            }
             let number = &code[at..end];
             let index = out.ends_with('[');
             out.push_str(number);
-            if !number.contains('.') && !integers && !index {
+            if !number.contains('.') && !exponent && !integers && !index {
                 out.push_str(".0");
             }
             if bytes.get(end) == Some(&b'f') {
@@ -545,7 +567,12 @@ fn word_end(bytes: &[u8], start: usize) -> usize {
     end
 }
 
-fn float_literal(value: f32) -> String {
+/// A GLSL float literal. GLSL spells no NaN or infinity, so a value read
+/// from a tag that isn't finite becomes the nearest literal that is: an
+/// infinite reference is the largest float, and NaN, which no comparison
+/// passes, is zero.
+pub(crate) fn float_literal(value: f32) -> String {
+    let value = if value.is_nan() { 0.0 } else { value.clamp(f32::MIN, f32::MAX) };
     format!("{value:?}")
 }
 
@@ -647,6 +674,31 @@ mod tests {
     fn unbalanced_conditionals_are_errors() {
         assert!(preprocess("#ifdef DX11\n", None).is_err());
         assert!(preprocess("#endif\n", None).is_err());
+    }
+
+    #[test]
+    fn an_unknown_directive_in_live_code_is_refused_rather_than_dropped() {
+        assert!(preprocess("#if X\na\n#endif\n", None).is_err());
+        assert!(preprocess("#define X 1\n", None).is_err());
+        // A `#const` binding changes no code, and dead code may hold anything.
+        assert_eq!(preprocess("#const C1.rgb= $tint\na\n", None).unwrap(), ["a"]);
+        let dead = "#ifdef NOPE\n#if X\nb\n#endif\nc\n#endif\nd\n";
+        assert_eq!(preprocess(dead, None).unwrap(), ["d"]);
+    }
+
+    #[test]
+    fn an_exponent_stays_part_of_its_number() {
+        assert_eq!(translate_statement("x = 1e-3 * y;", None), "x = 1e-3 * y;");
+        assert_eq!(translate_statement("x = 2.5E+2;", None), "x = 2.5E+2;");
+        assert_eq!(translate_statement("x = 2;", None), "x = 2.0;");
+    }
+
+    #[test]
+    fn a_reference_that_is_not_finite_still_spells_a_glsl_float() {
+        assert_eq!(float_literal(0.5), "0.5");
+        assert!(!float_literal(f32::NAN).contains("NaN"));
+        assert!(!float_literal(f32::INFINITY).contains("inf"));
+        assert!(!float_literal(f32::NEG_INFINITY).contains("inf"));
     }
 
     /// Every `#case` of a file as option sets.

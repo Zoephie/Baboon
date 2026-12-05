@@ -228,11 +228,22 @@ mod tests {
     fn only_kit_games_launch_scenarios_and_halo_ce_starts_them_by_map_name() {
         for game in GameId::ALL {
             assert_eq!(game.launches_scenarios(), game.tag_test_executable().is_some(), "{game}");
-            assert_eq!(
-                game.sapien_takes_scenario_argument(),
-                game.launches_scenarios() && game != GameId::HaloCe,
-                "{game}"
-            );
+        }
+        // Per game, as the kits' tools behave: every kit's Sapien takes the
+        // scenario on its command line except Halo CE's, and Campaign Evolved
+        // has no kit tools at all.
+        for (game, launches, takes_argument) in [
+            (GameId::HaloCe, true, false),
+            (GameId::Halo2, true, true),
+            (GameId::Halo2Amp, true, true),
+            (GameId::Halo3, true, true),
+            (GameId::Halo3Odst, true, true),
+            (GameId::HaloReach, true, true),
+            (GameId::Halo4, true, true),
+            (GameId::CampaignEvolved, false, false),
+        ] {
+            assert_eq!(game.launches_scenarios(), launches, "{game}");
+            assert_eq!(game.sapien_takes_scenario_argument(), takes_argument, "{game}");
         }
         assert!(!GameId::CampaignEvolved.launches_scenarios());
         assert_eq!(GameId::HaloCe.scenario_startup_command(), "map_name");

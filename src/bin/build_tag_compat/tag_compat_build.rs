@@ -55,9 +55,14 @@ pub enum CompatVerdict {
     HardBlocked,
     /// Present in the source, nothing in the target claims it. Dropped.
     SourceOnly,
-    /// Matched, but at least one enum or flag option has no target option.
+    /// Matched, but the target may not hold every source value: at least one
+    /// enum or flag option has no target option, or the storage narrowed (a
+    /// smaller integer or real, or an enum or flags field whose options all
+    /// match but whose width shrank).
     OptionLoss,
-    /// Names match; types differ but the bytes are interchangeable.
+    /// Names match; types differ but the value carries, possibly re-encoded
+    /// (an equivalent type, a widening, or options that move ordinal). The
+    /// bytes are not necessarily interchangeable.
     TypeChangedSafe,
     /// Names differ, matched by a rule that can be pointed at — a schema
     /// `{alias}` or a reviewed catalog entry. `rule` says which.
@@ -153,8 +158,15 @@ fn block_reason(reason: &BlockReason) -> String {
 /// The reviewed-override layer, read only for the parts that change a derived
 /// verdict. Everything else in the catalog is conversion policy, not schema
 /// fact, and is none of this generator's business.
-#[derive(Default, Deserialize)]
+///
+/// The fields it does read are required exactly where the engine's
+/// `ConversionMappingCatalog` requires them, so a file the converter would
+/// refuse to load is refused here too: `--mappings` exists to review a draft
+/// before it reaches the engine, and this is the only thing that checks one.
+#[derive(Deserialize)]
 struct ReviewedCatalog {
+    version: u32,
+    coverage: String,
     #[serde(default)]
     incompatible_pairs: Vec<ScopedReason>,
     #[serde(default)]
@@ -163,12 +175,13 @@ struct ReviewedCatalog {
     field_aliases: Vec<FieldAlias>,
 }
 
+/// The scope lists have no default, as in the engine: a draft rule that
+/// leaves them out would otherwise read as "every game" here while the
+/// converter refused the whole catalog.
 #[derive(Deserialize)]
 struct ScopedReason {
     group: String,
-    #[serde(default)]
     source_games: Vec<String>,
-    #[serde(default)]
     target_games: Vec<String>,
     reason: String,
 }
@@ -176,7 +189,6 @@ struct ScopedReason {
 #[derive(Deserialize)]
 struct UnusableSchema {
     group: String,
-    #[serde(default)]
     games: Vec<String>,
     reason: String,
 }
@@ -227,8 +239,26 @@ impl ReviewedCatalog {
     /// Parse a catalog. A catalog that does not parse is an error, never an
     /// empty one: an empty catalog silently drops every reviewed refusal and
     /// rename from the database, and every check built on it still agrees.
+    ///
+    /// The version and coverage policy are checked as the engine checks them,
+    /// so any JSON object that is not a catalog (`{}`, a `_meta.json`) fails
+    /// on them rather than parsing as an empty one.
     fn parse(text: &str, origin: &str) -> Result<Self, String> {
-        serde_json::from_str(text).map_err(|error| format!("{origin}: {error}"))
+        let catalog: Self =
+            serde_json::from_str(text).map_err(|error| format!("{origin}: {error}"))?;
+        if catalog.version != 1 {
+            return Err(format!(
+                "{origin}: unsupported conversion mapping catalog version {}",
+                catalog.version
+            ));
+        }
+        if catalog.coverage != "all_supported_groups" {
+            return Err(format!(
+                "{origin}: unsupported conversion mapping coverage policy {}",
+                catalog.coverage
+            ));
+        }
+        Ok(catalog)
     }
 
     fn load(path: &Path) -> Result<Self, String> {
@@ -320,15 +350,20 @@ fn groups_of(definitions: &Path, game: &str) -> Result<BTreeSet<String>, String>
         .collect())
 }
 
-fn fourcc_of(definitions: &Path, game: &str, group: &str) -> Option<String> {
+/// Each group name a profile's `_meta.json` lists, with the first FOURCC
+/// it is listed under. Read once per profile rather than once per group.
+fn fourccs_of(definitions: &Path, game: &str) -> BTreeMap<String, String> {
     let meta = definitions.join(game).join("_meta.json");
-    let value: serde_json::Value = serde_json::from_slice(&fs::read(meta).ok()?).ok()?;
-    value
-        .get("tag_index")?
-        .as_object()?
-        .iter()
-        .find(|(_, name)| name.as_str() == Some(group))
-        .map(|(fourcc, _)| fourcc.clone())
+    let value: Option<serde_json::Value> = fs::read(meta).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let mut fourccs = BTreeMap::new();
+    if let Some(index) = value.as_ref().and_then(|value| value.get("tag_index")).and_then(serde_json::Value::as_object) {
+        for (fourcc, name) in index {
+            if let Some(name) = name.as_str() {
+                fourccs.entry(name.to_owned()).or_insert_with(|| fourcc.clone());
+            }
+        }
+    }
+    fourccs
 }
 
 /// One row destined for the `fields` table.
@@ -362,9 +397,12 @@ fn hex(guid: [u8; 16]) -> String {
     guid.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Shortest-then-lexicographic path to each struct pair, so a struct reachable
-/// from several parents gets one stable, navigable address rather than an
-/// arbitrary one.
+/// A stable, navigable address for each struct pair, so a struct reachable
+/// from several parents gets one address rather than an arbitrary one. Paths
+/// are found breadth first; a struct reached again by a shorter (or equally
+/// long, lexicographically smaller) path takes that one, but structs beneath
+/// it already queued keep the address they were built from. So an address is
+/// deterministic and leads to its struct, but is not always the shortest.
 fn first_paths(comparison: &GroupComparison) -> Vec<String> {
     let mut paths = vec![String::new(); comparison.structs.len()];
     paths[0].clone_from(&comparison.root().source_name);
@@ -413,17 +451,19 @@ fn rows_for(
         // as the converter applies it: inside the struct it is scoped to, and
         // only when the target struct has the field it names. This is the only
         // place the override layer changes a derived verdict, and it can only
-        // ever improve one.
+        // ever improve one. Names compare without regard to letter case, as the
+        // converter compares them: the catalog writes `a button pressed` for
+        // the field Reach declares as `A button pressed`.
         let source_only = |name: &str| {
             structure.fields.iter().any(|row| {
                 matches!(row.verdict, FieldVerdict::SourceOnly)
-                    && row.source.as_ref().is_some_and(|f| f.clean_name == name)
+                    && row.source.as_ref().is_some_and(|f| f.clean_name.eq_ignore_ascii_case(name))
             })
         };
         let target_only = |name: &str| {
             structure.fields.iter().any(|row| {
                 matches!(row.verdict, FieldVerdict::TargetOnly)
-                    && row.target.as_ref().is_some_and(|f| f.clean_name == name)
+                    && row.target.as_ref().is_some_and(|f| f.clean_name.eq_ignore_ascii_case(name))
             })
         };
         let rescued: Vec<&Rename> = renames
@@ -440,10 +480,10 @@ fn rows_for(
 
             let renamed = match verdict {
                 CompatVerdict::SourceOnly => row.source.as_ref().is_some_and(|f| {
-                    rescued.iter().any(|rename| rename.source == f.clean_name)
+                    rescued.iter().any(|rename| rename.source.eq_ignore_ascii_case(&f.clean_name))
                 }),
                 CompatVerdict::TargetOnly => row.target.as_ref().is_some_and(|f| {
-                    rescued.iter().any(|rename| rename.target == f.clean_name)
+                    rescued.iter().any(|rename| rename.target.eq_ignore_ascii_case(&f.clean_name))
                 }),
                 _ => false,
             };
@@ -566,6 +606,7 @@ pub fn analyze_pair(
 ) -> Result<PairReportHandle, String> {
     let source_groups = groups_of(definitions, source_game)?;
     let target_groups = groups_of(definitions, target_game)?;
+    let (source_fourccs, target_fourccs) = (fourccs_of(definitions, source_game), fourccs_of(definitions, target_game));
 
     let mut groups = Vec::new();
     // Every group either side defines, so the sheet is complete rather than
@@ -577,8 +618,8 @@ pub fn analyze_pair(
     {
         let in_source = source_groups.contains(&group);
         let in_target = target_groups.contains(&group);
-        let source_fourcc = fourcc_of(definitions, source_game, &group);
-        let target_fourcc = fourcc_of(definitions, target_game, &group);
+        let source_fourcc = source_fourccs.get(&group).cloned();
+        let target_fourcc = target_fourccs.get(&group).cloned();
 
         if !in_source || !in_target {
             let missing = if in_source { target_game } else { source_game };
@@ -619,18 +660,23 @@ pub fn analyze_pair(
             continue;
         }
 
-        // A malformed dumped definition can panic while the layout is built.
-        // Catch it and record the group as blocked rather than losing the whole
-        // run to one bad schema.
+        // A malformed dumped definition can panic while the layout is built
+        // or compared. Catch it and record the group as blocked rather than
+        // losing the whole run to one bad schema.
         let path = |game: &str| definitions.join(game).join(format!("{group}.json"));
         let built = std::panic::catch_unwind(|| {
-            Ok::<_, String>((
-                TagFile::new(path(source_game)).map_err(|e| e.to_string())?,
-                TagFile::new(path(target_game)).map_err(|e| e.to_string())?,
+            let source = TagFile::new(path(source_game)).map_err(|e| e.to_string())?;
+            let target = TagFile::new(path(target_game)).map_err(|e| e.to_string())?;
+            let mut aliases = AliasIndex::from_schema_json(&path(source_game));
+            aliases.extend(AliasIndex::from_schema_json(&path(target_game)));
+            Ok::<_, String>(blam_tags::compare_group_layouts(
+                source.definitions().root_struct(),
+                target.definitions().root_struct(),
+                &aliases,
             ))
         });
-        let (source, target) = match built {
-            Ok(Ok(pair)) => pair,
+        let comparison = match built {
+            Ok(Ok(comparison)) => comparison,
             Ok(Err(error)) => {
                 groups.push(blocked_group(group, source_fourcc, target_fourcc, error));
                 continue;
@@ -646,13 +692,6 @@ pub fn analyze_pair(
             }
         };
 
-        let mut aliases = AliasIndex::from_schema_json(&path(source_game));
-        aliases.extend(AliasIndex::from_schema_json(&path(target_game)));
-        let comparison = blam_tags::compare_group_layouts(
-            source.definitions().root_struct(),
-            target.definitions().root_struct(),
-            &aliases,
-        );
         let renames = catalog.0.renames(&group, source_game, target_game);
         let (structs, fields) = rows_for(&comparison, &renames);
 
@@ -815,6 +854,17 @@ pub fn content_digest(reports: &[PairReportHandle]) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// The compatibility database schema.
+///
+/// The Help window reads the verdicts, rules and details. Some columns are
+/// provenance instead, kept so a person inspecting the database with SQL can
+/// see what each row was derived from: `groups.source_fourcc`,
+/// `groups.target_fourcc`, `groups.shared_structs`, `groups.field_diff_structs`,
+/// `groups.option_loss_fields`, the `structs` columns naming each side's
+/// struct (`source_struct`, `target_struct`, the GUIDs and sizes) and
+/// `pairing`, and `meta.definitions_commit`. Nothing in Baboon reads them.
+/// All but `definitions_commit` are part of the content digest, so a change
+/// to them still makes the checked-in database stale.
 pub fn create_schema(connection: &Connection) -> rusqlite::Result<()> {
     connection.execute_batch(
         "PRAGMA journal_mode=DELETE;
@@ -851,17 +901,27 @@ pub fn create_schema(connection: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Build the database for `pairs` and write it to `output`.
-pub fn build_database(
+/// Every pair's report, writing nothing: what `--suggest-drops` reads.
+pub fn analyze(
     definitions: &Path,
     mappings: Option<&Path>,
     pairs: &[(String, String)],
-    output: &Path,
 ) -> Result<Vec<PairReportHandle>, String> {
     let catalog = ReviewedCatalogHandle::from_override(mappings)?;
     let mut reports = Vec::new();
     for (source, target) in pairs {
         reports.push(analyze_pair(definitions, &catalog, source, target)?);
     }
+    Ok(reports)
+}
+
+pub fn build_database(
+    definitions: &Path,
+    mappings: Option<&Path>,
+    pairs: &[(String, String)],
+    output: &Path,
+) -> Result<Vec<PairReportHandle>, String> {
+    let reports = analyze(definitions, mappings, pairs)?;
 
     let temp = output.with_extension("sqlite3.tmp");
     if temp.exists() {
@@ -1011,7 +1071,8 @@ fn csv_row(cells: &[&str]) -> String {
     cells
         .iter()
         .map(|cell| {
-            if cell.contains([',', '"', '\n']) {
+            // RFC 4180 quotes a cell holding either line-break character.
+            if cell.contains([',', '"', '\n', '\r']) {
                 format!("\"{}\"", cell.replace('"', "\"\""))
             } else {
                 (*cell).to_owned()
@@ -1026,13 +1087,23 @@ fn csv_row(cells: &[&str]) -> String {
 /// Every field a conversion would silently drop, in the shape
 /// `conversion_mappings.json` expects, so the review that unblocks a
 /// fail-closed group is an edit rather than a transcription exercise.
-pub fn suggest_drops(reports: &[PairReportHandle], group_filter: Option<&str>) -> String {
+///
+/// A group named that matches nothing, or only groups that are blocked, is
+/// an error: an empty list would read as "nothing to review".
+pub fn suggest_drops(reports: &[PairReportHandle], group_filter: Option<&str>) -> Result<String, String> {
     let mut entries = Vec::new();
+    let mut matched = false;
+    let mut blocked = Vec::new();
     for PairReportHandle(report) in reports {
         for group in &report.groups {
             if group_filter.is_some_and(|want| !group.group.eq_ignore_ascii_case(want)) {
                 continue;
             }
+            if let Some(reason) = &group.blocked_reason {
+                blocked.push(format!("{} to {}: {reason}", report.source_game, report.target_game));
+                continue;
+            }
+            matched = true;
             // The converter reads `source_path` as a field path from the tag
             // root and matches it by ancestry, so a bare field name covers
             // nothing below the root. Each drop is written as the full path of
@@ -1072,8 +1143,17 @@ pub fn suggest_drops(reports: &[PairReportHandle], group_filter: Option<&str>) -
             }
         }
     }
+    if let Some(want) = group_filter
+        && !matched
+    {
+        return Err(if blocked.is_empty() {
+            format!("no group named {want} in any compared pair")
+        } else {
+            format!("{want} is blocked, so nothing is compared: {}", blocked.join("; "))
+        });
+    }
     serde_json::to_string_pretty(&serde_json::json!({ "accepted_field_drops": entries }))
-        .unwrap_or_default()
+        .map_err(|error| error.to_string())
 }
 
 /// The repository paths a bare invocation uses: definitions, the database,
@@ -1082,7 +1162,10 @@ pub fn suggest_drops(reports: &[PairReportHandle], group_filter: Option<&str>) -
 pub fn default_paths() -> (PathBuf, PathBuf, PathBuf) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     (
-        root.join("definitions"),
+        // The folder build.rs found and copied: the submodule, or the sibling
+        // checkout beside the repo when the submodule is empty. Looking only
+        // at `<manifest>/definitions` failed in the layout build.rs accepts.
+        PathBuf::from(env!("BABOON_DEFINITIONS_ROOT")),
         root.join("docs/tag_compat.sqlite3"),
         root.join("docs/tag-compat-reach-ce.csv"),
     )
@@ -1094,12 +1177,19 @@ mod tests {
     //! from.
     //!
     //! These run for real on CI rather than self-skipping: `build.rs` fails the
-    //! build without the `definitions/` submodule, so it is always present.
+    //! build when it finds no definitions (the submodule, or a sibling
+    //! checkout beside the repo), and hands the one it found to
+    //! [`default_paths`], so they read the same folder the build copied.
 
     use super::*;
 
+    #[test]
+    fn a_cell_holding_a_carriage_return_is_quoted() {
+        assert_eq!(csv_row(&["a\rb", "c"]), "\"a\rb\",c");
+    }
+
     fn definitions() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("definitions")
+        default_paths().0
     }
 
     fn catalog() -> ReviewedCatalogHandle {
@@ -1122,14 +1212,13 @@ mod tests {
     /// fail for reasons that have nothing to do with the data.
     #[test]
     fn the_checked_in_database_matches_the_definitions_it_was_built_from() {
-        let (definitions, output, _) = default_paths();
-        if !output.exists() {
-            eprintln!(
-                "skipping: {} has not been generated yet — run `cargo run --bin build_tag_compat`",
-                output.display(),
-            );
-            return;
-        }
+        let (definitions, output, csv) = default_paths();
+        // The database is committed, so a missing one is a failure, not a skip.
+        assert!(
+            output.exists(),
+            "{} is missing — run `cargo run --bin build_tag_compat`",
+            output.display(),
+        );
         let pairs: Vec<(String, String)> = DEFAULT_PAIRS
             .iter()
             .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
@@ -1142,7 +1231,10 @@ mod tests {
             })
             .collect();
 
-        let connection = rusqlite::Connection::open(&output).expect("open the checked-in database");
+        // Read-only: a read-write open would create an empty file in `docs/`.
+        let connection =
+            rusqlite::Connection::open_with_flags(&output, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .expect("open the checked-in database");
         let stored: String = connection
             .query_row(
                 "SELECT value FROM meta WHERE key='content_digest'",
@@ -1156,6 +1248,28 @@ mod tests {
             "{} is stale — run `cargo run --bin build_tag_compat`",
             output.display(),
         );
+
+        // The committed CSV is written from the same reports, and nothing else
+        // would notice it drifting from the database (`--suggest-drops`, a failed
+        // CSV write, or a commit of the database alone). Unlike the database it
+        // is plain, sorted text, so it compares byte for byte.
+        let directory = unique_scratch("baboon-tag-compat-csv-staleness");
+        let regenerated = directory.join("sheet.csv");
+        write_csv(&reports, &regenerated).expect("regenerate the sheet");
+        let fresh = std::fs::read(&regenerated).expect("read the regenerated sheet");
+        let _ = std::fs::remove_dir_all(&directory);
+        let committed = std::fs::read(&csv)
+            .unwrap_or_else(|error| panic!("{} is missing ({error}) — run `cargo run --bin build_tag_compat`", csv.display()));
+        assert!(
+            committed == fresh,
+            "{} is stale — run `cargo run --bin build_tag_compat`",
+            csv.display(),
+        );
+    }
+
+    /// A scratch folder no other test (or a parallel run) shares.
+    fn unique_scratch(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("{name}-{}", std::process::id()))
     }
 
     /// The database has to agree with the engine about `model_animation_graph`,
@@ -1272,36 +1386,128 @@ mod tests {
         );
     }
 
-    /// Every reviewed rename scoped to this pair has to actually fire. A rule
-    /// written for a field name the schemas no longer carry reads as coverage and
-    /// provides none.
+    /// Every reviewed rename has to actually fire. A rule written for a field
+    /// name the schemas no longer carry reads as coverage and provides none.
+    ///
+    /// Reach to Campaign Evolved has no renames at all, so checking only that
+    /// pair checked nothing. This takes the pairs the catalog's renames are
+    /// scoped to as well, and asks for the rename itself, in a struct the
+    /// rule's scope fits: either the rule rescued both halves (the source-only
+    /// row for its source and the target-only row for its target, each marked
+    /// `catalog:field_aliases`, which is how [`rows_for`] records it), or one
+    /// row already pairs the two names (a schema `{alias}` says the same). A
+    /// name merely present on either side, or in another struct, is not the
+    /// rule firing. Names compare without regard to case, as the converter's.
+    ///
+    /// Groups the catalog re-maps for a pair are left out: this database
+    /// compares a group with the same-named group, struct with struct, and
+    /// reads neither `group_aliases` (Reach's `shader` family lands in Halo
+    /// 4's `material`) nor `struct_mappings` (Reach's `light` root is Halo 4's
+    /// `midnight_light_parameters`), so a rename written for the re-mapped
+    /// layout has no row to fire in here.
     #[test]
-    fn every_reviewed_rename_for_this_pair_matches_a_field() {
+    fn every_reviewed_rename_for_these_pairs_renames_a_field() {
         let catalog = catalog();
-        let reports = reach_to_ce();
-        let PairReportHandle(report) = &reports[0];
+        let remapped = remapped_groups();
+        let pairs = DEFAULT_PAIRS
+            .iter()
+            .copied()
+            .chain([("halo3_mcc", "haloreach_mcc"), ("haloreach_mcc", "halo4_mcc")]);
 
+        let mut checked = 0usize;
         let mut stale = Vec::new();
-        for group in &report.groups {
-            for source in catalog
-                .0
-                .renames(&group.group, &report.source_game, &report.target_game)
-                .iter()
-                .map(|rename| &rename.source)
-            {
-                let present = group.fields.iter().any(|row| {
-                    row.source_name.as_deref() == Some(source.as_str())
-                        || row.target_name.as_deref() == Some(source.as_str())
-                });
-                if !present {
-                    stale.push(format!("{}/{source}", group.group));
+        for (source_game, target_game) in pairs {
+            let PairReportHandle(report) = analyze_pair(&definitions(), &catalog, source_game, target_game)
+                .unwrap_or_else(|error| panic!("analyze {source_game} to {target_game}: {error}"));
+            // A refused group has no field rows for a rename to show up in.
+            for group in report.groups.iter().filter(|group| group.blocked_reason.is_none()) {
+                if remapped(&group.group, source_game, target_game) {
+                    continue;
+                }
+                for rename in catalog.0.renames(&group.group, source_game, target_game) {
+                    checked += 1;
+                    let scoped = |rule: &Option<String>, guid: &str| {
+                        rule.as_deref().is_none_or(|rule| rule.eq_ignore_ascii_case(guid))
+                    };
+                    let is = |name: &Option<String>, want: &str| {
+                        name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(want))
+                    };
+                    let fired = group
+                        .structs
+                        .iter()
+                        .filter(|structure| {
+                            scoped(&rename.source_struct_guid, &structure.source_guid)
+                                && scoped(&rename.target_struct_guid, &structure.target_guid)
+                        })
+                        .any(|structure| {
+                            let mut rows =
+                                group.fields.iter().filter(|row| row.struct_key == structure.struct_key);
+                            let rescued = |name: fn(&FieldRow) -> &Option<String>, want: &str| {
+                                group.fields.iter().any(|row| {
+                                    row.struct_key == structure.struct_key
+                                        && row.rule == "catalog:field_aliases"
+                                        && is(name(row), want)
+                                })
+                            };
+                            rows.any(|row| is(&row.source_name, &rename.source) && is(&row.target_name, &rename.target))
+                                || (rescued(|row| &row.source_name, &rename.source)
+                                    && rescued(|row| &row.target_name, &rename.target))
+                        });
+                    if !fired {
+                        stale.push(format!(
+                            "{source_game}->{target_game} {}: {} -> {}",
+                            group.group, rename.source, rename.target
+                        ));
+                    }
                 }
             }
         }
-        assert!(
-            stale.is_empty(),
-            "reviewed renames that match nothing: {stale:?}"
-        );
+        assert!(checked > 0, "no reviewed rename was checked, so this test cannot fail");
+        assert!(stale.is_empty(), "reviewed renames that rename nothing: {stale:?}");
+    }
+
+    /// Whether the embedded catalog re-maps a group for a pair, in either
+    /// direction: a group alias sends it to another group, or a struct mapping
+    /// reparents its fields. Read from the raw JSON, since the generator itself
+    /// applies neither.
+    fn remapped_groups() -> impl Fn(&str, &str, &str) -> bool {
+        let catalog: serde_json::Value =
+            serde_json::from_str(blam_tags::convert::conversion_mapping_catalog()).expect("parse the catalog");
+        let games = |rule: &serde_json::Value, key: &str| -> Vec<String> {
+            rule.get(key)
+                .and_then(serde_json::Value::as_array)
+                .map(|games| games.iter().filter_map(|game| game.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default()
+        };
+        let text = |rule: &serde_json::Value, key: &str| {
+            rule.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
+        };
+        // (groups the rule covers, its source games, its target games)
+        let mut rules: Vec<(Vec<String>, Vec<String>, Vec<String>)> = Vec::new();
+        for (kind, group_keys) in [("struct_mappings", &["group"][..]), ("group_aliases", &["source", "target"][..])] {
+            for rule in catalog.get(kind).and_then(serde_json::Value::as_array).into_iter().flatten() {
+                let groups = group_keys.iter().map(|key| text(rule, key)).collect();
+                rules.push((groups, games(rule, "source_games"), games(rule, "target_games")));
+            }
+        }
+        move |group: &str, source: &str, target: &str| {
+            rules.iter().any(|(groups, sources, targets)| {
+                groups.iter().any(|name| name.eq_ignore_ascii_case(group))
+                    && ((scope_matches(sources, source) && scope_matches(targets, target))
+                        || (scope_matches(sources, target) && scope_matches(targets, source)))
+            })
+        }
+    }
+
+    /// The exclusion above has to exclude only what it names: the re-mapped
+    /// groups are re-mapped, and a group the catalog maps within itself is not.
+    #[test]
+    fn only_groups_the_catalog_remaps_are_left_out_of_the_rename_check() {
+        let remapped = remapped_groups();
+        assert!(remapped("shader", "haloreach_mcc", "halo4_mcc"));
+        assert!(remapped("light", "haloreach_mcc", "halo4_mcc"));
+        assert!(!remapped("cookie_purchase_globals", "haloreach_mcc", "halo4_mcc"));
+        assert!(!remapped("user_interface_sounds_definition", "halo3_mcc", "haloreach_mcc"));
     }
 
     /// The reviewed layer must actually be read. It was silently empty once: the
@@ -1349,12 +1555,41 @@ mod tests {
         assert!(result.is_err());
     }
 
+    /// JSON that parses but is not a catalog is refused, as the engine refuses
+    /// it, rather than read as a catalog with no rules in it.
+    #[test]
+    fn json_that_is_not_a_catalog_is_refused_rather_than_read_as_empty() {
+        let origin = "test";
+        assert!(ReviewedCatalog::parse("{}", origin).is_err(), "an empty object");
+        let meta = std::fs::read_to_string(definitions().join("haloreach_mcc").join("_meta.json"))
+            .expect("read a _meta.json");
+        assert!(ReviewedCatalog::parse(&meta, origin).is_err(), "a definitions _meta.json");
+        let header = r#""version": 1, "coverage": "all_supported_groups""#;
+        assert!(ReviewedCatalog::parse(&format!("{{{header}}}"), origin).is_ok());
+        assert!(
+            ReviewedCatalog::parse(r#"{"version": 2, "coverage": "all_supported_groups"}"#, origin)
+                .is_err(),
+            "a version the engine does not read"
+        );
+        // A draft rule with no scope would otherwise read as a wildcard here
+        // while the engine refused to load the catalog at all.
+        let unscoped = format!(
+            r#"{{{header}, "unusable_schemas": [{{"group": "sound", "reason": "draft"}}]}}"#
+        );
+        assert!(ReviewedCatalog::parse(&unscoped, origin).is_err(), "an unscoped unusable schema");
+        let unscoped = format!(
+            r#"{{{header}, "incompatible_pairs": [{{"group": "sound", "reason": "draft"}}]}}"#
+        );
+        assert!(ReviewedCatalog::parse(&unscoped, origin).is_err(), "an unscoped incompatible pair");
+    }
+
     /// `--suggest-drops` has to emit something a reviewer can paste, for the group
     /// whose review actually blocks the import.
     #[test]
     fn suggested_drops_name_the_animation_graph_losses() {
         let reports = reach_to_ce();
-        let suggestion = suggest_drops(&reports, Some("model_animation_graph"));
+        let suggestion = suggest_drops(&reports, Some("model_animation_graph")).expect("jmad is compared");
+        assert!(suggest_drops(&reports, Some("no_such_group")).is_err(), "a misspelt group is an error");
         let parsed: serde_json::Value =
             serde_json::from_str(&suggestion).expect("the suggestion is valid JSON");
         let entries = parsed["accepted_field_drops"]
@@ -1410,13 +1645,61 @@ mod tests {
             first.contains("hard_blocked") || first.contains("source_only"),
             "losses sort first, got: {first}",
         );
-        for line in text.lines() {
-            assert_eq!(
-                line.matches('"').count() % 2,
-                0,
-                "unbalanced quoting in: {line}",
-            );
+        // Every record, read the way a spreadsheet reads it, has the header's
+        // eleven cells. A `detail` such as "no counterpart for: a, b" holds a
+        // comma, so a row written without quoting would split into more.
+        let records = parse_csv(&text);
+        assert!(records.len() > 1);
+        for record in &records {
+            assert_eq!(record.len(), 11, "a record with the wrong number of cells: {record:?}");
         }
+        assert!(
+            records.iter().any(|record| record[10].contains(',')),
+            "the sheet has a comma-bearing cell, so the quoting is exercised"
+        );
+    }
+
+    /// Reads RFC 4180 CSV into records of cells: a quoted cell may hold commas,
+    /// line breaks and doubled quotes.
+    fn parse_csv(text: &str) -> Vec<Vec<String>> {
+        let mut records = Vec::new();
+        let mut record = Vec::new();
+        let mut cell = String::new();
+        let mut quoted = false;
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match (quoted, c) {
+                (true, '"') if chars.peek() == Some(&'"') => {
+                    chars.next();
+                    cell.push('"');
+                }
+                (true, '"') => quoted = false,
+                (true, c) => cell.push(c),
+                (false, '"') => quoted = true,
+                (false, ',') => record.push(std::mem::take(&mut cell)),
+                (false, '\n') => {
+                    record.push(std::mem::take(&mut cell));
+                    records.push(std::mem::take(&mut record));
+                }
+                (false, c) => cell.push(c),
+            }
+        }
+        if !cell.is_empty() || !record.is_empty() {
+            record.push(cell);
+            records.push(record);
+        }
+        records
+    }
+
+    /// A cell holding a comma, a quote or a line break round-trips through one
+    /// row as one cell.
+    #[test]
+    fn a_csv_row_keeps_commas_quotes_and_line_breaks_inside_their_cell() {
+        let cells = ["plain", "a, b", "say \"hi\"", "two\nlines", ""];
+        let row = csv_row(&cells);
+        assert_eq!(row, "plain,\"a, b\",\"say \"\"hi\"\"\",\"two\nlines\",");
+        let records = parse_csv(&format!("{row}\n"));
+        assert_eq!(records, vec![cells.iter().map(|cell| (*cell).to_owned()).collect::<Vec<_>>()]);
     }
 
     /// A group's verdict is the worst of its fields' verdicts, never the

@@ -67,6 +67,11 @@ fn list_loose_folder(
     folder: &str,
 ) -> FolderListing {
     let mut listing = FolderListing::default();
+    // A typed folder is the user's text: `..\..\` must not list outside
+    // the tags folder.
+    if !tag_path::stays_inside(folder) {
+        return listing;
+    }
     let Ok(read) = std::fs::read_dir(root.join(tag_path::to_relative(folder))) else {
         return listing;
     };
@@ -81,9 +86,12 @@ fn list_loose_folder(
         let Ok(kind) = entry.file_type() else {
             continue;
         };
-        // A link is followed, as the browser follows it.
-        let is_dir = kind.is_dir() || (kind.is_symlink() && entry.path().is_dir());
-        if is_dir {
+        // A link is passed over, as the browser and the scans pass over it,
+        // so completion never offers a tag the kit can't list.
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
             listing.folders.push(file_name.to_owned());
             continue;
         }
@@ -92,10 +100,12 @@ fn list_loose_folder(
         };
         // This game's definitions first: the kit's index is merged across every
         // game with first-write-wins, so it answers Halo 2 for all of them, and
-        // `.shader` is Campaign Evolved's `shdr` and Halo 3's `rmsh` too.
-        let group_tag = crate::core::document::value::extension_to_group_tag_in_game(extension, game)
-            .or_else(|| names.and_then(|names| names.group_tag_for(extension)))
-            .or_else(|| crate::core::document::value::extension_to_group_tag(extension));
+        // `.shader` is Campaign Evolved's `shdr` and Halo 3's `rmsh` too. The
+        // group names are lowercase, and the browser lists `Rock.Bitmap` too.
+        let lower = extension.to_ascii_lowercase();
+        let group_tag = crate::core::document::value::extension_to_group_tag_in_game(&lower, game)
+            .or_else(|| names.and_then(|names| names.group_tag_for(&lower)))
+            .or_else(|| crate::core::document::value::extension_to_group_tag(&lower));
         if let Some(group_tag) = group_tag {
             listing.tags.push(ListedTag {
                 name: name.to_owned(),
@@ -397,6 +407,7 @@ mod tests {
         std::fs::create_dir_all(folder.join("snow")).unwrap();
         std::fs::write(folder.join("clear.sky"), b"").unwrap();
         std::fs::write(folder.join("clear.bitmap"), b"").unwrap();
+        std::fs::write(folder.join("Rock.Bitmap"), b"").unwrap();
         std::fs::write(folder.join("notes.txt"), b"").unwrap();
         std::fs::write(folder.join(".DS_Store"), b"").unwrap();
         let names = TagNameIndex::load_game(
@@ -409,14 +420,19 @@ mod tests {
             names: Some(&names),
             game: None,
         };
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("altis"), folder.join("linked")).unwrap();
         let listing = list_folder(catalog, r"altis\sky");
+        let outside = list_folder(catalog, r"altis\sky\snow\..\..");
         std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(outside, FolderListing::default(), "a folder that climbs out lists nothing");
         assert_eq!(listing.folders, ["snow"]);
         assert_eq!(
             listing.tags,
             [
                 ListedTag { name: "clear".into(), extension: "bitmap".into(), group_tag: BITMAP },
                 ListedTag { name: "clear".into(), extension: "sky".into(), group_tag: SKY },
+                ListedTag { name: "Rock".into(), extension: "Bitmap".into(), group_tag: BITMAP },
             ]
         );
         assert_eq!(

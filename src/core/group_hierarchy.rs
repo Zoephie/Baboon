@@ -115,9 +115,14 @@ impl GroupHierarchy {
         }
     }
 
-    /// The group this game calls `name` (a tag file's extension), if any.
+    /// The group this game calls `name` (a tag file's extension), if any,
+    /// in any letter case: the names are lowercase, and a file can be
+    /// spelled `Rock.Bitmap`.
     pub(crate) fn group_named(&self, name: &str) -> Option<u32> {
-        self.groups_by_name.get(name).copied()
+        self.groups_by_name
+            .get(name)
+            .or_else(|| self.groups_by_name.get(&name.to_ascii_lowercase()))
+            .copied()
     }
 
     /// The name of `group` in this game, or `None` when the game has no such

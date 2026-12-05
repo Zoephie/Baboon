@@ -20,8 +20,8 @@ pub(crate) struct DiskStamp {
     modified: Option<SystemTime>,
     /// A hash of the bytes, when they were to hand. A file whose size or time
     /// moved but whose bytes did not (a touch, a copy of the same file over
-    /// itself) is then not a change. After a save only the metadata is
-    /// known, so any later change to it counts.
+    /// itself) is then not a change. A stamp by metadata alone counts any
+    /// later change to it.
     hash: Option<u64>,
 }
 
@@ -51,7 +51,17 @@ impl DiskStamp {
         Self { size: metadata.len(), modified: metadata.modified().ok(), hash: Some(hash_bytes(bytes)) }
     }
 
-    /// The file at `path` by its metadata alone: what a save just wrote.
+    /// The file at `path` with the hash of its bytes, read back: what a save
+    /// just wrote. A saved tag stamped by metadata alone took every later
+    /// touch that kept its bytes for a change, and reloaded the clean tag,
+    /// undo history and all.
+    pub(crate) fn of_written(path: &Path) -> std::io::Result<Self> {
+        let metadata = std::fs::metadata(path)?;
+        let bytes = std::fs::read(path)?;
+        Ok(Self::of(&metadata, &bytes))
+    }
+
+    /// The file at `path` by its metadata alone.
     pub(crate) fn of_file(path: &Path) -> std::io::Result<Self> {
         let metadata = std::fs::metadata(path)?;
         Ok(Self { size: metadata.len(), modified: metadata.modified().ok(), hash: None })
@@ -145,6 +155,19 @@ mod tests {
             panic!("the same bytes under a new time should restamp");
         };
         assert_eq!(fresh.check(&path), DiskCheck::Same);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A saved file touched with the same bytes is restamped, as a freshly
+    /// read one is.
+    #[test]
+    fn a_saved_file_touched_with_the_same_bytes_is_restamped() {
+        let dir = crate::core::test_kits::unique_temp_dir("disk-stamp-saved-touch");
+        let path = dir.join("a.tag");
+        fs::write(&path, b"one").unwrap();
+        let stamp = DiskStamp::of_written(&path).unwrap();
+        set_modified(&path, SystemTime::now() + Duration::from_secs(60));
+        assert!(matches!(stamp.check(&path), DiskCheck::Restamped(_)), "{:?}", stamp.check(&path));
         let _ = fs::remove_dir_all(dir);
     }
 

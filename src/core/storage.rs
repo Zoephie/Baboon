@@ -1,7 +1,7 @@
 //! Process-wide storage selection for installed and portable Baboon state.
 
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StorageMode {
@@ -9,22 +9,12 @@ pub(crate) enum StorageMode {
     Portable,
 }
 
-impl StorageMode {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Installed => "installed",
-            Self::Portable => "portable",
-        }
-    }
-}
-
+/// What startup found on disk. Only the mode: which preferences file to read
+/// (current or legacy) is decided where they are read, from the mode's paths,
+/// so a second copy of that answer here would only be state nobody consults.
 #[derive(Clone, Debug)]
 pub(crate) struct StorageDiscovery {
     pub(crate) mode: Option<StorageMode>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) prefs_path: Option<PathBuf>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) used_legacy_prefs: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -37,7 +27,23 @@ struct StorageContext {
 
 static STORAGE: OnceLock<RwLock<StorageContext>> = OnceLock::new();
 
+/// Detect the storage mode and install it as the process's storage.
+///
+/// Anything that asked for a path before this ran has already installed the
+/// same detection (see [`context`]), and may have activated a mode since. That
+/// storage stays, and what is returned is the mode it holds: answering with a
+/// fresh detection the process is not using would let the caller (the setup
+/// wizard) disagree with every path lookup.
 pub(crate) fn initialize() -> StorageDiscovery {
+    let (context, discovery) = build_context();
+    match STORAGE.set(RwLock::new(context)) {
+        Ok(()) => discovery,
+        Err(_) => StorageDiscovery { mode: active_mode() },
+    }
+}
+
+/// The storage roots and what is found in them, as one detection.
+fn build_context() -> (StorageContext, StorageDiscovery) {
     let portable_root = executable_dir();
     let installed_root = installed_data_root("Baboon", "baboon");
     let legacy_installed_root = installed_data_root("Genesis", "genesis");
@@ -48,8 +54,7 @@ pub(crate) fn initialize() -> StorageDiscovery {
         legacy_installed_root,
         mode: discovery.mode,
     };
-    let _ = STORAGE.set(RwLock::new(context));
-    discovery
+    (context, discovery)
 }
 
 pub(crate) fn detect_at(
@@ -57,48 +62,28 @@ pub(crate) fn detect_at(
     installed_root: &Path,
     legacy_installed_root: &Path,
 ) -> StorageDiscovery {
-    let portable = portable_root.join("prefs.json");
-    if portable.is_file() {
-        return StorageDiscovery {
-            mode: Some(StorageMode::Portable),
-            prefs_path: Some(portable),
-            used_legacy_prefs: false,
-        };
+    if portable_root.join("prefs.json").is_file() {
+        return StorageDiscovery { mode: Some(StorageMode::Portable) };
     }
-    let installed = installed_root.join("prefs.json");
-    if installed.is_file() {
-        return StorageDiscovery {
-            mode: Some(StorageMode::Installed),
-            prefs_path: Some(installed),
-            used_legacy_prefs: false,
-        };
+    if installed_root.join("prefs.json").is_file() {
+        return StorageDiscovery { mode: Some(StorageMode::Installed) };
     }
-    let legacy = legacy_installed_root.join("prefs.json");
-    if legacy.is_file() {
-        return StorageDiscovery {
-            mode: Some(StorageMode::Installed),
-            prefs_path: Some(legacy),
-            used_legacy_prefs: true,
-        };
+    if legacy_installed_root.join("prefs.json").is_file() {
+        return StorageDiscovery { mode: Some(StorageMode::Installed) };
     }
-    StorageDiscovery {
-        mode: None,
-        prefs_path: None,
-        used_legacy_prefs: false,
-    }
+    StorageDiscovery { mode: None }
 }
 
 pub(crate) fn activate(mode: StorageMode) {
-    let lock = context();
-    lock.write().expect("storage lock poisoned").mode = Some(mode);
+    write_context().mode = Some(mode);
 }
 
 pub(crate) fn active_mode() -> Option<StorageMode> {
-    context().read().expect("storage lock poisoned").mode
+    read_context().mode
 }
 
 pub(crate) fn data_path(filename: &str) -> PathBuf {
-    let state = context().read().expect("storage lock poisoned");
+    let state = read_context();
     path_at(
         state.mode.unwrap_or(StorageMode::Installed),
         &state.portable_root,
@@ -113,33 +98,41 @@ fn path_at(
     installed_root: &Path,
     filename: &str,
 ) -> PathBuf {
+    root_at(mode, portable_root, installed_root).join(filename)
+}
+
+fn root_at<'a>(mode: StorageMode, portable_root: &'a Path, installed_root: &'a Path) -> &'a Path {
     match mode {
-        StorageMode::Installed => installed_root.join(filename),
-        StorageMode::Portable => portable_root.join(filename),
+        StorageMode::Installed => installed_root,
+        StorageMode::Portable => portable_root,
     }
 }
 
-pub(crate) fn legacy_installed_path(filename: &str) -> PathBuf {
-    context()
-        .read()
-        .expect("storage lock poisoned")
-        .legacy_installed_root
-        .join(filename)
+/// The folder `mode` keeps Baboon's automatic state in, whichever mode is
+/// active: what the setup wizard names when offering it.
+pub(crate) fn root_for(mode: StorageMode) -> PathBuf {
+    let state = read_context();
+    root_at(mode, &state.portable_root, &state.installed_root).to_path_buf()
 }
 
+pub(crate) fn legacy_installed_path(filename: &str) -> PathBuf {
+    read_context().legacy_installed_root.join(filename)
+}
+
+/// The process's storage, detected on first use if [`initialize`] has not run.
 fn context() -> &'static RwLock<StorageContext> {
-    STORAGE.get_or_init(|| {
-        let portable_root = executable_dir();
-        let installed_root = installed_data_root("Baboon", "baboon");
-        let legacy_installed_root = installed_data_root("Genesis", "genesis");
-        let discovery = detect_at(&portable_root, &installed_root, &legacy_installed_root);
-        RwLock::new(StorageContext {
-            portable_root,
-            installed_root,
-            legacy_installed_root,
-            mode: discovery.mode,
-        })
-    })
+    STORAGE.get_or_init(|| RwLock::new(build_context().0))
+}
+
+/// The storage, read. A writer that panicked mid-write can only have left a
+/// mode set or not, which is still a coherent state, so a poisoned lock is
+/// read through rather than taking every later path lookup down with it.
+fn read_context() -> RwLockReadGuard<'static, StorageContext> {
+    context().read().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn write_context() -> std::sync::RwLockWriteGuard<'static, StorageContext> {
+    context().write().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn executable_dir() -> PathBuf {
@@ -213,7 +206,6 @@ mod tests {
         let found = detect_at(&portable, &installed, &legacy);
 
         assert_eq!(found.mode, Some(StorageMode::Portable));
-        assert_eq!(found.prefs_path, Some(portable.join("prefs.json")));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -228,8 +220,7 @@ mod tests {
 
         let found = detect_at(&portable, &installed, &legacy);
 
-        assert_eq!(found.mode, Some(StorageMode::Installed));
-        assert!(found.used_legacy_prefs);
+        assert_eq!(found.mode, Some(StorageMode::Installed), "legacy prefs mean an installed copy");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -243,7 +234,6 @@ mod tests {
         );
 
         assert_eq!(found.mode, None);
-        assert!(found.prefs_path.is_none());
     }
 
     #[test]

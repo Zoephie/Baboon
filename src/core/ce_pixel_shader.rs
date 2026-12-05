@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::h2_pixel_shader::{
-    HELPERS, SamplerBinding, SamplerKind, convert_assignments, promoting_helpers,
+    HELPERS, SamplerBinding, SamplerKind, convert_assignments, float_literal, promoting_helpers,
     strip_block_comments, translate_statement,
 };
 use std::fmt::Write as _;
@@ -43,7 +43,7 @@ impl TranslatedFxShader {
     /// `entry`, with the render state's alpha test the kit's file leaves out.
     pub(crate) fn entry_tested(&self, call: &str, alpha_reference: Option<f32>) -> String {
         let test = alpha_reference
-            .map(|reference| format!("    clip(out_color.a - {reference:?});\n"))
+            .map(|reference| format!("    clip(out_color.a - {});\n", float_literal(reference)))
             .unwrap_or_default();
         format!(
             "{}void main() {{\n    PS_INPUT i = {};\n    out_color = {call};\n{test}}}\n",
@@ -170,6 +170,16 @@ fn substitute(body: &str, parameters: &[String], arguments: &[String]) -> String
 }
 
 fn expand_macros(text: &str, macros: &HashMap<String, Macro>) -> Result<String, String> {
+    expand_macros_within(text, macros, &mut Vec::new())
+}
+
+/// `expand_macros`, leaving alone the macros whose bodies are being
+/// expanded, as C does: `#define X X+1` expands once rather than forever.
+fn expand_macros_within(
+    text: &str,
+    macros: &HashMap<String, Macro>,
+    expanding: &mut Vec<String>,
+) -> Result<String, String> {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
@@ -187,13 +197,17 @@ fn expand_macros(text: &str, macros: &HashMap<String, Macro>) -> Result<String, 
         let end = word_at(bytes, at);
         let word = &text[at..end];
         let swizzle = at > 0 && bytes[at - 1] == b'.';
-        let Some(found) = macros.get(word).filter(|_| !swizzle) else {
+        let active = expanding.iter().any(|name| name == word);
+        let Some(found) = macros.get(word).filter(|_| !swizzle && !active) else {
             out.push_str(word);
             at = end;
             continue;
         };
         let Some(parameters) = &found.parameters else {
-            out.push_str(&expand_macros(&found.body, macros)?);
+            expanding.push(word.to_owned());
+            let body = expand_macros_within(&found.body, macros, expanding);
+            expanding.pop();
+            out.push_str(&body?);
             at = end;
             continue;
         };
@@ -205,9 +219,12 @@ fn expand_macros(text: &str, macros: &HashMap<String, Macro>) -> Result<String, 
         }
         let close = closing(bytes, open).ok_or_else(|| format!("Unclosed call of {word}"))?;
         // An argument can itself expand to the whole list.
-        let inner = expand_macros(&text[open + 1..close], macros)?;
+        let inner = expand_macros_within(&text[open + 1..close], macros, expanding)?;
         let body = substitute(&found.body, parameters, &split_arguments(&inner));
-        out.push_str(&expand_macros(&body, macros)?);
+        expanding.push(word.to_owned());
+        let body = expand_macros_within(&body, macros, expanding);
+        expanding.pop();
+        out.push_str(&body?);
         at = close + 1;
     }
     Ok(out)
@@ -227,6 +244,9 @@ fn preprocess(source: &str, defines: &[(&str, &str)]) -> Result<String, String> 
     for line in source.lines() {
         let trimmed = line.trim();
         let live = stack.iter().all(|(live, _)| *live);
+        // Whether the region around the innermost `#if` is live, whichever
+        // of its branches is.
+        let enclosing = stack.iter().rev().skip(1).all(|(live, _)| *live);
         let mut words = trimmed.split_whitespace();
         let directive = words.next().unwrap_or("");
         if let Some(rest) = directive.strip_prefix('#') {
@@ -241,15 +261,14 @@ fn preprocess(source: &str, defines: &[(&str, &str)]) -> Result<String, String> 
                     stack.push((on, on));
                 }
                 "if" => {
-                    // Only `#if NAME != 1` is used, and a name left out reads 0.
-                    let value = macros.get(name).map_or("0", |found| found.body.trim());
-                    let (operator, other) = (words.next(), words.next());
-                    let on = match operator {
-                        Some("!=") => Some(value) != other,
-                        Some("==") => Some(value) == other,
-                        _ => return Err(format!("Unsupported condition: {trimmed}")),
-                    };
+                    let on = simple_condition(&macros, name, words.next(), words.next(), trimmed)?;
                     stack.push((on, on));
+                }
+                "elif" => {
+                    let on = simple_condition(&macros, name, words.next(), words.next(), trimmed)?;
+                    let (live, taken) = stack.last_mut().ok_or("#elif with no #if")?;
+                    *live = !*taken && on;
+                    *taken |= *live;
                 }
                 "else" => {
                     let (live, taken) = stack.last_mut().ok_or("#else with no #if")?;
@@ -273,7 +292,11 @@ fn preprocess(source: &str, defines: &[(&str, &str)]) -> Result<String, String> 
                     macros.insert(rest[..end].to_owned(), Macro { parameters, body });
                 }
                 "define" => {}
-                _ if live => return Err(format!("Unsupported directive: {trimmed}")),
+                // Refused in any branch of a live `#if`, so a directive this
+                // code can't read never decides which branch survives.
+                _ if enclosing => {
+                    return Err(format!("Unsupported directive: {trimmed}"));
+                }
                 _ => {}
             }
         } else if live {
@@ -282,6 +305,23 @@ fn preprocess(source: &str, defines: &[(&str, &str)]) -> Result<String, String> 
         }
     }
     if stack.is_empty() { Ok(out) } else { Err("Unfinished #if.".to_owned()) }
+}
+
+/// `#if NAME == value` or `!=`, the only conditions the kit's files use.
+/// A name left out reads 0.
+fn simple_condition(
+    macros: &HashMap<String, Macro>,
+    name: &str,
+    operator: Option<&str>,
+    other: Option<&str>,
+    line: &str,
+) -> Result<bool, String> {
+    let value = macros.get(name).map_or("0", |found| found.body.trim());
+    match operator {
+        Some("!=") => Ok(Some(value) != other),
+        Some("==") => Ok(Some(value) == other),
+        _ => Err(format!("Unsupported condition: {line}")),
+    }
 }
 
 /// A body as one statement or brace each. Brackets hold their semicolons.
@@ -398,12 +438,32 @@ fn rewrite_registers(code: &str, constants: &[RegisterConstant]) -> String {
 }
 
 /// `finalAlpha.xxxx`: a scalar's swizzle is newer than these shaders' GLSL.
+/// Whole names only, so the scalar `base` leaves `rebase.xxxx` alone.
 fn splat_scalars(code: &str, widths: &HashMap<String, usize>) -> String {
-    let mut code = code.to_owned();
-    for (name, _) in widths.iter().filter(|(_, width)| **width == 1) {
-        code = code.replace(&format!("{name}.xxxx"), &format!("vec4({name})"));
+    let bytes = code.as_bytes();
+    let mut out = String::with_capacity(code.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if !(bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+            at = copy_char(&mut out, code, at);
+            continue;
+        }
+        let end = word_at(bytes, at);
+        let word = &code[at..end];
+        let member = at > 0 && bytes[at - 1] == b'.';
+        let scalar = !member && widths.get(word) == Some(&1);
+        let swizzle = code[end..].strip_prefix(".xxxx").filter(|after| {
+            !after.bytes().next().is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        });
+        if scalar && swizzle.is_some() {
+            let _ = write!(out, "vec4({word})");
+            at = end + ".xxxx".len();
+        } else {
+            out.push_str(word);
+            at = end;
+        }
     }
-    code
+    out
 }
 
 /// In `x.rgb = ...`, HLSL cuts a `float4` down to fit the `float3`s beside it.
@@ -565,6 +625,11 @@ pub(crate) fn translate_fx(
             let (kind, name) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
             let (name, array) = name.split_once('[').map_or((name, false), |(name, _)| (name, true));
             let boolean = kind.starts_with("bool");
+            // The registers are one fixed array, which a larger base would
+            // index past and the GLSL would fail to compile.
+            if base as usize >= REGISTER_COUNT {
+                return Err(format!("Register c{base} of {name} is past the {REGISTER_COUNT} the preview binds"));
+            }
             registers.push(RegisterConstant { name: name.to_owned(), base, array, boolean });
             continue;
         }
@@ -786,5 +851,44 @@ mod tests {
         assert_eq!(statement_head("else if (x)"), Some(("else if (x)", "")));
         assert_eq!(statement_head("else"), Some(("else", "")));
         assert_eq!(statement_head("elsewhere = 1;"), None);
+    }
+
+    #[test]
+    fn a_self_referential_macro_expands_once_rather_than_forever() {
+        let out = preprocess("#define X X+1\nX\n", &[]).unwrap();
+        assert_eq!(out.trim(), "X+1");
+        let out = preprocess("#define F(a) F(a)+1\nF(2)\n", &[]).unwrap();
+        assert_eq!(out.trim(), "F(2)+1");
+    }
+
+    #[test]
+    fn elif_takes_its_branch_only_when_none_before_it_was_taken() {
+        let source = "#if MODE == 1\none\n#elif MODE == 2\ntwo\n#else\nother\n#endif\n";
+        assert_eq!(preprocess(source, &[("MODE", "1")]).unwrap().trim(), "one");
+        assert_eq!(preprocess(source, &[("MODE", "2")]).unwrap().trim(), "two");
+        assert_eq!(preprocess(source, &[("MODE", "3")]).unwrap().trim(), "other");
+    }
+
+    #[test]
+    fn an_unknown_directive_in_a_dead_branch_of_a_live_if_is_still_refused() {
+        assert!(preprocess("#ifdef NOPE\n#pragma once\n#endif\n", &[]).is_err());
+        assert!(preprocess("#ifdef NOPE\n#ifdef ALSO\n#pragma once\n#endif\n#endif\n", &[]).is_ok());
+    }
+
+    #[test]
+    fn a_scalar_splats_only_by_its_whole_name() {
+        let widths = HashMap::from([("base".to_owned(), 1)]);
+        assert_eq!(splat_scalars("base.xxxx + rebase.xxxx", &widths), "vec4(base) + rebase.xxxx");
+        assert_eq!(splat_scalars("s.base.xxxx", &widths), "s.base.xxxx");
+        assert_eq!(splat_scalars("base.xxxxy", &widths), "base.xxxxy");
+    }
+
+    #[test]
+    fn a_register_past_the_bound_array_is_refused() {
+        let read = |_: &str| {
+            Ok("float4 far : register(c40);\nstruct PS_INPUT {\n float4 Pos : SV_POSITION;\n};\n".to_owned())
+        };
+        let error = translate_fx("main.h", "", &[], read).unwrap_err();
+        assert!(error.contains("c40"), "{error}");
     }
 }

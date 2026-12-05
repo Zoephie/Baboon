@@ -1,5 +1,4 @@
 //! Compile-time access to the generated editing-kit command catalogs.
-//! It owns this focused support concern; application workflow coordination and unrelated UI behavior belong elsewhere.
 
 use crate::core::game::GameId;
 

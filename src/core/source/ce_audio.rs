@@ -133,28 +133,28 @@ impl CeSoundBinding {
         out
     }
 
-    /// Media for one language, falling back to `SFX` (non-localized events
-    /// carry only `SFX` no matter which language the user picked) and then to
-    /// everything. Never returns empty while the binding holds media — a tag
-    /// that resolved audio must show rows for it.
+    /// Media for one language, decided event by event: each event's media in
+    /// that language, else its `SFX` media (a non-localized event carries only
+    /// `SFX` no matter which language the user picked), else all of it. A tag
+    /// that reaches one localized and one non-localized event shows both, in
+    /// binding order. Never returns empty while the binding holds media — a
+    /// tag that resolved audio must show rows for it.
     pub fn media_for_language(&self, language: &str) -> Vec<&CeSoundMedia> {
-        let exact: Vec<&CeSoundMedia> = self
-            .media
-            .iter()
-            .filter(|m| m.language.eq_ignore_ascii_case(language))
-            .collect();
-        if !exact.is_empty() {
-            return exact;
+        // Per event: whether it has the language, and whether it has `SFX`.
+        let mut carries: std::collections::HashMap<&str, (bool, bool)> = std::collections::HashMap::new();
+        for m in &self.media {
+            let entry = carries.entry(m.event_name.as_str()).or_default();
+            entry.0 |= m.language.eq_ignore_ascii_case(language);
+            entry.1 |= m.language.eq_ignore_ascii_case("SFX");
         }
-        let sfx: Vec<&CeSoundMedia> = self
-            .media
+        self.media
             .iter()
-            .filter(|m| m.language.eq_ignore_ascii_case("SFX"))
-            .collect();
-        if !sfx.is_empty() {
-            return sfx;
-        }
-        self.media.iter().collect()
+            .filter(|m| match carries.get(m.event_name.as_str()) {
+                Some((true, _)) => m.language.eq_ignore_ascii_case(language),
+                Some((false, true)) => m.language.eq_ignore_ascii_case("SFX"),
+                _ => true,
+            })
+            .collect()
     }
 
     /// Which language to show, given the player's current selection.
@@ -163,8 +163,8 @@ impl CeSoundBinding {
     /// localized voice has no `SFX` entry and non-localized audio has *only*
     /// `SFX`, so a selection made against one shape must not blank the other.
     /// With nothing selected, prefer English before falling back to whatever
-    /// the event cooked (the list is otherwise alphabetical, which would
-    /// arbitrarily land on Chinese).
+    /// the event cooked (the list is otherwise in first-seen order, which
+    /// would land on whichever language the first event happened to list).
     pub fn language_to_show(&self, preferred: Option<&str>) -> String {
         let languages = self.languages();
         let has = |name: &str| {
@@ -302,9 +302,14 @@ pub fn resolve_sound_binding(
         )) else {
             continue;
         };
-        let start = header.summary.header_size as usize + export.cooked_serial_offset as usize;
-        let end = start + export.cooked_serial_size as usize;
-        let Some(body) = bytes.get(start..end) else {
+        // Sizes from game files: corrupt ones must skip the event, never
+        // overflow.
+        let Some(body) = export_body_range(
+            u64::from(header.summary.header_size),
+            export.cooked_serial_offset,
+            export.cooked_serial_size,
+        )
+        .and_then(|range| bytes.get(range)) else {
             continue;
         };
         let names = header.name_map.copy_raw_names();
@@ -399,21 +404,43 @@ pub struct CeMediaStore {
     /// are shared by hundreds of tags (one per character, weapon, level), so
     /// re-parsing per tag would dominate the panel's frame cost.
     hirc: HashMap<String, Arc<HircIndex>>,
+    /// The last root that failed to open, why, and when. Every media lookup
+    /// asks for the set, so without this a missing or empty `Paks` folder
+    /// was scanned again on every call.
+    failed: Option<(PathBuf, String, std::time::Instant)>,
 }
+
+/// How long a pak set that failed to open is taken as still failing.
+const PAKS_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 impl CeMediaStore {
     /// Open the pak set rooted at the source's `Paks` directory, if the set
     /// already open is not that one.
     fn paks(&mut self, paks_root: &Path) -> Result<&mut PakSet> {
         if self.paks.as_ref().is_none_or(|(root, _)| root != paks_root) {
-            let set = PakSet::open_dir(paks_root)
-                .with_context(|| format!("opening pak set at {}", paks_root.display()))?;
-            if set.is_empty() {
-                return Err(anyhow!(
-                    "no readable .pak containers in {}",
-                    paks_root.display()
-                ));
+            if let Some((root, error, at)) = &self.failed
+                && root == paks_root
+                && at.elapsed() < PAKS_RETRY
+            {
+                return Err(anyhow!("{error}"));
             }
+            let opened = PakSet::open_dir(paks_root)
+                .with_context(|| format!("opening pak set at {}", paks_root.display()))
+                .and_then(|set| {
+                    if set.is_empty() {
+                        Err(anyhow!("no readable .pak containers in {}", paks_root.display()))
+                    } else {
+                        Ok(set)
+                    }
+                });
+            let set = match opened {
+                Ok(set) => set,
+                Err(error) => {
+                    self.failed = Some((paks_root.to_path_buf(), format!("{error:#}"), std::time::Instant::now()));
+                    return Err(error);
+                }
+            };
+            self.failed = None;
             self.paks = Some((paks_root.to_path_buf(), set));
             self.hirc.clear(); // the cache is only valid for the open set
         }
@@ -434,6 +461,9 @@ impl CeMediaStore {
         bank_path: &str,
         event_id: u32,
     ) -> Result<Vec<SoundSource>> {
+        // Opening the set first is what notices another install and clears
+        // the cache; looked up before, a bank of the old install answered.
+        self.paks(paks_root)?;
         if let Some(index) = self.hirc.get(bank_path) {
             return Ok(index.resolve_event_id(event_id));
         }
@@ -486,9 +516,34 @@ pub fn decode_media_bytes(
         .map_err(|e| anyhow!("decoding {}: {e}", media.location_label()))
 }
 
+/// The bytes of an export's cooked body in its package: after the header,
+/// at the export's offset, for its size. `None` when the sum overflows.
+fn export_body_range(header_size: u64, offset: u64, size: u64) -> Option<std::ops::Range<usize>> {
+    let start = usize::try_from(header_size.checked_add(offset)?).ok()?;
+    let end = start.checked_add(usize::try_from(size).ok()?)?;
+    Some(start..end)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pak_folder_that_failed_to_open_is_not_scanned_again_at_once() {
+        let root = crate::core::test_kits::unique_temp_dir("ce-paks-empty");
+        let mut store = CeMediaStore::default();
+        assert!(store.paks(&root).is_err(), "an empty folder holds no pak set");
+        assert!(store.failed.as_ref().is_some_and(|(failed, ..)| *failed == root));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(store.paks(&root).is_err(), "answered from the failure, not a scan");
+    }
+
+    #[test]
+    fn an_export_range_that_overflows_is_none_rather_than_a_panic() {
+        assert_eq!(export_body_range(16, 4, 8), Some(20..28));
+        assert_eq!(export_body_range(16, u64::MAX, 8), None);
+        assert_eq!(export_body_range(16, 4, u64::MAX), None);
+    }
 
     #[test]
     fn a_resolve_that_reads_no_bank_never_takes_the_media_store_lock() {
@@ -594,6 +649,29 @@ mod tests {
             "fell back to an absent language"
         );
         assert!(!binding.media_for_language(&shown).is_empty());
+    }
+
+    /// A tag reaching a localized event and a non-localized one keeps the
+    /// non-localized event's `SFX` media while a language is shown: the
+    /// fallback is the event's, not the whole binding's.
+    #[test]
+    fn a_mixed_binding_shows_each_events_own_media_for_a_language() {
+        let mut voice = media("English(US)", 1);
+        voice.event_name = "Play_Voice".into();
+        let mut german = media("German", 2);
+        german.event_name = "Play_Voice".into();
+        let mut effect = media("SFX", 3);
+        effect.event_name = "Play_Effect".into();
+        let binding = CeSoundBinding {
+            events: Vec::new(),
+            media: vec![voice, german, effect],
+        };
+        let ids = |language: &str| {
+            binding.media_for_language(language).iter().map(|m| m.media_id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids("English(US)"), [1, 3]);
+        assert_eq!(ids("German"), [2, 3]);
+        assert_eq!(ids("SFX"), [1, 2, 3], "the voice event has no SFX, so all of it shows");
     }
 
     /// The mirror case: a non-localized tag while the shared selector holds a
