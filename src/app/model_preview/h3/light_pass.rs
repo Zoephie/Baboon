@@ -40,7 +40,7 @@ pub(super) unsafe fn draw_dynamic_lights(cx: &mut Gen3Cx<'_>, batches: &[Gen3Bat
             for (batch, material) in batches {
                 if let Some(pass) = material.dynamic_light.as_ref() {
                     cx.state
-                        .draw_pass(cx.core, gl, frame, slot, batch, material, pass, None);
+                        .draw_pass(cx.core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, pass, None);
                 }
             }
             cx.state.light = None;

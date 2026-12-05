@@ -22,6 +22,15 @@ use super::super::gl::buffer::model_draw_range;
 use super::super::gl::texture::signed_bytes;
 use super::super::gl::texture::upload_image_linear;
 use super::state::Gen3State;
+
+/// The GL context, frame and render slot a pipeline stage draws into, which
+/// every stage passes on together.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct FrameSlot<'a> {
+    pub(in crate::app::model_preview) gl: &'a eframe::glow::Context,
+    pub(in crate::app::model_preview) frame: &'a super::super::ModelGpuFrame,
+    pub(in crate::app::model_preview) slot: usize,
+}
 use crate::app::model_preview::common::image::ImageTexels;
 use crate::core::hlsl::parse::{Scalar, TextureKind, Type};
 

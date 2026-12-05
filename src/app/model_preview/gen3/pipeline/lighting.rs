@@ -1,4 +1,5 @@
 //! The probe, the dominant light and the static and dynamic lighting passes.
+use super::FrameSlot;
 
 use super::super::super::{ModelGpuFrame, RenderCore, camera_light};
 use super::blend::{gen3_lit_pass, gen3_set_cull};
@@ -202,7 +203,7 @@ impl Gen3State {
             });
             for (batch, material) in opaque {
                 let pass = gen3_lit_pass(frame, batch, material);
-                self.draw_pass(core, gl, frame, slot, batch, material, pass, None);
+                self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, None);
             }
             self.shadow_mask = None;
             self.pass_values = None;

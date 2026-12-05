@@ -1,6 +1,7 @@
 //! The picture finished: distortion, the suck and vision effects, and the composite.
+use super::FrameSlot;
 
-use super::super::super::{ModelGpuFrame, RenderCore, RenderModelPreviewBatch};
+use super::super::super::{RenderCore, RenderModelPreviewBatch};
 use super::blend::gen3_set_blend;
 use super::{Gen3Cx, Gen3Game, Gen3State, screen_program};
 use crate::app::model_preview::gen3;
@@ -132,19 +133,16 @@ impl Gen3State {
     /// `c_player_view`'s last steps: `render_screen_shaders`, then the blur, on
     /// a surface that holds light rather than the encoded frame, as the game's
     /// sRGB one does.
-    #[allow(clippy::too_many_arguments)]
     pub(super) unsafe fn finish_picture(
         &mut self,
         core: &mut RenderCore,
         game: &mut dyn Gen3Game,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        slot: usize,
+        at: FrameSlot<'_>,
         framebuffer: glow::NativeFramebuffer,
         size: [i32; 2],
-        screen: &gen3::effects::screen::Gen3ScreenSettings,
-        shaders: &[gen3::effects::screen::Gen3ScreenShader],
+        (screen, shaders): (&gen3::effects::screen::Gen3ScreenSettings, &[gen3::effects::screen::Gen3ScreenShader]),
     ) {
+        let FrameSlot { gl, frame, slot } = at;
         game.screen_settled(slot, core.slot_uploads(slot), screen);
         let blur = screen.blur();
         if !shaders
@@ -240,7 +238,7 @@ impl Gen3State {
                     material_index,
                     ..Default::default()
                 };
-                self.draw_pass(core, gl, frame, slot, &batch, material, &material.lit, None);
+                self.draw_pass(core, FrameSlot { gl, frame, slot }, &batch, material, &material.lit, None);
                 self.screen_alpha = None;
                 // `gen3_set_blend` writes alpha for a blend that adds no
                 // light; masked again, so what follows leaves the picture's

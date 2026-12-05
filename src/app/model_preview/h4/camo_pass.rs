@@ -66,7 +66,7 @@ impl H4Game {
             let mut camo = |this: &mut RenderCore| {
                 for (batch, material) in batches {
                     if let Some(pass) = material.camo.as_ref() {
-                        state.draw_pass(this, gl, frame, slot, batch, material, pass, None);
+                        state.draw_pass(this, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, pass, None);
                     }
                 }
             };

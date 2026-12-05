@@ -467,7 +467,7 @@ impl Gen3State {
             gl.color_mask(true, true, true, true);
             self.pass_values = Some(values);
             for (batch, material) in parts {
-                self.draw_pass(core, gl, frame, slot, batch, material, pass, None);
+                self.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, pass, None);
             }
             self.pass_values = None;
             gen3_set_cull(gl, frame);

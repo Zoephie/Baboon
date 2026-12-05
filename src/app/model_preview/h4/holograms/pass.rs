@@ -188,7 +188,7 @@ impl H4Game {
                 .iter()
                 .filter(|(_, material)| !post_bloom(material))
             {
-                state.draw_pass(core, gl, frame, slot, batch, material, &material.lit, None);
+                state.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, &material.lit, None);
             }
             super::super::pass_hooks::h4_pass_hooks(state).submit_draw = None;
             // Mode 1 (`g_disableHologramOrderIndependentTransparency`, the
@@ -206,7 +206,7 @@ impl H4Game {
                         submit.is_blended_hologram() && submit.hologram_blend().is_some()
                     })
             }) {
-                state.draw_pass(core, gl, frame, slot, batch, material, &material.lit, None);
+                state.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, &material.lit, None);
             }
             super::super::pass_hooks::h4_pass_hooks(state).submit_draw = None;
             gl.blend_equation(glow::FUNC_ADD);
@@ -267,7 +267,7 @@ impl H4Game {
                     continue;
                 };
                 super::super::super::gen3::pipeline::gen3_set_blend(gl, blend);
-                state.draw_pass(core, gl, frame, slot, batch, material, &material.lit, None);
+                state.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, &material.lit, None);
             }
             super::super::pass_hooks::h4_pass_hooks(state).submit_draw = None;
             gl.disable(glow::BLEND);

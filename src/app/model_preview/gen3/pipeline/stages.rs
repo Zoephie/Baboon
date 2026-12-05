@@ -1,4 +1,5 @@
 //! The pipeline's stages: the frame begun, the albedo and transparent passes, camo and the shield.
+use super::FrameSlot;
 
 use super::super::super::{
     DEPTH_UNITS, ModelGpuFrame, RenderCore, RenderModelPreviewBatch, functions,
@@ -149,18 +150,16 @@ pub(super) struct Gen3Frame<'a> {
 }
 
 impl Gen3State {
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::app::model_preview) unsafe fn draw_pass(
         &mut self,
         core: &mut RenderCore,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        slot: usize,
+        at: FrameSlot<'_>,
         batch: &RenderModelPreviewBatch,
         material: &Gen3Material,
         pass: &Arc<Gen3Pass>,
         shield: Option<(&Gen3Shield, &Gen3ShieldSettings)>,
     ) {
+        let FrameSlot { gl, frame, slot } = at;
         let range = model_draw_range(
             batch.index_start,
             batch.index_count,
@@ -531,7 +530,7 @@ impl Gen3State {
             }
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(drawing.framebuffer));
             if drawing.bloomed && bloom.is_none() {
-                bloom = self.bloom(core, game, gl, frame, slot, drawing.framebuffer, drawing.accumulation, drawing.size);
+                bloom = self.bloom(core, game, FrameSlot { gl, frame, slot }, drawing.framebuffer, drawing.accumulation, drawing.size);
             }
             let (framebuffer, accumulation, screen, size) = (
                 drawing.framebuffer,
@@ -557,13 +556,10 @@ impl Gen3State {
             self.finish_picture(
                 core,
                 game,
-                gl,
-                frame,
-                slot,
+                FrameSlot { gl, frame, slot },
                 framebuffer,
                 size,
-                &screen,
-                &drawing.shaders,
+                (&screen, &drawing.shaders),
             );
             gl.depth_mask(true);
             gl.disable(glow::BLEND);
@@ -696,7 +692,7 @@ impl Gen3State {
             gl.clear(glow::COLOR_BUFFER_BIT);
             for (batch, material) in &drawing.batches {
                 if let Some(pass) = material.albedo.as_ref() {
-                    self.draw_pass(core, gl, frame, slot, batch, material, pass, None);
+                    self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, None);
                 }
             }
         }
@@ -733,7 +729,7 @@ impl Gen3State {
                 let normals = material.dialect() == Gen3Dialect::Halo4
                     && material.lit.pixel.contains("o_target1");
                 gl.color_mask_draw_buffer(1, normals, normals, false, false);
-                self.draw_pass(core, gl, frame, slot, batch, material, &material.lit, None);
+                self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, &material.lit, None);
             }
             gl.blend_equation(glow::FUNC_ADD);
             gl.color_mask(true, true, true, true);
@@ -906,7 +902,7 @@ impl Gen3State {
                     gl.enable(glow::POLYGON_OFFSET_FILL);
                     gl.polygon_offset(DECAL_SLOPE_BIAS, DECAL_DEPTH_BIAS * DEPTH_UNITS);
                 }
-                self.draw_pass(core, gl, frame, slot, batch, material, pass, None);
+                self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, None);
                 gl.disable(glow::POLYGON_OFFSET_FILL);
             }
             game.blended(
@@ -939,18 +935,16 @@ impl Gen3State {
 
     /// The game's bloom of `accumulation`, or, in a held draw, the bloom the
     /// last draw built (`RenderCore::held_bloom`), which is kept for it.
-    #[allow(clippy::too_many_arguments)]
     unsafe fn bloom(
         &mut self,
         core: &mut RenderCore,
         game: &mut dyn Gen3Game,
-        gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        slot: usize,
+        at: FrameSlot<'_>,
         framebuffer: glow::NativeFramebuffer,
         accumulation: glow::NativeTexture,
         size: [i32; 2],
     ) -> Option<glow::NativeTexture> {
+        let FrameSlot { gl, frame, slot } = at;
         if core.held_bloom {
             return core.held_bloom_texture;
         }
@@ -1000,10 +994,10 @@ impl Gen3State {
                     gl.blend_func(glow::ZERO, glow::ZERO);
                     for (batch, material) in &drawing.batches {
                         if let Some(pass) = material.camo.as_ref() {
-                            self.draw_pass(core, gl, frame, slot, batch, material, pass, None);
+                            self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, None);
                         }
                     }
-                    bloom = self.bloom(core, game, gl, frame, slot, drawing.accumulation_target, drawing.accumulation, size);
+                    bloom = self.bloom(core, game, FrameSlot { gl, frame, slot }, drawing.accumulation_target, drawing.accumulation, size);
                     gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
                     gl.enable(glow::DEPTH_TEST);
                     gl.enable(glow::BLEND);
@@ -1017,7 +1011,7 @@ impl Gen3State {
                 }
                 for (batch, material) in &drawing.batches {
                     if let Some(pass) = material.camo.as_ref() {
-                        self.draw_pass(core, gl, frame, slot, batch, material, pass, None);
+                        self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, None);
                     }
                 }
                 gl.enable(glow::BLEND);
@@ -1077,7 +1071,7 @@ impl Gen3State {
                         .filter(|_| settings.procedural)
                         .unwrap_or(&shield.pass);
                     let shield = Some((&**shield, settings));
-                    self.draw_pass(core, gl, frame, slot, batch, material, pass, shield);
+                    self.draw_pass(core, FrameSlot { gl, frame, slot }, batch, material, pass, shield);
                 }
             }
             gl.color_mask(true, true, true, true);

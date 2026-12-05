@@ -87,7 +87,7 @@ impl Gen3State {
                 .apply(gl);
             self.shadow_view_projection = Some(view_projection);
             for (batch, material, pass) in casters {
-                self.draw_pass(core, gl, frame, slot, batch, material, pass, None);
+                self.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, pass, None);
             }
             self.shadow_view_projection = None;
             PassState::new()
