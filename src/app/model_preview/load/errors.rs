@@ -346,6 +346,7 @@ fn error_field<'a>(value: &TagStruct<'a>, expected: &str) -> Option<TagField<'a>
 mod tests {
     //! Real-tag coverage for model error extraction and wrapper/overlay plumbing.
 
+    use crate::core::format::TagNameIndexExt as _;
     use super::super::super::{
         GameId, ModelErrorShape, ModelPreviewLayer, RenderModelPreview, TagEntry, TagEntryLocation,
         TagFile, TagNameIndex, TagSource, file_entry_key,

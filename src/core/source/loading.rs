@@ -1,5 +1,6 @@
 //! Tag source loading and source-aware tag reads.
 
+use crate::core::format::TagNameIndexExt as _;
 use super::*;
 use crate::core::document::disk::DiskStamp;
 

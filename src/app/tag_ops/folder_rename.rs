@@ -228,6 +228,7 @@ impl Baboon {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
 
     fn siblings(names: &[&str]) -> Vec<String> {

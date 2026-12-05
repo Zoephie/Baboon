@@ -6,6 +6,7 @@
 //! variable to set. A kit's root is its `tags` folder, named by an
 //! environment variable, never a path on one machine.
 
+use crate::core::format::TagNameIndexExt as _;
 use std::path::{Path, PathBuf};
 
 use crate::app::export::load_referenced_tag_from_source;

@@ -316,6 +316,7 @@ fn ranked_rows(mut ranked: Vec<(u8, Suggestion)>) -> Vec<Suggestion> {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
     use crate::core::source::TagEntryLocation;
 

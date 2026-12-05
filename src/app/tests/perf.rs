@@ -1,3 +1,4 @@
+use crate::core::format::TagNameIndexExt as _;
 use super::*;
 
 // Frame-time baselines: whole application frames, run headless.

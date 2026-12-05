@@ -156,6 +156,7 @@ pub(in crate::app) fn field_value_to_json(value: &TagFieldData) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
 
     #[test]

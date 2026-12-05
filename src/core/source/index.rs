@@ -1577,6 +1577,7 @@ mod tests {
     //! write exactly these bytes, or every one of those files stops finding its
     //! tags. Each golden is a literal, so a change to how a key is built fails here.
 
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
 
     /// A file is set up once: its layout is recorded, and an open of a file

@@ -132,6 +132,7 @@ fn locate_help_docs_root_uncached() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
     use crate::core::format::TagNameIndex;
     use crate::core::game::GameId;

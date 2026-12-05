@@ -3891,6 +3891,7 @@ pub(in crate::app) fn normalize_shader_template_browse_path(
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
     use crate::app::browser::draw_entry;
     use crate::app::editor::fields::with_test_edit_context;

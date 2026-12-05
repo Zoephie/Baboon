@@ -1,5 +1,6 @@
 //! Tag trees, folder scanning, and entry discovery.
 
+use crate::core::format::TagNameIndexExt as _;
 use super::*;
 
 /// Builds a path hierarchy whose stored indices address `entries` exactly.

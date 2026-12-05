@@ -4,6 +4,7 @@
 //! tag becomes on the way is `blam_tags::convert`, and the run itself is
 //! the `conversion` module.
 
+use crate::core::format::TagNameIndexExt as _;
 use super::*;
 
 use std::collections::{BTreeMap, BTreeSet};

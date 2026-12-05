@@ -3543,6 +3543,7 @@ fn modified_signature<'a>(
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
 
     /// The identity built from a group and display path is the one an entry

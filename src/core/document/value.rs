@@ -854,6 +854,7 @@ fn fallback_extension_to_group_tag(extension: &str) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
+    use crate::core::format::TagNameIndexExt as _;
     use super::*;
     use blam_tags::Endian;
     use blam_tags::{TagField, TagFieldData, TagFieldType, TagFile, TagStruct};
@@ -878,7 +879,7 @@ mod tests {
     fn a_tag_field_round_trips_none_zero_and_unprintable_values() {
         for value in [u32::MAX, 0, u32::from_be_bytes(*b"bipd"), u32::from_be_bytes(*b"mo  "), 0x0102_0304] {
             let mut text = String::new();
-            crate::core::format::write_tag_value(&mut text, value);
+            blam_tags::text::write_tag_value(&mut text, value).unwrap();
             assert_eq!(parse_tag_value(&text), Some(value), "{value:#X} shown as {text:?}");
         }
         assert_eq!(parse_tag_value("none"), Some(u32::MAX));

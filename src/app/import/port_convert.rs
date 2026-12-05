@@ -15,6 +15,7 @@
 //! folder at their own paths, so the review finds them there as it would in
 //! a same-game source, and what doesn't convert joins Can't Port.
 
+use crate::core::format::TagNameIndexExt as _;
 use super::*;
 use crate::core::tag_key::key_identity;
 use std::collections::VecDeque;
