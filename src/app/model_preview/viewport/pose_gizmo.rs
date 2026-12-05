@@ -8,6 +8,7 @@
 
 use super::super::PreviewCamera;
 use super::super::pose::{Axes, Lock};
+use super::screen::{point_segment_distance, polygon_area_twice};
 use eframe::egui::{self, Color32, Pos2, Shape, Stroke, Vec2};
 
 /// Where the pointer at `pointer` picks under `lock` for a joint that began
@@ -128,7 +129,7 @@ impl PoseGizmo {
         (0..3)
             .map(|axis| {
                 let start = self.center + (self.tips[axis] - self.center) * ARROW_FROM;
-                (axis, segment_distance(pointer, start, self.tips[axis]))
+                (axis, point_segment_distance(pointer, start, self.tips[axis]))
             })
             .filter(|&(_, distance)| distance <= ARROW_PICK)
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -195,13 +196,7 @@ impl PoseGizmo {
 
 /// The area of the quad `corners` on screen (the shoelace formula).
 fn area(corners: &[Pos2; 4]) -> f32 {
-    let twice: f32 = (0..4)
-        .map(|index| {
-            let (a, b) = (corners[index], corners[(index + 1) % 4]);
-            a.x * b.y - b.x * a.y
-        })
-        .sum();
-    twice.abs() * 0.5
+    polygon_area_twice(corners).abs() * 0.5
 }
 
 /// A rotate ring's radius on screen, in points, whatever the zoom.
@@ -275,7 +270,7 @@ impl PoseRings {
         for (axis, ring) in self.rings.iter().enumerate() {
             for index in 0..ring.len() {
                 let (a, b) = (ring[index], ring[(index + 1) % ring.len()]);
-                let distance = segment_distance(pointer, a, b);
+                let distance = point_segment_distance(pointer, a, b);
                 if distance <= RING_PICK && best.is_none_or(|(closest, _, _)| distance < closest) {
                     let way = b - a;
                     if way.length() > 1e-3 {
@@ -370,17 +365,6 @@ fn inside(corners: &[Pos2; 4], point: Pos2) -> bool {
 fn segment_on_near_half(near: &[bool], index: usize) -> bool {
     let next = (index + 1) % near.len().max(1);
     near.get(index).copied().unwrap_or(false) || near.get(next).copied().unwrap_or(false)
-}
-
-/// How far `point` lies from the segment `a`–`b`.
-fn segment_distance(point: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let span = b - a;
-    let length = span.length_sq();
-    if length <= f32::EPSILON {
-        return (point - a).length();
-    }
-    let t = ((point - a).dot(span) / length).clamp(0.0, 1.0);
-    (point - (a + span * t)).length()
 }
 
 #[cfg(test)]

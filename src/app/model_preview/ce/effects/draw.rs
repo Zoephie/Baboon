@@ -1,6 +1,6 @@
 //! An effect particle's sprite quad and its basis.
 
-use super::sim::rotate_about;
+use crate::app::model_preview::common::math::rotate_about_scaled_last;
 use super::{CeSecondaryDraw, FramebufferBlend, ViewFrame, cross, dot, unit_or_unchanged};
 
 /// What a sprite draws: the effect and particle it came from, its corners
@@ -45,7 +45,7 @@ pub(super) fn sprite_basis(
                 world_up
             };
             let side = unit_or_unchanged(cross(along, reference));
-            (side, rotate_about(side, along, -1.0, 0.0))
+            (side, rotate_about_scaled_last(side, along, -1.0, 0.0))
         }
         _ => (view.right, view.up),
     }

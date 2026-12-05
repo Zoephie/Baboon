@@ -12,7 +12,8 @@ use super::rules::{
     particle_update,
 };
 use super::seeds::{ALLOCATED_STATES, SeedAllocator};
-use super::sim::{Random, later_axis_scale};
+use super::sim::later_axis_scale;
+use crate::app::model_preview::common::random::Random;
 use super::{elements, has_flag};
 use blam_tags::TagStruct;
 

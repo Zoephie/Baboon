@@ -32,7 +32,6 @@ use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::image::Sampler;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{clamped_unit, cross, dot, minus};
-use crate::app::model_preview::common::random::{high_bits, lcg_step};
 use crate::core::game::GameId;
 use crate::core::h2_pixel_shader::SamplerKind;
 

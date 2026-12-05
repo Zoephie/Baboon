@@ -194,7 +194,7 @@ pub(super) fn read_h2_flare(reader: &TagReader, path: &str) -> Option<H2Flare> {
             root.read_real("far fade distance").unwrap_or(0.0),
         ],
         occlusion_radius: root.read_real("occlusion radius").unwrap_or(0.0),
-        occlusion_offset: OcclusionOffset::read(root),
+        occlusion_offset: OcclusionOffset::read(root, OcclusionOffset::None),
         inner_scale: (inner != 0).then_some(INNER_SCALES[inner]),
         corona_scale: [unset_as_one(corona.i), unset_as_one(corona.j)],
         rotation_function: root.read_int_any("rotation function").unwrap_or(0),

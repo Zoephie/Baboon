@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
 
 #[test]
 fn a_grid_hangs_down_from_its_first_row() {
@@ -145,7 +146,7 @@ fn cloth_steps_by_its_games_ticks_whatever_the_frame_rate() {
     );
     assert_eq!(
         ticks_over_a_second(ClothGame::Reach, 60),
-        FIXED_TICK_RATE,
+        TICKS_PER_SECOND,
         "Reach at its own rate"
     );
 }
@@ -536,7 +537,7 @@ fn a_reach_sheet_starts_at_its_objects_bounding_sphere() {
 fn the_reach_wind_stays_between_its_least_and_most() {
     let mut wind = FrameWind::default();
     for frame in 1..5000 {
-        let push = wind.step(frame, frame as f32 * FIXED_TICK_RATE);
+        let push = wind.step(frame, frame as f32 * TICKS_PER_SECOND);
         let strength = dot(push, push).sqrt();
         assert!(
             (FRAME_WIND_LEAST - 1e-5..=FRAME_WIND_MOST + 1e-5).contains(&strength),

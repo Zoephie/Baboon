@@ -1,6 +1,6 @@
 //! Running cloth and its field, stepped a tick at a time.
 
-use super::super::resume_point;
+use super::super::SimClock;
 use super::links::{ClothPin, rough_sqrt};
 use super::read::{ClothAt, forward_binormal};
 use super::rules::{
@@ -236,7 +236,7 @@ pub(crate) struct ClothField {
     wind: SharedWind,
     held_wind: HeldWind,
     frame_wind: FrameWind,
-    time: Option<f32>,
+    clock: SimClock,
     pub(super) ticks: f32,
     /// The frames drawn, each a call of `advance`: Reach's wind moves once a
     /// frame.
@@ -278,7 +278,7 @@ impl ClothField {
         let center_of =
             |cloth: &ClothAt| posed_on(cloth.center.0, cloth.center.1, [1.0, 0.0, 0.0], bones).0;
         self.frames += 1;
-        if self.running.len() != cloths.len() || self.time.is_none_or(|last| time < last) {
+        if self.running.len() != cloths.len() || self.clock.needs_reset(time) {
             // The whole field starts again, winds and tick count with the
             // sheets, so a replay after scrubbing back blows as the first
             // run did. This call is its first frame.
@@ -288,12 +288,12 @@ impl ClothField {
                     .map(|cloth| Self::created(cloth, &pins_of(cloth), center_of(cloth)))
                     .collect(),
                 // It settles before it is seen.
-                time: Some(time - SETTLE),
+                clock: SimClock::starting_at(time - SETTLE),
                 frames: 1,
                 ..Self::default()
             };
         }
-        let mut now = resume_point(self.time.unwrap_or(time), time, SETTLE);
+        let mut now = self.clock.resume(time, SETTLE);
         let game = cloths.first().map_or(ClothGame::Halo3, |cloth| cloth.game);
         let rules = game.rules();
         let rate = rules.tick_rate;
@@ -335,7 +335,7 @@ impl ClothField {
                 running.calculate_normals(cloth);
             }
         }
-        self.time = Some(now);
+        self.clock.record(now);
         cloths
             .iter()
             .zip(&self.running)

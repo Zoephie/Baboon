@@ -9,7 +9,7 @@ use super::common::view::posed_on;
 use super::effects::marker_name;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::{cross, dot, minus, unit_or_unchanged};
-use crate::app::model_preview::common::random::{high_bits, lcg_step};
+use crate::app::model_preview::common::random::lcg_step;
 
 mod rules;
 pub(in crate::app::model_preview) use rules::*;

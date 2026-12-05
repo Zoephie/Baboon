@@ -11,7 +11,7 @@ use super::super::common::fields::{elements, object_block};
 use super::super::common::view::posed_on;
 use super::super::{
     ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch, RenderModelPreviewMaterial,
-    RenderModelPreviewRegion, RenderModelPreviewVertex, TagReader, frame_steps, resume_point,
+    RenderModelPreviewRegion, RenderModelPreviewVertex, SimClock, TagReader, frame_steps,
 };
 use super::markers::CeObjectMarkers;
 use crate::app::model_preview::common::point_physics::PointPhysics;
@@ -302,7 +302,7 @@ struct RunningFlag {
 /// The flags of the opened object, as they move.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CeFlagField {
-    time: Option<f32>,
+    clock: SimClock,
     ticks: super::ticks::CeTicks,
     running: Vec<RunningFlag>,
 }
@@ -432,7 +432,7 @@ impl CeFlagField {
                 .map(|attachment| posed_on(attachment.node, attachment.position, [0.0; 3], bones).0)
                 .collect()
         };
-        if self.running.len() != flags.len() || self.time.is_none_or(|last| time < last) {
+        if self.running.len() != flags.len() || self.clock.needs_reset(time) {
             self.running = flags
                 .iter()
                 .enumerate()
@@ -448,10 +448,10 @@ impl CeFlagField {
                 .collect();
             // Settled is where the game starts it, so there is nothing to
             // simulate before now.
-            self.time = Some(time);
+            self.clock.start(time);
             self.ticks = Default::default();
         }
-        let now = resume_point(self.time.unwrap_or(time), time, 0.0);
+        let now = self.clock.resume(time, 0.0);
         for dt in frame_steps(now, time) {
             let ticks = self.ticks.run(dt);
             if ticks == 0 {
@@ -462,7 +462,7 @@ impl CeFlagField {
                 running.update(flag, &attached_of(flag), ground, dt);
             }
         }
-        self.time = Some(time);
+        self.clock.record(time);
         flags
             .iter()
             .zip(&self.running)

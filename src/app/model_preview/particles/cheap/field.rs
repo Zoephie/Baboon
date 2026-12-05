@@ -1,8 +1,8 @@
 //! The shared ring of cheap particles: stepping, spawning and building vertices.
 
-use super::super::super::{frame_steps, resume_point};
+use super::super::super::{SimClock, frame_steps, resume_point};
 use super::super::rules::PRE_ROLL;
-use super::super::sim::Random;
+use crate::app::model_preview::common::random::Random;
 use super::emitter::{
     CheapEmitterAt, CheapParticle, CheapSubmission, illumination, packed_lighting, spawn_count,
     spawn_input, spawn_transforms, turned_up,
@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// The pool every emitter writes, as the card holds it.
 #[derive(Debug)]
 pub(crate) struct CheapField {
-    pub(super) time: Option<f32>,
+    pub(super) clock: SimClock,
     pub(super) particles: Vec<CheapParticle>,
     /// `spawn_offset`.
     pub(super) cursor: usize,
@@ -47,7 +47,7 @@ pub(crate) struct CheapVertex {
 impl CheapField {
     pub(super) fn fresh(emitters: usize) -> Self {
         Self {
-            time: None,
+            clock: SimClock::default(),
             particles: vec![EMPTY; MOST_PARTICLES],
             cursor: 0,
             random: (0..emitters)
@@ -72,11 +72,11 @@ impl CheapField {
         eye: [f32; 3],
         time: f32,
     ) {
-        if self.random.len() != emitters.len() || self.time.is_none_or(|last| time < last) {
+        if self.random.len() != emitters.len() || self.clock.needs_reset(time) {
             *self = Self::fresh(emitters.len());
-            self.time = Some(time - PRE_ROLL);
+            self.clock.start(time - PRE_ROLL);
         }
-        let (Some(now), Some(first)) = (self.time, emitters.first()) else {
+        let (Some(now), Some(first)) = (self.clock.last(), emitters.first()) else {
             return;
         };
         let library = Arc::clone(first.library());
@@ -122,7 +122,7 @@ impl CheapField {
                 );
             }
         }
-        self.time = Some(time);
+        self.clock.record(time);
     }
 
     /// `update_particles` (Reach: the 360's 0x82DB3790; Halo 4: the 360's

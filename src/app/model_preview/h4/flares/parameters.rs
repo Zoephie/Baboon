@@ -2,8 +2,9 @@
 
 use super::read::{
     FEWEST_SAMPLES, H4FlareAt, H4FlareDraw, H4FlareView, H4OcclusionPatch, H4Reflection,
-    H4ReflectionColor, MINIMUM_VISIBLE, OCCLUSION_PIXELS, SMALLEST, corona_rotation,
+    H4ReflectionColor, MINIMUM_VISIBLE, OCCLUSION_PIXELS, SMALLEST,
 };
+use crate::app::model_preview::common::flares::corona_rotation;
 use super::{
     FunctionValues, OcclusionOffset, dot, object_value, posed_on, unit_unless_under_micro,
 };
@@ -139,7 +140,7 @@ impl H4FlareAt {
             flare.rotation_scale,
             position,
             forward,
-            view,
+            &view.frame(),
         );
         let left = view.right.map(|axis| -axis);
         // [inferred, as Halo 3's: the projection's +56, +68 and +80 are its

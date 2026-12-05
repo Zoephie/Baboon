@@ -4,7 +4,7 @@ use super::super::super::ui_kit::button_icons::{ButtonIcon, selectable_icon_butt
 use super::super::super::ui_kit::railed_slider;
 use super::super::super::ui_kit::style::{BUTTON_HEIGHT, subtle_dark, text_dark};
 use super::super::{
-    ANIMATION_FRAME_RATE, ModelPreviewState, PreviewAnimationEntry, PreviewAnimationPlayback,
+    TICKS_PER_SECOND, ModelPreviewState, PreviewAnimationEntry, PreviewAnimationPlayback,
     picker_button, picker_popup_width, picker_results, picker_search_field,
 };
 use super::layout::PreviewPanel;
@@ -284,7 +284,7 @@ pub(in crate::app::model_preview) fn draw_animation_header(
                     state.animation.stopped = false;
                     // Play at the end of a non-looping clip restarts it.
                     if !state.animation.looped
-                        && state.animation.time * ANIMATION_FRAME_RATE >= last_frame
+                        && state.animation.time * TICKS_PER_SECOND >= last_frame
                     {
                         state.animation.time = 0.0;
                     }
@@ -395,7 +395,7 @@ pub(in crate::app::model_preview) fn draw_animation_scrubber(
                 .collect()
         });
         if response.changed() {
-            state.animation.time = scrub / ANIMATION_FRAME_RATE;
+            state.animation.time = scrub / TICKS_PER_SECOND;
             state.animation.playing = false;
             state.animation.stopped = false;
         }
@@ -428,13 +428,13 @@ pub(in crate::app::model_preview) fn advance_playback_clock(
     if playback.looped {
         // The clip's frame count as it is, not rebuilt from a duration.
         if frames > 0 {
-            let position = playback.time * ANIMATION_FRAME_RATE;
+            let position = playback.time * TICKS_PER_SECOND;
             playback.time =
                 super::super::animation::looped_frame_position(playback, position, frames)
-                    / ANIMATION_FRAME_RATE;
+                    / TICKS_PER_SECOND;
         }
-    } else if playback.time * ANIMATION_FRAME_RATE >= last_frame {
-        playback.time = last_frame / ANIMATION_FRAME_RATE;
+    } else if playback.time * TICKS_PER_SECOND >= last_frame {
+        playback.time = last_frame / TICKS_PER_SECOND;
         playback.playing = false;
     }
 }

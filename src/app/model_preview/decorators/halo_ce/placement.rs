@@ -7,7 +7,7 @@
 //! random (`HIWORD(lcg) % sprites`). The instance keeps four bits of the
 //! frame, and the game draws `frame % count` of the sequence.
 
-use super::super::super::particles::Random;
+use super::super::super::common::random::Random;
 use super::super::Layout;
 use super::HaloCeCollection;
 use super::shading::detail_object_color;

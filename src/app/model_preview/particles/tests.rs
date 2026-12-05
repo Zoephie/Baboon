@@ -1,5 +1,6 @@
 use super::super::{TagSource, load_referenced_tag_from_source};
 use super::*;
+use crate::app::model_preview::common::random::Random;
 use crate::app::model_preview::harness::kit::{kit_root, kit_source};
 use crate::core::game::GameId;
 use blam_tags::TagFunction;

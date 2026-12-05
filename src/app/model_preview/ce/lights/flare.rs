@@ -124,7 +124,7 @@ pub(super) fn read_flare(reader: &TagReader, path: &str) -> Option<CeFlare> {
             scale => scale,
         },
         occlusion_radius: root.read_real("occlusion radius").unwrap_or(0.0),
-        occlusion_offset: OcclusionOffset::read(root),
+        occlusion_offset: OcclusionOffset::read(root, OcclusionOffset::None),
         reflections,
         images,
         no_occlusion_test: has_flag(root, "flags", "no occlusion test"),

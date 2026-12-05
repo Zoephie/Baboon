@@ -5,6 +5,7 @@ use super::draw::TracerFrame;
 use super::profile::{H4TracerDraw, ProfileState, pack_profile, percentile_step};
 use super::properties::{MOST_PROFILES, TracerState};
 use super::read::H4TracerAt;
+use crate::app::model_preview::common::clock::SimClock;
 use super::{EffectOnsets, FunctionValues, attached, high16_over_65535, lcg_step, length};
 
 /// `TracerGpu::k_profilesPerRow`.
@@ -258,7 +259,7 @@ impl RunningTracer {
 /// What a slot keeps of its trailing tracers from frame to frame.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct H4TracerField {
-    time: Option<f32>,
+    clock: SimClock,
     running: Vec<RunningTracer>,
 }
 
@@ -274,17 +275,16 @@ impl H4TracerField {
         eye: [f32; 3],
         time: f32,
     ) {
-        if self.running.len() != tracers.len() || self.time.is_none_or(|last| time < last) {
+        if self.running.len() != tracers.len() || self.clock.needs_reset(time) {
             self.running = (0..tracers.len())
                 .map(|at| RunningTracer {
                     random: (at as u32).wrapping_mul(977) | 1,
                     ..Default::default()
                 })
                 .collect();
-            self.time = Some(time);
+            self.clock.start(time);
         }
-        let dt = time - self.time.unwrap_or(time);
-        self.time = Some(time);
+        let dt = self.clock.gap(time);
         if dt <= 0.0 {
             return;
         }

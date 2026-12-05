@@ -2,12 +2,12 @@
 
 use super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::{
-    Gen3Bitmap, Image, MarkerFrame, ObjectAttachment, OcclusionOffset, SamplerKind, attached,
-    cross, dot, elements, has_flag, object_attachments, part_markers, read_gen3_bitmap,
+    Gen3Bitmap, MarkerFrame, ObjectAttachment, OcclusionOffset, SamplerKind, attached, elements, has_flag, object_attachments, part_markers, read_gen3_bitmap,
     rotation_function, tag_function_at,
 };
 use blam_tags::{TagFile, TagFunction, TagStruct};
-use std::f32::consts::PI;
+use crate::app::model_preview::common::flares::bitmap_aspect;
+use crate::app::model_preview::common::view::ViewFrame;
 use std::sync::Arc;
 
 pub(super) const SMALLEST: f32 = 1e-4;
@@ -155,20 +155,6 @@ pub(crate) struct H4LensFlare {
     pub(crate) images: Vec<Gen3Bitmap>,
 }
 
-fn aspect_of(image: &Image) -> [f32; 2] {
-    let (width, height) = match image {
-        Image::Flat(image) => (image.width as f32, image.height as f32),
-        _ => (1.0, 1.0),
-    };
-    if width > height {
-        [1.0, (width / height).floor()]
-    } else if height > width {
-        [(height / width).floor(), 1.0]
-    } else {
-        [1.0, 1.0]
-    }
-}
-
 fn block_function(root: TagStruct<'_>, block: &str) -> Option<Arc<TagFunction>> {
     let first = elements(root, block).into_iter().next()?;
     tag_function_at(&first, "function").map(Arc::new)
@@ -250,7 +236,7 @@ pub(crate) fn read_h4_lens_flare(reader: &TagReader, path: &str) -> Option<H4Len
         reflections.push(H4Reflection {
             flags: H4ReflectionFlags::read(reflection),
             image,
-            aspect: aspect_of(&images[image].2.0),
+            aspect: bitmap_aspect(&images[image].2.0),
             rotation_offset: reflection.read_real("rotation offset").unwrap_or(0.0),
             axis_offset: reflection.read_real("axis offset").unwrap_or(0.0),
             offset_bounds: [bounds.lower, bounds.upper],
@@ -282,7 +268,7 @@ pub(crate) fn read_h4_lens_flare(reader: &TagReader, path: &str) -> Option<H4Len
             root.read_int_any("occlusion reflection index").unwrap_or(0),
         ),
         occlusion_offset: real("occlusion offset distance"),
-        offset_direction: OcclusionOffset::read(root),
+        offset_direction: OcclusionOffset::read(root, OcclusionOffset::TowardViewer),
         inner_scale: real("occlusion inner radius scale"),
         falloff_function: root
             .read_int_any("falloff function")
@@ -332,6 +318,18 @@ pub(crate) struct H4FlareView<'a> {
     pub(crate) project: Projection<'a>,
 }
 
+impl H4FlareView<'_> {
+    /// The eye and its axes, without the viewport and projection.
+    pub(super) fn frame(&self) -> ViewFrame {
+        ViewFrame {
+            eye: self.eye,
+            forward: self.forward,
+            right: self.right,
+            up: self.up,
+        }
+    }
+}
+
 /// `lens_flare_render_occlusion`'s world quad, and how many samples it would
 /// pass seen whole.
 #[derive(Debug, Clone, PartialEq)]
@@ -355,31 +353,6 @@ pub(crate) struct H4FlareDraw {
     pub(crate) modulation: [f32; 4],
     pub(crate) tint: [f32; 4],
     pub(crate) flip: [bool; 2],
-}
-
-/// `lens_flares_evaluate_corona_rotation_function` (X360 0x83AEA388).
-pub(super) fn corona_rotation(
-    function: i128,
-    scale: f32,
-    position: [f32; 3],
-    forward: [f32; 3],
-    view: &H4FlareView<'_>,
-) -> f32 {
-    let across = cross(cross(forward, view.forward), forward);
-    let to_flare: [f32; 3] = std::array::from_fn(|axis| position[axis] - view.eye[axis]);
-    let back = forward.map(|axis| -axis);
-    let (x, y) = match function {
-        1 => (dot(view.forward, across), -dot(view.forward, forward)),
-        2 => (dot(back, view.forward), -dot(back, view.up)),
-        3 => (dot(to_flare, across), -dot(to_flare, forward)),
-        4 => (dot(to_flare, view.forward), -dot(to_flare, view.up)),
-        _ => return 0.0,
-    };
-    if x == 0.0 {
-        0.0
-    } else {
-        x.atan2(y) * scale / PI
-    }
 }
 
 /// An object's attached `lens_flare`s, at every marker of each name; none

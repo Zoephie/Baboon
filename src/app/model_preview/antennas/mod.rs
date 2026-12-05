@@ -10,7 +10,7 @@ use blam_tags::bitmap::BitmapDefinition;
 
 use super::common::fields::{elements, object_block};
 use super::common::image::{Image, Sampler};
-use super::common::math::{cross, dot};
+use super::common::math::{cross, dot, rotate_about_axis_first};
 use super::common::view::{ViewFrame, posed_on};
 use super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
 use super::materials::decode_image;
@@ -157,13 +157,6 @@ pub(crate) struct Antenna {
     pub(crate) image: Arc<Image>,
 }
 
-/// `sub_421A90`: `vector` turned about the unit `axis`.
-fn rotated(vector: [f32; 3], axis: [f32; 3], sine: f32, cosine: f32) -> [f32; 3] {
-    let along = dot(vector, axis) * (1.0 - cosine);
-    let across = cross(axis, vector);
-    std::array::from_fn(|i| axis[i] * along + vector[i] * cosine + across[i] * sine)
-}
-
 /// `offset`, with its +Z swung onto `direction`, as `antenna_update_points`
 /// lays out a link.
 fn aimed(offset: [f32; 3], direction: [f32; 3]) -> [f32; 3] {
@@ -179,7 +172,7 @@ fn aimed(offset: [f32; 3], direction: [f32; 3]) -> [f32; 3] {
     } else {
         axis.map(|a| a / width)
     };
-    rotated(offset, axis, width, z)
+    rotate_about_axis_first(offset, axis, width, z)
 }
 
 impl Antenna {

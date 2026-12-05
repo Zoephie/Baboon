@@ -13,7 +13,7 @@ use super::super::gen3::materials::read_gen3_bitmap;
 use super::super::gen3::pipeline::H3_RENDER_EXPOSURE as FIXED_EXPOSURE;
 use super::super::gen3::shaders::Gen3Blend;
 use super::super::particles::{ParticleCorner, SpriteShader};
-use super::super::{RenderModelPreviewMarker, TagReader, frame_steps, resume_point};
+use super::super::{RenderModelPreviewMarker, SimClock, TagReader, frame_steps};
 use crate::app::model_preview::common::math::{cross, dot, unit_or_unchanged};
 use crate::app::model_preview::common::random::{high16_over_65536, lcg_step};
 use crate::core::h2_pixel_shader::SamplerKind;
@@ -583,7 +583,7 @@ impl RunningLeaves {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct H3LeafField {
     wind: SharedWind,
-    time: Option<f32>,
+    clock: SimClock,
     /// The game's time, in seconds, that the wind's clock reads.
     seconds: f32,
     running: Vec<RunningLeaves>,
@@ -591,7 +591,7 @@ pub(crate) struct H3LeafField {
 
 impl H3LeafField {
     pub(crate) fn advance(&mut self, systems: &[Arc<H3LeavesAt>], time: f32) {
-        if self.running.len() != systems.len() || self.time.is_none_or(|last| time < last) {
+        if self.running.len() != systems.len() || self.clock.needs_reset(time) {
             self.running = (0..systems.len())
                 .map(|at| RunningLeaves {
                     leaves: vec![None; MOST_LEAVES],
@@ -604,10 +604,10 @@ impl H3LeafField {
                 .map(|system| system.lifetime)
                 .fold(0.0, f32::max)
                 .min(MOST_SETTLE);
-            self.time = Some(time - settle);
+            self.clock.start(time - settle);
         }
         // `widgets_update` runs `leaf_system_update` each frame, by the frame's time.
-        let now = resume_point(self.time.unwrap_or(time), time, MOST_SETTLE);
+        let now = self.clock.resume(time, MOST_SETTLE);
         for step in frame_steps(now, time) {
             let dt = step.clamp(0.0001, TICK);
             self.seconds += step;
@@ -619,7 +619,7 @@ impl H3LeafField {
                 running.clean_up(system, dt);
             }
         }
-        self.time = Some(time);
+        self.clock.record(time);
     }
 
     /// `leaf_system_render_opaque`'s triangles for the leaves whose type's
