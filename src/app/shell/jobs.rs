@@ -162,6 +162,9 @@ impl Baboon {
                     lease,
                     result,
                 } => self.handle_container_rename_finished(stamp, lease, result, ctx),
+                WorkerMessage::SoundExtractBuilt { stamp, result } => {
+                    self.handle_sound_extract_built(stamp, result)
+                }
                 WorkerMessage::ModReviewDiffed {
                     kit,
                     identity,

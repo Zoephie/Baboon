@@ -753,7 +753,7 @@ impl Baboon {
             BrowserAction::ExtractSound {
                 keys,
                 all_languages,
-            } => self.begin_extract_sounds(&keys, all_languages),
+            } => self.begin_extract_sounds(&keys, all_languages, &ctx),
             BrowserAction::LoadFolderExtractables { rel_path, label } => {
                 self.begin_load_folder_extractables(rel_path, label, &ctx)
             }
