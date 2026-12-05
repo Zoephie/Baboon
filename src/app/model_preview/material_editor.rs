@@ -106,9 +106,32 @@ pub(in crate::app) struct EditorRenderModel {
     /// The groups its shader reference takes, as its definition lists them
     /// (empty: any).
     pub(in crate::app) allowed: Vec<u32>,
-    /// Its document's content stamp the preview was last drawn from (`None`
-    /// inside: no document; `None` outside: not yet seen).
-    pub(in crate::app) drawn: Option<Option<crate::core::document::ContentStamp>>,
+    /// Its document's content stamp the preview was last drawn from.
+    pub(in crate::app) drawn: DrawnStamp,
+}
+
+/// The content stamp of a document the preview was last drawn from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) enum DrawnStamp {
+    /// Not seen yet: nothing to compare with.
+    #[default]
+    Unseen,
+    /// Seen with no document open.
+    NoDocument,
+    /// Seen at this stamp.
+    Stamp(crate::core::document::ContentStamp),
+}
+
+impl DrawnStamp {
+    /// What was seen: a document's stamp, or no document.
+    pub(in crate::app) fn of(stamp: Option<crate::core::document::ContentStamp>) -> Self {
+        stamp.map_or(Self::NoDocument, Self::Stamp)
+    }
+
+    /// Whether what was seen differs from `now`; not before anything was.
+    pub(in crate::app) fn changed_to(self, now: Option<crate::core::document::ContentStamp>) -> bool {
+        self != Self::Unseen && self != Self::of(now)
+    }
 }
 
 /// A material's shader slots by index and reference, and the reference the first of

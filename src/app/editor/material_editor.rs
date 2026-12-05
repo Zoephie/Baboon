@@ -127,7 +127,7 @@ impl Baboon {
                         path,
                         key,
                         allowed,
-                        drawn: None,
+                        drawn: crate::app::model_preview::material_editor::DrawnStamp::Unseen,
                     });
                 }
             }

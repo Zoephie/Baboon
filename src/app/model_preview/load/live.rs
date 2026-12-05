@@ -9,7 +9,7 @@
 //! changed (`TexturePool`).
 
 use super::super::super::Baboon;
-use super::super::material_editor::{DrawnFrom, editor_materials};
+use super::super::material_editor::{DrawnFrom, DrawnStamp, editor_materials};
 use super::super::materials::{MaterialEdit, MaterialTextures, resolve_caches, resolve_model_materials};
 use super::super::{KitStamp, WorkerMessage, egui, spawn_worker};
 use std::sync::{Arc, Mutex};
@@ -181,11 +181,11 @@ impl Baboon {
             return;
         }
         let now = kit.parsed_tags.get(document).map(|document| document.content_stamp());
-        let changed = model.drawn.is_some_and(|drawn| drawn != now);
+        let changed = model.drawn.changed_to(now);
         let kit_id = kit.id;
         let Some(state) = self.views[kit_id].caches.model_previews.get_mut(key) else { return };
         if let Some(model) = state.material_live.render_model.as_mut() {
-            model.drawn = Some(now);
+            model.drawn = DrawnStamp::of(now);
         }
         if changed {
             state.invalidate_load();
