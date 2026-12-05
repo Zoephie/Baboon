@@ -128,15 +128,13 @@ pub(in crate::app::model_preview) fn resolve_h2_shader(
             parameters: &parameters,
             template: template.as_deref(),
         };
-        let prepared = prepare_h2_passes(
-            reader,
-            source,
-            caches,
+        let request = H2LayerRequest {
             layer,
             has_texaccum,
-            None,
+            camo_bump: None,
             decorator,
-        );
+        };
+        let prepared = prepare_h2_passes(reader, source, caches, request);
         textures.dx9_layers[layer as usize] = keep_passes(&mut textures, layer, prepared);
     }
     if !has_flag(root, "flags", "no active camo") {
@@ -235,15 +233,13 @@ fn prepare_h2_camo_passes(
         parameters: &parameters,
         template: template.as_deref(),
     };
-    prepare_h2_passes(
-        reader,
-        source,
-        caches,
-        Dx9Layer::ActiveCamo,
-        false,
-        bump,
-        None,
-    )
+    let request = H2LayerRequest {
+        layer: Dx9Layer::ActiveCamo,
+        has_texaccum: false,
+        camo_bump: bump,
+        decorator: None,
+    };
+    prepare_h2_passes(reader, source, caches, request)
 }
 
 /// A parameter's tiling: what the shader authors over the template's default.
@@ -275,7 +271,19 @@ struct H2ShaderSource<'a, 'tag> {
     template: Option<&'a H2TemplateDefaults>,
 }
 
-/// A shader's passes on `layer`, ready to draw. A pass that cannot be
+/// Which of a shader's layers [`prepare_h2_passes`] prepares, and for what.
+struct H2LayerRequest {
+    layer: Dx9Layer,
+    /// Whether this material's own texaccum or light albedo pass fills the
+    /// texaccum target, so a pass that samples it can draw.
+    has_texaccum: bool,
+    /// Active camo's: the bump map that takes the place of `bump_map`.
+    camo_bump: Option<String>,
+    /// A decorator's: which classification of its vertex shader draws it.
+    decorator: Option<DecoratorSlot>,
+}
+
+/// A shader's passes on the request's layer, ready to draw. A pass that cannot be
 /// prepared drops them all, and the material keeps its slot drawing rather
 /// than losing a layer: the error says why, for the panel. None outside a
 /// loose kit, whose `.psh` files this needs, and none where a pass needs a
@@ -285,16 +293,19 @@ fn prepare_h2_passes(
     reader: &TagReader,
     source: H2ShaderSource<'_, '_>,
     caches: &mut ResolveCaches,
-    layer: Dx9Layer,
-    has_texaccum: bool,
-    camo_bump: Option<String>,
-    decorator: Option<DecoratorSlot>,
+    request: H2LayerRequest,
 ) -> Result<Vec<Dx9DrawPass>, String> {
     let H2ShaderSource {
         shader,
         parameters,
         template,
     } = source;
+    let H2LayerRequest {
+        layer,
+        has_texaccum,
+        camo_bump,
+        decorator,
+    } = request;
     let Some(root) = reader.source.loose_root() else {
         return Ok(Vec::new());
     };
