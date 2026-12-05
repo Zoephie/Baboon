@@ -5,9 +5,8 @@ use super::light::H2Light;
 use super::place::{attachment_value, scale_function};
 use crate::app::model_preview::common::flares::occlusion_inner_scale;
 use super::{
-    FlareSprite, FunctionValues, H2EffectLight, H2EffectPart, Image, OcclusionOffset, SamplerKind,
-    ViewFrame, cross, decode_image, dot, elements, has_flag, has_flag_in_any, lcg_step, lerp,
-    posed_on,
+    FlareSprite, FunctionValues, H2EffectLight, H2EffectPart, Image, OcclusionOffset, ViewFrame,
+    cross, dot, elements, has_flag, has_flag_in_any, lcg_step, lerp, posed_on,
 };
 use blam_tags::TagFunction;
 use blam_tags::tag_function::h2::transition_evaluate;
@@ -130,23 +129,13 @@ pub(super) fn read_h2_flare(reader: &TagReader, path: &str) -> Option<H2Flare> {
     let bitmap = root
         .read_tag_ref_path("bitmap")
         .filter(|bitmap| !bitmap.is_empty())?;
-    let mut images = Vec::new();
-    let mut indices = Vec::new();
+    let mut images = crate::app::model_preview::common::flares::FlareImages::default();
     let mut reflections = Vec::new();
     for reflection in elements(root, "reflections") {
         let index = reflection.read_int_any("bitmap index").unwrap_or(0).max(0) as usize;
         // A reflection whose image won't decode is left out, not the whole
         // flare with it: the others still draw.
-        let Some(image) = indices
-            .iter()
-            .position(|known| *known == index)
-            .or_else(|| {
-                let image = decode_image(reader, &bitmap, SamplerKind::Texture2D, index)?;
-                images.push(Arc::new(image));
-                indices.push(index);
-                Some(images.len() - 1)
-            })
-        else {
+        let Some(image) = images.slot(reader, &bitmap, index) else {
             continue;
         };
         let radius = reflection.read_real_bounds("radius");
@@ -206,7 +195,7 @@ pub(super) fn read_h2_flare(reader: &TagReader, path: &str) -> Option<H2Flare> {
             .read_int_any("falloff function")
             .and_then(|index| u8::try_from(index).ok())
             .unwrap_or(0),
-        images,
+        images: images.images,
     })
 }
 

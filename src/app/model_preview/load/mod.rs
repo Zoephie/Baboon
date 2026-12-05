@@ -1,8 +1,6 @@
-//! Preview tag loading and render-model resolution.
-//! It owns model-preview data preparation and rendering; tag mutation and general editor presentation belong elsewhere.
+//! Preview tag loading and render-model resolution: the data a preview
+//! draws, read from its tags (drawing it is the renderer's).
 
-use super::common::geometry::{Overflow, VertexBase};
-use super::common::marker::{MarkerFrame, attach_point, attach_vector};
 use super::{ModelPreviewData, TagEntry, TagFile, TagNameIndex, TagSource};
 use model::load_model;
 use std::sync::Arc;
@@ -41,7 +39,7 @@ mod games;
 use games::{add_overlay_shaders, load_own_object, load_unreal_model};
 pub(in crate::app::model_preview) use games::{
     decode_own_animation, function_rules, has_vertex_stream, list_own_animations,
-    own_clip_after_listing, own_shield_gates, own_state_moves, own_view_settings,
+    OwnClip, own_clip_after_listing, own_shield_gates, own_state_moves, own_view_settings,
     pad_vertex_streams, read_attached_features, read_extension_weapon_features, read_pose_solvers,
     resolve_own_shader, rules, shadow_passes, type_exports, vertex_streams,
 };
@@ -52,7 +50,6 @@ pub(in crate::app::model_preview) use rules::{
 mod object;
 pub(in crate::app::model_preview) use object::*;
 mod model;
-use super::common::geometry::expand_preview_bounds_local;
 mod cx;
 pub(in crate::app::model_preview) use cx::*;
 

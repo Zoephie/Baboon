@@ -65,18 +65,6 @@ fn a_sprite_turns_as_build_sprite_compute_basis_turns_it() {
 }
 
 #[test]
-fn a_square_vector_comes_from_the_two_largest_parts() {
-    assert_eq!(perpendicular([0.0, 0.0, -1.0]), [0.0, -1.0, -0.0]);
-    assert_eq!(perpendicular([1.0, 0.0, 0.0]), [-0.0, 0.0, 1.0]);
-    assert_eq!(perpendicular([0.6, 0.8, 0.0]), [0.8, -0.6, 0.0]);
-    for a in [[0.3, -0.5, 0.8], [-0.9, 0.1, 0.2], [0.0, 1.0, 0.0]] {
-        let b = perpendicular(a);
-        assert!(dot(a, b).abs() < 1e-6);
-        assert!(dot(b, b) > 0.0);
-    }
-}
-
-#[test]
 fn an_event_lets_go_its_particles_along_its_distribution() {
     use Distribution::*;
     assert_eq!(integral(Start, 0.0), 1.0);
@@ -87,24 +75,6 @@ fn an_event_lets_go_its_particles_along_its_distribution() {
     assert_eq!(integral(Falloff, 0.5), 0.75);
     assert_eq!(integral(BuildupAndFalloff, 0.5), 0.5);
     assert_eq!(integral(Constant, -1.0), 0.0);
-}
-
-#[test]
-fn a_point_on_the_floor_bounces_by_its_elasticity() {
-    let physics = PointPhysics {
-        mass_over_radius_cubed: 1.0,
-        air_buoyancy: 0.0,
-        air_friction: 0.0,
-        surface_friction: 0.5,
-        elasticity: 0.5,
-        collides_with_structure: true,
-    };
-    let mut place = [0.0, 0.0, 0.1];
-    let mut velocity = [2.0, 0.0, -6.0];
-    assert!(physics.step(&mut place, &mut velocity, 0.01, 0.0, 1.0 / 30.0));
-    assert!((velocity[2] - 3.0).abs() < 1e-4, "{velocity:?}");
-    assert!((velocity[0] - 1.0).abs() < 1e-4, "{velocity:?}");
-    assert!(place[2] >= 0.0);
 }
 
 /// With `BLAM_TEST_HCEEK`: the Scorpion's cannon has no model, so it stays

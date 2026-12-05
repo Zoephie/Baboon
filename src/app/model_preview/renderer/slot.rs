@@ -163,6 +163,9 @@ pub(in crate::app::model_preview) struct ModelGpuSlot {
 }
 
 impl ModelGpuSlot {
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn new(
         gl: &glow::Context,
         program: glow::NativeProgram,
@@ -260,6 +263,10 @@ impl ModelGpuSlot {
     /// uploaded vertices from `first` on, the rest of each vertex as loaded.
     /// A range the preview does not have (a simulation left from another
     /// model) writes nothing.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn rewrite_vertices(
         &self,
         gl: &glow::Context,
@@ -286,6 +293,9 @@ impl ModelGpuSlot {
         }
     }
 
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn upload_geometry(&mut self, gl: &glow::Context, frame: &ModelGpuFrame) {
         self.mesh_id = Some(frame.mesh_id);
         self.sort_points = sort_points(&frame.preview);
@@ -315,6 +325,10 @@ impl ModelGpuSlot {
 
     /// Upload the maps of the sprites, flares, antennas and effects the
     /// slot's geometry draws, once per geometry.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn sync_sprite_textures(
         &mut self,
         gl: &glow::Context,
@@ -429,6 +443,10 @@ impl ModelGpuSlot {
     }
 
     /// Build the ground grid for this slot's model, once.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn sync_grid(&mut self, gl: &glow::Context, frame: &ModelGpuFrame) {
         if self.grid_built {
             return;
@@ -450,6 +468,10 @@ impl ModelGpuSlot {
 
     /// Bring the slot's textures in line with the frame's, uploading only
     /// when they changed or arrived.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn sync_textures(&mut self, gl: &glow::Context, frame: &ModelGpuFrame) {
         // Untextured modes keep what is uploaded: switching back must not
         // upload every map again in the paint callback. They draw without it
@@ -563,6 +585,10 @@ impl<K: std::hash::Hash + Eq + Clone, A> TexturePool<K, A> {
     }
 
     /// End an upload: delete what it did not use.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn finish(&mut self, gl: &glow::Context) {
         let used = &self.used;
         self.entries.retain(|key, (_, texture)| {

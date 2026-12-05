@@ -108,6 +108,10 @@ pub(in crate::app::model_preview) type TextureOf<'a> = dyn Fn(egui::TextureId) -
 /// viewport's size, then each tile (one, unless the image is larger than the
 /// GPU draws at once) drawn on black and white, its helpers over it, matted,
 /// and put in its place.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn draw_snapshot(
     gl: &glow::Context,
     texture_of: &TextureOf<'_>,
@@ -119,6 +123,10 @@ pub(in crate::app::model_preview) unsafe fn draw_snapshot(
 }
 
 /// [`draw_snapshot`], with tiles no larger than `limit` a side.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn draw_snapshot_in_tiles(
     gl: &glow::Context,
     texture_of: &TextureOf<'_>,
@@ -247,6 +255,10 @@ pub(in crate::app::model_preview) fn snapshot_tiles(
 
 /// One tile, drawn through its window of the picture on black and white, and
 /// matted.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 unsafe fn draw_tile(
     gl: &glow::Context,
     texture_of: &TextureOf<'_>,
@@ -319,6 +331,10 @@ struct SnapshotTarget<'a> {
 /// `frame` on `onto.background` into `onto.target`, without the grid or the
 /// Material Editor's hover, then the helpers over it, seen through
 /// `onto.window` of the picture.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 unsafe fn draw_on(
     gl: &glow::Context,
     texture_of: &TextureOf<'_>,
@@ -362,6 +378,10 @@ unsafe fn draw_on(
 
 /// egui's meshes over the frame, as its painter draws them: premultiplied,
 /// over what is there.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 unsafe fn draw_helpers(
     gl: &glow::Context,
     texture_of: &TextureOf<'_>,
@@ -452,6 +472,10 @@ unsafe fn draw_helpers(
 }
 
 /// The two renders matted into straight RGBA bytes, top row first.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) -> Result<SnapshotImage, String> {
     let [width, height] = black.size;
     unsafe {
@@ -516,6 +540,10 @@ unsafe fn matte(gl: &glow::Context, black: &SceneTarget, white: &SceneTarget) ->
 /// The frame drawn as a snapshot draws it, on `background`, read back as
 /// floats (RGBA, bottom row first), for a test of the matte's premise; with
 /// `held_bloom`, adding the bloom the draw before built.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 #[cfg(all(test, target_os = "macos"))]
 pub(in crate::app::model_preview) unsafe fn draw_floats(
     gl: &glow::Context,

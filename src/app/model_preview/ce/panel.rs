@@ -305,7 +305,7 @@ pub(in crate::app::model_preview) fn draw_ce_function_inputs(
                 }
             }
             let preview = &data.preview;
-            super::lights::mark_outputs_read(&preview.ce.lights, object, &mut read);
+            super::functions::mark_outputs_read(&preview.ce.lights, object, &mut read);
             super::functions::mark_outputs_read(&preview.ce.effects, object, &mut read);
             super::functions::mark_outputs_read(&preview.ce.contrails, object, &mut read);
             super::functions::mark_outputs_read(&preview.ce.particle_systems, object, &mut read);

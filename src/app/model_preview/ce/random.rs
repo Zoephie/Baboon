@@ -20,6 +20,12 @@ impl CeRandom {
         Self(seed)
     }
 
+    /// The seed the `at`th of a field's running items starts from: its
+    /// flags, contrails and glows each take one.
+    pub(super) fn for_slot(at: usize) -> Self {
+        Self(at as u32 * 977 + 1)
+    }
+
     /// `real_seed_random`: the next seed's high 16 bits times the `f32`
     /// nearest 1/65535, in [0, 1].
     pub(super) fn next(&mut self) -> f32 {

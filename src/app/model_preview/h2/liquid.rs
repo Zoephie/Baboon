@@ -11,7 +11,7 @@ use blam_tags::{TagFile, TagFunction, TagStruct};
 
 use super::super::common::fields::{elements, has_flag, object_block};
 use super::super::common::image::Image;
-use super::super::common::named_function::tag_function_at;
+use super::super::common::named_function::function_of;
 use super::super::common::view::{ViewFrame, posed_on};
 use super::super::effects::marker_name;
 use super::super::functions::FunctionValues;
@@ -76,10 +76,6 @@ pub(crate) struct H2LiquidAt {
     scale_by: String,
     falloff: [f32; 2],
     arcs: Arc<Vec<LiquidArc>>,
-}
-
-fn function_of(holder: TagStruct<'_>, name: &str) -> Option<TagFunction> {
-    tag_function_at(&holder.descend(name)?, "function")
 }
 
 fn read_arc(

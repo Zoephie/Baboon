@@ -226,10 +226,7 @@ pub(in crate::app::model_preview) fn ce_model_passes(
             .and_then(|path| bitmap(&path, kind))
     };
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
-    let rgb = |name: &str| {
-        let color = root.read_rgb(name);
-        [color.red, color.green, color.blue]
-    };
+    let rgb = |name: &str| crate::app::model_preview::common::fields::rgb(root, name);
     let pass = if &group == b"soso" {
         let detail_mask = option_index(
             root,

@@ -239,11 +239,7 @@ impl Baboon {
         drawn: DrawnFrom,
         textures: Result<Vec<MaterialTextures>, String>,
     ) -> bool {
-        let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
-        };
-        let stale = self.model.resolve_stamp(stamp).is_none();
-        let Some(state) = self.views[self.model.kits[kit_index].id].caches.model_previews.get_mut(key) else {
+        let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
             return true;
         };
         state.material_live.in_flight = false;

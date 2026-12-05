@@ -36,6 +36,16 @@ impl CeFrame {
         self.objects.get(object as usize).map(|state| state.outputs)
     }
 
+    /// `object`'s outputs and change colors this frame; for one it has not,
+    /// zero outputs and white change colors.
+    pub(in crate::app::model_preview) fn state_of(&self, object: u8) -> ([f32; 4], [[f32; 3]; 4]) {
+        let state = self.objects.get(usize::from(object));
+        (
+            state.map_or([0.0; 4], |state| state.outputs),
+            state.map_or([[1.0; 3]; 4], |state| state.change_colors),
+        )
+    }
+
     /// `object`'s change colors this frame; none for one it has not.
     pub(in crate::app::model_preview) fn change_colors_of(
         &self,

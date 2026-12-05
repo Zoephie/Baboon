@@ -7,7 +7,7 @@ use super::{CeSecondaryDraw, FramebufferBlend, ViewFrame, cross, dot, unit_or_un
 /// with texture coordinates, and the vertex color the `effect` shader reads.
 #[derive(Debug, Clone)]
 pub(crate) struct CeParticleQuad {
-    /// [`def_key`] of the effect it came from, and which of its particles.
+    /// [`def_key`](super::sim::def_key) of the effect it came from, and which of its particles.
     pub(crate) effect: usize,
     pub(crate) def: usize,
     pub(crate) blend: FramebufferBlend,

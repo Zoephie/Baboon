@@ -4,8 +4,8 @@ use super::super::super::{SimClock, TagReader};
 use super::super::markers::CeObjectMarkers;
 use super::lightning::{CeLightningQuad, Lcg};
 use super::{
-    CeRandom, Image, SamplerKind, ViewFrame, argb, cross, decode_image, dot, elements,
-    function_slot, has_flag, nonzero_unit, object_block, posed_on,
+    CeRandom, Image, SamplerKind, ViewFrame, argb, cross, decode_image, dot, function_slot,
+    has_flag, nonzero_unit, posed_on,
 };
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFile, TagStruct};
@@ -264,15 +264,9 @@ pub(in crate::app::model_preview) fn read_ce_glows(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Vec<CeGlow> {
-    let Some(block) = object_block(object, "widgets") else {
-        return Vec::new();
-    };
-    let group = u32::from_be_bytes(*b"glw!");
-    elements(block, "widgets")
-        .iter()
-        .filter_map(|widget| widget.read_tag_ref_with_group("reference"))
-        .filter(|(kind, path)| *kind == group && !path.is_empty())
-        .filter_map(|(_, path)| read_glow(reader, &path, owner, markers))
+    super::ce_widget_paths(object, b"glw!")
+        .into_iter()
+        .filter_map(|path| read_glow(reader, &path, owner, markers))
         .collect()
 }
 
@@ -695,7 +689,7 @@ impl CeGlowField {
         if self.running.len() != glows.len() || self.clock.needs_reset(time) {
             self.running = (0..glows.len())
                 .map(|at| RunningGlow {
-                    random: Lcg(CeRandom(at as u32 * 977 + 1)),
+                    random: Lcg(CeRandom::for_slot(at)),
                     ..RunningGlow::default()
                 })
                 .collect();

@@ -1,10 +1,13 @@
-//! Light volume widgets: their frames, read and posed.
+//! Light volume widgets (`mgs2`): their frames, read and posed, drawn by
+//! `light_volume_render` as a row of screen-facing sprites along a marker.
+//! Read from the Xbox 360 build's symbols; what tool's postprocess
+//! (`sub_5251C0`) fills in for the game is filled in here.
 
 use super::super::super::TagReader;
 use super::super::markers::CeObjectMarkers;
 use super::{
     AntennaQuad, Image, SamplerKind, ViewFrame, argb, decode_image, dot, elements,
-    function_slot_of, has_flag, object_block, posed_on, rgb_colors_interpolate,
+    function_slot_of, has_flag, posed_on, rgb_colors_interpolate,
     rgb_interpolation_flags,
 };
 use blam_tags::bitmap::BitmapDefinition;
@@ -140,15 +143,9 @@ pub(in crate::app::model_preview) fn read_ce_light_volumes(
     owner: u8,
     markers: &CeObjectMarkers,
 ) -> Vec<CeLightVolume> {
-    let Some(block) = object_block(object, "widgets") else {
-        return Vec::new();
-    };
-    let group = u32::from_be_bytes(*b"mgs2");
-    elements(block, "widgets")
-        .iter()
-        .filter_map(|widget| widget.read_tag_ref_with_group("reference"))
-        .filter(|(kind, path)| *kind == group && !path.is_empty())
-        .filter_map(|(_, path)| read_light_volume(reader, &path, owner, markers))
+    super::ce_widget_paths(object, b"mgs2")
+        .into_iter()
+        .filter_map(|path| read_light_volume(reader, &path, owner, markers))
         .collect()
 }
 

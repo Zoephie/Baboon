@@ -309,6 +309,23 @@ impl Baboon {
             .unwrap_or_default()
     }
 
+    /// The preview a worker's reply for `key` under `stamp` is for, and
+    /// whether the reply is stale (its kit's generation moved on); none once
+    /// the kit or the preview is gone. Every reply handler starts here.
+    pub(in crate::app) fn model_preview_reply(
+        &mut self,
+        stamp: KitStamp,
+        key: &str,
+    ) -> Option<(&mut ModelPreviewState, bool)> {
+        let kit_index = self.model.resolve_kit(stamp.kit)?;
+        let stale = self.model.resolve_stamp(stamp).is_none();
+        let state = self.views[self.model.kits[kit_index].id]
+            .caches
+            .model_previews
+            .get_mut(key)?;
+        Some((state, stale))
+    }
+
     /// Merge a worker's overlay geometry into the preview it was built for.
     pub(in crate::app) fn handle_model_overlays_built(
         &mut self,
@@ -318,15 +335,7 @@ impl Baboon {
         notes: Vec<String>,
         merged: Option<MergedOverlays>,
     ) -> bool {
-        let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
-        };
-        let stale = self.model.resolve_stamp(stamp).is_none();
-        let Some(state) = self.views[self.model.kits[kit_index].id]
-            .caches
-            .model_previews
-            .get_mut(key)
-        else {
+        let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
             return true;
         };
         // The in-flight marker is cleared before the staleness check, so a
@@ -647,15 +656,7 @@ impl Baboon {
         request_id: u64,
         result: Result<ModelPreviewData, String>,
     ) -> bool {
-        let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
-        };
-        let stale = self.model.resolve_stamp(stamp).is_none();
-        let Some(state) = self.views[self.model.kits[kit_index].id]
-            .caches
-            .model_previews
-            .get_mut(key)
-        else {
+        let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
             return true;
         };
         if state.preview_load_id != Some(request_id) {
@@ -796,15 +797,7 @@ impl Baboon {
         geometry_id: u64,
         listed: Option<super::super::weapons::ListedWeapons>,
     ) -> bool {
-        let Some(kit_index) = self.model.resolve_kit(stamp.kit) else {
-            return true;
-        };
-        let stale = self.model.resolve_stamp(stamp).is_none();
-        let Some(state) = self.views[self.model.kits[kit_index].id]
-            .caches
-            .model_previews
-            .get_mut(key)
-        else {
+        let Some((state, stale)) = self.model_preview_reply(stamp, key) else {
             return true;
         };
         // Answered before the staleness check, so the picker can ask again.

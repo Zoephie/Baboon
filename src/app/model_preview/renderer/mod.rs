@@ -1,5 +1,5 @@
-//! Depth-tested Glow rendering, markers, and preview geometry conversion.
-//! It owns model-preview data preparation and rendering; tag mutation and general editor presentation belong elsewhere.
+//! Depth-tested Glow rendering of loaded preview data: the GL slots, the
+//! shared program, snapshots and the hand-off to each game's drawing.
 
 use super::ModelGpuFrame;
 use super::gl::scope::PostScope;
@@ -64,6 +64,10 @@ pub(super) fn model_gl_notes(geometry_id: u64) -> Option<(Vec<String>, String)> 
 }
 
 /// The errors GL has raised since it was last asked, as hex codes.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 unsafe fn drain_gl_errors(gl: &glow::Context) -> Vec<String> {
     let mut errors = Vec::new();
     // A lost context can return an error forever.
@@ -217,6 +221,10 @@ impl ModelGlRenderer {
     /// Draw `frame`: its slot, the game's preparation, the scene target, the
     /// shared program and grid, the game's shading, the wireframe, what the
     /// game draws over it, and the scene put back.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn paint(&mut self, gl: &glow::Context, frame: &ModelGpuFrame) {
         self.games.of(frame).begin(frame);
         unsafe {

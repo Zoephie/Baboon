@@ -28,6 +28,10 @@ thread_local! {
 /// A full-screen program for `fragment`, or none if it fails to compile or
 /// link. A failure is logged once and remembered, so callers that ask again
 /// each frame neither rebuild nor log it again.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn screen_program(
     gl: &glow::Context,
     fragment: &str,

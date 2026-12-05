@@ -30,7 +30,9 @@ fn an_overlay_that_will_not_load_says_why() {
         return;
     }
     // The model alone, so its collision model has nothing to find.
-    let root = std::env::temp_dir().join(format!("baboon-lone-model-{}", std::process::id()));
+    // Removed on drop too, so a failed assertion leaves nothing behind.
+    let guard = crate::core::test_kits::guarded_temp_dir("lone-model");
+    let root = guard.to_path_buf();
     std::fs::create_dir_all(root.join("objects/vehicles/warthog")).unwrap();
     std::fs::copy(tags.join(rel), root.join(rel)).unwrap();
     let model = blam_tags::TagFile::read(root.join(rel)).unwrap();

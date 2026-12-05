@@ -20,6 +20,14 @@ pub(in crate::app::model_preview) struct FrameCx<'a> {
 
 /// A game's drawing: the renderer runs the frame and hands these steps to
 /// the game it is from.
+///
+/// # Safety
+///
+/// The `unsafe fn` steps issue GL calls. A caller must have the GL context
+/// `cx.gl` (or `gl`) names current on this thread, and, for `prepare`,
+/// `shade` and `finish`, the frame's slot `cx.slot` already uploaded in
+/// `cx.core`. An implementer may rely on both and must leave the context's
+/// state as the renderer's next step expects it.
 pub(in crate::app::model_preview) trait GameRender {
     /// First, before the frame finds its slot: what the last frame left
     /// for this model and must not outlive a frame that draws nothing.
@@ -82,6 +90,10 @@ impl GameRenders {
 
     /// Every game lets go of what it kept for `slot`, which just took a new
     /// model (see [`GameRender::slot_released`]).
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn slot_released(&mut self, gl: &glow::Context, slot: usize) {
         let Self {
             plain,
@@ -111,6 +123,10 @@ impl GameRenders {
 
 /// The flare images a game uploads after Halo 3's and Reach's in the slot's,
 /// by the drawing its preview goes to.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(super) unsafe fn game_flare_images(
     gl: &glow::Context,
     frame: &ModelGpuFrame,

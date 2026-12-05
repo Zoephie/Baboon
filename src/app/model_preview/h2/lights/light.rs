@@ -265,6 +265,37 @@ impl H2Light {
         }
         (brightness * 2.0).clamp(0.0, BRIGHTEST)
     }
+
+    /// What `sub_947870` takes from the light at `value`: its diffuse and
+    /// specular colors scaled by its brightness, and its size. None while
+    /// the light is out.
+    fn shine(&self, value: f32, time: f32) -> Option<Shine> {
+        let diffuse = self.diffuse_at(value, time)?;
+        let specular =
+            rgb_colors_interpolate(self.interpolation, self.specular[0], self.specular[1], value);
+        let brightness = self.shining(value, time);
+        let size = (1.0 - value) * self.size[0] + value * self.size[1];
+        Some(Shine {
+            color: diffuse.map(|channel| (channel * brightness).min(BRIGHTEST)),
+            specular: specular.map(|channel| (channel * brightness).min(BRIGHTEST)),
+            size,
+        })
+    }
+
+    /// Whether a light of this, made by `effect` if an effect made it,
+    /// changes with nothing but time.
+    fn animates(&self, effect: Option<&H2EffectLight>) -> bool {
+        self.color_animation.is_some()
+            || self.brightness_animation.is_some()
+            || effect.is_some_and(H2EffectLight::moves)
+    }
+}
+
+/// [`H2Light::shine`]'s colors and size.
+struct Shine {
+    color: [f32; 3],
+    specular: [f32; 3],
+    size: f32,
 }
 
 impl H2PointLight {
@@ -280,9 +311,7 @@ impl H2PointLight {
 
     /// Whether it changes with nothing but time.
     pub(crate) fn animates(&self) -> bool {
-        self.light.color_animation.is_some()
-            || self.light.brightness_animation.is_some()
-            || self.effect.as_ref().is_some_and(H2EffectLight::moves)
+        self.light.animates(self.effect.as_ref())
     }
 
     /// What `sub_947870` hands the passes this frame, if the light is on.
@@ -303,15 +332,11 @@ impl H2PointLight {
             onset,
         )?;
         let light = &self.light;
-        let diffuse = light.diffuse_at(value, time)?;
-        let specular = rgb_colors_interpolate(
-            light.interpolation,
-            light.specular[0],
-            light.specular[1],
-            value,
-        );
-        let brightness = light.shining(value, time);
-        let size = (1.0 - value) * light.size[0] + value * light.size[1];
+        let Shine {
+            color,
+            specular,
+            size,
+        } = light.shine(value, time)?;
         let radius = (light.radius * size).max(light.specular_radius * size);
         if radius <= UNSET {
             return None;
@@ -319,8 +344,8 @@ impl H2PointLight {
         let (position, _) = posed_on(self.node, self.position, [1.0, 0.0, 0.0], bones);
         Some(Dx9Light {
             position,
-            color: diffuse.map(|channel| (channel * brightness).min(BRIGHTEST)),
-            specular: specular.map(|channel| (channel * brightness).min(BRIGHTEST)),
+            color,
+            specular,
             radius,
         })
     }
@@ -375,9 +400,7 @@ impl H2GelLight {
     }
 
     pub(crate) fn animates(&self) -> bool {
-        self.light.brightness_animation.is_some()
-            || self.light.color_animation.is_some()
-            || self.effect.as_ref().is_some_and(H2EffectLight::moves)
+        self.light.animates(self.effect.as_ref())
     }
 
     pub(crate) fn gel(&self) -> Option<&Arc<Image>> {
@@ -400,21 +423,14 @@ impl H2GelLight {
             time,
             onset,
         )?;
-        let light = &self.light;
-        let diffuse = light.diffuse_at(value, time)?;
-        let size = (1.0 - value) * light.size[0] + value * light.size[1];
-        let brightness = light.shining(value, time);
+        let Shine {
+            color,
+            specular,
+            size,
+        } = self.light.shine(value, time)?;
         let (position, forward) = posed_on(self.node, self.position, self.forward, bones);
         let (_, up) = posed_on(self.node, self.position, self.up, bones);
         let rows = self.frustum.rows(position, forward, up, size)?;
-        let color = diffuse.map(|channel| (channel * brightness).min(BRIGHTEST));
-        let specular = rgb_colors_interpolate(
-            light.interpolation,
-            light.specular[0],
-            light.specular[1],
-            value,
-        );
-        let specular = specular.map(|channel| (channel * brightness).min(BRIGHTEST));
         Some((
             Dx9Light {
                 position: rows.apex,

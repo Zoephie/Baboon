@@ -77,7 +77,9 @@ pub(super) fn read_model_render(
     if rel_path.trim().is_empty() {
         return Err("This model tag has an empty render model reference.".to_owned());
     }
-    let Some(root) = reader.and_then(|reader| reader.source.loose_root()) else {
+    let Some((reader, root)) =
+        reader.and_then(|reader| Some((reader, reader.source.loose_root()?)))
+    else {
         return Err("Render model preview requires a loaded loose-folder editing kit.".to_owned());
     };
     let extension = names
@@ -103,6 +105,6 @@ pub(super) fn read_model_render(
         location: TagEntryLocation::LooseFile(path),
     };
     let render_tag =
-        read_entry(&reader.unwrap().source, &render_entry).map_err(|error| error.to_string())?;
+        read_entry(&reader.source, &render_entry).map_err(|error| error.to_string())?;
     Ok((render_entry, normalized, render_tag))
 }

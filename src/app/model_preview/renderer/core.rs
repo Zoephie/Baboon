@@ -260,6 +260,10 @@ impl RenderCore {
     /// simulations restarted for a new model; none if no slot can be made.
     /// The slot `frame` draws in, and whether it just took the frame's model
     /// in place of another.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn acquire_frame_slot(
         &mut self,
         gl: &glow::Context,
@@ -292,6 +296,10 @@ impl RenderCore {
     }
 
     /// The shared program's state, camera and pose, then the ground grid.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn begin_drawing(
         &mut self,
         gl: &glow::Context,
@@ -406,6 +414,10 @@ impl RenderCore {
     }
 
     /// Bind the slot's model vertex array again.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn bind_slot_vertices(
         &self,
         gl: &glow::Context,
@@ -431,6 +443,10 @@ impl RenderCore {
     /// The slot's own draw of the visible batches, in the shared program:
     /// what a game's passes do not replace. `replaced` says, by material,
     /// which the calling game's own passes draw instead.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn draw_slot_batches(
         &mut self,
         gl: &glow::Context,
@@ -451,6 +467,10 @@ impl RenderCore {
     }
 
     /// The wireframe over what shaded, in the shared program.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn draw_wireframe(
         &mut self,
         gl: &glow::Context,
@@ -487,6 +507,10 @@ impl RenderCore {
     /// at half strength, so the model shows through, and solid 1px edges.
     /// Only the nearest surface draws, so a hull's far side does not double
     /// up, and the render mode's wireframe leaves them alone.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn draw_overlays(
         &mut self,
         gl: &glow::Context,
@@ -548,6 +572,10 @@ impl RenderCore {
     /// treads, through its motion-blur shell, under Textured. Only its own
     /// nearest surface facing the camera fills, so its far side doesn't
     /// double up.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn draw_material_highlight(
         &mut self,
         gl: &glow::Context,
@@ -613,6 +641,10 @@ impl RenderCore {
 
     /// The frame's end: fill polygons again, `scene` copied to where the
     /// frame belonged, and nothing left bound.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn end_frame(&mut self, gl: &glow::Context, scene: Option<PostScope>) {
         unsafe {
             // Polygon mode is not reset by egui_glow's generic callback-state
@@ -629,6 +661,10 @@ impl RenderCore {
 
     /// A final composite's `view_scale` and `bloom_window`, for `program`.
     /// In a tile the zoom is left out and kept for the whole image.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn set_composite_window(
         &mut self,
         gl: &glow::Context,
@@ -673,6 +709,10 @@ impl RenderCore {
 
     /// With game shaders on, send the whole frame to the scene target. What it
     /// replaces is handed back for `finish_scene`.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn begin_scene(
         &mut self,
         gl: &glow::Context,
@@ -747,6 +787,10 @@ impl RenderCore {
 
     /// Copy the scene target to where the frame belonged, and put everything
     /// back.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn finish_scene(&self, gl: &glow::Context, state: &PostScope) {
         let Some(scene) = &self.scene else {
             return;
@@ -789,6 +833,10 @@ impl RenderCore {
     /// and logs "unit 0 GLD_TEXTURE_INDEX_2D is unloadable" for any batch
     /// without a base map. That includes every batch while the textures are
     /// still loading.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn bind_material(
         &self,
         gl: &glow::Context,
@@ -843,6 +891,9 @@ impl RenderCore {
         }
     }
 
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(super) unsafe fn draw_batches(
         &self,
         gl: &glow::Context,
@@ -950,6 +1001,10 @@ const HIGHLIGHT_FILL_OPACITY: f32 = 0.45;
 
 /// The context's version, renderer and vendor as the driver names them, and
 /// its profile: what decides which of the games' shaders it can run.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 unsafe fn gl_context_description(gl: &glow::Context, version: &glow::Version) -> String {
     let (renderer, vendor, glsl) = unsafe {
         (

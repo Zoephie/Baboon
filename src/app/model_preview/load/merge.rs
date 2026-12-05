@@ -1,9 +1,8 @@
 //! Merging one preview into another: overlays into a model, BSPs into a scenario, and attached objects into their parent.
 
 use super::super::{RenderModelPreview, RenderModelPreviewBatch};
-use super::{
-    MarkerFrame, Overflow, VertexBase, attach_point, attach_vector, expand_preview_bounds_local,
-};
+use super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
+use super::super::common::marker::{MarkerFrame, attach_point, attach_vector};
 
 /// Append every region of `src` into `dst`, offsetting vertex, index, and
 /// material references. Regions with a name `dst` already lists are merged
@@ -129,10 +128,11 @@ pub(in crate::app::model_preview) fn merge_attached(
         vertex.binormal = attach_vector(&parent, &child, vertex.binormal);
         vertex.node_indices = bound;
         vertex.node_weights = [1.0, 0.0, 0.0, 0.0];
-        for axis in 0..3 {
-            preview.bounds_min[axis] = preview.bounds_min[axis].min(vertex.position[axis]);
-            preview.bounds_max[axis] = preview.bounds_max[axis].max(vertex.position[axis]);
-        }
+        expand_preview_bounds_local(
+            &mut preview.bounds_min,
+            &mut preview.bounds_max,
+            vertex.position,
+        );
     }
     preview.vertices.append(&mut other.vertices);
     preview

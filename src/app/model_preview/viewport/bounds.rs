@@ -28,11 +28,7 @@ impl BoundingSphere {
         let Some(root) = root else {
             return self;
         };
-        let [x, y, z] = self.center;
-        let center = std::array::from_fn(|row| {
-            let m = root.m[row];
-            m[0] * x + m[1] * y + m[2] * z + m[3]
-        });
+        let center = crate::app::model_preview::common::math::transform_point(&root.m, self.center);
         Self { center, ..self }
     }
 }

@@ -9,11 +9,12 @@ use blam_tags::{TagFile, TagFunction, TagStruct};
 
 use super::super::common::fields::{elements, function_slot_of, has_flag};
 use super::super::common::image::Image;
-use super::super::common::named_function::tag_function_at;
+use super::super::common::named_function::function_of;
 use super::super::common::view::posed_on;
 use super::super::effects::marker_name;
 use super::super::effects::{for_each_attached_part, part_markers};
 use super::super::functions::FunctionValues;
+use super::super::common::lazy::Tried;
 use super::super::materials::{decode_image, read_glow};
 use super::super::{RenderModelPreviewMarker, TagReader};
 use super::effect_part::H2EffectPart;
@@ -99,8 +100,43 @@ fn first_volume_flag(volumes: &[TagStruct<'_>], wanted: &str) -> bool {
         .is_some_and(|volume| has_flag(*volume, "flags", wanted))
 }
 
-fn function_of(holder: TagStruct<'_>, name: &str) -> Option<TagFunction> {
-    tag_function_at(&holder.descend(name)?, "function")
+/// What a `light_volume` tag gives each volume placed from it.
+struct VolumeTag {
+    volumes: Arc<Vec<H2Volume>>,
+    falloff: [f32; 2],
+    /// The first volume's `scaled by marker`.
+    scaled_by_marker: bool,
+    /// The first volume's `not scaled by event duration`.
+    not_scaled_by_duration: bool,
+}
+
+/// The `light_volume` at `path`, its volumes read with the globals' glow
+/// (read once, on the first tag that loads, into `glow`).
+fn read_volume_tag(
+    reader: &TagReader,
+    path: &str,
+    glow: &mut Tried<Arc<Image>>,
+) -> Option<VolumeTag> {
+    let tag = reader.load(path, "light_volume", *b"MGS2").ok()?;
+    let glow = glow.get_or_try(|| read_glow(reader)).map(|glow| &*glow);
+    let root = tag.root();
+    let real = |name: &str| root.read_real(name).unwrap_or(0.0);
+    let volumes = elements(root, "volumes");
+    let scaled_by_marker = first_volume_flag(&volumes, "scaled by marker");
+    let not_scaled_by_duration = first_volume_flag(&volumes, "not scaled by event duration");
+    let volumes: Vec<H2Volume> = volumes
+        .iter()
+        .filter_map(|volume| read_volume(reader, *volume, glow))
+        .collect();
+    Some(VolumeTag {
+        volumes: Arc::new(volumes),
+        falloff: [
+            real("falloff distance from camera"),
+            real("cutoff distance from camera"),
+        ],
+        scaled_by_marker,
+        not_scaled_by_duration,
+    })
 }
 
 fn read_volume(
@@ -203,7 +239,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
 ) -> Vec<H2LightVolume> {
     let (volume_group, light_group) = (u32::from_be_bytes(*b"MGS2"), u32::from_be_bytes(*b"ligh"));
     let mut found = Vec::new();
-    let mut glow = None;
+    let mut glow = Tried::Untried;
     for (kind, path, attachment) in attachment_refs(object) {
         let (path, attached) = if kind == volume_group {
             (path, true)
@@ -222,20 +258,15 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
         } else {
             continue;
         };
-        let Ok(tag) = reader.load(&path, "light_volume", *b"MGS2") else {
+        let Some(VolumeTag {
+            volumes,
+            falloff,
+            scaled_by_marker,
+            not_scaled_by_duration,
+        }) = read_volume_tag(reader, &path, &mut glow)
+        else {
             continue;
         };
-        let glow = glow.get_or_insert_with(|| read_glow(reader));
-        let root = tag.root();
-        let real = |name: &str| root.read_real(name).unwrap_or(0.0);
-        let volumes = elements(root, "volumes");
-        let scaled_by_marker = first_volume_flag(&volumes, "scaled by marker");
-        let not_scaled_by_duration = first_volume_flag(&volumes, "not scaled by event duration");
-        let volumes: Vec<H2Volume> = volumes
-            .iter()
-            .filter_map(|volume| read_volume(reader, *volume, glow.as_ref()))
-            .collect();
-        let volumes = Arc::new(volumes);
         let name = marker_name(attachment, "marker");
         // `sub_86F0D0`: none, or one of the four. A light's own volume is white.
         let change_color = function_slot_of(attachment, "change color").filter(|_| attached);
@@ -248,10 +279,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
                 node,
                 position: place.position,
                 forward: place.axes[0],
-                falloff: [
-                    real("falloff distance from camera"),
-                    real("cutoff distance from camera"),
-                ],
+                falloff,
                 scale_by: attachment
                     .read_string_id("primary scale")
                     .unwrap_or_default(),
@@ -289,22 +317,18 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
         } else {
             return;
         };
-        let Ok(tag) = reader.load(&path, "light_volume", *b"MGS2") else {
+        let Some(VolumeTag {
+            volumes,
+            falloff,
+            not_scaled_by_duration,
+            ..
+        }) = read_volume_tag(reader, &path, &mut glow)
+        else {
             return;
         };
-        let glow = glow.get_or_insert_with(|| read_glow(reader));
-        let root = tag.root();
-        let real = |name: &str| root.read_real(name).unwrap_or(0.0);
-        let volumes = elements(root, "volumes");
         // A light's own volume fades with the light, whatever its first
         // volume says: `sub_6BEDF0` takes the light's age and scale.
-        let not_scaled_by_duration =
-            !own_light && first_volume_flag(&volumes, "not scaled by event duration");
-        let volumes: Vec<H2Volume> = volumes
-            .iter()
-            .filter_map(|volume| read_volume(reader, *volume, glow.as_ref()))
-            .collect();
-        let volumes = Arc::new(volumes);
+        let not_scaled_by_duration = !own_light && not_scaled_by_duration;
         let placed = part_markers(markers, &part.marker, part.effect.once);
         for marker in placed.into_iter().take(if own_light { 1 } else { usize::MAX }) {
             let (place, node) = frame(&marker);
@@ -315,10 +339,7 @@ pub(in crate::app::model_preview) fn read_h2_light_volumes(
                 node,
                 position: place.position,
                 forward: place.axes[0],
-                falloff: [
-                    real("falloff distance from camera"),
-                    real("cutoff distance from camera"),
-                ],
+                falloff,
                 scale_by: part.effect.scale_by.clone(),
                 marker_scale: 1.0,
                 change_color: None,

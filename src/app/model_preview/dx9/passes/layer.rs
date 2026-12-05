@@ -84,3 +84,15 @@ impl Dx9Layer {
         Self::ShadowApply,
     ];
 }
+
+// `ALL` lists every layer once, in declaration order, so `layer as usize`
+// indexes it and the arrays sized by `DX9_LAYER_COUNT`: a layer added to the
+// enum but not to `ALL` (or out of order) fails to compile.
+const _: () = {
+    let mut at = 0;
+    while at < DX9_LAYER_COUNT {
+        assert!(Dx9Layer::ALL[at] as usize == at);
+        at += 1;
+    }
+    assert!(Dx9Layer::ShadowApply as usize + 1 == DX9_LAYER_COUNT);
+};

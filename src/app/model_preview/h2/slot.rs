@@ -107,6 +107,10 @@ impl GameSlot for H2Slot {
 
 impl H2Slot {
     /// The maps of what `frame`'s geometry draws, uploaded once per geometry.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn sync_textures(
         &mut self,
         gl: &glow::Context,
@@ -123,6 +127,10 @@ impl H2Slot {
     }
 
     /// The gel lights' maps, uploaded once per geometry.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn gels(
         &mut self,
         gl: &glow::Context,

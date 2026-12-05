@@ -8,7 +8,7 @@ use super::super::{
     object_reference, tag_path,
 };
 use super::errors::append_model_errors;
-use super::{Overflow, VertexBase, expand_preview_bounds_local};
+use super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 use blam_tags::render_model::{Marker, Node, RenderMesh};
 

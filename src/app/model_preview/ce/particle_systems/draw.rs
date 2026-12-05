@@ -276,8 +276,8 @@ impl Shown<'_> {
         let axis = unit_or_unchanged(self.axis);
         let angle = dot(toward, axis).clamp(-1.0, 1.0).acos();
         let off = angle - std::f32::consts::FRAC_PI_2;
-        let end_on = (off * off * 0.405_284_7).clamp(0.0, 1.0);
-        let turns = self.rotation * 0.159_154_94;
+        let end_on = (off * off * (4.0 / (std::f32::consts::PI * std::f32::consts::PI))).clamp(0.0, 1.0);
+        let turns = self.rotation * (std::f32::consts::FRAC_1_PI * 0.5);
         // `fmod` keeps the sign, and `build_sprite` draws no sprite below 0.
         if end_on > 0.05 {
             let (sprite, rotation, mirror) = if sideways {

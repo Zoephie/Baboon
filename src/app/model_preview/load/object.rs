@@ -40,8 +40,6 @@ pub(super) fn load_object(
     let weapons_family = reader.rules().unit_weapons;
     if weapons_family {
         object.attach_unit_weapons(&mut data, &mut notes, settings);
-    }
-    if weapons_family {
         let preview = std::sync::Arc::make_mut(&mut data.preview);
         let variants = &mut data.variants;
         let attach = |preview: &mut RenderModelPreview| {

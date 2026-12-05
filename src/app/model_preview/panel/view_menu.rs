@@ -369,30 +369,36 @@ fn draw_detail_levels(
     }
 }
 
+/// The zoom slider and its typed value, side by side in the caller's row,
+/// from `least` (the preview's own floor) up to [`MAX_PREVIEW_SCALE`].
+pub(super) fn draw_zoom_controls(ui: &mut Ui, least: f32, scale: &mut f32) {
+    let background = ui.visuals().window_fill;
+    crate::app::ui_kit::plain_railed_slider(
+        ui,
+        egui::Slider::new(scale, least..=MAX_PREVIEW_SCALE)
+            .logarithmic(true)
+            .show_value(false)
+            .clamping(egui::SliderClamping::Always),
+        true,
+        background,
+    );
+    let drag_speed = (*scale * 0.05) as f64;
+    ui.add(
+        egui::DragValue::new(scale)
+            .range(least..=MAX_PREVIEW_SCALE)
+            .speed(drag_speed)
+            .max_decimals(5)
+            .suffix("×"),
+    );
+}
+
 /// The View menu's camera settings: zoom, projection and a reset.
 fn draw_camera_settings(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelPreviewState) {
     let least = min_preview_scale(&data.preview);
     ui.label(RichText::new("Camera").color(subtle_dark()).small());
     ui.horizontal(|ui| {
         ui.label("Zoom");
-        let background = ui.visuals().window_fill;
-        crate::app::ui_kit::plain_railed_slider(
-            ui,
-            egui::Slider::new(&mut state.scale, least..=MAX_PREVIEW_SCALE)
-                .logarithmic(true)
-                .show_value(false)
-                .clamping(egui::SliderClamping::Always),
-            true,
-            background,
-        );
-        let drag_speed = (state.scale * 0.05) as f64;
-        ui.add(
-            egui::DragValue::new(&mut state.scale)
-                .range(least..=MAX_PREVIEW_SCALE)
-                .speed(drag_speed)
-                .max_decimals(5)
-                .suffix("×"),
-        );
+        draw_zoom_controls(ui, least, &mut state.scale);
     });
     ui.baboon_checkbox(&mut state.perspective, "Perspective Projection")
         .on_hover_text(
@@ -401,10 +407,7 @@ fn draw_camera_settings(ui: &mut Ui, data: &ModelPreviewData, state: &mut ModelP
              identical, so toggling never jumps.",
         );
     if ui.button("Reset View").clicked() {
-        state.yaw = -0.45;
-        state.pitch = 0.25;
-        state.focus = [0.0; 3];
-        state.scale = 1.0;
+        state.reset_view();
     }
 }
 

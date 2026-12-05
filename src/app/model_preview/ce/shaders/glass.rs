@@ -47,10 +47,7 @@ pub(super) fn glass_passes(
     let two_sided = has("two-sided");
     let path = |name: &str| root.read_tag_ref_path(name).filter(|path| !path.is_empty());
     let mut map = |name: &str, kind| path(name).and_then(|path| bitmap(&path, kind));
-    let rgb = |name: &str| {
-        let color = root.read_rgb(name);
-        [color.red, color.green, color.blue]
-    };
+    let rgb = |name: &str| crate::app::model_preview::common::fields::rgb(root, name);
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let scale = |name: &str| nonzero(root.read_real(name), 1.0);
     let mut passes = Vec::new();

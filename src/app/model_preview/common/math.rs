@@ -218,6 +218,15 @@ pub(in crate::app::model_preview) fn transform_point(rows: &[[f32; 4]], point: [
     })
 }
 
+/// `vector` turned by the first three columns of `rows`, without their
+/// translation: [`transform_point`] for a direction.
+pub(in crate::app::model_preview) fn rotate_by_rows(rows: &[[f32; 4]], vector: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|axis| {
+        let row = rows[axis];
+        row[0] * vector[0] + row[1] * vector[1] + row[2] * vector[2]
+    })
+}
+
 /// `vector` in the basis `axes`: `axes[0]·x + axes[1]·y + axes[2]·z`, summed
 /// left to right.
 pub(in crate::app::model_preview) fn basis_apply(axes: &[[f32; 3]; 3], [x, y, z]: [f32; 3]) -> [f32; 3] {
@@ -340,5 +349,17 @@ mod tests {
             bits(unit_or_unchanged(skew)),
             bits(unit_by_reciprocal(skew))
         );
+    }
+
+    #[test]
+    fn a_square_vector_comes_from_the_two_largest_parts() {
+        assert_eq!(perpendicular([0.0, 0.0, -1.0]), [0.0, -1.0, -0.0]);
+        assert_eq!(perpendicular([1.0, 0.0, 0.0]), [-0.0, 0.0, 1.0]);
+        assert_eq!(perpendicular([0.6, 0.8, 0.0]), [0.8, -0.6, 0.0]);
+        for a in [[0.3, -0.5, 0.8], [-0.9, 0.1, 0.2], [0.0, 1.0, 0.0]] {
+            let b = perpendicular(a);
+            assert!(dot(a, b).abs() < 1e-6);
+            assert!(dot(b, b) > 0.0);
+        }
     }
 }

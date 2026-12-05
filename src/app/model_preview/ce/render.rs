@@ -164,48 +164,36 @@ impl Dx9Game for CeGame {
         let view: &ViewFrame = view;
         let camera = &frame.camera;
         let ce = self.slots.of(slot, uploads);
-        unsafe {
-            for (index, light) in frame.preview.ce.lights.iter().enumerate() {
-                let state = frame.ce.objects.get(usize::from(light.object));
-                let outputs = state.map_or([0.0; 4], |state| state.outputs);
-                let colors = state.map_or([[1.0; 3]; 4], |state| state.change_colors);
-                let Some(patch) = light.occlusion_patch(&outputs, &colors, bones, view) else {
-                    continue;
-                };
-                let Some(occlusion) = light.flare_seen(|| {
-                    sprite_occlusion(gl, flares, camera, view, &patch)
-                }) else {
-                    continue;
-                };
-                let sprites = light.sprites(&outputs, &colors, bones, view, frame.time, occlusion);
-                let Some(textures) = ce.textures.light_flares.get(index) else {
-                    continue;
-                };
-                draw_flare_sprites(gl, flares, camera, view, &sprites, textures);
-            }
-            for (effect, def, light) in &ce.frame_lights {
-                let state = frame.ce.objects.get(usize::from(light.object));
-                let outputs = state.map_or([0.0; 4], |state| state.outputs);
-                let colors = state.map_or([[1.0; 3]; 4], |state| state.change_colors);
-                let Some(patch) = light.occlusion_patch(&outputs, &colors, bones, view) else {
-                    continue;
-                };
-                let Some(occlusion) = light.flare_seen(|| {
-                    sprite_occlusion(gl, flares, camera, view, &patch)
-                }) else {
-                    continue;
-                };
-                let sprites = light.sprites(&outputs, &colors, bones, view, frame.time, occlusion);
-                let Some(textures) = ce
-                    .textures
-                    .effect_flares
-                    .get(effect)
-                    .and_then(|lights| lights.get(*def))
-                else {
-                    continue;
-                };
-                draw_flare_sprites(gl, flares, camera, view, &sprites, textures);
-            }
+        // One light's flare: its occlusion asked for first, then drawn with
+        // `textures` where it has them.
+        let flare = |light: &super::lights::CeLight,
+                     textures: Option<&[Option<glow::NativeTexture>]>| {
+            let (outputs, colors) = frame.ce.state_of(light.object);
+            let Some(patch) = light.occlusion_patch(&outputs, &colors, bones, view) else {
+                return;
+            };
+            let Some(occlusion) = light.flare_seen(|| unsafe {
+                sprite_occlusion(gl, flares, camera, view, &patch)
+            }) else {
+                return;
+            };
+            let sprites = light.sprites(&outputs, &colors, bones, view, frame.time, occlusion);
+            let Some(textures) = textures else {
+                return;
+            };
+            unsafe { draw_flare_sprites(gl, flares, camera, view, &sprites, textures) };
+        };
+        for (index, light) in frame.preview.ce.lights.iter().enumerate() {
+            flare(light, ce.textures.light_flares.get(index).map(Vec::as_slice));
+        }
+        for (effect, def, light) in &ce.frame_lights {
+            let textures = ce
+                .textures
+                .effect_flares
+                .get(effect)
+                .and_then(|lights| lights.get(*def))
+                .map(Vec::as_slice);
+            flare(light, textures);
         }
     }
 

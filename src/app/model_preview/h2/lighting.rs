@@ -15,6 +15,10 @@ use super::prt::H2Binds;
 
 /// Draw the object's sphere lights over `order`, each over its diffuse and
 /// specular layers.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn draw_h2_point_lights(
     core: &mut RenderCore,
     gl: &glow::Context,
@@ -54,6 +58,10 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_point_lights(
 
 /// Draw the object's gel lights over `order`, with their `gels` maps, by
 /// `h2.gel_lights`: a specular one masks first, and the mask is cleared after.
+///
+/// # Safety
+///
+/// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
 pub(in crate::app::model_preview) unsafe fn draw_h2_gel_lights(
     core: &mut RenderCore,
     gl: &glow::Context,

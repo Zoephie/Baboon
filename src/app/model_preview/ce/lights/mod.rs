@@ -8,12 +8,10 @@ use super::super::common::fields::{
 use super::super::common::flares::{FlareSprite, OcclusionOffset};
 use super::super::common::image::Image;
 use super::super::common::view::{ViewFrame, posed_on};
-use super::super::materials::decode_image;
 use super::shaders::periodic_evaluate;
 use crate::app::model_preview::ce::transition::transition_evaluate;
 use crate::app::model_preview::common::fields::argb;
 use crate::app::model_preview::common::math::{UNSET, cross, dot, lerp};
-use crate::core::h2_pixel_shader::SamplerKind;
 
 mod light;
 pub(in crate::app::model_preview) use light::*;

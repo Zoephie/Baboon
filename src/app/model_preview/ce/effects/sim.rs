@@ -746,7 +746,7 @@ fn spawn_effect(def: &Arc<CeEffectDef>, particle: &CeParticle, scale: f32) -> Op
         spawn: Some(CeSpawn {
             scales: [scale, 0.0],
             color: [1.0; 3],
-            velocity: particle.velocity.map(|axis| axis * 0.033_333_335),
+            velocity: particle.velocity.map(|axis| axis * crate::app::model_preview::ce::ticks::STEP),
         }),
         event: None,
         primary: None,

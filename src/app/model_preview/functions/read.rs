@@ -1,6 +1,8 @@
 //! Reading an object's functions: their flags, clocks, switches and inputs.
 
-use super::{elements, has_flag, high16_over_65535, lcg_step, object_block, tag_function_at};
+use super::super::common::fields::{elements, has_flag, object_block};
+use super::super::common::named_function::tag_function_at;
+use super::super::common::random::{high16_over_65535, lcg_step};
 use blam_tags::{TagFile, TagFunction, TagStruct};
 use std::collections::HashMap;
 use std::sync::Arc;

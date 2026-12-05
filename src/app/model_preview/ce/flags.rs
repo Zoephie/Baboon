@@ -378,8 +378,7 @@ impl RunningFlag {
                         let neighbour = self.points[nx as usize * height + ny as usize].place;
                         let mut away: [f32; 3] =
                             std::array::from_fn(|axis| place[axis] - neighbour[axis]);
-                        let distance =
-                            (away[0] * away[0] + away[1] * away[1] + away[2] * away[2]).sqrt();
+                        let distance = super::super::common::math::length(away);
                         if distance.abs() >= 0.0001 {
                             away = away.map(|axis| axis / distance);
                         }
@@ -441,7 +440,7 @@ impl CeFlagField {
                     let mut running = RunningFlag {
                         points: vec![FlagPoint::default(); flag.width * flag.height],
                         first_attachment: [0.0; 3],
-                        random: CeRandom(at as u32 * 977 + 1),
+                        random: CeRandom::for_slot(at),
                     };
                     running.update(flag, &attached_of(flag), ground, SETTLE);
                     running

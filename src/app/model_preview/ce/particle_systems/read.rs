@@ -8,7 +8,8 @@ use super::{
     CeSpriteSheet, FramebufferBlend, PointPhysics, elements, function_slot_of, has_flag,
     has_flag_after, read_secondary_map, read_sprite_sheet,
 };
-use blam_tags::{TagFieldData, TagFile, TagStruct};
+use blam_tags::{TagFile, TagStruct};
+use crate::app::model_preview::common::fields::{argb_alpha_first as argb_of, bounds as bounds_of};
 use std::sync::Arc;
 
 /// A particle type's `flags`, by name. Each kind of state's
@@ -144,21 +145,6 @@ impl super::super::functions::ReadsOutputs for CeParticleSystemAt {
     }
 }
 
-fn bounds_of(holder: TagStruct<'_>, name: &str) -> [f32; 2] {
-    match holder.field(name).and_then(|field| field.value()) {
-        Some(
-            TagFieldData::RealBounds(bounds)
-            | TagFieldData::AngleBounds(bounds)
-            | TagFieldData::FractionBounds(bounds),
-        ) => [bounds.lower, bounds.upper],
-        _ => [0.0; 2],
-    }
-}
-
-fn argb_of(holder: TagStruct<'_>, name: &str) -> [f32; 4] {
-    let [red, green, blue, alpha] = crate::app::model_preview::common::fields::argb(holder, name);
-    [alpha, red, green, blue]
-}
 
 fn constants_of(holder: TagStruct<'_>) -> [f32; 3] {
     let found = elements(holder, "physics constants");

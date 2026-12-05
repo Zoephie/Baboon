@@ -9,7 +9,7 @@ use super::super::super::ui_kit::style::{ICON_BUTTON_SIZE, subtle_dark, text_dar
 use super::rows::{CardRows, name_cell, name_column_width};
 use super::super::{
     BlockConfirm, FieldEditContext, ModelPreviewData, ModelPreviewState, ModelRegionSelection,
-    ModelVariantPreview, combo_scroll_next_index, default_permutation, detect_active_variant,
+    ActiveVariant, ModelVariantPreview, combo_scroll_next_index, default_permutation, detect_active_variant,
     dropdown_wheel_delta, is_model_physics_overlay_region, normalized_new_variant_name,
     picker_button, picker_popup_width, picker_results, picker_search_field,
     reset_model_preview_selection, selected_variant_regions,
@@ -294,7 +294,7 @@ pub(in crate::app::model_preview) fn draw_variant_selector(
     // the shown variant.
     // Not from a still page: its variants are the old model's.
     let active_variant = detect_active_variant(data, state);
-    if let Some(choice) = active_variant
+    if let Some(choice) = active_variant.choice()
         && ui.is_enabled()
     {
         state.selected_variant = choice;
@@ -314,7 +314,7 @@ fn draw_variant_stepper(
     ui: &mut Ui,
     data: &ModelPreviewData,
     state: &mut ModelPreviewState,
-    mut active_variant: Option<Option<usize>>,
+    mut active_variant: ActiveVariant,
 ) {
     {
         if icon_button(
@@ -328,16 +328,16 @@ fn draw_variant_stepper(
         {
             let previous = state.selected_variant.expect("previous variant is enabled") - 1;
             reset_model_preview_selection(state, data, Some(previous));
-            active_variant = Some(Some(previous));
+            active_variant = ActiveVariant::Variant(previous);
         }
         let selected = match active_variant {
-            Some(None) => "<None>".to_owned(),
-            Some(Some(idx)) => data
+            ActiveVariant::Base => "<None>".to_owned(),
+            ActiveVariant::Variant(idx) => data
                 .variants
                 .get(idx)
                 .map(|variant| format!("{idx}. {}", variant.name))
                 .unwrap_or_else(|| "<None>".to_owned()),
-            None => "(custom)".to_owned(),
+            ActiveVariant::Custom => "(custom)".to_owned(),
         };
         let arrow = ICON_BUTTON_SIZE.x + ui.spacing().item_spacing.x;
         let width = (ui.available_width() - arrow).max(100.0);

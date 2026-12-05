@@ -12,6 +12,9 @@ pub(in crate::app::model_preview) struct PostScope {
 }
 
 impl PostScope {
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn capture(gl: &glow::Context) -> Self {
         unsafe {
             let (mut viewport, mut scissor) = ([0; 4], [0; 4]);
@@ -31,6 +34,9 @@ impl PostScope {
         [self.viewport[2].max(1), self.viewport[3].max(1)]
     }
 
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
     pub(in crate::app::model_preview) unsafe fn restore(&self, gl: &glow::Context) {
         unsafe {
             gl.bind_framebuffer(glow::FRAMEBUFFER, self.framebuffer);

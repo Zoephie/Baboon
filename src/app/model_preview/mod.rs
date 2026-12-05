@@ -1,5 +1,6 @@
-//! Model loading, variant selection, and depth-tested preview presentation.
-//! It owns model-preview data preparation and rendering; tag mutation and general editor presentation belong elsewhere.
+//! The model preview: loading a tag's geometry and features, choosing its
+//! variant, and drawing it in a depth-tested viewport. Tag mutation and
+//! general editor presentation belong elsewhere.
 
 use super::{
     GameId, TagEntry, TagEntryLocation, TagNameIndex, TagSource, file_entry_key, read_entry,
@@ -130,7 +131,7 @@ use renderer::{
     model_gl_notes, paint_model_gl, preview_background,
 };
 use selection::{
-    compute_variant_selection, default_permutation, default_variant_index, detect_active_variant,
+    ActiveVariant, compute_variant_selection, default_permutation, default_variant_index, detect_active_variant,
     is_model_physics_overlay_region, normalized_new_variant_name, reset_model_preview_selection,
     selected_variant_regions,
 };

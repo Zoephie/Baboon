@@ -1,5 +1,14 @@
 //! The GL toolkit every pipeline draws with: objects that clean up after
 //! themselves when a later step fails.
+//!
+//! # Safety
+//!
+//! Every `unsafe` block in the preview's GL code (this toolkit, the renderer
+//! and each game's drawing) rests on one invariant: the `glow::Context` the
+//! GL names belong to is current on this thread. The paint callback and the
+//! test harness's headless context establish it; each `unsafe fn` here asks
+//! its caller to keep it. A safe `Drop` that deletes GL names (as `Made`'s
+//! does) relies on it too, at drop time, unwinding included.
 
 pub(in crate::app::model_preview) mod blit;
 pub(in crate::app::model_preview) mod buffer;

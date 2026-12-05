@@ -76,6 +76,14 @@ struct H2LightPlace {
     effect: Option<H2EffectLight>,
 }
 
+/// What [`read_h2_flares`] finds on an object.
+#[derive(Default)]
+pub(in crate::app::model_preview) struct H2LightsFound {
+    pub(in crate::app::model_preview) flares: Vec<H2FlareAt>,
+    pub(in crate::app::model_preview) points: Vec<H2PointLight>,
+    pub(in crate::app::model_preview) gels: Vec<H2GelLight>,
+}
+
 /// What a light puts on the object: a sphere's light, a frustum's gel pass,
 /// and the flare `light_submit_lens_flares` submits for it.
 fn place_h2_light(
@@ -83,14 +91,14 @@ fn place_h2_light(
     path: &str,
     owner: u8,
     at: H2LightPlace,
-    found: &mut (Vec<H2FlareAt>, Vec<H2PointLight>, Vec<H2GelLight>),
+    found: &mut H2LightsFound,
 ) {
     let Some((light, lights_model, frustum, flare)) = read_h2_light(reader, path) else {
         return;
     };
     let (place, node) = (at.place, at.node);
     if let Some(frustum) = frustum {
-        found.2.push(H2GelLight {
+        found.gels.push(H2GelLight {
             object: owner,
             node,
             position: place.position,
@@ -104,7 +112,7 @@ fn place_h2_light(
         });
     }
     if lights_model {
-        found.1.push(H2PointLight {
+        found.points.push(H2PointLight {
             object: owner,
             node,
             position: place.position,
@@ -118,7 +126,7 @@ fn place_h2_light(
     let Some(flare) = flare.filter(|flare| !flare.flags.only_first_person) else {
         return;
     };
-    found.0.push(H2FlareAt {
+    found.flares.push(H2FlareAt {
         object: owner,
         node,
         position: place.position,
@@ -145,8 +153,8 @@ pub(in crate::app::model_preview) fn read_h2_flares(
     owner: u8,
     markers: &[RenderModelPreviewMarker],
     frame: impl Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
-) -> (Vec<H2FlareAt>, Vec<H2PointLight>, Vec<H2GelLight>) {
-    let mut found = (Vec::new(), Vec::new(), Vec::new());
+) -> H2LightsFound {
+    let mut found = H2LightsFound::default();
     let lens_group = u32::from_be_bytes(*b"lens");
     let light_group = u32::from_be_bytes(*b"ligh");
     for (group, path, attachment) in attachment_refs(object) {
@@ -184,7 +192,7 @@ pub(in crate::app::model_preview) fn read_h2_flares(
         }
         for marker in named {
             let (place, node) = frame(marker);
-            found.0.push(H2FlareAt {
+            found.flares.push(H2FlareAt {
                 object: owner,
                 node,
                 position: place.position,
@@ -210,7 +218,7 @@ pub(in crate::app::model_preview) fn read_h2_flares(
             for marker in part_markers(markers, &part.marker, part.effect.once) {
                 let (place, node) = frame(&marker);
                 let (place, node) = part.placed(place, node);
-                found.0.push(H2FlareAt {
+                found.flares.push(H2FlareAt {
                     object: owner,
                     node,
                     position: place.position,

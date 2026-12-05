@@ -286,8 +286,8 @@ impl Default for ModelPreviewState {
             background: ModelPreviewBackground::Theme,
             help_requested: false,
             scale: 1.0,
-            yaw: -0.45,
-            pitch: 0.25,
+            yaw: DEFAULT_YAW,
+            pitch: DEFAULT_PITCH,
             focus: [0.0; 3],
             material_editor: None,
             material_editor_closed: None,
@@ -304,7 +304,21 @@ impl Default for ModelPreviewState {
     }
 }
 
+/// The camera's yaw a fresh preview, or a reset view, starts at.
+pub(in crate::app::model_preview) const DEFAULT_YAW: f32 = -0.45;
+/// The camera's pitch a fresh preview, or a reset view, starts at.
+pub(in crate::app::model_preview) const DEFAULT_PITCH: f32 = 0.25;
+
 impl ModelPreviewState {
+    /// The camera back where a fresh preview starts: its default angle,
+    /// focused on the origin, at scale 1.
+    pub(in crate::app::model_preview) fn reset_view(&mut self) {
+        self.yaw = DEFAULT_YAW;
+        self.pitch = DEFAULT_PITCH;
+        self.focus = [0.0; 3];
+        self.scale = 1.0;
+    }
+
     /// Forget the loaded preview and any load in flight, so the next frame
     /// rebuilds from the document as it is now. Dropping the pending load
     /// matters after an edit: its worker is parsing the bytes from before it.
@@ -466,6 +480,62 @@ impl ModelPreviewState {
     }
 }
 
+/// A menu's choices from one list: `ALL` in menu order and each one's
+/// `label`, and, where each also names what the preferences keep it by,
+/// `as_str` and `from_str` (the choice `as_str` names, if any).
+macro_rules! choices {
+    ($ty:ident { $($variant:ident => $label:literal),* $(,)? }) => {
+        impl $ty {
+            pub(in crate::app) const ALL: [Self; [$(stringify!($variant)),*].len()] =
+                [$(Self::$variant),*];
+
+            pub(in crate::app) fn label(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label,)*
+                }
+            }
+        }
+    };
+    ($ty:ident { $($variant:ident => ($label:literal, $name:literal)),* $(,)? }) => {
+        choices!($ty { $($variant => $label),* });
+
+        impl $ty {
+            /// The name the preferences keep it by.
+            pub(in crate::app) fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+
+            pub(in crate::app) fn from_str(name: &str) -> Option<Self> {
+                Self::ALL.into_iter().find(|choice| choice.as_str() == name)
+            }
+        }
+    };
+}
+
+choices!(ModelRenderMode {
+    Solid => "Solid",
+    Wireframe => "Wireframe",
+    SolidWireframe => "Solid + Wireframe",
+    Textured => "Textured",
+    TexturedWireframe => "Textured + Wireframe",
+});
+
+choices!(ModelShading {
+    Wireframe => ("Wireframe", "wireframe"),
+    Solid => ("Solid", "solid"),
+    Textured => ("Textured", "textured"),
+    GameShaders => ("Game Shaders", "game_shaders"),
+});
+
+choices!(ModelPreviewBackground {
+    Theme => ("Theme", "theme"),
+    White => ("White", "white"),
+    Black => ("Black", "black"),
+    GreenScreen => ("Green Screen", "green_screen"),
+});
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum ModelRenderMode {
     Solid,
@@ -476,24 +546,6 @@ pub(in crate::app) enum ModelRenderMode {
 }
 
 impl ModelRenderMode {
-    pub(in crate::app) const ALL: [Self; 5] = [
-        Self::Solid,
-        Self::Wireframe,
-        Self::SolidWireframe,
-        Self::Textured,
-        Self::TexturedWireframe,
-    ];
-
-    pub(in crate::app) fn label(self) -> &'static str {
-        match self {
-            Self::Solid => "Solid",
-            Self::Wireframe => "Wireframe",
-            Self::SolidWireframe => "Solid + Wireframe",
-            Self::Textured => "Textured",
-            Self::TexturedWireframe => "Textured + Wireframe",
-        }
-    }
-
     pub(in crate::app) fn draws_shading(self) -> bool {
         !matches!(self, Self::Wireframe)
     }
@@ -530,34 +582,8 @@ pub(in crate::app) enum ModelShading {
 }
 
 impl ModelShading {
-    pub(in crate::app) const ALL: [Self; 4] =
-        [Self::Wireframe, Self::Solid, Self::Textured, Self::GameShaders];
-
-    pub(in crate::app) fn label(self) -> &'static str {
-        match self {
-            Self::Wireframe => "Wireframe",
-            Self::Solid => "Solid",
-            Self::Textured => "Textured",
-            Self::GameShaders => "Game Shaders",
-        }
-    }
-
     pub(in crate::app) fn uses_textures(self) -> bool {
         matches!(self, Self::Textured | Self::GameShaders)
-    }
-
-    /// The name the preferences keep it by.
-    pub(in crate::app) fn as_str(self) -> &'static str {
-        match self {
-            Self::Wireframe => "wireframe",
-            Self::Solid => "solid",
-            Self::Textured => "textured",
-            Self::GameShaders => "game_shaders",
-        }
-    }
-
-    pub(in crate::app) fn from_str(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|shading| shading.as_str() == name)
     }
 }
 
@@ -572,18 +598,6 @@ pub(in crate::app) enum ModelPreviewBackground {
 }
 
 impl ModelPreviewBackground {
-    pub(in crate::app) const ALL: [Self; 4] =
-        [Self::Theme, Self::White, Self::Black, Self::GreenScreen];
-
-    pub(in crate::app) fn label(self) -> &'static str {
-        match self {
-            Self::Theme => "Theme",
-            Self::White => "White",
-            Self::Black => "Black",
-            Self::GreenScreen => "Green Screen",
-        }
-    }
-
     /// The clear colour, `theme` being the page's own.
     pub(in crate::app) fn color(self, theme: [f32; 3]) -> [f32; 3] {
         match self {
@@ -593,21 +607,6 @@ impl ModelPreviewBackground {
             // Chroma-key green, #00B140.
             Self::GreenScreen => [0.0, 177.0 / 255.0, 64.0 / 255.0],
         }
-    }
-
-    pub(in crate::app) fn as_str(self) -> &'static str {
-        match self {
-            Self::Theme => "theme",
-            Self::White => "white",
-            Self::Black => "black",
-            Self::GreenScreen => "green_screen",
-        }
-    }
-
-    pub(in crate::app) fn from_str(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|background| background.as_str() == value)
     }
 }
 
@@ -666,6 +665,18 @@ impl ModelPreviewState {
             (Wireframe, _) => Wireframe,
         };
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum ModelTagPanelTab {
+    Fields,
+    ModelPreview,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::app) struct ModelRegionSelection {
+    pub(in crate::app) enabled: bool,
+    pub(in crate::app) permutation: String,
 }
 
 #[cfg(test)]
@@ -795,16 +806,4 @@ mod tests {
             ModelRenderMode::Wireframe
         );
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum ModelTagPanelTab {
-    Fields,
-    ModelPreview,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(in crate::app) struct ModelRegionSelection {
-    pub(in crate::app) enabled: bool,
-    pub(in crate::app) permutation: String,
 }
