@@ -570,10 +570,10 @@ mod tests {
         assert!(layout.picked.strip_prefix(&layout.tags_root).is_ok());
     }
 
-    struct Folders(PathBuf);
+    struct Folders(crate::core::test_kits::TempDirGuard);
     impl Folders {
         fn new() -> Self {
-            Self(crate::core::test_kits::unique_temp_dir("kit-import"))
+            Self(crate::core::test_kits::guarded_temp_dir("kit-import"))
         }
         /// `rel`, with `\` between its folders as tag paths have, under the
         /// temp folder on every host.
@@ -585,11 +585,6 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, bytes).unwrap();
             path
-        }
-    }
-    impl Drop for Folders {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
         }
     }
 

@@ -5,7 +5,7 @@ use crate::core::bundled::locate_definitions_root;
 /// a scenario holding a copy of the mission script), and the script itself
 /// in `data\`.
 struct Kit {
-    base: PathBuf,
+    base: crate::core::test_kits::TempDirGuard,
     tags: PathBuf,
     entries: Vec<TagEntry>,
     source: TagSource,
@@ -31,7 +31,7 @@ const SNIPER: &str = "objects\\weapons\\rifle\\sniper_rifle\\sniper_rifle.weapon
 
 impl Kit {
     fn new(name: &str) -> Self {
-        let base = crate::core::test_kits::unique_temp_dir(name);
+        let base = crate::core::test_kits::guarded_temp_dir(name);
         let tags = base.join("H2EK").join("tags");
         fs::create_dir_all(&tags).unwrap();
         let definitions = locate_definitions_root();
@@ -133,12 +133,6 @@ impl Kit {
 
     fn check(&self, changes: &ScriptChanges) -> ScriptReport {
         check_scripts(&self.kit(), changes, &|| false).unwrap()
-    }
-}
-
-impl Drop for Kit {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.base);
     }
 }
 
