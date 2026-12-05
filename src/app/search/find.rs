@@ -1088,9 +1088,16 @@ impl Baboon {
                 if loose_folder_unscanned(source) {
                     return None;
                 }
-                let mut keys = kit.parsed_tags.keys().collect::<Vec<_>>();
-                keys.sort();
-                keys.into_iter().for_each(&mut hash_tag);
+                // Every loaded document, in no particular order: each is
+                // hashed alone and the hashes summed, which the map's order
+                // cannot move, rather than collecting and sorting every key
+                // each frame.
+                let documents = kit.parsed_tags.iter().fold(0u64, |sum, (tag_key, doc)| {
+                    let mut tag = std::collections::hash_map::DefaultHasher::new();
+                    (tag_key, doc.content_stamp()).hash(&mut tag);
+                    sum.wrapping_add(tag.finish())
+                });
+                (kit.parsed_tags.len(), documents).hash(&mut hasher);
                 (kit.generation, source.entries.len(), source.all_entries.len()).hash(&mut hasher);
             }
         }
