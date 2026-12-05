@@ -48,39 +48,31 @@ fn reorder_editing_kit_profiles(
     true
 }
 
-/// Shared, compact presentation for built-in and user-created editing kits.
-#[cfg(test)]
-fn editing_kit_card(
-    ui: &mut Ui,
-    name: &str,
-    path: &Path,
-    texture: Option<&egui::TextureHandle>,
-    error: Option<&str>,
-    icon_warning: Option<&str>,
-    reorder_id: Option<&str>,
-) -> (bool, bool, bool) {
-    editing_kit_card_with_read_only(
-        ui,
-        name,
-        path,
-        texture,
-        error,
-        icon_warning,
-        reorder_id,
-        false,
-    )
+/// What an editing kit's settings card shows.
+#[derive(Clone, Copy)]
+struct EditingKitCard<'a> {
+    name: &'a str,
+    path: &'a Path,
+    texture: Option<&'a egui::TextureHandle>,
+    /// Why the kit can't load; the card is drawn invalid and Load is greyed.
+    error: Option<&'a str>,
+    icon_warning: Option<&'a str>,
+    /// The id a drag reorders the card by; `None` for a card that stays put.
+    reorder_id: Option<&'a str>,
+    read_only: bool,
 }
 
-fn editing_kit_card_with_read_only(
-    ui: &mut Ui,
-    name: &str,
-    path: &Path,
-    texture: Option<&egui::TextureHandle>,
-    error: Option<&str>,
-    icon_warning: Option<&str>,
-    reorder_id: Option<&str>,
-    read_only: bool,
-) -> (bool, bool, bool) {
+/// Which of a card's buttons were clicked this frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct EditingKitCardClicks {
+    load: bool,
+    edit: bool,
+    remove: bool,
+}
+
+/// Shared, compact presentation for built-in and user-created editing kits.
+fn editing_kit_card(ui: &mut Ui, kit: EditingKitCard) -> EditingKitCardClicks {
+    let EditingKitCard { name, path, texture, error, icon_warning, reorder_id, read_only } = kit;
     let invalid = error.is_some();
     let fill = if invalid { settings_card_invalid_fill() } else { settings_card_fill() };
     let mut load = false;
@@ -227,7 +219,7 @@ fn editing_kit_card_with_read_only(
     } else if let Some(warning) = icon_warning {
         card.response.on_hover_text(warning);
     }
-    (load, edit, remove)
+    EditingKitCardClicks { load, edit, remove }
 }
 
 /// Reserve only the width the shared icon-and-text button actually needs.
@@ -2216,18 +2208,17 @@ fn draw_settings_editing_kits_contents(cx: &Ctx, ui: &mut Ui, s: &mut SettingsDr
             profile.game_id(),
             Some(&profile.id),
         );
-        let (load, edit, remove) = ui
+        let EditingKitCardClicks { load, edit, remove } = ui
             .push_id(&profile.id, |ui| {
-                editing_kit_card_with_read_only(
-                    ui,
-                    &profile.name,
-                    profile_location(profile, layout),
-                    texture.as_ref(),
+                editing_kit_card(ui, EditingKitCard {
+                    name: &profile.name,
+                    path: profile_location(profile, layout),
+                    texture: texture.as_ref(),
                     error,
-                    warning.as_deref(),
-                    Some(&profile.id),
-                    profile.read_only && !profile.is_campaign_evolved(),
-                )
+                    icon_warning: warning.as_deref(),
+                    reorder_id: Some(&profile.id),
+                    read_only: profile.read_only && !profile.is_campaign_evolved(),
+                })
             })
             .inner;
         // Build whatever the click asks for while the borrow is live, then act: the
@@ -3824,15 +3815,15 @@ mod tests {
                             let top = ui.next_widget_position();
                             positions[index] = top + Vec2::new(9.0, 22.0);
                             ui.push_id(id, |ui| {
-                                editing_kit_card(
-                                    ui,
-                                    id,
-                                    Path::new("C:/Kit"),
-                                    None,
-                                    None,
-                                    None,
-                                    Some(id),
-                                );
+                                editing_kit_card(ui, EditingKitCard {
+                                    name: id,
+                                    path: Path::new("C:/Kit"),
+                                    texture: None,
+                                    error: None,
+                                    icon_warning: None,
+                                    reorder_id: Some(id),
+                                    read_only: false,
+                                });
                             });
                         }
                     });
@@ -3892,29 +3883,29 @@ mod tests {
                             let right = ui.max_rect().right();
                             let first_top = ui.next_widget_position().y;
                             assert_eq!(
-                                editing_kit_card(
-                                    ui,
-                                    "My Halo 2 editing kit",
-                                    Path::new(
+                                editing_kit_card(ui, EditingKitCard {
+                                    name: "My Halo 2 editing kit",
+                                    path: Path::new(
                                         r"C:\Program Files (x86)\Steam\steamapps\common\H2EK"
                                     ),
-                                    None,
+                                    texture: None,
                                     error,
-                                    None,
-                                    Some("first-kit"),
-                                ),
-                                (false, false, false)
+                                    icon_warning: None,
+                                    reorder_id: Some("first-kit"),
+                                    read_only: false,
+                                }),
+                                EditingKitCardClicks::default()
                             );
                             let second_top = ui.next_widget_position().y;
-                            editing_kit_card(
-                                ui,
-                                "Second kit",
-                                Path::new(r"C:\H2EK"),
-                                None,
+                            editing_kit_card(ui, EditingKitCard {
+                                name: "Second kit",
+                                path: Path::new(r"C:\H2EK"),
+                                texture: None,
                                 error,
-                                Some("Custom image unavailable"),
-                                Some("second-kit"),
-                            );
+                                icon_warning: Some("Custom image unavailable"),
+                                reorder_id: Some("second-kit"),
+                                read_only: false,
+                            });
                             let third_top = ui.next_widget_position().y;
                             let first_height = second_top - first_top;
                             let second_height = third_top - second_top;
