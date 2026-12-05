@@ -24,7 +24,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             &["shell.home_open"],
             &[],
             memory_kit,
-            |h| { idle(h); let group = home_group(h); h.app.apply_app_action(AppAction::ShowHome { group }, &h.ctx.clone()); },
+            |h| { h.idle(4); let group = home_group(h); h.app.apply_app_action(AppAction::ShowHome { group }, &h.ctx.clone()); },
             &["Start", "Open a tags folder"],
         ),
         // --- the shell ---
@@ -1492,7 +1492,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             |h| {
                 // The steps run before anything is drawn; the badge is
                 // found where the header paints it.
-                idle(h);
+                h.idle(4);
                 click_layout_badge(h);
             },
             &["Layout differences: smoke.sound_mix"],

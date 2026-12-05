@@ -7,7 +7,6 @@ use crate::app::tests::port_tags::converting;
 use crate::app::tests::git_review::set_git_review_loading;
 use crate::app::tests::git_review::staged_git_review;
 use crate::app::tests::typed_edits::painted_at;
-use crate::app::tests::typed_edits::settle;
 use crate::app::tests::tabs::press_at;
 use crate::app::tests::tabs::three_tabs;
 use crate::app::tests::links::click;
@@ -97,12 +96,6 @@ const WHEEL_STEP: f32 = 120.0;
 
 pub(super) mod fixture;
 
-fn idle(h: &mut Harness) {
-    for _ in 0..4 {
-        h.frame(Vec::new());
-    }
-}
-
 /// A Model Preview pane, loaded, in a loose Halo 3 kit.
 fn model_preview_pane(h: &mut Harness) -> crate::app::loose_fixture::LooseKit {
     let kit = crate::app::loose_fixture::LooseKit::new("preview_pane", "halo3_mcc");
@@ -114,7 +107,7 @@ fn model_preview_pane(h: &mut Harness) -> crate::app::loose_fixture::LooseKit {
         key.clone(),
         crate::app::model_preview::state::ModelPreviewState::loaded_empty_for_test(&key),
     );
-    idle(h);
+    h.idle(4);
     kit
 }
 
@@ -132,7 +125,7 @@ fn drag(h: &mut Harness, from: egui::Pos2, by: egui::Vec2) {
         h.frame(vec![pointer_at(from + by * step as f32 / 4.0)]);
     }
     h.frame(vec![button(from + by, false)]);
-    idle(h);
+    h.idle(4);
 }
 
 /// Frames until `done`, letting background work land, or panic naming

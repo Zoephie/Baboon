@@ -260,7 +260,7 @@ fn app_shots_of_a_shader_page() {
     let key = entry_ending_with(&entries, &tag).key.clone();
     h.app.select_entry(key, &h.ctx.clone());
     frames_until(&mut h, "the shader page", |h| h.painted.iter().any(|text| text == "Classic"));
-    settle(&mut h, 30);
+    h.idle(30);
     // BABOON_SHOT_SCROLL scrolls the page down by that many points first.
     let scroll = std::env::var("BABOON_SHOT_SCROLL").ok().map(|points| points.parse::<f32>().unwrap());
     let scroll_down = |h: &mut Harness| {
@@ -273,13 +273,13 @@ fn app_shots_of_a_shader_page() {
                 phase: egui::TouchPhase::Move,
                 modifiers: egui::Modifiers::NONE,
             }]);
-            settle(h, 30);
+            h.idle(30);
         }
     };
     scroll_down(&mut h);
     h.shoot(&dir.join("shader_simplified.png"));
     h.click("Classic", 0);
-    settle(&mut h, 30);
+    h.idle(30);
     h.shoot(&dir.join("shader_classic.png"));
 }
 

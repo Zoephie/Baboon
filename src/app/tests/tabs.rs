@@ -22,7 +22,7 @@ pub(super) fn three_tabs() -> (Harness, Vec<String>) {
         .iter()
         .map(|path| fixture::open_document(&mut h.app, path, fixture::new_tag("biped")))
         .collect();
-    idle(&mut h);
+    h.idle(4);
     (h, keys)
 }
 
@@ -69,7 +69,7 @@ pub(super) fn press_at(h: &mut Harness, target: egui::Pos2, button: egui::Pointe
             modifiers: egui::Modifiers::NONE,
         }]);
     }
-    idle(h);
+    h.idle(4);
 }
 
 /// The kit's open tabs, sorted: they are read off the tile tree, which does
@@ -105,10 +105,10 @@ fn tab_geometry_stays_fixed_when_a_document_becomes_dirty_and_clean_again() {
     let clean = rects(&h);
     for key in &keys {
         h.app.model.kits[h.app.model.active].parsed_tags.get_mut(key).unwrap().dirty.touch();
-        idle(&mut h);
+        h.idle(4);
         assert_eq!(rects(&h), clean, "marking a tab dirty must not move its close button or neighboring tabs");
         h.app.model.kits[h.app.model.active].parsed_tags.get_mut(key).unwrap().dirty.clear();
-        idle(&mut h);
+        h.idle(4);
         assert_eq!(rects(&h), clean, "clearing the dirty state must not resize tabs");
     }
 }
@@ -119,7 +119,7 @@ fn split_page_gaps_and_browser_edges_remain_resizable() {
     let kit = h.app.model.kits[0].id;
     h.app.views[kit].tag_tree = egui_tiles::Tree::new_horizontal(
         crate::app::kits::tag_tree_id(kit), keys[..2].to_vec());
-    idle(&mut h);
+    h.idle(4);
     let page = |h: &Harness, key: &str| {
         let tree = &h.app.views[kit].tag_tree;
         tree.tiles.iter().find_map(|(id, tile)|
@@ -142,7 +142,7 @@ fn split_page_gaps_and_browser_edges_remain_resizable() {
             pos: to, button: egui::PointerButton::Primary, pressed: false,
             modifiers: egui::Modifiers::NONE,
         }]);
-        idle(h);
+        h.idle(4);
     };
     let divider = egui::pos2((left.right() + right.left()) * 0.5, left.center().y);
     drag(&mut h, divider, divider + egui::vec2(40.0, 0.0));
@@ -225,7 +225,7 @@ fn regression_home_only_appears_in_the_primary_split() {
     fixture::install_kit(&mut h.app, fixture::synthetic_entries(1, 1, 4));
     fixture::open_document(&mut h.app, "folder_00\\sub_00\\tag_003.biped", fixture::new_tag("biped"));
     h.app.kit_tree = egui_tiles::Tree::new_horizontal(egui::Id::unique("home_split_regression"), vec![left, right]);
-    idle(&mut h);
+    h.idle(4);
     let pane_id = |h: &Harness, kit| h.app.kit_tree.tiles.iter().find_map(|(id, tile)| {
         matches!(tile, egui_tiles::Tile::Pane(open) if *open == kit).then_some(*id)
     }).unwrap();
@@ -239,7 +239,7 @@ fn regression_home_only_appears_in_the_primary_split() {
     assert!(h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(right_group)).is_none(),
         "only the top-left Editing Kit split has a Home tab");
     click_point(&mut h, left_rect.min + egui::vec2(16.0, 13.0));
-    idle(&mut h);
+    h.idle(4);
     assert!(h.painted.iter().any(|text| text == "tag_003.biped"),
         "opening Home on the left must keep the right-hand tag page visible");
     let right_tab = h.ctx.read_response(right_pane.egui_id(h.app.kit_tree.id())).unwrap().rect;
@@ -254,7 +254,7 @@ fn home_tab_preserves_dirty_documents_and_split_layout_and_returns_to_the_kit() 
     let kit = h.app.model.kits[h.app.model.active].id;
     h.app.views[kit].tag_tree = egui_tiles::Tree::new_horizontal(crate::app::kits::tag_tree_id(kit), keys.clone());
     h.app.model.kits[0].parsed_tags.get_mut(&keys[0]).unwrap().dirty.touch();
-    idle(&mut h);
+    h.idle(4);
     let layout = |h: &Harness| h.app.views[kit].tag_tree.tiles.iter().filter_map(|(id, tile)| {
         match tile { egui_tiles::Tile::Container(container) => Some((*id, container.children_vec())), _ => None }
     }).collect::<HashMap<_, _>>();
@@ -262,19 +262,19 @@ fn home_tab_preserves_dirty_documents_and_split_layout_and_returns_to_the_kit() 
     let root = h.app.views[kit].tag_tree.root();
     let home = h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(home_group(&h))).unwrap().rect.center();
     click_point(&mut h, home);
-    idle(&mut h);
+    h.idle(4);
     assert!(h.app.shell.home_open);
     assert!(h.painted.iter().any(|text| text.contains("Open a tags folder")), "Home draws the welcome page");
     h.app.views[kit].terminal.open = true;
-    idle(&mut h);
+    h.idle(4);
     assert!(h.painted.iter().any(|text| text == "Terminal"), "the terminal remains visible on Home");
     h.app.views[kit].terminal.open = false;
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(h.app.model.kits.len(), 1, "Home is not an extra empty editing kit");
     assert_eq!(open_tabs(&h), keys);
     assert!(h.app.model.kits[0].parsed_tags[&keys[0]].dirty.is_set());
     press_key(&mut h, egui::Key::W, egui::Modifiers::COMMAND);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(open_tabs(&h), keys, "Ctrl+W on Home must not close the hidden tag");
     assert!(h.app.shell.home_open);
     let tab_id = h.app.kit_tree.tiles.iter().find_map(|(id, tile)| {
@@ -282,7 +282,7 @@ fn home_tab_preserves_dirty_documents_and_split_layout_and_returns_to_the_kit() 
     }).unwrap().egui_id(h.app.kit_tree.id());
     let tab = h.ctx.read_response(tab_id).unwrap().rect.center();
     click_point(&mut h, tab);
-    idle(&mut h);
+    h.idle(4);
     assert!(!h.app.shell.home_open);
     assert_eq!(h.app.views[kit].tag_tree.root(), root);
     assert_eq!(layout(&h), before);
@@ -297,7 +297,7 @@ fn add_workspace_tab_follows_the_last_kit_and_opens_the_load_menu() {
     h.app.add_kit();
     memory_kit(&mut h);
     h.app.focus_kit(0);
-    idle(&mut h);
+    h.idle(4);
     let output = crate::app::run_ui_test(&h.ctx, egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
         focused: true,
@@ -319,7 +319,7 @@ fn add_workspace_tab_follows_the_last_kit_and_opens_the_load_menu() {
             && points[0].x == points[1].x && points[0].y > add.top() && points[1].y < add.bottom())),
         "the last inactive kit is separated from Add");
     click_point(&mut h, add.center());
-    idle(&mut h);
+    h.idle(4);
     for label in ["Load Folder...", "Load Tag...", "Load Monolithic blob_index.dat...", "Recent"] {
         assert!(h.painted.iter().any(|text| text == label), "missing menu entry {label}");
     }
@@ -331,11 +331,11 @@ fn loading_workspace_activates_its_kit_tab_instead_of_home() {
     for with_loaded_kit in [false, true] {
         let mut h = Harness::new();
         if with_loaded_kit { memory_kit(&mut h); }
-        idle(&mut h);
+        h.idle(4);
         let group = home_group(&h);
         h.app.apply_app_action(AppAction::ShowHome { group }, &h.ctx.clone());
         assert!(!h.app.open_kit_for(std::path::Path::new("C:/test-loading-kit")));
-        idle(&mut h);
+        h.idle(4);
         let output = crate::app::run_ui_test(&h.ctx, egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
             focused: true,
@@ -358,7 +358,7 @@ fn loading_workspace_activates_its_kit_tab_instead_of_home() {
 #[test]
 fn the_empty_workspace_has_only_the_icon_home_tab() {
     let mut h = Harness::new();
-    idle(&mut h);
+    h.idle(4);
     assert!(h.ctx.read_response(egui::Id::unique("workspace_home_tab").with(home_group(&h))).is_some());
     assert!(!h.painted.iter().any(|text| text == "New workspace"));
     assert!(h.painted.iter().any(|text| text.contains("Open a tags folder")));
@@ -395,7 +395,7 @@ fn closing_an_active_tab_from_the_tab_bar_selects_its_neighbour() {
         let label = format!("tag_{closing:03}.biped");
         let active = h.app.model.active;
         h.app.kit_and_view(active).open_tag_pane(&keys[closing]);
-        idle(&mut h);
+        h.idle(4);
         press_tab(&mut h, &label, egui::PointerButton::Middle);
         let expected = if closing == 0 { 1 } else { closing - 1 };
         let kit = &h.app.model.kits[h.app.model.active];
@@ -417,7 +417,7 @@ fn folder_browser_footer_and_tab_menu_follow_its_current_folder() {
         },
         h.ctx.clone(),
     );
-    idle(&mut h);
+    h.idle(4);
     let kit = h.app.model.active_kit_id();
     let key = h.app.model.kits[0].current_pane.clone().unwrap();
     let selected = crate::app::browser::folder_pane_key(Path::new("folder_00"));
@@ -429,7 +429,7 @@ fn folder_browser_footer_and_tab_menu_follow_its_current_folder() {
         .selection
         .keys
         .insert(selected);
-    idle(&mut h);
+    h.idle(4);
     let footers: Vec<_> = h
         .painted_rects
         .iter()
@@ -446,7 +446,7 @@ fn folder_browser_footer_and_tab_menu_follow_its_current_folder() {
     );
     let about_at = egui::pos2(footers[0].1.left() - 20.0, footers[0].1.center().y);
     press_at(&mut h, about_at, egui::PointerButton::Primary);
-    idle(&mut h);
+    h.idle(4);
     let help = h
         .app
         .dialogs
@@ -472,13 +472,13 @@ fn folder_browser_footer_and_tab_menu_follow_its_current_folder() {
         .folders = true;
     // The search answers from a worker.
     for _ in 0..400 {
-        idle(&mut h);
+        h.idle(4);
         if !h.app.views[kit].browser.folder_browsers[&key].filter_cache.is_searching() {
             break;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
-    idle(&mut h);
+    h.idle(4);
     assert!(
         h.painted
             .iter()
@@ -493,7 +493,7 @@ fn folder_browser_footer_and_tab_menu_follow_its_current_folder() {
         .unwrap();
     navigate_folder_browser(pane, PathBuf::from("folder_01/sub_00"), "sub_00".into());
     h.app.views[kit].navigation_hidden = true;
-    idle(&mut h);
+    h.idle(4);
     press_tab(&mut h, "sub_00", egui::PointerButton::Secondary);
     for label in [
         "Reveal in Browser",
@@ -509,7 +509,7 @@ fn folder_browser_footer_and_tab_menu_follow_its_current_folder() {
     }
     h.click("Reveal in Browser", 0);
     assert!(!h.app.views[kit].navigation_hidden);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(h.app.views[kit].browser.mode, BrowserMode::Folders);
     assert!(h.painted.iter().any(|text| text == "folder_01"));
 }
@@ -533,13 +533,13 @@ fn tab_menu_closes_only_the_clicked_split_in_its_workspace() {
         h.app.kit_and_view(1).open_tag_pane(&keys[0]);
         h.app.focus_kit(0);
         h.app.kit_and_view(0).focus_pane(keys[0].clone());
-        idle(&mut h);
+        h.idle(4);
         press_tab(&mut h, "tag_000.biped", egui::PointerButton::Secondary);
         for label in ["Close Tab", "Close All", "Close All Other Tabs"] {
             assert!(h.painted.iter().any(|text| text == label));
         }
         h.click(action, 0);
-        idle(&mut h);
+        h.idle(4);
         let open = &h.app.model.kits[0].open_tabs;
         assert!(open.contains(&keys[2]), "{action} closed the other split");
         assert_eq!(open.contains(&keys[0]), action == "Close All Other Tabs");
@@ -558,7 +558,7 @@ fn close_all_but_this_keeps_that_tab() {
     let (mut h, keys) = three_tabs();
     press_tab(&mut h, "tag_001.biped", egui::PointerButton::Secondary);
     h.click("Close All Other Tabs", 0);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(open_tabs(&h), [keys[1].clone()]);
 }
 
@@ -571,9 +571,9 @@ fn closing_the_current_tab_reveals_the_next_one_in_the_browser() {
     h.app.model.prefs.reveal_active_tab_in_browser = true;
     fixture::install_kit(&mut h.app, fixture::synthetic_entries(2, 1, 1));
     let first = fixture::open_document(&mut h.app, "folder_00\\sub_00\\tag_000.biped", fixture::new_tag("biped"));
-    idle(&mut h);
+    h.idle(4);
     fixture::open_document(&mut h.app, "folder_01\\sub_00\\tag_000.biped", fixture::new_tag("biped"));
-    idle(&mut h);
+    h.idle(4);
     // The tree's `sub_00` rows, not the breadcrumb's, which sits in the
     // tag pane to the right of the tree.
     let tree_subfolders = |h: &Harness| {
@@ -590,10 +590,10 @@ fn closing_the_current_tab_reveals_the_next_one_in_the_browser() {
     };
     assert_eq!(tree_subfolders(&h), 2, "each folder opened as its tab became current");
     h.click("folder_00", 0);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(tree_subfolders(&h), 1, "folder_00 collapsed by hand");
     press_key(&mut h, egui::Key::W, CTRL);
-    idle(&mut h);
+    h.idle(4);
     let active = h.app.model.active;
     assert_eq!(h.app.model.kits[active].selected_key, Some(first));
     assert_eq!(tree_subfolders(&h), 2, "the browser did not open folder_00 to the tab now in front");
@@ -606,19 +606,19 @@ fn switching_and_closing_tabs_preserve_browser_place_unless_explicitly_revealed(
     assert!(!h.app.model.prefs.reveal_active_tab_in_browser);
     let first = fixture::open_document(&mut h.app, "folder_00\\sub_00\\tag_000.biped", fixture::new_tag("biped"));
     let second = fixture::open_document(&mut h.app, "folder_01\\sub_00\\tag_001.biped", fixture::new_tag("biped"));
-    idle(&mut h);
+    h.idle(4);
     let count = |h: &Harness| h.painted_rects.iter().filter(|(text, rect)| text == "sub_00" && rect.left() < 300.0).count();
     assert_eq!(count(&h), 0, "opening tabs must not expand their browser folders");
     h.app.reveal_in_browser(&second);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(count(&h), 1);
     press_tab(&mut h, "tag_000.biped", egui::PointerButton::Primary);
     assert_eq!(count(&h), 1, "switching to the first tag must not expand its folder");
     press_key(&mut h, egui::Key::W, CTRL);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(count(&h), 1, "closing the tab must preserve browser expansion");
     assert!(h.app.views[h.app.model.active_kit_id()].browser.reveal_target.is_none());
     h.app.reveal_in_browser(&first);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(count(&h), 2, "explicit reveal still opens the requested folder");
 }

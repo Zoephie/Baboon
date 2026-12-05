@@ -48,12 +48,6 @@ pub(super) fn press_key(h: &mut Harness, key: egui::Key, modifiers: egui::Modifi
     }
 }
 
-pub(super) fn settle(h: &mut Harness, frames: usize) {
-    for _ in 0..frames {
-        h.frame(Vec::new());
-    }
-}
-
 pub(super) const CTRL: egui::Modifiers = egui::Modifiers { ctrl: true, command: true, ..egui::Modifiers::NONE };
 
 /// A Halo 3 string list opens on its Strings tab; typing `&a_b` and
@@ -72,7 +66,7 @@ fn a_string_list_edit_reaches_the_tag_and_undoes() {
     let mut h = Harness::new();
     kit.install(&mut h.app);
     let key = kit.open(&mut h.app, "ui\\strings.multilingual_unicode_string_list");
-    settle(&mut h, 8);
+    h.idle(8);
     let english = |h: &Harness| {
         let doc = h.app.model.kits[0].parsed_tags.get(&key).expect("open");
         read_string_list(&doc.tag).unwrap().entries[0].texts[0].clone()
@@ -84,19 +78,19 @@ fn a_string_list_edit_reaches_the_tag_and_undoes() {
         .map(|(_, rect)| rect.right_center() + egui::vec2(20.0, 0.0))
         .unwrap_or_else(|| panic!("the Strings tab shows the text: {:?}", h.painted));
     click_point(&mut h, cell);
-    settle(&mut h, 1);
+    h.idle(1);
     press_key(&mut h, egui::Key::End, egui::Modifiers::NONE);
     h.frame(vec![egui::Event::Text(" &a_b".to_owned())]);
-    settle(&mut h, 2);
+    h.idle(2);
     assert!(h.painted.iter().any(|text| text == "&a_button"), "the completion list: {:?}", h.painted);
     press_key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
     assert_eq!(english(&h).as_deref(), Some("Press"), "taking a name commits nothing");
     press_key(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
-    settle(&mut h, 2);
+    h.idle(2);
     assert_eq!(english(&h).as_deref(), Some("Press \u{E100}"));
     assert!(h.app.model.kits[0].parsed_tags.get(&key).unwrap().dirty.is_set());
     press_key(&mut h, egui::Key::Z, CTRL);
-    settle(&mut h, 2);
+    h.idle(2);
     assert_eq!(english(&h).as_deref(), Some("Press"));
 }
 const RADIUS: &str = "item/object/bounding radius#2";
@@ -111,12 +105,12 @@ impl TypedEdit {
         kit.install(&mut h.app);
         kit.open(&mut h.app, "weapons\\a.weapon");
         let key = kit.open(&mut h.app, "weapons\\b.weapon");
-        settle(&mut h, 8);
+        h.idle(8);
         let at = field_box(&h, "bounding radius");
         click_point(&mut h, at);
-        settle(&mut h, 1);
+        h.idle(1);
         h.frame(vec![egui::Event::Text("5".to_owned())]);
-        settle(&mut h, 1);
+        h.idle(1);
         let edit = Self { h, kit, key };
         assert_eq!(edit.radius(), Some(0.0), "typing alone commits nothing");
         edit
@@ -156,7 +150,7 @@ impl TypedEdit {
 fn ctrl_s_while_typing_saves_the_typed_value() {
     let mut edit = TypedEdit::new("edit-ctrl-s");
     press_key(&mut edit.h, egui::Key::S, CTRL);
-    settle(&mut edit.h, 4);
+    edit.h.idle(4);
     assert_eq!(edit.saved_radius(), Some(5.0), "the file holds the typed value");
     assert!(!edit.dirty(), "and the tag is saved");
 }
@@ -167,7 +161,7 @@ fn ctrl_s_while_typing_saves_the_typed_value() {
 fn ctrl_w_while_typing_asks_to_save_the_typed_value() {
     let mut edit = TypedEdit::new("edit-ctrl-w");
     press_key(&mut edit.h, egui::Key::W, CTRL);
-    settle(&mut edit.h, 4);
+    edit.h.idle(4);
     assert!(edit.h.app.dialogs.get::<SaveChangesPrompt>().is_some(), "the close asks first");
     assert_eq!(edit.radius(), Some(5.0));
     assert!(edit.dirty());
@@ -180,7 +174,7 @@ fn ctrl_w_while_typing_asks_to_save_the_typed_value() {
 fn collapsing_the_section_of_a_typed_field_commits_it() {
     let mut edit = TypedEdit::new("edit-collapse");
     edit.h.toggle("OBJECT_BLOCK_STRUCT");
-    settle(&mut edit.h, 3);
+    edit.h.idle(3);
     assert!(!edit.h.painted.iter().any(|text| text == "bounding radius"), "the section is collapsed");
     assert_eq!(edit.radius(), Some(5.0));
     assert!(edit.dirty());
@@ -192,7 +186,7 @@ fn switching_sub_tab_commits_a_typed_field() {
     let mut edit = TypedEdit::new("edit-sub-tab");
     let tab = painted_at(&edit.h, "Model Preview");
     click_point(&mut edit.h, tab);
-    settle(&mut edit.h, 3);
+    edit.h.idle(3);
     assert_eq!(edit.radius(), Some(5.0));
     assert!(edit.dirty());
 }
@@ -227,7 +221,7 @@ fn closing_while_minimized_asks_about_a_typed_field() {
 fn escape_restores_the_original_value() {
     let mut edit = TypedEdit::new("edit-escape");
     press_key(&mut edit.h, egui::Key::Escape, egui::Modifiers::NONE);
-    settle(&mut edit.h, 3);
+    edit.h.idle(3);
     assert_eq!(edit.radius(), Some(0.0));
     assert!(!edit.dirty());
     let row = painted_at(&edit.h, "bounding radius");
@@ -240,7 +234,7 @@ fn escape_restores_the_original_value() {
     click_point(&mut edit.h, at);
     edit.h.frame(vec![egui::Event::Text("7".to_owned())]);
     press_key(&mut edit.h, egui::Key::Enter, egui::Modifiers::NONE);
-    settle(&mut edit.h, 3);
+    edit.h.idle(3);
     assert_eq!(edit.radius(), Some(7.0), "the box held 0 again, so it reads 07");
 }
 
@@ -251,26 +245,26 @@ fn escape_restores_the_original_value() {
 fn an_undo_shows_through_a_committed_component_row() {
     let mut edit = TypedEdit::new("edit-components");
     press_key(&mut edit.h, egui::Key::Escape, egui::Modifiers::NONE);
-    settle(&mut edit.h, 2);
+    edit.h.idle(2);
     // The first component's box, just right of where a one-box row's
     // box starts.
     let x_box = field_box(&edit.h, "bounding offset") + egui::vec2(10.0, 0.0);
     click_point(&mut edit.h, x_box);
     edit.h.frame(vec![egui::Event::Text("5".to_owned())]);
     press_key(&mut edit.h, egui::Key::Enter, egui::Modifiers::NONE);
-    settle(&mut edit.h, 2);
+    edit.h.idle(2);
     let offset = |edit: &TypedEdit| {
         edit.doc().and_then(|doc| doc.tag.root().field_path("item/object/bounding offset#2")?.value()).map(|value| format!("{value:?}"))
     };
     let edited = offset(&edit);
     assert!(edit.dirty(), "the component edit committed: {edited:?}");
     press_key(&mut edit.h, egui::Key::Z, CTRL);
-    settle(&mut edit.h, 2);
+    edit.h.idle(2);
     let undone = offset(&edit);
     assert_ne!(undone, edited, "the undo reverted it");
     // In and out of the box without typing re-applies nothing.
     click_point(&mut edit.h, x_box);
     click_point(&mut edit.h, egui::pos2(1400.0, 900.0));
-    settle(&mut edit.h, 2);
+    edit.h.idle(2);
     assert_eq!(offset(&edit), undone, "the undo stays undone");
 }

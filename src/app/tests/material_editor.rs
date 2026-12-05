@@ -21,15 +21,15 @@ fn the_material_editor_is_always_simplified() {
             &[(b"rmsh", "shaders\\smoke")],
         ),
     );
-    idle(&mut h);
+    h.idle(4);
     h.toggle("Materials");
-    idle(&mut h);
+    h.idle(4);
     h.click("None", 0);
-    idle(&mut h);
+    h.idle(4);
     let smoke = h.painted_rects.iter().filter(|(text, _)| text.trim() == "smoke").map(|(_, rect)| *rect).next_back().unwrap();
     h.click_at(smoke.center());
     frames_until(&mut h, "the shader to open", |h| h.app.model.kits[0].parsed_tags.contains_key(&shader));
-    idle(&mut h);
+    h.idle(4);
     assert!(!h.painted_contains("Default Value"), "no Default column: {:?}", h.painted);
     assert!(!h.painted_contains("Override Value"), "no column header: {:?}", h.painted);
     assert!(!h.painted.iter().any(|text| text.trim() == "Classic"), "no view tabs: {:?}", h.painted);
@@ -58,7 +58,7 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
             &[(b"rmsh", "shaders\\smoke")],
         ),
     );
-    idle(&mut h);
+    h.idle(4);
     let rect = |h: &Harness, needle: &str| {
         h.painted_rects.iter().find(|(text, _)| text.trim() == needle).map(|(_, rect)| *rect)
     };
@@ -69,7 +69,7 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     assert!(h.app.views[id].caches.model_previews[&model].material_editor.is_none(), "closed at first");
 
     h.toggle("Materials");
-    idle(&mut h);
+    h.idle(4);
     assert!(h.app.views[id].caches.model_previews[&model].material_editor.is_some(), "opened");
     assert!(h.painted.iter().any(|text| text.trim() == "None"), "on None: {:?}", h.painted);
     assert!(!h.app.model.kits[0].parsed_tags.contains_key(&shader), "None holds nothing");
@@ -77,13 +77,13 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
 
     // Picked from the dropdown: "None" first, then the shader.
     h.click("None", 0);
-    idle(&mut h);
+    h.idle(4);
     let rows: Vec<&str> = h.painted.iter().map(|text| text.trim()).filter(|text| *text == "None" || *text == "smoke").collect();
     assert!(rows.windows(2).any(|pair| pair == ["None", "smoke"]), "None before the materials: {rows:?}");
     let smoke = h.painted_rects.iter().filter(|(text, _)| text.trim() == "smoke").map(|(_, rect)| *rect).next_back().unwrap();
     h.click_at(smoke.center());
     frames_until(&mut h, "the shader to open", |h| h.app.model.kits[0].parsed_tags.contains_key(&shader));
-    idle(&mut h);
+    h.idle(4);
     let kit_state = &h.app.model.kits[0];
     assert!(!kit_state.open_tabs.contains(&shader), "no tab of its own");
     assert!(kit_state.held_documents[&shader].contains(&model), "held for the preview");
@@ -95,22 +95,22 @@ fn the_materials_card_holds_the_shader_it_shows_and_lets_it_go() {
     };
     let dropdown = h.painted_rects.iter().find(|(text, _)| text.trim() == "smoke").map(|(_, rect)| rect.center()).unwrap();
     h.frame(vec![pointer_at(dropdown)]);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(hovered(&h).map(|key| key.path), Some("shaders\\smoke".to_owned()), "lit while over the dropdown");
     h.frame(vec![pointer_at(egui::pos2(5.0, 5.0))]);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(hovered(&h), None, "unlit away from it");
 
     // Closed from its header, its clean shader goes.
     h.toggle("Materials");
-    idle(&mut h);
+    h.idle(4);
     assert!(!h.app.model.kits[0].parsed_tags.contains_key(&shader), "let go");
     assert!(h.app.model.kits[0].held_documents.is_empty());
 
     // Opened again, it shows the shader it showed, not None.
     h.toggle("Materials");
     frames_until(&mut h, "the shader to open again", |h| h.app.model.kits[0].parsed_tags.contains_key(&shader));
-    idle(&mut h);
+    h.idle(4);
     let selected = h.app.views[id].caches.model_previews[&model].material_editor.as_ref().and_then(|editor| editor.selected.clone());
     assert_eq!(selected.map(|key| key.path), Some("shaders\\smoke".to_owned()), "as it was closed on");
 }
@@ -133,7 +133,7 @@ fn the_materials_card_fits_a_narrow_sidebar() {
     );
     state.material_editor = Some(Default::default());
     h.app.views[id].caches.model_previews.insert(model, state);
-    idle(&mut h);
+    h.idle(4);
     let header = h.painted_rects.iter().find(|(text, _)| text.trim() == "Materials").map(|(_, rect)| *rect).unwrap();
     let count = h
         .painted_rects
@@ -155,7 +155,7 @@ fn press_material_action(h: &mut Harness, which: usize) {
         .data(|data| data.get_temp(crate::app::editor::material_actions_id()))
         .expect("the card's actions drawn");
     h.click_at(rects[which].center());
-    idle(h);
+    h.idle(4);
 }
 
 /// A Materials card on the shaders `shaders`, its editor open on the
@@ -203,7 +203,7 @@ fn type_shader_reference(h: &mut Harness, current: &str, input: &str) {
     press_key(h, egui::Key::A, egui::Modifiers::COMMAND);
     h.frame(vec![egui::Event::Text(input.to_owned())]);
     press_key(h, egui::Key::Enter, egui::Modifiers::NONE);
-    idle(h);
+    h.idle(4);
 }
 
 /// The Materials card's shader reference is the render model's own
@@ -224,7 +224,7 @@ fn switching_the_cards_shader_rewrites_the_render_models_slot() {
     frames_until(&mut h, "the shader and its reference", |h| {
         h.app.model.kits[0].parsed_tags.contains_key(&shader) && h.painted_contains("shaders\\smoke.shader")
     });
-    idle(&mut h);
+    h.idle(4);
     assert!(!h.painted_contains("Open in Tab"), "the field's own Open");
     let headers = h.painted_rects.iter().filter(|(text, _)| text.trim() == "Header group:").count();
     assert_eq!(headers, 1, "only the tab's: {:?}", h.painted);
@@ -270,7 +270,7 @@ fn switching_a_models_shader_holds_its_render_model_without_a_tab() {
     let id = h.app.model.kits[0].id;
     let render_model = kit.key("objects\\smoke.render_model");
     frames_until(&mut h, "the render model's slot", |h| h.painted_contains("shaders\\smoke.shader"));
-    idle(&mut h);
+    h.idle(4);
     let kit_state = &h.app.model.kits[0];
     assert!(kit_state.held_documents[&render_model].contains(&model), "held for the preview");
     assert!(!kit_state.open_tabs.contains(&render_model), "no tab of its own");
@@ -288,7 +288,7 @@ fn switching_a_models_shader_holds_its_render_model_without_a_tab() {
     if let Some(state) = h.app.views[id].caches.model_previews.get_mut(&model) {
         state.material_editor = None;
     }
-    idle(&mut h);
+    h.idle(4);
     assert!(h.app.model.kits[0].held_documents.get(&render_model).is_some_and(|holders| holders.contains(&model)), "kept: it has unsaved edits");
 }
 
@@ -300,7 +300,7 @@ fn a_shader_the_render_model_doesnt_name_isnt_offered_to_switch() {
     let (kit, _model) = switch_card(&mut h, "material_editor_unswitchable", "objects\\smoke.render_model", &[(b"rmsh", "shaders\\held")]);
     let shader = kit.key("shaders\\held.shader");
     frames_until(&mut h, "the shader", |h| h.app.model.kits[0].parsed_tags.contains_key(&shader));
-    idle(&mut h);
+    h.idle(4);
     assert!(h.painted_contains("shaders\\held"), "its path: {:?}", h.painted);
     assert!(!h.painted_contains("shaders\\held.shader"), "not a field: {:?}", h.painted);
     assert!(h.painted.iter().any(|text| text.trim() == "Open"), "still opens in a tab");
@@ -314,7 +314,7 @@ fn type_into_row(h: &mut Harness, label: &str, shown: &str, input: &str) {
     press_key(h, egui::Key::A, egui::Modifiers::COMMAND);
     h.frame(vec![egui::Event::Text(input.to_owned())]);
     press_key(h, egui::Key::Enter, egui::Modifiers::NONE);
-    idle(h);
+    h.idle(4);
 }
 
 /// The centre of the rightmost `text` painted on `label`'s row.
@@ -375,7 +375,7 @@ fn an_edit_in_the_material_editor_lands_in_the_shaders_document() {
     h.app.views[id].caches.model_previews.insert(model.clone(), state);
     frames_until(&mut h, "the material's grid", |h| h.painted_contains("Diffuse Intensity"));
     // The card's room follows what it drew.
-    idle(&mut h);
+    h.idle(4);
     // The card is as tall as the shader's fields, scrolling with the
     // sidebar rather than in a box of its own: it ends just under its
     // last row, however much room the sidebar has.
@@ -441,7 +441,7 @@ fn material_editor_on_darth(h: &mut Harness, name: &str) -> Option<(crate::app::
     h.app.views[id].caches.model_previews.insert(model.clone(), state);
     frames_until(h, "the material's grid", |h| h.painted_contains("Color Tint"));
     // The card's room follows what it drew.
-    idle(h);
+    h.idle(4);
     Some((kit, model, material_key))
 }
 
@@ -518,7 +518,7 @@ fn a_picker_opened_in_the_material_editor_previews_live_and_writes_nothing() {
         .with_write(material.clone(), "material parameters[0]/function parameters[0]/function/data");
     popup.pick_for_test(0.0, 1.0, 0.0);
     h.app.dialogs.open(ColorPopupWindow { popup: Some(popup), kit, opened_at: None, live: None });
-    idle(&mut h);
+    h.idle(4);
     assert!(live(&h, &model).draft.is_none(), "a picker from elsewhere draws nothing here");
 }
 
@@ -588,7 +588,7 @@ fn the_cards_save_writes_the_material_without_a_load() {
     let mut h = Harness::new();
     let Some((kit, model, material)) = material_editor_on_darth(&mut h, "material_editor_save") else { return };
     override_diffuse_intensity(&mut h, &material);
-    idle(&mut h);
+    h.idle(4);
     assert!(h.painted.iter().any(|text| text.trim() == "● darth_shader"), "marked: {:?}", h.painted);
     assert!(!h.painted_contains("Modified ("), "no list at the foot");
     let id = h.app.model.kits[0].id;
@@ -615,7 +615,7 @@ fn the_cards_reset_asks_then_puts_the_material_back() {
     let mut h = Harness::new();
     let Some((_kit, model, material)) = material_editor_on_darth(&mut h, "material_editor_reset") else { return };
     override_diffuse_intensity(&mut h, &material);
-    idle(&mut h);
+    h.idle(4);
     press_material_action(&mut h, 1);
     assert!(h.app.model.kits[0].parsed_tags[&material].dirty.is_set(), "one click discards nothing");
     assert!(h.painted_contains("Discard the unsaved changes to darth_shader"), "{:?}", h.painted);
@@ -688,7 +688,7 @@ fn a_halo_4_materials_own_tab_overrides_a_default() {
     let key = kit.open(&mut h.app, material);
     frames_until(&mut h, "the material's grid", |h| h.painted_contains("Diffuse Intensity"));
     // The card's room follows what it drew.
-    idle(&mut h);
+    h.idle(4);
     type_into_row(&mut h, "Diffuse Intensity", "1.0", "0.5");
     frames_until(&mut h, "the edit", |h| h.app.model.kits[0].parsed_tags[&key].dirty.is_set());
     assert!(parameter_names(&h.app.model.kits[0].parsed_tags[&key].tag).contains(&"diffuse_intensity".to_owned()));
@@ -703,15 +703,15 @@ fn an_unsaveable_material_says_why_and_its_save_writes_nothing() {
     // As a big-endian (Xbox 360) tag is: the MCC writer has no round trip.
     h.app.model.kits[0].parsed_tags.get_mut(&material).unwrap().tag.endian = blam_tags::Endian::Be;
     // Drawn so, with the note above its grid, before the click.
-    idle(&mut h);
+    h.idle(4);
     override_diffuse_intensity(&mut h, &material);
-    idle(&mut h);
+    h.idle(4);
     assert!(h.painted_contains("Cannot be saved: Only little-endian MCC tags can be saved"), "{:?}", h.painted);
     let file = kit.path("objects\\multi\\darth_shader.material");
     let before = std::fs::read(&file).unwrap();
     press_material_action(&mut h, 0);
     press_material_action(&mut h, 2);
-    idle(&mut h);
+    h.idle(4);
     assert!(h.app.model.kits[0].parsed_tags[&material].dirty.is_set(), "still unsaved");
     assert_eq!(std::fs::read(&file).unwrap(), before, "nothing written");
 }
@@ -797,7 +797,7 @@ fn an_edit_in_the_material_editor_redraws_its_material_without_a_load() {
     h.app.views[id].caches.model_previews.insert(model.clone(), state);
     frames_until(&mut h, "the material's grid", |h| h.painted_contains("Diffuse Intensity"));
     // The card's room follows what it drew.
-    idle(&mut h);
+    h.idle(4);
     let loaded = |h: &Harness| {
         let state = &h.app.views[id].caches.model_previews[&model];
         let Some(Ok(data)) = state.data.as_ref() else { panic!("the preview is loaded") };
