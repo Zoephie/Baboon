@@ -482,6 +482,46 @@ fn scenarios() -> Vec<Scenario> {
             },
         },
         Scenario {
+            name: "loose_kit_browser",
+            what: "a small loose kit on disk, browser shown, no input (its tool and launch checks stat once a second)",
+            setup: |h| {
+                loose_kit(h);
+                h.idle(3);
+            },
+            step: no_events,
+            check: |h, _| {
+                h.painted_contains("objects")
+                    .then_some(())
+                    .ok_or_else(|| "the loose kit's browser did not draw".to_owned())
+            },
+        },
+        Scenario {
+            name: "string_list_row_copied",
+            what: "H3 string list open with a row copied (copy mode on), no input",
+            setup: setup_string_row_copied,
+            step: no_events,
+            check: |h, _| {
+                (crate::app::editor::string_row_clipboard::active(&h.ctx).is_some()
+                    && h.painted_contains("Smoke string"))
+                .then_some(())
+                .ok_or_else(|| "the copied row is not on screen in copy mode".to_owned())
+            },
+        },
+        Scenario {
+            name: "string_list_menu_open",
+            what: "H3 string list with a row copied and its row menu held open, no input",
+            setup: |h| {
+                setup_string_row_copied(h);
+                right_click(h, "Smoke string");
+            },
+            step: no_events,
+            check: |h, _| {
+                h.painted_contains("Paste")
+                    .then_some(())
+                    .ok_or_else(|| "the row menu is not open".to_owned())
+            },
+        },
+        Scenario {
             name: "terminal_20k_static",
             what: "terminal open at the bottom of 20,000 lines (the app's cap), no input",
             setup: |h| {
