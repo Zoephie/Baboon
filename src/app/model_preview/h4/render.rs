@@ -107,12 +107,12 @@ impl Gen3Game for H4Game {
     /// (`render_object_mesh_parts`): a camo object's parts draw only into the
     /// shadow and as camo, so nothing of it lands in the light; below full
     /// transparency its lit base does.
+    ///
+    /// The hologram and camo lists keep their buffers from frame to frame.
     fn split(&mut self, frame: &ModelGpuFrame, batches: &mut Vec<Gen3Batch>) {
-        let (holograms, rest): (Vec<_>, Vec<_>) = batches
-            .drain(..)
-            .partition(|(_, material)| draws_as_hologram(material));
-        *batches = rest;
-        self.holograms = holograms;
+        self.holograms.clear();
+        self.holograms
+            .extend(batches.extract_if(.., |(_, material)| draws_as_hologram(material)));
         self.camo = frame
             .preview
             .h4
@@ -120,13 +120,15 @@ impl Gen3Game for H4Game {
             .as_ref()
             .filter(|_| frame.active_camo)
             .map(|camo| camo.draw(1.0, frame.time));
-        self.camo_batches = match self.camo {
+        self.camo_batches.clear();
+        match self.camo {
             Some(draw) if !draw.has_base => {
-                batches.drain(..).chain(self.holograms.drain(..)).collect()
+                self.camo_batches.append(batches);
+                self.camo_batches.append(&mut self.holograms);
             }
-            Some(_) => batches.clone(),
-            None => Vec::new(),
-        };
+            Some(_) => self.camo_batches.extend(batches.iter().cloned()),
+            None => {}
+        }
     }
 
     /// `RenderHolograms`' generate pass: after the albedo and its decals,

@@ -18,6 +18,8 @@ use super::materials::submit::{DrawnObject, H4Draw, object_parameters};
 pub(in crate::app::model_preview) struct H4PassHooks {
     /// The picture as Halo 4's camo reads it, bytes as they are.
     pub(in crate::app::model_preview) camo_scene: Option<glow::NativeTexture>,
+    /// The size `camo_scene`'s storage was made at.
+    pub(in crate::app::model_preview) camo_scene_size: Option<[i32; 2]>,
     /// Which draw of a Halo 4 material is under way, when not its albedo or
     /// own pass (a hologram's or `opaque_alpha_blend`'s fringe).
     pub(in crate::app::model_preview) submit_draw: Option<H4Draw>,
@@ -105,13 +107,7 @@ impl Gen3PassHooks for H4PassHooks {
                 gl.uniform_matrix_4_f32_slice(location, false, &matrix);
                 return true;
             }
-            if material.dialect() == Gen3Dialect::Halo4
-                && let Some(matrix) = h4_matrix(frame, name)
-            {
-                match matrix.len() {
-                    9 => gl.uniform_matrix_3_f32_slice(location, false, &matrix),
-                    _ => gl.uniform_matrix_4_f32_slice(location, false, &matrix),
-                }
+            if material.dialect() == Gen3Dialect::Halo4 && set_h4_matrix(gl, location, frame, name) {
                 return true;
             }
         }
@@ -163,7 +159,7 @@ pub(in crate::app::model_preview) fn h4_hologram_node(frame: &ModelGpuFrame) -> 
 /// The two only need to agree, but the encoding fails for a normal at -z, so
 /// it is the camera's: whatever faces the camera has z toward it. Rowed for
 /// HLSL, whose `mul(normal, axis)` turns world into camera space.
-fn h4_normal_axis(frame: &ModelGpuFrame) -> [f32; 9] {
+pub(super) fn h4_normal_axis(frame: &ModelGpuFrame) -> [f32; 9] {
     let camera = camera_to_world(frame);
     [
         camera[0], camera[1], camera[2], camera[4], camera[5], camera[6], camera[8], camera[9],
@@ -174,16 +170,40 @@ fn h4_normal_axis(frame: &ModelGpuFrame) -> [f32; 9] {
 /// The matrices Halo 4's passes read, by name: `mul(position, matrix)` as
 /// Halo 3's `View_Projection`, the camera's axes and eye in
 /// `camera_to_world`'s columns (`vs_view_camera_right` is `._m00_m10_m20`).
-pub(in crate::app::model_preview) fn h4_matrix(
-    frame: &ModelGpuFrame,
-    name: &str,
-) -> Option<Vec<f32>> {
+fn h4_matrix(frame: &ModelGpuFrame, name: &str) -> Option<H4Matrix> {
     match name {
-        "vs_view_view_projection_matrix" => Some(view_projection(&frame.camera).to_vec()),
+        "vs_view_view_projection_matrix" => Some(H4Matrix::M4(view_projection(&frame.camera))),
         "vs_view_camera_to_world_matrix" | "ps_camera_to_world_matrix" => {
-            Some(camera_to_world(frame).to_vec())
+            Some(H4Matrix::M4(camera_to_world(frame)))
         }
-        "ps_worldspace_normal_axis" => Some(h4_normal_axis(frame).to_vec()),
+        "ps_worldspace_normal_axis" => Some(H4Matrix::M3(h4_normal_axis(frame))),
         _ => None,
     }
+}
+
+/// One of [`h4_matrix`]'s matrices: a 3x3 or a 4x4, column after column as
+/// GL takes them.
+enum H4Matrix {
+    M3([f32; 9]),
+    M4([f32; 16]),
+}
+
+/// Set the uniform at `location` to [`h4_matrix`]'s `name`; false when
+/// `name` is not one of its matrices.
+pub(in crate::app::model_preview) unsafe fn set_h4_matrix(
+    gl: &glow::Context,
+    location: Option<&glow::NativeUniformLocation>,
+    frame: &ModelGpuFrame,
+    name: &str,
+) -> bool {
+    let Some(matrix) = h4_matrix(frame, name) else {
+        return false;
+    };
+    unsafe {
+        match matrix {
+            H4Matrix::M3(matrix) => gl.uniform_matrix_3_f32_slice(location, false, &matrix),
+            H4Matrix::M4(matrix) => gl.uniform_matrix_4_f32_slice(location, false, &matrix),
+        }
+    }
+    true
 }

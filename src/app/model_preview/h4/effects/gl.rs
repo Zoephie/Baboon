@@ -312,11 +312,7 @@ impl H4EffectGl {
         let pass = &*material.pass;
         unsafe {
             let location = self.location(gl, pass, name);
-            if let Some(matrix) = super::super::pass_hooks::h4_matrix(frame, name) {
-                match matrix.len() {
-                    9 => gl.uniform_matrix_3_f32_slice(location.as_ref(), false, &matrix),
-                    _ => gl.uniform_matrix_4_f32_slice(location.as_ref(), false, &matrix),
-                }
+            if super::super::pass_hooks::set_h4_matrix(gl, location.as_ref(), frame, name) {
                 return true;
             }
             let Some(value) = shared_value(frame, material, functions, name, size) else {

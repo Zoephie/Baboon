@@ -13,7 +13,7 @@ use super::super::gen3::shadow::{ShadowDepthMap, shadow_casters};
 use super::super::gen3::state::Gen3State;
 use super::super::gl::target::{Sampling, ShadowLayout, ShadowTargets, Texels};
 use super::super::renderer::RenderCore;
-use super::pass_hooks::h4_matrix;
+use super::pass_hooks::h4_normal_axis;
 use super::render::H4Game;
 use super::shadow::{DEPTH_BIAS, FADE, H4ShadowCamera, SLOPE_BIAS, VSM};
 use crate::app::model_preview::gl::screen::screen_program;
@@ -81,9 +81,7 @@ impl H4Game {
         // would leave depth testing and culling off and the mask's
         // framebuffer bound.
         let screen_to_world = Gen3State::shadow_screen_to_world(frame, size)?;
-        let axis: [f32; 9] = h4_matrix(frame, "ps_worldspace_normal_axis")?
-            .try_into()
-            .ok()?;
+        let axis = h4_normal_axis(frame);
         unsafe {
             H4ShadowTargets::ensure(&mut self.pane.shadow, gl, camera.pixels, size, LAYOUT);
             let targets = self.pane.shadow.as_ref()?;
