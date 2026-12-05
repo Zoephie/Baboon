@@ -1197,12 +1197,12 @@ fn draw_kit_browser_inner(
                         let shortcut_area = ui.scope_id();
                         let shortcut_kit = crate::app::shell::shortcuts::shortcut_kit_key(cx.model, kit_index);
                         use crate::app::shell::shortcuts::{
-                            shortcut_keys, shortcut_interactions, ShortcutKit,
+                            shortcut_keys, shortcut_interactions, Builtin, ShortcutKit,
                         };
                         for key in shortcut_keys(&cx.model.prefs, &shortcut_kit) {
                             ui.push_id(&key, |ui| {
-                                let response = match key.as_str() {
-                                    "builtin:git_review" if git_review_enabled => {
+                                let response = match Builtin::from_key(&key) {
+                                    Some(Builtin::GitReview) if git_review_enabled => {
                                         let app = crate::app::shell::shortcuts::builtin_shortcut(
                                             &cx.model.prefs,
                                             &shortcut_kit,
@@ -1215,8 +1215,8 @@ fn draw_kit_browser_inner(
                                         if browser_shortcut_open_requested(&response, double_click_to_open) { shortcut = Some(KitShortcut::GitReview); }
                                         response
                                     }
-                                    "builtin:tag_test" | "builtin:sapien" => {
-                                        let tag_test = key == "builtin:tag_test";
+                                    Some(builtin @ (Builtin::TagTest | Builtin::Sapien)) => {
+                                        let tag_test = builtin == Builtin::TagTest;
                                         let (exe, uri, bytes, kit_ready) = if tag_test {
                                             (cx.model.tag_test_executable_for(kit_index),
                                              "bytes://baboon_app_icons/tag-test.png", include_root_bytes!("assets/App Icons/Tag Test.png").as_slice(), tag_test_ready)
