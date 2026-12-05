@@ -1252,21 +1252,31 @@ pub(in crate::app) fn block_flags_names(
     target: &BlockIndexTarget,
     value: &TagFieldData,
 ) -> Vec<(u32, String)> {
+    let default_names = TagNameIndex::default();
+    let names = edit.names.unwrap_or(&default_names);
+    let labeler = BlockLabeler::new(edit, names);
+    block_flags_labels(edit.root, &labeler, target, value)
+}
+
+/// [`block_flags_names`] for a tag whose root is `root`, labelled by
+/// `labeler`: the editor's flags panel and Find both name the bits this way.
+pub(in crate::app) fn block_flags_labels(
+    root: Option<TagStruct<'_>>,
+    labeler: &BlockLabeler<'_>,
+    target: &BlockIndexTarget,
+    value: &TagFieldData,
+) -> Vec<(u32, String)> {
     let bits = match value {
         TagFieldData::ByteBlockFlags(_) => 8,
         TagFieldData::WordBlockFlags(_) => 16,
         _ => 32,
     };
-    let Some(block) = edit
-        .root
+    let Some(block) = root
         .and_then(|root| root.field_path(&target.path))
         .and_then(|field| field.as_block())
     else {
         return Vec::new();
     };
-    let default_names = TagNameIndex::default();
-    let names = edit.names.unwrap_or(&default_names);
-    let labeler = BlockLabeler::new(edit, names);
     (0..target.len.min(bits))
         .map(|index| (index as u32, labeler.bare_label(&target.path, block, index)))
         .collect()

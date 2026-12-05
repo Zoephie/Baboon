@@ -450,6 +450,9 @@ fn mark_unused_shader_rows(rows: &mut [ShaderGridRow]) {
 pub(in crate::app) struct ShaderFlagsRow {
     label: String,
     path: String,
+    /// The field's path as the field tree and Find address it (see
+    /// [`render_method_find_path`]); empty for none.
+    find_path: String,
     raw: u64,
     options: Vec<ShaderFlagOption>,
 }
@@ -623,6 +626,7 @@ pub(in crate::app) fn build_shader_editor_model(
         .unwrap_or_else(|| (render_method_flags_mask(&render_method), Vec::new()));
     let atmosphere_flags = ShaderFlagsRow {
         label: "Flags".to_owned(),
+        find_path: render_method_find_path(tag, &shader_flags_path),
         path: shader_flags_path,
         raw: flags_raw,
         options: flags_options,

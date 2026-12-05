@@ -83,6 +83,10 @@ pub(in crate::app) fn draw_shader_editor_model(
 ) {
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.set_width(shader_grid_width(ui));
+    // The grid's cells are not the field rows Find walks (only its flags row
+    // is, and it marks its own): none looks up Find's matches against
+    // whichever row was drawn last, in this pane or another.
+    crate::app::search::clear_find_render_cell(ui);
     set_shader_grid_template_strip(ui.ctx(), model.has_template_marks);
     for row in &model.top_rows {
         draw_shader_grid_row(ui, row, 0, color_popup, function_popup, edit);
@@ -731,16 +735,22 @@ pub(in crate::app) fn draw_shader_flags_row(
     );
     paint_flag_panel(ui, value_rect);
     let enabled = edit.editable && !row.path.is_empty();
+    // The row is the tag's flags field: Find matches each of its options by
+    // bit, with the label the field panel paints, which this row paints too.
+    if !row.find_path.is_empty() {
+        crate::app::search::mark_find_render_cell(ui, edit.tag_key, &row.find_path);
+    }
     let mut next_mask = row.raw;
     for (index, option) in row.options.iter().enumerate() {
         let bit = 1u64.checked_shl(option.bit).unwrap_or(0);
         let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, &row.path, option.bit));
-        if draw_flag_option(ui, value_rect, index, id, FlagOption { label: &option.label, help: None, checked: row.raw & bit != 0, enabled }).clicked()
-        {
+        let flag = FlagOption { label: &option.label, help: None, checked: row.raw & bit != 0, enabled };
+        if draw_findable_flag_option(ui, value_rect, index, id, flag, FindTargetKind::FlagOption(option.bit)).clicked() {
             next_mask ^= bit;
             edit.pending.push(PendingFieldEdit { path: row.path.clone(), input: next_mask.to_string() });
         }
     }
+    crate::app::search::clear_find_render_cell(ui);
     shader_row_separator(ui, rect);
 }
 

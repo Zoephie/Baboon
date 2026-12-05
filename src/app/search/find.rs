@@ -171,6 +171,9 @@ pub(in crate::app) struct FindFieldPlan {
     pub(in crate::app) flag_matches: Box<[FindFlagOption]>,
     /// How many options a flags field declares, matching or not.
     pub(in crate::app) flag_option_count: usize,
+    /// A block-flags field: its options are its target block's element
+    /// labels, which hold any text, whatever its mask's alphabet.
+    pub(in crate::app) block_flags: bool,
 }
 
 /// One option of a flags field that Find matches: its bit, whether it is a
@@ -366,6 +369,10 @@ impl<'a> FindPlans<'a> {
                     clean: clean.into(),
                     flag_matches,
                     flag_option_count,
+                    block_flags: matches!(
+                        field.field_type(),
+                        TagFieldType::ByteBlockFlags | TagFieldType::WordBlockFlags | TagFieldType::LongBlockFlags
+                    ),
                 }
             })
             .collect();
@@ -397,6 +404,30 @@ pub(in crate::app) struct FindSource<'a> {
     pub(in crate::app) tag_key: &'a str,
     pub(in crate::app) names: &'a TagNameIndex,
     pub(in crate::app) docs: Option<&'a DefDocs>,
+    /// Where the editor labels the tag's block elements from, so a
+    /// block-flags field's options are searched as its panel names them.
+    /// `None` searches only such a field's mask.
+    pub(in crate::app) labels: Option<FindLabels<'a>>,
+}
+
+/// The source a tag's editor labels its block elements from: the kit's
+/// definitions folder (`None` for the bundled one) and its game. A
+/// block-flags field's bits are its target block's elements, found and
+/// labelled as the flags panel finds and labels them.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FindLabels<'a> {
+    pub(in crate::app) definitions_root: Option<&'a std::path::Path>,
+    pub(in crate::app) game: Option<GameId>,
+}
+
+/// What a walk labels block-flags fields with: the tag's root, the
+/// index-target table that finds a field's target block, the editor's
+/// element labeller, and the labels already built for each target block.
+struct FindBlockFlags<'a> {
+    root: TagStruct<'a>,
+    targets: std::sync::Arc<blam_tags::index_targets::IndexTargets>,
+    labeler: crate::app::editor::BlockLabeler<'a>,
+    built: HashMap<(String, u8), std::rc::Rc<[(u32, String)]>>,
 }
 
 /// What a walk looks for, as one value: [`collect_find_occurrences`]'s
@@ -430,7 +461,24 @@ pub(in crate::app) fn collect_find_occurrences_slice(
     deadline: Option<std::time::Instant>,
     out: &mut Vec<FindOccurrence>,
 ) -> bool {
-    let FindSource { tag, tag_key, names, docs } = source;
+    let FindSource { tag, tag_key, names, docs, labels } = source;
+    // A failed index-target load leaves the editor's block-flags rows
+    // unlabelled too: only their masks are searched then.
+    let block_flags = labels.and_then(|labels| {
+        let targets = crate::core::index_targets::load(labels.definitions_root, labels.game, tag.is_halo5()).ok()?;
+        Some(FindBlockFlags {
+            root: tag.root(),
+            targets,
+            labeler: crate::app::editor::BlockLabeler::for_tag(
+                labels.definitions_root,
+                labels.game,
+                tag.group().tag,
+                Some(tag.root()),
+                names,
+            ),
+            built: HashMap::new(),
+        })
+    });
     // The struct plans an earlier slice of this tag made: each is a name parse
     // and three matcher runs per field, made once per definition per run
     // rather than again every slice.
@@ -448,6 +496,7 @@ pub(in crate::app) fn collect_find_occurrences_slice(
         out,
         deadline: None,
         limit: search.limit,
+        block_flags,
     };
     walk.deadline = deadline;
     let finished = match walk.collect_struct_from(tag.root(), true, &cursor.0) {
@@ -481,6 +530,8 @@ struct FindWalk<'a> {
     deadline: Option<std::time::Instant>,
     /// Stop there too once `out` holds this many matches.
     limit: Option<usize>,
+    /// How block-flags fields are labelled; `None` searches only their masks.
+    block_flags: Option<FindBlockFlags<'a>>,
 }
 
 impl FindWalk<'_> {
@@ -585,11 +636,18 @@ impl FindWalk<'_> {
             self.collect_struct_from(child, inherited_wrapper, inner).map(|stop| (0, stop))
         } else {
             if self.look_in.includes_values()
-                && field_plan.value_can_match
+                && (field_plan.value_can_match || (field_plan.block_flags && self.block_flags.is_some()))
                 && let Some(value) = field.value()
             {
                 match crate::app::editor::flag_value_parts(&value) {
-                    Some((raw, _)) => self.flags(field_plan, &value, raw),
+                    Some((raw, _)) => {
+                        let element_labels = if field_plan.block_flags {
+                            self.block_flags_labels(&field, &self.path[..parent_len].to_owned(), &value)
+                        } else {
+                            None
+                        };
+                        self.flags(field_plan, element_labels.as_deref(), &value, raw);
+                    }
                     None => {
                         let text = format_foundation_scalar_value(self.names, &value);
                         self.append(FindTargetKind::Value, &text);
@@ -656,24 +714,74 @@ impl FindWalk<'_> {
         }
     }
 
+    /// A block-flags field's options: its target block's element labels,
+    /// bit `n` element `n`, as the flags panel names them. Built once per
+    /// target block and width in a walk. `None` when the walk has no labels
+    /// or the field's target block isn't found, as the panel then has none.
+    fn block_flags_labels(
+        &mut self,
+        field: &TagField<'_>,
+        struct_path: &str,
+        value: &TagFieldData,
+    ) -> Option<std::rc::Rc<[(u32, String)]>> {
+        let labels = self.block_flags.as_mut()?;
+        let target = crate::app::editor::block_index_target_options(
+            &labels.root,
+            field,
+            Some(labels.root),
+            struct_path,
+            &labels.targets,
+        )?;
+        let width = match value {
+            TagFieldData::ByteBlockFlags(_) => 8,
+            TagFieldData::WordBlockFlags(_) => 16,
+            _ => 32,
+        };
+        let key = (target.path.clone(), width);
+        if let Some(built) = labels.built.get(&key) {
+            return Some(built.clone());
+        }
+        let built: std::rc::Rc<[(u32, String)]> =
+            crate::app::editor::block_flags_labels(Some(labels.root), &labels.labeler, &target, value).into();
+        labels.built.insert(key, built.clone());
+        Some(built)
+    }
+
     /// A flags field's matches, as the flags panel paints the field: one
     /// target per option whose label matches (a `!` option only in expert
-    /// mode), and in expert mode the mask written under the options. A block
-    /// flags field's options are its target block's element labels, which
-    /// the walk does not build, so only its mask is searched.
-    fn flags(&mut self, field_plan: &FindFieldPlan, value: &TagFieldData, raw: u64) {
+    /// mode), and in expert mode the mask written under the options. A
+    /// block-flags field's options are `element_labels`, its target block's
+    /// element labels; without them only its mask is searched.
+    fn flags(
+        &mut self,
+        field_plan: &FindFieldPlan,
+        element_labels: Option<&[(u32, String)]>,
+        value: &TagFieldData,
+        raw: u64,
+    ) {
         for option in field_plan.flag_matches.iter() {
             if option.advanced && !self.expert_mode {
                 continue;
             }
             self.append(FindTargetKind::FlagOption(option.bit), &option.label);
         }
+        for (bit, label) in element_labels.unwrap_or_default() {
+            self.append(FindTargetKind::FlagOption(*bit), label);
+        }
         if self.expert_mode {
             let block_flags = matches!(
                 value,
                 TagFieldData::ByteBlockFlags(_) | TagFieldData::WordBlockFlags(_) | TagFieldData::LongBlockFlags(_)
             );
-            let text = if field_plan.flag_option_count == 0 && !block_flags {
+            // The panel says what an option-less mask means; a block-flags
+            // field's options are its elements, which a walk without labels
+            // can't count, so it searches the bare mask.
+            let no_options = if block_flags {
+                element_labels.is_some_and(|labels| labels.is_empty())
+            } else {
+                field_plan.flag_option_count == 0
+            };
+            let text = if no_options {
                 crate::app::editor::unnamed_flags_text(raw)
             } else {
                 crate::app::editor::flags_mask_text(raw)
@@ -1102,6 +1210,12 @@ impl Baboon {
         let expert_mode = self.model.prefs.expert_mode;
         let search = FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit: run.limit };
         let mut capped = false;
+        let label_source = self.model.kits[self.model.active].source.as_ref();
+        let label_root = label_source
+            .and_then(|source| source.source.definitions_root())
+            .map(std::path::Path::to_path_buf);
+        let label_game = label_source.and_then(|source| source.game);
+        let labels = FindLabels { definitions_root: label_root.as_deref(), game: label_game };
         while let Some(tag_key) = run.tags.get(run.tag).cloned() {
             let entry = self
                 .model
@@ -1113,7 +1227,7 @@ impl Baboon {
                 .and_then(|entry| self.def_docs_for_entry(self.model.active, entry));
             let finished = match (&entry, self.model.kits[self.model.active].parsed_tags.get(&tag_key)) {
                 (Some(_), Some(doc)) => collect_find_occurrences_slice(
-                    FindSource { tag: &doc.tag, tag_key: &tag_key, names: self.model.names(), docs: docs.as_deref() },
+                    FindSource { tag: &doc.tag, tag_key: &tag_key, names: self.model.names(), docs: docs.as_deref(), labels: Some(labels) },
                     &search,
                     &mut run.cursor,
                     &mut run.plans,
@@ -1444,6 +1558,8 @@ impl Baboon {
         let documentation_source = source.source.definitions_root()
             .zip(source.game)
             .map(|(definitions_root, game)| (definitions_root.to_path_buf(), game));
+        let label_root = source.source.definitions_root().map(std::path::Path::to_path_buf);
+        let label_game = source.game;
         let names = self.model.names().clone();
         let query = self.search.find.query.clone();
         let look_in = self.search.find.look_in;
@@ -1478,7 +1594,7 @@ impl Baboon {
                         });
                         match crate::core::source::read_entry(&tag_source, entry) {
                             Ok(tag) => occurrences.extend(collect_find_occurrences(
-                                FindSource { tag: &tag, tag_key: &entry.key, names: &names, docs: docs.map(|docs| &*docs) },
+                                FindSource { tag: &tag, tag_key: &entry.key, names: &names, docs: docs.map(|docs| &*docs), labels: Some(FindLabels { definitions_root: label_root.as_deref(), game: label_game }) },
                                 &FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit: None },
                             )),
                             Err(_) => unreadable += 1,
@@ -1843,7 +1959,7 @@ mod tests {
         let docs = build_def_docs(&root, GameId::HaloReach, "marker_test");
         let hits = |expert_mode: bool| -> Vec<String> {
             collect_find_occurrences(
-                FindSource { tag: &tag, tag_key: "test.marker_test", names: &TagNameIndex::default(), docs: Some(&docs) },
+                FindSource { tag: &tag, tag_key: "test.marker_test", names: &TagNameIndex::default(), docs: Some(&docs), labels: None },
                 &FindSearch { query: "needle", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode, limit: None },
             )
             .into_iter()
@@ -1945,7 +2061,7 @@ mod tests {
         let tag = tag_with_one_ai_properties_element();
         let expected = ai_type_name_render_path(&tag);
         let occurrences = collect_find_occurrences(
-            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None },
+            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None, labels: None },
             &FindSearch { query: "ai type name", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         let hit = occurrences
@@ -1963,7 +2079,7 @@ mod tests {
         let tag = tag_with_one_ai_properties_element();
         let rendered_path = ai_type_name_render_path(&tag);
         let occurrences = collect_find_occurrences(
-            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None },
+            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None, labels: None },
             &FindSearch { query: "ai type name", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         let mut matching_cells = FindMatchingCells::default();
@@ -2002,7 +2118,7 @@ mod tests {
             blocks: true,
         };
         let block_hits = collect_find_occurrences(
-            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None },
+            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None, labels: None },
             &FindSearch { query: "ai properties", look_in: blocks_only, match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         assert!(
@@ -2012,7 +2128,7 @@ mod tests {
         );
 
         let field_hits = collect_find_occurrences(
-            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None },
+            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None, labels: None },
             &FindSearch { query: "ai properties", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         assert!(
@@ -2034,7 +2150,7 @@ mod tests {
         };
 
         let title_hits = collect_find_occurrences(
-            FindSource { tag: &tag, tag_key: "test.model", names: &TagNameIndex::default(), docs: Some(&docs) },
+            FindSource { tag: &tag, tag_key: "test.model", names: &TagNameIndex::default(), docs: Some(&docs), labels: None },
             &FindSearch { query: "level of detail", look_in: blocks_only, match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         assert!(
@@ -2044,7 +2160,7 @@ mod tests {
         );
 
         let body_hits = collect_find_occurrences(
-            FindSource { tag: &tag, tag_key: "test.model", names: &TagNameIndex::default(), docs: Some(&docs) },
+            FindSource { tag: &tag, tag_key: "test.model", names: &TagNameIndex::default(), docs: Some(&docs), labels: None },
             &FindSearch { query: "descending order", look_in: blocks_only, match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         assert!(
@@ -2061,7 +2177,7 @@ mod tests {
         let tag = biped_with_one_inherited_ai_properties_element();
         let expected = inherited_ai_type_name_render_path(&tag);
         let occurrences = collect_find_occurrences(
-            FindSource { tag: &tag, tag_key: "test.biped", names: &TagNameIndex::default(), docs: None },
+            FindSource { tag: &tag, tag_key: "test.biped", names: &TagNameIndex::default(), docs: None, labels: None },
             &FindSearch { query: "ai type name", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         let hit = occurrences
@@ -2114,6 +2230,7 @@ mod tests {
             out: &mut out,
             deadline: None,
             limit: None,
+            block_flags: None,
         };
         walk.append(FindTargetKind::Label, "needle label");
         walk.append(FindTargetKind::Value, "needle value");
@@ -2166,7 +2283,7 @@ mod tests {
         tag.root_mut().field_mut("bink resource").unwrap().init_resource().unwrap();
         let names = TagNameIndex::default();
         let look_in = FindLookIn { field_names: true, field_values: false, blocks: false };
-        let found = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: None }, &FindSearch { query: "bink data", look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
+        let found = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: None, labels: None }, &FindSearch { query: "bink data", look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
         let [hit] = found.as_slice() else {
             panic!("one match inside the resource: {found:?}");
         };
@@ -2185,7 +2302,7 @@ mod tests {
         let docs = build_def_docs(crate::core::test_kits::definitions(), GameId::Halo3, "scenario");
         let look_in = FindLookIn { field_names: true, field_values: true, blocks: true };
         for query in ["e", "point", "0"] {
-            let whole = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs) }, &FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
+            let whole = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs), labels: None }, &FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
             assert!(whole.len() > 100, "{query}: the fixture has matches to find ({})", whole.len());
             let search = FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None };
             let mut cursor = FindCursor::default();
@@ -2193,7 +2310,7 @@ mod tests {
             let mut sliced = Vec::new();
             let mut slices = 0;
             while !collect_find_occurrences_slice(
-                FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs) },
+                FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs), labels: None },
                 &search,
                 &mut cursor,
                 &mut plans,
@@ -2330,7 +2447,7 @@ mod tests {
         let values_only = FindLookIn { field_names: false, field_values: true, blocks: false };
         let find = |query: &str, expert_mode: bool| {
             collect_find_occurrences(
-                FindSource { tag: &tag, tag_key: "k", names: &names, docs: None },
+                FindSource { tag: &tag, tag_key: "k", names: &names, docs: None, labels: None },
                 &FindSearch { query, look_in: values_only, match_case: true, whole_word: false, expert_mode, limit: None },
             )
         };
@@ -2352,6 +2469,64 @@ mod tests {
         };
         assert_eq!(at_field(true), 1, "the expert mask {mask}");
         assert_eq!(at_field(false), 0, "no mask is painted outside expert mode");
+    }
+
+    /// A block-flags field's options are its target block's elements,
+    /// labelled as the flags panel labels them (`block_flags_labels`): each
+    /// is a match of its own, set or not. A walk without labels searches
+    /// only the mask, and found none of them.
+    #[test]
+    fn a_block_flags_fields_element_labels_are_found_as_its_options() {
+        let mut tag = TagFile::new(test_definition_path("haloreach_mcc/test_tag.json")).unwrap();
+        for _ in 0..3 {
+            crate::core::document::apply::apply_one_block_op(
+                &mut tag,
+                &crate::core::document::ops::BlockOp {
+                    path: "basic block".to_owned(),
+                    kind: crate::core::document::ops::BlockOpKind::Add,
+                },
+            )
+            .unwrap();
+        }
+        // Element 0 set, element 1 (the one searched for) not.
+        crate::core::document::apply::apply_field_edit(&mut tag, "byte block flags", "1").unwrap();
+        let names = TagNameIndex::default();
+        let game = Some(GameId::HaloReach);
+        let field = tag.root().fields().find(|field| field.name() == "byte block flags").unwrap();
+        let segment = format!("{}#{}", field.clean_name(), field.ordinal());
+        let value = field.value().unwrap();
+        let targets = crate::core::index_targets::load(None, game, false).unwrap();
+        let target = crate::app::editor::block_index_target_options(&tag.root(), &field, Some(tag.root()), "", &targets)
+            .expect("the field's target block");
+        let labeler = crate::app::editor::BlockLabeler::for_tag(None, game, tag.group().tag, Some(tag.root()), &names);
+        let labels = crate::app::editor::block_flags_labels(Some(tag.root()), &labeler, &target, &value);
+        assert_eq!(labels.len(), 3, "one option per element: {labels:?}");
+        let query = labels[1].1.clone();
+        let expected: Vec<u32> = labels.iter().filter(|(_, label)| label.contains(&query)).map(|(bit, _)| *bit).collect();
+        let values_only = FindLookIn { field_names: false, field_values: true, blocks: false };
+        let find = |labels: Option<FindLabels<'_>>| {
+            collect_find_occurrences(
+                FindSource { tag: &tag, tag_key: "k", names: &names, docs: None, labels },
+                &FindSearch { query: &query, look_in: values_only, match_case: true, whole_word: false, expert_mode: false, limit: None },
+            )
+            .into_iter()
+            .filter(|hit| hit.field_path == segment)
+            .collect::<Vec<_>>()
+        };
+        let found = find(Some(FindLabels { definitions_root: None, game }));
+        assert!(
+            found.iter().any(|hit| hit.kind == FindTargetKind::FlagOption(1) && *hit.text == *query),
+            "{query}: {found:?}"
+        );
+        let bits: Vec<u32> = found
+            .iter()
+            .filter_map(|hit| match hit.kind {
+                FindTargetKind::FlagOption(bit) => Some(bit),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bits, expected, "every element whose label holds the query, once each");
+        assert!(find(None).is_empty(), "without labels only the mask is searched");
     }
 
     /// The panel highlights exactly the option Find matched: a cell holding
@@ -2438,7 +2613,7 @@ mod tests {
             }
         }
         for query in ["0", "-1", "NONE", "none", "x=", "0x", "inf", "e", "marine", "0.5", " "] {
-            let found = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: None }, &FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
+            let found = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: None, labels: None }, &FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
             let mut expected = 0;
             every_value(tag.root(), &names, query, &mut expected);
             assert_eq!(found.len(), expected, "{query}");
@@ -2456,7 +2631,7 @@ mod tests {
         let docs = build_def_docs(crate::core::test_kits::definitions(), GameId::Halo3, "scenario");
         let look_in = FindLookIn { field_names: true, field_values: true, blocks: true };
         let walk = |query: &str, match_case: bool| {
-            collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs) }, &FindSearch { query, look_in, match_case, whole_word: false, expert_mode: true, limit: None })
+            collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs), labels: None }, &FindSearch { query, look_in, match_case, whole_word: false, expert_mode: true, limit: None })
         };
         for (wider, query, match_case) in [
             ("e", "en", false), ("o", "point", false), ("0", "0, 0", false),
