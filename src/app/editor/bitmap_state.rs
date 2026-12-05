@@ -214,6 +214,17 @@ pub(in crate::app) struct SpriteSelection {
     pub(in crate::app) frame: Option<usize>,
 }
 
+/// What one draw picked in the Sequences sidebar or on the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app) enum SpritePick {
+    /// Nothing: the selection stays as it is.
+    Keep,
+    /// A sequence card's Reset: nothing is selected.
+    Clear,
+    /// A sequence, or one frame of it.
+    Select(SpriteSelection),
+}
+
 /// A sequence playing from `frame` at `started`, in seconds of UI time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::app) struct SpritePlayback {
