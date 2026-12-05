@@ -1,8 +1,6 @@
-//! Preview tag loading and render-model resolution.
-//! It owns model-preview data preparation and rendering; tag mutation and general editor presentation belong elsewhere.
+//! Preview tag loading and render-model resolution: the data a preview
+//! draws, read from its tags (drawing it is the renderer's).
 
-use super::common::geometry::{Overflow, VertexBase};
-use super::common::marker::{MarkerFrame, attach_point, attach_vector};
 use super::{ModelPreviewData, TagEntry, TagFile, TagNameIndex, TagSource};
 use model::load_model;
 use std::sync::Arc;
@@ -52,7 +50,6 @@ pub(in crate::app::model_preview) use rules::{
 mod object;
 pub(in crate::app::model_preview) use object::*;
 mod model;
-use super::common::geometry::expand_preview_bounds_local;
 mod cx;
 pub(in crate::app::model_preview) use cx::*;
 

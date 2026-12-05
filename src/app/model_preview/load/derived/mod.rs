@@ -11,7 +11,8 @@ use super::super::{
     RenderModelPreviewMaterial, RenderModelPreviewRegion, RenderModelPreviewVertex, TagEntry,
     TagFile, model_preview_data, owning_model_skeleton,
 };
-use super::{TagReader, expand_preview_bounds_local};
+use super::super::common::geometry::expand_preview_bounds_local;
+use super::TagReader;
 use blam_tags::JmsFile;
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 
