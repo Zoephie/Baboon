@@ -255,6 +255,13 @@ impl Baboon {
             self.model.kits[kit_index].scanning_entries = false;
             self.model.kits[kit_index].index_jobs.entry_progress = None;
             self.model.kits[kit_index].index_jobs.scan_cancel = None;
+            if self.tag_ops.folder_refactor.is_some() {
+                // As a refresh does: a refactor owns the catalog. The scan
+                // runs again, over the folder as the refactor leaves it.
+                self.model.kits[kit_index].index_jobs.scan_after_refactor = true;
+                self.close_indexing_notice_when_idle();
+                return true;
+            }
             if self.model.resolve_stamp(stamp).is_none() {
                 // Whatever asked for the whole folder still needs it, now as
                 // the folder stands.
@@ -863,6 +870,12 @@ impl Baboon {
         let Some(root) = source.source.loose_root().map(Path::to_path_buf) else {
             return; // monolithic/single-file already have all entries
         };
+        if self.tag_ops.folder_refactor.is_some() {
+            // Starting moves the generation, which makes the refactor's
+            // completion look stale; it starts once the refactor ends.
+            self.model.kits[kit_index].index_jobs.scan_after_refactor = true;
+            return;
+        }
         let names = source.names.clone();
         let tx = self.tx.clone();
         let kit = &mut self.model.kits[kit_index];
@@ -985,6 +998,11 @@ impl Baboon {
     pub(in crate::app) fn maybe_refresh_entry_index(&mut self, ctx: &egui::Context) {
         if self.tag_ops.folder_refactor.is_some() {
             return;
+        }
+        for kit_index in 0..self.model.kits.len() {
+            if std::mem::take(&mut self.model.kits[kit_index].index_jobs.scan_after_refactor) {
+                self.begin_scan_all_entries_in(kit_index, ctx, "Indexing tags...");
+            }
         }
         for kit_index in 0..self.model.kits.len() {
             self.maybe_refresh_entry_index_in(kit_index, ctx);
@@ -1798,6 +1816,50 @@ mod tests {
         app.model.kits[other_index].scanning_entries = false;
         app.close_indexing_notice_when_idle();
         assert!(app.dialogs.get::<IndexingNotice>().is_none());
+    }
+
+    /// A full scan wanted while a folder refactor runs -- one asked for, or
+    /// one that finishes -- installs nothing and moves no generation under
+    /// the refactor; it runs once the refactor ends.
+    #[test]
+    fn a_full_scan_waits_for_a_running_folder_refactor() {
+        use crate::app::loose_fixture::{LooseKit, pump_until};
+        let kit = LooseKit::new("scan-waits-for-refactor", "halo2_mcc");
+        kit.write_mcc(r"ui\a", "bitmap", |_| {});
+        let mut source = kit.source();
+        source.complete_scan = false;
+        source.all_entries.clear();
+        let mut app = Baboon::for_test();
+        app.install_loaded_source(source);
+        let ctx = egui::Context::default();
+        app.model.kits[0].scanning_entries = false;
+        app.tag_ops.folder_refactor = Some(crate::app::shell::FolderRefactorUiState {
+            label: "Moving".to_owned(),
+            phase: "Moving files".to_owned(),
+            progress: None,
+        });
+        let generation = app.model.kits[0].generation;
+        app.begin_scan_all_entries_in(0, &ctx, "Indexing tags...");
+        assert!(!app.model.kits[0].scanning_entries, "no scan starts under a refactor");
+        assert_eq!(app.model.kits[0].generation, generation, "the refactor's stamp still holds");
+        assert!(app.model.kits[0].index_jobs.scan_after_refactor);
+
+        // One already running when the refactor started finishes under it.
+        app.model.kits[0].index_jobs.scan_after_refactor = false;
+        app.model.kits[0].scanning_entries = true;
+        let stamp = KitStamp { kit: app.model.kits[0].id, generation };
+        app.handle_all_entries_scanned(stamp, Ok(Vec::new()), &ctx);
+        assert!(!app.model.kits[0].scanning_entries);
+        assert_eq!(app.model.kits[0].generation, generation, "nothing was installed");
+        assert!(!app.model.kits[0].source.as_ref().unwrap().complete_scan);
+        assert!(app.model.kits[0].index_jobs.scan_after_refactor);
+
+        app.tag_ops.folder_refactor = None;
+        app.maybe_refresh_entry_index(&ctx);
+        assert!(!app.model.kits[0].index_jobs.scan_after_refactor);
+        pump_until(&mut app, "the scan after the refactor", |app| {
+            app.model.kits[0].source.as_ref().is_some_and(|source| source.complete_scan)
+        });
     }
 
     #[test]
