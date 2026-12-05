@@ -7,7 +7,7 @@ use super::super::super::{
 };
 use super::options::{
     ENTRY_ALBEDO, ENTRY_DEFAULT, ENTRY_SINGLE_PASS_SINGLE_PROBE, ENTRY_STATIC_PROBE, H4Shader,
-    bitmap_kind, h4_address, h4_blend, h4_filter, read_shader,
+    bitmap_kind, h4_blend, h4_sampler, read_shader,
 };
 use super::{
     Gen3Blend, Gen3Material, Gen3MaterialDialect, Gen3Pass, Gen3Texture, H4HologramPost,
@@ -105,10 +105,7 @@ fn screen_material(
         else {
             continue;
         };
-        let sampler = Sampler {
-            address: [h4_address(texture.address_u), h4_address(texture.address_v)],
-            filter: h4_filter(texture.filter),
-        };
+        let sampler = h4_sampler(texture);
         textures.push(Gen3Texture::sampled(uniform, image, texels, mips, Some(sampler)));
     }
     // `set_explicit_shaders` (X360 0x82AA4FC8) submits for every phase.
@@ -423,10 +420,7 @@ pub(in crate::app::model_preview) fn resolve_h4_material(
                     image,
                     texels,
                     mips,
-                    sampler: Some(Sampler {
-                        address: [h4_address(texture.address_u), h4_address(texture.address_v)],
-                        filter: h4_filter(texture.filter),
-                    }),
+                    sampler: Some(h4_sampler(texture)),
                     frames,
                 });
             }
