@@ -205,14 +205,9 @@ pub(in crate::app) fn validate_builtin_editing_kit(
             )),
         };
     }
-    validate_loose_editing_kit_layout(path, false)
+    validate_loose_editing_kit_layout(path)
         .map(EditingKitPathStatus::Ready)
         .unwrap_or_else(EditingKitPathStatus::Invalid)
-}
-
-#[cfg(test)]
-pub(in crate::app) fn validate_custom_editing_kit_layout(path: &Path) -> Result<EditingKitLayout, String> {
-    validate_loose_editing_kit_layout(path, true)
 }
 
 pub(in crate::app) fn validate_editing_kit_profile_layout(
@@ -229,10 +224,10 @@ pub(in crate::app) fn validate_editing_kit_profile_layout(
     }
 }
 
-fn validate_loose_editing_kit_layout(
-    selected: &Path,
-    require_data: bool,
-) -> Result<EditingKitLayout, String> {
+/// The editing kit at or under `selected`: a folder holding `tags` (a `data`
+/// beside it is recorded when present), found at `selected` itself, as the
+/// parent of a picked `tags` or `data`, or up to three levels down.
+fn validate_loose_editing_kit_layout(selected: &Path) -> Result<EditingKitLayout, String> {
     if !selected.is_dir() {
         return Err(format!("Folder not found: {}", selected.display()));
     }
@@ -241,11 +236,11 @@ fn validate_loose_editing_kit_layout(
     let mut candidates = Vec::new();
     if is_named_dir(&selected, "tags") || is_named_dir(&selected, "data") {
         if let Some(parent) = selected.parent() {
-            push_layout_candidate(&mut candidates, parent, require_data);
+            push_layout_candidate(&mut candidates, parent);
         }
-        return finish_layout_candidates(candidates, &selected, require_data);
+        return finish_layout_candidates(candidates, &selected);
     } else {
-        push_layout_candidate(&mut candidates, &selected, require_data);
+        push_layout_candidate(&mut candidates, &selected);
         if candidates.len() == 1 {
             return Ok(candidates.remove(0));
         }
@@ -257,17 +252,16 @@ fn validate_loose_editing_kit_layout(
             .filter_map(Result::ok)
             .filter(|entry| entry.file_type().is_dir())
         {
-            push_layout_candidate(&mut candidates, entry.path(), require_data);
+            push_layout_candidate(&mut candidates, entry.path());
         }
     }
 
-    finish_layout_candidates(candidates, &selected, require_data)
+    finish_layout_candidates(candidates, &selected)
 }
 
 fn finish_layout_candidates(
     mut candidates: Vec<EditingKitLayout>,
     selected: &Path,
-    require_data: bool,
 ) -> Result<EditingKitLayout, String> {
     candidates.sort_by(|a, b| a.root.cmp(&b.root));
     candidates.dedup_by(|a, b| same_recent_path(&a.root, &b.root));
@@ -277,48 +271,18 @@ fn finish_layout_candidates(
             "Multiple editing-kit layouts were found under {}; select the specific kit root",
             selected.display()
         )),
-        _ => {
-            match find_first_named_directory(selected, "tags") {
-                Some(tags) if require_data => Err(format!(
-                    "Required data directory was not found beside {}",
-                    tags.display()
-                )),
-                _ => Err(format!(
-                    "Required tags directory was not found under {}",
-                    selected.display()
-                )),
-            }
-        }
+        _ => Err(format!(
+            "Required tags directory was not found under {}",
+            selected.display()
+        )),
     }
 }
 
-fn find_first_named_directory(root: &Path, expected: &str) -> Option<PathBuf> {
-    find_named_child(root, expected).or_else(|| {
-        WalkDir::new(root)
-            .min_depth(1)
-            .max_depth(4)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(Result::ok)
-            .find(|entry| {
-                entry.file_type().is_dir()
-                    && entry
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|name| name.eq_ignore_ascii_case(expected))
-            })
-            .map(|entry| entry.into_path())
-    })
-}
-
-fn push_layout_candidate(candidates: &mut Vec<EditingKitLayout>, root: &Path, require_data: bool) {
+fn push_layout_candidate(candidates: &mut Vec<EditingKitLayout>, root: &Path) {
     let Some(tags) = find_named_child(root, "tags") else {
         return;
     };
     let data = find_named_child(root, "data");
-    if require_data && data.is_none() {
-        return;
-    }
     candidates.push(EditingKitLayout {
         root: canonical_or_clean(root),
         tags: canonical_or_clean(&tags),
@@ -464,8 +428,7 @@ pub(in crate::app) fn validate_kit_layout(
 /// by where its tags folder would be.
 ///
 /// **This touches the disk**: `is_dir`, `canonicalize` and a `read_dir`, and on a
-/// root with no `tags` folder a `WalkDir` to depth three plus
-/// `find_first_named_directory` to depth four. It is for the places that need the
+/// root with no `tags` folder a `WalkDir` to depth three. It is for the places that need the
 /// checked answer for one profile -- a command-line launch resolving which kit a path
 /// belongs to, the import of legacy preferences that have to be told apart by their
 /// real tags folder. A draw wants [`profile_tags_folder_cached`] (the same canonical
@@ -933,16 +896,16 @@ mod tests {
     }
 
     #[test]
-    fn custom_layout_accepts_direct_selected_and_nested_roots() {
+    fn layout_accepts_direct_selected_and_nested_roots() {
         let direct = temp_dir("direct");
         fs::create_dir_all(direct.join("tags")).unwrap();
         fs::create_dir_all(direct.join("data")).unwrap();
         fs::create_dir_all(direct.join("archive").join("tags")).unwrap();
         fs::create_dir_all(direct.join("archive").join("data")).unwrap();
-        let layout = validate_custom_editing_kit_layout(&direct).unwrap();
+        let layout = validate_loose_editing_kit_layout(&direct).unwrap();
         assert_eq!(layout.root, canonical_or_clean(&direct));
         assert_eq!(
-            validate_custom_editing_kit_layout(&direct.join("tags"))
+            validate_loose_editing_kit_layout(&direct.join("tags"))
                 .unwrap()
                 .root,
             layout.root
@@ -953,7 +916,7 @@ mod tests {
         fs::create_dir_all(nested.join("tags")).unwrap();
         fs::create_dir_all(nested.join("data")).unwrap();
         assert_eq!(
-            validate_custom_editing_kit_layout(&outer).unwrap().root,
+            validate_loose_editing_kit_layout(&outer).unwrap().root,
             canonical_or_clean(&nested)
         );
         let _ = fs::remove_dir_all(direct);
@@ -983,20 +946,14 @@ mod tests {
     }
 
     #[test]
-    fn custom_layout_reports_missing_data_and_ambiguous_projects() {
-        let missing = temp_dir("missing-data");
-        fs::create_dir_all(missing.join("tags")).unwrap();
-        let error = validate_custom_editing_kit_layout(&missing).unwrap_err();
-        assert!(error.contains("data directory"), "{error}");
-
+    fn layout_reports_ambiguous_projects() {
         let ambiguous = temp_dir("ambiguous");
         for name in ["one", "two"] {
             fs::create_dir_all(ambiguous.join(name).join("tags")).unwrap();
             fs::create_dir_all(ambiguous.join(name).join("data")).unwrap();
         }
-        let error = validate_custom_editing_kit_layout(&ambiguous).unwrap_err();
+        let error = validate_loose_editing_kit_layout(&ambiguous).unwrap_err();
         assert!(error.contains("Multiple editing-kit layouts"), "{error}");
-        let _ = fs::remove_dir_all(missing);
         let _ = fs::remove_dir_all(ambiguous);
     }
 
