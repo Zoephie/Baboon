@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::tests::layouts::click_layout_badge;
 use crate::app::tests::tabs::home_group;
 
 // ---------------------------------------------------------------------------
