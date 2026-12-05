@@ -346,12 +346,7 @@ pub(super) fn draw_referenced_sound_cell(
                                             Some(path.as_str()),
                                             bank_language,
                                         );
-                                        click.extract = Some(ExtractRequest {
-                                            skipped: 0,
-                                            items,
-                                            tags_root: tags_root.map(std::path::Path::to_path_buf),
-                                            label,
-                                        });
+                                        click.extract = Some(sound_extract_request(items, tags_root, label));
                                     }
                                     None => {
                                         click.status = Some(format!(

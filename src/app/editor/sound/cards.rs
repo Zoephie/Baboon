@@ -269,12 +269,7 @@ pub(super) fn draw_ce_wwise_player(
                     root,
                     media.iter().map(|m| (*m).clone()),
                 );
-                *edit.sound_extract_request = Some(ExtractRequest {
-                    skipped: 0,
-                    items,
-                    tags_root: None,
-                    label: folder_label(&base),
-                });
+                *edit.sound_extract_request = Some(sound_extract_request(items, None, folder_label(&base)));
             }
 
             if icon_text_button(ui, ButtonIcon::Export, m.display_name(), true)
@@ -289,18 +284,14 @@ pub(super) fn draw_ce_wwise_player(
                     .set_file_name(format!("{}.wav", sanitize_component(&m.display_name())))
                     .save_file()
             {
-                *edit.sound_extract_request = Some(ExtractRequest {
-                    skipped: 0,
-                    items: vec![ExtractItem {
-                        out_path: path,
-                        source: ExtractSource::CeMedia {
-                            paks_root: root.to_path_buf(),
-                            media: Box::new(m.clone()),
-                        },
-                    }],
-                    tags_root: None,
-                    label: m.display_name(),
-                });
+                let item = ExtractItem {
+                    out_path: path,
+                    source: ExtractSource::CeMedia {
+                        paks_root: root.to_path_buf(),
+                        media: Box::new(m.clone()),
+                    },
+                };
+                *edit.sound_extract_request = Some(sound_extract_request(vec![item], None, m.display_name()));
             }
             ui.label(RichText::new(&m.event_name).color(subtle_dark()));
             ui.label(RichText::new(m.location_label()).color(subtle_dark()));
