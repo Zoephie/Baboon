@@ -94,6 +94,33 @@ pub(in crate::app) struct LastSessionKit {
     pub(in crate::app) selected: Option<SessionPaneRef>,
 }
 
+impl LastSessionKit {
+    /// A kit of `source_kind` at `source_path` with nothing open and nothing
+    /// else known: no game, profile, project or view, not the focused one.
+    pub(in crate::app) fn new(source_kind: LastSessionSourceKind, source_path: PathBuf) -> Self {
+        Self {
+            source_kind,
+            source_path,
+            game: None,
+            profile_id: None,
+            project_path: None,
+            has_project: false,
+            has_stash: false,
+            browser_mode: None,
+            browser_sort: None,
+            tags: Vec::new(),
+            folders: Vec::new(),
+            chimp_packages: Vec::new(),
+            active_chimp_package: None,
+            bitmap_library_open: false,
+            model_library_open: false,
+            was_active: false,
+            layout: None,
+            selected: None,
+        }
+    }
+}
+
 /// Every pane a kit's saved lists hold, in the order sessions before format
 /// 7 restored them: the Bitmap Library, the Model Library, the folders, then
 /// the tags. Each opened in front of the one before, so the last was in front.
@@ -124,37 +151,10 @@ pub(in crate::app) struct LastSessionState {
     pub(in crate::app) kits: Vec<LastSessionKit>,
 }
 
-/// One kit to reopen during a session restore.
-pub(in crate::app) struct RestoreKit {
-    pub(in crate::app) source_kind: LastSessionSourceKind,
-    pub(in crate::app) source_path: PathBuf,
-    pub(in crate::app) profile_id: Option<String>,
-    pub(in crate::app) project_path: Option<PathBuf>,
-    /// The browser view this kit was in, or `None` when the session predates
-    /// per-kit views — the restored kit then falls back to the saved default.
-    pub(in crate::app) browser_mode: Option<BrowserMode>,
-    pub(in crate::app) browser_sort: Option<BrowserSort>,
-    pub(in crate::app) tags: Vec<LastSessionTag>,
-    pub(in crate::app) folders: Vec<LastSessionFolder>,
-    pub(in crate::app) chimp_packages: Vec<String>,
-    pub(in crate::app) active_chimp_package: Option<String>,
-    /// Whether this workspace had the Bitmap Library tab open.
-    ///
-    /// Carried as a flag rather than as a `tags` entry: it is not a tag, has no
-    /// document behind it, and nothing in the source resolves its pane key — the
-    /// tag loop would drop it on the way out and again on the way back in.
-    pub(in crate::app) bitmap_library_open: bool,
-    /// Whether this workspace had the Model Library tab open, carried the same
-    /// way for the same reason.
-    pub(in crate::app) model_library_open: bool,
-    /// Whether this kit was the focused one when the session was saved.
-    pub(in crate::app) was_active: bool,
-    /// How the panes were laid out, leaves indexing `tags` and `folders`
-    /// here (only the checked ones), as [`LastSessionKit::layout`].
-    pub(in crate::app) layout: Option<SessionLayout<SessionPaneRef>>,
-    /// The tab that was selected, if it is being restored.
-    pub(in crate::app) selected: Option<SessionPaneRef>,
-}
+/// One kit to reopen during a session restore: a saved kit with only the
+/// panes the prompt left checked, its layout's leaves renumbered to match
+/// ([`LastOpenedWindowsPrompt::checked_kits`]).
+pub(in crate::app) type RestoreKit = LastSessionKit;
 
 pub(in crate::app) struct LastOpenedWindowEntry {
     pub(in crate::app) tag: LastSessionTag,
@@ -178,41 +178,21 @@ pub(in crate::app) struct LastOpenedFolderEntry {
 pub(in crate::app) struct LastOpenedWindowsKit {
     /// Reopen this workspace, independently of its selected panes.
     pub(in crate::app) checked: bool,
-    pub(in crate::app) source_kind: LastSessionSourceKind,
-    pub(in crate::app) source_path: PathBuf,
-    pub(in crate::app) game: Option<String>,
-    pub(in crate::app) profile_id: Option<String>,
+    /// The kit as saved, its tag, folder and Chimp package lists moved into
+    /// the entries below, and its library flags cleared when its source is
+    /// gone. The libraries come back with the workspace rather than being
+    /// offered as checkboxes, like the browser view beside them: a library is
+    /// a view onto the kit, not a document that could be missing or unsaved.
+    pub(in crate::app) saved: LastSessionKit,
     /// Current display identity resolved from Editing Kits settings. Kept out
     /// of the session file because the stable profile ID lets renames appear
     /// here immediately without rewriting the saved session.
     pub(in crate::app) profile_name: Option<String>,
     pub(in crate::app) profile_root: Option<PathBuf>,
     pub(in crate::app) source_available: bool,
-    pub(in crate::app) project_path: Option<PathBuf>,
-    pub(in crate::app) has_stash: bool,
-    /// The browser view this kit was in, or `None` when the session predates
-    /// per-kit views — the restored kit then falls back to the saved default.
-    pub(in crate::app) browser_mode: Option<BrowserMode>,
-    pub(in crate::app) browser_sort: Option<BrowserSort>,
     pub(in crate::app) entries: Vec<LastOpenedWindowEntry>,
     pub(in crate::app) folder_entries: Vec<LastOpenedFolderEntry>,
     pub(in crate::app) chimp_entries: Vec<LastOpenedChimpEntry>,
-    /// Whether this workspace had the Bitmap Library tab open.
-    ///
-    /// Carried as a flag rather than as a `tags` entry: it is not a tag, has no
-    /// document behind it, and nothing in the source resolves its pane key — the
-    /// tag loop would drop it on the way out and again on the way back in.
-    pub(in crate::app) bitmap_library_open: bool,
-    /// Whether this workspace had the Model Library tab open, carried the same
-    /// way for the same reason.
-    pub(in crate::app) model_library_open: bool,
-    pub(in crate::app) active_chimp_package: Option<String>,
-    /// Whether this kit was the focused one when the session was saved.
-    pub(in crate::app) was_active: bool,
-    /// The saved layout, leaves indexing `entries` and `folder_entries`.
-    pub(in crate::app) layout: Option<SessionLayout<SessionPaneRef>>,
-    /// The tab that was selected.
-    pub(in crate::app) selected: Option<SessionPaneRef>,
 }
 
 /// Launch-time restore prompt backed by `last_session.json`. Restore Selected
@@ -230,7 +210,7 @@ pub(in crate::app) struct LastOpenedWindowsPrompt {
 
 impl LastOpenedWindowsKit {
     fn from_saved(
-        saved: LastSessionKit,
+        mut saved: LastSessionKit,
         profile: Option<&CustomEditingKitProfile>,
         aliases: &[crate::core::source::EkFolderAlias],
     ) -> Self {
@@ -254,8 +234,7 @@ impl LastOpenedWindowsKit {
                 crate::core::source::find_paks_dir(availability_path).is_some()
             }
         };
-        let entries = saved
-            .tags
+        let entries = std::mem::take(&mut saved.tags)
             .into_iter()
             .map(|tag| {
                 let tag_available = tag.path.as_ref().map(|path| path.exists()).unwrap_or(true);
@@ -267,8 +246,7 @@ impl LastOpenedWindowsKit {
                 }
             })
             .collect::<Vec<_>>();
-        let chimp_entries = saved
-            .chimp_packages
+        let chimp_entries = std::mem::take(&mut saved.chimp_packages)
             .into_iter()
             .map(|package| LastOpenedChimpEntry {
                 package,
@@ -287,8 +265,7 @@ impl LastOpenedWindowsKit {
                     .map(|info| info.scan_root),
             })
             .flatten();
-        let folder_entries = saved
-            .folders
+        let folder_entries = std::mem::take(&mut saved.folders)
             .into_iter()
             .map(|folder| {
                 let available = source_available
@@ -296,31 +273,17 @@ impl LastOpenedWindowsKit {
                 LastOpenedFolderEntry { folder, checked: available, available }
             })
             .collect::<Vec<_>>();
+        saved.bitmap_library_open &= source_available;
+        saved.model_library_open &= source_available;
         Self {
             checked: source_available,
-            source_kind: saved.source_kind,
-            source_path: saved.source_path,
-            game: saved.game,
-            profile_id: saved.profile_id,
+            saved,
             profile_name: profile.map(|profile| profile.name.clone()),
             profile_root: profile.map(|profile| profile.root.clone()),
             source_available,
-            project_path: saved.project_path,
-            has_stash: saved.has_stash,
-            browser_mode: saved.browser_mode,
-            browser_sort: saved.browser_sort,
             entries,
             folder_entries,
             chimp_entries,
-            active_chimp_package: saved.active_chimp_package,
-            // Restored with the workspace rather than offered as a checkbox,
-            // like the browser view beside it: the library is a view onto the
-            // kit, not a document that could be missing or unsaved.
-            bitmap_library_open: saved.bitmap_library_open && source_available,
-            model_library_open: saved.model_library_open && source_available,
-            was_active: saved.was_active,
-            layout: saved.layout,
-            selected: saved.selected,
         }
     }
 
@@ -386,8 +349,8 @@ impl LastOpenedWindowsPrompt {
                     }
                 }
                 for (open, pane) in [
-                    (kit.bitmap_library_open, SessionPaneRef::BitmapLibrary),
-                    (kit.model_library_open, SessionPaneRef::ModelLibrary),
+                    (kit.saved.bitmap_library_open, SessionPaneRef::BitmapLibrary),
+                    (kit.saved.model_library_open, SessionPaneRef::ModelLibrary),
                 ] {
                     if open {
                         renumbered.insert(pane, pane);
@@ -396,33 +359,26 @@ impl LastOpenedWindowsPrompt {
                 let every_pane = session_pane_refs(
                     kit.entries.len(),
                     kit.folder_entries.len(),
-                    kit.bitmap_library_open,
-                    kit.model_library_open,
+                    kit.saved.bitmap_library_open,
+                    kit.saved.model_library_open,
                 );
-                let layout = SessionLayout::complete(kit.layout.as_ref(), &every_pane)
+                let layout = SessionLayout::complete(kit.saved.layout.as_ref(), &every_pane)
                     .and_then(|layout| layout.filter_map(&mut |pane: &SessionPaneRef| renumbered.get(pane).copied()));
-                let selected = kit.selected.and_then(|pane| renumbered.get(&pane).copied());
+                let selected = kit.saved.selected.and_then(|pane| renumbered.get(&pane).copied());
                 let chimp_packages = kit.checked_chimp_packages();
                 let active_chimp_package = kit
+                    .saved
                     .active_chimp_package
                     .clone()
                     .filter(|active| chimp_packages.contains(active));
                 RestoreKit {
-                    source_kind: kit.source_kind,
-                    source_path: kit.source_path.clone(),
-                    profile_id: kit.profile_id.clone(),
-                    project_path: kit.project_path.clone(),
-                    browser_mode: kit.browser_mode,
-                    browser_sort: kit.browser_sort,
                     tags,
                     folders,
                     chimp_packages,
                     active_chimp_package,
-                    bitmap_library_open: kit.bitmap_library_open,
-                    model_library_open: kit.model_library_open,
-                    was_active: kit.was_active,
                     layout,
                     selected,
+                    ..kit.saved.clone()
                 }
             })
             .collect()
@@ -435,13 +391,13 @@ impl LastOpenedWindowsPrompt {
     }
 
     pub(in crate::app) fn skipped_recents(&self, prefs: &GuiPrefs, restore_selected: bool) -> SkippedSessionRecents {
-        let kits = self.kits.iter().filter(|kit| kit.source_kind == LastSessionSourceKind::LooseFolder)
+        let kits = self.kits.iter().filter(|kit| kit.saved.source_kind == LastSessionSourceKind::LooseFolder)
             .filter_map(|kit| {
-                let root = if let Some(profile) = kit.profile_id.as_deref()
+                let root = if let Some(profile) = kit.saved.profile_id.as_deref()
                     .and_then(|id| prefs.custom_editing_kit_profiles.iter().find(|profile| profile.id == id)) {
                     crate::app::kits::validate_profile_layout(profile).ok()?.tags
                 } else {
-                    crate::core::source::resolve_folder_root(&kit.source_path, &prefs.ek_folder_aliases).ok()?.scan_root
+                    crate::core::source::resolve_folder_root(&kit.saved.source_path, &prefs.ek_folder_aliases).ok()?.scan_root
                 };
                 let paths = kit.entries.iter().filter(|entry| entry.available
                     && !(restore_selected && kit.checked && entry.checked))
@@ -659,6 +615,9 @@ impl Baboon {
             was_active,
             layout,
             selected,
+            game: _,
+            has_project: _,
+            has_stash: _,
         } in kits
         {
             match source_kind {
@@ -1117,11 +1076,11 @@ fn restore_path_row(
 fn restore_workspace_row(ui: &mut Ui, kit: &mut LastOpenedWindowsKit) -> (egui::Rect, egui::Rect) {
     let (heading, root) = last_opened_workspace_heading(
         kit.profile_name.as_deref().zip(kit.profile_root.as_deref()),
-        kit.game.as_deref(),
-        &kit.source_path,
-        kit.project_path.as_deref(),
+        kit.saved.game.as_deref(),
+        &kit.saved.source_path,
+        kit.saved.project_path.as_deref(),
     );
-    let root = root.unwrap_or_else(|| kit.source_path.display().to_string());
+    let root = root.unwrap_or_else(|| kit.saved.source_path.display().to_string());
     let text_width = (ui.available_width() - 40.0).max(0.0);
     let heading = egui::WidgetText::from(RichText::new(heading).strong()).into_galley(
         ui,
@@ -1223,8 +1182,8 @@ pub(in crate::app) fn render_last_opened_windows_prompt(
                     for (index, kit) in prompt.kits.iter_mut().enumerate() {
                         ui.push_id(index, |ui| {
                             restore_workspace_row(ui, kit);
-                            let game = kit.game.as_deref().and_then(GameId::from_id);
-                            if kit.has_stash {
+                            let game = kit.saved.game.as_deref().and_then(GameId::from_id);
+                            if kit.saved.has_stash {
                                 ui.label(RichText::new("Unsaved changes stashed in this workspace").color(subtle_dark()).small());
                             }
                             ui.add_enabled_ui(kit.checked, |ui| {
@@ -1802,21 +1761,8 @@ mod tests {
 
         app.begin_last_session_restore(
             vec![RestoreKit {
-                source_kind: LastSessionSourceKind::LooseFolder,
-                source_path: root,
-                profile_id: None,
-                project_path: None,
-                browser_mode: None,
-                browser_sort: None,
-                tags: Vec::new(),
-                folders: Vec::new(),
-                chimp_packages: Vec::new(),
-                active_chimp_package: None,
-                bitmap_library_open: false,
-                model_library_open: false,
                 was_active: true,
-                layout: None,
-                selected: None,
+                ..LastSessionKit::new(LastSessionSourceKind::LooseFolder, root)
             }],
             &ctx(),
         );
@@ -2332,7 +2278,7 @@ mod tests {
             &[],
         )
         .unwrap();
-        prompt.kits[0].bitmap_library_open = true;
+        prompt.kits[0].saved.bitmap_library_open = true;
         prompt.kits[0].checked = false;
         assert_eq!(prompt.checked_kits().len(), 1);
         assert!(prompt.kits[0].entries[0].checked);
@@ -2823,21 +2769,9 @@ mod tests {
 
     fn restore_kit(kind: LastSessionSourceKind, path: PathBuf, profile_id: Option<&str>, was_active: bool) -> RestoreKit {
         RestoreKit {
-            source_kind: kind,
-            source_path: path,
             profile_id: profile_id.map(str::to_owned),
-            project_path: None,
-            browser_mode: None,
-            browser_sort: None,
-            tags: Vec::new(),
-            folders: Vec::new(),
-            chimp_packages: Vec::new(),
-            active_chimp_package: None,
-            bitmap_library_open: false,
-            model_library_open: false,
             was_active,
-            layout: None,
-            selected: None,
+            ..LastSessionKit::new(kind, path)
         }
     }
 
@@ -2896,7 +2830,7 @@ mod tests {
     fn the_restore_prompt_mentions_a_stash_only_when_there_is_one() {
         let texts = |has_stash: bool| -> Vec<String> {
             let mut prompt = restore_test_prompt(0);
-            prompt.kits[0].has_stash = has_stash;
+            prompt.kits[0].saved.has_stash = has_stash;
             let ctx = egui::Context::default();
             let mut texts = Vec::new();
             for _ in 0..3 {
