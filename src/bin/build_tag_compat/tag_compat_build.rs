@@ -507,7 +507,7 @@ fn rows_for(
 
             let detail = match &row.verdict {
                 FieldVerdict::Renamed { alias } => format!("was `{alias}`"),
-                FieldVerdict::TypeEquivalent { reason } => format!("{reason:?}"),
+                FieldVerdict::TypeEquivalent { reason } => reason.as_str().to_owned(),
                 FieldVerdict::Requantized {
                     source_width,
                     target_width,
