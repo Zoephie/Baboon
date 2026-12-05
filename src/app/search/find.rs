@@ -1054,7 +1054,7 @@ impl Baboon {
                 let stamp = doc.content_stamp();
                 if stamp == run.document_stamp { Some((stamp, None)) }
                 else {
-                    blam_tags::string_list::read_string_list(&doc.tag).map(|list| {
+                    blam_tags::string_list::read_string_list(doc.tag()).map(|list| {
                         let hud_messages = list.storage == blam_tags::string_list::Storage::HudMessages;
                         (stamp, Some((list.entries, hud_messages)))
                     })
@@ -1229,7 +1229,7 @@ impl Baboon {
                 .and_then(|entry| self.def_docs_for_entry(self.model.active, entry));
             let finished = match (&entry, self.model.kits[self.model.active].parsed_tags.get(&tag_key)) {
                 (Some(_), Some(doc)) => collect_find_occurrences_slice(
-                    FindSource { tag: &doc.tag, tag_key: &tag_key, names: self.model.names(), docs: docs.as_deref(), labels: Some(labels) },
+                    FindSource { tag: doc.tag(), tag_key: &tag_key, names: self.model.names(), docs: docs.as_deref(), labels: Some(labels) },
                     &search,
                     &mut run.cursor,
                     &mut run.plans,

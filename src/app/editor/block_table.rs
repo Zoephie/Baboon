@@ -73,17 +73,7 @@ impl BlockTableState {
     /// Validate on a fresh copy; a failed rename or index remap never partly
     /// mutates even the staged tag, much less the live document.
     pub(in crate::app) fn candidate(&self) -> Result<TagFile, String> {
-        let bytes = self
-            .tag
-            .write_to_bytes()
-            .map_err(|error| error.to_string())?;
-        let mut candidate = crate::core::source::read_tag_from_bytes(
-            &bytes,
-            self.game,
-            self.definitions_root.as_deref(),
-            self.tag.group().tag,
-        )
-        .map_err(|error| error.to_string())?;
+        let mut candidate = self.tag.clone();
         for (index, row) in self.rows.iter().enumerate() {
             if row.name == row.stored_name {
                 continue;
@@ -482,7 +472,7 @@ pub(in crate::app) fn block_table_for(
     names: &TagNameIndex,
     request: BlockTableRequest,
 ) -> Result<BlockTableState, String> {
-    let baseline_bytes = doc.tag.write_to_bytes().map_err(|error| error.to_string())?;
+    let baseline_bytes = doc.tag().write_to_bytes().map_err(|error| error.to_string())?;
     let game = source.and_then(|source| source.game);
     let definitions_root = source.and_then(|source| match &source.source {
         TagSource::LooseFolder {
@@ -490,13 +480,10 @@ pub(in crate::app) fn block_table_for(
         } => Some(definitions_root.clone()),
         _ => None,
     });
-    let tag = crate::core::source::read_tag_from_bytes(
-        &baseline_bytes,
-        game,
-        definitions_root.as_deref(),
-        doc.tag.group().tag,
-    )
-    .map_err(|error| error.to_string())?;
+    // The staged copy is a clone; the baseline stays as bytes because
+    // "unchanged" is asked of what Save would write (`TagFile` has no
+    // equality of its own).
+    let tag = doc.tag().clone();
     let request_selected = request.selected;
     let count = tag
         .root()
@@ -600,8 +587,8 @@ fn commit_table_document(table: &BlockTableState, doc: &mut TagDocument) -> Resu
         return Ok(false);
     }
     doc.journal.end_edit_window();
-    doc.journal.begin_edit(&doc.tag, "Reorganize Block Entries");
-    doc.tag = candidate;
+    doc.journal_begin_edit("Reorganize Block Entries");
+    doc.replace(candidate);
     doc.dirty.touch();
     doc.note_layout_change();
     doc.journal.end_edit_window();
@@ -887,8 +874,8 @@ mod tests {
     #[test]
     fn save_is_one_undo_step_and_conflicts_or_failed_names_leave_document_untouched() {
         let mut doc = TagDocument::clean(fixture());
-        let before = doc.tag.write_to_bytes().unwrap();
-        let mut table = staged(&doc.tag);
+        let before = doc.tag().write_to_bytes().unwrap();
+        let mut table = staged(doc.tag());
         table.stamp = doc.content_stamp();
         assert!(!commit_table_document(&table, &mut doc).unwrap());
         assert!(!doc.dirty.is_set());
@@ -903,9 +890,9 @@ mod tests {
             )
             .unwrap();
         assert!(commit_table_document(&table, &mut doc).unwrap());
-        let after = doc.tag.write_to_bytes().unwrap();
+        let after = doc.tag().write_to_bytes().unwrap();
         assert!(doc.dirty.is_set());
-        let (undo, label) = doc.journal.undo(&doc.tag).unwrap();
+        let (undo, label) = doc.journal_undo().unwrap();
         assert!(
             undo.as_ref() == &before,
             "undo restores the exact original bytes"
@@ -915,36 +902,36 @@ mod tests {
             !doc.journal.can_undo(),
             "the entire staged session is one step"
         );
-        doc.tag = TagFile::read_from_bytes(&undo).unwrap();
-        let (redo, _) = doc.journal.redo(&doc.tag).unwrap();
+        doc.replace(TagFile::read_from_bytes(&undo).unwrap());
+        let (redo, _) = doc.journal_redo().unwrap();
         assert!(redo.as_ref() == &after, "redo restores the staged commit");
 
         let mut doc = TagDocument::clean(fixture());
-        let before_failed_name = doc.tag.write_to_bytes().unwrap();
-        let mut table = staged(&doc.tag);
+        let before_failed_name = doc.tag().write_to_bytes().unwrap();
+        let mut table = staged(doc.tag());
         table.stamp = doc.content_stamp();
         table.rows[0].name_field = Some("no such field".to_owned());
         table.rows[0].name = "bad".to_owned();
         assert!(commit_table_document(&table, &mut doc).is_err());
         assert!(
-            doc.tag.write_to_bytes().unwrap() == before_failed_name,
+            doc.tag().write_to_bytes().unwrap() == before_failed_name,
             "a failed rename leaves the live document untouched"
         );
         assert!(!doc.dirty.is_set());
         assert!(!doc.journal.can_undo());
 
-        let mut table = staged(&doc.tag);
+        let mut table = staged(doc.tag());
         table.stamp = doc.content_stamp();
         table.rows[0].name = "staged_name".to_owned();
-        apply_field_edit(&mut doc.tag, "variants[2]/name", "concurrent_name").unwrap();
+        apply_field_edit(doc.tag_mut(), "variants[2]/name", "concurrent_name").unwrap();
         doc.dirty.touch();
-        let concurrent = doc.tag.write_to_bytes().unwrap();
+        let concurrent = doc.tag().write_to_bytes().unwrap();
         assert!(
             commit_table_document(&table, &mut doc)
                 .unwrap_err()
                 .contains("changed while")
         );
-        assert_eq!(doc.tag.write_to_bytes().unwrap(), concurrent);
+        assert_eq!(doc.tag().write_to_bytes().unwrap(), concurrent);
         assert!(!doc.journal.can_undo());
     }
 

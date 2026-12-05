@@ -484,7 +484,7 @@ mod tests {
         );
         document.dirty.touch();
         document.disk = DiskStamp::of_file(&file).ok();
-        let before = document.tag.write_to_bytes().expect("the edited bytes");
+        let before = document.tag().write_to_bytes().expect("the edited bytes");
         app.model.kits[0].parsed_tags.insert(key.clone(), document);
 
         let fresh = reimported(&file);
@@ -503,7 +503,7 @@ mod tests {
         let held = &app.model.kits[0].parsed_tags[&key];
         assert!(held.dirty.is_set(), "the reimport dropped the unsaved state");
         assert_eq!(
-            held.tag.write_to_bytes().expect("still the user's bytes"),
+            held.tag().write_to_bytes().expect("still the user's bytes"),
             before,
             "the reimport replaced the open document",
         );
@@ -533,7 +533,7 @@ mod tests {
         );
         document.dirty.touch();
         document.disk = DiskStamp::of_file(&file).ok();
-        let before = document.tag.write_to_bytes().expect("the edited bytes");
+        let before = document.tag().write_to_bytes().expect("the edited bytes");
         app.model.kits[0].parsed_tags.insert(key.clone(), document);
 
         let fresh = reimported(&file);
@@ -546,7 +546,7 @@ mod tests {
 
         let held = &app.model.kits[0].parsed_tags[&key];
         assert!(held.dirty.is_set(), "the import dropped the unsaved state");
-        assert_eq!(held.tag.write_to_bytes().unwrap(), before, "the import replaced the open document");
+        assert_eq!(held.tag().write_to_bytes().unwrap(), before, "the import replaced the open document");
         assert!(
             matches!(app.model.kits[0].disk.notices.get(&key), Some(DiskNotice::Changed(_))),
             "the imported file was not offered as a change"

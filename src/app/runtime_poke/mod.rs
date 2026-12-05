@@ -131,7 +131,8 @@ struct PokeRequest {
     /// Shared with the source, not copied.
     entries: Arc<Vec<TagEntry>>,
     entry: TagEntry,
-    edited_bytes: Vec<u8>,
+    /// The open document's tag, shared; the worker drops it when done.
+    edited: Arc<TagFile>,
     prior: Option<LastPoke>,
 }
 

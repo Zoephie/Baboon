@@ -53,7 +53,7 @@ fn a_string_list_edit_reaches_the_tag_and_undoes() {
     h.idle(8);
     let english = |h: &Harness| {
         let doc = h.app.model.kits[0].parsed_tags.get(&key).expect("open");
-        read_string_list(&doc.tag).unwrap().entries[0].texts[0].clone()
+        read_string_list(doc.tag()).unwrap().entries[0].texts[0].clone()
     };
     let cell = h
         .painted_rects
@@ -105,7 +105,7 @@ impl TypedEdit {
     }
 
     fn radius(&self) -> Option<f32> {
-        real_of(&self.doc()?.tag, RADIUS)
+        real_of(&self.doc()?.tag(), RADIUS)
     }
 
     fn dirty(&self) -> bool {
@@ -238,7 +238,7 @@ fn an_undo_shows_through_a_committed_component_row() {
     press_key(&mut edit.h, egui::Key::Enter, egui::Modifiers::NONE);
     edit.h.idle(2);
     let offset = |edit: &TypedEdit| {
-        edit.doc().and_then(|doc| doc.tag.root().field_path("item/object/bounding offset#2")?.value()).map(|value| format!("{value:?}"))
+        edit.doc().and_then(|doc| doc.tag().root().field_path("item/object/bounding offset#2")?.value()).map(|value| format!("{value:?}"))
     };
     let edited = offset(&edit);
     assert!(edit.dirty(), "the component edit committed: {edited:?}");

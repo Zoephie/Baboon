@@ -271,8 +271,8 @@ impl Grid {
             egui::CentralPanel::default().show(ui, |ui| {
                 let mut sinks = EditSinks::default();
                 let mut edit = FieldEditContext::read_only(&mut sinks, "test", TAG_KEY);
-                edit.group_tag = doc.tag.header.group_tag;
-                edit.root = Some(doc.tag.root());
+                edit.group_tag = doc.tag().header.group_tag;
+                edit.root = Some(doc.tag().root());
                 edit.game = GameId::from_id(game);
                 edit.structure_locked = locked;
                 edit.definitions_root = Some(definitions_root.as_path());
@@ -289,7 +289,7 @@ impl Grid {
                 draw_material_tag(
                     ui,
                     DrawnTag {
-                        tag: &doc.tag,
+                        tag: doc.tag(),
                         revision: DrawRevision { document: *revision, ..DrawRevision::default() },
                         entry,
                         names,
@@ -451,7 +451,7 @@ impl Grid {
     }
 
     fn parameters(&self) -> Vec<(String, TagStruct<'_>)> {
-        let root = self.doc.tag.root();
+        let root = self.doc.tag().root();
         let Some(block) = root
             .field_path("render_method/parameters")
             .and_then(|field| field.as_block())
@@ -535,7 +535,7 @@ fn choosing_a_category_option_writes_its_index() {
     assert_eq!(grid.ops.pending[0].path, "render_method/options[0]/short");
     assert_eq!(grid.ops.pending[0].input, "1");
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.options, vec![1, 0]);
     assert!(grid.doc.dirty.is_set());
     // The section now draws the newly selected option.
@@ -551,7 +551,7 @@ fn choosing_a_category_option_writes_its_index() {
 fn a_missing_option_slot_is_picked_by_growing_the_options_block() {
     let mut grid = Grid::new(3);
     {
-        let mut root = grid.doc.tag.root_mut();
+        let mut root = grid.doc.tag_mut().root_mut();
         let mut field = root.field_path_mut("render_method/options").unwrap();
         let mut options = field.as_block_mut().unwrap();
         options.delete_element(2).unwrap();
@@ -571,7 +571,7 @@ fn a_missing_option_slot_is_picked_by_growing_the_options_block() {
         BlockOpKind::GrowAndSet { len: 3, index: 2, field, input } if field == "short" && input == "1"
     ));
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.options, vec![0, 0, 1], "new slots are 0, the picked one set");
 }
 
@@ -646,7 +646,7 @@ fn typed_shader_range_fields_flush_on_save_without_enter() {
         assert_eq!(commits.len(), 1, "save should commit a range row once");
         grid.ops = commits.remove(0).1.unwrap();
         grid.apply();
-        let method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+        let method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
         let animation = &method.parameters[0].animated_parameters[0];
         if numeric {
             assert_eq!(TagFunctionEditor::from_function(animation.function.clone().unwrap()).clamp_range(), Some((2.0, 9.0)));
@@ -812,7 +812,7 @@ fn a_color_is_overridden_and_repicked_through_the_color_picker() {
     assert_eq!(parameters.len(), 1);
     assert_eq!(parameters[0].0, "p0_1");
     // The default 0xff804020, as a constant RGB function at full alpha.
-    let rgba = constant_color(&grid.doc.tag, 0, 0).expect("a constant colour");
+    let rgba = constant_color(grid.doc.tag(), 0, 0).expect("a constant colour");
     assert_eq!(
         rgba.map(float_channel_to_u8),
         [0x80, 0x40, 0x20, 0xff],
@@ -867,7 +867,7 @@ fn a_color_is_overridden_and_repicked_through_the_color_picker() {
     assert_eq!(edit.input, constant_color_function_hex(0.0, 1.0, 0.0, 1.0));
     grid.ops.pending.push(edit);
     grid.apply();
-    let rgba = constant_color(&grid.doc.tag, 0, 0).expect("still a constant colour");
+    let rgba = constant_color(grid.doc.tag(), 0, 0).expect("still a constant colour");
     assert_eq!(rgba.map(float_channel_to_u8), [0, 0xff, 0, 0xff]);
 }
 
@@ -883,13 +883,13 @@ fn clearing_a_color_function_restores_default_without_deleting_backing() {
     grid.click_at(rightmost_on_row(&grid, "p0_1", "Range input").center());
     grid.type_text("primary_charged");
     grid.apply();
-    assert_eq!(grid.doc.tag.root().descend(path).unwrap().read_string_id("range name").as_deref(), Some("primary_charged"));
-    let before = constant_color(&grid.doc.tag, 0, 0).unwrap();
+    assert_eq!(grid.doc.tag().root().descend(path).unwrap().read_string_id("range name").as_deref(), Some("primary_charged"));
+    let before = constant_color(grid.doc.tag(), 0, 0).unwrap();
     grid.click_at(rightmost_on_row(&grid, "p0_1", "range:").center());
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert!(render_method.parameters[0].animated_parameters[0].function.as_ref().unwrap().is_ranged());
-    assert_eq!(constant_color(&grid.doc.tag, 0, 0).unwrap(), before);
+    assert_eq!(constant_color(grid.doc.tag(), 0, 0).unwrap(), before);
     assert_eq!(render_method.parameters[0].animated_parameters[0].range_name, "primary_charged");
     assert_eq!(grid.count("start:"), 0);
     assert_eq!(grid.count("end:"), 0);
@@ -905,8 +905,8 @@ fn clearing_a_color_function_restores_default_without_deleting_backing() {
     assert_eq!(grid.ops.pending.len(), 1);
     grid.apply();
     assert_eq!(grid.parameters().len(), 1);
-    assert_eq!(constant_color(&grid.doc.tag, 0, 0).unwrap().map(float_channel_to_u8), [0x80, 0x40, 0x20, 0xff]);
-    assert_eq!(grid.doc.tag.root().descend(path).unwrap().read_string_id("input name").as_deref(), Some("time"));
+    assert_eq!(constant_color(grid.doc.tag(), 0, 0).unwrap().map(float_channel_to_u8), [0x80, 0x40, 0x20, 0xff]);
+    assert_eq!(grid.doc.tag().root().descend(path).unwrap().read_string_id("input name").as_deref(), Some("time"));
     assert_eq!(grid.count("p0_1"), 1);
     assert!(rightmost_on_row(&grid, "p0_1", "Override Default").width() > 0.0,
         "restoring a main color parameter must offer Override Default again");
@@ -927,7 +927,7 @@ fn bitmap_optional_arguments_can_be_added_from_the_row_options_button() {
     grid.click("scale uniform", 0);
     grid.apply();
     assert_eq!(grid.count("Optional Arguments"), 1, "checkbox changes keep the menu open");
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.parameters[0].animated_parameters.len(), 1);
     assert_eq!(render_method.parameters[0].animated_parameters[0].function.as_ref().unwrap().as_constant(), Some(1.0));
     assert_eq!(grid.count("p0_0_scale_uniform"), 1);
@@ -937,7 +937,7 @@ fn bitmap_optional_arguments_can_be_added_from_the_row_options_button() {
     grid.click("scale uniform", 0);
     assert_eq!(grid.count("Disable Optional Argument?"), 0);
     grid.apply();
-    assert!(RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters[0].animated_parameters.is_empty());
+    assert!(RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters[0].animated_parameters.is_empty());
     assert_eq!(grid.count("p0_0_scale_uniform"), 0);
     // Enable several arguments through a single opening of the menu.
     assert_eq!(grid.count("Optional Arguments"), 1);
@@ -974,7 +974,7 @@ fn removing_a_custom_bitmap_argument_can_be_cancelled_and_preserves_other_argume
     assert!(grid.ops.is_empty(), "the warning must precede any deletion");
     grid.click("Cancel", 0);
     assert!(grid.ops.is_empty());
-    assert_eq!(RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters[0].animated_parameters[0].function.as_ref().unwrap().as_constant(), Some(7.0));
+    assert_eq!(RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters[0].animated_parameters[0].function.as_ref().unwrap().as_constant(), Some(7.0));
 
     // Confirm through the right-click menu too: both entry points toggle
     // the same backing, and deleting one channel keeps the others intact.
@@ -982,7 +982,7 @@ fn removing_a_custom_bitmap_argument_can_be_cancelled_and_preserves_other_argume
     grid.click("scale uniform", 0);
     grid.click("Disable Argument", 0);
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.parameters.len(), 1);
     assert_eq!(render_method.parameters[0].animated_parameters.len(), 1);
     assert_eq!(grid.count("p0_0_scale_uniform"), 0);
@@ -1008,19 +1008,19 @@ fn removing_a_custom_sampler_warns_and_reenabling_starts_at_the_default() {
     assert_eq!(grid.count("Disable Optional Argument?"), 1);
     assert!(grid.ops.is_empty());
     grid.click("Cancel", 0);
-    assert_eq!(RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters[0].bitmap_filter_mode as i16, 2);
+    assert_eq!(RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters[0].bitmap_filter_mode as i16, 2);
     grid.right_click_at(grid.find("p0_0", 0).center());
     grid.click("filter mode", 0);
     grid.click("Disable Argument", 0);
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.parameters[0].bitmap_flags & 1, 0);
     assert_eq!(render_method.parameters[0].bitmap_filter_mode as i16, 0);
     assert_eq!(grid.count("p0_0_filter_mode"), 0);
     grid.right_click_at(grid.find("p0_0", 0).center());
     grid.click("filter mode", 0);
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.parameters[0].bitmap_flags & 1, 1);
     assert_eq!(render_method.parameters[0].bitmap_filter_mode as i16, 0);
     assert_eq!(grid.count("p0_0_filter_mode"), 1);
@@ -1036,7 +1036,7 @@ fn an_image_index_row_shows_for_every_bitmap_element_even_at_zero() {
     assert_eq!(grid.count("p0_0_image_index"), 0, "no element, no row: {:?}", grid.texts());
     grid.click("Override Default", 0);
     grid.apply();
-    assert_eq!(RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters[0].real_parameter, 0.0);
+    assert_eq!(RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters[0].real_parameter, 0.0);
     assert_eq!(grid.count("p0_0_image_index"), 1, "{:?}", grid.texts());
 }
 
@@ -1050,8 +1050,8 @@ fn undoing_clear_restores_an_explicit_default_valued_override() {
     grid.click_at(rightmost_on_row(&grid, "p0_2", "×").center());
     grid.apply();
     assert!(grid.parameters().is_empty());
-    let (snapshot, _) = grid.doc.journal.undo(&grid.doc.tag).unwrap();
-    grid.doc.tag = TagFile::read_from_bytes(&snapshot).unwrap();
+    let (snapshot, _) = grid.doc.journal_undo().unwrap();
+    grid.doc.replace(TagFile::read_from_bytes(&snapshot).unwrap());
     grid.doc.note_layout_change();
     grid.revision += 1;
     grid.idle(2);
@@ -1079,7 +1079,7 @@ fn clearing_an_optional_bitmap_transform_keeps_its_row() {
     grid.click_at(rightmost_on_row(&grid, "p0_0_scale_uniform", "×").center());
     assert!(grid.ops.block_ops.is_empty());
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.parameters[0].animated_parameters.len(), 1);
     assert_eq!(render_method.parameters[0].animated_parameters[0].function.as_ref().unwrap().as_constant(), Some(1.0));
     assert_eq!(grid.count("p0_0_scale_uniform"), 1);
@@ -1088,7 +1088,7 @@ fn clearing_an_optional_bitmap_transform_keeps_its_row() {
         "restoring an optional transform must offer Override Default again");
     grid.click_at(rightmost_on_row(&grid, "p0_0_scale_uniform", "Override Default").center());
     grid.apply();
-    assert_eq!(RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters[0].animated_parameters.len(), 1,
+    assert_eq!(RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters[0].animated_parameters.len(), 1,
         "editing the restored default must not duplicate its backing");
     let transform_clear = rightmost_on_row(&grid, "p0_0_scale_uniform", "×");
     assert_eq!(bitmap_clear.right(), transform_clear.right(), "last buttons share right padding");
@@ -1102,7 +1102,7 @@ fn option_switch_keeps_unused_function_values_until_clear_removes_the_parameter(
     grid.apply();
     grid.click_at(rightmost_on_row(&grid, "p0_2", "range:").center());
     grid.apply();
-    let saved = RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters[0].animated_parameters[0].function.as_ref().unwrap().to_bytes();
+    let saved = RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters[0].animated_parameters[0].function.as_ref().unwrap().to_bytes();
     let option = grid.rmop.get_mut("rmop:shaders\\grid_options\\cat0_opt1").unwrap().as_mut().unwrap();
     Arc::make_mut(option).parameters.retain(|parameter| parameter.parameter_name != "p0_2");
     grid.ops.pending.push(PendingFieldEdit { path: "render_method/options[0]/short".to_owned(), input: "1".to_owned() });
@@ -1111,7 +1111,7 @@ fn option_switch_keeps_unused_function_values_until_clear_removes_the_parameter(
     assert_eq!(grid.count("GRID_CATEGORY_0"), 1);
     assert_eq!(grid.count("p0_2"), 1);
     assert_eq!(grid.count("Unused"), 1);
-    assert_eq!(RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters[0].animated_parameters[0].function.as_ref().unwrap().to_bytes(), saved);
+    assert_eq!(RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters[0].animated_parameters[0].function.as_ref().unwrap().to_bytes(), saved);
     grid.click_at(rightmost_on_row(&grid, "p0_2", "×").center());
     assert_eq!(grid.ops.block_ops.len(), 1);
     assert!(grid.ops.pending.is_empty(), "unused Clear deletes, rather than resetting function data");
@@ -1167,7 +1167,7 @@ fn a_templates_sampler_field_is_overridden_at_its_value() {
     .unwrap();
     let from = template.parameters.iter().find(|parameter| parameter.parameter_name == "base_map").unwrap();
     assert_eq!(from.bitmap_flags & 1, 1, "the template claims base_map's filter");
-    let parsed = |grid: &Grid| RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters;
+    let parsed = |grid: &Grid| RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters;
     assert!(parsed(&grid).iter().all(|parameter| parameter.parameter_name != "base_map"));
     grid.idle(3);
     grid.click_at(rightmost_on_row(&grid, "base_map_filter_mode", "Override Default").center());
@@ -1277,16 +1277,16 @@ fn overridden_alpha_offers_function_and_clear_before_range_is_enabled() {
         assert!(!grid.painted.iter().any(|(text, rect)| text == "×" && (rect.center().y - inherited_y).abs() < 4.0));
         grid.click_at(rightmost_on_row(&grid, "p0_5", "Override Default").center());
         grid.apply();
-        let before = constant_color(&grid.doc.tag, 0, 0).unwrap();
+        let before = constant_color(grid.doc.tag(), 0, 0).unwrap();
         let clear_button = rightmost_on_row(&grid, "p0_5_alpha", "×");
         grid.click_at(if clear { clear_button.center() } else { clear_button.center() - egui::vec2(30.0, 0.0) });
         assert!(grid.ops.block_ops.is_empty());
         grid.apply();
-        let method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+        let method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
         let alpha = method.parameters[0].animated_parameters.iter().find(|parameter| parameter.parameter_type.as_ref().is_some_and(|kind| kind.get() == RenderMethodAnimatedParameterType::Alpha)).unwrap();
         assert_eq!(alpha.function.as_ref().unwrap().as_constant(), Some(1.0));
         assert!(!alpha.function.as_ref().unwrap().is_ranged());
-        assert_eq!(constant_color(&grid.doc.tag, 0, 0).unwrap(), before);
+        assert_eq!(constant_color(grid.doc.tag(), 0, 0).unwrap(), before);
         assert_eq!(grid.count("p0_5_alpha"), 1);
     }
 }
@@ -1304,7 +1304,7 @@ fn color_and_alpha_range_controls_align_before_and_after_alpha_function_creation
     grid.type_text("0.5");
     grid.apply();
     assert_eq!(rightmost_on_row(&grid, "p0_5_alpha", "range:").left(), color_range.left());
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert!(render_method.parameters[0].animated_parameters.iter().any(|parameter| parameter.parameter_type.as_ref().is_some_and(|kind| kind.get() == RenderMethodAnimatedParameterType::Alpha)));
 }
 
@@ -1318,7 +1318,7 @@ fn range_creates_a_function_and_expands_into_editable_start_and_end() {
     grid.apply();
     grid.click_at(rightmost_on_row(&grid, "p0_2", "range:").center());
     grid.apply();
-    let function = RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters[0].animated_parameters[0]
+    let function = RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters[0].animated_parameters[0]
         .function.clone().unwrap();
     assert!(TagFunctionEditor::from_function(function).is_ranged());
     assert_eq!(grid.count("start:"), 1);
@@ -1329,13 +1329,13 @@ fn range_creates_a_function_and_expands_into_editable_start_and_end() {
     grid.type_text("8.0");
     assert_eq!(grid.ops.pending.len(), 1);
     grid.apply();
-    let function = RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters[0].animated_parameters[0]
+    let function = RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters[0].animated_parameters[0]
         .function.clone().unwrap();
     assert_eq!(TagFunctionEditor::from_function(function).clamp_range(), Some((2.0, 8.0)));
     grid.click_at(rightmost_on_row(&grid, "p0_2", "Range input").center());
     grid.type_text("random");
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.parameters[0].animated_parameters[0].range_name, "random");
     grid.click_at(rightmost_on_row(&grid, "p0_2", "range:").center());
     grid.apply();
@@ -1362,7 +1362,7 @@ fn a_whole_function_is_copied_from_one_row_and_pasted_onto_another() {
     grid.click_at(rightmost_on_row(&grid, "p0_2", "Range input").center());
     grid.type_text("random");
     grid.apply();
-    let copied = RenderMethod::from_tag(&grid.doc.tag).unwrap().parameters[0].animated_parameters[0]
+    let copied = RenderMethod::from_tag(grid.doc.tag()).unwrap().parameters[0].animated_parameters[0]
         .function.clone().unwrap();
 
     grid.right_click_at(grid.find("p0_2", 0).center());
@@ -1383,7 +1383,7 @@ fn a_whole_function_is_copied_from_one_row_and_pasted_onto_another() {
     grid.right_click_at(grid.find("p1_2", 0).center());
     grid.click("Paste Function", 0);
     grid.apply();
-    let method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     let pasted = method.parameters.iter().find(|parameter| parameter.parameter_name == "p1_2")
         .expect("the paste created the parameter");
     let animated = &pasted.animated_parameters[0];
@@ -1398,7 +1398,7 @@ fn a_whole_function_is_copied_from_one_row_and_pasted_onto_another() {
     grid.right_click_at(grid.find("p1_2", 0).center());
     grid.click("Reset to default", 0);
     grid.apply();
-    let method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     let reset = method.parameters.iter().find(|parameter| parameter.parameter_name == "p1_2")
         .and_then(|parameter| parameter.animated_parameters.first())
         .and_then(|animated| animated.function.as_ref());
@@ -1460,7 +1460,7 @@ fn the_function_editor_retypes_an_animated_parameter() {
     );
     grid.ops.pending.extend(batch.edits);
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     let function = render_method.parameters[0].animated_parameters[0]
         .function
         .clone()
@@ -1475,7 +1475,7 @@ fn the_function_editor_retypes_an_animated_parameter() {
     grid.click("×", 0);
     assert!(grid.ops.block_ops.is_empty());
     grid.apply();
-    assert_eq!(constant_color(&grid.doc.tag, 0, 0).unwrap().map(float_channel_to_u8),
+    assert_eq!(constant_color(grid.doc.tag(), 0, 0).unwrap().map(float_channel_to_u8),
         [0x80, 0x40, 0x20, 0xff], "a curve clears to the actual option default");
     assert_eq!(grid.count("p0_1"), 1);
 }
@@ -1512,7 +1512,7 @@ fn a_bool_parameter_is_overridden_then_toggled() {
     );
     assert_eq!(grid.ops.pending[0].input, "1");
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.parameters[0].int_parameter, 1);
 }
 
@@ -1534,7 +1534,7 @@ fn the_render_method_rows_edit_its_own_fields() {
     grid.type_text("hard_metal_thin");
     assert_eq!(grid.ops.pending.len(), 1);
     grid.apply();
-    let stored = match grid.doc.tag.root().field("material name").and_then(|field| field.value()) {
+    let stored = match grid.doc.tag().root().field("material name").and_then(|field| field.value()) {
         Some(TagFieldData::StringId(id)) => id.string,
         other => panic!("material name is {other:?}"),
     };
@@ -1545,7 +1545,7 @@ fn the_render_method_rows_edit_its_own_fields() {
     assert_eq!(grid.ops.pending.len(), 1);
     assert_eq!(grid.ops.pending[0].input, "2");
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method_flags_mask(&render_method), 2);
 
     // The custom fog index is a number box (its right-hand "0").
@@ -1554,7 +1554,7 @@ fn the_render_method_rows_edit_its_own_fields() {
     grid.type_text("7");
     assert_eq!(grid.ops.pending.len(), 1);
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.custom_fog_setting_index, 7);
 
     // The sort layer is a combo; a fresh tag holds "invalid".
@@ -1563,7 +1563,7 @@ fn the_render_method_rows_edit_its_own_fields() {
     assert_eq!(grid.ops.pending.len(), 1);
     assert_eq!(grid.ops.pending[0].input, "3");
     grid.apply();
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.sort_layer.name(), "post-pass");
     assert_eq!(grid.doc.journal.stacks().0.len(), 4, "undo steps");
 }
@@ -1602,7 +1602,7 @@ fn a_bitmap_parameter_is_overridden_and_expands() {
     let input = grid.ops.pending[0].input.clone();
     let applied = grid.apply();
     assert_eq!(applied.outcomes[0].result, Ok(()), "{input}");
-    let render_method = RenderMethod::from_tag(&grid.doc.tag).unwrap();
+    let render_method = RenderMethod::from_tag(grid.doc.tag()).unwrap();
     assert_eq!(render_method.parameters[0].bitmap_path, "shaders\\textures\\rock");
 // Committed references display their shortened names at rest.
     assert_eq!(grid.count("rock.bitmap"), 1, "{:?}", grid.texts());
@@ -1650,7 +1650,7 @@ fn h4_material_grid() -> Option<Grid> {
 }
 
 fn material_parameters(grid: &Grid) -> Vec<(String, TagStruct<'_>)> {
-    let root = grid.doc.tag.root();
+    let root = grid.doc.tag().root();
     let Some(block) = root.field("material parameters").and_then(|field| field.as_block()) else {
         return Vec::new();
     };
@@ -1874,7 +1874,7 @@ fn halo_2_anniversary_materials_take_the_grid() {
             "test",
             game_id,
         );
-        let root_struct = document.tag.root();
+        let root_struct = document.tag().root();
         let parameters = root_struct.field("material parameters").and_then(|field| field.as_block()).unwrap();
         let added = parameters.iter().next().unwrap_or_else(|| panic!("{game}: the override"));
         assert_eq!(added.read_string_id("parameter name").as_deref(), Some("tint"), "{game}");
@@ -1935,8 +1935,8 @@ fn a_halo_5_material_edits_in_place_in_the_grid() {
     grid.click_at(value.center());
     grid.type_text("0.75");
     grid.apply();
-    assert_eq!(grid.doc.tag.root().read_real("sort offset"), Some(0.75), "edited in place");
-    let written = grid.doc.tag.write_to_bytes().expect("written as Halo 5 bytes");
+    assert_eq!(grid.doc.tag().root().read_real("sort offset"), Some(0.75), "edited in place");
+    let written = grid.doc.tag().write_to_bytes().expect("written as Halo 5 bytes");
     assert!(blam_tags::halo5::looks_like_halo5(&written));
     let reread = crate::core::source::read_tag_from_bytes(&written, None, None, group).unwrap();
     assert_eq!(reread.root().read_real("sort offset"), Some(0.75), "and read back");

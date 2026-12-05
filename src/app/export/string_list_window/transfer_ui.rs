@@ -46,7 +46,7 @@ impl Dialog for StringTransferWindow {
         let document = document.unwrap();
         let revision = (document.id, document.dirty.revision());
         if self.revision != Some(revision) {
-            self.list = strings::read_string_list(&document.tag).map(std::sync::Arc::new);
+            self.list = strings::read_string_list(document.tag()).map(std::sync::Arc::new);
             self.revision = Some(revision);
             self.syntax = None;
             self.paths = None;
@@ -109,7 +109,7 @@ impl Dialog for StringTransferWindow {
                 crate::app::search::draw_icon_window_header_without_close(ui, title, action_icon);
                 // The string list, on the band other windows show their tag on.
                 crate::app::ui_kit::review_rows::draw_tag_band(
-                    ui, document.tag.group().tag, game, &self.display_path,
+                    ui, document.tag().group().tag, game, &self.display_path,
                 );
                 ui.add_space(12.0);
                 let label_font = TextStyle::Body.resolve(ui.style());

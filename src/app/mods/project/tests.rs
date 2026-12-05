@@ -1629,7 +1629,7 @@ fn undoing_back_to_the_loaded_state_drops_the_stashed_edit() {
     let restored = app.model.kits[0]
         .parsed_tags
         .get_mut(&rock)
-        .and_then(|document| document.journal.undo(&document.tag));
+        .and_then(|document| document.journal_undo());
     app.restore_snapshot(&rock, restored, "Undo");
     assert!(!app.model.kits[0].parsed_tags[&rock].dirty.is_set(), "back as loaded");
 
@@ -1666,7 +1666,7 @@ fn a_capture_holds_the_workspace_and_a_checkpoint_writes_it() {
     assert_eq!(friction_in(&rock.bytes), Some(0.5));
     assert_eq!(
         *rock.bytes,
-        app.model.kits[0].parsed_tags[&key("objects/rock")].tag.write_to_bytes().unwrap()
+        app.model.kits[0].parsed_tags[&key("objects/rock")].tag().write_to_bytes().unwrap()
     );
     let open: Vec<String> = app.model.kits[0]
         .open_tabs
@@ -1897,7 +1897,7 @@ fn a_restarted_workspace_restores_undo_history_and_keeps_it_until_applied() {
     // And it undoes to what the last session started from.
     next.undo_current_tag();
     assert_eq!(
-        real_of(&next.model.kits[0].parsed_tags[&key("objects/rock")].tag, FRICTION),
+        real_of(next.model.kits[0].parsed_tags[&key("objects/rock")].tag(), FRICTION),
         Some(0.5),
         "one undo back from 0.75"
     );
@@ -2273,7 +2273,7 @@ fn a_new_session_adopts_the_recovery_file() {
     // Opening the tag serves it from the stash.
     assert!(next.load_campaign_overlay_for_key(0, &key("objects/rock")));
     assert_eq!(
-        real_of(&next.model.kits[0].parsed_tags[&key("objects/rock")].tag, FRICTION),
+        real_of(next.model.kits[0].parsed_tags[&key("objects/rock")].tag(), FRICTION),
         Some(0.5)
     );
 }

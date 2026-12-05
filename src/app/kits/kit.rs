@@ -620,7 +620,7 @@ fn kit_has_dirty_documents(kit: &Kit) -> bool {
 pub(in crate::app) fn document_edits_are_saveable(kit: &Kit, key: &str, document: &TagDocument) -> bool {
     // An entry the kit can no longer find is not one this can rule out.
     kit.entry_for_key(key)
-        .is_none_or(|entry| is_saveable_tag(entry, &document.tag))
+        .is_none_or(|entry| is_saveable_tag(entry, document.tag()))
 }
 
 /// Label for a kit in the kit strip: the game's display name where one was

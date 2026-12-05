@@ -339,14 +339,14 @@ impl Baboon {
         if self.model.campaign_path_taken(kit, &copy_entry, None) {
             return Err(format!("A tag already exists at {}", copy_entry.display_path));
         }
-        // `TagFile` is not `Clone`; its own bytes are how a document is copied,
-        // and they are exactly what Save would write.
         let document = self.model.kits[kit]
             .parsed_tags
             .get(key)
             .ok_or("Load the tag before saving it as a copy")?;
         let original_clean = !document.dirty.is_set();
-        let copy = copy_tag(&document.tag)?;
+        // A clone keeps everything Save would write; it equals the tag's own
+        // bytes read back.
+        let copy = document.tag().clone();
         let copy_key = copy_entry.key.clone();
         let display = copy_entry.display_path.clone();
         self.register_in_memory_tag(copy_entry, copy);
@@ -386,16 +386,12 @@ impl Baboon {
         let (group_name, extension) = group_name_and_extension(&entry);
 
         if duplicate {
-            // `TagFile` is not `Clone`; a round-trip through its own bytes is
-            // how a document is copied, and it is exactly what Save would have
-            // written anyway.
-            let copy = copy_tag(
-                &self.model.kits[self.model.active]
-                    .parsed_tags
-                    .get(key)
-                    .ok_or("Load the tag before copying it")?
-                    .tag,
-            )?;
+            let copy = self.model.kits[self.model.active]
+                .parsed_tags
+                .get(key)
+                .ok_or("Load the tag before copying it")?
+                .tag()
+                .clone();
             // A copy of a Save As copy wears the same shipped tag's wrapper; a
             // fresh donor would drop the bindings it was made to keep.
             if let NewContainerTemplate::Copy { .. } = &template {
@@ -461,7 +457,7 @@ impl Baboon {
         }
         let references = self.model.kits[kit].parsed_tags.get(key).map(|document| {
             let mut refs = Vec::new();
-            collect_tag_dependency_refs(document.tag.root(), &mut refs);
+            collect_tag_dependency_refs(document.tag().root(), &mut refs);
             refs
         });
         self.model.kits[kit].set_tag_references(key, None);
@@ -796,18 +792,6 @@ pub(in crate::app) fn container_rel_to_package_path(rel: &str) -> Option<String>
     Some(format!("/Game/{after}"))
 }
 
-/// Strip a container's content root (`Meteorite/Content/`, or a bare
-/// `Content/`) however it is capitalised, leaving the rest untouched.
-/// A copy of `tag` through its own bytes, which are exactly what Save would
-/// write (`TagFile` is not `Clone`).
-fn copy_tag(tag: &TagFile) -> Result<TagFile, String> {
-    let bytes = tag
-        .write_to_bytes()
-        .map_err(|error| format!("Could not serialize the tag: {error}"))?;
-    TagFile::read_from_bytes(&bytes)
-        .map_err(|error| format!("Could not re-read the copied tag: {error}"))
-}
-
 /// `entry`'s group name (its tag in letters when unnamed) and the extension
 /// its display path carries, which falls back to the group name.
 fn group_name_and_extension(entry: &TagEntry) -> (String, String) {
@@ -820,6 +804,8 @@ fn group_name_and_extension(entry: &TagEntry) -> (String, String) {
     (group_name, extension)
 }
 
+/// Strip a container's content root (`Meteorite/Content/`, or a bare
+/// `Content/`) however it is capitalised, leaving the rest untouched.
 pub(in crate::app) fn strip_content_root(rel: &str) -> &str {
     ["Meteorite/Content/", "Content/"]
         .into_iter()

@@ -18,7 +18,7 @@ impl Dialog for TsvPasteState {
         // open: the hint counts its entries as they are now, as Apply will.
         if let Some(count) = cx.model.kit(self.kit)
             .and_then(|kit| kit.parsed_tags.get(&self.tag_key))
-            .and_then(|doc| doc.tag.root().field_path(&self.block_path).and_then(|field| field.as_block()).map(|block| block.len()))
+            .and_then(|doc| doc.tag().root().field_path(&self.block_path).and_then(|field| field.as_block()).map(|block| block.len()))
         {
             self.element_count = count;
         }

@@ -265,7 +265,7 @@ impl Baboon {
                 if change_scope { run.context = context.unwrap(); }
             } else if let Some(context) = self.search.find.string_context.clone()
                 && let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&context.tag_key)
-                    && let Some(list) = strings::read_string_list(&doc.tag) {
+                    && let Some(list) = strings::read_string_list(doc.tag()) {
                     self.search.find.selection_run = Some(StringSelectionRun {
                         query, context, document_stamp: doc.content_stamp(),
                         document_id: doc.id, rows: list.entries, changed: false,
@@ -469,7 +469,7 @@ impl Baboon {
                     let is_locked = match checked.entry((hit.tag_key.as_str(), hit.field_path.as_str())) {
                         std::collections::hash_map::Entry::Occupied(known) => *known.get(),
                         std::collections::hash_map::Entry::Vacant(slot) => {
-                            let is_locked = field_requires_expert(&doc.tag, &mut plans, &hit.field_path)?;
+                            let is_locked = field_requires_expert(doc.tag(), &mut plans, &hit.field_path)?;
                             locked_fields += usize::from(is_locked);
                             *slot.insert(is_locked)
                         }
@@ -564,14 +564,13 @@ impl Baboon {
                         hit.tag_key
                     ));
                 }
+                // The bytes stay as the baseline "unchanged" is asked of
+                // (what Save would write); the candidate is a clone.
                 let bytes = doc
-                    .tag
+                    .tag()
                     .write_to_bytes()
                     .map_err(|error| format!("{}: {error}", hit.tag_key))?;
-                candidates.push((
-                    hit.tag_key.clone(),
-                    self.parse_replace_tag(index, &hit.tag_key, &bytes)?,
-                ));
+                candidates.push((hit.tag_key.clone(), doc.tag().clone()));
                 original_bytes.insert(hit.tag_key.clone(), bytes);
             }
         }
@@ -703,10 +702,9 @@ impl Baboon {
                 continue;
             }
             doc.journal.end_edit_window();
-            doc.journal
-                .begin_edit(&doc.tag, if all { "Replace All" } else { "Replace" });
+            doc.journal_begin_edit(if all { "Replace All" } else { "Replace" });
             doc.journal.end_edit_window();
-            doc.tag = candidate;
+            doc.replace(candidate);
             doc.dirty.touch();
             if self.search.find.query.strings.is_some() {
                 doc.note_layout_change();
@@ -727,7 +725,7 @@ impl Baboon {
         }
         if let Some(run) = &mut self.search.find.selection_run {
             let doc = &self.model.kits[index].parsed_tags[&run.context.tag_key];
-            if let Some(list) = strings::read_string_list(&doc.tag) { run.rows = list.entries; }
+            if let Some(list) = strings::read_string_list(doc.tag()) { run.rows = list.entries; }
             run.document_stamp = doc.content_stamp();
             run.changed = false;
         }
@@ -842,7 +840,7 @@ impl Baboon {
         // A recorded replacement edits values only. Its inverse has the same
         // field paths and row order, even if it restores a String ID or CE text.
         if self.search.find.query.strings.is_some() {
-            if let Some(list) = strings::read_string_list(&doc.tag) {
+            if let Some(list) = strings::read_string_list(doc.tag()) {
                 let mapping = (0..list.entries.len()).map(Some).collect();
                 let stamp = doc.content_stamp();
                 let hud_messages = list.storage == strings::Storage::HudMessages;
@@ -903,7 +901,7 @@ impl Baboon {
             let stack = crate::app::documents::undo::linked_stack(&doc.journal, redo);
             if self.model.editing_kit_is_read_only(index)
                 || stack.last().is_none_or(|snapshot| snapshot.id != *expected)
-                || doc.tag.write_to_bytes().is_err()
+                || doc.tag().check_writable().is_err()
                 || self.views[*kit]
                     .edit_buffers
                     .has_changed_prefix_except(&format!("{key}|"), |key, text|
@@ -991,7 +989,7 @@ mod tests {
             fixture.install(&mut app);
             let key = fixture.open(&mut app, "hud_messages.multilingual_unicode_string_list");
             let ctx = egui::Context::default();
-            let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
+            let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
             app.search.find.string_context = Some(std::sync::Arc::new(StringFindContext {
                 selected: Default::default(), kit: app.model.active_kit_id(), tag_key: key.clone(), scope: "h2-repro".into(),
                 game: Some(GameId::Halo2), definitions_root: None, language: 0,
@@ -1045,7 +1043,7 @@ mod tests {
         let key = fixture.open(&mut app, "capture_the_flag.flag");
         let held = |app: &Baboon| {
             let value = app.model.kits[0].parsed_tags[&key]
-                .tag
+                .tag()
                 .root()
                 .field_path("red flag shader")
                 .and_then(|field| field.value())
@@ -1065,7 +1063,7 @@ mod tests {
         let current = format_foundation_scalar_value(
             app.model.names(),
             &app.model.kits[0].parsed_tags[&key]
-                .tag
+                .tag()
                 .root()
                 .field_path("red flag shader")
                 .and_then(|field| field.value())
@@ -1106,7 +1104,7 @@ mod tests {
         fixture.install(&mut app);
         let key = fixture.open(&mut app, "effects\\beam.light");
         let value = app.model.kits[0].parsed_tags[&key]
-            .tag
+            .tag()
             .root()
             .field_path("shader")
             .and_then(|field| field.value())
@@ -1116,7 +1114,7 @@ mod tests {
 
         edit_field(&mut app, &key, "shader", &current.replace("beam", "lance"));
         let after = app.model.kits[0].parsed_tags[&key]
-            .tag
+            .tag()
             .root()
             .field_path("shader")
             .and_then(|field| field.value())
@@ -1144,7 +1142,7 @@ mod tests {
             app.replace_find_matches(false, &ctx);
             assert!(app.search.find.replace_status.is_none(), "{replacement}: {:?}", app.search.find.replace_status);
             assert_eq!(app.model.status, "Replaced 1 occurrence.");
-            assert_eq!(strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap().entries[0].texts[0].as_deref(), Some(format!("Hold this: {expected}").as_str()));
+            assert_eq!(strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap().entries[0].texts[0].as_deref(), Some(format!("Hold this: {expected}").as_str()));
         }
     }
 
@@ -1158,12 +1156,12 @@ mod tests {
         app.search.find.string_context=Some(std::sync::Arc::new(StringFindContext {selected:Default::default(),kit:app.model.active_kit_id(),tag_key:key.clone(),scope:"hud-test".into(),game:Some(GameId::HaloCe),definitions_root:None,language:0,languages:vec!["Text".into()],has_ids:true,editor_active:true}));
         app.search.find.query.strings=Some(StringFindOptions {ids:false,..Default::default()}); app.search.find.query.text="%action".into(); app.search.find.replacement="%jump".into();
         app.open_find(); app.set_find_mode(true,&ctx);
-        let before=app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        let before=app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
         app.run_replace_find(&ctx); assert_eq!(app.search.find.occurrences.len(),1); app.replace_find_matches(true,&ctx);
-        assert_eq!(strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap().entries[0].texts[0].as_deref(),Some("Hold %{22} %{32}"));
-        app.undo_current_tag(); assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(),before);
+        assert_eq!(strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap().entries[0].texts[0].as_deref(),Some("Hold %{22} %{32}"));
+        app.undo_current_tag(); assert_eq!(app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap(),before);
         app.search.find.replacement="%bogus".into(); app.run_replace_find(&ctx); app.replace_find_matches(true,&ctx);
-        assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(),before);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap(),before);
         assert!(app.views[app.model.active_kit_id()].edit_buffers.has_changed_prefix(&format!("{key}|")));
     }
 
@@ -1176,7 +1174,7 @@ mod tests {
                 app.search.find.replacement = replacement.into();
                 app.run_replace_find(&ctx);
                 app.search.find.filter_results = true;
-                let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+                let before = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
                 app.replace_find_matches(all, &ctx);
                 let expected = format!("Hold this: {replacement}");
                 assert!(app.search.find.replace_status.is_none(), "invalid notation should become an editable draft");
@@ -1184,7 +1182,7 @@ mod tests {
                 assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == expected)));
                 assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == crate::app::ui_kit::invalid_value_fill())), "the affected cell is visibly marked red");
                 assert_eq!(app.search.replace_links.last().unwrap().drafts.len(), if all { 2 } else { 1 });
-                assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before, "invalid text is not committed to the tag");
+                assert_eq!(app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap(), before, "invalid text is not committed to the tag");
                 assert!(app.views[app.model.active_kit_id()].edit_buffers.has_changed_prefix(&format!("{key}|")));
                 app.undo_current_tag();
                 app.refresh_find(&ctx);
@@ -1210,7 +1208,7 @@ mod tests {
         let draft = app.views[app.model.active_kit_id()].edit_buffers.draft_mut_exact(&buffer_key, "Hold this: &plasma_sword");
         draft.text = "Hold this: &plasma_rifle".into();
         assert!(app.commit_drafts(crate::app::editor::DraftFlush::All));
-        assert_eq!(strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap().entries[0].texts[0].as_deref(), Some("Hold this: \u{E11E}"));
+        assert_eq!(strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap().entries[0].texts[0].as_deref(), Some("Hold this: \u{E11E}"));
     }
 
     #[test]
@@ -1248,7 +1246,7 @@ mod tests {
     }
 
     fn field_text(app: &Baboon, key: &str, path: &str) -> String {
-        format_foundation_scalar_value(app.model.names(), &app.model.kits[0].parsed_tags[key].tag.root().field_path(path).unwrap().value().unwrap())
+        format_foundation_scalar_value(app.model.names(), &app.model.kits[0].parsed_tags[key].tag().root().field_path(path).unwrap().value().unwrap())
     }
 
     #[test]
@@ -1274,12 +1272,12 @@ mod tests {
     #[test]
     fn expert_replace_confirms_locked_fields_before_mutating() {
         let (mut app, _fixture, ctx, key) = locked_fields_fixture(true);
-        let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        let before = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
         app.replace_find_matches(true, &ctx);
         let confirm = app.dialogs.get::<LockedReplaceConfirm>().unwrap();
         assert_eq!(confirm.approval.locked_fields, 2);
         assert_eq!(confirm.approval.hit_count, 3);
-        assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap(), before);
         assert!(!app.model.kits[0].parsed_tags[&key].journal.can_undo());
         app.confirm_locked_replace(&ctx);
         for field in ["node list checksum", "runtime import info checksum", "don't draw over camera cosine angle"] {
@@ -1291,10 +1289,10 @@ mod tests {
     #[test]
     fn replace_waits_while_a_matching_tag_reloads() {
         let (mut app, _fixture, ctx, key) = locked_fields_fixture(false);
-        let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        let before = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
         app.model.kits[0].loading_tags.insert(key.clone());
         app.replace_find_matches(true, &ctx);
-        assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap(), before);
         assert!(!app.model.kits[0].parsed_tags[&key].dirty.is_set());
     }
 
@@ -1313,18 +1311,18 @@ mod tests {
     #[test]
     fn expert_replace_cancel_and_stale_confirmation_change_nothing() {
         let (mut app, _fixture, ctx, key) = locked_fields_fixture(true);
-        let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        let before = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
         app.replace_find_matches(true, &ctx);
         ctx.set_fonts(crate::app::ui_kit::foundation_fonts());
         let mut driver = crate::app::loose_fixture::PromptDriver::on(ctx.clone(), 1.0);
         driver.click(&mut app, "Cancel");
         assert!(app.dialogs.get::<LockedReplaceConfirm>().is_none());
-        assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap(), before);
         app.replace_find_matches(true, &ctx);
         app.search.find.replacement = "19".into();
         app.confirm_locked_replace(&ctx);
         assert!(app.model.status.text().contains("changed"));
-        assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap(), before);
         assert!(!app.model.kits[0].parsed_tags[&key].journal.can_undo());
     }
 
@@ -1334,7 +1332,7 @@ mod tests {
     #[test]
     fn a_single_replace_confirmation_refuses_once_the_current_match_moves() {
         let (mut app, _fixture, ctx, key) = locked_fields_fixture(true);
-        let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        let before = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
         let locked: Vec<usize> = app
             .search
             .find
@@ -1351,17 +1349,17 @@ mod tests {
         app.search.find.active = Some(locked[1]);
         app.confirm_locked_replace(&ctx);
         assert!(app.model.status.text().contains("changed"), "{}", app.model.status);
-        assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap(), before);
     }
 
     #[test]
     fn invalid_expert_replacement_is_refused_before_confirmation() {
         let (mut app, _fixture, ctx, key) = locked_fields_fixture(true);
         app.search.find.replacement = "invalid number".into();
-        let before = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        let before = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
         app.replace_find_matches(true, &ctx);
         assert!(app.dialogs.get::<LockedReplaceConfirm>().is_none());
-        assert_eq!(app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap(), before);
+        assert_eq!(app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap(), before);
     }
 
     #[test]
@@ -1490,7 +1488,7 @@ mod tests {
         assert!(!app.search.find.replace_needs_refresh());
         app.search.find.replacement = "fixed".into();
         app.replace_find_matches(false, &ctx);
-        let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
+        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
         assert_eq!(list.entries[0].texts[0].as_deref(), Some("a fixed"));
     }
 
@@ -1537,7 +1535,7 @@ mod tests {
         let (mut app, _fixture, ctx, key) = strings_fixture("replace-reloaded-document");
         app.run_replace_find(&ctx);
         assert!(!app.search.find.occurrences.is_empty());
-        let bytes = app.model.kits[0].parsed_tags[&key].tag.write_to_bytes().unwrap();
+        let bytes = app.model.kits[0].parsed_tags[&key].tag().write_to_bytes().unwrap();
         let reloaded = app.parse_replace_tag(0, &key, &bytes).unwrap();
         app.model.kits[0].parsed_tags.insert(key, TagDocument::clean(reloaded));
         app.refresh_find(&ctx);
@@ -1597,7 +1595,7 @@ mod tests {
     fn string_replace_all_converts_unicode_preserves_languages_and_undoes() {
         let (mut app, _fixture, ctx, key) = strings_fixture("replace-unicode");
         let before = app.model.kits[0].parsed_tags[&key]
-            .tag
+            .tag()
             .write_to_bytes()
             .unwrap();
         app.search.find.replacement = "&U+00E9".into();
@@ -1607,20 +1605,20 @@ mod tests {
             app.model.status,
             "Replaced 3 occurrences."
         );
-        let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
+        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
         assert_eq!(list.entries[0].texts[0].as_deref(), Some("é é"));
         assert_eq!(list.entries[0].texts[1].as_deref(), Some("a français"));
         app.undo_current_tag();
         assert_eq!(
             app.model.kits[0].parsed_tags[&key]
-                .tag
+                .tag()
                 .write_to_bytes()
                 .unwrap(),
             before
         );
         app.redo_current_tag();
         assert_eq!(
-            strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag)
+            strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag())
                 .unwrap()
                 .entries[0]
                 .texts[0]
@@ -1633,7 +1631,7 @@ mod tests {
     fn invalid_id_aborts_all_replacements_and_creates_no_history() {
         let (mut app, _fixture, ctx, key) = strings_fixture("replace-invalid-id");
         let before = app.model.kits[0].parsed_tags[&key]
-            .tag
+            .tag()
             .write_to_bytes()
             .unwrap();
         app.search.find.query.strings.as_mut().unwrap().ids = true;
@@ -1654,7 +1652,7 @@ mod tests {
         assert!(app.dialogs.get::<LockedReplaceNotice>().is_none());
         assert_eq!(
             app.model.kits[0].parsed_tags[&key]
-                .tag
+                .tag()
                 .write_to_bytes()
                 .unwrap(),
             before
@@ -1720,7 +1718,7 @@ mod tests {
         assert!(app.search.find.filter_results && !app.search.find.replace_needs_refresh());
         app.search.find.replacement = "selected".into();
         app.replace_find_matches(true, &ctx);
-        let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
+        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
         assert_eq!(list.entries[0].texts[0].as_deref(), Some("selected selected"));
         assert_eq!(list.entries[1].texts[0].as_deref(), Some("selected"));
         assert_eq!(list.entries[2].texts[0].as_deref(), Some("a"));
@@ -1735,7 +1733,7 @@ mod tests {
         assert!(app.model.status.text().contains("Press Find"));
         app.run_replace_find(&ctx);
         app.replace_find_matches(true, &ctx);
-        let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
+        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
         assert_eq!(list.entries[0].texts[0].as_deref(), Some("aa aa"));
         assert_eq!(list.entries[1].texts[0].as_deref(), Some("a"));
         assert_eq!(
@@ -1760,7 +1758,7 @@ mod tests {
         );
         assert_eq!(active.range, 3..4);
         assert_eq!(
-            strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag)
+            strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag())
                 .unwrap()
                 .entries[0]
                 .texts[0]
@@ -1771,7 +1769,7 @@ mod tests {
         assert_eq!(app.search.find.active_occurrence().unwrap().kind, FindTargetKind::StringText { index: 1, language: 0 });
         app.replace_find_matches(false, &ctx);
         assert!(app.search.find.occurrences.is_empty(), "inserted matches must not re-enter this replacement pass");
-        let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
+        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
         assert_eq!(list.entries[0].texts[0].as_deref(), Some("aa aa"));
         assert_eq!(list.entries[1].texts[0].as_deref(), Some("aa"));
         app.apply_search_command(SearchCommand::FindRunSelection, &ctx);
@@ -2109,7 +2107,7 @@ mod tests {
         assert!(!app.search.find.replace_needs_refresh());
         app.search.find.replacement = "carried".into();
         app.replace_find_matches(false, &ctx);
-        let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
+        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
         assert_eq!(list.entries[1].texts[0].as_deref(), Some("carried"));
         assert_eq!(list.entries[0].texts[0].as_deref(), Some("a a"));
     }
@@ -2128,7 +2126,7 @@ mod tests {
         assert!(!app.search.find.replace_needs_refresh());
         app.search.find.replacement = "carried".into();
         app.replace_find_matches(true, &ctx);
-        let list = strings::read_string_list(&app.model.kits[0].parsed_tags[&key].tag).unwrap();
+        let list = strings::read_string_list(app.model.kits[0].parsed_tags[&key].tag()).unwrap();
         assert_eq!(list.entries[0].texts[0].as_deref(), Some("carried carried"));
         assert_eq!(list.entries[1].texts[0].as_deref(), Some("a"));
     }
@@ -2167,7 +2165,7 @@ mod tests {
         app.search.find.replacement = "18".into();
         app.replace_find_matches(true, &ctx);
         let doc = &app.model.kits[0].parsed_tags[&key];
-        assert_eq!(format_foundation_scalar_value(app.model.names(), &doc.tag.root().field_path("stun time").unwrap().value().unwrap()), "18");
+        assert_eq!(format_foundation_scalar_value(app.model.names(), &doc.tag().root().field_path("stun time").unwrap().value().unwrap()), "18");
         app.set_find_mode(false, &ctx);
         let mut query = app.search.find.query();
         query.text = "stun".into();
@@ -2273,7 +2271,7 @@ mod tests {
         let captured = app.search.find.replace_run.as_ref().unwrap().matching_cells.clone();
         let bytes = |app: &Baboon, key: &str| {
             app.model.kits[0].parsed_tags[key]
-                .tag
+                .tag()
                 .write_to_bytes()
                 .unwrap()
         };

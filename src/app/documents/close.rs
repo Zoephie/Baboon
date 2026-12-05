@@ -931,7 +931,7 @@ mod tests {
     }
 
     fn distance_in_document(app: &Baboon, key: &str) -> f32 {
-        real_of(&app.model.kits[app.model.active].parsed_tags[key].tag, DISTANCE).expect("a real")
+        real_of(app.model.kits[app.model.active].parsed_tags[key].tag(), DISTANCE).expect("a real")
     }
 
     fn is_dirty(app: &Baboon, key: &str) -> bool {
@@ -1544,17 +1544,17 @@ mod tests {
 
         // A big-endian document has no writer.
         kit.open(&mut app, MODEL);
-        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().tag.endian = blam_tags::Endian::Be;
+        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().tag_mut().endian = blam_tags::Endian::Be;
         let refused = app.save_tag_by_key(&key).unwrap_err();
         let entry = app.model.entry_for_key(&key).cloned().unwrap();
         assert_eq!(
             Some(refused),
-            unsaveable_reason(&entry, &app.model.kits[0].parsed_tags[&key].tag)
+            unsaveable_reason(&entry, app.model.kits[0].parsed_tags[&key].tag())
                 .map(|reason| reason.to_string())
         );
 
         // A clean, loaded tag saves even with nothing to save.
-        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().tag.endian = blam_tags::Endian::Le;
+        app.model.kits[0].parsed_tags.get_mut(&key).unwrap().tag_mut().endian = blam_tags::Endian::Le;
         assert_eq!(app.save_tag_by_key(&key), Ok(kit.path(MODEL)));
     }
 
@@ -1823,9 +1823,9 @@ mod tests {
         let mut app = app();
         kit.install(&mut app);
         let key = kit.open(&mut app, "physics\\pebble.point_physics");
-        let friction = |app: &Baboon| real_of(&app.model.kits[0].parsed_tags[&key].tag, "air friction");
+        let friction = |app: &Baboon| real_of(app.model.kits[0].parsed_tags[&key].tag(), "air friction");
         assert_eq!(
-            app.model.kits[0].parsed_tags[&key].tag.classic_engine(),
+            app.model.kits[0].parsed_tags[&key].tag().classic_engine(),
             Some(blam_tags::classic::ClassicEngine::HaloCe)
         );
 
@@ -1834,7 +1834,7 @@ mod tests {
         app.undo_current_tag();
         assert_eq!(friction(&app), Some(0.25));
         assert_eq!(
-            app.model.kits[0].parsed_tags[&key].tag.classic_engine(),
+            app.model.kits[0].parsed_tags[&key].tag().classic_engine(),
             Some(blam_tags::classic::ClassicEngine::HaloCe),
             "the snapshot came back classic"
         );
@@ -2028,7 +2028,7 @@ mod tests {
         fn doc<'a>(app: &'a Baboon, key: &str) -> &'a crate::core::document::TagDocument {
             &app.model.kits[0].parsed_tags[key]
         }
-        let friction = |app: &Baboon| real_of(&doc(app, &key).tag, "air friction");
+        let friction = |app: &Baboon| real_of(&doc(app, &key).tag(), "air friction");
 
         edit_field(&mut app, &key, "air friction", "0");
         assert!(!doc(&app, &key).dirty.is_set(), "the same value is no edit");

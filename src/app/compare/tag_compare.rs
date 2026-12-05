@@ -334,8 +334,8 @@ impl Baboon {
                     (_, None) => {
                         state.error = Some("The tag is no longer open.".to_owned());
                     }
-                    (Ok(head), Some((kit, current))) if head.group().tag == current.tag.group().tag => {
-                        state.results = Some(comparison_results(&head, &current.tag, &kit.names));
+                    (Ok(head), Some((kit, current))) if head.group().tag == current.tag().group().tag => {
+                        state.results = Some(comparison_results(&head, current.tag(), &kit.names));
                         state.error = None;
                     }
                     (Ok(_), Some(_)) => {
@@ -367,7 +367,7 @@ fn selected_open_tag<'a>(
         .find(|candidate| candidate.id == kit)?
         .parsed_tags
         .get(key)
-        .map(|document| &document.tag)
+        .map(|document| document.tag())
 }
 
 /// Compare `before` with `after`. `names` are the kit's tag types, which
@@ -454,7 +454,7 @@ impl Dialog for TagDiffState {
             return false;
         };
         let current = cx.model.kits[diff_kit].parsed_tags.get(&state.a_key);
-        let group = current.map(|doc| doc.tag.group().tag);
+        let group = current.map(|doc| doc.tag().group().tag);
         let source = cx.model.kits[diff_kit].source.as_ref();
         let game = source.and_then(|source| source.game);
         let (tags_root, definitions_root) = source
@@ -511,7 +511,7 @@ impl Dialog for TagDiffState {
             state.comparison_kit_root = None;
             state.results = None;
         }
-        let current_game = current.map(|doc| blam_tags::game::Game::of(&doc.tag));
+        let current_game = current.map(|doc| blam_tags::game::Game::of(doc.tag()));
         // Only the Open Tag source lists other kits' open tabs. Walking every
         // kit's tabs, labels and locations each frame for the other sources
         // built a list nothing read.
@@ -535,8 +535,8 @@ impl Dialog for TagDiffState {
                             return None;
                         }
                         let doc = kit.parsed_tags.get(key)?;
-                        if Some(doc.tag.group().tag) != group
-                            || Some(blam_tags::game::Game::of(&doc.tag)) != current_game
+                        if Some(doc.tag().group().tag) != group
+                            || Some(blam_tags::game::Game::of(doc.tag())) != current_game
                         {
                             return None;
                         }
@@ -1156,7 +1156,7 @@ impl Dialog for TagDiffState {
                 _ => None,
             };
             if let (Some(a), Some(b)) = (a, b) {
-                state.results = Some(comparison_results(b, &a.tag, &cx.model.kits[diff_kit].names));
+                state.results = Some(comparison_results(b, a.tag(), &cx.model.kits[diff_kit].names));
                 state.error = None;
             } else if state.source == TagCompareSource::GitHead {
                 if let (Some(_), Some(path), Some(group)) = (a, current_path, group) {
@@ -1203,7 +1203,7 @@ impl Dialog for TagDiffState {
             } else if let (Some(a), Some(group), Some(path)) = (a, group, selected_path) {
                 match crate::core::source::read_tag_at_path(&path, game, definitions_root, group) {
                     Ok(b) if b.group().tag == group => {
-                        state.results = Some(comparison_results(&b, &a.tag, &cx.model.kits[diff_kit].names));
+                        state.results = Some(comparison_results(&b, a.tag(), &cx.model.kits[diff_kit].names));
                         state.error = None;
                     }
                     Ok(_) => {
@@ -1466,7 +1466,7 @@ mod tests {
         );
         let kits = [first, second];
         let selected = selected_open_tag(&kits, Some(KitId(2)), Some(&key)).unwrap();
-        assert!(std::ptr::eq(selected, &kits[1].parsed_tags[&key].tag));
+        assert!(std::ptr::eq(selected, kits[1].parsed_tags[&key].tag()));
         assert!(selected_open_tag(&kits, Some(KitId(3)), Some(&key)).is_none());
     }
 

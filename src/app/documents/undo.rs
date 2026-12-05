@@ -61,7 +61,7 @@ impl Baboon {
             }
         };
         let stepped = self.model.kits[self.model.active].parsed_tags.get_mut(key).and_then(|doc| {
-            let step = if redo { doc.journal.redo(&doc.tag) } else { doc.journal.undo(&doc.tag) };
+            let step = if redo { doc.journal_redo() } else { doc.journal_undo() };
             step.map(|(_, label)| (label, doc.journal.last_step_lost_its_opposite()))
         });
         if let Some((label, lost)) = stepped {
@@ -88,7 +88,7 @@ impl Baboon {
     /// steps all restore through it.
     pub(in crate::app) fn reparse_snapshot(&self, index: usize, key: &str, bytes: &[u8]) -> anyhow::Result<TagFile> {
         let kit = &self.model.kits[index];
-        let group_tag = kit.parsed_tags.get(key).map(|doc| doc.tag.group().tag).context("no open tag to restore")?;
+        let group_tag = kit.parsed_tags.get(key).map(|doc| doc.tag().group().tag).context("no open tag to restore")?;
         let source = kit.source.as_ref();
         let definitions_root = source.and_then(|source| source.source.definitions_root());
         crate::core::source::read_tag_from_bytes(bytes, source.and_then(|source| source.game), definitions_root, group_tag)
@@ -98,7 +98,7 @@ impl Baboon {
     /// from the old one.
     fn install_restored_tag(&mut self, key: &str, tag: TagFile, label: &str, verb: &str) {
         if let Some(doc) = self.model.kits[self.model.active].parsed_tags.get_mut(key) {
-            doc.tag = tag;
+            doc.replace(tag);
             doc.dirty.touch();
             doc.note_layout_change();
             doc.settle_after_step();
@@ -136,8 +136,8 @@ impl Baboon {
         let kit = self.model.kits[index].id;
         let doc = self.model.kits[index].parsed_tags.get_mut(key).expect("a linked step stages only open documents");
         let previous_layout = doc.layout_stamp();
-        if redo { doc.journal.redo(&doc.tag); } else { doc.journal.undo(&doc.tag); }
-        doc.tag = tag;
+        if redo { doc.journal_redo(); } else { doc.journal_undo(); }
+        doc.replace(tag);
         doc.dirty.touch();
         doc.note_layout_change();
         doc.settle_after_step();
@@ -264,7 +264,7 @@ mod tests {
             .join("cinematic_scene.json");
         let tag = TagFile::new(definition).expect("build a tag from the CE schema");
         let mut document = TagDocument::modified(tag);
-        document.journal.begin_edit(&document.tag, "Edit");
+        document.journal_begin_edit("Edit");
         document.journal.end_edit_window();
         let mut app = Baboon::for_test();
         app.model.prefs.enable_chimp = true;

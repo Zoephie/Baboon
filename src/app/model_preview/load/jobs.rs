@@ -100,7 +100,7 @@ impl Baboon {
             return false;
         };
         // Read as the base load reads it, unsaved edits and all.
-        let edits = super::super::load::snapshot_edits(kit.parsed_tags.get(key));
+        let edits = super::super::load::opened_tag(kit.parsed_tags.get(key));
         let stamp = KitStamp {
             kit: kit.id,
             generation: kit.generation,
@@ -130,7 +130,7 @@ impl Baboon {
             }
             let model = super::super::load::preview_model_tag(&source, &model)
                 .map_err(|error| format!("the collision and physics overlays: {error}"))?
-                .unwrap_or(model);
+                .map_or(model, Arc::new);
             // Classic models only: a Campaign Evolved hlmt previews
             // through Unreal geometry and hides the overlay toggles.
             if model.root().read_tag_ref_with_group("render model").is_none() {
@@ -296,17 +296,35 @@ impl Baboon {
 
     /// The list a preview's jobs note their reads in. Each job turns it on
     /// for its own thread, so a save of any tag they read reloads the model.
+    /// The files the load took from open documents are taken from them again,
+    /// as they stand now (shared, not copied): the job drops them when done.
     pub(in crate::app) fn model_preview_reads(
         &self,
         kit_index: usize,
         key: &str,
     ) -> crate::core::source::reads::ReadFiles {
-        self.views[self.model.kits[kit_index].id]
-            .caches
-            .model_previews
-            .get(key)
-            .map(|state| state.reads.clone())
-            .unwrap_or_default()
+        let kit = &self.model.kits[kit_index];
+        let Some(state) = self.views[kit.id].caches.model_previews.get(key) else {
+            return Default::default();
+        };
+        let open: HashMap<String, &crate::app::TagDocument> = kit
+            .parsed_tags
+            .iter()
+            .filter_map(|(key, document)| match &kit.entry_for_key(key)?.location {
+                TagEntryLocation::LooseFile(path) => Some((crate::core::source::reads::file_key(path), document)),
+                _ => None,
+            })
+            .collect();
+        state.reads.with_tags_from(|file, taken| {
+            use crate::core::source::reads::OpenTagState;
+            let document = open.get(file)?;
+            // A file the load read as a clean document is not read from
+            // edits made since unless the load would have read them.
+            match taken {
+                OpenTagState::Clean(_) if document.dirty.is_set() => None,
+                _ => open_tag(document),
+            }
+        })
     }
 
     /// The preview a worker's reply for `key` under `stamp` is for, and
@@ -506,17 +524,14 @@ impl Baboon {
         let Some(source) = kit.source.as_ref().map(|source| source.source.clone()) else {
             return false;
         };
-        let edits = snapshot_edits(kit.parsed_tags.get(key));
+        let edits = opened_tag(kit.parsed_tags.get(key));
         // View > Show Unsaved Edits: other open tags' edits stand in for
-        // their files.
-        let mut unsaved = if state.show_unsaved_edits {
-            open_tag_edits(kit, key, &state.reads)
-        } else {
-            Default::default()
-        };
+        // their files. Clean open tags stand in for theirs either way,
+        // shared rather than read and parsed again.
+        let mut unsaved = other_open_tags(kit, key, &state.reads, state.show_unsaved_edits);
         // The preview's own Material Editor's shaders, whatever that says:
         // a load (Refresh Model, a weapon, Game Shaders) never drops them.
-        unsaved.extend(held_tag_edits(kit, key));
+        unsaved.extend(held_open_tags(kit, key));
         // Which the load draws as they are now, and which the preview keeps
         // up to date itself from then on.
         // Each held document's key, content stamp, and loose file.
@@ -565,7 +580,11 @@ impl Baboon {
         state.preview_load_id = Some(request_id);
         // What this load reads, from scratch: the last one's list described
         // the model being replaced.
-        state.reads = crate::core::source::reads::ReadFiles::with_edits(unsaved);
+        // The load takes the open documents; the preview keeps only which
+        // files they stand in for, so an edit after the load is not a copy
+        // of a version nothing reads again.
+        let reads = crate::core::source::reads::ReadFiles::with_edits(unsaved);
+        state.reads = reads.without_tags();
         // The shaders the live path keeps up to date; a held render model is
         // read from its edits, and its changes load the preview again.
         let shaders: std::collections::HashSet<&String> =
@@ -581,7 +600,6 @@ impl Baboon {
         state.reads_changed = false;
         state.edits_seen = None;
         state.edits_checked = None;
-        let reads = state.reads.clone();
         state.remember_selection();
         let previous = match state.data.take() {
             Some(Ok(data)) if same_model => Some(super::super::state::ReloadingPreview {
@@ -760,7 +778,7 @@ impl Baboon {
             return false;
         };
         // Read as the base load reads it, unsaved edits and all.
-        let edits = snapshot_edits(kit.parsed_tags.get(key));
+        let edits = opened_tag(kit.parsed_tags.get(key));
         let stamp = KitStamp {
             kit: kit.id,
             generation: kit.generation,
@@ -843,100 +861,115 @@ impl Baboon {
     }
 }
 
-/// The opened document's unsaved edits as bytes, taken on the UI thread for a
-/// worker to read with [`read_opened_tag`]; none for a clean document, which
-/// the worker re-reads from disk, so a large BSP does not serialize on the UI
-/// thread merely to hand the same bytes back to the parser.
-pub(in crate::app::model_preview) fn snapshot_edits(
+/// The opened document as a worker reads it with [`read_opened_tag`]: its tag,
+/// shared rather than serialized on the UI thread, when it has unsaved edits
+/// or is a clean loose tag known to match its file; none otherwise, and the
+/// worker reads the tag from its source.
+pub(in crate::app::model_preview) fn opened_tag(
     document: Option<&crate::app::TagDocument>,
-) -> Option<Result<Vec<u8>, String>> {
-    let document = document.filter(|document| document.dirty.is_set())?;
-    Some(
-        document
-            .tag
-            .write_to_bytes()
-            .map_err(|error| format!("Could not snapshot edited model: {error}")),
-    )
+) -> Option<OpenedTag> {
+    let document = document?;
+    if document.dirty.is_set() {
+        return Some(OpenedTag { tag: document.share().0, clean: None });
+    }
+    let disk = document.disk?;
+    Some(OpenedTag { tag: document.share().0, clean: Some(disk) })
 }
 
-/// The unsaved edits of `kit`'s open loose tags other than `own`, by file,
-/// for a preview to read instead of their files. Only those the preview's
-/// last load read are taken, when it has one: serializing every edited
-/// document for each load would cost an open animation graph dearly.
-fn open_tag_edits(
+/// The previewed tag's document as [`opened_tag`] hands it to a worker.
+pub(in crate::app::model_preview) struct OpenedTag {
+    tag: Arc<TagFile>,
+    /// For a clean document, the file as the document last matched it: the
+    /// worker reads the file instead if it no longer looks that way.
+    clean: Option<crate::core::document::disk::DiskStamp>,
+}
+
+/// The open loose tags other than `own` a preview's load reads in place of
+/// their files, by file: clean ones, and with `unsaved` (View > Show Unsaved
+/// Edits) those with unsaved edits too. Only those the preview's last load
+/// read are taken, when it has one.
+fn other_open_tags(
     kit: &crate::app::kits::Kit,
     own: &str,
     previous: &crate::core::source::reads::ReadFiles,
-) -> HashMap<String, crate::core::source::reads::Edited> {
+    unsaved: bool,
+) -> HashMap<String, crate::core::source::reads::OpenTag> {
     let previous: std::collections::HashSet<String> = previous.keys().into_iter().collect();
-    tag_edits(kit, |key, file| key != own && (previous.is_empty() || previous.contains(file)))
+    open_tags(kit, |key, file, document| {
+        key != own && (unsaved || !document.dirty.is_set()) && (previous.is_empty() || previous.contains(file))
+    })
 }
 
-/// The unsaved edits of the documents the preview of `holder` holds: its
-/// Material Editor's shaders.
-pub(in crate::app::model_preview) fn held_tag_edits(
+/// The documents the preview of `holder` holds, its Material Editor's
+/// shaders, edited or not.
+pub(in crate::app::model_preview) fn held_open_tags(
     kit: &crate::app::kits::Kit,
     holder: &str,
-) -> HashMap<String, crate::core::source::reads::Edited> {
-    tag_edits(kit, |key, _| kit.held_documents.get(key).is_some_and(|holders| holders.contains(holder)))
+) -> HashMap<String, crate::core::source::reads::OpenTag> {
+    open_tags(kit, |key, _, _| kit.held_documents.get(key).is_some_and(|holders| holders.contains(holder)))
 }
 
-/// The unsaved edits of `kit`'s open loose tags that `wanted` takes, by key
-/// and file, keyed by file.
-fn tag_edits(
+/// `kit`'s open loose tags that `wanted` takes (by key, file and document),
+/// shared, keyed by file.
+fn open_tags(
     kit: &crate::app::kits::Kit,
-    wanted: impl Fn(&str, &str) -> bool,
-) -> HashMap<String, crate::core::source::reads::Edited> {
-    use crate::core::source::reads::{Edited, file_key};
+    wanted: impl Fn(&str, &str, &crate::app::TagDocument) -> bool,
+) -> HashMap<String, crate::core::source::reads::OpenTag> {
+    use crate::core::source::reads::file_key;
     kit.parsed_tags
         .iter()
-        .filter(|(_, document)| document.dirty.is_set())
         .filter_map(|(key, document)| {
             let TagEntryLocation::LooseFile(path) = &kit.entry_for_key(key)?.location else {
                 return None;
             };
             let file = file_key(path);
-            if !wanted(key, &file) {
+            if !wanted(key, &file, document) {
                 return None;
             }
-            // One that cannot be written out is still noted at its stamp, or
-            // the preview would see edits it never drew and load again
-            // forever.
-            let bytes = document.tag.write_to_bytes().ok().map(std::sync::Arc::new);
-            Some((file, Edited { stamp: document.content_stamp(), bytes }))
+            Some((file, open_tag(document)?))
         })
         .collect()
+}
+
+/// An open loose tag's document as work reads it in place of its file: its
+/// unsaved edits (whether or not they would serialize, so a document that
+/// cannot be saved is still drawn as edited, and noted at its stamp either
+/// way), or a clean document known to match its file. None for a clean one
+/// whose file is not known.
+fn open_tag(document: &crate::app::TagDocument) -> Option<crate::core::source::reads::OpenTag> {
+    use crate::core::source::reads::OpenTag;
+    let (tag, stamp) = document.share();
+    if document.dirty.is_set() {
+        Some(OpenTag::edits(tag, stamp))
+    } else {
+        document.disk.map(|disk| OpenTag::clean(tag, disk))
+    }
 }
 
 /// How long open tags' edits must stop changing before a preview showing
 /// them loads again, in seconds: a dragged slider is one change, not fifty.
 const UNSAVED_EDITS_QUIET: f64 = 0.3;
 
-/// The opened tag as the editor holds it: `edits` from [`snapshot_edits`],
-/// or the file when there are none.
+/// The opened tag as the editor holds it: the document from [`opened_tag`],
+/// or the tag read from its source when there is none or the clean
+/// document's file has changed since it matched.
 pub(in crate::app::model_preview) fn read_opened_tag(
     source: &TagSource,
     entry: &TagEntry,
-    edits: Option<Result<Vec<u8>, String>>,
-) -> Result<TagFile, String> {
-    match edits {
-        // Edited bytes re-parse the way the kit reads them from disk: a
-        // classic (H2/CE) tag has no self-describing layout for
-        // `TagFile::read_from_bytes` to find.
-        Some(Ok(bytes)) => {
-            let definitions_root = source.definitions_root();
-            let game = if source.is_loose_folder() { source.game() } else { None };
-            crate::core::source::read_tag_from_bytes(
-                &bytes,
-                game,
-                definitions_root,
-                entry.group_tag,
-            )
-            .map_err(|error| error.to_string())
+    opened: Option<OpenedTag>,
+) -> Result<Arc<TagFile>, String> {
+    use crate::core::document::disk::DiskCheck;
+    if let Some(OpenedTag { tag, clean }) = opened {
+        let current = match (clean, &entry.location) {
+            (None, _) => true,
+            (Some(disk), TagEntryLocation::LooseFile(path)) => disk.check(path) == DiskCheck::Same,
+            (Some(_), _) => false,
+        };
+        if current {
+            return Ok(tag);
         }
-        Some(Err(error)) => Err(error),
-        None => read_entry(source, entry).map_err(|error| error.to_string()),
     }
+    read_entry(source, entry).map(Arc::new).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ pub(super) fn prepare(
     _source: &TagSource,
     _entries: &[TagEntry],
     _entry: &TagEntry,
-    _edited_bytes: &[u8],
+    _edited: &TagFile,
     _prior: Option<&LastPoke>,
 ) -> Result<PokePlan, String> {
     Err("Runtime poking is only available on Windows".to_owned())

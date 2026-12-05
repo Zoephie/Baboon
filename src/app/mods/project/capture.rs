@@ -88,7 +88,7 @@ impl Baboon {
                                 overlays.remove(&identity);
                             }
                             CampaignProjectTagKind::New => {
-                                let bytes = match document.tag.write_to_bytes() {
+                                let bytes = match document.tag().write_to_bytes() {
                                     Ok(bytes) => bytes,
                                     Err(error) => {
                                         failures.push(format!(
@@ -133,7 +133,7 @@ impl Baboon {
             }
             // Not recorded as captured until it is, so the next capture tries
             // it again rather than carrying its stale overlay as current.
-            let bytes = match document.tag.write_to_bytes() {
+            let bytes = match document.tag().write_to_bytes() {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     failures.push(format!("Could not serialize {}: {error}", entry.display_path));

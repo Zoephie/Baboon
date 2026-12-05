@@ -614,7 +614,7 @@ fn draw_material_body(
         ui.label(RichText::new("Loading the shader…").color(subtle_dark()));
         return;
     };
-    if let Some(reason) = unsaveable_reason(&entry, &document.tag) {
+    if let Some(reason) = unsaveable_reason(&entry, document.tag()) {
         ui.label(RichText::new(format!("Cannot be saved: {reason}")).small().color(subtle_dark()));
     }
     disk_banner::draw_disk_banner(cx, ui, kit_index, &entry);
@@ -754,7 +754,7 @@ fn draw_shader_reference_row(
         .and_then(|held| held.key.as_ref().ok())
         .and_then(|key| Some((key.as_str(), kit.parsed_tags.get(key)?)));
     let slots = document
-        .map(|(_, document)| crate::app::model_preview::material_editor::shader_slots(&document.tag, &material.key));
+        .map(|(_, document)| crate::app::model_preview::material_editor::shader_slots(document.tag(), &material.key));
     ui.horizontal(|ui| {
         match (document, slots) {
             (Some((key, document)), Some((slots, reference))) if !slots.is_empty() => {
@@ -891,7 +891,7 @@ fn modified_materials(
                 material: material.clone(),
                 document: document.clone(),
                 in_tab: kit.open_tabs.contains(document),
-                unsaveable: unsaveable_reason(entry, &tag.tag),
+                unsaveable: unsaveable_reason(entry, tag.tag()),
             })
         })
         .collect()

@@ -8,6 +8,8 @@ pub(crate) mod journal;
 pub(crate) mod ops;
 pub(crate) mod value;
 
+use std::sync::Arc;
+
 use blam_tags::TagFile;
 
 use disk::DiskStamp;
@@ -73,7 +75,13 @@ pub(crate) struct TagDocument {
     /// is reloaded into a fresh document, so a cache keyed on the revision
     /// alone would take the reload for the tag it replaced.
     pub(crate) id: u64,
-    pub(crate) tag: TagFile,
+    /// The tag, shared with any reader that took it through [`Self::share`].
+    /// Only [`Self::edit_parts`] writes through it (`Arc::make_mut`), so an
+    /// edit while a reader still holds the previous version copies it once
+    /// and leaves the reader's version alone. Identity is
+    /// [`Self::content_stamp`], never the Arc's address: an edit of an
+    /// unshared Arc happens in place.
+    tag: Arc<TagFile>,
     pub(crate) dirty: Dirty,
     pub(crate) journal: EditJournal,
     /// Advances whenever blocks may have gained, lost or moved elements: a
@@ -118,7 +126,7 @@ impl TagDocument {
     pub(crate) fn clean(tag: TagFile) -> Self {
         Self {
             id: next_document_id(),
-            tag,
+            tag: Arc::new(tag),
             dirty: Dirty::default(),
             journal: EditJournal::default(),
             layout_revision: 0,
@@ -136,13 +144,70 @@ impl TagDocument {
         dirty.touch();
         Self {
             id: next_document_id(),
-            tag,
+            tag: Arc::new(tag),
             dirty,
             journal: EditJournal::default(),
             layout_revision: 0,
             saved_at: SavedAt::Unknown,
             disk: None,
         }
+    }
+
+    /// The tag as it stands.
+    pub(crate) fn tag(&self) -> &TagFile {
+        &self.tag
+    }
+
+    /// The tag as it stands, shared rather than copied, with the stamp of the
+    /// contents it holds, for a reader that keeps it past this borrow (a
+    /// worker, a preview load). The shared version never changes: an edit
+    /// while it is held copies the tag first. Drop it once read, so the next
+    /// edit does not pay for that copy and the old version is freed.
+    pub(crate) fn share(&self) -> (Arc<TagFile>, ContentStamp) {
+        (Arc::clone(&self.tag), self.content_stamp())
+    }
+
+    /// The document's tag, given up with the document.
+    pub(crate) fn into_shared(self) -> Arc<TagFile> {
+        self.tag
+    }
+
+    /// The tag to edit in place. The caller records the change (`dirty`, the
+    /// journal) as for any edit.
+    pub(crate) fn tag_mut(&mut self) -> &mut TagFile {
+        self.edit_parts().0
+    }
+
+    /// The tag to edit in place and the change count beside it, borrowed
+    /// together for an edit that bumps the count as it lands. The one
+    /// place a shared tag is copied for writing.
+    pub(crate) fn edit_parts(&mut self) -> (&mut TagFile, &mut Dirty) {
+        (Arc::make_mut(&mut self.tag), &mut self.dirty)
+    }
+
+    /// Put `tag` in place of the document's tag, whole: a candidate that
+    /// was validated on a copy, an undo or redo step, a reload. The caller
+    /// records the change as for any edit.
+    pub(crate) fn replace(&mut self, tag: TagFile) {
+        self.tag = Arc::new(tag);
+    }
+
+    /// Open (or join) an undo step for an edit about to land, from the tag
+    /// as it stands; see [`EditJournal::begin_edit`].
+    pub(crate) fn journal_begin_edit(&mut self, label: &str) -> bool {
+        self.journal.begin_edit(&*self.tag, label)
+    }
+
+    /// Step the journal back, recording the tag as it stands for redo; see
+    /// [`EditJournal::undo`]. The caller restores the returned bytes.
+    pub(crate) fn journal_undo(&mut self) -> Option<(Arc<Vec<u8>>, String)> {
+        self.journal.undo(&*self.tag)
+    }
+
+    /// Step the journal forward, recording the tag as it stands for undo;
+    /// see [`EditJournal::redo`]. The caller restores the returned bytes.
+    pub(crate) fn journal_redo(&mut self) -> Option<(Arc<Vec<u8>>, String)> {
+        self.journal.redo(&*self.tag)
     }
 
     /// Changes whenever this document's contents may have: any edit, undo or
