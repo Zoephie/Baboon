@@ -1248,7 +1248,7 @@ mod tests {
                 set_browser_selected_tag(ui, selected.clone());
                 begin_browser_navigation(ui, egui::Id::unique(("test_browser", pane)));
                 row = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ui.spacing().interact_size.y));
-                assert!(draw_entry(ui, entry, None, false, true, None, None, false, None).is_none());
+                assert!(draw_entry_row(ui, entry, EntryRow { double_click_to_open: true, ..EntryRow::default() }).is_none());
                 finish_browser_navigation(ui);
                 *selected = browser_selected_tag(ui);
                 field = ui.text_edit_singleline(text).rect;

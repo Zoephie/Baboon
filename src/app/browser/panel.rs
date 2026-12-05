@@ -1284,9 +1284,19 @@ fn draw_kit_browser_inner(
                 if add_shortcut {
                     cx.open_dialog(crate::app::shell::shortcuts::AddShortcutDialog::for_kit(cx.model, kit_index));
                 }
-                let recent_action = draw_recents(ui, &view.browser.recent_entries, selected.as_deref(),
-                    &filter, show_prefixes, double_click_to_open, &favorite_keys,
-                    view.browser.search_scope, &search_keywords, game);
+                let recents = TreeDrawCx {
+                    entries: &view.browser.recent_entries,
+                    selected: selected.as_deref(),
+                    show_prefixes,
+                    double_click_to_open,
+                    sort,
+                    folders_before_tags,
+                    favorite_keys: Some(&favorite_keys),
+                    game,
+                    is_container: false,
+                    groups_mode: false,
+                };
+                let recent_action = draw_recents(ui, recents, &filter, view.browser.search_scope, &search_keywords);
                 browser_favorites_divider(ui, true);
 
                 let open_all = view.browser.open_all.take();
