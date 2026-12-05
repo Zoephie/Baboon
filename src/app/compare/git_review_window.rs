@@ -158,7 +158,7 @@ fn change_counts<'a>(files: impl IntoIterator<Item = &'a GitReviewFile>) -> Chan
     counts
 }
 
-fn selected_revision_title(selection: &GitReviewSelection, commits: &[GitReviewCommit]) -> String {
+fn selected_revision_title(selection: &GitReviewSelection, commits: &[GitCommit]) -> String {
     match selection {
         GitReviewSelection::Local => "Local Changes".to_owned(),
         GitReviewSelection::Commit(hash) => commits
@@ -459,7 +459,7 @@ impl ListFilter {
     }
 }
 
-fn commit_matches_filter(commit: &GitReviewCommit, filter: &ListFilter) -> bool {
+fn commit_matches_filter(commit: &GitCommit, filter: &ListFilter) -> bool {
     filter.is_empty()
         || filter.matches(&commit.subject)
         || filter.matches(&commit.author)
@@ -473,7 +473,7 @@ const COMMIT_ROW_HEIGHT: f32 = 52.0;
 const TAG_CHANGE_ROW_HEIGHT: f32 = 28.0;
 
 fn commit_row_tooltip(
-    commit: &GitReviewCommit,
+    commit: &GitCommit,
     shown_subject: &str,
     metadata: &str,
     shown_metadata: &str,
@@ -486,7 +486,7 @@ fn commit_row_tooltip(
     }
 }
 
-fn commit_row(ui: &mut Ui, commit: &GitReviewCommit, selected: bool) -> egui::Response {
+fn commit_row(ui: &mut Ui, commit: &GitCommit, selected: bool) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), COMMIT_ROW_HEIGHT), Sense::click());
     let fill = if selected {
@@ -761,7 +761,7 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                 });
                                 ui.separator();
                                 let filter = ListFilter::new(&commit_filter);
-                                let shown_commits: Vec<&GitReviewCommit> = commits
+                                let shown_commits: Vec<&GitCommit> = commits
                                     .iter()
                                     .filter(|commit| commit_matches_filter(commit, &filter))
                                     .collect();
@@ -774,7 +774,7 @@ pub(in crate::app) fn draw_git_review(cx: &Ctx, ui: &mut Ui, kit: KitId, state: 
                                             let Some(&commit) =
                                                 row.checked_sub(1).and_then(|at| shown_commits.get(at))
                                             else {
-                                                let local = GitReviewCommit {
+                                                let local = GitCommit {
                                                     hash: String::new(),
                                                     short_hash: format!("{local_count} changed tag(s)"),
                                                     author: String::new(),
@@ -984,8 +984,8 @@ impl Baboon {
 mod tests {
     use super::*;
 
-    fn commit() -> GitReviewCommit {
-        GitReviewCommit {
+    fn commit() -> GitCommit {
+        GitCommit {
             hash: "9d31cd291ebb8d3e".to_owned(),
             short_hash: "9d31cd2".to_owned(),
             author: "Paddy Tee".to_owned(),

@@ -127,7 +127,7 @@ pub(in crate::app) fn truncate_end(text: &str, max_width: f32, measure: impl Fn(
     format!("{}…", prefix(low))
 }
 
-fn commit_text(commit: &GitHistoryCommit) -> String {
+fn commit_text(commit: &GitCommit) -> String {
     format!(
         "{} · {} · {} · {}",
         commit.short_hash, commit.date, commit.author, commit.subject
@@ -201,7 +201,7 @@ fn git_tag_history(
     kit_root: &Path,
     tag_path: &Path,
     skip: usize,
-) -> Result<(Vec<GitHistoryCommit>, bool), String> {
+) -> Result<(Vec<GitCommit>, bool), String> {
     let relative = git_relative_tag_path(kit_root, tag_path)?;
     let output = git_output(
         kit_root,
@@ -216,19 +216,7 @@ fn git_tag_history(
         ],
     )
     .map_err(|error| format!("Could not load Git history: {error}"))?;
-    let mut commits: Vec<GitHistoryCommit> = String::from_utf8_lossy(&output)
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(5, '\t');
-            Some(GitHistoryCommit {
-                hash: fields.next()?.to_owned(),
-                short_hash: fields.next()?.to_owned(),
-                date: fields.next()?.to_owned(),
-                author: fields.next()?.to_owned(),
-                subject: fields.next()?.to_owned(),
-            })
-        })
-        .collect();
+    let mut commits = parse_commits(&String::from_utf8_lossy(&output));
     let has_more = commits.len() > GIT_HISTORY_PAGE;
     commits.truncate(GIT_HISTORY_PAGE);
     Ok((commits, has_more))
@@ -278,7 +266,7 @@ pub(in crate::app) enum TagCompareGitUpdate {
     /// A page of the tag's history; `append` for "Load older commits".
     History {
         append: bool,
-        result: Result<(Vec<GitHistoryCommit>, bool), String>,
+        result: Result<(Vec<GitCommit>, bool), String>,
     },
     /// The tag as committed at HEAD, to diff against the open document —
     /// which stays on the UI thread, so the diff is done there.
@@ -1447,7 +1435,7 @@ mod tests {
         let page = |subject: &str| TagCompareGitUpdate::History {
             append: false,
             result: Ok((
-                vec![GitHistoryCommit {
+                vec![GitCommit {
                     hash: subject.to_owned(),
                     short_hash: subject.to_owned(),
                     date: String::new(),
@@ -1483,7 +1471,7 @@ mod tests {
         app.handle_tag_compare_git(3, Ok(TagCompareGitUpdate::History {
             append: true,
             result: Ok((
-                vec![GitHistoryCommit {
+                vec![GitCommit {
                     hash: "older".to_owned(),
                     short_hash: "older".to_owned(),
                     date: String::new(),

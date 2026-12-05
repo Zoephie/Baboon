@@ -64,7 +64,7 @@ pub(in crate::app) struct GitReviewState {
     /// Where the kit's tags folder sits in the repository ([`git_tags_prefix`]).
     pub(in crate::app) tags_prefix: String,
     pub(in crate::app) branch: String,
-    pub(in crate::app) commits: Vec<GitReviewCommit>,
+    pub(in crate::app) commits: Vec<GitCommit>,
     pub(in crate::app) local_files: Vec<GitReviewFile>,
     pub(in crate::app) files: Vec<GitReviewFile>,
     pub(in crate::app) selection: GitReviewSelection,
@@ -361,7 +361,7 @@ fn can_restore_review_selection(
     previous_repo: Option<&Path>,
     previous_selection: &GitReviewSelection,
     repo: &Path,
-    commits: &[GitReviewCommit],
+    commits: &[GitCommit],
 ) -> bool {
     previous_repo == Some(repo)
         && match previous_selection {
@@ -404,7 +404,7 @@ pub(in crate::app) struct GitReviewView {
     pub(in crate::app) repo_root: Option<PathBuf>,
     pub(in crate::app) tags_prefix: String,
     pub(in crate::app) branch: String,
-    pub(in crate::app) commits: Vec<GitReviewCommit>,
+    pub(in crate::app) commits: Vec<GitCommit>,
     pub(in crate::app) local_files: Vec<GitReviewFile>,
     pub(in crate::app) files: Vec<GitReviewFile>,
     pub(in crate::app) selection: GitReviewSelection,
@@ -1121,7 +1121,7 @@ mod tests {
             from: None,
         };
         let mut view = GitReviewView {
-            commits: vec![GitReviewCommit {
+            commits: vec![GitCommit {
                 hash: "abc".to_owned(),
                 short_hash: "abc".to_owned(),
                 author: String::new(),
@@ -1412,7 +1412,7 @@ R100	tags/c.weapon	tags/d.weapon
     #[test]
     fn refresh_restores_only_revisions_still_in_the_same_repository() {
         let repo = Path::new("repo");
-        let commit = GitReviewCommit {
+        let commit = GitCommit {
             hash: "abc123".to_owned(),
             short_hash: "abc123".to_owned(),
             author: String::new(),

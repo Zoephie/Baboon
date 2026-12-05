@@ -3,7 +3,7 @@ use super::*;
 /// A Git Review with a revision list, changed tags and a chosen tag, made
 /// up rather than read from Git, so a frame can show any loading state.
 pub(super) fn staged_git_review(h: &mut Harness) {
-    use crate::app::compare::{GitReviewCommit, GitReviewFile};
+    use crate::app::compare::{GitCommit, GitReviewFile};
     loose_kit(h);
     h.app.kit_and_view(h.app.model.active).open_tag_pane(GIT_REVIEW_KEY);
     let id = h.app.model.kits[h.app.model.active].id;
@@ -13,7 +13,7 @@ pub(super) fn staged_git_review(h: &mut Harness) {
     state.commits = ["Tune the rifle's spread", "Add the smoke level"]
         .iter()
         .enumerate()
-        .map(|(index, subject)| GitReviewCommit {
+        .map(|(index, subject)| GitCommit {
             hash: format!("{index}abcdef"),
             short_hash: format!("{index}abcdef"),
             author: "Baboon Test".to_owned(),

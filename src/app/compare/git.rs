@@ -5,8 +5,10 @@
 use super::*;
 use std::path::{Path, PathBuf};
 
+/// One commit as `git log --format=%H%x09%h%x09%cs%x09%an%x09%s` prints it,
+/// for Git Review's list and Tag Compare's history alike.
 #[derive(Clone, Debug)]
-pub(in crate::app) struct GitReviewCommit {
+pub(in crate::app) struct GitCommit {
     pub(in crate::app) hash: String,
     pub(in crate::app) short_hash: String,
     pub(in crate::app) author: String,
@@ -117,11 +119,11 @@ pub(super) fn git_text_untrimmed(root: &Path, args: &[&str]) -> Result<String, S
     git_output(root, args).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-pub(super) fn parse_commits(text: &str) -> Vec<GitReviewCommit> {
+pub(super) fn parse_commits(text: &str) -> Vec<GitCommit> {
     text.lines()
         .filter_map(|line| {
             let mut fields = line.splitn(5, '\t');
-            Some(GitReviewCommit {
+            Some(GitCommit {
                 hash: fields.next()?.to_owned(),
                 short_hash: fields.next()?.to_owned(),
                 date: fields.next()?.to_owned(),
