@@ -1379,7 +1379,7 @@ impl Baboon {
                 .custom_editing_kit_profiles
                 .push(profile.clone());
         }
-        if let Err(error) = self.write_prefs(true) {
+        if let Err(error) = self.write_profile_prefs() {
             self.model.prefs.custom_editing_kit_profiles = previous_profiles;
             if previous.as_ref().and_then(|profile| profile.icon.as_ref()) != profile.icon.as_ref()
                 && let Some(icon) = &profile.icon
@@ -1441,7 +1441,7 @@ impl Baboon {
             .prefs
             .custom_editing_kit_profiles
             .retain(|profile| profile.id != removal.id);
-        if let Err(error) = self.write_prefs(true) {
+        if let Err(error) = self.write_profile_prefs() {
             self.model.prefs.custom_editing_kit_profiles = previous_profiles;
             self.model.error(error);
             return;
@@ -1694,8 +1694,7 @@ impl Baboon {
         let previous = self.model.prefs.custom_editing_kit_profiles.clone();
         if reorder_editing_kit_profiles(&mut self.model.prefs.custom_editing_kit_profiles, request)
         {
-            let first_run_complete = self.dialogs.get::<FirstRunWizardState>().is_none();
-            if let Err(error) = self.write_prefs(first_run_complete) {
+            if let Err(error) = self.write_profile_prefs() {
                 self.model.prefs.custom_editing_kit_profiles = previous;
                 self.model.error(error);
             } else {

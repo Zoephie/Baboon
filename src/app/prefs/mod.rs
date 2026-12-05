@@ -1244,6 +1244,22 @@ impl Baboon {
         Ok(())
     }
 
+    /// Whether a write the user asked for (a kit saved, removed, reordered
+    /// or detected) records setup as finished: only once the first-run
+    /// wizard has closed. While it is open the wizard finishes setup itself.
+    pub(in crate::app) fn user_write_finishes_setup(&self) -> bool {
+        self.dialogs
+            .get::<crate::app::shell::first_run::FirstRunWizardState>()
+            .is_none()
+    }
+
+    /// Write the prefs after the user changed the editing-kit profiles, and
+    /// note them as saved; setup counts as finished only once the first-run
+    /// wizard has closed ([`Self::user_write_finishes_setup`]).
+    pub(in crate::app) fn write_profile_prefs(&mut self) -> Result<(), String> {
+        self.write_prefs(self.user_write_finishes_setup())
+    }
+
     /// Write prefs if they changed. `Ok` when they were written or nothing
     /// needed writing; `Err` carries a failed write, already reported on the
     /// status line.
@@ -2617,6 +2633,21 @@ mod tests {
         assert_eq!(automatic_prefs_write(false, Some(StorageMode::Portable)), Some(true));
         assert_eq!(automatic_prefs_write(true, None), None, "no storage chosen: nothing written");
         assert_eq!(automatic_prefs_write(true, Some(StorageMode::Installed)), Some(false));
+    }
+
+    /// A kit saved from Settings while the first-run wizard is still open
+    /// leaves setup unfinished; it always wrote `first_run_complete: true`,
+    /// skipping the rest of the wizard on the next launch.
+    #[test]
+    fn a_profile_write_finishes_setup_only_once_the_wizard_closed() {
+        let mut app = Baboon::for_test();
+        let _ = app.dialogs.close_where::<crate::app::shell::first_run::FirstRunWizardState>(|_| true);
+        assert!(app.user_write_finishes_setup(), "no wizard: setup is finished");
+        app.dialogs.open(crate::app::shell::first_run::FirstRunWizardState::new(
+            None,
+            &app.model.prefs,
+        ));
+        assert!(!app.user_write_finishes_setup(), "the wizard is open: it finishes setup");
     }
 
     /// Baboon reads JSON objects in file order (which duplicate GUID's docs

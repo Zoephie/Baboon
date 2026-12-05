@@ -467,8 +467,7 @@ impl Baboon {
             &detected,
         );
         if added > 0 {
-            let first_run_complete = self.dialogs.get::<FirstRunWizardState>().is_none();
-            if let Err(error) = self.write_prefs(first_run_complete) {
+            if let Err(error) = self.write_profile_prefs() {
                 self.model.prefs.custom_editing_kit_profiles = previous;
                 self.model.error(error);
                 return;
