@@ -1228,8 +1228,9 @@ fn the_weapon_picker_filters_only_a_list_that_scrolls() {
         class: class.to_owned(),
     };
     let few = [weapon("pistol", "pistol"), weapon("rifle", "needler")];
-    assert!(!weapon_picker_scrolls(&few, 20.0));
-    let many = vec![weapon("rifle", "shotgun"); 15];
+    assert!(!weapon_picker_scrolls(&few.iter().collect::<Vec<_>>(), 20.0));
+    let shotgun = weapon("rifle", "shotgun");
+    let many = vec![&shotgun; 15];
     assert!(weapon_picker_scrolls(&many, 20.0));
 
     assert!(weapon_matches(&few[0], ""));

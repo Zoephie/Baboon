@@ -40,21 +40,21 @@ impl UnitWeapons {
     }
 
     /// What the right hand can hold, or `None` until the weapons are listed.
-    pub(crate) fn primaries(&self) -> Option<Vec<WeaponOption>> {
+    pub(crate) fn primaries(&self) -> Option<Vec<&WeaponOption>> {
         let listed = self.equippable.as_deref()?;
         let usable = listed.iter().filter(|weapon| !weapon.only_dual);
-        Some(usable.map(|weapon| weapon.option.clone()).collect())
+        Some(usable.map(|weapon| &weapon.option).collect())
     }
 
     /// What can go in the left hand, as `unit_get_weapon_pickup_options` has
     /// it: only with a primary that can pair, and only what can pair with it.
-    pub(crate) fn secondaries(&self, primary: Option<&str>) -> Vec<WeaponOption> {
+    pub(crate) fn secondaries(&self, primary: Option<&str>) -> Vec<&WeaponOption> {
         let held = self.find(primary);
         if !held.is_some_and(|held| held.dual) || !self.has_dual() {
             return Vec::new();
         }
         let usable = self.listed().iter().filter(|weapon| weapon.dual);
-        usable.map(|weapon| weapon.option.clone()).collect()
+        usable.map(|weapon| &weapon.option).collect()
     }
 
     /// Whether the graph has anything for two weapons.
