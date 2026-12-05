@@ -362,7 +362,7 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
             .contains("vs_tracer_profile_state_buffer")
     );
     assert!(
-        tracer.appearance & ORIGIN_FADED != 0,
+        tracer.tracer.appearance & ORIGIN_FADED != 0,
         "the beam hole fades from its origin"
     );
     let at = H4TracerAt {

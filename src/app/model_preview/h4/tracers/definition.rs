@@ -47,17 +47,9 @@ pub(crate) struct TracerDefinition {
 /// A tracer and the material it draws through.
 #[derive(Debug)]
 pub(crate) struct H4TracerDefinition {
-    tracer: TracerDefinition,
+    pub(super) tracer: TracerDefinition,
     pub(crate) material: H4EffectMaterial,
     pub(super) sort_layer: i32,
-}
-
-impl std::ops::Deref for H4TracerDefinition {
-    type Target = TracerDefinition;
-
-    fn deref(&self) -> &TracerDefinition {
-        &self.tracer
-    }
 }
 
 /// `tracerProfileShapeEnum`'s index.
