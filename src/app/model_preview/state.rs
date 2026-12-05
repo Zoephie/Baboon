@@ -682,6 +682,18 @@ impl ModelPreviewState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::app) enum ModelTagPanelTab {
+    Fields,
+    ModelPreview,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(in crate::app) struct ModelRegionSelection {
+    pub(in crate::app) enabled: bool,
+    pub(in crate::app) permutation: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -809,16 +821,4 @@ mod tests {
             ModelRenderMode::Wireframe
         );
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum ModelTagPanelTab {
-    Fields,
-    ModelPreview,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub(in crate::app) struct ModelRegionSelection {
-    pub(in crate::app) enabled: bool,
-    pub(in crate::app) permutation: String,
 }
