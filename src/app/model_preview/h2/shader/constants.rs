@@ -9,7 +9,7 @@ use super::passes::{
     ACTIVE_CAMO_AMOUNT, ACTIVE_CAMO_BUMP, CAMERA_FEEDS, LIGHT_FALLOFF, LIGHT_GEL,
     TEXACCUM_TARGET, VECTOR_NORMALIZATION, change_color_channel, reads_frame_copy,
 };
-use super::template::{Dx9ParameterValue, Dx9Pass};
+use super::template::{ChannelMask, ComponentMask, Dx9ParameterValue, Dx9Pass, RegisterBank};
 use super::{
     ConstantBinding, DX9_TEXTURE_ROWS, Dx9VertexStage, Image, PixelShaderOptions, SamplerBinding,
     SamplerKind, TextureImage, has_flag, translate,
@@ -71,22 +71,22 @@ fn parameter_vector(value: &Dx9ParameterValue, specular_brightness: f32) -> [f32
 
 /// The components a vertex constant's `component mask` writes. Color and
 /// brightness are separate parameters sharing a register, as rgb and alpha.
-fn component_mask(components: &str) -> [bool; 4] {
+fn component_mask(components: ComponentMask) -> [bool; 4] {
     match components {
-        "x (value)" => [true, false, false, false],
-        "y (value)" => [false, true, false, false],
-        "z (value)" => [false, false, true, false],
-        "w (value)" => [false, false, false, true],
-        "xyz/rgb (color)" => [true, true, true, false],
-        _ => [true; 4],
+        ComponentMask::Rgb => [true, true, true, false],
+        mask => match mask.value_channel() {
+            Some(channel) => std::array::from_fn(|at| at == channel),
+            None => [true; 4],
+        },
     }
 }
 
-fn channel_mask(channels: &str) -> [bool; 4] {
+/// What a pass writes of `channels` that is not `custom`.
+fn channel_mask(channels: ChannelMask) -> [bool; 4] {
     match channels {
-        "color only" => [true, true, true, false],
-        "alpha only" => [false, false, false, true],
-        _ => [true; 4],
+        ChannelMask::ColorOnly => [true, true, true, false],
+        ChannelMask::AlphaOnly => [false, false, false, true],
+        ChannelMask::All | ChannelMask::Custom => [true; 4],
     }
 }
 
@@ -143,7 +143,7 @@ pub(in crate::app) fn prepare_draw_pass(
         numeric: None,
         channels: pass
             .custom_channels
-            .unwrap_or_else(|| channel_mask(&pass.channels)),
+            .unwrap_or_else(|| channel_mask(pass.channels)),
         textures,
         constants: pixel.constants,
         texture_rows: vertex.texture_rows,
@@ -389,19 +389,17 @@ fn vertex_constants(
             let value = lookup(&constant.parameter).map_or([0.0; 4], |value| {
                 parameter_vector(value, specular_brightness)
             });
-            match constant.components.as_str() {
-                "x (value)" => vector[0] = value[0],
-                "y (value)" => vector[1] = value[1],
-                "z (value)" => vector[2] = value[2],
+            match constant.components.value_channel() {
+                Some(channel @ 0..3) => vector[channel] = value[channel],
                 _ => *vector = [value[0], value[1], value[2]],
             }
             continue;
         }
-        if constant.bank.starts_with("Vn") {
+        if constant.bank == RegisterBank::Vn {
             let value = lookup(&constant.parameter).map_or([1.0; 4], |value| {
                 parameter_vector(value, specular_brightness)
             });
-            let mask = component_mask(&constant.components);
+            let mask = component_mask(constant.components);
             let (tint, animated) = match constant.register {
                 TINT_FACING_REGISTER => (&mut tint_facing, &mut animated_tint_facing),
                 TINT_GLANCING_REGISTER => (&mut tint_glancing, &mut animated_tint_glancing),
@@ -415,10 +413,7 @@ fn vertex_constants(
             continue;
         };
         if stage.takes_row_values() {
-            let channel = ["x (value)", "y (value)", "z (value)", "w (value)"]
-                .iter()
-                .position(|name| constant.components == *name);
-            if let Some(channel) = channel {
+            if let Some(channel) = constant.components.value_channel() {
                 let value = lookup(&constant.parameter).map_or(0.0, |value| {
                     parameter_vector(value, specular_brightness)[channel]
                 });
@@ -435,7 +430,7 @@ fn vertex_constants(
             }
         }
         let [x, y] = scale(&constant.parameter);
-        let Some(form) = scale_row(row, &constant.components, [x, y]) else {
+        let Some(form) = scale_row(row, constant.components, [x, y]) else {
             continue;
         };
         let animations: Vec<_> = animations_of(pass, &constant.parameter)
@@ -466,29 +461,35 @@ fn vertex_constants(
 
 /// A texture row filled from a parameter's tiling, in the form its
 /// `components` name; `None` when they name none.
-fn scale_row(row: &mut [f32; 4], components: &str, [x, y]: [f32; 2]) -> Option<Dx9RowForm> {
-    let form = if components.contains("row1") {
-        *row = [x, 0.0, 0.0, 0.0];
-        Dx9RowForm::Row1
-    } else if components.contains("row2") {
-        *row = [0.0, y, 0.0, 0.0];
-        Dx9RowForm::Row2
-    } else if components.contains("row3") {
-        *row = [0.0, 0.0, x, 0.0];
-        Dx9RowForm::Row3
-    } else if components.contains("simple xform") {
-        *row = [x, y, 0.0, 0.0];
-        Dx9RowForm::SimpleXform
-    } else if components.starts_with("xy (2D scale") {
-        row[0] = x;
-        row[1] = y;
-        Dx9RowForm::ScaleXy
-    } else if components.starts_with("zw (2D scale") {
-        row[2] = x;
-        row[3] = y;
-        Dx9RowForm::ScaleZw
-    } else {
-        return None;
+fn scale_row(row: &mut [f32; 4], components: ComponentMask, [x, y]: [f32; 2]) -> Option<Dx9RowForm> {
+    let form = match components {
+        ComponentMask::Row1 => {
+            *row = [x, 0.0, 0.0, 0.0];
+            Dx9RowForm::Row1
+        }
+        ComponentMask::Row2 => {
+            *row = [0.0, y, 0.0, 0.0];
+            Dx9RowForm::Row2
+        }
+        ComponentMask::Row3 => {
+            *row = [0.0, 0.0, x, 0.0];
+            Dx9RowForm::Row3
+        }
+        ComponentMask::SimpleXform => {
+            *row = [x, y, 0.0, 0.0];
+            Dx9RowForm::SimpleXform
+        }
+        ComponentMask::ScaleXy => {
+            row[0] = x;
+            row[1] = y;
+            Dx9RowForm::ScaleXy
+        }
+        ComponentMask::ScaleZw => {
+            row[2] = x;
+            row[3] = y;
+            Dx9RowForm::ScaleZw
+        }
+        _ => return None,
     };
     Some(form)
 }
