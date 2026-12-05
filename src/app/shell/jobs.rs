@@ -2,8 +2,6 @@
 //! channel and hands every message to the feature it belongs to.
 
 use super::*;
-use crate::app::search::FindWithin;
-use std::fmt::Write as _;
 
 impl Baboon {
     pub(in crate::app) fn process_worker_messages(&mut self, ctx: &egui::Context) {
@@ -49,57 +47,14 @@ impl Baboon {
                     request_id,
                     processed,
                     total,
-                } => {
-                    if self.model.resolve_stamp(stamp) == Some(self.model.active)
-                        && self.search.find.open && self.search.find.all_requested
-                        && self.search.find.within == FindWithin::AllTags && request_id == self.search.find.all_request_id
-                    {
-                        self.search.find.progress = Some((processed, total));
-                        self.model.info(format!("Find: searching all tags… {processed}/{total}"));
-                    }
-                    false
-                }
+                } => self.handle_find_all_progress(stamp, request_id, processed, total),
                 WorkerMessage::FindAllFinished {
                     stamp,
                     request_id,
                     occurrences,
                     unreadable,
                     error,
-                } => {
-                    if self.model.resolve_stamp(stamp) == Some(self.model.active)
-                        && self.search.find.open && self.search.find.all_requested
-                        && self.search.find.within == FindWithin::AllTags && request_id == self.search.find.all_request_id
-                    {
-                        // The worker read open tags too; theirs are counted
-                        // from their documents, as they are shown.
-                        let parsed_tags = &self.model.kits[self.model.active].parsed_tags;
-                        let open_hits = self.search.find.occurrences.iter().filter(|hit|
-                            parsed_tags.contains_key(&hit.tag_key)).count();
-                        let closed_hits = occurrences.iter().filter(|hit|
-                            !parsed_tags.contains_key(&hit.tag_key)).count();
-                        let matches = open_hits + closed_hits;
-                        self.model.info(format!("Find: {matches} {}", if matches == 1 { "match" } else { "matches" }));
-                        if unreadable > 0 {
-                            let _ = write!(self.model.status, "; {unreadable} {} could not be read", if unreadable == 1 { "tag" } else { "tags" });
-                            self.model.status.escalate(StatusKind::Warning);
-                        }
-                        if let Some(error) = error {
-                            self.model.error(format!("Find stopped: {error}"));
-                        }
-                        self.search.find.all_closed_occurrences = occurrences;
-                        self.search.find.searching = false;
-                        self.search.find.progress = None;
-                    } else if request_id == self.search.find.all_request_id {
-                        // The search this Find is waiting on ended for a kit
-                        // that is no longer the active one. Left as it was, Find
-                        // stayed "in progress" for good and, back on that kit,
-                        // its unchanged signature never started a new search.
-                        self.search.find.searching = false;
-                        self.search.find.progress = None;
-                        self.search.find.all_signature = None;
-                    }
-                    false
-                }
+                } => self.handle_find_all_finished(stamp, request_id, occurrences, unreadable, error),
                 WorkerMessage::SourceListingReady { stamp, request, results } => {
                     self.handle_source_listing_ready(stamp, request, results)
                 }
