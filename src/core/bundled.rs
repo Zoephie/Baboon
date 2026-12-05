@@ -23,6 +23,13 @@ pub(crate) fn locate_definitions_root() -> PathBuf {
     definitions_root().to_path_buf()
 }
 
+/// The dependency-list schema `game`'s definitions ship under `definitions_root`,
+/// which a reference rewrite rebuilds a modern tag's dependency list from.
+/// Not checked for existence: callers that need it to exist filter on that.
+pub(crate) fn dependency_schema_path(definitions_root: &Path, game: &str) -> PathBuf {
+    definitions_root.join(game).join("tag_dependency_list.json")
+}
+
 /// [`locate_definitions_root`], borrowed: for a caller that hands out a `&Path` and
 /// would otherwise keep a `OnceLock` copy of its own to borrow from.
 pub(crate) fn definitions_root() -> &'static Path {

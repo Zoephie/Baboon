@@ -664,11 +664,7 @@ fn run_batch(
             new_entries.clone()
         };
         let schema = game
-            .map(|g| {
-                locate_definitions_root()
-                    .join(g.as_str())
-                    .join("tag_dependency_list.json")
-            })
+            .map(|g| crate::core::bundled::dependency_schema_path(&locate_definitions_root(), g.as_str()))
             .filter(|p| p.is_file());
         context.control.begin_apply()?;
         send_folder_refactor_progress(

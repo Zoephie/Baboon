@@ -729,9 +729,8 @@ pub(in crate::app) fn run_folder_conversion_job(
             // a file whose extension disagrees with its own group header is one
             // the destination's tools will not open.
             output.set_extension(&draft.target_extension);
-            let dependency_schema = definitions_root
-                .join(&job.target_game)
-                .join("tag_dependency_list.json");
+            let dependency_schema =
+                crate::core::bundled::dependency_schema_path(&definitions_root, &job.target_game);
             let companion_outputs = prepare_companion_outputs(
                 &mut draft,
                 &output,

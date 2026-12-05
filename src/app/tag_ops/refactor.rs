@@ -1053,11 +1053,7 @@ pub(in crate::app) fn run_folder_refactor_job_inner(
         })
     });
     let dependency_schema_path = game
-        .map(|game| {
-            locate_definitions_root()
-                .join(game.as_str())
-                .join("tag_dependency_list.json")
-        })
+        .map(|game| crate::core::bundled::dependency_schema_path(&locate_definitions_root(), game.as_str()))
         .filter(|path| path.is_file());
     let rewrite_source = TagSource::LooseFolder {
         root: root.clone(),
@@ -1294,7 +1290,7 @@ pub(in crate::app) fn copy_items_to_free_targets_in(
         definitions_root: locate_definitions_root(),
     };
     let dependency_schema_path = game
-        .map(|game| locate_definitions_root().join(game.as_str()).join("tag_dependency_list.json"))
+        .map(|game| crate::core::bundled::dependency_schema_path(&locate_definitions_root(), game.as_str()))
         .filter(|path| path.is_file());
     let rewrite_result = rewrite_references_in_entries(
         &rewrite_source,
