@@ -40,6 +40,7 @@ impl H2Textures {
             .chain(contrails)
             .flatten();
         for texture in deleted {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
             unsafe { gl.delete_texture(texture) };
         }
     }
@@ -47,6 +48,7 @@ impl H2Textures {
     /// The maps of what `frame`'s geometry draws.
     unsafe fn upload(gl: &glow::Context, frame: &ModelGpuFrame) -> Self {
         let preview = &frame.preview;
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let image = |image: &Arc<Image>| unsafe { upload_image(gl, image) };
         Self {
             flares: preview
@@ -119,6 +121,7 @@ impl H2Slot {
         if self.textures_for == Some(frame.geometry_id) {
             return;
         }
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             self.textures.delete(gl);
             self.textures = H2Textures::upload(gl, frame);
@@ -138,10 +141,12 @@ impl H2Slot {
     ) -> &[Option<glow::NativeTexture>] {
         if self.gels_for != Some(frame.geometry_id) {
             for texture in self.gels.drain(..).flatten() {
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                 unsafe { gl.delete_texture(texture) };
             }
             let gels = frame.preview.h2.gel_lights.iter().map(|light| light.gel());
             self.gels = gels
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                 .map(|gel| gel.and_then(|gel| unsafe { upload_image(gl, gel) }))
                 .collect();
             self.gels_for = Some(frame.geometry_id);

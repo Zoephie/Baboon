@@ -39,6 +39,7 @@ impl Dx9Game for H2Game {
     /// `cloth_update`, before anything draws the cloth's vertices; then the
     /// sprites' maps.
     unsafe fn prepare(&mut self, cx: &mut FrameCx<'_>) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             if cx
                 .frame
@@ -73,6 +74,7 @@ impl Dx9Game for H2Game {
             (Dx9Layer::Overshield, "object_overshield_amount"),
         ] {
             if value(name) > 0.0 {
+                // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
                 unsafe {
                     cx.core
                         .draw_dx9_layer(cx.gl, Dx9Batches { frame, slot: cx.slot, order }, layer, None, &H2Binds)
@@ -83,6 +85,7 @@ impl Dx9Game for H2Game {
 
     /// `rasterizer_postprocess_scene`'s bloom over the finished frame.
     unsafe fn bloom(&mut self, cx: &mut FrameCx<'_>, order: Vec<usize>) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             PassState::new()
                 .use_program(cx.core.program)
@@ -94,6 +97,7 @@ impl Dx9Game for H2Game {
 
     /// `render_lights`' sphere lights, then the gel lights with their maps.
     unsafe fn lights(&mut self, cx: &mut FrameCx<'_>, order: &[usize]) {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             super::lighting::draw_h2_point_lights(cx.core, cx.gl, cx.frame, cx.slot, order);
             let h2 = self.slots.of(cx.slot, cx.core.slot_uploads(cx.slot));
@@ -120,6 +124,7 @@ impl Dx9Game for H2Game {
         let values = |object: u8| frame.function_values_of_object(object);
         h2.contrails
             .advance(&frame.preview.h2.contrails, values, bones, frame.time);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let volumes = frame
                 .preview
@@ -212,6 +217,7 @@ impl Dx9Game for H2Game {
         } = *cx;
         let camera = &frame.camera;
         let h2 = self.slots.of(slot, uploads);
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             for (index, at) in frame.preview.h2.flares.iter().enumerate() {
                 if !frame.shown.is(paths::H2_FLARES, index) {

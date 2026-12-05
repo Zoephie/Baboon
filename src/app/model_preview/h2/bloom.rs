@@ -56,6 +56,7 @@ struct BloomUniforms {
 
 impl BloomUniforms {
     unsafe fn of(gl: &glow::Context, program: glow::NativeProgram) -> Self {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         let at = |name: &str| unsafe { gl.get_uniform_location(program, name) };
         Self {
             source: at("u_source"),
@@ -79,6 +80,7 @@ impl H2Bloom {
         gl: &glow::Context,
         version: &str,
     ) -> Result<Self, String> {
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let (vertex, fragment) = (format!("{version}{VERTEX}"), format!("{version}{FRAGMENT}"));
             let stages = [
@@ -124,6 +126,7 @@ impl H2Bloom {
             size,
         } = scene;
         let small = [(size[0] / DOWNSAMPLE).max(1), (size[1] / DOWNSAMPLE).max(1)];
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             // Held, it adds what the last draw built, at that draw's size.
             let keep = held && self.surfaces.is_some();
@@ -254,6 +257,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_bloom(
     }) else {
         return;
     };
+    // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
     unsafe {
         PassState::new()
             .color_mask([false, false, false, true])
