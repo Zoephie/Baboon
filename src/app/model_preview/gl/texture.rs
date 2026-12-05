@@ -19,31 +19,44 @@ use super::super::common::image::{Image, ImageTexels, Sampler};
 pub(in crate::app::model_preview) unsafe fn upload_placeholder_texture(
     gl: &glow::Context,
 ) -> Option<glow::NativeTexture> {
+    unsafe { upload_solid(gl, glow::TEXTURE_2D, [255, 255, 255, 255]) }
+}
+
+/// A 1x1 texture of one color, nearest-filtered so it is complete, for a 2D
+/// `target` or a cube map (every face that color).
+pub(in crate::app::model_preview) unsafe fn upload_solid(
+    gl: &glow::Context,
+    target: u32,
+    color: [u8; 4],
+) -> Option<glow::NativeTexture> {
     unsafe {
         let texture = gl.create_texture().ok()?;
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            glow::RGBA8 as i32,
-            1,
-            1,
-            0,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelUnpackData::Slice(Some(&[255, 255, 255, 255])),
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MIN_FILTER,
-            glow::NEAREST as i32,
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MAG_FILTER,
-            glow::NEAREST as i32,
-        );
-        gl.bind_texture(glow::TEXTURE_2D, None);
+        gl.bind_texture(target, Some(texture));
+        let faces = if target == glow::TEXTURE_CUBE_MAP {
+            glow::TEXTURE_CUBE_MAP_POSITIVE_X..glow::TEXTURE_CUBE_MAP_POSITIVE_X + 6
+        } else {
+            target..target + 1
+        };
+        for face in faces {
+            gl.tex_image_2d(
+                face,
+                0,
+                glow::RGBA8 as i32,
+                1,
+                1,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&color)),
+            );
+        }
+        for (name, value) in [
+            (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+            (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+        ] {
+            gl.tex_parameter_i32(target, name, value as i32);
+        }
+        gl.bind_texture(target, None);
         Some(texture)
     }
 }
@@ -126,34 +139,7 @@ pub(in crate::app::model_preview) unsafe fn upload_image(
 pub(in crate::app::model_preview) unsafe fn upload_black_flat(
     gl: &glow::Context,
 ) -> Option<glow::NativeTexture> {
-    unsafe {
-        let texture = gl.create_texture().ok()?;
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        let black = glow::PixelUnpackData::Slice(Some(&[0, 0, 0, 255]));
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            glow::RGBA8 as i32,
-            1,
-            1,
-            0,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            black,
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MIN_FILTER,
-            glow::NEAREST as i32,
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MAG_FILTER,
-            glow::NEAREST as i32,
-        );
-        gl.bind_texture(glow::TEXTURE_2D, None);
-        Some(texture)
-    }
+    unsafe { upload_solid(gl, glow::TEXTURE_2D, [0, 0, 0, 255]) }
 }
 
 /// A 1x1 black cube, for passes whose cube map is not read: a reflection
@@ -161,31 +147,7 @@ pub(in crate::app::model_preview) unsafe fn upload_black_flat(
 pub(in crate::app::model_preview) unsafe fn upload_black_cube(
     gl: &glow::Context,
 ) -> Option<glow::NativeTexture> {
-    unsafe {
-        let texture = gl.create_texture().ok()?;
-        gl.bind_texture(glow::TEXTURE_CUBE_MAP, Some(texture));
-        for face in 0..6 {
-            gl.tex_image_2d(
-                glow::TEXTURE_CUBE_MAP_POSITIVE_X + face,
-                0,
-                glow::RGBA8 as i32,
-                1,
-                1,
-                0,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&[0, 0, 0, 255])),
-            );
-        }
-        for (name, value) in [
-            (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
-            (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
-        ] {
-            gl.tex_parameter_i32(glow::TEXTURE_CUBE_MAP, name, value as i32);
-        }
-        gl.bind_texture(glow::TEXTURE_CUBE_MAP, None);
-        Some(texture)
-    }
+    unsafe { upload_solid(gl, glow::TEXTURE_CUBE_MAP, [0, 0, 0, 255]) }
 }
 
 /// A 1x1x1 texture of one color for `target`, a volume or an array of 2D
