@@ -3,6 +3,8 @@
 /// A game tick, which is what `effects_update` steps by.
 pub(in crate::app::model_preview) const STEP: f32 = 1.0 / 30.0;
 
+/// How long an effect, particle system or contrail runs before the preview
+/// first shows it.
 pub(super) const PRE_ROLL: f32 = 4.0;
 
 /// How far short of a tick the frames' time can fall by rounding alone.

@@ -1,6 +1,6 @@
 //! Glow widgets: their markers, particles and field.
 
-use super::super::super::{TagReader, resume_point};
+use super::super::super::{SimClock, TagReader};
 use super::super::markers::CeObjectMarkers;
 use super::lightning::{CeLightningQuad, Lcg};
 use super::{
@@ -368,7 +368,7 @@ struct RunningGlow {
 /// The glows of the opened object, as they move.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CeGlowField {
-    time: Option<f32>,
+    clock: SimClock,
     running: Vec<RunningGlow>,
 }
 
@@ -692,20 +692,20 @@ impl CeGlowField {
         bones: Option<&[[f32; 4]]>,
         time: f32,
     ) {
-        if self.running.len() != glows.len() || self.time.is_none_or(|last| time < last) {
+        if self.running.len() != glows.len() || self.clock.needs_reset(time) {
             self.running = (0..glows.len())
                 .map(|at| RunningGlow {
                     random: Lcg(CeRandom(at as u32 * 977 + 1)),
                     ..RunningGlow::default()
                 })
                 .collect();
-            self.time = Some(time);
+            self.clock.start(time);
         }
-        let last = resume_point(self.time.unwrap_or(time), time, 0.0);
+        let last = self.clock.resume(time, 0.0);
         let seconds = (time - last).max(0.0);
         // `game_time_get_elapsed`, in ticks.
         let ticks = ((time * TICKS_PER_SECOND).floor() - (last * TICKS_PER_SECOND).floor()).max(0.0) as i32;
-        self.time = Some(time);
+        self.clock.record(time);
         // `glow_initialize`'s array, shared by every glow's particles.
         let mut used: usize = self
             .running

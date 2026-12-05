@@ -79,7 +79,8 @@ use common::camera::{
     eye_position, min_preview_scale, preview_center_radius, rotate_view_vector, scene_depth_terms,
     sprite_pixels, unrotate_view_vector,
 };
-use common::clock::{frame_steps, resume_point};
+use common::clock::{SimClock, frame_steps, resume_point};
+use common::time::TICKS_PER_SECOND;
 pub(in crate::app) use common::palette::material_color;
 use functions::{ChangeColors, read_change_colors};
 pub(in crate::app) use panel::{
@@ -95,7 +96,7 @@ pub(in crate::app) use panel::snapshot_chevron_id;
 #[cfg(test)]
 use animation::PreviewAnimationPose;
 use animation::{
-    ANIMATION_FRAME_RATE, animation_skinning_rows, armature_node_matrices, armature_node_positions, pose_beneath,
+    animation_skinning_rows, armature_node_matrices, armature_node_positions, pose_beneath,
 };
 #[cfg(test)]
 use ce::frame::object_states;

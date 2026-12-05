@@ -14,10 +14,6 @@ use super::skinning::held_layers;
 use blam_tags::math::{RealQuaternion, RealVector3d};
 use blam_tags::{NodeTransform, Skeleton};
 
-/// Halo's animation clock. No tag carries a rate; the engine (and the JMA
-/// header the extractor writes) is a fixed 30 Hz.
-pub(crate) const ANIMATION_FRAME_RATE: f32 = 30.0;
-
 /// One node's transform at one frame, parent-local.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct PreviewNodeTransform {

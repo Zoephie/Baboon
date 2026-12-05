@@ -41,6 +41,56 @@ pub(in crate::app::model_preview) fn frame_steps(
     std::iter::repeat_n(gap / count.max(1) as f32, count)
 }
 
+/// When a frame-advanced simulation last ran to: none before its first frame.
+/// Every simulation starts again when it has never run or the preview's time
+/// went back (a scrub, a replay), picks up at [`resume_point`] and records the
+/// frame's time once it has stepped there.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(in crate::app::model_preview) struct SimClock(Option<f32>);
+
+impl SimClock {
+    /// A clock that last ran to `at`: a simulation that starts settled, or
+    /// with its pre-roll still to step.
+    pub(in crate::app::model_preview) const fn starting_at(at: f32) -> Self {
+        Self(Some(at))
+    }
+
+    /// Whether a simulation must start again to reach `time`: it has never
+    /// run, or `time` is behind where it last ran to.
+    pub(in crate::app::model_preview) fn needs_reset(&self, time: f32) -> bool {
+        self.0.is_none_or(|last| time < last)
+    }
+
+    /// Start again from `at`: the frame's time, or that less a pre-roll.
+    pub(in crate::app::model_preview) fn start(&mut self, at: f32) {
+        self.0 = Some(at);
+    }
+
+    /// Where it last ran to.
+    pub(in crate::app::model_preview) fn last(&self) -> Option<f32> {
+        self.0
+    }
+
+    /// Record that it ran to `time`.
+    pub(in crate::app::model_preview) fn record(&mut self, time: f32) {
+        self.0 = Some(time);
+    }
+
+    /// Where it picks up to reach `time`, no further back than `rollback`
+    /// ([`resume_point`]); `time` itself before its first frame.
+    pub(in crate::app::model_preview) fn resume(&self, time: f32, rollback: f32) -> f32 {
+        resume_point(self.0.unwrap_or(time), time, rollback)
+    }
+
+    /// The time since it last ran, none before its first frame, recording
+    /// `time`: for a simulation that steps once a frame by the frame's gap.
+    pub(in crate::app::model_preview) fn gap(&mut self, time: f32) -> f32 {
+        let gap = time - self.0.unwrap_or(time);
+        self.0 = Some(time);
+        gap
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,5 +121,22 @@ mod tests {
         assert_eq!(gap.len(), 60, "a second's gap");
         assert!((gap.iter().sum::<f32>() - 1.0).abs() < 1e-5);
         assert!(gap.iter().all(|step| (step - 1.0 / 60.0).abs() < 1e-6));
+    }
+
+    /// A clock restarts before its first frame and when time goes back, and
+    /// otherwise picks up where it was.
+    #[test]
+    fn a_sim_clock_restarts_only_when_new_or_behind() {
+        let mut clock = SimClock::default();
+        assert!(clock.needs_reset(0.0), "never run");
+        assert_eq!(clock.resume(5.0, 4.0), 5.0, "nothing before the first frame");
+        clock.start(5.0 - 4.0);
+        assert!(!clock.needs_reset(5.0));
+        assert_eq!(clock.resume(5.0, 4.0), 1.0, "a reset's pre-roll");
+        clock.record(5.0);
+        assert!(clock.needs_reset(4.9), "time went back");
+        assert!((clock.gap(5.25) - 0.25).abs() < 1e-6);
+        assert_eq!(clock.last(), Some(5.25));
+        assert_eq!(SimClock::default().gap(3.0), 0.0, "no gap before the first frame");
     }
 }

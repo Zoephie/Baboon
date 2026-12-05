@@ -1,6 +1,6 @@
 //! The simulation: runtime particles, emitters and fields, emitting and stepping a fixed step at a time.
 
-use super::super::{frame_steps, resume_point};
+use super::super::{SimClock, frame_steps, resume_point};
 use super::emitter::{EmissionShape, Emitter, ParticleTrigger, emit_from_points};
 use super::look::ParticleLook;
 use super::movement::turbulence_push;
@@ -200,7 +200,7 @@ pub(super) struct RunningEmitter {
 /// Everything in flight on a preview.
 #[derive(Debug, Default)]
 pub(crate) struct ParticleField {
-    time: Option<f32>,
+    clock: SimClock,
     /// The systems it last ran, held so a list swapped for another of the
     /// same length still starts afresh rather than running the old emitters.
     systems: Vec<Arc<ParticleSystem>>,
@@ -861,7 +861,7 @@ impl ParticleField {
                 .all(|(held, system)| Arc::ptr_eq(held, system));
         if !same_systems
             || self.running.len() != systems.len()
-            || self.time.is_none_or(|last| time < last)
+            || self.clock.needs_reset(time)
         {
             self.systems = systems.to_vec();
             self.running = systems
@@ -871,9 +871,9 @@ impl ParticleField {
                 .collect();
             self.instances = vec![Vec::new(); systems.len()];
             self.tracks = vec![Vec::new(); systems.len()];
-            self.time = Some(time - PRE_ROLL);
+            self.clock.start(time - PRE_ROLL);
         }
-        let Some(now) = self.time else {
+        let Some(now) = self.clock.last() else {
             return;
         };
         let mut now = resume_point(now, time, PRE_ROLL);
@@ -1045,7 +1045,7 @@ impl ParticleField {
                 });
             }
         }
-        self.time = Some(time);
+        self.clock.record(time);
     }
 
     /// The lifespan of a live particle of system `index`, by its id.

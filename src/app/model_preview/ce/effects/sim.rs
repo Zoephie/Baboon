@@ -1,6 +1,6 @@
 //! The running effects and their particle field: spawning parts and systems, generating particles, a tick at a time.
 
-use super::super::super::{frame_steps, resume_point};
+use super::super::super::{SimClock, frame_steps, resume_point};
 use super::draw::{CeParticleQuad, sprite_basis};
 use super::events::{CeEventPlays, integral, set_event, update_effect};
 use super::particle::{BACKWARDS, MIRROR_U, MIRROR_V, next_sequence, update_particle};
@@ -87,7 +87,7 @@ pub(super) struct CeRunningLight {
 /// Every effect's particles, carried from frame to frame.
 #[derive(Debug, Default)]
 pub(crate) struct CeParticleField {
-    time: Option<f32>,
+    clock: SimClock,
     effects: Vec<RunningEffect>,
     particles: Vec<CeParticle>,
     lights: Vec<CeRunningLight>,
@@ -220,7 +220,7 @@ impl CeParticleField {
     ) {
         let own = effects.len();
         if self.effects.len() != own + self.spawned.len()
-            || self.time.is_none_or(|last| time < last)
+            || self.clock.needs_reset(time)
         {
             self.effects = effects.iter().map(|_| new_running()).collect();
             self.particles.clear();
@@ -238,9 +238,9 @@ impl CeParticleField {
                 set_event(running, &effect.def, 0, &mut random);
             }
             self.random = Some(random);
-            self.time = Some(time - PRE_ROLL);
+            self.clock.start(time - PRE_ROLL);
         }
-        let Some(now) = self.time else {
+        let Some(now) = self.clock.last() else {
             return;
         };
         let now = resume_point(now, time, PRE_ROLL);
@@ -267,7 +267,7 @@ impl CeParticleField {
             self.adopt_spawned(made, &mut random);
             self.forget_spawned(own);
         }
-        self.time = Some(time);
+        self.clock.record(time);
         self.random = Some(random);
     }
 

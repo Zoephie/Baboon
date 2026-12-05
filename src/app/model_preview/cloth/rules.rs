@@ -43,20 +43,13 @@ pub(crate) enum ClothGame {
     Reach,
 }
 
-/// Reach's game ticks a second, for its cloth and its antennas. \[inferred\]
-/// The rate comes from `game_options +12` (the 360's
-/// `game_time_initialize_for_new_map`, 0x82D7A998), which was not read for
-/// MCC. 30 is the 360's, and the antennas' fixed step, 0.0333 a tick, is a
-/// 30th of a second.
-pub(crate) const FIXED_TICK_RATE: f32 = 30.0;
-
 /// Where the games' cloth differs, decision by decision.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ClothRules {
     /// The game's ticks a second: `cloth_update` runs each cloth at most once
     /// a tick (`last_update_tick`), whatever the frame's time. Halo 2 ticks at
     /// 30; Halo 3 and ODST at their native rate, the 60 of `get_vblank_rate`;
-    /// Reach at [`FIXED_TICK_RATE`].
+    /// Reach at [`TICKS_PER_SECOND`](crate::app::model_preview::common::time::TICKS_PER_SECOND).
     pub(in crate::app::model_preview) tick_rate: f32,
     /// The most vertices a sheet keeps (`cloth_generate_flag_grid`).
     pub(in crate::app::model_preview) most_vertices: usize,

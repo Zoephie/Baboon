@@ -6,7 +6,7 @@ use super::super::super::ui_kit::style::{
 };
 use super::super::super::{Baboon, TagSource};
 use super::super::{
-    ANIMATION_FRAME_RATE, MIN_MODEL_SETUP_WIDTH, ModelPreviewData, ModelPreviewLayer,
+    TICKS_PER_SECOND, MIN_MODEL_SETUP_WIDTH, ModelPreviewData, ModelPreviewLayer,
     ModelPreviewState, ModelRegionSelection, ModelShading, PHYSICS_REGION,
     PreviewAnimationEntry, PreviewAnimationPlayback, PreviewAnimationPose, RenderModelPreview,
     RenderModelPreviewBatch, RenderModelPreviewRegion, build_render_preview, frame,
@@ -1018,18 +1018,18 @@ fn a_looping_clock_wraps_to_the_loop_frame() {
         })),
         ..Default::default()
     };
-    playback.time = 9.5 / ANIMATION_FRAME_RATE;
+    playback.time = 9.5 / TICKS_PER_SECOND;
     advance_playback_clock(
         &mut playback,
         1,
-        1.0 / ANIMATION_FRAME_RATE,
+        1.0 / TICKS_PER_SECOND,
         10,
         9.0,
     );
     assert!(
-        (playback.time * ANIMATION_FRAME_RATE - 4.5).abs() < 1e-3,
+        (playback.time * TICKS_PER_SECOND - 4.5).abs() < 1e-3,
         "{}",
-        playback.time * ANIMATION_FRAME_RATE
+        playback.time * TICKS_PER_SECOND
     );
 }
 

@@ -13,16 +13,16 @@ use super::super::common::fields::{elements, function_slot_of, has_flag, object_
 use super::super::common::image::Image;
 use super::super::common::view::{ViewFrame, posed_on};
 use super::super::materials::decode_image;
-use super::super::{TagReader, frame_steps, resume_point};
+use super::super::{SimClock, TagReader, frame_steps};
 use super::markers::CeObjectMarkers;
 use super::random::CeRandom;
+use super::ticks::PRE_ROLL;
 use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::common::fields::argb;
 use crate::app::model_preview::common::math::{cross, dot, unit_or_up};
 use crate::app::model_preview::common::point_physics::PointPhysics;
 use crate::core::h2_pixel_shader::SamplerKind;
 
-const PRE_ROLL: f32 = 4.0;
 /// A generous bound; the game's is a shared pool.
 const MOST_POINTS: usize = 256;
 /// `contrail_new` follows at most this many markers of the name.
@@ -442,7 +442,7 @@ pub(crate) struct CeContrailQuad {
 /// What a slot keeps of its contrails.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CeContrailField {
-    time: Option<f32>,
+    clock: SimClock,
     running: Vec<RunningContrail>,
 }
 
@@ -472,7 +472,7 @@ impl CeContrailField {
         ground: f32,
         time: f32,
     ) {
-        if self.running.len() != contrails.len() || self.time.is_none_or(|last| time < last) {
+        if self.running.len() != contrails.len() || self.clock.needs_reset(time) {
             self.running = contrails
                 .iter()
                 .enumerate()
@@ -492,10 +492,10 @@ impl CeContrailField {
                     running
                 })
                 .collect();
-            self.time = Some(time - PRE_ROLL);
+            self.clock.start(time - PRE_ROLL);
         }
         // `game_frame` runs `contrails_update` each frame, by the frame's time.
-        let now = resume_point(self.time.unwrap_or(time), time, PRE_ROLL);
+        let now = self.clock.resume(time, PRE_ROLL);
         for step in frame_steps(now, time) {
             for (contrail, running) in contrails.iter().zip(&mut self.running) {
                 let def = &contrail.def;
@@ -578,7 +578,7 @@ impl CeContrailField {
                 }
             }
         }
-        self.time = Some(time);
+        self.clock.record(time);
     }
 
     /// `render_contrail`, a quad between each two points of each marker's line.

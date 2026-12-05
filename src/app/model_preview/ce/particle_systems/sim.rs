@@ -1,6 +1,7 @@
 //! Running particle systems: their types' states, emission and particles, a tick at a time.
 
-use super::super::super::{frame_steps, resume_point};
+use super::super::super::{SimClock, frame_steps, resume_point};
+use super::super::ticks::PRE_ROLL;
 use super::draw::{CePctlQuad, system_quads};
 use super::read::{
     ANIMATION, COLOR, CeParticleSystemAt, CePctlDef, CreationPhysics, MINIMUM, ParticleType,
@@ -12,9 +13,6 @@ use super::{
 };
 use std::collections::VecDeque;
 use std::sync::Arc;
-
-/// How long a system runs before the preview first shows it.
-const PRE_ROLL: f32 = 4.0;
 
 /// `particle_system_new_particles` makes at most this many a call.
 const MOST_A_CALL: usize = 128;
@@ -135,7 +133,7 @@ impl CeRunningSystem {
 /// Every particle system of the object, carried from frame to frame.
 #[derive(Debug, Default)]
 pub(crate) struct CeParticleSystemField {
-    time: Option<f32>,
+    clock: SimClock,
     systems: Vec<CeRunningSystem>,
     random: Option<CeRandom>,
 }
@@ -212,16 +210,16 @@ impl CeParticleSystemField {
         time: f32,
         others: usize,
     ) {
-        if self.systems.len() != systems.len() || self.time.is_none_or(|last| time < last) {
+        if self.systems.len() != systems.len() || self.clock.needs_reset(time) {
             let mut random = CeRandom(0x5eed_1234);
             self.systems = systems
                 .iter()
                 .map(|system| new_system(&system.def, true, &mut random))
                 .collect();
             self.random = Some(random);
-            self.time = Some(time - PRE_ROLL);
+            self.clock.start(time - PRE_ROLL);
         }
-        let Some(now) = self.time else {
+        let Some(now) = self.clock.last() else {
             return;
         };
         let now = resume_point(now, time, PRE_ROLL);
@@ -245,7 +243,7 @@ impl CeParticleSystemField {
                 running.first = false;
             }
         }
-        self.time = Some(time);
+        self.clock.record(time);
         self.random = Some(random);
     }
 
@@ -262,7 +260,7 @@ impl CeParticleSystemField {
     ) -> Vec<CePctlQuad> {
         let mut quads = Vec::new();
         let mut random = self.random.take().unwrap_or(CeRandom(1));
-        let time = self.time.unwrap_or(0.0);
+        let time = self.clock.last().unwrap_or(0.0);
         for (index, (system, running)) in systems.iter().zip(&mut self.systems).enumerate() {
             system_quads(
                 &system.def,

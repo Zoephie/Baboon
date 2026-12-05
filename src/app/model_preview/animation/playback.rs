@@ -1,6 +1,7 @@
 //! Playing an animation: its entry, playback state and the frames it samples.
 
-use super::pose::{ANIMATION_FRAME_RATE, PreviewAnimationPose};
+use super::super::common::time::TICKS_PER_SECOND;
+use super::pose::PreviewAnimationPose;
 
 /// One row of the preview's animation list.
 #[derive(Debug, Clone)]
@@ -97,7 +98,7 @@ pub(in crate::app::model_preview) fn playback_frame_position(
     playback: &PreviewAnimationPlayback,
     frame_count: usize,
 ) -> f32 {
-    let mut position = (playback.time * ANIMATION_FRAME_RATE).max(0.0);
+    let mut position = (playback.time * TICKS_PER_SECOND).max(0.0);
     if playback.looped && frame_count > 1 {
         position = looped_frame_position(playback, position, frame_count);
     } else {

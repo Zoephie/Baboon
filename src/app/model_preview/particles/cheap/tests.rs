@@ -666,7 +666,7 @@ fn a_cheap_step_reads_the_function_values_without_copying_them() {
 
     // Twenty frames, reading through the reference the step now asks for.
     let mut field = CheapField::fresh(1);
-    field.time = Some(0.0);
+    field.clock.record(0.0);
     let mut onsets = EffectOnsets::default();
     let before = function_value_copies();
     for frame in 1..=20 {
@@ -714,7 +714,7 @@ fn a_cheap_step_reads_the_function_values_without_copying_them() {
     let mut other = FunctionValues::new();
     other.insert("speed".to_owned(), 7.0);
     let mut scaled = CheapField::fresh(1);
-    scaled.time = Some(0.0);
+    scaled.clock.record(0.0);
     let mut onsets = EffectOnsets::default();
     for frame in 1..=20 {
         scaled.advance(
@@ -745,7 +745,7 @@ fn no_more_than_200_emitters_spawn_a_frame() {
     let count = |emitters: usize| {
         let all = vec![one.clone(); emitters];
         let mut field = CheapField::fresh(emitters);
-        field.time = Some(0.0);
+        field.clock.record(0.0);
         field.advance(
             &all,
             &[],

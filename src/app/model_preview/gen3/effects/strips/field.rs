@@ -3,13 +3,14 @@
 use super::contrail::RunningContrail;
 use super::load::{Gen3StripAt, StripKind, StripState};
 use super::{EffectOnsets, FunctionValues, ParticleCorner, ViewFrame, attached, dot, minus};
+use crate::app::model_preview::common::clock::SimClock;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// What a slot keeps of its contrails from frame to frame.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Gen3StripField {
-    time: Option<f32>,
+    clock: SimClock,
     running: Vec<RunningContrail>,
     /// Per strip, one for each particle it follows, with when that began.
     /// Ordered by the particle's id, so they draw in the same order every run.
@@ -27,7 +28,7 @@ impl Gen3StripField {
         bones: Option<&[[f32; 4]]>,
         time: f32,
     ) {
-        if self.running.len() != strips.len() || self.time.is_none_or(|last| time < last) {
+        if self.running.len() != strips.len() || self.clock.needs_reset(time) {
             self.running = (0..strips.len())
                 .map(|at| RunningContrail {
                     random: at as u32 * 977 + 1,
@@ -35,10 +36,9 @@ impl Gen3StripField {
                 })
                 .collect();
             self.carried = vec![BTreeMap::new(); strips.len()];
-            self.time = Some(time);
+            self.clock.start(time);
         }
-        let dt = time - self.time.unwrap_or(time);
-        self.time = Some(time);
+        let dt = self.clock.gap(time);
         if dt <= 0.0 {
             return;
         }

@@ -3,7 +3,8 @@
 //! its marker, once a game tick, under its point physics. The near end is the
 //! marker itself; [`super::Antenna`] draws the curve between.
 
-use super::super::cloth::FIXED_TICK_RATE;
+use super::super::common::time::TICKS_PER_SECOND;
+use super::super::{SimClock, resume_point};
 use super::super::common::view::posed_on;
 use super::Antenna;
 use crate::app::model_preview::common::math::{minus, plus, scaled};
@@ -98,7 +99,7 @@ impl RunningAntenna {
 pub(crate) struct AntennaSprings {
     /// When it began, and the last time it was run to.
     start: f32,
-    time: Option<f32>,
+    clock: SimClock,
     /// The ticks run since `start`.
     ticks: u64,
     running: Vec<Option<RunningAntenna>>,
@@ -114,7 +115,7 @@ impl AntennaSprings {
         time: f32,
     ) -> Vec<Option<[f32; 3]>> {
         let marker_of = |antenna: &Antenna| antenna.marker(bones);
-        if self.running.len() != antennas.len() || self.time.is_none_or(|last| time < last) {
+        if self.running.len() != antennas.len() || self.clock.needs_reset(time) {
             self.running = antennas
                 .iter()
                 .map(|antenna| {
@@ -128,13 +129,13 @@ impl AntennaSprings {
         // After a stall (a hidden pane, a long load) the springs pick up a
         // frame gap short of `time`, as every frame-advanced simulation does,
         // rather than stepping every tick of the gap in one frame.
-        let last = self.time.filter(|last| *last <= time).unwrap_or(time);
-        let resume = super::super::common::clock::resume_point(last, time, 0.0);
-        let skipped = ((resume - self.start) * FIXED_TICK_RATE).floor().max(0.0) as u64;
+        let last = self.clock.last().filter(|last| *last <= time).unwrap_or(time);
+        let resume = resume_point(last, time, 0.0);
+        let skipped = ((resume - self.start) * TICKS_PER_SECOND).floor().max(0.0) as u64;
         self.ticks = self.ticks.max(skipped);
-        self.time = Some(time);
+        self.clock.record(time);
         // `game_time > last_update_tick`: at most one step a tick.
-        let due = ((time - self.start) * FIXED_TICK_RATE).floor() as u64;
+        let due = ((time - self.start) * TICKS_PER_SECOND).floor() as u64;
         while self.ticks < due {
             self.ticks += 1;
             for (antenna, running) in antennas.iter().zip(&mut self.running) {
@@ -250,7 +251,7 @@ mod tests {
             });
             field.ticks
         };
-        assert_eq!(ticks_over_a_second(60), FIXED_TICK_RATE as u64);
-        assert_eq!(ticks_over_a_second(240), FIXED_TICK_RATE as u64);
+        assert_eq!(ticks_over_a_second(60), TICKS_PER_SECOND as u64);
+        assert_eq!(ticks_over_a_second(240), TICKS_PER_SECOND as u64);
     }
 }

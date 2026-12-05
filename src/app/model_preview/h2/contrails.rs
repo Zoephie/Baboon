@@ -13,7 +13,7 @@ use super::super::effects::marker_name;
 use super::super::functions::FunctionValues;
 use super::super::gen3::shaders::Gen3Blend;
 use super::super::materials::decode_image;
-use super::super::{RenderModelPreviewMarker, TagReader, frame_steps, resume_point};
+use super::super::{RenderModelPreviewMarker, SimClock, TagReader, frame_steps};
 use super::lights::attachment_value;
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::marker::MarkerFrame;
@@ -401,7 +401,7 @@ impl H2ContrailAt {
 /// What a slot keeps of its contrails.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct H2ContrailField {
-    time: Option<f32>,
+    clock: SimClock,
     running: Vec<RunningContrail>,
 }
 
@@ -413,17 +413,17 @@ impl H2ContrailField {
         bones: Option<&[[f32; 4]]>,
         time: f32,
     ) {
-        if self.running.len() != contrails.len() || self.time.is_none_or(|last| time < last) {
+        if self.running.len() != contrails.len() || self.clock.needs_reset(time) {
             self.running = (0..contrails.len())
                 .map(|at| RunningContrail {
                     random: at as u32 * 977 + 1,
                     ..Default::default()
                 })
                 .collect();
-            self.time = Some(time - PRE_ROLL);
+            self.clock.start(time - PRE_ROLL);
         }
         // `game_frame` runs `contrails_update` each frame, by the frame's time.
-        let now = resume_point(self.time.unwrap_or(time), time, PRE_ROLL);
+        let now = self.clock.resume(time, PRE_ROLL);
         // What each contrail spawns at, read once for the frame: it is the frame's function
         // value and the contrail's own name, so every step in the loop below would answer the
         // same question -- and a field that has just reset replays its pre-roll, which is
@@ -488,7 +488,7 @@ impl H2ContrailField {
                 }
             }
         }
-        self.time = Some(time);
+        self.clock.record(time);
     }
 
     /// `contrail_vertex_builder`, a quad between each two points.
@@ -564,6 +564,7 @@ attached!(keeps function: H2ContrailAt);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::super::resume_point;
 
     /// A contrail's scale is the frame's function value, read per contrail -- not per
     /// contrail per step. A field that has just reset replays `PRE_ROLL` of its own history,
