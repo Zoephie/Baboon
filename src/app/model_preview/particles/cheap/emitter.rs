@@ -318,6 +318,8 @@ pub(crate) struct CheapEmitterDefinition {
     pub(super) lighting: [f32; 4],
     pub(super) position: Arc<CheapTexels>,
     pub(super) velocity: Arc<CheapTexels>,
+    /// What it runs by: the global library ([`CheapLibrary::global`]), or
+    /// its own where no rasterizer globals name one.
     pub(super) library: Arc<CheapLibrary>,
 }
 
@@ -325,7 +327,10 @@ impl CheapEmitterDefinition {
     fn read(
         reader: &TagReader,
         path: &str,
-        libraries: &mut HashMap<String, Option<Arc<CheapLibrary>>>,
+        (global, libraries): (
+            Option<&Arc<CheapLibrary>>,
+            &mut HashMap<String, Option<Arc<CheapLibrary>>>,
+        ),
         maps: &mut HashMap<String, Option<Arc<CheapTexels>>>,
     ) -> Option<Self> {
         let tag = reader.load(path, "cheap_particle_emitter", *b"cpem").ok()?;
@@ -334,10 +339,11 @@ impl CheapEmitterDefinition {
         let library_path = root
             .read_tag_ref_path("global type library")
             .filter(|path| !path.is_empty())?;
-        let library = libraries
-            .entry(library_path.to_ascii_lowercase())
-            .or_insert_with(|| CheapLibrary::read(reader, &library_path).map(Arc::new))
-            .clone()?;
+        // Its spawn parameters name types of the library it names, which
+        // tool's postprocess numbers them by; the game runs them by the
+        // global one, which every kit emitter names anyway.
+        let own = CheapLibrary::cached(reader, &library_path, libraries)?;
+        let library = global.cloned().unwrap_or_else(|| Arc::clone(&own));
         let mut map = |field: &str, default: &str| {
             let path = root
                 .read_tag_ref_path(field)
@@ -368,7 +374,7 @@ impl CheapEmitterDefinition {
             input: variable("Input Variable"),
             range: variable("Range Variable"),
             lod: distance_fade(emitter.fade),
-            parameters: emitter.spawn_parameters(&library.names, library.type_offset),
+            parameters: emitter.spawn_parameters(&own.names, own.type_offset),
             lighting: emitter.lighting,
             position,
             velocity,
@@ -502,15 +508,20 @@ pub(in crate::app::model_preview) fn read_reach_cheap_emitters(
     let mut emitters = Vec::new();
     let (mut definitions, mut libraries, mut maps) =
         (HashMap::new(), HashMap::new(), HashMap::new());
+    // Read with the first cheap part: an object without one reads no globals.
+    let mut global = None;
     for_each_attached_part(reader, object, |part| {
         if part.group != CHEAP_PARTICLE_EMITTER {
             return;
         }
+        let global = global
+            .get_or_insert_with(|| CheapLibrary::global(reader, &mut libraries))
+            .clone();
         let definition = definitions
             .entry(part.path.to_ascii_lowercase())
             .or_insert_with(|| {
-                CheapEmitterDefinition::read(reader, &part.path, &mut libraries, &mut maps)
-                    .map(Arc::new)
+                let libraries = (global.as_ref(), &mut libraries);
+                CheapEmitterDefinition::read(reader, &part.path, libraries, &mut maps).map(Arc::new)
             })
             .clone();
         let Some(definition) = definition else {

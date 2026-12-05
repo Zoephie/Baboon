@@ -3,11 +3,12 @@
 use super::super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::{
     EffectTimes, MarkerFrame, SpriteShader, elements, for_each_attached_part, has_flag,
-    part_frame, read_ends, read_part_placement, read_sprite_shader, slerped, tag_function_at,
+    part_frame, read_part_placement, read_sprite_shader,
 };
+use crate::app::model_preview::particles::{EditableProperty, PropertyInput};
 use crate::app::model_preview::common::random::indexed_seeds;
 use crate::app::model_preview::effects::part_is_made;
-use blam_tags::{TagFunction, TagStruct};
+use blam_tags::TagStruct;
 use std::sync::Arc;
 
 /// `beams.inl`'s limit, and what a contrail's rows hold.
@@ -42,7 +43,7 @@ pub(super) const PROFILE_SEEDS: usize = 4;
 
 /// The two systems' state inputs, by option name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StripInput {
+pub(super) enum StripInput {
     Position,
     UncappedPosition,
     ProfileAge,
@@ -118,34 +119,25 @@ pub(super) struct StripState {
     pub(super) effect_b: f32,
 }
 
-/// `c_editable_property_base`.
-#[derive(Debug)]
-pub(super) struct StripProperty {
-    input: StripInput,
-    range: StripInput,
-    adds: Option<bool>,
-    modifier: StripInput,
-    function: TagFunction,
-    pub(super) ends: [[f32; 3]; 2],
+impl PropertyInput for StripInput {
+    type State = StripState;
+    const UNSET: Self = Self::Invalid;
+
+    fn named(name: &str) -> Self {
+        Self::named(name)
+    }
+
+    fn of(self, state: &StripState) -> f32 {
+        self.of(state)
+    }
 }
+
+/// A beam's or contrail's property ([`EditableProperty`]).
+pub(super) type StripProperty = EditableProperty<StripInput>;
 
 impl StripProperty {
     fn read(holder: TagStruct<'_>, name: &str) -> Option<Self> {
-        let property = holder.descend(name)?;
-        let input =
-            |field: &str| StripInput::named(&property.read_enum_option(field).unwrap_or_default());
-        Some(Self {
-            input: input("Input Variable"),
-            range: input("Range Variable"),
-            adds: match property.read_enum_option("Output Modifier").as_deref() {
-                Some("Plus") => Some(true),
-                Some("Times") => Some(false),
-                _ => None,
-            },
-            modifier: input("Output Modifier Input"),
-            function: tag_function_at(&property, "Mapping")?,
-            ends: read_ends(property),
-        })
+        Self::unallocated(holder.descend(name)?)
     }
 
     /// `allocate_random_seed`: a virtual random takes the next free correlation.
@@ -165,43 +157,9 @@ impl StripProperty {
         }
     }
 
-    /// `c_editable_property_base::set_to_default`, for what a tag older than
-    /// the property has none of.
-    pub(super) fn fixed(value: f32) -> Option<Self> {
-        use blam_tags::tag_function::FunctionType;
-        use crate::app::model_preview::common::named_function::clamped_function;
-        Some(Self {
-            input: StripInput::Invalid,
-            range: StripInput::Invalid,
-            adds: None,
-            modifier: StripInput::Invalid,
-            function: clamped_function(FunctionType::Identity, value)?,
-            ends: [[0.0; 3]; 2],
-        })
-    }
-
-    pub(super) fn scalar(&self, state: &StripState) -> f32 {
-        let value = self
-            .function
-            .evaluate(self.input.of(state), self.range.of(state));
-        match self.adds {
-            Some(true) => value + self.modifier.of(state),
-            Some(false) => value * self.modifier.of(state),
-            None => value,
-        }
-    }
-
-    pub(super) fn color(&self, state: &StripState) -> [f32; 3] {
-        let color = self
-            .function
-            .evaluate_color(self.input.of(state), self.range.of(state));
-        [color.red, color.green, color.blue]
-    }
-
-    /// `map_to_vector3d_range`: a direction goes around, not across. Opposite
-    /// ends have no way around, and it divides by nothing as the shader does.
+    /// `map_to_vector3d_range`: a direction goes around, not across.
     pub(super) fn vector(&self, state: &StripState) -> [f32; 3] {
-        slerped(self.ends, self.scalar(state))
+        self.around(state)
     }
 }
 

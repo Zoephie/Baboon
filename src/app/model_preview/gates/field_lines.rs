@@ -67,10 +67,15 @@ pub(super) fn line(out: &mut String, name: &str, text: &str) {
 /// found by bracket depth, outside quoted text, and only in a braced struct:
 /// anything else (a tuple struct, a map) is one line under the prefix.
 struct FieldLines<'a> {
-    out: &'a mut String,
+    /// The lines written so far.
+    out: String,
     /// The names to write as they were.
     renamed: &'a Renamed,
-    prefix: &'a str,
+    prefix: String,
+    /// The fields whose own fields are lined up as though they were this
+    /// struct's ([`field_lines_grouped`]), and the one being streamed.
+    groups: &'a [&'a str],
+    group: Option<Box<GroupLines<'a>>>,
     /// The field being hashed: its name, length and hash so far.
     field: Option<(String, usize, u64)>,
     /// Brackets open, counting the struct's own.
@@ -90,21 +95,46 @@ struct FieldLines<'a> {
     split: bool,
 }
 
+/// A group field's own fields, split as they stream through its holder: the
+/// last three bytes held back, which end it ` },` (or ` }` and the holder's
+/// own ` }` for its last field).
+struct GroupLines<'a> {
+    lines: FieldLines<'a>,
+    held: std::collections::VecDeque<u8>,
+}
+
 impl FieldLines<'_> {
-    fn finish_field(&mut self) {
-        if let Some((name, length, hash)) = self.field.take() {
+    /// The field's line; a group's, its fields' lines, its closing ` }`
+    /// read as the `,` that follows a field of the holder, or for the
+    /// holder's `last` field left as it was.
+    fn finish_field(&mut self, last: bool) {
+        let field = self.field.take();
+        if let Some(group) = self.group.take() {
+            let GroupLines { mut lines, held } = *group;
+            let held: Vec<u8> = held.into();
+            let ending: &[u8] = match held.as_slice() {
+                [b' ', b'}', b','] if !last => b",",
+                // Its ` }`, then the holder's.
+                [rest @ .., b' ', b'}'] if last => rest,
+                other => other,
+            };
+            ending.iter().for_each(|byte| lines.step(*byte));
+            self.out.push_str(&lines.close());
+            self.split = true;
+        } else if let Some((name, length, hash)) = field {
             let _ = writeln!(self.out, "{}.{name} {length} {hash:016x}", self.prefix);
             self.split = true;
         }
     }
 
-    /// The last field's line, or the whole value's if it had none.
-    fn close(mut self) {
-        self.finish_field();
+    /// The lines: the last field's written, or the whole value's if it had none.
+    fn close(mut self) -> String {
+        self.finish_field(true);
         if !self.split {
             let (length, hash) = self.whole;
             let _ = writeln!(self.out, "{} {length} {hash:016x}", self.prefix);
         }
+        self.out
     }
 
     fn step(&mut self, byte: u8) {
@@ -115,7 +145,14 @@ impl FieldLines<'_> {
             if byte == b' ' && name.ends_with(':') {
                 name.pop();
                 let name = self.naming.take().unwrap_or_default().trim().to_owned();
-                self.finish_field();
+                self.finish_field(false);
+                if self.depth == 1 && self.groups.contains(&name.as_str()) {
+                    let prefix = format!("{}.{name}", self.prefix);
+                    self.group = Some(Box::new(GroupLines {
+                        lines: FieldLines::new(prefix, self.renamed, &[]),
+                        held: std::collections::VecDeque::new(),
+                    }));
+                }
                 self.field = Some((name, 0, FNV_OFFSET));
             } else {
                 name.push(char::from(byte));
@@ -125,6 +162,13 @@ impl FieldLines<'_> {
         if let Some((_, length, hash)) = &mut self.field {
             *length += 1;
             *hash = fnv_step(*hash, byte);
+        }
+        if let Some(group) = &mut self.group {
+            group.held.push_back(byte);
+            if group.held.len() > 3 {
+                let byte = group.held.pop_front().unwrap_or_default();
+                group.lines.step(byte);
+            }
         }
         if self.quoted {
             match byte {
@@ -167,11 +211,13 @@ impl std::fmt::Write for FieldLines<'_> {
 }
 
 impl<'a> FieldLines<'a> {
-    fn new(out: &'a mut String, prefix: &'a str, renamed: &'a Renamed) -> Self {
+    fn new(prefix: String, renamed: &'a Renamed, groups: &'a [&'a str]) -> Self {
         FieldLines {
-            out,
+            out: String::new(),
             renamed,
             prefix,
+            groups,
+            group: None,
             field: None,
             depth: 0,
             quoted: false,
@@ -200,50 +246,32 @@ fn field_lines_renamed(
     value: &dyn std::fmt::Debug,
     renamed: &Renamed,
 ) {
-    let mut lines = FieldLines::new(out, prefix, renamed);
-    let _ = write!(lines, "{value:?}");
-    lines.close();
+    field_lines_split(out, prefix, value, renamed, &[]);
 }
 
-/// A line per field of a struct that is itself a field, read as though its
-/// fields were its holder's own: its closing ` }` becomes the `,` that would
-/// follow them there, or stays for the holder's `last` field.
-pub(super) fn inline_field_lines(
+/// [`field_lines`], but each field named in `groups` gets a line per field
+/// of its own, named `prefix.group.field`, read as though they were the
+/// holder's own (as the preview's were before they were grouped): one pass
+/// over `value`'s `Debug`, so a large group is never formatted twice.
+pub(super) fn field_lines_grouped(
     out: &mut String,
     prefix: &str,
     value: &dyn std::fmt::Debug,
-    last: bool,
+    groups: &[&str],
 ) {
-    /// The bytes but the last two, which are the struct's ` }`.
-    struct Held<'a> {
-        lines: FieldLines<'a>,
-        held: std::collections::VecDeque<u8>,
-    }
-    impl std::fmt::Write for Held<'_> {
-        fn write_str(&mut self, text: &str) -> std::fmt::Result {
-            for byte in as_before(self.lines.renamed, text).bytes() {
-                self.held.push_back(byte);
-                if self.held.len() > 2 {
-                    let byte = self.held.pop_front().unwrap_or_default();
-                    self.lines.step(byte);
-                }
-            }
-            Ok(())
-        }
-    }
-    let mut held = Held {
-        lines: FieldLines::new(out, prefix, renamed_from_env()),
-        held: std::collections::VecDeque::new(),
-    };
-    let _ = write!(held, "{value:?}");
-    let Held { mut lines, held } = held;
-    let ending: Vec<u8> = if held.iter().eq(b" }") && !last {
-        b",".to_vec()
-    } else {
-        held.into()
-    };
-    ending.into_iter().for_each(|byte| lines.step(byte));
-    lines.close();
+    field_lines_split(out, prefix, value, renamed_from_env(), groups);
+}
+
+fn field_lines_split(
+    out: &mut String,
+    prefix: &str,
+    value: &dyn std::fmt::Debug,
+    renamed: &Renamed,
+    groups: &[&str],
+) {
+    let mut lines = FieldLines::new(prefix.to_owned(), renamed, groups);
+    let _ = write!(lines, "{value:?}");
+    out.push_str(&lines.close());
 }
 
 #[cfg(test)]
@@ -350,5 +378,49 @@ mod tests {
             old,
             "under the map it reads as before"
         );
+    }
+
+    /// WP20a-S1-02: a group's fields line up as the holder's own, in one
+    /// pass: each takes the `,` the holder's field would, and the last
+    /// field's group keeps its closing as the holder's last field does.
+    #[test]
+    fn a_groups_fields_line_up_as_the_holders_own() {
+        #[derive(Debug)]
+        #[allow(dead_code, reason = "read through Debug")]
+        struct Group {
+            x: u8,
+            y: u8,
+        }
+        #[derive(Debug)]
+        #[allow(dead_code, reason = "read through Debug")]
+        struct Holder {
+            a: u8,
+            g: Group,
+            b: u8,
+        }
+        #[derive(Debug)]
+        #[allow(dead_code, reason = "read through Debug")]
+        struct LastHolder {
+            a: u8,
+            g: Group,
+        }
+        let expected = |fields: &[(&str, &str)]| {
+            let mut out = String::new();
+            for (name, text) in fields {
+                line(&mut out, name, text);
+            }
+            out
+        };
+        let mut out = String::new();
+        let holder = Holder { a: 1, g: Group { x: 2, y: 3 }, b: 4 };
+        field_lines_grouped(&mut out, "p", &holder, &["g"]);
+        assert_eq!(
+            out,
+            expected(&[("p.a", "1,"), ("p.g.x", "2,"), ("p.g.y", "3,"), ("p.b", "4 }")])
+        );
+        let mut out = String::new();
+        let last = LastHolder { a: 1, g: Group { x: 2, y: 3 } };
+        field_lines_grouped(&mut out, "p", &last, &["g"]);
+        assert_eq!(out, expected(&[("p.a", "1,"), ("p.g.x", "2,"), ("p.g.y", "3 }")]));
     }
 }

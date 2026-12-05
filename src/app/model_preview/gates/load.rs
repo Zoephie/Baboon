@@ -143,30 +143,11 @@ pub(in crate::app::model_preview) const LOAD_SET: &[LoadGate] = &[
 ];
 
 /// A line per field of the preview, and for each game's group of fields a line
-/// per field in it, named `group.field`, as though the group's fields were the
-/// preview's own (as they were before they were grouped).
+/// per field in it, named `preview.group.field`, as though the group's fields
+/// were the preview's own (as they were before they were grouped).
 fn preview_lines(out: &mut String, preview: &super::super::RenderModelPreview) {
-    let groups: [(&str, &dyn std::fmt::Debug); 6] = [
-        ("preview.h2", &preview.h2),
-        ("preview.gen3", &preview.gen3),
-        ("preview.h3", &preview.h3),
-        ("preview.reach", &preview.reach),
-        ("preview.h4", &preview.h4),
-        ("preview.ce", &preview.ce),
-    ];
-    let mut top = String::new();
-    field_lines(&mut top, "preview", preview);
-    let count = top.lines().count();
-    for (at, row) in top.lines().enumerate() {
-        let name = row.split(' ').next().unwrap_or_default();
-        match groups.iter().find(|(group, _)| *group == name) {
-            Some((group, value)) => inline_field_lines(out, group, *value, at + 1 == count),
-            None => {
-                out.push_str(row);
-                out.push('\n');
-            }
-        }
-    }
+    const GROUPS: [&str; 6] = ["h2", "gen3", "h3", "reach", "h4", "ce"];
+    field_lines_grouped(out, "preview", preview, &GROUPS);
 }
 
 /// What a load produced, without the ids that count loads.

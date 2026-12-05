@@ -394,6 +394,13 @@ impl DecoratorBuffers {
         let stippled = set.stipple.is_some() && self.stipple.is_made();
         let mut stenciled = false;
         unsafe {
+            // Each block's placements are packed within its own bounds
+            // ([`PackedInstances::bound`]), which the program bound to draw
+            // them reads from these.
+            let compression = current_program(gl).map(|program| {
+                ["instance_compression_offset", "instance_compression_scale"]
+                    .map(|name| gl.get_uniform_location(program, name))
+            });
             gl.bind_vertex_array(Some(self.vertex_array));
             for block in 0..self.blocks.len().max(1) {
                 let Some((first_instance, instances)) = self.packed.range(block, type_index) else {
@@ -401,6 +408,11 @@ impl DecoratorBuffers {
                 };
                 if instances == 0 {
                     continue;
+                }
+                if let Some([offset_at, scale_at]) = &compression {
+                    let (offset, scale) = self.packed.bound(block);
+                    gl.uniform_4_f32(offset_at.as_ref(), offset[0], offset[1], offset[2], 1.0);
+                    gl.uniform_4_f32(scale_at.as_ref(), scale[0], scale[1], scale[2], 1.0);
                 }
                 // At most two a block, held in place: this runs per block per
                 // type per frame.
@@ -515,6 +527,16 @@ impl DecoratorBuffers {
     }
 }
 
+/// The program in use, which a caller binds before `draw`.
+///
+/// # Safety
+///
+/// The context must be current on this thread.
+unsafe fn current_program(gl: &glow::Context) -> Option<glow::NativeProgram> {
+    let name = unsafe { gl.get_parameter_i32(glow::CURRENT_PROGRAM) };
+    std::num::NonZeroU32::new(name as u32).map(glow::NativeProgram)
+}
+
 /// What the decorator shader reads of the set, by uniform: its placements'
 /// compression, its own shading values, the sun and the wind. `None` for a
 /// uniform the engine's globals give.
@@ -524,8 +546,9 @@ pub(in crate::app::model_preview) fn decorator_value(
     name: &str,
 ) -> Option<Gen3Value> {
     let floats = |value: [f32; 4]| Some(Gen3Value::Floats(value));
-    let [offset, scale] =
-        [buffers.packed.offset, buffers.packed.scale].map(|[x, y, z]| [x, y, z, 1.0]);
+    // The first block's: `draw` sets each block's own before its draws.
+    let (offset, scale) = buffers.packed.bound(0);
+    let [offset, scale] = [offset, scale].map(|[x, y, z]| [x, y, z, 1.0]);
     match name {
         "instance_compression_offset" => floats(offset),
         "instance_compression_scale" => floats(scale),

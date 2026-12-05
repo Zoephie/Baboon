@@ -12,10 +12,22 @@ use eframe::glow::{self, HasContext as _};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// The game a Halo 3 family kit's tags folder is: ODST's or Reach's when the
+/// path says so, else Halo 3's.
+fn h3_kit_game(root: &str) -> GameId {
+    if root.contains("odst") {
+        GameId::Halo3Odst
+    } else if root.contains("reach") {
+        GameId::HaloReach
+    } else {
+        GameId::Halo3
+    }
+}
+
 /// What one pass reads: `H3_PASS=<family>|<template>|<entry>`, or
 /// `H3_PASS=explicit|<file>` for one of the explicit shaders, and
-/// `BLAM_TEST_H3EK` to the tags folder (Reach's when the path holds `reach`,
-/// else Halo 3's). `H3_PASS_SOURCE` prints the GLSL too.
+/// `BLAM_TEST_H3EK` to the tags folder (as [`h3_kit_game`] tells its game).
+/// `H3_PASS_SOURCE` prints the GLSL too.
 #[test]
 #[ignore = "manual: set H3_PASS and BLAM_TEST_H3EK"]
 fn h3_pass_inputs() {
@@ -24,11 +36,7 @@ fn h3_pass_inputs() {
         return;
     };
     let root = std::env::var("BLAM_TEST_H3EK").unwrap();
-    let game = if root.contains("reach") {
-        GameId::HaloReach
-    } else {
-        GameId::Halo3
-    };
+    let game = h3_kit_game(&root);
     let source = TagSource::LooseFolder {
         root: root.into(),
         game: Some(game),
@@ -67,8 +75,7 @@ fn h3_pass_inputs() {
 }
 
 /// Every template of one family through translation and the driver. Set
-/// `H3_SWEEP=<limit>` and `BLAM_TEST_H3EK` to the tags folder (ODST's or
-/// Reach's when the path holds `odst` or `reach`, else Halo 3's);
+/// `H3_SWEEP=<limit>` and `BLAM_TEST_H3EK` to the tags folder ([`h3_kit_game`]);
 /// `H3_FAMILY` names the family (default `shader`).
 #[test]
 #[ignore = "manual: set H3_SWEEP and BLAM_TEST_H3EK"]
@@ -84,13 +91,7 @@ fn h3_sweep() {
     let family = std::env::var("H3_FAMILY").unwrap_or_else(|_| "shader".to_owned());
     let source = TagSource::LooseFolder {
         root: root.clone().into(),
-        game: Some(if root.contains("odst") {
-            GameId::Halo3Odst
-        } else if root.contains("reach") {
-            GameId::HaloReach
-        } else {
-            GameId::Halo3
-        }),
+        game: Some(h3_kit_game(&root)),
         definitions_root: crate::core::bundled::locate_definitions_root(),
     };
     let gl = headless_gl();
@@ -134,65 +135,37 @@ fn h3_sweep() {
                         }
                     }
                     Ok(pass) => {
-                        let mut failed = false;
-                        let program = unsafe { gl.create_program().unwrap() };
-                        let mut shaders = Vec::new();
-                        for (kind, text) in [
-                            (glow::VERTEX_SHADER, &pass.vertex),
-                            (glow::FRAGMENT_SHADER, &pass.pixel),
-                        ] {
-                            unsafe {
-                                let shader = gl.create_shader(kind).unwrap();
-                                shaders.push(shader);
-                                super::super::gl::glsl::record_source(text);
-                                gl.shader_source(shader, text);
-                                gl.compile_shader(shader);
-                                if !gl.get_shader_compile_status(shader) {
-                                    failed = true;
-                                    let log = gl.get_shader_info_log(shader);
-                                    let first = log.lines().next().unwrap_or("").to_owned();
-                                    // Every error is keyed and printed, those
-                                    // naming no line (driver and resource
-                                    // limits) with no source beside them.
-                                    {
-                                        let bad = super::logged_source_line(&log, text).unwrap_or("");
-                                        let key: String = first
-                                            .chars()
-                                            .skip(8)
-                                            .filter(|c| !c.is_ascii_digit())
-                                            .take(70)
-                                            .collect();
-                                        if *seen
-                                            .entry(key)
-                                            .and_modify(|count| *count += 1)
-                                            .or_insert(1)
-                                            == 1
-                                        {
-                                            eprintln!(
-                                                "NOTE GL {template} {entry}: {first}\n    {}",
-                                                bad.chars().take(170).collect::<String>()
-                                            );
-                                        }
+                        let stages = [
+                            (glow::VERTEX_SHADER, pass.vertex.as_str()),
+                            (glow::FRAGMENT_SHADER, pass.pixel.as_str()),
+                        ];
+                        let built = unsafe { super::super::gl::link::link(&gl, &stages, &[]) };
+                        let failed = built.is_err();
+                        match built {
+                            Ok(program) => unsafe { gl.delete_program(program) },
+                            // Every error is keyed and printed, those naming no
+                            // line (driver and resource limits) with no source
+                            // beside them.
+                            Err(error) => match super::build_failure(&error, &pass.vertex, &pass.pixel) {
+                                super::BuildFailure::Compile { first, bad, .. } => {
+                                    let key: String = first
+                                        .chars()
+                                        .skip(8)
+                                        .filter(|c| !c.is_ascii_digit())
+                                        .take(70)
+                                        .collect();
+                                    if *seen.entry(key).and_modify(|count| *count += 1).or_insert(1) == 1 {
+                                        eprintln!(
+                                            "NOTE GL {template} {entry}: {first}\n    {}",
+                                            bad.chars().take(170).collect::<String>()
+                                        );
                                     }
                                 }
-                                gl.attach_shader(program, shader);
-                            }
-                        }
-                        // A stage built from other options than its partner can
-                        // disagree on what passes between them.
-                        unsafe {
-                            if !failed {
-                                gl.link_program(program);
-                                if !gl.get_program_link_status(program) {
-                                    failed = true;
-                                    let log = gl.get_program_info_log(program);
-                                    let key: String = log
-                                        .lines()
-                                        .next()
-                                        .unwrap_or("")
-                                        .chars()
-                                        .take(120)
-                                        .collect();
+                                // A stage built from other options than its
+                                // partner can disagree on what passes between them.
+                                super::BuildFailure::Link(log) => {
+                                    let key: String =
+                                        log.lines().next().unwrap_or("").chars().take(120).collect();
                                     if *seen
                                         .entry(format!("LINK {key}"))
                                         .and_modify(|count| *count += 1)
@@ -202,11 +175,7 @@ fn h3_sweep() {
                                         eprintln!("NOTE LINK {template} {entry}: {key}");
                                     }
                                 }
-                            }
-                            for shader in shaders {
-                                gl.delete_shader(shader);
-                            }
-                            gl.delete_program(program);
+                            },
                         }
                         if failed { compile += 1 } else { good += 1 }
                     }

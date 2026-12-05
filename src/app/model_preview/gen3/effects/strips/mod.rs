@@ -3,15 +3,13 @@
 //! location moves, so one on a still object draws nothing, as in the game.
 
 use super::super::super::common::fields::{elements, has_flag};
-use super::super::super::common::named_function::tag_function_at;
 use super::super::super::common::view::{ViewFrame, posed_on};
 use super::super::super::effects::{
     EffectOnsets, EffectTimes, for_each_attached_part, part_frame, read_part_placement,
 };
 use super::super::super::functions::FunctionValues;
 use super::super::super::particles::{
-    ParticleCorner, SpriteShader, lightmap_tint, particle_exposure, read_ends, read_sprite_shader,
-    slerped,
+    ParticleCorner, SpriteShader, lightmap_tint, particle_exposure, read_sprite_shader,
 };
 use crate::app::model_preview::common::attached::attached;
 use crate::app::model_preview::common::marker::MarkerFrame;

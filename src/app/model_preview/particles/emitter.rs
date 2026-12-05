@@ -161,13 +161,14 @@ impl ParticleAxis {
         }
     }
 
-    /// `initialize_particle`'s, about `reference` of x, y and z.
+    /// `initialize_particle`'s, about `reference` of x, y and z: the turn
+    /// drawn before the cone (Ares `particle_system_definitions.cpp` 365-367).
     pub(super) fn pick(self, reference: usize, angle: f32, random: &mut Random) -> [f32; 3] {
         let [i, j, k] = match self {
             Self::Constant => [1.0, 0.0, 0.0],
             Self::Cone => {
-                let cone = random.range(0.0, angle.to_radians());
                 let turn = random.range(0.0, std::f32::consts::TAU);
+                let cone = random.range(0.0, angle.to_radians());
                 [cone.cos(), turn.sin() * cone.sin(), turn.cos() * cone.sin()]
             }
             Self::Disc => {

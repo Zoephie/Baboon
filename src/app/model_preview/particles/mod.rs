@@ -16,7 +16,9 @@ use super::common::image::Image;
 use super::common::named_function::tag_function_at;
 use super::common::view::ViewFrame;
 use super::effects::EffectOnsets;
-use super::effects::{EffectTimes, ObjectEffect, object_effects, part_runs_by};
+use super::effects::{
+    EffectTimes, OpenEffect, for_each_attached_effect, part_runs_by,
+};
 use super::functions::FunctionValues;
 use super::gen3::effects::strips::{Gen3StripAt, read_carried_strips};
 use super::gen3::materials::{

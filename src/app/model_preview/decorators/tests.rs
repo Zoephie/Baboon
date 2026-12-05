@@ -1,6 +1,6 @@
 //! Kit tests: real decorator sets read and laid out.
 
-use super::super::harness::kit::{kit_preview, kit_root, kit_source};
+use super::super::harness::kit::{kit_preview, kit_root, kit_source, sweep};
 use super::super::load::TagReader;
 use crate::core::game::GameId;
 
@@ -102,48 +102,29 @@ fn every_halo_4_set_reads() {
 }
 
 fn every_set_reads(game: GameId) {
-    let Some(source) = kit_source(game) else {
-        return;
-    };
-    let crate::core::source::TagSource::LooseFolder { root, .. } = &source else {
-        unreachable!()
-    };
-    let mut failures = Vec::new();
-    let mut count = 0;
-    for path in walk(root, "decorator_set") {
-        count += 1;
-        let relative = path.strip_prefix(root).unwrap().with_extension("");
-        let reference = relative.to_string_lossy().replace('/', "\\");
-        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let reader = TagReader::with_game_shaders(&source, false);
-            let tag = reader
-                .load(&reference, "decorator_set", *b"dctr")
-                .map_err(|error| error.to_string())?;
-            let mut notes = Vec::new();
-            super::read_decorator_set(&tag, Some(&reader), &mut notes).map(|set| (set, notes))
-        }));
+    sweep(game, "decorator_set", |source, reference| {
+        let reader = TagReader::with_game_shaders(source, false);
+        let read = reader
+            .load(reference, "decorator_set", *b"dctr")
+            .map_err(|error| error.to_string())
+            .and_then(|tag| {
+                let mut notes = Vec::new();
+                super::read_decorator_set(&tag, Some(&reader), &mut notes).map(|set| (set, notes))
+            });
+        let mut failures = Vec::new();
         match read {
-            Ok(Ok((set, notes))) => {
-                if let Some(problem) = strips_disagree(&source, &reference, &set) {
-                    failures.push(format!("{reference}: {problem}"));
-                }
+            Ok((set, notes)) => {
+                failures.extend(strips_disagree(source, reference, &set));
                 if notes.iter().any(|note| note.contains("render shader")) {
-                    failures.push(format!("{reference}: {notes:?}"));
+                    failures.push(format!("{notes:?}"));
                 } else if !notes.is_empty() {
                     eprintln!("{reference}: {notes:?}");
                 }
             }
-            Ok(Err(error)) => eprintln!("{reference}: {error}"),
-            Err(_) => failures.push(format!("{reference}: panicked")),
+            Err(error) => eprintln!("{reference}: {error}"),
         }
-    }
-    assert!(count > 0);
-    assert!(
-        failures.is_empty(),
-        "{} of {count}:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
+        failures
+    });
 }
 
 /// Where `set`'s strips disagree with the engine's own reading of its

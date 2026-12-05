@@ -3,7 +3,7 @@
 //!
 //! Halo 3's and ODST's ([`InstanceLayout::Halo3`]):
 //!
-//! - `TEXCOORD1`, four `uint16`: the position within the patch's bounds
+//! - `TEXCOORD1`, four `uint16`: the position within its block's bounds
 //!   (`instance_compression_scale` and `_offset`), and in `w` the type index
 //!   times 256 plus the motion byte, which the shader splits back apart;
 //! - `TEXCOORD2`, four `UNORM8` read as `* 2 - 1`: the rotation, `{x, y, z,
@@ -16,8 +16,8 @@
 //! Reach's ([`InstanceLayout::Reach`]), as its `compress_placement` (360
 //! 0x82ff0868) and `light_placement` write them:
 //!
-//! - `POSITION1`, one `uint`: the position within the patch's bounds, 11, 11
-//!   and 10 bits (`UnpackUHEND3N`);
+//! - `POSITION1`, one `uint`: the position within its block's bounds, 11,
+//!   11 and 10 bits (`UnpackUHEND3N`);
 //! - `COLOR2`, four `UINT8` read `.wzyx`: the sun's visibility (255 is in
 //!   full sun), a spare byte, the motion byte and the type index;
 //! - `NORMAL1`, four `SNORM8` read `.wzyx`: the rotation, scaled as Halo 3's;
@@ -29,9 +29,11 @@
 //! compression's constant scale is 5 where Halo 3's and Reach's is 2; and its
 //! light is `RGBk`, `rgb · k · 31.875` (`UnpackRGBk`).
 //!
-//! The game packs each cull block within its own bounds and sets the
-//! compression uniforms per block; the preview packs the whole patch within
-//! one, so a wide patch steps its placements more coarsely than the game.
+//! Each cull block is packed within its own bounds, which the compression
+//! uniforms are set to before its draws, as Reach's `compress_placement`
+//! does against the block's runtime bound (`s_decorator_runtime_block` `+8`
+//! and `+24`, one per `create_decorator_cluster_block`), so a wide patch
+//! steps its placements no more coarsely than a block.
 
 use super::Placement;
 
@@ -65,9 +67,8 @@ const FULL_SUN: u8 = 255;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct PackedInstances {
     pub bytes: Vec<u8>,
-    /// `instance_compression_offset` and `_scale`.
-    pub offset: [f32; 3],
-    pub scale: [f32; 3],
+    /// Each block's `instance_compression_offset` and `_scale`.
+    pub bounds: Vec<([f32; 3], [f32; 3])>,
     /// Each block's types' first instance and count, block by block:
     /// `block · type count + type`.
     pub types: Vec<(usize, usize)>,
@@ -75,6 +76,12 @@ pub(crate) struct PackedInstances {
 }
 
 impl PackedInstances {
+    /// Block `block`'s `instance_compression_offset` and `_scale`; nothing
+    /// moved or scaled for a block it lacks.
+    pub(crate) fn bound(&self, block: usize) -> ([f32; 3], [f32; 3]) {
+        self.bounds.get(block).copied().unwrap_or(([0.0; 3], [1.0; 3]))
+    }
+
     /// Block `block`'s type `type_index`'s first instance and count.
     pub(crate) fn range(&self, block: usize, type_index: usize) -> Option<(usize, usize)> {
         if type_index >= self.type_count {
@@ -98,28 +105,36 @@ pub(crate) fn pack(
 ) -> PackedInstances {
     let block = |index: usize| block_of.get(index).copied().unwrap_or(0);
     let block_count = block_count.max(1);
-    let mut low = [f32::INFINITY; 3];
-    let mut high = [f32::NEG_INFINITY; 3];
-    for placement in placements {
+    // Each block's bounds over its own placements; a block with none packs
+    // nothing, and stands at the origin.
+    let mut extents = vec![([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]); block_count];
+    for (index, placement) in placements.iter().enumerate() {
+        let Some((low, high)) = extents.get_mut(block(index)) else {
+            continue;
+        };
         for axis in 0..3 {
             low[axis] = low[axis].min(placement.position[axis]);
             high[axis] = high[axis].max(placement.position[axis]);
         }
-    }
-    if placements.is_empty() {
-        (low, high) = ([0.0; 3], [0.0; 3]);
     }
     // Halo 3 scales whole steps of a `uint16`; Reach unpacks to 0..1 first.
     let steps = match layout {
         InstanceLayout::Halo3 => 65_535.0,
         InstanceLayout::Reach | InstanceLayout::Halo4 => 1.0,
     };
-    let scale: [f32; 3] =
-        std::array::from_fn(|axis| ((high[axis] - low[axis]) / steps).max(f32::MIN_POSITIVE));
+    let bounds = extents
+        .into_iter()
+        .map(|(low, high)| {
+            let (low, high) = if low[0] <= high[0] { (low, high) } else { ([0.0; 3], [0.0; 3]) };
+            let scale: [f32; 3] = std::array::from_fn(|axis| {
+                ((high[axis] - low[axis]) / steps).max(f32::MIN_POSITIVE)
+            });
+            (low, scale)
+        })
+        .collect();
     let mut packed = PackedInstances {
         bytes: Vec::with_capacity(placements.len() * INSTANCE_BYTES),
-        offset: low,
-        scale,
+        bounds,
         types: Vec::with_capacity(type_count * block_count),
         type_count,
     };
@@ -131,6 +146,7 @@ pub(crate) fn pack(
     for group in 0..block_count * type_count {
         let first = packed.bytes.len() / INSTANCE_BYTES;
         let (block_index, type_index) = (group / type_count, group % type_count);
+        let (low, scale) = packed.bounds[block_index];
         while let Some(&&index) = next.peek() {
             if (block(index), placements[index].type_index) != (block_index, type_index) {
                 break;
@@ -227,6 +243,12 @@ mod tests {
     }
 
     fn unpack(layout: InstanceLayout, packed: &PackedInstances, index: usize) -> Read {
+        unpack_in(layout, packed, 0, index)
+    }
+
+    /// [`unpack`] for an instance of block `block`, read by its bound.
+    fn unpack_in(layout: InstanceLayout, packed: &PackedInstances, block: usize, index: usize) -> Read {
+        let (offset, scale) = packed.bound(block);
         let bytes = &packed.bytes[index * INSTANCE_BYTES..][..INSTANCE_BYTES];
         let unit = match layout {
             InstanceLayout::Halo3 | InstanceLayout::Reach => {
@@ -237,7 +259,7 @@ mod tests {
         };
         let light = std::array::from_fn(|at| bytes[12 + at] as f32 / 255.0 * unit);
         let place = |unpacked: [f32; 3]| {
-            std::array::from_fn(|axis| unpacked[axis] * packed.scale[axis] + packed.offset[axis])
+            std::array::from_fn(|axis| unpacked[axis] * scale[axis] + offset[axis])
         };
         match layout {
             InstanceLayout::Halo3 => {
@@ -408,5 +430,32 @@ mod tests {
         assert_eq!(packed.range(1, 0), Some((2, 1)));
         assert_eq!(packed.range(1, 1), Some((3, 1)));
         assert_eq!(packed.range(0, 2), None);
+    }
+
+    /// WP19a-S1-07: each block packs within its own bounds, so two blocks a
+    /// long way apart each read back to a step of their own extent, not of
+    /// the patch's.
+    #[test]
+    fn each_block_packs_within_its_own_bounds() {
+        let placements = [
+            placement(0, [0.0, 0.0, 0.0], 0.0, 1.0, 0.0),
+            placement(0, [1.0, 1.0, 1.0], 0.0, 1.0, 0.0),
+            placement(0, [1000.0, 1000.0, 0.0], 0.0, 1.0, 0.0),
+            placement(0, [1000.3, 1000.7, 0.4], 0.0, 1.0, 0.0),
+        ];
+        for layout in [InstanceLayout::Halo3, InstanceLayout::Reach, InstanceLayout::Halo4] {
+            let packed = pack(layout, &placements, |_| [1.0; 3], 1, &[0, 0, 1, 1], 2);
+            assert_eq!(packed.bound(1).0, [1000.0, 1000.0, 0.0], "{layout:?}: the far block's own low corner");
+            for (index, block) in [(0, 0), (1, 0), (2, 1), (3, 1)] {
+                let read = unpack_in(layout, &packed, block, index);
+                let error = read
+                    .position
+                    .iter()
+                    .zip(placements[index].position)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(0.0, f32::max);
+                assert!(error < 1.0 / 1023.0, "{layout:?} {index}: {:?} off by {error}", read.position);
+            }
+        }
     }
 }
