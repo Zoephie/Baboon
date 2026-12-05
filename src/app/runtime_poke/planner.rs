@@ -296,11 +296,15 @@ pub(super) fn unique_permutation_reordered(before: &[u64], after: &[u64]) -> boo
         && before_unique == after_unique
 }
 
-pub(super) fn validate_poke_structure(
-    baseline: TagStruct<'_>,
-    edited: TagStruct<'_>,
+/// The shipped and edited struct's fields, paired, once their layouts are
+/// shown to match: the same size, the same number of fields, and each pair
+/// of one type at one offset. The structure check and the planner both walk
+/// pairs from here, so they cannot disagree about what a matching layout is.
+fn paired_fields<'a, 'b>(
+    baseline: TagStruct<'a>,
+    edited: TagStruct<'b>,
     parent_path: &str,
-) -> Result<(), String> {
+) -> Result<Vec<(TagField<'a>, TagField<'b>)>, String> {
     if baseline.size() != edited.size() {
         return Err(format!("structural edit cannot be poked at {parent_path}"));
     }
@@ -309,12 +313,22 @@ pub(super) fn validate_poke_structure(
     if baseline_fields.len() != edited_fields.len() {
         return Err(format!("schema mismatch at {parent_path}"));
     }
-    for (before_field, after_field) in baseline_fields.into_iter().zip(edited_fields) {
-        if before_field.field_type() != after_field.field_type()
+    let pairs: Vec<_> = baseline_fields.into_iter().zip(edited_fields).collect();
+    if pairs.iter().any(|(before_field, after_field)| {
+        before_field.field_type() != after_field.field_type()
             || before_field.definition().offset() != after_field.definition().offset()
-        {
-            return Err(format!("schema mismatch at {parent_path}"));
-        }
+    }) {
+        return Err(format!("schema mismatch at {parent_path}"));
+    }
+    Ok(pairs)
+}
+
+pub(super) fn validate_poke_structure(
+    baseline: TagStruct<'_>,
+    edited: TagStruct<'_>,
+    parent_path: &str,
+) -> Result<(), String> {
+    for (before_field, after_field) in paired_fields(baseline, edited, parent_path)? {
         let path = field_path(parent_path, before_field);
         match before_field.field_type() {
             TagFieldType::Struct => {
@@ -563,23 +577,9 @@ impl Planner<'_> {
         live_address: u64,
         parent_path: &str,
     ) -> Result<(), String> {
-        if baseline.size() != edited.size() {
-            return Err(format!("structural edit cannot be poked at {parent_path}"));
-        }
-        let baseline_fields: Vec<_> = baseline.fields_all().collect();
-        let edited_fields: Vec<_> = edited.fields_all().collect();
-        if baseline_fields.len() != edited_fields.len() {
-            return Err(format!("schema mismatch at {parent_path}"));
-        }
+        let pairs = paired_fields(baseline, edited, parent_path)?;
         let spans = field_spans(baseline)?;
-        for ((before_field, after_field), (offset, span)) in
-            baseline_fields.into_iter().zip(edited_fields).zip(spans)
-        {
-            if before_field.field_type() != after_field.field_type()
-                || before_field.definition().offset() != after_field.definition().offset()
-            {
-                return Err(format!("schema mismatch at {parent_path}"));
-            }
+        for ((before_field, after_field), (offset, span)) in pairs.into_iter().zip(spans) {
             let path = field_path(parent_path, before_field);
             let field_address = checked_add(live_address, offset as u64)?;
             match before_field.field_type() {
