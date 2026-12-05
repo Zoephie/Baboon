@@ -267,10 +267,6 @@ pub(super) fn h2_function_view_from_animation_property(
     Some(
         view.with_edit(FunctionEditPaths {
             data: FunctionDataStorage::Halo2ByteBlock(data_block_path),
-            parameter_type: if animation_property
-                .field("type")
-                .and_then(|field| field.value())
-                .is_some() { sibling_path("type") } else { Default::default() },
             input_name: if animation_property
                 .field("input name")
                 .and_then(|field| field.value())
@@ -369,7 +365,6 @@ pub(super) fn classic_halo2_function_view_from_struct(
     Some(
         view.with_edit(FunctionEditPaths {
             data: FunctionDataStorage::Halo2ByteBlock(data_block_path),
-            parameter_type: String::new(),
             input_name: if input_editable { sibling_path("input name") } else { Default::default() },
             range_name: if range_editable { sibling_path("range name") } else { Default::default() },
             time_period: if time_editable { sibling_path(time_field) } else { Default::default() },

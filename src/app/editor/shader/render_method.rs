@@ -233,7 +233,6 @@ pub(in crate::app) fn animated_param_paths(
     let base = format!("{block_path}[{animated_index}]");
     FunctionEditPaths {
         data: FunctionDataStorage::DataField(append_field_path(&base, "function/data")),
-        parameter_type: append_field_path(&base, "type"),
         input_name: append_field_path(&base, "input name"),
         range_name: append_field_path(&base, "range name"),
         time_period: append_field_path(&base, "time period"),

@@ -1252,8 +1252,6 @@ impl FunctionDataStorage {
 pub(in crate::app) struct FunctionEditPaths {
     /// Backing storage for the raw `mapping_function` blob.
     pub(in crate::app) data: FunctionDataStorage,
-    /// `type` — the Output enum (`RenderMethodAnimatedParameterType`).
-    pub(in crate::app) parameter_type: String,
     /// `input name` — string_id.
     pub(in crate::app) input_name: String,
     /// `range name` — string_id.

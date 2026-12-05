@@ -207,7 +207,6 @@ struct H2FunctionEditSummary {
     range_name: String,
     time_period: f32,
     data_path: String,
-    parameter_type_path: String,
     input_name_path: String,
     range_name_path: String,
     time_period_path: String,
@@ -238,7 +237,6 @@ fn first_h2_function_edit_summary(
             range_name: view.range_name.clone(),
             time_period: view.time_period_in_seconds,
             data_path: data_path.clone(),
-            parameter_type_path: edit.parameter_type.clone(),
             input_name_path: edit.input_name.clone(),
             range_name_path: edit.range_name.clone(),
             time_period_path: edit.time_period.clone(),
@@ -2096,10 +2094,6 @@ fn h2ek_shader_function_row_exposes_byte_block_and_wrapper_paths() {
     assert_eq!(
         summary.data_path,
         "parameters[0]/animation properties[0]/function/data"
-    );
-    assert_eq!(
-        summary.parameter_type_path,
-        "parameters[0]/animation properties[0]/type"
     );
     assert_eq!(
         summary.input_name_path,

@@ -325,7 +325,6 @@ fn function_paths(index: usize, function: usize) -> FunctionEditPaths {
     let base = format!("{block_path}[{function}]");
     FunctionEditPaths {
         data: FunctionDataStorage::DataField(format!("{base}/function/data")),
-        parameter_type: format!("{base}/type"),
         input_name: format!("{base}/input name"),
         range_name: format!("{base}/range name"),
         time_period: format!("{base}/time period"),
