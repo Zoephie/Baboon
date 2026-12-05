@@ -428,7 +428,7 @@ pub(in crate::app) fn build_shader_editor_model(
         TemplateLink::None
     };
     let template = link.template();
-    let template_method = template.map(|template| &template.method);
+    let template_method = template.map(|template| template.method());
     let authoring_locks = has_template_fields
         && render_method.is_template
         && tag.root().field_path(&append_field_path(&edit_prefix, "locked options")).is_some();

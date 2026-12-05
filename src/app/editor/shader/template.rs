@@ -17,7 +17,6 @@ use blam_tags::render_method::LockedPart;
 /// the same row builders, and its parsed render method.
 pub(in crate::app) struct ShaderTemplate<'o> {
     tag: TemplateTag<'o>,
-    pub(super) method: RenderMethod,
     edit_prefix: String,
 }
 
@@ -25,15 +24,24 @@ pub(in crate::app) struct ShaderTemplate<'o> {
 enum TemplateTag<'o> {
     /// The file, as last saved.
     Loaded(Arc<LoadedTemplate>),
-    /// Its tab, unsaved edits and all.
-    Open(&'o TagFile),
+    /// Its tab, unsaved edits and all, with the render method read from it.
+    Open(&'o TagFile, RenderMethod),
 }
 
 impl ShaderTemplate<'_> {
     pub(super) fn tag(&self) -> &TagFile {
         match &self.tag {
             TemplateTag::Loaded(loaded) => &loaded.tag,
-            TemplateTag::Open(tag) => tag,
+            TemplateTag::Open(tag, _) => tag,
+        }
+    }
+
+    /// The template's render method, borrowed from the cached file when it
+    /// came from one.
+    pub(super) fn method(&self) -> &RenderMethod {
+        match &self.tag {
+            TemplateTag::Loaded(loaded) => &loaded.method,
+            TemplateTag::Open(_, method) => method,
         }
     }
 }
@@ -115,12 +123,11 @@ fn shader_template<'o>(
 ) -> Option<ShaderTemplate<'o>> {
     if let Some(tag) = open.and_then(|open| open.open_tag(group_tag, path)) {
         let method = read_render_method(tag)?;
-        return Some(ShaderTemplate { edit_prefix: render_method_edit_prefix(tag), tag: TemplateTag::Open(tag), method });
+        return Some(ShaderTemplate { edit_prefix: render_method_edit_prefix(tag), tag: TemplateTag::Open(tag, method) });
     }
     let loaded = cached_shader_template(source, group_tag, path, cache)?;
     Some(ShaderTemplate {
         edit_prefix: render_method_edit_prefix(&loaded.tag),
-        method: loaded.method.clone(),
         tag: TemplateTag::Loaded(loaded),
     })
 }
@@ -156,14 +163,14 @@ pub(super) fn template_link<'o>(
     let Some(template) = shader_template(source, *group_tag, path, cache, open) else {
         return TemplateLink::Ignored("The reference does not load, so nothing comes from it.");
     };
-    if method.usable_reference(Some(&template.method)).is_some() {
+    if method.usable_reference(Some(template.method())).is_some() {
         return TemplateLink::Usable(Box::new(template));
     }
     TemplateLink::Ignored(if method.is_template {
         "A template's own reference is ignored: tool lays no template under a template."
-    } else if !template.method.is_template {
+    } else if !template.method().is_template {
         "The reference is not a template (its \"is template\" is off), so tool ignores it."
-    } else if !template.method.definition_path.eq_ignore_ascii_case(&method.definition_path) {
+    } else if !template.method().definition_path.eq_ignore_ascii_case(&method.definition_path) {
         "The reference uses another render method definition, so tool ignores it."
     } else {
         "A shader's reference must be a shader, so tool ignores this one."
@@ -305,7 +312,7 @@ pub(super) struct ChildParameter<'a> {
 pub(super) fn template_parameter_rows(option: &RenderMethodOption, cx: &ChildParameter<'_>) -> Vec<ShaderGridRow> {
     let template = cx.template;
     let index = template
-        .method
+        .method()
         .parameters
         .iter()
         .position(|value| value.parameter_name == cx.parameter.parameter_name);
@@ -314,7 +321,7 @@ pub(super) fn template_parameter_rows(option: &RenderMethodOption, cx: &ChildPar
         &mut rows,
         option,
         cx.parameter,
-        index.map(|index| &template.method.parameters[index]),
+        index.map(|index| &template.method().parameters[index]),
         &template.edit_prefix,
         index,
         template.tag(),
@@ -334,7 +341,7 @@ pub(super) fn merge_template_rows(
     let kind = cx.parameter.parameter_type.map(|kind| kind.get());
     let locked = |label: &str| {
         locked_part(name, label)
-            .is_some_and(|part| cx.template.method.parameter_locked(cx.category, name, kind, part))
+            .is_some_and(|part| cx.template.method().parameter_locked(cx.category, name, kind, part))
     };
     use blam_tags::render_method::RenderMethodParameterType as ParameterType;
     // Tool copies a template's parameter whole only where the shader has no
@@ -706,7 +713,7 @@ mod tests {
     ) -> Vec<ShaderGridRow> {
         let tag = TagFile::new(crate::core::test_kits::definitions().join("haloreach_mcc/shader.json")).unwrap();
         let method = RenderMethod::from_tag(&tag).unwrap();
-        let template_shader = ShaderTemplate { tag: TemplateTag::Open(&tag), method, edit_prefix: String::new() };
+        let template_shader = ShaderTemplate { tag: TemplateTag::Open(&tag, method), edit_prefix: String::new() };
         let cx = ChildParameter {
             template: &template_shader,
             category: 0,
