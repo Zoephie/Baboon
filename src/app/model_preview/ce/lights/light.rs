@@ -359,15 +359,13 @@ impl CeReflection {
     }
 }
 
-/// Mark the outputs an object's lights take their value from.
-pub(in crate::app::model_preview) fn mark_outputs_read(
-    lights: &[CeLight],
-    object: u8,
-    read: &mut [bool; 4],
-) {
-    let owned = lights.iter().filter(|light| light.object == object);
-    for output in owned.filter_map(|light| light.primary) {
-        read[output] = true;
+/// The output a light takes its value from.
+impl super::super::functions::ReadsOutputs for CeLight {
+    fn object(&self) -> u8 {
+        self.object
+    }
+    fn outputs_read(&self) -> Vec<usize> {
+        self.primary.into_iter().collect()
     }
 }
 
