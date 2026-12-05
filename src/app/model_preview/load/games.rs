@@ -347,9 +347,9 @@ pub(super) fn load_unreal_model(
     )
 }
 
-/// What a render model's generation keeps of its preview: Halo CE's sorting
-/// positions and shader permutations. The later games' sorting positions
-/// belong to a renderer the preview does not run.
+/// What a render model's generation adds to its preview: Halo CE's shader
+/// permutations. Where each game's parts sort is settled as they are built
+/// (`PartSort`).
 pub(super) fn finish_render_preview(
     generation: blam_tags::game::Game,
     render_tag: &TagFile,
@@ -357,11 +357,6 @@ pub(super) fn finish_render_preview(
 ) {
     if generation == blam_tags::game::Game::Halo1 {
         super::super::ce::render_model::read_shader_permutations(render_tag, preview);
-    } else {
-        preview
-            .batches
-            .iter_mut()
-            .for_each(|batch| batch.sort_position = None);
     }
 }
 

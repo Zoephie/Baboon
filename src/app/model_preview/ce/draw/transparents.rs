@@ -48,7 +48,7 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_transparents(
                 .get(index)
                 .and_then(|batch| batch.sort_position);
             let point = match place {
-                Some((point, node)) => common::view::posed_on(node, point, [0.0; 3], bones).0,
+                Some(sort) => common::view::posed_on(sort.node, sort.point, [0.0; 3], bones).0,
                 None => points.get(index).copied().unwrap_or(frame.camera.center),
             };
             (ce_z_sort(&view, point, false), Transparent::Part(index))

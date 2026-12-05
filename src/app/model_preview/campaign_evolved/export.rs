@@ -60,6 +60,7 @@ fn build_campaign_evolved_preview(
         &render_model,
         &render_meshes,
         super::super::load::PartRule::Every,
+        &super::super::load::PartSort::Authored,
     );
     if preview.batches.is_empty() {
         return Err("Reconstructed CE model has no previewable geometry.".to_owned());

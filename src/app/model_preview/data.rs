@@ -169,9 +169,25 @@ pub(crate) struct RenderModelPreviewBatch {
     pub layer: ModelPreviewLayer,
     /// How the collision and physics pass outlines it; see [`BatchOutline`].
     pub outline: BatchOutline,
-    /// Where its part sorts among the transparents, and the node that carries
-    /// that point: Halo CE's part centroid, read only by the CE sort.
-    pub sort_position: Option<([f32; 3], usize)>,
+    /// Where its part sorts among the transparents, as its game says: Halo
+    /// CE's part centroid, read by the CE sort, and Halo 3's and ODST's
+    /// positioning point, read by the gen3 sort. `None` where the game's own
+    /// rule is not carried, and the sort measures the batch itself.
+    pub sort_position: Option<BatchSortPosition>,
+}
+
+/// A point a part sorts by, where its game's transparency sort takes it.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct BatchSortPosition {
+    /// The point, in bind space.
+    pub point: [f32; 3],
+    /// The node whose pose carries it.
+    pub node: usize,
+    /// How much farther than the point the part is taken to lie: Halo 3's
+    /// `region_index * 0.1` (`c_object_renderer::add_transparent_mesh_part`,
+    /// Ares `render/render_objects.cpp:695`), which keeps one object's
+    /// regions in a fixed order where their points meet. 0 for Halo CE.
+    pub farther: f32,
 }
 
 /// How a collision or physics batch is outlined, over its see-through faces.
