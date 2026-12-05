@@ -570,14 +570,14 @@ pub(super) fn foundation_icon_button_tooltip(label: &str) -> &str {
 
 pub(in crate::app) fn draw_foundation_bar(
     ui: &mut Ui,
-    title: String,
+    title: &str,
     depth: usize,
     default_open: bool,
     add_contents: impl FnOnce(&mut Ui),
 ) {
     draw_foundation_collapsing_header(
             ui,
-            &title,
+            title,
             ("foundation_bar", &title, depth),
             HeaderStyle {
                 default_open,

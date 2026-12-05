@@ -1139,7 +1139,7 @@ pub(in crate::app) fn draw_resource(
     };
     draw_foundation_bar(
         ui,
-        format!("{}    pageable resource ({kind})", clean_field_name(name)),
+        &format!("{}    pageable resource ({kind})", clean_field_name(name)),
         depth,
         false,
         |ui| {

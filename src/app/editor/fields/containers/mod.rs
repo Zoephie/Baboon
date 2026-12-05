@@ -368,7 +368,7 @@ fn draw_planned_rows(
                 };
                 draw_foundation_group_with_bar(
                     ui,
-                    &title,
+                    title,
                     ("section", strip_node_indices(path_prefix), index),
                     default_open,
                     open_override,

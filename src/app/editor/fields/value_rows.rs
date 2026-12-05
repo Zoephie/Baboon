@@ -2782,7 +2782,7 @@ mod tests {
         crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
             super::with_test_edit_context(|edit| {
                 let before = ui.cursor().top();
-                draw_foundation_flags_row(ui, FieldRow { meta: &meta, depth: 0, path: "flags" }, raw, &names, field, edit);
+                draw_foundation_flags_row(ui, FieldRow { meta: &meta, depth: 0, path: "flags" }, raw, names, field, edit);
                 moved = ui.cursor().top() - before;
             });
         });

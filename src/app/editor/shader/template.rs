@@ -25,7 +25,7 @@ enum TemplateTag<'o> {
     /// The file, as last saved.
     Loaded(Arc<LoadedTemplate>),
     /// Its tab, unsaved edits and all, with the render method read from it.
-    Open(&'o TagFile, RenderMethod),
+    Open(&'o TagFile, Box<RenderMethod>),
 }
 
 impl ShaderTemplate<'_> {
@@ -123,7 +123,7 @@ fn shader_template<'o>(
 ) -> Option<ShaderTemplate<'o>> {
     if let Some(tag) = open.and_then(|open| open.open_tag(group_tag, path)) {
         let method = read_render_method(tag)?;
-        return Some(ShaderTemplate { edit_prefix: render_method_edit_prefix(tag), tag: TemplateTag::Open(tag, method) });
+        return Some(ShaderTemplate { edit_prefix: render_method_edit_prefix(tag), tag: TemplateTag::Open(tag, Box::new(method)) });
     }
     let loaded = cached_shader_template(source, group_tag, path, cache)?;
     Some(ShaderTemplate {
@@ -713,7 +713,7 @@ mod tests {
     ) -> Vec<ShaderGridRow> {
         let tag = TagFile::new(crate::core::test_kits::definitions().join("haloreach_mcc/shader.json")).unwrap();
         let method = RenderMethod::from_tag(&tag).unwrap();
-        let template_shader = ShaderTemplate { tag: TemplateTag::Open(&tag, method), edit_prefix: String::new() };
+        let template_shader = ShaderTemplate { tag: TemplateTag::Open(&tag, Box::new(method)), edit_prefix: String::new() };
         let cx = ChildParameter {
             template: &template_shader,
             category: 0,
