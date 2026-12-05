@@ -19,7 +19,7 @@ use super::markers::CeObjectMarkers;
 use super::random::CeRandom;
 use super::ticks::PRE_ROLL;
 use crate::app::model_preview::ce::blend::FramebufferBlend;
-use crate::app::model_preview::common::fields::argb;
+use crate::app::model_preview::common::fields::argb_alpha_first;
 use crate::app::model_preview::common::math::{cross, dot, unit_or_up};
 use crate::app::model_preview::common::point_physics::PointPhysics;
 use crate::core::h2_pixel_shader::SamplerKind;
@@ -141,10 +141,7 @@ fn read_state(reader: &TagReader, state: TagStruct<'_>) -> PointState {
         .filter(|path| !path.is_empty())
         .and_then(|path| reader.load(&path, "point_physics", *b"pphy").ok())
         .map(|tag| PointPhysics::read(&tag));
-    let color = |name: &str| {
-        let [red, green, blue, alpha] = argb(state, name);
-        [alpha, red, green, blue]
-    };
+    let color = |name: &str| argb_alpha_first(state, name);
     PointState {
         duration: bounds("duration"),
         transition: bounds("transition duration"),
@@ -478,7 +475,7 @@ impl CeContrailField {
                         frame: 0,
                         frame_time: 0.0,
                         scroll: [0.0; 2],
-                        random: CeRandom(at as u32 * 977 + 1),
+                        random: CeRandom::for_slot(at),
                     };
                     next_frame(&mut running, &contrail.def);
                     running

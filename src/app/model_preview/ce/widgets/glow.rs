@@ -695,7 +695,7 @@ impl CeGlowField {
         if self.running.len() != glows.len() || self.clock.needs_reset(time) {
             self.running = (0..glows.len())
                 .map(|at| RunningGlow {
-                    random: Lcg(CeRandom(at as u32 * 977 + 1)),
+                    random: Lcg(CeRandom::for_slot(at)),
                     ..RunningGlow::default()
                 })
                 .collect();

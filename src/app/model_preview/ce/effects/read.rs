@@ -9,6 +9,7 @@ use super::{
     read_secondary_map, read_sprite_sheet, rgb_interpolation_flags,
 };
 use blam_tags::{TagFieldData, TagStruct};
+use crate::app::model_preview::common::fields::bounds as bounds_of;
 use std::sync::Arc;
 
 /// A `particle`'s `flags`, by name.
@@ -392,19 +393,6 @@ pub(crate) struct CeEffectDef {
     pub(crate) systems: Vec<Arc<CePctlDef>>,
 }
 
-fn bounds_of(holder: TagStruct<'_>, name: &str) -> [f32; 2] {
-    match holder.field(name).and_then(|field| field.value()) {
-        Some(
-            TagFieldData::RealBounds(bounds)
-            | TagFieldData::AngleBounds(bounds)
-            | TagFieldData::FractionBounds(bounds),
-        ) => [bounds.lower, bounds.upper],
-        Some(TagFieldData::ShortIntegerBounds(bounds)) => {
-            [f32::from(bounds.lower), f32::from(bounds.upper)]
-        }
-        _ => [0.0; 2],
-    }
-}
 
 /// What tool bakes from `relative direction` for the effect to read.
 fn direction_of(holder: TagStruct<'_>, name: &str) -> [f32; 3] {

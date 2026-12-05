@@ -189,6 +189,28 @@ pub(in crate::app::model_preview) fn argb(root: TagStruct<'_>, name: &str) -> [f
     }
 }
 
+/// A `real_argb_color` field alpha first, as the tag stores it.
+pub(in crate::app::model_preview) fn argb_alpha_first(root: TagStruct<'_>, name: &str) -> [f32; 4] {
+    let [red, green, blue, alpha] = argb(root, name);
+    [alpha, red, green, blue]
+}
+
+/// A bounds field (real, angle, fraction or short integer) as its lower and
+/// upper values; zeros where there is no such field.
+pub(in crate::app::model_preview) fn bounds(holder: TagStruct<'_>, name: &str) -> [f32; 2] {
+    match holder.field(name).and_then(|field| field.value()) {
+        Some(
+            TagFieldData::RealBounds(bounds)
+            | TagFieldData::AngleBounds(bounds)
+            | TagFieldData::FractionBounds(bounds),
+        ) => [bounds.lower, bounds.upper],
+        Some(TagFieldData::ShortIntegerBounds(bounds)) => {
+            [f32::from(bounds.lower), f32::from(bounds.upper)]
+        }
+        _ => [0.0; 2],
+    }
+}
+
 /// The struct holding a field, wherever in the tag it sits.
 pub(in crate::app::model_preview) fn holder_of<'a>(
     from: TagStruct<'a>,
