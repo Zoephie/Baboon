@@ -187,7 +187,7 @@ fn a_change_color_tints_unless_a_reflection_ignores_it() {
 
 fn light() -> H2Light {
     H2Light {
-        interpolation: 0,
+        interpolation: RgbInterpolation::default(),
         size: [1.0, 1.0],
         specular: [[0.0; 3]; 2],
         diffuse: [[0.0, 0.0, 0.0], [1.0, 0.5, 0.25]],

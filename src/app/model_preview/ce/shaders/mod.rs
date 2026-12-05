@@ -16,7 +16,7 @@ use super::super::dx9::passes::{
     Dx9DrawTexture, PASS_GLSL_VERSION,
 };
 use super::super::dx9::stage::{DX9_TEXTURE_ROWS, Dx9VertexStage};
-use crate::app::model_preview::ce::blend::{FADE_MODES, FramebufferBlend};
+use crate::app::model_preview::ce::blend::FramebufferBlend;
 use crate::app::model_preview::common::random::{high16_times_inverse_65535, lcg_step};
 use crate::core::shader_translate::ce::{TranslatedFxShader, translate_fx};
 use crate::core::shader_translate::SamplerKind;
@@ -34,6 +34,7 @@ mod transparent;
 pub(in crate::app::model_preview) use transparent::*;
 mod camo;
 mod numeric;
+pub(in crate::app::model_preview) mod options;
 pub(in crate::app::model_preview) use numeric::*;
 mod glass;
 mod special;

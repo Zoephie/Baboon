@@ -5,6 +5,8 @@ use crate::app::export::load_referenced_tag_from_source;
 use crate::app::model_preview::gl::glslang::{assert_links_under_glslang, glslang_missing};
 use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};
 use crate::core::game::GameId;
+use crate::app::model_preview::ce::options::{CeOption, FadeMode, PeriodicFunction};
+use super::options::ChicagoFunction;
 use std::sync::Arc;
 
 /// With `BLAM_TEST_HCEEK`: every `ShaderModel` the game can ask for links
@@ -140,15 +142,15 @@ fn every_transparent_shader_links_with_its_stage() {
 
 #[test]
 fn periodic_functions_keep_their_shape_and_range() {
-    assert_eq!(periodic_evaluate(PERIODIC_ONE, 0.3), 1.0);
-    assert_eq!(periodic_evaluate(PERIODIC_ZERO, 0.3), 0.0);
+    assert_eq!(periodic_evaluate(PeriodicFunction::One, 0.3), 1.0);
+    assert_eq!(periodic_evaluate(PeriodicFunction::Zero, 0.3), 0.0);
     // Cosine starts at its peak; a slide at nothing, and it wraps.
-    assert!(periodic_evaluate(2, 0.0) > 0.99);
-    assert!(periodic_evaluate(6, 0.0) < 0.01);
-    for function in 2..12 {
+    assert!(periodic_evaluate(PeriodicFunction::Cosine, 0.0) > 0.99);
+    assert!(periodic_evaluate(PeriodicFunction::Slide, 0.0) < 0.01);
+    for (function, _) in &PeriodicFunction::NAMED[2..] {
         for step in 0..4096 {
-            let value = periodic_evaluate(function, step as f32 * 0.037);
-            assert!((0.0..=1.0).contains(&value), "{function} gave {value}");
+            let value = periodic_evaluate(*function, step as f32 * 0.037);
+            assert!((0.0..=1.0).contains(&value), "{function:?} gave {value}");
         }
     }
 }
@@ -168,13 +170,13 @@ fn map(waves: [TextureWave; 3], sources: [Option<usize>; 3]) -> CeMapAnimation {
 #[test]
 fn a_full_turn_of_rotation_leaves_the_rows_square() {
     let still = TextureWave {
-        function: PERIODIC_ONE,
+        function: PeriodicFunction::One,
         period: 1.0,
         phase: 0.0,
         scale: 360.0,
     };
     let idle = TextureWave {
-        function: PERIODIC_ZERO,
+        function: PeriodicFunction::Zero,
         period: 1.0,
         phase: 0.0,
         scale: 1.0,
@@ -190,13 +192,13 @@ fn a_full_turn_of_rotation_leaves_the_rows_square() {
 #[test]
 fn scrolling_moves_and_an_input_that_rests_does_not() {
     let scroll = TextureWave {
-        function: 6,
+        function: PeriodicFunction::Slide,
         period: 2.0,
         phase: 0.0,
         scale: 1.0,
     };
     let idle = TextureWave {
-        function: PERIODIC_ONE,
+        function: PeriodicFunction::One,
         period: 1.0,
         phase: 0.0,
         scale: 1.0,
@@ -298,7 +300,7 @@ fn plasma_rests_unseen_and_its_output_brings_it_up() {
 #[test]
 fn a_pass_says_which_outputs_it_reads() {
     let idle = TextureWave {
-        function: PERIODIC_ONE,
+        function: PeriodicFunction::One,
         period: 1.0,
         phase: 0.0,
         scale: 1.0,
@@ -371,34 +373,34 @@ fn a_numeric_pass_shows_its_digit_of_its_place() {
 #[test]
 fn a_chicago_stage_reads_the_engine_tables() {
     // Add: next map, then the current map through the second product.
-    let add = chicago_color_table(4);
+    let add = chicago_color_table(ChicagoFunction::Add);
     assert_eq!(add[0], 1.0);
     assert_eq!((add[3], add[9], add[10], add[11]), (1.0, 1.0, 1.0, 1.0));
     // Double multiply scales its only product.
-    assert_eq!(chicago_color_table(3)[10], 2.0);
+    assert_eq!(chicago_color_table(ChicagoFunction::DoubleMultiply)[10], 2.0);
     // Subtract next map takes it from the current one.
-    assert_eq!(chicago_alpha_table(8)[9], -1.0);
+    assert_eq!(chicago_alpha_table(ChicagoFunction::SubtractNextMap)[9], -1.0);
 }
 
 #[test]
 fn the_fade_stage_follows_the_blend_function() {
-    let blend = |index| generic_fade_stage(index, 0, 3);
+    let blend = |blend| generic_fade_stage(blend, FadeMode::None, 3);
     // Alpha blend fades the alpha alone: a stage with no color output.
     assert!(
-        blend(0).contains(",0,0,0,0,0,0,0,0,false,0,0,0,0,0,0,11,0,9,0,"),
+        blend(FramebufferBlend::AlphaBlend).contains(",0,0,0,0,0,0,0,0,false,0,0,0,0,0,0,11,0,9,0,"),
         "{}",
-        blend(0)
+        blend(FramebufferBlend::AlphaBlend)
     );
     // Multiply fades toward white.
     assert!(
-        blend(1).contains(",11,0,19,0,1,0,19,1,false,"),
+        blend(FramebufferBlend::Multiply).contains(",11,0,19,0,1,0,19,1,false,"),
         "{}",
-        blend(1)
+        blend(FramebufferBlend::Multiply)
     );
     // Double multiply fades toward grey.
     assert!(
-        blend(2).contains(",11,0,19,0,2,0,19,1,false,"),
+        blend(FramebufferBlend::DoubleMultiply).contains(",11,0,19,0,2,0,19,1,false,"),
         "{}",
-        blend(2)
+        blend(FramebufferBlend::DoubleMultiply)
     );
 }

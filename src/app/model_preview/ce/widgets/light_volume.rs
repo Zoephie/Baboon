@@ -8,7 +8,7 @@ use super::super::markers::CeObjectMarkers;
 use super::{
     AntennaQuad, Image, SamplerKind, ViewFrame, argb, decode_image, dot, elements,
     function_slot_of, has_flag, posed_on, rgb_colors_interpolate,
-    rgb_interpolation_flags,
+    RgbInterpolation,
 };
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFile, TagStruct};
@@ -41,7 +41,7 @@ pub(crate) struct CeLightVolume {
     brightness: [f32; 2],
     source: Option<usize>,
     count: usize,
-    interpolation: i128,
+    interpolation: RgbInterpolation,
     /// `light_volume_interpolate_frames` lerps the first frame with itself,
     /// so the first is the one that draws.
     frame: LightVolumeFrame,
@@ -127,10 +127,10 @@ fn read_light_volume(
         brightness,
         source: source_slot,
         count,
-        interpolation: rgb_interpolation_flags(
-            has_flag(root, "flags", "interpolate color in hsv"),
-            has_flag(root, "flags", "...more colors"),
-        ),
+        interpolation: RgbInterpolation {
+            hsv: has_flag(root, "flags", "interpolate color in hsv"),
+            long_way: has_flag(root, "flags", "...more colors"),
+        },
         frame,
         image,
     })

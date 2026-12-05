@@ -6,9 +6,10 @@ use super::sim::created_here;
 use super::{
     CeEffectLightDef, CePctlDef, CeSecondaryMap, CeSpriteFrame, CeSpriteSheet, FramebufferBlend,
     Image, PointPhysics, argb, elements, has_flag, read_effect_light, read_pctl_def,
-    read_secondary_map, read_sprite_sheet, rgb_interpolation_flags,
+    read_secondary_map, read_sprite_sheet, RgbInterpolation,
 };
 use blam_tags::{TagFieldData, TagStruct};
+use crate::app::model_preview::ce::options::{CeOption, FadeMode, ParticleOrientation};
 use crate::app::model_preview::common::fields::bounds as bounds_of;
 use std::sync::Arc;
 
@@ -53,9 +54,9 @@ pub(super) struct EffectParticleFlags {
     pub(super) stay_attached: bool,
     pub(super) random_initial_angle: bool,
     pub(super) tint_from_object: bool,
-    /// `rgb_colors_interpolate`'s word: `interpolate tint as HSV` in bit 0,
-    /// `... across the long hue path` in bit 1.
-    pub(super) tint_interpolation: i128,
+    /// `rgb_colors_interpolate`'s flags: `interpolate tint as HSV` and
+    /// `... across the long hue path`.
+    pub(super) tint_interpolation: RgbInterpolation,
 }
 
 impl EffectParticleFlags {
@@ -65,10 +66,10 @@ impl EffectParticleFlags {
             stay_attached: set("stay attached to marker"),
             random_initial_angle: set("random initial angle"),
             tint_from_object: set("tint from object color"),
-            tint_interpolation: rgb_interpolation_flags(
-                set("interpolate tint as HSV"),
-                set("... across the long hue path"),
-            ),
+            tint_interpolation: RgbInterpolation {
+                hsv: set("interpolate tint as HSV"),
+                long_way: set("... across the long hue path"),
+            },
         }
     }
 }
@@ -120,10 +121,10 @@ pub(crate) struct CeParticleDef {
     pub(super) fade_end_size: f32,
     pub(super) first_sequence: i32,
     pub(super) sequence_counts: [i32; 3],
-    pub(super) orientation: i32,
+    pub(super) orientation: ParticleOrientation,
     /// `framebuffer blend function`, `framebuffer fade mode`.
     pub(crate) blend: FramebufferBlend,
-    pub(super) fade_mode: i32,
+    pub(super) fade_mode: FadeMode,
     pub(crate) nonlinear_tint: bool,
     /// `shader flags`' `sort bias`: sorted a quarter unit nearer.
     pub(crate) sort_bias: bool,
@@ -301,9 +302,9 @@ fn read_particle_def(
         fade_end_size: fade_end,
         first_sequence,
         sequence_counts,
-        orientation: short("orientation"),
+        orientation: ParticleOrientation::read(root, "orientation").unwrap_or_default(),
         blend: FramebufferBlend::read(root),
-        fade_mode: short("framebuffer fade mode"),
+        fade_mode: FadeMode::read(root, "framebuffer fade mode").unwrap_or_default(),
         nonlinear_tint: has_flag(root, "shader flags", "nonlinear tint"),
         sort_bias: has_flag(root, "shader flags", "sort bias"),
         sprite_scale: if widest > 0.0 { 1.0 / widest } else { 1.0 },

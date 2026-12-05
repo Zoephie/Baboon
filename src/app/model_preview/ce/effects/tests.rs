@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::model_preview::ce::options::ParticleOrientation;
 
 /// `effect_update`'s byte: truncated, then its low eight bits.
 #[test]
@@ -52,15 +53,15 @@ fn a_sprite_turns_as_build_sprite_compute_basis_turns_it() {
         up: [0.0, 0.0, 1.0],
     };
     // Parallel: across along the way it goes, up square to it and the eye.
-    let (across, up) = sprite_basis(1, [0.0, 2.0, 0.0], [1.0, 0.0, 0.0], &view);
+    let (across, up) = sprite_basis(ParticleOrientation::ParallelToDirection, [0.0, 2.0, 0.0], [1.0, 0.0, 0.0], &view);
     assert_eq!(across, [0.0, 1.0, 0.0]);
     assert_eq!(up, [0.0, 0.0, 1.0]);
     // Perpendicular, falling: square to world left, not to the eye.
-    let (across, up) = sprite_basis(2, [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], &view);
+    let (across, up) = sprite_basis(ParticleOrientation::PerpendicularToDirection, [0.0, 0.0, -1.0], [1.0, 0.0, 0.0], &view);
     assert_eq!(across, [1.0, 0.0, 0.0]);
     assert!(dot(up, across).abs() < 1e-6 && dot(up, [0.0, 0.0, 1.0]).abs() < 1e-6);
     // Perpendicular, level: square to world up.
-    let (across, _) = sprite_basis(2, [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], &view);
+    let (across, _) = sprite_basis(ParticleOrientation::PerpendicularToDirection, [1.0, 0.0, 0.0], [1.0, 0.0, 0.0], &view);
     assert_eq!(across, [0.0, -1.0, 0.0]);
 }
 

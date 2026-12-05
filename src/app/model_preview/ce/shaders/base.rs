@@ -78,19 +78,6 @@ pub(super) fn texture(slot: u32, kind: SamplerKind, image: Option<Arc<Image>>) -
     }
 }
 
-/// A shader's option by name, with a list's position standing for its value.
-pub(in crate::app::model_preview) fn option_index(
-    root: TagStruct<'_>,
-    field: &str,
-    options: &[&str],
-) -> i32 {
-    let name = root.read_enum_option(field);
-    options
-        .iter()
-        .position(|option| name.as_deref() == Some(*option))
-        .unwrap_or(0) as i32
-}
-
 pub(super) fn read_shader_source(
     directory: &std::path::Path,
     name: &str,

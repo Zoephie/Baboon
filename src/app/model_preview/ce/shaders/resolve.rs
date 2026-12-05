@@ -11,6 +11,8 @@ use super::super::super::materials::{
 use super::super::super::{TagFile, TagReader};
 use crate::core::shader_translate::SamplerKind;
 use crate::app::model_preview::common::fields::scale_or_one;
+use super::options::{CeDetailFunction, CeDetailMask};
+use crate::app::model_preview::ce::options::CeOption;
 use blam_tags::TagStruct;
 use std::collections::HashMap;
 
@@ -71,10 +73,10 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
         };
         cached_bitmap(reader, &binding, caches)
     };
-    let detail_function = |name: Option<String>| match name.as_deref() {
-        Some("multiply") => DetailFunction::Multiply,
-        Some("double/biased add") => DetailFunction::BiasedAdd,
-        _ => DetailFunction::BiasedMultiply,
+    let detail_function = |field: &str| match CeDetailFunction::read(root, field).unwrap_or_default() {
+        CeDetailFunction::Multiply => DetailFunction::Multiply,
+        CeDetailFunction::DoubleBiasedAdd => DetailFunction::BiasedAdd,
+        CeDetailFunction::DoubleBiasedMultiply => DetailFunction::BiasedMultiply,
     };
 
     let mut textures = MaterialTextures::default();
@@ -94,11 +96,8 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
                 [map[0] * detail, map[1] * detail * detail_v],
             );
             textures.detail = DetailComposition {
-                function: detail_function(root.read_enum_option("detail function")),
-                mask: CE_DETAIL_MASKS
-                    .iter()
-                    .position(|name| root.read_enum_option("detail mask").as_deref() == Some(*name))
-                    .unwrap_or(0) as u8,
+                function: detail_function("detail function"),
+                mask: CeDetailMask::read(root, "detail mask").unwrap_or_default().number() as u8,
                 xbox_channel_order: has("multipurpose map uses OG Xbox channel order"),
             };
             if !has("not alpha-tested") && !has("alpha-blended decal") {
@@ -114,7 +113,7 @@ pub(in crate::app::model_preview) fn resolve_ce_shader(
                 [scale_or_one(root.read_real("primary detail map scale")); 2],
             );
             textures.detail = DetailComposition {
-                function: detail_function(root.read_enum_option("detail map function")),
+                function: detail_function("detail map function"),
                 ..Default::default()
             };
             if has("alpha-tested") {
@@ -255,20 +254,6 @@ fn expand_ce_digits(
     }
     expanded
 }
-
-/// Halo CE `detail mask` options in order; the index is what the fragment
-/// shader decodes (see [`DetailComposition::mask`]).
-pub(in crate::app::model_preview) const CE_DETAIL_MASKS: [&str; 9] = [
-    "none",
-    "reflection mask inverse",
-    "reflection mask",
-    "self-illumination mask inverse",
-    "self-illumination mask",
-    "change-color mask inverse",
-    "change-color mask",
-    "multipurpose map alpha inverse",
-    "multipurpose map alpha",
-];
 
 /// The image a Halo CE permutation picks of a bitmap: `rasterizer_set_texture`
 /// wraps it at the bitmap's count.

@@ -4,10 +4,12 @@ use super::animation::{CeModelAnimation, nonzero};
 use super::base::{
     AMBIENT, FIRST_LIGHT_COLOR, GLASS_BUMPED_FILE, GLASS_DIFFUSE_FILE, GLASS_FLAT_FILE,
     GLASS_TINT_FILE, GREY, SECOND_LIGHT_COLOR, SECOND_LIGHT_DIRECTION, ShaderFlags, SimplePass,
-    WHITE, flat, flat_normal, normalization, option_index, plain_blend, read_shader_source,
+    WHITE, flat, flat_normal, normalization, plain_blend, read_shader_source,
     texture,
 };
+use super::options::GlassReflection;
 use super::special::unseen_pass;
+use crate::app::model_preview::ce::options::CeOption;
 use super::transparent::TRANSPARENT_DECAL_DEPTH_BIAS;
 use super::{
     DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9DrawPass, Dx9VertexStage, Image, PASS_GLSL_VERSION,
@@ -81,15 +83,15 @@ pub(super) fn glass_passes(
     let perpendicular = real("perpendicular brightness");
     let parallel = real("parallel brightness");
     let reflection = map("reflection map", SamplerKind::Cube);
-    let reflection_type = option_index(
-        root,
-        "reflection type",
-        &["bumped cube-map", "flat cube-map", "dynamic mirror"],
-    );
-    if (perpendicular > 0.0 || parallel > 0.0) && reflection.is_some() && reflection_type != 2 {
+    let reflection_type = GlassReflection::read(root, "reflection type").unwrap_or_default();
+    if (perpendicular > 0.0 || parallel > 0.0)
+        && reflection.is_some()
+        && reflection_type != GlassReflection::DynamicMirror
+    {
         let bump = map("bump map", SamplerKind::Texture2D);
         let specular_mask = has("bump map is specular mask");
-        let flat_surface = reflection_type != 0 || specular_mask || bump.is_none();
+        let flat_surface =
+            reflection_type != GlassReflection::BumpedCubeMap || specular_mask || bump.is_none();
         let file = if flat_surface {
             GLASS_FLAT_FILE
         } else {

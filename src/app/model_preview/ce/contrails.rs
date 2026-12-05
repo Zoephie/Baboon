@@ -19,6 +19,7 @@ use super::markers::CeObjectMarkers;
 use super::random::CeRandom;
 use super::ticks::PRE_ROLL;
 use crate::app::model_preview::ce::blend::FramebufferBlend;
+use crate::app::model_preview::ce::options::{CeOption, FadeMode, TransitionFunction};
 use crate::app::model_preview::common::fields::argb_alpha_first;
 use crate::app::model_preview::common::math::{cross, dot, unit_or_up};
 use crate::app::model_preview::common::point_physics::PointPhysics;
@@ -101,23 +102,6 @@ impl RenderType {
     }
 }
 
-/// `framebuffer fade mode`. A number with no name fades as perpendicular.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FadeMode {
-    None,
-    WhenPerpendicular,
-    WhenParallel,
-}
-
-impl FadeMode {
-    fn read(root: TagStruct<'_>) -> Self {
-        match root.read_enum_option("framebuffer fade mode").as_deref() {
-            Some("none") => Self::None,
-            Some("fade when parallel") => Self::WhenParallel,
-            _ => Self::WhenPerpendicular,
-        }
-    }
-}
 
 /// One of `point states`.
 #[derive(Debug, Clone)]
@@ -254,7 +238,9 @@ fn read_contrail(reader: &TagReader, path: &str) -> Option<CeContrailDef> {
         first_sequence: short("first sequence index"),
         sequence_count: short("sequence count"),
         blend: FramebufferBlend::read(root),
-        fade_mode: FadeMode::read(root),
+        // A number with no name fades as perpendicular.
+        fade_mode: FadeMode::read(root, "framebuffer fade mode")
+            .unwrap_or(FadeMode::WhenPerpendicular),
         nonlinear_tint: has_flag(root, "shader flags", "nonlinear tint"),
         sort_bias: has_flag(root, "shader flags", "sort bias"),
         states,
@@ -646,7 +632,7 @@ impl CeContrailField {
                         let distance = dot(to_eye, to_eye).sqrt().max(0.0001);
                         fade = (dot(normal, to_eye) / distance).abs();
                         if def.edge_fades_slowly {
-                            fade = super::transition::transition_evaluate(2, fade);
+                            fade = super::transition::transition_evaluate(TransitionFunction::VeryEarly, fade);
                         }
                         if def.fade_mode == FadeMode::WhenParallel {
                             fade = 1.0 - fade;

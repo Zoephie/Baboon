@@ -2,6 +2,7 @@
 
 use super::super::super::{SimClock, frame_steps, resume_point};
 use super::draw::{CeParticleQuad, sprite_basis};
+use crate::app::model_preview::ce::options::{FadeMode, ParticleOrientation};
 use super::events::{CeEventPlays, integral, set_event, update_effect};
 use super::particle::{BACKWARDS, MIRROR_U, MIRROR_V, next_sequence, update_particle};
 use super::place::{CeEffectAt, CeLocation, CeSpawn};
@@ -602,14 +603,14 @@ impl CeParticleField {
                 unit_or_unchanged(std::array::from_fn(|axis| center[axis] - view.eye[axis]));
             let (across, up) = sprite_basis(def.orientation, direction, to_particle, view);
             // `build_sprite_compute_vertex_fade`, which only a turned sprite takes.
-            if def.fade_mode != 0 && def.orientation != 0 {
+            if def.orientation != ParticleOrientation::ScreenFacing {
                 let normal = unit_or_unchanged(cross(across, up));
-                let facing = dot(to_particle, normal).abs();
-                fade *= if def.fade_mode == 2 {
-                    1.0 - facing
-                } else {
-                    facing
-                };
+                let facing = || dot(to_particle, normal).abs();
+                match def.fade_mode {
+                    FadeMode::None => {}
+                    FadeMode::WhenPerpendicular => fade *= facing(),
+                    FadeMode::WhenParallel => fade *= 1.0 - facing(),
+                }
             }
             let [alpha, red, green, blue] = particle.color;
             // Held to [0, 1], as the pctl and contrail paths are: a particle
