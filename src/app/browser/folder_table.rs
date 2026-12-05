@@ -122,50 +122,125 @@ impl FolderTableLayout {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct FileDetails {
     modified: Option<SystemTime>,
     size: Option<u64>,
     date: String,
 }
-/// How many paths the date cache holds before it drops stale ones.
-const DATE_CACHE_PRUNE_AT: usize = 4096;
-/// How long a path not drawn since stays in the date cache once it prunes.
-const DATE_CACHE_KEEP: Duration = Duration::from_secs(30);
-
-#[derive(Clone, Default)]
-pub(in crate::app) struct FolderDateCache(Arc<Mutex<HashMap<PathBuf, (Instant, FileDetails)>>>);
-impl FolderDateCache {
-    fn details(&self, path: &Path) -> FileDetails {
-        let mut cache = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some((at, details)) = cache.get(path)
-            && at.elapsed() < Duration::from_secs(2)
-        {
-            return details.clone();
-        }
+impl FileDetails {
+    /// What the file system says of `path` now.
+    fn read(path: &Path) -> Self {
         let metadata = std::fs::metadata(path).ok();
         let modified = metadata
             .as_ref()
             .and_then(|metadata| metadata.modified().ok());
-        let details = FileDetails {
+        Self {
             modified,
             size: metadata
                 .filter(|metadata| metadata.is_file())
                 .map(|metadata| metadata.len()),
             date: modified.and_then(local_date).unwrap_or_else(|| "—".into()),
-        };
-        // Rows scrolled past are not drawn again soon, so once the map is
-        // large what has not been refreshed lately goes, rather than every
-        // path ever shown staying for the session.
-        if cache.len() >= DATE_CACHE_PRUNE_AT {
-            cache.retain(|_, (at, _)| at.elapsed() < DATE_CACHE_KEEP);
         }
-        cache.insert(path.to_owned(), (Instant::now(), details.clone()));
-        details
     }
-    #[cfg(test)]
-    fn date(&self, path: &Path) -> String {
-        self.details(path).date
+}
+/// How many paths the date cache holds before it drops stale ones.
+const DATE_CACHE_PRUNE_AT: usize = 4096;
+/// How long a path not drawn since stays in the date cache once it prunes.
+const DATE_CACHE_KEEP: Duration = Duration::from_secs(30);
+/// How long a path's details are shown before they are read again.
+const DATE_CACHE_FRESH: Duration = Duration::from_secs(2);
+
+/// The dates and sizes the folder table shows, read off the UI thread: a row
+/// asks, and is answered with what is known (nothing the first time, the last
+/// reading once it is older than [`DATE_CACHE_FRESH`]) while one worker reads
+/// the paths asked for and repaints.
+#[derive(Clone, Default)]
+pub(in crate::app) struct FolderDateCache(Arc<Mutex<DateCacheState>>);
+#[derive(Default)]
+struct DateCacheState {
+    details: HashMap<PathBuf, (Instant, FileDetails)>,
+    /// Paths asked for and not read yet.
+    queued: std::collections::HashSet<PathBuf>,
+    /// Whether a worker is reading `queued`.
+    reading: bool,
+    /// Bumped whenever a reading changes what a path shows, so a sort by
+    /// date or size orders again.
+    revision: u64,
+}
+impl FolderDateCache {
+    /// `path`'s details as last read, `None` before the first reading; asks
+    /// for a reading when there is none or it is stale.
+    fn details(&self, path: &Path, ctx: &egui::Context) -> Option<FileDetails> {
+        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let known = state.details.get(path);
+        if let Some((at, details)) = known
+            && at.elapsed() < DATE_CACHE_FRESH
+        {
+            return Some(details.clone());
+        }
+        let known = known.map(|(_, details)| details.clone());
+        if !state.queued.contains(path) {
+            state.queued.insert(path.to_owned());
+        }
+        let spawn = !state.reading;
+        state.reading = true;
+        drop(state);
+        if spawn {
+            self.spawn_reader(ctx.clone());
+        }
+        known
+    }
+
+    /// A worker that reads every queued path, then repaints, until none are left.
+    fn spawn_reader(&self, ctx: egui::Context) {
+        let cache = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("folder table dates".to_owned())
+            .spawn(move || {
+                loop {
+                    let paths: Vec<PathBuf> = {
+                        let mut state = cache.0.lock().unwrap_or_else(|error| error.into_inner());
+                        if state.queued.is_empty() {
+                            state.reading = false;
+                            return;
+                        }
+                        state.queued.iter().cloned().collect()
+                    };
+                    let read: Vec<(PathBuf, FileDetails)> =
+                        paths.into_iter().map(|path| {
+                            let details = FileDetails::read(&path);
+                            (path, details)
+                        }).collect();
+                    let mut state = cache.0.lock().unwrap_or_else(|error| error.into_inner());
+                    // Rows scrolled past are not drawn again soon, so once the
+                    // map is large what has not been refreshed lately goes,
+                    // rather than every path ever shown staying for the session.
+                    if state.details.len() >= DATE_CACHE_PRUNE_AT {
+                        state.details.retain(|_, (at, _)| at.elapsed() < DATE_CACHE_KEEP);
+                    }
+                    let mut changed = false;
+                    for (path, details) in read {
+                        state.queued.remove(&path);
+                        changed |= state.details.get(&path).is_none_or(|(_, old)| *old != details);
+                        state.details.insert(path, (Instant::now(), details));
+                    }
+                    if changed {
+                        state.revision += 1;
+                        drop(state);
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        // No thread to read them: leave the paths unread rather than block
+        // the frame, and let a later ask try again.
+        if spawned.is_err() {
+            self.0.lock().unwrap_or_else(|error| error.into_inner()).reading = false;
+        }
+    }
+
+    fn revision(&self) -> u64 {
+        self.0.lock().unwrap_or_else(|error| error.into_inner()).revision
     }
 }
 
@@ -183,8 +258,13 @@ fn table_id() -> egui::Id {
     egui::Id::unique("folder_browser_table_columns")
 }
 
-pub(in crate::app) fn folder_table_sort_signature(ui:&Ui)->Option<(FolderColumn,bool)> {
-    ui.data(|data|data.get_temp::<Arc<FolderTable>>(table_id())).and_then(|table|table.sort)
+/// The column sort on, if any, with the date readings' revision when it
+/// sorts by date or size: a listing sorted by those orders again as the
+/// readings land.
+pub(in crate::app) fn folder_table_sort_signature(ui:&Ui)->Option<(FolderColumn,bool,u64)> {
+    let table = ui.data(|data|data.get_temp::<Arc<FolderTable>>(table_id()))?;
+    let (column, descending) = table.sort?;
+    Some((column, descending, table.dates_revision(column)))
 }
 
 pub(in crate::app) fn begin_folder_table(
@@ -337,7 +417,7 @@ pub(in crate::app) fn paint_folder_columns(
     let path = entry
         .and_then(entry_loose_file)
         .or_else(|| folder.and_then(|folder| table.root.as_ref().map(|root| root.join(folder))));
-    let details = path.as_deref().map(|path| table.dates.details(path));
+    let details = path.as_deref().map(|path| table.dates.details(path, ui.ctx()));
     for (column, header) in table.columns.iter().skip(1) {
         let cell = egui::Rect::from_min_max(
             egui::pos2(header.left() + 8.0, rect.top()),
@@ -379,17 +459,16 @@ pub(in crate::app) fn paint_folder_columns(
             )
             .on_hover_text(names.join(", "));
         } else {
-            let text = match column {
-                FolderColumn::Modified => details
-                    .as_ref()
-                    .map(|details| details.date.clone())
-                    .unwrap_or_else(|| "—".into()),
-                FolderColumn::Size if folder.is_some() => String::new(),
-                FolderColumn::Size => details
-                    .as_ref()
-                    .and_then(|details| details.size)
-                    .map(format_file_size)
-                    .unwrap_or_else(|| "—".into()),
+            let text = match (column, &details) {
+                // Not read yet: blank until the reading lands.
+                (_, Some(None)) => String::new(),
+                (FolderColumn::Modified, Some(Some(details))) => details.date.clone(),
+                (FolderColumn::Modified, None) => "—".into(),
+                (FolderColumn::Size, _) if folder.is_some() => String::new(),
+                (FolderColumn::Size, Some(Some(details))) => {
+                    details.size.map(format_file_size).unwrap_or_else(|| "—".into())
+                }
+                (FolderColumn::Size, None) => "—".into(),
                 _ => unreachable!(),
             };
             painter.text(
@@ -428,6 +507,15 @@ enum SortValue {
     Keywords(Vec<String>),
 }
 impl FolderTable {
+    /// The date readings' revision for a sort by `column`: 0 for a column
+    /// that does not read them.
+    fn dates_revision(&self, column: FolderColumn) -> u64 {
+        match column {
+            FolderColumn::Modified | FolderColumn::Size => self.dates.revision(),
+            FolderColumn::Name | FolderColumn::Keywords => 0,
+        }
+    }
+
     /// A folder's keyword key, for a folder `relative` to the root.
     fn folder_key(&self, relative: &Path) -> Option<String> {
         self.root.as_ref().map(|root| {
@@ -437,6 +525,7 @@ impl FolderTable {
 
     fn value(
         &self,
+        ctx: &egui::Context,
         column: FolderColumn,
         name: &str,
         path: Option<&Path>,
@@ -445,10 +534,10 @@ impl FolderTable {
         match column {
             FolderColumn::Name => Some(SortValue::Name(name.to_ascii_lowercase())),
             FolderColumn::Modified => path
-                .and_then(|path| self.dates.details(path).modified)
+                .and_then(|path| self.dates.details(path, ctx)?.modified)
                 .map(SortValue::Date),
             FolderColumn::Size => path
-                .and_then(|path| self.dates.details(path).size)
+                .and_then(|path| self.dates.details(path, ctx)?.size)
                 .map(SortValue::Size),
             FolderColumn::Keywords => key
                 .map(|key| crate::core::keywords::keywords_in(&self.keywords, key))
@@ -474,8 +563,8 @@ fn compare_values(a: &Option<SortValue>, b: &Option<SortValue>, descending: bool
     }
 }
 /// What a column sort orders by besides the rows themselves: the column,
-/// its direction, and the keyword maps a Keywords sort reads. `None` when
-/// no column sort is on.
+/// its direction, the keyword maps a Keywords sort reads, and the date
+/// readings a date or size sort reads. `None` when no column sort is on.
 pub(in crate::app) fn table_sort_signature(ui: &Ui) -> Option<u64> {
     use std::hash::{Hash, Hasher};
     let table = ui.data(|data| data.get_temp::<Arc<FolderTable>>(table_id()))?;
@@ -485,6 +574,7 @@ pub(in crate::app) fn table_sort_signature(ui: &Ui) -> Option<u64> {
         sort,
         Arc::as_ptr(&table.keywords) as usize,
         Arc::as_ptr(&table.catalog) as usize,
+        table.dates_revision(sort.0),
     )
         .hash(&mut hasher);
     Some(hasher.finish())
@@ -505,7 +595,7 @@ pub(in crate::app) fn table_order_entries(
             let path = entry_loose_file(entry);
             (
                 index,
-                table.value(column, &name, path.as_deref(), Some(&entry.key)),
+                table.value(ui.ctx(), column, &name, path.as_deref(), Some(&entry.key)),
                 name,
             )
         })
@@ -529,7 +619,7 @@ pub(in crate::app) fn table_order_folders(ui: &Ui, nodes: &[TagTreeNode]) -> Opt
             let key = table.folder_key(&node.rel_path);
             (
                 index,
-                table.value(column, &name, path.as_deref(), key.as_deref()),
+                table.value(ui.ctx(), column, &name, path.as_deref(), key.as_deref()),
                 name,
             )
         })
@@ -620,7 +710,7 @@ mod tests {
             catalog: Arc::new(catalog),
             dates: FolderDateCache::default(),
         };
-        let value = table.value(FolderColumn::Keywords, "crate", None, Some("objects\\crate.biped"));
+        let value = table.value(&egui::Context::default(), FolderColumn::Keywords, "crate", None, Some("objects\\crate.biped"));
         assert!(
             value == Some(SortValue::Keywords(vec!["wip".to_owned(), "alpha".to_owned()])),
             "sorted by the catalog's order"
@@ -742,7 +832,7 @@ mod tests {
             .collect();
         let cache = FolderDateCache::default();
         for (name, size, seconds) in [("z", 9, 10), ("a", 100, 20)] {
-            cache.0.lock().unwrap().insert(
+            cache.0.lock().unwrap().details.insert(
                 name.into(),
                 (
                     Instant::now(),
@@ -879,12 +969,43 @@ mod tests {
         }
     }
 
+    /// Asks for `path`'s date until the worker has read it.
+    fn read_date(cache: &FolderDateCache, ctx: &egui::Context, path: &Path) -> String {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(details) = cache.details(path, ctx) {
+                return details.date;
+            }
+            assert!(Instant::now() < deadline, "the date of {} was never read", path.display());
+            std::thread::yield_now();
+        }
+    }
+
     #[test]
     fn dates_use_filesystem_metadata_and_missing_files_have_no_date() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let expected = local_date(std::fs::metadata(&path).unwrap().modified().unwrap()).unwrap();
         let cache = FolderDateCache::default();
-        assert_eq!(cache.date(&path), expected);
-        assert_eq!(cache.date(&path.with_extension("definitely-missing")), "—");
+        let ctx = egui::Context::default();
+        assert_eq!(read_date(&cache, &ctx, &path), expected);
+        assert_eq!(read_date(&cache, &ctx, &path.with_extension("definitely-missing")), "—");
+    }
+
+    /// A row's first ask is answered from no reading at all, not by a read
+    /// on the frame's thread; the reading lands later and moves the
+    /// revision a date sort is keyed on.
+    #[test]
+    fn a_first_ask_reads_nothing_on_the_frame_and_the_reading_moves_the_revision() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let cache = FolderDateCache::default();
+        let ctx = egui::Context::default();
+        let before = cache.revision();
+        assert!(cache.details(&path, &ctx).is_none(), "nothing known before the worker reads it");
+        assert!(!read_date(&cache, &ctx, &path).is_empty());
+        assert!(cache.revision() > before, "the reading moved the revision");
+        // Read again while fresh: answered from the cache, the revision stays.
+        let after = cache.revision();
+        assert!(cache.details(&path, &ctx).is_some());
+        assert_eq!(cache.revision(), after);
     }
 }
