@@ -232,9 +232,6 @@ pub(in crate::app) fn draw_tag_pane(
     editor: &mut EditorFeature,
 ) {
     let ctx = cx.egui;
-    if string_row_clipboard::refresh_cut(cx.model, ctx) {
-        cx.set_status("Cut cancelled because the source changed. The clipboard can still be pasted as a copy.".to_owned());
-    }
     if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && string_row_clipboard::escape_dismisses(ctx) { string_row_clipboard::dismiss(ctx); }
     let kit_read_only = cx.model.editing_kit_is_read_only(kit_index);
     draw_responsive_tag_header(cx, ui, kit_index, entry, show_keyword_bar);

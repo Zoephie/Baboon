@@ -870,3 +870,80 @@ fn the_clipboard_counter_sees_a_copy_made_elsewhere_get_read() {
         "the copy mode outlived a clipboard that no longer holds its rows"
     );
 }
+
+/// Right-click the first painting of `text`, sliding onto it first, and let
+/// the menu open.
+fn right_click(h: &mut Harness, text: &str) {
+    let target = h
+        .painted_rects
+        .iter()
+        .find(|(painted, _)| painted == text)
+        .map(|(_, rect)| rect.center())
+        .unwrap_or_else(|| panic!("{text:?} is not painted: {:?}", h.painted));
+    let button = |pressed| egui::Event::PointerButton {
+        pos: target,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for step in 1..=3 {
+        h.frame(vec![pointer_at(target - egui::vec2(30.0, 30.0) * (3 - step) as f32 / 3.0)]);
+    }
+    h.frame(vec![button(true)]);
+    h.frame(vec![button(false)]);
+    h.idle(2);
+}
+
+/// The string list open with its first row copied, settled.
+fn setup_string_row_copied(h: &mut Harness) {
+    string_kit(h);
+    h.idle(3);
+    copy_first_string_row(h);
+    h.idle(3);
+}
+
+/// Copy mode lets the app idle: after a row Copy, with the list on screen,
+/// idle frames read no clipboard and schedule no repaint of their own (it used
+/// to read the clipboard and wake four times a second until Escape).
+#[test]
+fn copied_string_rows_leave_the_app_idle() {
+    use crate::app::editor::string_row_clipboard as row_clipboard;
+    let mut h = Harness::new();
+    setup_string_row_copied(&mut h);
+    // The copied row's marching border repaints at 30 Hz while it is on
+    // screen, on purpose; with the row out of view (no rows held here, as
+    // when they are scrolled away) nothing in copy mode should.
+    let mut active = (*row_clipboard::active(&h.ctx).expect("the copy started copy mode")).clone();
+    active.indices.clear();
+    row_clipboard::set_active(&h.ctx, active);
+    h.idle(3);
+    let reads: usize = (0..60).map(|_| h.frame(Vec::new()).counters.clipboard_reads).sum();
+    assert_eq!(reads, 0, "60 idle frames in copy mode read the clipboard");
+    assert!(
+        h.repaint_delay > Duration::from_millis(250),
+        "copy mode keeps the app awake: the frame asked to repaint in {:?}",
+        h.repaint_delay
+    );
+    assert!(row_clipboard::active(&h.ctx).is_some());
+
+    // Coming back to the window is when another program may have copied: one read.
+    let sample = h.frame(vec![egui::Event::WindowFocused(true)]);
+    assert_eq!(sample.counters.clipboard_reads, 1, "regaining focus should check the clipboard once");
+    assert!(row_clipboard::active(&h.ctx).is_some(), "our rows are still there");
+}
+
+/// An open row menu reads the clipboard once, however long it stays open.
+#[test]
+fn an_open_string_row_menu_reads_the_clipboard_once() {
+    let mut h = Harness::new();
+    setup_string_row_copied(&mut h);
+    right_click(&mut h, "Smoke string");
+    assert!(h.painted_contains("Paste"), "the row menu did not open: {:?}", h.painted);
+    let reads: usize = (0..30).map(|_| h.frame(Vec::new()).counters.clipboard_reads).sum();
+    assert!(h.painted_contains("Paste"), "the row menu closed while idle");
+    assert_eq!(reads, 0, "30 frames of an open menu re-read the clipboard");
+    // And a copy made elsewhere reaches the open menu.
+    copy_elsewhere(&h, "other_id\tother text");
+    let reads: usize = (0..5).map(|_| h.frame(Vec::new()).counters.clipboard_reads).sum();
+    assert!(reads >= 1, "the menu never read the changed clipboard");
+}
