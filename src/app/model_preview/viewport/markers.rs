@@ -26,10 +26,7 @@ pub(in crate::app::model_preview) fn animated_marker_transform(
         return (marker.position, marker.axes);
     };
     let transform_axis = |axis: [f32; 3]| {
-        let transformed: [f32; 3] = std::array::from_fn(|index| {
-            let row = matrix[index];
-            row[0] * axis[0] + row[1] * axis[1] + row[2] * axis[2]
-        });
+        let transformed = crate::app::model_preview::common::math::rotate_by_rows(matrix, axis);
         let length = transformed.iter().map(|v| v * v).sum::<f32>().sqrt();
         if length > 0.0001 {
             transformed.map(|v| v / length)

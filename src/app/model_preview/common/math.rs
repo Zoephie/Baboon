@@ -218,6 +218,15 @@ pub(in crate::app::model_preview) fn transform_point(rows: &[[f32; 4]], point: [
     })
 }
 
+/// `vector` turned by the first three columns of `rows`, without their
+/// translation: [`transform_point`] for a direction.
+pub(in crate::app::model_preview) fn rotate_by_rows(rows: &[[f32; 4]], vector: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|axis| {
+        let row = rows[axis];
+        row[0] * vector[0] + row[1] * vector[1] + row[2] * vector[2]
+    })
+}
+
 /// `vector` in the basis `axes`: `axes[0]·x + axes[1]·y + axes[2]·z`, summed
 /// left to right.
 pub(in crate::app::model_preview) fn basis_apply(axes: &[[f32; 3]; 3], [x, y, z]: [f32; 3]) -> [f32; 3] {
