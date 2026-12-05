@@ -24,7 +24,7 @@ mod options;
 mod pixels;
 
 pub(super) use field_lines::field_lines;
-use field_lines::{debug_text, inline_field_lines, line};
+use field_lines::{debug_text, field_lines_grouped, line};
 pub(super) use load::LOAD_SET;
 
 /// The gates' folder, from `BABOON_GATE_DIR`. Set but empty counts as
