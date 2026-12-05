@@ -12,7 +12,7 @@ use super::super::{
     RenderModelPreviewMaterial, load_referenced_tag_from_source, texture_resolve_note,
 };
 use super::*;
-use crate::app::model_preview::harness::kit::{kit_root, kit_source};
+use crate::app::model_preview::harness::kit::{kit_root, kit_source, kit_source_at};
 use crate::core::game::GameId;
 use std::path::PathBuf;
 
@@ -23,14 +23,6 @@ use std::path::PathBuf;
 /// worth catching.
 fn case_kit_root(case: &Case) -> Option<PathBuf> {
     crate::app::model_preview::harness::kit::kit_root(case.kit)
-}
-
-fn loose_source(tags_root: PathBuf, game: &str) -> TagSource {
-    TagSource::LooseFolder {
-        root: tags_root,
-        game: GameId::from_id(game),
-        definitions_root: crate::core::bundled::locate_definitions_root(),
-    }
 }
 
 /// Load a render_model and turn it into the preview's material list, the same
@@ -88,7 +80,7 @@ fn a_shipped_character_resolves_to_real_textures_in_both_games() {
         let Some(root) = case_kit_root(&case) else {
             continue;
         };
-        let source = loose_source(root, case.game);
+        let source = kit_source_at(root, case.kit);
         let materials = model_materials(&source, case.model).unwrap_or_else(|error| panic!("{error}"));
         assert!(
             !materials.is_empty(),
@@ -171,7 +163,7 @@ fn masterchiefs_body_shader_carries_diffuse_detail_and_normal() {
         eprintln!("skipping: H3EK not present");
         return;
     };
-    let source = loose_source(root, "halo3_mcc");
+    let source = kit_source_at(root, GameId::Halo3);
     let materials = model_materials(&source, CASES[0].model).unwrap_or_else(|error| panic!("{error}"));
     let resolved = resolve_model_textures(&source, None, &materials, true);
 
@@ -196,7 +188,7 @@ fn masterchiefs_body_shader_carries_diffuse_detail_and_normal() {
 /// bare, so the panel can say why a part is untextured.
 #[test]
 fn a_material_with_no_shader_reports_why() {
-    let source = loose_source(PathBuf::from("C:/nonexistent/tags"), "halo3_mcc");
+    let source = kit_source_at(PathBuf::from("C:/nonexistent/tags"), GameId::Halo3);
     let resolved = resolve_model_textures(
         &source, None,
         &[material("", [0; 4])],
@@ -227,7 +219,7 @@ fn dervish_resolves_a_detail_normal_on_top_of_his_bump_map() {
         eprintln!("skipping: H3EK not present");
         return;
     };
-    let source = loose_source(root, "halo3_mcc");
+    let source = kit_source_at(root, GameId::Halo3);
     let materials = model_materials(&source, CASES[1].model).unwrap_or_else(|error| panic!("{error}"));
     let resolved = resolve_model_textures(&source, None, &materials, true);
 
@@ -252,7 +244,7 @@ fn a_gen3_material_translates_its_passes_only_for_game_shaders() {
         eprintln!("skipping: H3EK not present");
         return;
     };
-    let source = loose_source(root, "halo3_mcc");
+    let source = kit_source_at(root, GameId::Halo3);
     let material = material(r"objects\characters\dervish\shaders\dervish_armor", *b"rmsh");
     let resolve = |game_shaders| {
         resolve_model_textures(&source, None, std::slice::from_ref(&material), game_shaders).remove(0)
@@ -275,7 +267,7 @@ fn detail_tiling_comes_from_the_shaders_animator() {
         eprintln!("skipping: H3EK not present");
         return;
     };
-    let source = loose_source(root, "halo3_mcc");
+    let source = kit_source_at(root, GameId::Halo3);
     let resolved = resolve_model_textures(
         &source, None,
         &[material(r"objects\characters\dervish\shaders\dervish_armor", *b"rmsh")],
@@ -342,7 +334,7 @@ fn halo_ce_game_shaders_say_when_the_kits_shader_source_is_missing() {
         return;
     };
     let tread = |root: PathBuf| {
-        let source = loose_source(root, "haloce_mcc");
+        let source = kit_source_at(root, GameId::HaloCe);
         resolve_classic(&source, r"vehicles\scorpion\shaders\tread_left", *b"soso")
     };
     let animated = |textures: &MaterialTextures| {
@@ -402,7 +394,7 @@ fn halo_ce_game_shaders_read_the_shader_source_from_the_kits_root() {
     if !link.exists() {
         std::os::unix::fs::symlink(&tags, &link).unwrap();
     }
-    let source = loose_source(link, "haloce_mcc");
+    let source = kit_source_at(link, GameId::HaloCe);
     let tread = r"vehicles\scorpion\shaders\tread_left";
     let named = resolve_classic_in(&source, Some(root), tread, *b"soso");
     let beside = resolve_classic(&source, tread, *b"soso");
@@ -420,7 +412,7 @@ fn halo_ce_shaders_resolve_as_the_engine_composes_them() {
     let Some(tags) = kit_root(GameId::HaloCe) else {
         return;
     };
-    let source = loose_source(tags, "haloce_mcc");
+    let source = kit_source_at(tags, GameId::HaloCe);
 
     // The cyborg's armor: every map, its detail masked by the reflection
     // channel in Xbox order, tiled ten times, alpha tested on the base.
@@ -537,7 +529,7 @@ fn halo_2_shaders_resolve_parameters_over_template_defaults() {
     let Some(tags) = kit_root(GameId::Halo2) else {
         return;
     };
-    let source = loose_source(tags, "halo2_mcc");
+    let source = kit_source_at(tags, GameId::Halo2);
 
     // The chief authors his maps, and his detail tiling as a `bitmap scale
     // x`/`y` pair of 9 with no uniform; reading only the uniform fell back to

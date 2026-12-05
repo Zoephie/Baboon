@@ -1010,22 +1010,7 @@ fn kit_halo_4s_type_table_matches_the_shipped_type_texture() {
     let bitmap = blam_tags::bitmap::Bitmap::new(&tag).unwrap();
     let image = bitmap.image(0).unwrap();
     let pixels = image.pixel_bytes().unwrap();
-    let half = |at: usize| half_to_f32(u16::from_le_bytes([pixels[at], pixels[at + 1]]));
-    let mut checked = 0;
-    for (index, found) in library.types.iter().enumerate() {
-        for (row, wanted) in found.rows.iter().enumerate() {
-            let texel: [f32; 4] =
-                std::array::from_fn(|channel| half(((row * 256 + index) * 4 + channel) * 2));
-            for (got, want) in texel.iter().zip(*wanted) {
-                assert!(
-                    (got - want).abs() <= (0.01 * want.abs()).max(2e-3),
-                    "type {index} row {row}: {texel:?} against {:?}",
-                    found.rows[row]
-                );
-            }
-            checked += 1;
-        }
-    }
+    let checked = assert_type_texture(&library, pixels);
     assert_eq!(checked, 760);
     assert!(
         library.render_texture().is_some(),
@@ -1053,22 +1038,7 @@ fn kit_the_type_table_matches_the_shipped_type_texture() {
     let image = bitmap.image(0).unwrap();
     assert_eq!((image.width(), image.height()), (256, 8));
     let pixels = image.pixel_bytes().unwrap();
-    let half = |at: usize| half_to_f32(u16::from_le_bytes([pixels[at], pixels[at + 1]]));
-    let mut checked = 0;
-    for (index, found) in library.types.iter().enumerate() {
-        for (row, wanted) in found.rows.iter().enumerate() {
-            let texel: [f32; 4] =
-                std::array::from_fn(|channel| half(((row * 256 + index) * 4 + channel) * 2));
-            for (got, want) in texel.iter().zip(*wanted) {
-                assert!(
-                    (got - want).abs() <= (0.01 * want.abs()).max(2e-3),
-                    "type {index} row {row}: {texel:?} against {:?}",
-                    found.rows[row]
-                );
-            }
-            checked += 1;
-        }
-    }
+    let checked = assert_type_texture(&library, pixels);
     assert_eq!(checked, 300);
     assert!(
         library
@@ -1216,9 +1186,40 @@ fn half_to_f32(bits: u16) -> f32 {
     let mantissa = f32::from(bits & 0x3ff);
     sign * match exponent {
         0 => mantissa / 1024.0 * 2f32.powi(-14),
-        31 => f32::INFINITY,
+        // All ones is infinity with no mantissa, and NaN with one.
+        31 if mantissa == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
         _ => (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
     }
+}
+
+#[test]
+fn a_half_reads_its_infinities_and_nans_apart() {
+    assert_eq!(half_to_f32(0x7C00), f32::INFINITY);
+    assert_eq!(half_to_f32(0xFC00), f32::NEG_INFINITY);
+    assert!(half_to_f32(0x7E00).is_nan());
+    assert_eq!(half_to_f32(0x3C00), 1.0);
+}
+
+/// That every row of every type of `library` is its compile in the type
+/// texture's half-float `pixels`, 256 types wide; how many rows it checked.
+fn assert_type_texture(library: &CheapLibrary, pixels: &[u8]) -> usize {
+    let half = |at: usize| half_to_f32(u16::from_le_bytes([pixels[at], pixels[at + 1]]));
+    let mut checked = 0;
+    for (index, found) in library.types.iter().enumerate() {
+        for (row, wanted) in found.rows.iter().enumerate() {
+            let texel: [f32; 4] =
+                std::array::from_fn(|channel| half(((row * 256 + index) * 4 + channel) * 2));
+            for (got, want) in texel.iter().zip(*wanted) {
+                assert!(
+                    (got - want).abs() <= (0.01 * want.abs()).max(2e-3),
+                    "type {index} row {row}: {texel:?} against {wanted:?}"
+                );
+            }
+            checked += 1;
+        }
+    }
+    checked
 }
 
 /// WP19-a-S4-04, with `BLAM_TEST_REACHEK` and `BLAM_TEST_H4EK`: the library
