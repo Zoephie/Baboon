@@ -20,6 +20,9 @@ pub(in crate::app::model_preview) trait Dx9Game {
     /// lights, once a frame.
     unsafe fn prepare(&mut self, _cx: &mut FrameCx<'_>) {}
 
+    /// `slot` took a new model (see `GameRender::slot_released`).
+    unsafe fn slot_released(&mut self, _gl: &glow::Context, _slot: usize) {}
+
     /// What the game binds on its passes beside the shared uniforms.
     fn binds(&self) -> &dyn Dx9Binds {
         &NoOwnBinds

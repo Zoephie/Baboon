@@ -28,6 +28,10 @@ pub(in crate::app::model_preview) trait GameRender {
     unsafe fn prepare(&mut self, cx: &mut FrameCx<'_>);
     /// The shading, when the mode draws any.
     unsafe fn shade(&mut self, cx: &mut FrameCx<'_>);
+    /// `slot` took a new model, of this game or another: let go of the GL
+    /// state kept for its last one. A game's slot state otherwise lives
+    /// until that game's next frame in the slot, which may never come.
+    unsafe fn slot_released(&mut self, _gl: &glow::Context, _slot: usize) {}
     /// After the wireframe: what draws over it.
     unsafe fn finish(&mut self, cx: &mut FrameCx<'_>);
 
@@ -73,6 +77,22 @@ impl GameRenders {
         } = self;
         for game in [plain as &dyn GameRender, ce, h2, h3, reach, h4] {
             game.each_simulation(slot, uploads, visit);
+        }
+    }
+
+    /// Every game lets go of what it kept for `slot`, which just took a new
+    /// model (see [`GameRender::slot_released`]).
+    pub(super) unsafe fn slot_released(&mut self, gl: &glow::Context, slot: usize) {
+        let Self {
+            plain,
+            ce,
+            h2,
+            h3,
+            reach,
+            h4,
+        } = self;
+        for game in [plain as &mut dyn GameRender, ce, h2, h3, reach, h4] {
+            unsafe { game.slot_released(gl, slot) };
         }
     }
 

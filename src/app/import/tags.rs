@@ -1062,9 +1062,8 @@ mod tests {
     #[test]
     fn a_folders_resolved_stamp_matches_its_source_stamp() {
         let kit = crate::app::loose_fixture::LooseKit::new("resolve-stamp", "halo3_mcc");
-        let first = kit.write_mcc(r"objects", "bitmap", |_| {});
-        kit.write_mcc(r"objects
-ested", "bitmap", |_| {});
+        let first = kit.write_mcc(r"objects\a", "bitmap", |_| {});
+        kit.write_mcc(r"objects\nested\b", "bitmap", |_| {});
         let folder = first.parent().unwrap().to_path_buf();
         std::fs::write(folder.join("notes.txt"), b"not a tag").unwrap();
         let facts = resolve_import_source_job(&folder.display().to_string(), &[], &[], None)

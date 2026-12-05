@@ -26,7 +26,7 @@ const SMALLEST: f32 = 1e-4;
 /// anyone's ally or enemy, and what has no `default team` of its own is on none.
 /// A creature is no unit: ODST's `creature_new` (tag_test 0x140AE8DF0) gives
 /// it the `default team` beside its own `flags`, which `object_get_team` reads.
-fn vision_class(object: &TagFile) -> usize {
+pub(in crate::app::model_preview) fn vision_class(object: &TagFile) -> usize {
     let root = object.root();
     let team = match &object.header.group_tag.to_be_bytes() {
         b"bipd" | b"gint" => root
@@ -115,6 +115,17 @@ pub(in crate::app::model_preview) fn read_h3_vision(
     reader: &TagReader,
     object: &TagFile,
 ) -> Option<H3Vision> {
+    read_h3_vision_for_class(reader, vision_class(object))
+}
+
+/// `rasterizer_globals`' `vision_mode` for an object in `hud_camera_view`'s
+/// `class` (see [`vision_class`]). The settings come from the globals alone,
+/// so an attached object's screen effect that turns VISR on reads them with
+/// the main object's class, which the preview keeps for it.
+pub(in crate::app::model_preview) fn read_h3_vision_for_class(
+    reader: &TagReader,
+    class: usize,
+) -> Option<H3Vision> {
     let globals = reader
         .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
         .ok()?;
@@ -124,7 +135,6 @@ pub(in crate::app::model_preview) fn read_h3_vision(
         .filter(|path| !path.is_empty())?;
     let tag = reader.load(&path, "vision_mode", *b"vmdx").ok()?;
     let root = tag.root();
-    let class = vision_class(object);
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let mask = root
         .read_tag_ref_path("mask bitmap")
@@ -267,6 +277,31 @@ mod tests {
         assert_eq!(
             class("objects\\characters\\ambient_life\\lod_banshee\\lod_banshee"),
             0
+        );
+    }
+
+    /// VISR's settings need only the globals and the main object's class, not
+    /// the object that turned it on: an attachment's screen effect reads them
+    /// with the class the main object's load kept.
+    #[test]
+    fn vision_reads_from_the_globals_and_a_class_alone() {
+        let Some(source) = kit_source(GameId::Halo3Odst) else {
+            eprintln!("skipping: no ODST kit");
+            return;
+        };
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let glowbug = load_referenced_tag_from_source(
+            &source,
+            "objects\\levels\\multi\\guardian\\glowbug\\glowbug",
+            "creature",
+            *b"crea",
+        )
+        .expect("the glowbug");
+        let by_object = read_h3_vision(&reader, &glowbug).expect("the glowbug's VISR");
+        let by_class = read_h3_vision_for_class(&reader, vision_class(&glowbug)).expect("VISR by class");
+        assert_eq!(
+            (by_object.color, by_object.ping_color, by_object.intensity),
+            (by_class.color, by_class.ping_color, by_class.intensity)
         );
     }
 

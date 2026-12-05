@@ -257,11 +257,13 @@ impl RenderCore {
 
     /// The frame's slot, its geometry and textures uploaded and its
     /// simulations restarted for a new model; none if no slot can be made.
+    /// The slot `frame` draws in, and whether it just took the frame's model
+    /// in place of another.
     pub(super) unsafe fn acquire_frame_slot(
         &mut self,
         gl: &glow::Context,
         frame: &ModelGpuFrame,
-    ) -> Option<usize> {
+    ) -> Option<(usize, bool)> {
         unsafe {
             let (slot, upload) = self.lru.acquire(frame.geometry_id, MODEL_GPU_SLOTS);
             if slot == self.slots.len() {
@@ -284,7 +286,7 @@ impl RenderCore {
                 self.slots[slot].upload_geometry(gl, frame);
             }
             self.slots[slot].sync_textures(gl, frame);
-            Some(slot)
+            Some((slot, upload))
         }
     }
 

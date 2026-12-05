@@ -584,19 +584,16 @@ fn a_reach_sheet_turns_its_binormal_with_its_normal() {
     );
 }
 
-/// A tag grid past the vertex limit is cut on its longer side, and the pins
-/// address the cut sheet: every pin on its first column, inside it. The pins
-/// used to take the tag's own width (20) as the row stride over a sheet cut to
-/// 6 wide, pinning vertices in the middle of rows.
-#[test]
-fn a_sheet_cut_to_the_vertex_limit_pins_its_own_first_column() {
+/// A Halo 3 cloth tag of `size` with `markers` attachment markers one unit
+/// apart, read as the preview reads it.
+fn sheet_from_tag(size: [i16; 2], markers: usize) -> ClothAt {
     use blam_tags::{StringIdData, TagFieldData, TagFile};
     let mut tag = TagFile::new(crate::app::loose_fixture::definition("halo3_mcc", "cloth")).unwrap();
     {
         let mut root = tag.root_mut();
         for (path, data) in [
-            ("grid x dimension", TagFieldData::ShortInteger(20)),
-            ("grid y dimension", TagFieldData::ShortInteger(20)),
+            ("grid x dimension", TagFieldData::ShortInteger(size[0])),
+            ("grid y dimension", TagFieldData::ShortInteger(size[1])),
             ("grid spacing x", TagFieldData::Real(0.1)),
             ("grid spacing y", TagFieldData::Real(0.1)),
             ("marker attachment name", TagFieldData::StringId(StringIdData { string: "attach".to_owned() })),
@@ -604,7 +601,7 @@ fn a_sheet_cut_to_the_vertex_limit_pins_its_own_first_column() {
             root.field_path_mut(path).unwrap_or_else(|| panic!("{path}")).set(data).unwrap();
         }
     }
-    let markers: Vec<_> = (0..3)
+    let markers: Vec<_> = (0..markers)
         .map(|at| crate::app::model_preview::data::RenderModelPreviewMarker {
             name: "attach".to_owned(),
             position: [0.0, 0.0, at as f32],
@@ -617,12 +614,39 @@ fn a_sheet_cut_to_the_vertex_limit_pins_its_own_first_column() {
     };
     let (cloth, ..) = super::read::read_cloth_tag(tag.root(), &markers, &frame, ClothGame::Halo3, [0.0; 3])
         .expect("the sheet reads");
+    cloth
+}
+
+/// A tag grid past the vertex limit is cut on its longer side, and the pins
+/// address the cut sheet: every pin on its first column, inside it. The pins
+/// used to take the tag's own width (20) as the row stride over a sheet cut to
+/// 6 wide, pinning vertices in the middle of rows.
+#[test]
+fn a_sheet_cut_to_the_vertex_limit_pins_its_own_first_column() {
+    let cloth = sheet_from_tag([20, 20], 3);
     let [wide, _] = grid_size([20, 20], ClothGame::Halo3);
     assert_eq!(cloth.places.len(), 120);
     for pin in &cloth.pins {
         assert!(pin.vertex < cloth.places.len(), "pin {} past the sheet", pin.vertex);
         assert_eq!(pin.vertex % wide, 0, "pin {} is not on the first column of a {wide}-wide sheet", pin.vertex);
     }
+}
+
+/// A tag of two rows hung on six markers reads as a sheet of exactly its own
+/// dimensions, with every pin on a vertex of it and on its first column: the
+/// middle markers' rows round up past the last row, which the read holds to
+/// the sheet.
+#[test]
+fn a_two_row_tag_on_six_markers_keeps_its_pins_on_the_sheet() {
+    let cloth = sheet_from_tag([5, 2], 6);
+    assert_eq!(cloth.places.len(), 10, "five wide, two high");
+    assert_eq!(cloth.pins.len(), 6, "a pin per marker, within Halo 3's limit");
+    for pin in &cloth.pins {
+        assert!(pin.vertex < 10, "pin {} past the sheet", pin.vertex);
+        assert_eq!(pin.vertex % 5, 0, "pin {} is not on the first column", pin.vertex);
+    }
+    assert_eq!(cloth.pins.first().map(|pin| pin.vertex), Some(0));
+    assert_eq!(cloth.pins.last().map(|pin| pin.vertex), Some(5), "the last marker takes the last row");
 }
 
 /// With fewer rows than half the markers, a middle pin's step rounds up past

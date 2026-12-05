@@ -23,6 +23,10 @@ impl<G: Dx9Game> GameRender for Dx9Pipeline<G> {
         unsafe { self.game.prepare(cx) }
     }
 
+    unsafe fn slot_released(&mut self, gl: &eframe::glow::Context, slot: usize) {
+        unsafe { self.game.slot_released(gl, slot) }
+    }
+
     unsafe fn shade(&mut self, cx: &mut FrameCx<'_>) {
         unsafe {
             cx.core.prepare_dx9_programs(cx.gl, cx.frame);

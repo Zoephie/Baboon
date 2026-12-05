@@ -74,6 +74,9 @@ pub(in crate::app) struct MaterialLive {
     /// The key of each material's shader tag in the kit, once looked up,
     /// or why it has none.
     pub(in crate::app) documents: std::collections::BTreeMap<MaterialKey, Result<String, String>>,
+    /// The definition docs of each held shader, by its key: the card draws a
+    /// shader with its own group's explanations, not the previewed model's.
+    pub(in crate::app) docs: std::collections::HashMap<String, std::sync::Arc<crate::app::help::DefDocs>>,
     /// Each held document as the drawn materials were resolved from it. A
     /// document missing here is drawn as its file, which a clean one is.
     pub(in crate::app) drawn: std::collections::HashMap<String, DrawnFrom>,

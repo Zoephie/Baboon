@@ -220,9 +220,15 @@ impl ModelGlRenderer {
     pub(super) unsafe fn paint(&mut self, gl: &glow::Context, frame: &ModelGpuFrame) {
         self.games.of(frame).begin(frame);
         unsafe {
-            let Some(slot) = self.core.acquire_frame_slot(gl, frame) else {
+            let Some((slot, uploaded)) = self.core.acquire_frame_slot(gl, frame) else {
                 return;
             };
+            // A new model in the slot: what any game kept for the last one
+            // (Halo CE's sprite sheets) goes now, not at that game's next
+            // frame in this slot.
+            if uploaded {
+                self.games.slot_released(gl, slot);
+            }
             let game = self.games.of(frame);
             game.prepare(&mut FrameCx {
                 gl,

@@ -40,6 +40,15 @@ impl Dx9Game for CeGame {
         CE_EVENTS_RUNNING.with(|running| running.borrow_mut().remove(&frame.geometry_id));
     }
 
+    /// A slot that took another model, an H2 or H3 one included, lets go of
+    /// this one's sprite sheets and maps: they were deleted only when the
+    /// slot next took a Halo CE geometry.
+    unsafe fn slot_released(&mut self, gl: &glow::Context, slot: usize) {
+        if let Some(ce) = self.slots.held_mut(slot) {
+            unsafe { ce.release_textures(gl) };
+        }
+    }
+
     unsafe fn prepare(&mut self, cx: &mut FrameCx<'_>) {
         unsafe {
             let (gl, frame, slot) = (cx.gl, cx.frame, cx.slot);

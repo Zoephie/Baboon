@@ -32,4 +32,9 @@ pub(crate) struct H3Features {
     pub vision: Option<std::sync::Arc<super::h3::vision::H3Vision>>,
     /// ODST's motion blur, for an object with an effect that moves the view.
     pub motion_blur: Option<super::h3::vision::H3MotionBlur>,
+    /// The main object's class in `hud_camera_view`'s table, kept for an
+    /// attached object's screen effect that turns VISR on: its settings are
+    /// read by the class of the object being looked through, not the
+    /// attachment's.
+    pub vision_class: Option<usize>,
 }

@@ -44,17 +44,28 @@ pub(in crate::app::model_preview) fn model_preview_supports_textures(game: Optio
     super::super::load::rules(game).textures
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The tag a model preview panel shows, and what reads it.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct PreviewedTag<'a> {
+    pub(in crate::app) tag: &'a TagFile,
+    pub(in crate::app) entry: &'a TagEntry,
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) source_game: Option<GameId>,
+}
+
 pub(in crate::app) fn draw_model_preview_panel(
     ui: &mut Ui,
-    tag: &TagFile,
-    entry: &TagEntry,
-    names: &TagNameIndex,
-    source_game: Option<GameId>,
+    previewed: PreviewedTag<'_>,
     state: &mut ModelPreviewState,
     model_setup_width: &mut f32,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let PreviewedTag {
+        tag,
+        entry,
+        names,
+        source_game,
+    } = previewed;
     let is_model = is_previewable_geometry_group_for_game(entry.group_tag, names, source_game);
     if !is_model {
         return;

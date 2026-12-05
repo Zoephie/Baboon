@@ -36,6 +36,13 @@ impl<S: GameSlot> GameSlots<S> {
         state
     }
 
+    /// `slot`'s state as it is, whatever model it was for, without starting
+    /// it over: for letting go of what it holds when the slot takes another
+    /// game's model.
+    pub(in crate::app::model_preview) fn held_mut(&mut self, slot: usize) -> Option<&mut S> {
+        self.slots.get_mut(slot).map(|(_, state)| state)
+    }
+
     /// `slot`'s state, if it is for the slot's `uploads`th model.
     #[cfg(test)]
     pub(in crate::app::model_preview) fn current(&self, slot: usize, uploads: u64) -> Option<&S> {
@@ -120,5 +127,15 @@ mod tests {
         );
         assert_eq!(slots.current(1, 2).map(|state| state.0), Some(2));
         assert!(slots.current(5, 1).is_none());
+    }
+
+    /// What a slot holds can be reached to let it go without starting it
+    /// over, and a slot the game never used holds nothing.
+    #[test]
+    fn a_slots_held_state_is_reached_without_starting_it_over() {
+        let mut slots = GameSlots::<Counted>::default();
+        slots.of(2, 1);
+        assert_eq!(slots.held_mut(2).map(|state| state.0), Some(1), "not started again");
+        assert!(slots.held_mut(7).is_none(), "a slot never used");
     }
 }

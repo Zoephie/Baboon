@@ -79,16 +79,20 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
     super::super::gen3::effects::screen::add_screen_shader_materials(preview);
     preview.antennas = super::super::antennas::read_antennas(reader, model_tag, &preview.markers);
     super::super::cloth::read_cloth(&cx, preview, ClothGame::Halo3, [0.0; 3]);
+    // Kept before the extension weapons and any later attachment, whose
+    // screen effects read VISR with it.
+    preview.h3.vision_class = Some(super::super::h3::vision::vision_class(model_tag));
     super::super::weapons::attached::read_extension_weapons(&cx, preview);
     // After the extension weapons, whose screen effects join the object's:
     // `screen_effect_sample` (ODST tag_test 0x14059A6D0) sums every live
     // screen effect at the camera whatever made it, and VISR and the suck
     // draw from that sum with settings from the globals.
-    if preview
-        .gen3
-        .screen_effects
-        .iter()
-        .any(|effect| effect.turns_on_vision())
+    if preview.h3.vision.is_none()
+        && preview
+            .gen3
+            .screen_effects
+            .iter()
+            .any(|effect| effect.turns_on_vision())
     {
         preview.h3.vision =
             super::super::h3::vision::read_h3_vision(reader, model_tag).map(Arc::new);

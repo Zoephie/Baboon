@@ -196,6 +196,19 @@ impl Baboon {
     /// document's layout has moved since it opened.
     fn drop_stale_draft(&mut self, kit_index: usize, key: &str) {
         use crate::app::editor::{ColorPopupWindow, FunctionPopupWindow};
+        // A live function editor's colour from a picker another replaced: that
+        // picker never said it stopped, and the editor's draft would keep a
+        // colour OK does not write.
+        let tentative_from = self
+            .dialogs
+            .get::<FunctionPopupWindow>()
+            .and_then(|window| window.popup.as_ref()?.tentative_from);
+        if let Some(from) = tentative_from
+            && !self.dialogs.any::<ColorPopupWindow>(|window| window.live.as_ref().is_some_and(|live| live.draft_id == from))
+            && let Some(popup) = self.dialogs.get_mut::<FunctionPopupWindow>().and_then(|window| window.popup.as_mut())
+        {
+            popup.set_tentative_color(None);
+        }
         let kit = &self.model.kits[kit_index];
         let Some(state) = self.views[kit.id].caches.model_previews.get(key) else { return };
         let Some(draft) = &state.material_live.draft else { return };

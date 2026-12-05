@@ -875,7 +875,7 @@ mod tests {
             shader_path: shader.to_owned(),
             ..Default::default()
         };
-        let materials = [material(r"levels\shadersloor"), material("")];
+        let materials = [material(r"levels\shaders\floor"), material("")];
         // Lightmap-only, an empty shader and a material past the end all
         // stay out; the not-drawn and shadow-only types still draw.
         assert!(!part_draws(&part(GeometryPartType::LightmapOnly, 0), &materials));
