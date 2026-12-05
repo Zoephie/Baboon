@@ -292,12 +292,7 @@ pub(in crate::app) fn viewport_wheel_zoom(ui: &Ui, response: &egui::Response) ->
     }
     let options = input_options(ui.ctx());
     let scroll = ui.input(|input| raw_wheel_delta(input, &options).y);
-    ui.ctx().input_mut(|input| {
-        input
-            .events
-            .retain(|event| !matches!(event, egui::Event::MouseWheel { .. }));
-        input.smooth_scroll_delta = Vec2::ZERO;
-    });
+    consume_mouse_wheel(ui);
     let zoom_speed = ui
         .ctx()
         .data(|data| data.get_temp::<f32>(zoom_speed_id()))
