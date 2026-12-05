@@ -406,7 +406,16 @@ impl Baboon {
             .close_where::<crate::app::import::CacheImportDialog>(|dialog| dialog.kit == id && !dialog.running);
         let closing_active = self.model.active == index;
         self.model.kits.remove(index);
-        self.views.remove(id);
+        // A running command's output and its finish go to its own kit's
+        // terminal; once that kit closes they have nowhere to show, so its
+        // process stops with it rather than running on out of sight.
+        if let Some(view) = self.views.remove(id)
+            && view.terminal.running
+            && let Some(process) = view.terminal.process.as_ref()
+        {
+            process.stop_requested.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = crate::app::kits::terminal::stop_terminal_process(process);
+        }
         if self.model.kits.is_empty() {
             self.push_empty_kit();
         }
