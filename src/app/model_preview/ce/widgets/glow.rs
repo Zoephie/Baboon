@@ -2,7 +2,7 @@
 
 use super::super::super::{SimClock, TagReader};
 use super::super::markers::CeObjectMarkers;
-use super::lightning::{CeLightningQuad, Lcg};
+use super::lightning::CeLightningQuad;
 use super::{
     CeRandom, Image, SamplerKind, ViewFrame, argb, cross, decode_image, dot, function_slot,
     has_flag, nonzero_unit, posed_on,
@@ -356,7 +356,7 @@ struct RunningGlow {
     total: f32,
     particles: Vec<GlowParticle>,
     accumulated_ticks: i32,
-    random: Lcg,
+    random: CeRandom,
 }
 
 /// The glows of the opened object, as they move.
@@ -689,7 +689,7 @@ impl CeGlowField {
         if self.running.len() != glows.len() || self.clock.needs_reset(time) {
             self.running = (0..glows.len())
                 .map(|at| RunningGlow {
-                    random: Lcg(CeRandom::for_slot(at)),
+                    random: CeRandom::for_slot(at),
                     ..RunningGlow::default()
                 })
                 .collect();
