@@ -574,10 +574,7 @@ fn build_icon_backdrop() -> Option<Color32> {
     if is_dark_mode() {
         return None;
     }
-    let luminance = |colour: Color32| {
-        let linear = egui::Rgba::from(colour);
-        0.2126 * linear.r() + 0.7152 * linear.g() + 0.0722 * linear.b()
-    };
+    let luminance = themes::color_math::relative_luminance;
     icon_backdrops()
         .into_iter()
         .min_by(|one, other| luminance(*one).total_cmp(&luminance(*other)))
@@ -915,6 +912,8 @@ pub(in crate::app) fn material_text() -> Color32 {
 
 #[cfg(test)]
 pub(in crate::app) fn material_text_for_bg(bg: Color32) -> Color32 {
+    // fixed: weighted in gamma space on purpose; the 128 threshold was set
+    // against these sums, and a linear luminance would move the split.
     let luminance = 0.2126 * bg.r() as f32 + 0.7152 * bg.g() as f32 + 0.0722 * bg.b() as f32;
     if luminance < 128.0 {
         Color32::from_gray(232)
@@ -965,6 +964,9 @@ pub(in crate::app) fn color_preview_button(ui: &mut Ui, size: Vec2, color: Color
 }
 
 pub(in crate::app) fn material_color_swatch_edge(color: Color32) -> Color32 {
+    // fixed: weighted in gamma space on purpose; the 80 and 188 thresholds
+    // were tuned against these sums, so a linear luminance would change which
+    // swatches get the light or dark edge.
     let luminance =
         0.2126 * color.r() as f32 + 0.7152 * color.g() as f32 + 0.0722 * color.b() as f32;
     if luminance < 80.0 {
@@ -1747,15 +1749,7 @@ mod tests {
 
     /// WCAG contrast ratio between two opaque colors.
     fn contrast(a: Color32, b: Color32) -> f32 {
-        let luminance = |c: Color32| {
-            let channel = |v: u8| {
-                let v = f32::from(v) / 255.0;
-                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-            };
-            0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
-        };
-        let (x, y) = (luminance(a) + 0.05, luminance(b) + 0.05);
-        x.max(y) / x.min(y)
+        themes::color_math::srgb_contrast([a.r(), a.g(), a.b()], [b.r(), b.g(), b.b()])
     }
 
     const THEMES: [themes::BuiltIn; 3] = themes::BuiltIn::ALL;
