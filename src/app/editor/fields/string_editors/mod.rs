@@ -285,11 +285,6 @@ pub(in crate::app) fn draw_string_editor_row(
     }
     let menu = menu_for(edit, editors, editor, path, false);
     let caption = string_picker::caption(editor, editors.caption(editor));
-    let search_hint = match editor {
-        "object_function" | "object_function_no_own" | "object_function_panel" => "Search Functions".to_owned(),
-        _ if caption == "Select String" => "Search Strings".to_owned(),
-        _ => format!("Search {caption}"),
-    };
     let enabled = edit.can_edit(meta);
     let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
@@ -330,6 +325,12 @@ pub(in crate::app) fn draw_string_editor_row(
                         std::borrow::Cow::Borrowed(menu.items.as_slice())
                     };
                     let width = string_picker::menu_popup_width(ui, &items, &filter);
+                    // Built only while the popup is open.
+                    let search_hint = match editor {
+                        "object_function" | "object_function_no_own" | "object_function_panel" => "Search Functions".to_owned(),
+                        _ if caption == "Select String" => "Search Strings".to_owned(),
+                        _ => format!("Search {caption}"),
+                    };
                     string_picker::search(ui, &mut filter, filter_id, just_opened, width, &search_hint);
                     if can_group && ui.baboon_checkbox(&mut grouped, "Group by Prefix").changed() {
                         items = if grouped {

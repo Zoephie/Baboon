@@ -37,6 +37,25 @@ impl PartialEq for SourceIdentity {
 }
 impl Eq for SourceIdentity {}
 impl SourceIdentity {
+    /// Whether `source` is the one this identity was taken of: what
+    /// `*self == Self::of(source)` says, without cloning its paths.
+    fn matches(&self, source: &crate::core::source::TagSource) -> bool {
+        use crate::core::source::TagSource;
+        match (self, source) {
+            (Self::Loose(a, ag, ad), TagSource::LooseFolder { root, game, definitions_root }) => {
+                a == root && ag == game && ad == definitions_root
+            }
+            (Self::Single(a), TagSource::SingleFile { path }) => a == path,
+            (Self::Monolithic(a), TagSource::MonolithicCache { cache, .. }) => {
+                std::ptr::eq(a.as_ptr(), Arc::as_ptr(cache))
+            }
+            (Self::Containers(a), TagSource::IoStoreContainerSet { index, .. }) => {
+                std::ptr::eq(a.as_ptr(), Arc::as_ptr(index))
+            }
+            _ => false,
+        }
+    }
+
     fn of(source: &crate::core::source::TagSource) -> Self {
         use crate::core::source::TagSource;
         match source {
@@ -75,12 +94,11 @@ fn snapshot(
         ));
     };
     let key = (edit.tag_key.to_owned(), editor.to_owned());
-    let source_identity = SourceIdentity::of(&tag.source.source);
     REFERENCES.with(|cache| {
         let mut cache = cache.borrow_mut();
         let entry = cache.get_or_build(
             &key,
-            |entry| !refresh && entry.document == tag.stamp.0 && entry.editor == editor && entry.source == source_identity,
+            |entry| !refresh && entry.document == tag.stamp.0 && entry.editor == editor && entry.source.matches(&tag.source.source),
             || {
                 let tag_path = kit_relative_path(tag.source, tag.entry).unwrap_or_default();
                 let context = EditorContext {
@@ -1348,10 +1366,12 @@ mod tests {
         };
         let original = SourceIdentity::of(&source.source);
         assert!(original == SourceIdentity::of(&source.source));
+        assert!(original.matches(&source.source));
         if let TagSource::IoStoreContainerSet { index, .. } = &mut source.source {
             *index = Arc::new(Default::default());
         }
         assert!(original != SourceIdentity::of(&source.source));
+        assert!(!original.matches(&source.source));
     }
     #[test]
     fn string_references_reopening_picker_reloads_saved_messages() {
