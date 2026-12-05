@@ -193,6 +193,44 @@ pub(in crate::app::model_preview) fn carried_strips(
 }
 
 impl ParticleSystem {
+    /// `parts` placed at a marker (its frame, node and the marker itself),
+    /// on `owner`, run by `times`' event, as a child system is: no scale or
+    /// children of its own, not world oriented, carrying nothing. A parent
+    /// system overrides those.
+    fn placed(
+        parts: ParticleSystemParts,
+        (place, node, marker): (&MarkerFrame, usize, &RenderModelPreviewMarker),
+        owner: u8,
+        (times, event): (Arc<EffectTimes>, usize),
+        location_seed: f32,
+    ) -> Self {
+        Self {
+            node,
+            position: place.position,
+            axes: place.axes,
+            only_under: marker.only_under.clone(),
+            object: owner,
+            scale_by: String::new(),
+            secondary_by: String::new(),
+            sort_bias: parts.sort_bias,
+            world: parts.world,
+            location_seed,
+            near_range: parts.near_range,
+            near_cutoff: parts.near_cutoff,
+            times,
+            event,
+            look: parts.look,
+            emitters: parts.emitters,
+            attached: Vec::new(),
+            child: true,
+            world_oriented: false,
+            carried: Vec::new(),
+            hidden: parts.hidden,
+            die_with_effect: parts.die_with_effect,
+            lod: parts.lod,
+        }
+    }
+
     pub(crate) fn scale_name(&self) -> &str {
         &self.scale_by
     }
@@ -247,58 +285,31 @@ pub(in crate::app::model_preview) fn read_particles(
                 for marker in &object_effect.locations(markers, &name, &frame) {
                     let (place, node) = frame(marker);
                     let parts = parts.clone();
+                    let location_seed = (systems.len() as f32 * 0.618_034).fract();
                     systems.push(ParticleSystem {
-                        node,
-                        position: place.position,
-                        axes: place.axes,
-                        only_under: marker.only_under.clone(),
-                        object: owner,
                         scale_by: object_effect.scale_by.clone(),
                         secondary_by: object_effect.secondary_by.clone(),
-                        sort_bias: parts.sort_bias,
-                        world: parts.world,
-                        location_seed: (systems.len() as f32 * 0.618_034).fract(),
-                        near_range: parts.near_range,
-                        near_cutoff: parts.near_cutoff,
-                        times: Arc::clone(&times),
-                        event: at,
-                        look: parts.look,
-                        emitters: parts.emitters,
                         attached: attached.clone(),
                         child: false,
                         world_oriented,
                         carried: carried.clone(),
-                        hidden: parts.hidden,
-                        die_with_effect: parts.die_with_effect,
-                        lod: parts.lod,
+                        ..ParticleSystem::placed(
+                            parts,
+                            (&place, node, marker),
+                            owner,
+                            (Arc::clone(&times), at),
+                            location_seed,
+                        )
                     });
                     for (_, parts, times, event) in &children {
-                        let parts = parts.clone();
-                        systems.push(ParticleSystem {
-                            node,
-                            position: place.position,
-                            axes: place.axes,
-                            only_under: marker.only_under.clone(),
-                            object: owner,
-                            scale_by: String::new(),
-                            secondary_by: String::new(),
-                            sort_bias: parts.sort_bias,
-                            world: parts.world,
-                            location_seed: (systems.len() as f32 * 0.618_034).fract(),
-                            near_range: parts.near_range,
-                            near_cutoff: parts.near_cutoff,
-                            times: Arc::clone(times),
-                            event: *event,
-                            look: parts.look,
-                            emitters: parts.emitters,
-                            attached: Vec::new(),
-                            child: true,
-                            world_oriented: false,
-                            carried: Vec::new(),
-                            hidden: parts.hidden,
-                            die_with_effect: parts.die_with_effect,
-                            lod: parts.lod,
-                        });
+                        let location_seed = (systems.len() as f32 * 0.618_034).fract();
+                        systems.push(ParticleSystem::placed(
+                            parts.clone(),
+                            (&place, node, marker),
+                            owner,
+                            (Arc::clone(times), *event),
+                            location_seed,
+                        ));
                     }
                 }
             }
