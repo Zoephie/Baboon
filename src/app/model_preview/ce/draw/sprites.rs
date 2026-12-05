@@ -12,20 +12,13 @@ use super::effect_gl::{CE_EFFECT_FLOATS, CeEffectGl, ce_effect_gl};
 use crate::app::model_preview::ce;
 use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-thread_local! {
-    /// Models whose played Halo CE event effects still have something
-    /// running, as the last frame drawn left them.
-    pub(in crate::app::model_preview) static CE_EVENTS_RUNNING:
-        RefCell<std::collections::HashSet<u64>> = RefCell::new(Default::default());
-}
-
-/// Whether a played event effect on `geometry_id` still needs frames.
+/// Whether a played event effect on `geometry_id` still needs frames: what
+/// the slot drawing it found when its last frame stepped the effects.
 pub(in crate::app::model_preview) fn ce_events_running(geometry_id: u64) -> bool {
-    CE_EVENTS_RUNNING.with(|running| running.borrow().contains(&geometry_id))
+    crate::app::model_preview::renderer::model_gl_ce_events_running(geometry_id)
 }
 
 /// Whether a played event effect or a weapon's shots still run on `data` at
@@ -75,15 +68,7 @@ pub(in crate::app::model_preview) fn advance_ce_effects(
         },
         others,
     );
-    let running = ce.simulations.particles.runs_played(effects.len());
-    CE_EVENTS_RUNNING.with(|set| {
-        let mut set = set.borrow_mut();
-        if running {
-            set.insert(frame.geometry_id);
-        } else {
-            set.remove(&frame.geometry_id);
-        }
-    });
+    ce.events_running = ce.simulations.particles.runs_played(effects.len());
 }
 
 /// A Halo CE sprite through the `effect` shader: its map, framebuffer blend
