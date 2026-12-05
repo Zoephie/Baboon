@@ -78,15 +78,17 @@ pub(in crate::app::model_preview) fn read_ce_object_features(
     // Whatever hangs on each, the opened object's first: `render_object_list`
     // skips a hidden object's model alone, so a held weapon with none still
     // lights and draws its widgets.
+    // One cache for every effect and system both objects bring.
+    let mut cache = super::effects::CeEffectCache::default();
     for (object, owner, markers) in objects.clone() {
         let lights = super::lights::read_ce_lights(reader, object, owner, markers);
         preview.ce.lights.extend(lights);
-        read_ce_features(reader, object, owner, markers, &mut preview.ce);
+        read_ce_features(reader, (object, owner, markers), &mut cache, &mut preview.ce);
     }
     // What each names for its events, which the panel plays: the weapon's on
     // the weapon, as `weapon_effect_new` makes them, or on the unit when the
     // weapon is hidden.
-    let events = super::effects::read_ce_event_effects(reader, model_tag, 0, &own);
+    let events = super::effects::read_ce_event_effects(reader, model_tag, 0, &own, &mut cache);
     preview.ce.effects.extend(events);
     if let Some((weapon, markers, hidden)) = &held {
         let (on, at) = if *hidden { (0, &own) } else { (1, markers) };
@@ -94,7 +96,7 @@ pub(in crate::app::model_preview) fn read_ce_object_features(
             .ce
             .effects
             .extend(super::effects::read_ce_event_effects(
-                reader, weapon, on, at,
+                reader, weapon, on, at, &mut cache,
             ));
     }
     let own_firing =
@@ -125,16 +127,15 @@ fn read_flags<'a>(
 /// lightning, glows and particle systems, added after what `ce` holds.
 fn read_ce_features(
     reader: &TagReader,
-    object: &TagFile,
-    owner: u8,
-    markers: &CeObjectMarkers,
+    (object, owner, markers): (&TagFile, u8, &CeObjectMarkers),
+    cache: &mut super::effects::CeEffectCache,
     ce: &mut super::CeFeatures,
 ) {
     ce.antennas
         .extend(super::antennas::read_ce_antennas(reader, object, markers));
     ce.effects
         .extend(super::effects::read_ce_effects(
-            reader, object, owner, markers,
+            reader, object, owner, markers, cache,
         ));
     ce.contrails
         .extend(super::contrails::read_ce_contrails(
@@ -153,7 +154,7 @@ fn read_ce_features(
     ));
     ce.particle_systems.extend(
         super::particle_systems::read_ce_particle_systems(
-            reader, object, owner, markers,
+            reader, object, owner, markers, cache,
         ),
     );
 }

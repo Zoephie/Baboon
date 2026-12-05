@@ -2,6 +2,7 @@
 
 use crate::app::model_preview::common::attached::attachments_of;
 use super::super::super::TagReader;
+use super::super::effects::CeEffectCache;
 use super::super::markers::CeObjectMarkers;
 use super::sim::{CeParticleState, MOST_MARKERS, TypeState};
 use super::{
@@ -304,11 +305,12 @@ pub(in crate::app::model_preview) fn read_ce_particle_systems(
     object: &TagFile,
     owner: u8,
     markers: &CeObjectMarkers,
+    cache: &mut CeEffectCache,
 ) -> Vec<CeParticleSystemAt> {
     let group = u32::from_be_bytes(*b"pctl");
     let mut systems = Vec::new();
     for (path, attachment) in attachments_of(object, group) {
-        let Some(def) = read_pctl_def(reader, &path) else {
+        let Some(def) = cache.system(reader, &path) else {
             continue;
         };
         let name = attachment.read_string("marker").unwrap_or_default();
@@ -322,7 +324,7 @@ pub(in crate::app::model_preview) fn read_ce_particle_systems(
             .collect();
         systems.push(CeParticleSystemAt {
             object: owner,
-            def: Arc::new(def),
+            def,
             markers: found,
             primary: function_slot_of(attachment, "primary scale"),
             change_color: function_slot_of(attachment, "change color"),

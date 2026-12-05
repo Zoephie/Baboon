@@ -268,3 +268,27 @@ fn drawing_a_frame_twice_leaves_the_simulation_where_drawing_it_once_does() {
         assert!(once == twice, "drawing twice moved the simulation on, at size {size}");
     }
 }
+
+/// With `BLAM_TEST_HCEEK`: one object load reads each effect and particle
+/// system once. The attached effects and the event effects used to read
+/// through caches of their own, and particle systems through none, so one
+/// named twice was decoded twice and its maps uploaded twice (the textures
+/// are kept by the definition's `Arc`).
+#[test]
+fn an_effect_or_system_named_twice_is_read_once() {
+    use crate::app::model_preview::harness::kit::kit_source;
+    use crate::core::game::GameId;
+    let Some(source) = kit_source(GameId::HaloCe) else {
+        return;
+    };
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
+    let mut cache = CeEffectCache::default();
+    let effect = "weapons\\flamethrower\\effects\\flame thrower jet";
+    let first = cache.effect(&reader, effect).expect("the flamethrower's jet");
+    let again = cache.effect(&reader, effect).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+    let system = "effects\\particle systems\\steam";
+    let first = cache.system(&reader, system).expect("the steam system");
+    let again = cache.system(&reader, system).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&first, &again));
+}

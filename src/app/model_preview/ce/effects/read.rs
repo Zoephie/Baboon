@@ -147,22 +147,43 @@ fn nth_field_path(holder: TagStruct<'_>, name: &str, n: usize) -> Option<String>
     Some(format!("{name}#{}", field.ordinal()))
 }
 
-/// Effects read so far, by path; none while one is being read, so an effect
-/// whose particles lead back to it stops there.
+/// Effects and particle systems read so far, by path, for everything one
+/// object load reads: an effect both attached and named for an event, or a
+/// system on two attachments, is decoded once, and its maps uploaded once
+/// (the textures are kept by the definition's `Arc`). An effect is none
+/// while it is being read, so one whose particles lead back to it stops
+/// there.
 #[derive(Default)]
-pub(in crate::app::model_preview) struct CeEffectCache(
-    std::collections::HashMap<String, Option<Arc<CeEffectDef>>>,
-);
+pub(in crate::app::model_preview) struct CeEffectCache {
+    effects: std::collections::HashMap<String, Option<Arc<CeEffectDef>>>,
+    systems: std::collections::HashMap<String, Option<Arc<CePctlDef>>>,
+}
 
 impl CeEffectCache {
-    pub(super) fn effect(&mut self, reader: &TagReader, path: &str) -> Option<Arc<CeEffectDef>> {
-        if let Some(known) = self.0.get(path) {
+    pub(in crate::app::model_preview) fn effect(
+        &mut self,
+        reader: &TagReader,
+        path: &str,
+    ) -> Option<Arc<CeEffectDef>> {
+        if let Some(known) = self.effects.get(path) {
             return known.clone();
         }
-        self.0.insert(path.to_owned(), None);
+        self.effects.insert(path.to_owned(), None);
         let def = read_effect_def(reader, path, self).map(Arc::new);
-        self.0.insert(path.to_owned(), def.clone());
+        self.effects.insert(path.to_owned(), def.clone());
         def
+    }
+
+    /// The particle system at `path`, read once.
+    pub(in crate::app::model_preview) fn system(
+        &mut self,
+        reader: &TagReader,
+        path: &str,
+    ) -> Option<Arc<CePctlDef>> {
+        self.systems
+            .entry(path.to_owned())
+            .or_insert_with(|| read_pctl_def(reader, path).map(Arc::new))
+            .clone()
     }
 }
 
@@ -456,10 +477,10 @@ fn read_effect_def(
                 let system = match system_paths.iter().position(|known| *known == path) {
                     Some(at) => at,
                     None => {
-                        let Some(def) = read_pctl_def(reader, &path) else {
+                        let Some(def) = cache.system(reader, &path) else {
                             continue;
                         };
-                        systems.push(Arc::new(def));
+                        systems.push(def);
                         system_paths.push(path);
                         systems.len() - 1
                     }
