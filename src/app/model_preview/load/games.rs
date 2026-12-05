@@ -117,6 +117,25 @@ pub(super) fn read_object_features(
 /// Reach's own (`Game::of` calls them `Halo3` too, and they read their
 /// attachments, lights and held weapons differently), the Halo 3 family's
 /// with the unit's extension weapons, or Halo 2's.
+/// What Halo 4's and Reach's own-object loads start from: the unit's markers
+/// its IK sets and chains place (set on `preview`), then a copy of its
+/// markers and `object_get_bounding_sphere`'s middle, as the leaves take it.
+pub(in crate::app::model_preview) fn own_load_start(
+    preview: &mut RenderModelPreview,
+) -> (Vec<RenderModelPreviewMarker>, [f32; 3]) {
+    let own = |frame: &MarkerFrame| (frame.axes, frame.position);
+    preview.gen3.ik_markers = super::super::animation::ik::solve::ik_markers(
+        preview,
+        super::super::animation::ik::solve::IkHolder::Unit,
+        own,
+        None,
+    );
+    (
+        preview.markers.clone(),
+        crate::app::model_preview::preview_center(preview),
+    )
+}
+
 pub(in crate::app::model_preview) fn read_attached_features<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(

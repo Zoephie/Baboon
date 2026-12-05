@@ -21,19 +21,8 @@ pub(in crate::app::model_preview) fn read_reach_object_features(
         preview.reach.shadow_caster =
             super::shadow::reach_shadow_caster(model_tag, model);
     }
-    let own = |frame: &crate::app::model_preview::common::marker::MarkerFrame| {
-        (frame.axes, frame.position)
-    };
-    preview.gen3.ik_markers = super::super::animation::ik::solve::ik_markers(
-        preview,
-        super::super::animation::ik::solve::IkHolder::Unit,
-        own,
-        None,
-    );
-    let markers = preview.markers.clone();
+    let (markers, center) = crate::app::model_preview::load::own_load_start(preview);
     let frame = |marker: &RenderModelPreviewMarker| own_marker_frame(marker);
-    // `object_get_bounding_sphere`'s middle, as the leaves take it.
-    let center = crate::app::model_preview::preview_center(preview);
     let cx = super::super::load::LoadCx {
         reader,
         object: model_tag,

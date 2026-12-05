@@ -53,18 +53,8 @@ pub(in crate::app::model_preview) fn read_h4_object_features(
         preview.h4.shadow_caster = super::shadow::h4_shadow_caster(model_tag);
     }
     // The unit's markers its IK sets and chains place.
-    let own = |frame: &crate::app::model_preview::common::marker::MarkerFrame| {
-        (frame.axes, frame.position)
-    };
-    preview.gen3.ik_markers = super::super::animation::ik::solve::ik_markers(
-        preview,
-        super::super::animation::ik::solve::IkHolder::Unit,
-        own,
-        None,
-    );
-    let markers = preview.markers.clone();
+    let (markers, center) = crate::app::model_preview::load::own_load_start(preview);
     let frame = |marker: &RenderModelPreviewMarker| own_marker_frame(marker);
-    let center = crate::app::model_preview::preview_center(preview);
     feature_into(notes, "its antennas and cloth", preview, |preview| {
         let cx = LoadCx {
             reader,
