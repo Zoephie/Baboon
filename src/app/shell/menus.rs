@@ -955,27 +955,22 @@ fn draw_assets_tools_menu(cx: &Ctx, ui: &mut Ui) {
                 style_list_menu(ui);
                 ui.set_min_width(210.0);
                 if ui.button("Bitmap Browser").clicked() {
-                    return Some("bitmap");
+                    return Some(AppAction::OpenBitmapLibrary);
                 }
                 if ui.button("Model Browser").clicked() {
-                    return Some("model");
+                    return Some(AppAction::OpenModelLibrary);
                 }
                 // Baboon's own import pipelines only cover Halo 3 so far,
                 // so the entry only appears there.
                 if cx.model.active_kit_is_halo3() && ui.button("Blam!").clicked() {
-                    return Some("blam");
+                    return Some(AppAction::OpenBlamPane);
                 }
                 None
             })
         })
         .inner;
-    if let Some(asset) = menu.inner.flatten() {
-        match asset {
-            "bitmap" => cx.send(AppAction::OpenBitmapLibrary),
-            "model" => cx.send(AppAction::OpenModelLibrary),
-            "blam" => cx.send(AppAction::OpenBlamPane),
-            _ => {}
-        }
+    if let Some(action) = menu.inner.flatten() {
+        cx.send(action);
         close_menu(ui);
     }
     let response = menu.response;
