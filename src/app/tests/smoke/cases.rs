@@ -306,7 +306,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "help_about",
             &["dialog:HelpWindow"],
-            &["help/window.rs"],
+            &["help/window/mod.rs"],
             welcome,
             |h| {
                 h.app
@@ -318,7 +318,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "help_doc",
             &["dialog:HelpWindow"],
-            &["help/window.rs"],
+            &["help/window/mod.rs"],
             welcome,
             |h| {
                 h.app
@@ -330,7 +330,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "help_tutorials",
             &["dialog:HelpWindow"],
-            &["help/window.rs"],
+            &["help/window/mod.rs"],
             welcome,
             |h| {
                 h.app
@@ -342,7 +342,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "help_script_doc",
             &["dialog:HelpWindow"],
-            &["help/window.rs"],
+            &["help/window/mod.rs"],
             welcome,
             |h| {
                 h.app
@@ -354,7 +354,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "help_tag_compat",
             &["dialog:HelpWindow"],
-            &["help/window.rs"],
+            &["help/window/mod.rs"],
             welcome,
             |h| {
                 h.app
@@ -366,7 +366,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "help_map_names",
             &["dialog:HelpWindow"],
-            &["help/window.rs"],
+            &["help/window/mod.rs"],
             welcome,
             |h| {
                 h.app
