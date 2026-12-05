@@ -111,28 +111,46 @@ fn snapshot(
     })
 }
 
-/// Whether an entry's id or preview text contains `query`, ignoring case.
+/// A popup's search text, made once for all the entries it is tested
+/// against.
 ///
 /// The popup tests every entry several times a frame (its width, the source
 /// counts, the list itself), so an ASCII query, which is what is typed almost
 /// always, is compared in place rather than lowercasing a copy of the query,
-/// the id and the preview for every entry. Only a query with other letters
-/// pays for full Unicode lowercasing.
-fn matches(entry: &blam_tags::string_editor::StringReferenceEntry, query: &str) -> bool {
-    use crate::app::browser::contains_ignore_ascii_case;
-    if query.is_ascii() {
-        return contains_ignore_ascii_case(&entry.id, query)
-            || entry
-                .preview
-                .as_deref()
-                .is_some_and(|text| contains_ignore_ascii_case(text, query));
+/// the id and the preview for every entry. A query with other letters is
+/// lowercased here, once, and only an entry text with other letters is
+/// lowercased to be compared with it.
+struct EntryQuery<'q> {
+    text: &'q str,
+    /// The query lowercased, when it is not all ASCII.
+    lower: Option<String>,
+}
+
+impl<'q> EntryQuery<'q> {
+    fn new(text: &'q str) -> Self {
+        Self { text, lower: (!text.is_ascii()).then(|| text.to_lowercase()) }
     }
-    let query = query.to_lowercase();
-    entry.id.to_lowercase().contains(&query)
-        || entry
-            .preview
-            .as_ref()
-            .is_some_and(|text| text.to_lowercase().contains(&query))
+
+    fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Whether `text` contains the query, ignoring case.
+    fn found_in(&self, text: &str) -> bool {
+        use crate::app::browser::contains_ignore_ascii_case;
+        match &self.lower {
+            None => contains_ignore_ascii_case(text, self.text),
+            // An ASCII text lowercases to its ASCII lowercase, which can hold
+            // the lowercased query only when that is ASCII too.
+            Some(lower) if text.is_ascii() => lower.is_ascii() && contains_ignore_ascii_case(text, lower),
+            Some(lower) => text.to_lowercase().contains(lower.as_str()),
+        }
+    }
+}
+
+/// Whether an entry's id or preview text contains `query`, ignoring case.
+fn matches(entry: &blam_tags::string_editor::StringReferenceEntry, query: &EntryQuery<'_>) -> bool {
+    query.found_in(&entry.id) || entry.preview.as_deref().is_some_and(|text| query.found_in(text))
 }
 
 fn entry_button(
@@ -153,7 +171,7 @@ fn entry_button(
 fn grouped_entries(
     ui: &mut Ui,
     entries: &[blam_tags::string_editor::StringReferenceEntry],
-    filter: &str,
+    filter: &EntryQuery<'_>,
     popup_id: egui::Id,
     enabled: bool,
     picked: &mut Option<String>,
@@ -204,7 +222,7 @@ fn grouped_entries(
     }
 }
 
-fn choice_rows(entries: &[blam_tags::string_editor::StringReferenceEntry], filter: &str, grouped: bool) -> Vec<(String, bool, usize)> {
+fn choice_rows(entries: &[blam_tags::string_editor::StringReferenceEntry], filter: &EntryQuery<'_>, grouped: bool) -> Vec<(String, bool, usize)> {
     use crate::app::editor::string_groups::{StringIdGroup, group_string_ids};
     let mut rows = Vec::new();
     if grouped {
@@ -240,7 +258,7 @@ fn source_label(list: &StringReferenceList, group: &blam_tags::string_editor::St
     } else { name }
 }
 
-fn popup_width(ui: &Ui, list: &StringReferenceList, filter: &str, grouped: bool) -> f32 {
+fn popup_width(ui: &Ui, list: &StringReferenceList, filter: &EntryQuery<'_>, grouped: bool) -> f32 {
     let rows = if list.groups.len() > 1 {
         list.groups.iter().flat_map(|group| {
             let entries = &list.entries[group.entries.clone()];
@@ -254,7 +272,7 @@ fn popup_width(ui: &Ui, list: &StringReferenceList, filter: &str, grouped: bool)
     string_picker::popup_width(ui, rows)
 }
 
-fn source_entries(ui: &mut Ui, list: &StringReferenceList, filter: &str, grouped: bool, popup_id: egui::Id, enabled: bool, picked: &mut Option<String>) {
+fn source_entries(ui: &mut Ui, list: &StringReferenceList, filter: &EntryQuery<'_>, grouped: bool, popup_id: egui::Id, enabled: bool, picked: &mut Option<String>) {
     if !filter.is_empty() && !list.entries.iter().any(|entry| matches(entry, filter)) {
         ui.label("No matching String IDs.");
         return;
@@ -267,13 +285,13 @@ fn source_entries(ui: &mut Ui, list: &StringReferenceList, filter: &str, grouped
         let group_id = popup_id.with(("source", index));
         if filter.is_empty() {
             string_picker::submenu(ui, group_id, caption, |ui| {
-                ui.set_width(string_picker::popup_width(ui, choice_rows(entries, "", grouped)));
+                ui.set_width(string_picker::popup_width(ui, choice_rows(entries, &EntryQuery::new(""), grouped)));
                 ui.label(RichText::new(&group.source.path).small().color(subtle_dark()));
                 ui.separator();
                 string_picker::scroll(ui, group_id.with(("choices", grouped))).show(ui, |ui| {
                     if let Some(reason) = &group.unavailable { ui.label(reason); }
                     else if entries.is_empty() { ui.label("The source string list is empty."); }
-                    else if grouped { grouped_entries(ui, entries, "", group_id, enabled, picked); }
+                    else if grouped { grouped_entries(ui, entries, &EntryQuery::new(""), group_id, enabled, picked); }
                     else { for entry in entries { entry_button(ui, entry, enabled, picked); } }
                 });
             });
@@ -380,7 +398,7 @@ pub(super) fn draw_row(
                     refresh = true;
                     filter.clear();
                 }
-                let width = popup_width(ui, &list, &filter, grouped);
+                let width = popup_width(ui, &list, &EntryQuery::new(&filter), grouped);
                 string_picker::search(ui, &mut filter, filter_id, just_opened, width, "Search String IDs or Text");
                 if can_group {
                     ui.baboon_checkbox(&mut grouped, "Group by Prefix");
@@ -390,10 +408,11 @@ pub(super) fn draw_row(
                     ui.label(format!("Could not validate: {reason}"));
                 }
                 {
+                    let query = EntryQuery::new(&filter);
                     let entries: Vec<_> = list
                         .entries
                         .iter()
-                        .filter(|entry| matches(entry, &filter))
+                        .filter(|entry| matches(entry, &query))
                         .collect();
                     let scroll = string_picker::scroll(
                         ui, popup_id.with(("choices", grouped)),
@@ -404,13 +423,13 @@ pub(super) fn draw_row(
                         "No matching String IDs."
                     };
                     if list.groups.len() > 1 {
-                        scroll.show(ui, |ui| source_entries(ui, &list, &filter, grouped, popup_id, enabled, &mut picked));
+                        scroll.show(ui, |ui| source_entries(ui, &list, &query, grouped, popup_id, enabled, &mut picked));
                     } else if grouped {
                         scroll.show(ui, |ui| {
                             if entries.is_empty() && list.unavailable.is_none() {
                                 ui.label(empty_message);
                             } else {
-                                grouped_entries(ui, &list.entries, &filter, popup_id, enabled, &mut picked);
+                                grouped_entries(ui, &list.entries, &query, popup_id, enabled, &mut picked);
                             }
                         });
                     } else {
@@ -499,14 +518,20 @@ mod tests {
             id: "Elite_Ranger".to_owned(),
             preview: Some("Café Élan".to_owned()),
         };
-        assert!(matches(&entry, ""));
-        assert!(matches(&entry, "elite_r"));
-        assert!(matches(&entry, "CAFÉ"));
-        assert!(matches(&entry, "éLAN"));
-        assert!(!matches(&entry, "cafe"));
-        assert!(!matches(&entry, "grunt"));
+        assert!(matches(&entry, &EntryQuery::new("")));
+        assert!(matches(&entry, &EntryQuery::new("elite_r")));
+        assert!(matches(&entry, &EntryQuery::new("CAFÉ")));
+        assert!(matches(&entry, &EntryQuery::new("éLAN")));
+        assert!(!matches(&entry, &EntryQuery::new("cafe")));
+        assert!(!matches(&entry, &EntryQuery::new("grunt")));
         let bare = blam_tags::string_editor::StringReferenceEntry { id: "grunt".to_owned(), preview: None };
-        assert!(matches(&bare, "GRUNT") && !matches(&bare, "elite"));
+        assert!(matches(&bare, &EntryQuery::new("GRUNT")) && !matches(&bare, &EntryQuery::new("elite")));
+        // An all-ASCII entry is compared in place with a query that is not:
+        // the Kelvin sign lowercases to an ASCII `k`, so it still finds one,
+        // and a query that stays non-ASCII lowercased finds none.
+        let kelvin = blam_tags::string_editor::StringReferenceEntry { id: "Kelvin".to_owned(), preview: None };
+        assert!(matches(&kelvin, &EntryQuery::new("\u{212A}EL")));
+        assert!(!matches(&kelvin, &EntryQuery::new("KÉL")));
     }
     const FIELD: &str = "item/pickup message";
     fn native(group: &str) -> TagFile {

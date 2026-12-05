@@ -380,7 +380,7 @@ pub(in crate::app) fn draw_bitmap_preview_data(
     let image_size = texture.size_vec2();
     // A pick in the sidebar or on the canvas, which stops playback; and the
     // frame playback is on, which does not.
-    let mut picked: Option<Option<SpriteSelection>> = None;
+    let mut picked = SpritePick::Keep;
     let played = sprites.and_then(|definition| playback_selection(ui, preview, definition));
     let page = sprites.map(|_| split_bitmap_page(ui, preview));
     if let (Some(definition), Some((_, sidebar))) = (sprites, page) {
@@ -488,11 +488,20 @@ pub(in crate::app) fn draw_bitmap_preview_data(
     let image_count = data.image_count;
     preview.decoded = Some(Ok(data));
     if let Some(definition) = sprites {
-        if let Some(selection) = picked {
-            preview.sprite_playback = None;
-            apply_selection(preview, definition, selection, image_count);
-        } else if let Some(selection) = played {
-            apply_selection(preview, definition, Some(selection), image_count);
+        match picked {
+            SpritePick::Select(selection) => {
+                preview.sprite_playback = None;
+                apply_selection(preview, definition, Some(selection), image_count);
+            }
+            SpritePick::Clear => {
+                preview.sprite_playback = None;
+                apply_selection(preview, definition, None, image_count);
+            }
+            SpritePick::Keep => {
+                if let Some(selection) = played {
+                    apply_selection(preview, definition, Some(selection), image_count);
+                }
+            }
         }
     }
 }
@@ -890,7 +899,7 @@ fn draw_bitmap_canvas_and_footer(
     data: &BitmapPreviewData,
     preview: &mut BitmapPreviewState,
     sprites: Option<&SpriteCanvas<'_>>,
-    picked: &mut Option<Option<SpriteSelection>>,
+    picked: &mut SpritePick,
 ) {
     const FOOTER_HEIGHT: f32 = 32.0;
 
@@ -1052,11 +1061,11 @@ fn draw_bitmap_canvas_and_footer(
         && let Some((sequence, sprite)) = hovered
     {
         preview.scroll_to_selection = true;
-        *picked = Some(Some(SpriteSelection {
+        *picked = SpritePick::Select(SpriteSelection {
             block: SequenceBlock::Processed,
             sequence,
             frame: Some(sprite),
-        }));
+        });
     }
 
     // Under-cursor pixel coordinate + RGBA readout (samples the original

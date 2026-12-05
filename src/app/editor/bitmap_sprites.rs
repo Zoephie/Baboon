@@ -585,7 +585,7 @@ pub(in crate::app) fn draw_sequence_sidebar(
     rect: Rect,
     preview: &mut BitmapPreviewState,
     definition: &BitmapDefinition,
-    picked: &mut Option<Option<SpriteSelection>>,
+    picked: &mut SpritePick,
 ) {
     in_rect(ui, rect, "bitmap_sequences_sidebar", |ui| {
         let gutter = sidebar_scroll_gutter(ui);
@@ -617,7 +617,7 @@ fn draw_sequence_card(
     preview: &mut BitmapPreviewState,
     definition: &BitmapDefinition,
     block: SequenceBlock,
-    picked: &mut Option<Option<SpriteSelection>>,
+    picked: &mut SpritePick,
 ) {
     let (title, salt) = match block {
         SequenceBlock::Processed => ("Sequences", "bitmap_sequences_card"),
@@ -678,7 +678,7 @@ fn draw_sequence_card(
         }
     });
     if reset {
-        *picked = Some(None);
+        *picked = SpritePick::Clear;
     }
 }
 
@@ -710,7 +710,7 @@ fn draw_sequence_row(
     index: usize,
     sequence: &BitmapSequence,
     definition: &BitmapDefinition,
-    picked: &mut Option<Option<SpriteSelection>>,
+    picked: &mut SpritePick,
 ) {
     let is_selected = selection.is_some_and(|selection| selection.block == block && selection.sequence == index);
     let frames = sequence.frame_count();
@@ -739,11 +739,11 @@ fn draw_sequence_row(
         row.scroll_to_me(Some(egui::Align::Center));
     }
     if row.clicked() {
-        *picked = Some(Some(SpriteSelection {
+        *picked = SpritePick::Select(SpriteSelection {
             block,
             sequence: index,
             frame: None,
-        }));
+        });
     }
     if !is_selected {
         return;
@@ -781,11 +781,11 @@ fn draw_sequence_row(
                 row.scroll_to_me(Some(egui::Align::Center));
             }
             if row.clicked() {
-                *picked = Some(Some(SpriteSelection {
+                *picked = SpritePick::Select(SpriteSelection {
                     block,
                     sequence: index,
                     frame: Some(frame),
-                }));
+                });
             }
         }
     });

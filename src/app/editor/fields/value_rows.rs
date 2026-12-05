@@ -1,4 +1,4 @@
-//! Scalar, enum, bounds, color, and multi-component value rows.
+//! Scalar, enum, flags, bounds, color, and multi-component value rows.
 
 use super::*;
 
@@ -332,7 +332,7 @@ pub(in crate::app) fn draw_foundation_value_row(
             }
         });
         let enabled = edit.can_edit(meta);
-        let buffer_key = format!("{}|{}", edit.tag_key, path);
+        let buffer_key = edit.buffers.row_key(edit.tag_key, path);
         let id = edit.widget_id(("text", &buffer_key));
         let function_menu_id = edit.widget_id(("function choices", &buffer_key));
         let draft = edit.buffers.draft_mut(&buffer_key, value);
@@ -353,6 +353,7 @@ pub(in crate::app) fn draw_foundation_value_row(
                 draft.mark_committed();
             }
         });
+        edit.buffers.give_back_row_key(buffer_key);
         return;
     }
     if edit.can_edit(meta) && is_text_editable_value(value) {
@@ -744,7 +745,7 @@ pub(in crate::app) fn draw_foundation_editable_text_row(
     path: &str,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
     let draft = edit.buffers.draft_mut(&buffer_key, value);
     draw_foundation_cell_row_with_min_width(ui, meta, suffix, depth, minimum_width, |ui, available_width| {
@@ -756,6 +757,7 @@ pub(in crate::app) fn draw_foundation_editable_text_row(
         }
         draft.keep_commit(|| single_field_commit(edit.tag_key, &buffer_key, path));
     });
+    edit.buffers.give_back_row_key(buffer_key);
 }
 
 /// The game's data definitions, read once per definitions folder and game. A
@@ -915,7 +917,7 @@ fn draw_foundation_data_row(
     };
     let editable = edit.can_edit(meta);
     let tag_key = edit.tag_key;
-    let buffer_key = format!("{tag_key}|{path}");
+    let buffer_key = edit.buffers.row_key(tag_key, path);
     let id = edit.widget_id(("data_text", &buffer_key));
     let (shown, crlf) = decoded_data_text(ui, id, edit.document_revision, bytes, definition);
     let draft = edit.buffers.draft_mut(&buffer_key, &shown);
@@ -1043,6 +1045,7 @@ fn draw_foundation_data_row(
             });
     });
     if !draft.changed {
+        edit.buffers.give_back_row_key(buffer_key);
         return;
     }
     let owned_path = path.to_owned();
@@ -1052,6 +1055,7 @@ fn draw_foundation_data_row(
             Ok(data_edit(&owned_path, bytes))
         })
     });
+    edit.buffers.give_back_row_key(buffer_key);
     if let Some(error) = &refused {
         ui.horizontal(|ui| {
             ui.add_space(if stacked_field_row(ui) { FOUNDATION_LABEL_INSET } else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x });
@@ -1130,7 +1134,7 @@ fn draw_foundation_slider_row(
     edit: &mut FieldEditContext<'_>,
 ) {
     let editable = edit.can_edit(meta);
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let buffer_key = edit.buffers.row_key(edit.tag_key, path);
     let id = edit.widget_id(("text", &buffer_key));
     let draft = edit.buffers.draft_mut(&buffer_key, value);
     draw_foundation_labelled_cell_row(ui, meta, suffix, depth, |ui, _| {
@@ -1193,6 +1197,7 @@ fn draw_foundation_slider_row(
             ui.label(RichText::new("outside recommended range").color(subtle_dark()).small());
         }
     });
+    edit.buffers.give_back_row_key(buffer_key);
 }
 
 /// A labelled row holding one value box, read-only or editable: `cell`
@@ -1269,6 +1274,267 @@ pub(in crate::app) fn block_flags_names(
     (0..target.len.min(bits))
         .map(|index| (index as u32, labeler.bare_label(&target.path, block, index)))
         .collect()
+}
+
+/// An enum field's dropdown: the enum row's, and a function property's variables'. It
+/// finds matches (Find highlights the chosen value), turns with the wheel, lists `!`
+/// options only in expert mode as Foundation does, and gives each option its help.
+pub(in crate::app) struct EnumCombo<'a> {
+    pub(in crate::app) options: &'a [&'a str],
+    /// The stored value, `None` when it names no option.
+    pub(in crate::app) current: Option<i64>,
+    /// The field's path: what the popup and its state are keyed on.
+    pub(in crate::app) path: &'a str,
+    /// What the closed combo reads.
+    pub(in crate::app) selected_label: &'a str,
+    /// What a blank option (a `" "` name) is listed as.
+    pub(in crate::app) blank_option: &'a str,
+    pub(in crate::app) color: Color32,
+    pub(in crate::app) width: f32,
+}
+
+impl EnumCombo<'_> {
+    /// Draw the combo. Returns the option picked or wheeled to this frame when it differs
+    /// from the stored one, and the combo's response.
+    pub(in crate::app) fn show(self, ui: &mut Ui, edit: &FieldEditContext<'_>) -> (Option<i64>, egui::Response) {
+        let mut selected = self.current.unwrap_or(-1);
+        let selected_text = highlighted_widget_text(
+            ui,
+            self.selected_label,
+            &TextStyle::Button,
+            self.color,
+            FindTargetKind::Value,
+        )
+        .unwrap_or_else(|| RichText::new(self.selected_label).color(self.color).into());
+        // Focusing the trigger or its search disables offscreen-row
+        // culling. Anchor the popup to the field, not the auto IDs of the
+        // surrounding layout, which change when those rows are restored.
+        let enum_id = edit.widget_id((self.path, "enum_popup"));
+        let (response, wheel_delta) = ui
+            .scope_builder(egui::UiBuilder::new().scope_id(enum_id), |ui| {
+                combo_box_with_scroll(
+                    ui,
+                    crate::app::ui_kit::ValueComboBox::from_id_salt((edit.view_scope, edit.tag_key, self.path, "enum"))
+                        .width(self.width)
+                        .selected_text(selected_text),
+                    |ui| {
+                        for (index, option) in self.options.iter().enumerate() {
+                            let option = field_display_meta(option);
+                            if option.advanced && !edit.expert_mode {
+                                continue;
+                            }
+                            let label = if option.label.trim().is_empty() { self.blank_option } else { &option.label };
+                            let response = ui.selectable_value(&mut selected, index as i64, label);
+                            if let Some(help) = option.help {
+                                response.on_hover_text(&*help);
+                            }
+                        }
+                    },
+                )
+            })
+            .inner;
+        if let Some(delta) = wheel_delta
+            && let Some(next) = wheel_to_listed_option(self.options, edit.expert_mode, selected, delta)
+        {
+            selected = next;
+        }
+        let picked = (Some(selected) != self.current && selected >= 0).then_some(selected);
+        (picked, response.response)
+    }
+}
+
+/// The option a wheel turn of `delta` moves an enum combo to from `selected`:
+/// the next one the popup lists in that direction. Outside expert mode the
+/// popup hides `!` options, so the wheel steps over them rather than picking
+/// one the user can neither see nor pick from the list.
+fn wheel_to_listed_option(options: &[&str], expert_mode: bool, selected: i64, delta: i32) -> Option<i64> {
+    let mut listed = options
+        .iter()
+        .enumerate()
+        .filter(|(_, option)| expert_mode || !field_display_meta(option).advanced)
+        .map(|(index, _)| index as i64);
+    match delta.signum() {
+        1 => listed.find(|&index| index > selected),
+        -1 => listed.rev().find(|&index| index < selected),
+        _ => None,
+    }
+}
+
+/// An enum field's row: its label and an [`EnumCombo`] of its options.
+pub(in crate::app) fn draw_foundation_enum_row(
+    ui: &mut Ui,
+    meta: &FieldDisplayMeta,
+    options: &[&str],
+    current: Option<i64>,
+    depth: usize,
+    path: &str,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let breakpoint = foundation_field_breakpoint(ui, depth, 180.0, "");
+    foundation_field_row_at(ui, meta, depth, breakpoint, |ui| {
+        let selected_label = enum_option_label(options, current.unwrap_or(-1));
+        let picked = ui
+            .add_enabled_ui(edit.can_edit(meta), |ui| {
+                EnumCombo {
+                    options,
+                    current,
+                    path,
+                    selected_label: &selected_label,
+                    blank_option: "",
+                    color: text_dark(),
+                    width: 240.0_f32.min(ui.available_size_before_wrap().x.max(1.0)),
+                }
+                .show(ui, edit)
+                .0
+            })
+            .inner;
+        if let Some(picked) = picked {
+            edit.pending.push(PendingFieldEdit {
+                path: path.to_owned(),
+                input: picked.to_string(),
+            });
+        }
+    });
+}
+
+/// A flag label taken as written: no markup read out of it, never advanced.
+fn plain_option_meta(label: &str) -> FieldDisplayMeta {
+    FieldDisplayMeta {
+        label: label.into(),
+        unit: None,
+        range: None,
+        help: None,
+        tag_reference_allowed: std::sync::Arc::from(Vec::new()),
+        read_only: false,
+        advanced: false,
+        slider: None,
+    }
+}
+
+/// What an expert sees for a flags row with no option to show: the mask, and
+/// "none set" only when it is zero; set bits that have no names are said to
+/// be that, rather than contradicting the mask.
+fn unnamed_flags_text(raw: u64) -> String {
+    if raw == 0 {
+        format!("0x{raw:04X} (none set)")
+    } else {
+        format!("0x{raw:04X} (bits without names)")
+    }
+}
+
+pub(in crate::app) fn draw_foundation_flags_row(
+    ui: &mut Ui,
+    meta: &FieldDisplayMeta,
+    raw: u64,
+    flag_names: &[(u32, String)],
+    field: TagField<'_>,
+
+    _depth: usize,
+    path: &str,
+    edit: &mut FieldEditContext<'_>,
+) {
+    let options = match field.options() {
+        Some(blam_tags::TagOptions::Flags(options)) => options,
+        _ => Vec::new(),
+    };
+    // An engine option's name is marked up as a field's is; `!` options are
+    // listed only in expert mode, as Foundation does. A hidden bit keeps its
+    // value. Without options the names are a block-flags field's element
+    // labels, which are data, not markup: shown as written.
+    let display_flags = if options.is_empty() {
+        flag_names
+            .iter()
+            .map(|(bit, name)| {
+                let is_set = 1u64.checked_shl(*bit).is_some_and(|mask| raw & mask != 0);
+                (*bit, plain_option_meta(name), is_set)
+            })
+            .collect::<Vec<_>>()
+    } else {
+        options
+            .iter()
+            .map(|option| (option.bit, field_display_meta(option.name), option.is_set))
+            .filter(|(_, option, _)| !option.advanced || edit.expert_mode)
+            .collect::<Vec<_>>()
+    };
+
+    let stacked = stacked_field_row(ui);
+    let row_width = ui.available_width();
+    let label_height = if stacked { 26.0 } else { 0.0 };
+    let panel_width = if stacked { (row_width - FOUNDATION_LABEL_INSET).max(1.0) }
+        else { (row_width - FOUNDATION_LABEL_WIDTH - 40.0).clamp(360.0, 760.0) };
+    let panel_height = flag_panel_height(display_flags.len(), edit.expert_mode);
+    let total_height = panel_height.max(32.0) + label_height;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(row_width, total_height), Sense::hover());
+
+    // The label cell every other row uses (help cue, gutter, hover docs), level
+    // with the first flag; the panel starts where other rows' values do.
+    let mut label_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(egui::Rect::from_min_size(
+                rect.left_top() + Vec2::new(0.0, 4.0),
+                Vec2::new(FOUNDATION_LABEL_WIDTH, 24.0),
+            ))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    if stacked {
+        foundation_stacked_label_cell(&mut label_ui, &meta.label, meta.help.as_deref());
+    } else {
+        foundation_label_cell(&mut label_ui, &meta.label, meta.help.as_deref());
+    }
+
+    let flags_rect = egui::Rect::from_min_size(
+        rect.left_top() + Vec2::new(if stacked { FOUNDATION_LABEL_INSET }
+            else { FOUNDATION_LABEL_WIDTH + ui.spacing().item_spacing.x }, label_height),
+        Vec2::new(panel_width, panel_height),
+    );
+    crate::app::ui_kit::read_only_input_scope(ui, !edit.can_edit(meta), |ui| {
+        paint_flag_panel(ui, flags_rect);
+
+        if display_flags.is_empty() {
+            paint_findable_text(
+                ui,
+                flags_rect.left_center() + Vec2::new(8.0, 0.0),
+                Align2::LEFT_CENTER,
+                &if edit.expert_mode { unnamed_flags_text(raw) } else { "No visible flags".to_owned() },
+                FontId::proportional(12.5),
+                text_dark(),
+                FindTargetKind::Value,
+            );
+        } else {
+            let mut next_mask = raw;
+            for (index, (bit, option, is_set)) in display_flags.iter().enumerate() {
+                let id = ui.make_persistent_id((edit.view_scope, edit.tag_key, path, "flag", *bit));
+                let response = draw_flag_option(ui, flags_rect, index, id,
+                    &option.label, option.help.as_deref(), *is_set, edit.can_edit(meta));
+
+                if response.clicked()
+                    && let Some(bit_mask) = 1u64.checked_shl(*bit) {
+                        if *is_set {
+                            next_mask &= !bit_mask;
+                        } else {
+                            next_mask |= bit_mask;
+                        }
+                        edit.pending.push(PendingFieldEdit {
+                            path: path.to_owned(),
+                            input: next_mask.to_string(),
+                        });
+                    }
+            }
+
+            if edit.expert_mode {
+                paint_findable_text(
+                    ui,
+                    flags_rect.left_bottom() + Vec2::new(8.0, -5.0),
+                    Align2::LEFT_BOTTOM,
+                    &format!("0x{raw:04X}"),
+                    FontId::proportional(11.5),
+                    subtle_dark(),
+                    FindTargetKind::Value,
+                );
+            }
+        }
+
+    });
 }
 
 #[cfg(test)]
@@ -2455,5 +2721,147 @@ mod tests {
             pending = std::mem::take(edit.pending);
         });
         pending
+    }
+
+    /// Outside expert mode the wheel skips the `!` options the popup hides;
+    /// in expert mode it stops on them, as the popup lists them.
+    #[test]
+    fn the_wheel_steps_over_enum_options_the_popup_hides() {
+        let options = ["first", "!hidden", "last"];
+        assert_eq!(super::wheel_to_listed_option(&options, false, 0, 1), Some(2));
+        assert_eq!(super::wheel_to_listed_option(&options, false, 2, -1), Some(0));
+        assert_eq!(super::wheel_to_listed_option(&options, false, 2, 1), None);
+        assert_eq!(super::wheel_to_listed_option(&options, true, 0, 1), Some(1));
+    }
+
+    /// A block-flags label is an element's name, so `#` or `!` in it is
+    /// part of the name, not field markup.
+    #[test]
+    fn a_block_flags_label_is_shown_as_written() {
+        let meta = plain_option_meta("!weapon #2");
+        assert_eq!(&*meta.label, "!weapon #2");
+        assert!(!meta.advanced && meta.help.is_none());
+    }
+
+    #[test]
+    fn a_flags_mask_with_unnamed_bits_does_not_read_none_set() {
+        assert_eq!(unnamed_flags_text(0), "0x0000 (none set)");
+        assert_eq!(unnamed_flags_text(3), "0x0003 (bits without names)");
+    }
+
+    /// A read-only flags row leaves the cursor below its panel, so the next
+    /// field starts under it. Its `read-only` hint was drawn in a scope at the
+    /// panel's top, which pulled the cursor back up and laid the next field
+    /// over the flags.
+    #[test]
+    fn read_only_flags_row_keeps_the_next_field_below_it() {
+        let tag = blam_tags::TagFile::new(locate_definitions_root().join("halo3_mcc/damage_effect.json")).unwrap();
+        let root = tag.root();
+        let field = root
+            .fields_all()
+            .find(|field| field.value().as_ref().and_then(flag_value_parts).is_some_and(|(_, names)| names.len() >= 2)
+                || matches!(field.options(), Some(blam_tags::TagOptions::Flags(options)) if options.len() >= 2))
+            .expect("a flags field with several options");
+        let (raw, names) = field.value().as_ref().and_then(flag_value_parts).unwrap_or_default();
+        let mut meta = field_display_meta(field.name());
+        meta.read_only = true;
+        let ctx = egui::Context::default();
+        let mut moved = 0.0;
+        crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            super::with_test_edit_context(|edit| {
+                let before = ui.cursor().top();
+                draw_foundation_flags_row(ui, &meta, raw, &names, field, 0, "flags", edit);
+                moved = ui.cursor().top() - before;
+            });
+        });
+        assert!(moved > 50.0, "the cursor moved {moved}px past a flags panel of several rows");
+    }
+
+    /// A flags row lines up with every other row: its label where theirs are
+    /// painted, its panel where their values start.
+    #[test]
+    fn flags_row_lines_up_with_other_rows() {
+        let tag = blam_tags::TagFile::new(locate_definitions_root().join("halo3_mcc/damage_effect.json")).unwrap();
+        let root = tag.root();
+        let field = root
+            .fields_all()
+            .find(|field| matches!(field.options(), Some(blam_tags::TagOptions::Flags(options)) if options.len() >= 2))
+            .expect("a flags field with several options");
+        let mut meta = field_display_meta(field.name());
+        meta.label = std::sync::Arc::from("flagsrow");
+        meta.read_only = true;
+        let ctx = egui::Context::default();
+        let mut value_left = 0.0;
+        let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+            ui.horizontal(|ui| {
+                foundation_label_cell(ui, "otherrow", None);
+                value_left = ui.allocate_exact_size(Vec2::new(100.0, 24.0), Sense::hover()).0.left();
+            });
+            super::with_test_edit_context(|edit| {
+                draw_foundation_flags_row(ui, &meta, 0, &[], field, 1, "flags", edit);
+            });
+        });
+        let mut text_x = std::collections::HashMap::new();
+        let mut panels = Vec::new();
+        for clipped in &output.shapes {
+            match &clipped.shape {
+                egui::Shape::Text(text) => {
+                    text_x.insert(text.galley.text().to_owned(), text.pos.x);
+                }
+                egui::Shape::Rect(rect) if rect.rect.height() > 40.0 && rect.fill == foundation_input().gamma_multiply(0.5) => panels.push(rect.rect.left()),
+                _ => {}
+            }
+        }
+        assert_eq!(text_x.get("flagsrow"), text_x.get("otherrow"), "labels: {text_x:?}");
+        assert!(text_x.contains_key("flagsrow"));
+        assert_eq!(panels.first().copied(), Some(value_left), "panel left vs value left");
+    }
+
+    /// An option's name is marked up as a field's is. CE's weapon flags showed
+    /// `prevents crouching*#NOT YET BACKPORTED from H3` and `unused0!` as written;
+    /// Foundation shows `prevents crouching`, and lists `!` options only in
+    /// expert mode.
+    #[test]
+    fn flags_row_shows_option_names_as_foundation_does() {
+        let tag = blam_tags::TagFile::new(locate_definitions_root().join("haloce_mcc/weapon.json")).unwrap();
+        let root = tag.root();
+        let field = root
+            .fields_all()
+            .find(|field| {
+                matches!(field.options(), Some(blam_tags::TagOptions::Flags(options))
+                    if options.iter().any(|option| option.name.contains('#'))
+                        && options.iter().any(|option| option.name.contains('!')))
+            })
+            .expect("the CE weapon flags, with `#` and `!` options");
+        let meta = field_display_meta(field.name());
+        let painted = |expert_mode: bool| {
+            let ctx = egui::Context::default();
+            let output = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+                super::with_test_edit_context(|edit| {
+                    edit.expert_mode = expert_mode;
+                    draw_foundation_flags_row(ui, &meta, 0, &[], field, 0, "flags", edit);
+                });
+            });
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let normal = painted(false);
+        assert!(normal.iter().any(|text| text == "prevents crouching"), "{normal:?}");
+        assert!(normal.iter().all(|text| !text.contains(['#', '!', '*'])), "{normal:?}");
+        assert!(!normal.iter().any(|text| text == "unused0"), "{normal:?}");
+
+        assert!(normal.iter().all(|text| !text.starts_with("0x")), "normal mode hides raw flag values: {normal:?}");
+
+        let expert = painted(true);
+        assert!(expert.iter().any(|text| text.starts_with("0x")), "expert mode retains raw flag values: {expert:?}");
+        assert!(expert.iter().any(|text| text == "unused0"), "{expert:?}");
+        assert!(expert.len() > normal.len(), "expert mode lists the `!` options too");
     }
 }
