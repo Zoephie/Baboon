@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::app::shell::{
-    FolderRefactorFinished, FolderRefactorProgress, FolderRefactorUiState, IndexingNotice,
+    IndexingNotice,
     ReferenceIndexProgressState, WorkerMessage, spawn_background, spawn_worker,
 };
 use crate::app::kits::{KitId, KitStamp, TerminalLineEntry};
@@ -13,7 +13,7 @@ use crate::app::editor::{
     OpenTagRequest, clean_field_name, field_jump_target_id, format_reference_path,
     is_inherited_parent_name, jump_target_id, parent_block_path, sanitize_ref_path,
 };
-use crate::app::browser::{FilterCache, FolderDateCache, contains_ignore_ascii_case};
+use crate::app::browser::contains_ignore_ascii_case;
 use crate::app::search::TagQueryResults;
 
 pub(in crate::app) mod index;
