@@ -328,7 +328,7 @@ fn draw_tag_fields_scroll(
     is_object_family: bool,
     is_shaderish: bool,
 ) {
-    let DrawnTag { tag, entry, names, .. } = drawn;
+    let DrawnTag { tag, entry, .. } = drawn;
     let TagPageMode { expert_mode, own_pane } = mode;
     let scroll_height = ui.available_height().max(0.0);
     if is_shaderish {
@@ -366,9 +366,9 @@ fn draw_tag_fields_scroll(
     if !own_pane {
         draw_group_summaries(ui, tag, entry, edit);
         if is_object_family {
-            draw_inherited_object_fields(ui, tag.root(), names, expert_mode, edit);
+            draw_inherited_object_fields(ui, tag.root(), edit);
         } else {
-            draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+            draw_struct_fields(ui, tag.root(), 0, "", edit);
         }
         return;
     }
@@ -388,9 +388,9 @@ fn draw_tag_fields_scroll(
             scroll_during_drag(ui);
             draw_group_summaries(ui, tag, entry, edit);
             if is_object_family {
-                draw_inherited_object_fields(ui, tag.root(), names, expert_mode, edit);
+                draw_inherited_object_fields(ui, tag.root(), edit);
             } else {
-                draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+                draw_struct_fields(ui, tag.root(), 0, "", edit);
             }
         });
     ui.spacing_mut().scroll = previous_scroll;

@@ -2027,13 +2027,14 @@ mod tests {
             edit.group_tag = u32::from_be_bytes(*b"scnr");
             edit.definitions_root = Some(definitions_root.as_path());
             edit.editable = true;
+            edit.expert_mode = true;
             let zone_set = root.descend("zone sets[0]").unwrap();
             let output = crate::app::run_ui_test(&ctx, input, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     draw_fields_with_docs(
                         ui,
                         &zone_set,
-                        FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: true, path_prefix: "zone sets[0]" },
+                        FieldScope { depth: 0, path_prefix: "zone sets[0]" },
                         &mut edit,
                         None,
                     );

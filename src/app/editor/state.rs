@@ -1314,6 +1314,15 @@ impl<'a> FieldEditContext<'a> {
     }
 }
 
+impl<'a> FieldEditContext<'a> {
+    /// The kit's group names, or none (an empty index) for a context that was
+    /// given none: the one source every field row reads them from.
+    pub(in crate::app) fn names(&self) -> &'a TagNameIndex {
+        static NO_NAMES: std::sync::LazyLock<TagNameIndex> = std::sync::LazyLock::new(TagNameIndex::default);
+        self.names.unwrap_or(&NO_NAMES)
+    }
+}
+
 impl FieldEditContext<'_> {
     /// Whether `meta`'s field can be changed here: the tag must be editable,
     /// and a field the definitions mark read-only needs expert mode.

@@ -50,7 +50,7 @@ pub(in crate::app) fn draw_bitmap_tag(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_min_width(TAG_FIELD_SCROLL_MIN_WIDTH);
-                    draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+                    draw_struct_fields(ui, tag.root(), 0, "", edit);
                 });
         }
         BitmapPanelTab::Texture => draw_bitmap_preview(ui, ctx, tag, entry, preview, stamp),

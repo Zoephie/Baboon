@@ -490,11 +490,12 @@ fn closed_block_index_dropdowns_do_not_label_every_target_element() {
             edit.game = Some(GameId::HaloReach);
             edit.definitions_root = Some(definitions_root.as_path());
             edit.editable = true;
+            edit.expert_mode = true;
             egui::CentralPanel::default().show(ui, |ui| {
                 draw_fields_with_docs(
                     ui,
                     &tag.root(),
-                    FieldScope { names: &TagNameIndex::default(), depth: 0, expert_mode: true, path_prefix: "" },
+                    FieldScope { depth: 0, path_prefix: "" },
                     &mut edit,
                     None,
                 );
