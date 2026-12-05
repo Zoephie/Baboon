@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::shell::frame::tab_paint::page_outline_clips;
 use crate::app::shell::frame::pane_header::{
     PANE_HEADER_ICON_SIZE, PANE_HEADER_WIDE_BREAKPOINT, pane_header_breadcrumbs,
     pane_header_inline_left_width, pane_header_input_stroke, pane_header_path_parts,

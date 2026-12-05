@@ -3,7 +3,7 @@
 
 use super::recents::{RecentAction, draw_recent_folders_menu};
 use super::*;
-use crate::app::shell::frame::wheel_scroll_tab_bar;
+use crate::app::shell::frame::tab_paint::wheel_scroll_tab_bar;
 
 
 fn draw_home_tab(ui: &mut Ui, group: egui_tiles::TileId, active: bool) -> egui::Response {
@@ -12,7 +12,7 @@ fn draw_home_tab(ui: &mut Ui, group: egui_tiles::TileId, active: bool) -> egui::
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, "Home"));
     let fill = if active { left_panel() } else if response.hovered() { context_menu_hover() }
         else { Color32::TRANSPARENT };
-    crate::app::shell::frame::paint_connected_tab(ui, rect, fill, active, active && workspace_has_focus(ui.ctx()));
+    crate::app::shell::frame::tab_paint::paint_connected_tab(ui, rect, fill, active, active && workspace_has_focus(ui.ctx()));
     paint_button_icon_at(ui, ButtonIcon::Home,
         egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)), text_dark());
     response
@@ -287,7 +287,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
                 else { self.tab_bg_color(ui.visuals(), tiles, tile_id, state) };
             let focused = workspace_has_focus(ui.ctx()) && matches!(tiles.get(tile_id), Some(egui_tiles::Tile::Pane(kit))
                 if *kit == self.cx.model.kits[self.cx.model.active].id);
-            crate::app::shell::frame::paint_connected_tab(ui, rect, fill, state.active, focused);
+            crate::app::shell::frame::tab_paint::paint_connected_tab(ui, rect, fill, state.active, focused);
             if !state.active && self.inactive_dividers.contains(&tile_id) {
                 ui.painter().vline(rect.right() - 0.5, (rect.top() + 5.0)..=(rect.bottom() - 5.0),
                     Stroke::new(1.0, grid_line()));
@@ -417,7 +417,7 @@ impl egui_tiles::Behavior<KitId> for KitPaneBehavior<'_, '_, '_> {
                 .with_tag_value(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG, config));
         let fill = if response.hovered() || popup.is_open() { context_menu_hover() }
             else { Color32::TRANSPARENT };
-        crate::app::shell::frame::paint_connected_tab(ui, rect, fill, false, false);
+        crate::app::shell::frame::tab_paint::paint_connected_tab(ui, rect, fill, false, false);
         paint_button_icon_at(ui, ButtonIcon::AddWorkspace,
             egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)), text_dark());
         let home = self.parts.shell.home_groups.contains(&group);
@@ -563,7 +563,7 @@ pub(in crate::app) fn draw_kit_tiles(
     if super::tab_selection::with_tab_neighbour_selection(kit_tree, |tree| tree.ui(&mut behavior, ui)) {
         ui.ctx().request_repaint();
     }
-    crate::app::shell::frame::paint_kit_split_grips(ui, kit_tree);
+    crate::app::shell::frame::tab_paint::paint_kit_split_grips(ui, kit_tree);
     behavior.parts.shell.home_groups.retain(|id| matches!(kit_tree.tiles.get(*id),
         Some(egui_tiles::Tile::Container(egui_tiles::Container::Tabs(_))))
         && Some(*id) == behavior.primary_group);

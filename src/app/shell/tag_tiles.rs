@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::app::shell::frame::pane_header::centered_empty_state;
-use crate::app::shell::frame::wheel_scroll_tab_bar;
+use crate::app::shell::frame::tab_paint::wheel_scroll_tab_bar;
 
 /// A tab-strip control with the same silhouette and hover as the tabs.
 fn navigation_pane_button(ui: &mut Ui, kit: KitId, view: &mut KitView, divider: bool) {
@@ -15,7 +15,7 @@ fn navigation_pane_button(ui: &mut Ui, kit: KitId, view: &mut KitView, divider: 
     let fill = if response.hovered() || response.has_focus() || response.is_pointer_button_down_on() {
         context_menu_hover()
     } else { Color32::TRANSPARENT };
-    crate::app::shell::frame::paint_connected_tab(ui, rect, fill, false, false);
+    crate::app::shell::frame::tab_paint::paint_connected_tab(ui, rect, fill, false, false);
     paint_button_icon_at(ui, ButtonIcon::NavigationPane,
         egui::Rect::from_center_size(response.rect.center(), Vec2::splat(16.0)), text_dark());
     if divider {
@@ -469,7 +469,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             // rounded above, flush below, with no outline separating the two.
             let focused = workspace_has_focus(ui.ctx()) && self.cx.model.active == self.kit_index
                 && pane_key.is_some_and(|key| self.cx.model.kits[self.kit_index].current_pane.as_ref() == Some(key));
-            crate::app::shell::frame::paint_connected_tab(ui, tab_rect, bg, state.active, focused);
+            crate::app::shell::frame::tab_paint::paint_connected_tab(ui, tab_rect, bg, state.active, focused);
             // A missing tag's tab is tinted the red of its dot, edited or not.
             if dirty || missing {
                 let tint = if missing { disk_missing_icon() } else { crate::app::browser::modified_text() };
@@ -806,7 +806,7 @@ pub(in crate::app) fn draw_tag_tiles(
             let tab = behavior.active_tab_rects.get(id);
             let focused = workspace_has_focus(ui.ctx()) && cx.model.active == kit_index
                 && cx.model.kits[kit_index].current_pane.as_ref() == Some(key);
-            crate::app::shell::frame::paint_page_outline(ui, rect, page_corners(rect, tab), tab, focused);
+            crate::app::shell::frame::tab_paint::paint_page_outline(ui, rect, page_corners(rect, tab), tab, focused);
         }
     }
     let TagPaneBehavior {
