@@ -11,6 +11,7 @@ use blam_tags::bitmap::BitmapDefinition;
 
 use super::common::fields::{elements, object_block};
 use super::common::image::{Image, Sampler};
+use super::common::marker::MarkerFrame;
 use super::common::math::{cross, length as vector_length, rotate_about_axis_first};
 use super::common::view::{ViewFrame, posed_on};
 use super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
@@ -352,10 +353,13 @@ fn sprite_corners(
     })
 }
 
-fn read_antenna(
+/// The antenna at `path`, on the first marker of its name, placed by
+/// `frame` (an attached object's lands on its parent).
+fn read_antenna<F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize)>(
     reader: &TagReader,
     path: &str,
     markers: &[RenderModelPreviewMarker],
+    frame: &F,
 ) -> Option<Antenna> {
     /// The pixels `antenna_render` takes an antenna to cover, whatever it does.
     const PIXELS: f32 = 100.0;
@@ -430,10 +434,11 @@ fn read_antenna(
             SamplerKind::Texture2D,
         )
     });
+    let (place, node) = frame(marker);
     Some(Antenna {
-        node: marker.node_index.max(0) as usize,
-        position: marker.position,
-        forward: marker.axes[0],
+        node,
+        position: place.position,
+        forward: place.axes[0],
         vertices,
         curve,
         spring: None,
@@ -443,22 +448,28 @@ fn read_antenna(
     })
 }
 
-/// The antennas among `object`'s widgets.
-pub(in crate::app::model_preview) fn read_antennas(
+/// The antennas among `object`'s widgets, at its `markers` as `frame` places
+/// them, named after the attached object they hang on (`name`), if any.
+pub(in crate::app::model_preview) fn read_antennas<
+    F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
+>(
     reader: &TagReader,
     object: &TagFile,
     markers: &[RenderModelPreviewMarker],
+    frame: &F,
+    name: Option<&str>,
 ) -> Vec<Antenna> {
     let Some(block) = object_block(object, "widgets") else {
         return Vec::new();
     };
     let antenna_group = u32::from_be_bytes(*b"ant!");
-    elements(block, "widgets")
+    let found = elements(block, "widgets")
         .iter()
         .filter_map(|widget| widget.read_tag_ref_with_group("type"))
         .filter(|(group, _)| *group == antenna_group)
-        .filter_map(|(_, path)| read_antenna(reader, &path, markers))
-        .collect()
+        .filter_map(|(_, path)| read_antenna(reader, &path, markers, frame))
+        .collect::<Vec<_>>();
+    super::common::attached::named(found, name).collect()
 }
 
 attached!(keeps function: Antenna);

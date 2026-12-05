@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 /// What hangs on a Halo 3 or ODST object brought into the preview: its
 /// lights, flares, light volumes, particle systems and the strips they carry,
-/// strips, cloth and screen effects, at `markers` as `frame` places them.
+/// strips, cloth, antennas and screen effects, at `markers` as `frame`
+/// places them.
 pub(in crate::app::model_preview) fn read_h3_attached_features<
     F: Fn(&RenderModelPreviewMarker) -> (MarkerFrame, usize),
 >(
@@ -39,6 +40,15 @@ pub(in crate::app::model_preview) fn read_h3_attached_features<
     preview.gen3.light_volumes.extend(named(volumes, name));
     read_gen3_particles_and_strips(cx, preview);
     super::super::cloth::read_cloth(cx, preview, ClothGame::Halo3, [0.0; 3]);
+    // `object_create_attachments` makes every object but a projectile its
+    // own widgets (`widgets_new`, Ares `widgets.cpp` 280), and
+    // `submit_object_attachments` draws them for every visible object, so an
+    // attached object's antennas hang on it.
+    if object.header.group_tag.to_be_bytes() != *b"proj" {
+        preview.antennas.extend(super::super::antennas::read_antennas(
+            reader, object, markers, frame, name,
+        ));
+    }
     read_gen3_screen_effects(cx, preview);
     // The suck draws from every live screen effect's sum, an attachment's
     // too, with the globals' settings alone (`screen_effect_sample`, ODST

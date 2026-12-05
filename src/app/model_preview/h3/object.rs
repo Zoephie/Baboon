@@ -76,7 +76,8 @@ pub(in crate::app::model_preview) fn read_h3_object_features(
         frame,
     );
     super::super::gen3::effects::screen::add_screen_shader_materials(preview);
-    preview.antennas = super::super::antennas::read_antennas(reader, model_tag, &preview.markers);
+    preview.antennas =
+        super::super::antennas::read_antennas(reader, model_tag, &preview.markers, &frame, None);
     super::super::cloth::read_cloth(&cx, preview, ClothGame::Halo3, [0.0; 3]);
     // Kept before the extension weapons and any later attachment, whose
     // screen effects read VISR with it.
