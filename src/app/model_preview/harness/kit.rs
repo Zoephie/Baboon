@@ -192,3 +192,36 @@ pub(in crate::app::model_preview) fn tags_under(
     tags.sort();
     tags
 }
+
+/// Every `extension` tag of `game`'s kit through `check`, which says what is
+/// wrong with each (nothing when all is well); a check that panics fails its
+/// tag. Asserts the kit held some and none failed; skips as [`kit_source`]
+/// does.
+pub(in crate::app::model_preview) fn sweep(
+    game: GameId,
+    extension: &str,
+    check: impl Fn(&TagSource, &str) -> Vec<String>,
+) {
+    let Some(source) = kit_source(game) else {
+        return;
+    };
+    let TagSource::LooseFolder { root, .. } = &source else {
+        unreachable!("a kit is a loose folder")
+    };
+    let tags = tags_under(root, root, extension);
+    let mut failures = Vec::new();
+    for reference in &tags {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(&source, reference))) {
+            Ok(found) => failures.extend(found.into_iter().map(|failure| format!("{reference}: {failure}"))),
+            Err(_) => failures.push(format!("{reference}: panicked")),
+        }
+    }
+    assert!(!tags.is_empty(), "no {extension} tags in the {game:?} kit");
+    assert!(
+        failures.is_empty(),
+        "{} of {}:\n{}",
+        failures.len(),
+        tags.len(),
+        failures.join("\n")
+    );
+}

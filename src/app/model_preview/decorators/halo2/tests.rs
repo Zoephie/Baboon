@@ -1,6 +1,6 @@
 //! Kit tests: Halo 2's decorator sets read, laid out and built.
 
-use super::super::super::harness::kit::{kit_preview, kit_root, kit_source};
+use super::super::super::harness::kit::{kit_preview, kit_root, kit_source, sweep};
 use super::super::super::load::TagReader;
 use super::ClassKind;
 use crate::core::game::GameId;
@@ -68,63 +68,27 @@ fn a_halo_2_set_builds_its_models_and_sprites() {
 #[test]
 #[ignore = "reads every Halo 2 decorator set; run by hand"]
 fn every_halo_2_set_reads() {
-    let Some(source) = kit_source(GameId::Halo2) else {
-        return;
-    };
-    let crate::core::source::TagSource::LooseFolder { root, .. } = &source else {
-        unreachable!()
-    };
-    let mut failures = Vec::new();
-    let mut count = 0;
-    let mut folders = vec![root.clone()];
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                folders.push(path);
-                continue;
-            }
-            if path
-                .extension()
-                .is_none_or(|extension| extension != "decorator_set")
-            {
-                continue;
-            }
-            count += 1;
-            let reference = path
-                .strip_prefix(root)
-                .unwrap()
-                .with_extension("")
-                .to_string_lossy()
-                .replace('/', "\\");
-            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let reader = TagReader::with_game_shaders(&source, false);
-                let tag = reader
-                    .load(&reference, "decorator_set", *b"DECR")
-                    .map_err(|error| error.to_string())?;
-                let mut notes = Vec::new();
-                let mut set = super::read_halo_2_set(&tag, Some(&reader), &mut notes)?;
-                set.records = super::scatter_halo_2(&set, Default::default());
-                let built = super::bake_halo_2(&set, 1.0);
-                Ok::<_, String>((notes, built.batches.len()))
-            }));
-            match read {
-                Ok(Ok((notes, _))) if !notes.is_empty() => {
-                    failures.push(format!("{reference}: {notes:?}"))
-                }
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => eprintln!("{reference}: {error}"),
-                Err(_) => failures.push(format!("{reference}: panicked")),
+    sweep(GameId::Halo2, "decorator_set", |source, reference| {
+        let read = (|| {
+            let reader = TagReader::with_game_shaders(source, false);
+            let tag = reader
+                .load(reference, "decorator_set", *b"DECR")
+                .map_err(|error| error.to_string())?;
+            let mut notes = Vec::new();
+            let mut set = super::read_halo_2_set(&tag, Some(&reader), &mut notes)?;
+            set.records = super::scatter_halo_2(&set, Default::default());
+            super::bake_halo_2(&set, 1.0);
+            Ok::<_, String>(notes)
+        })();
+        match read {
+            Ok(notes) if !notes.is_empty() => vec![format!("{notes:?}")],
+            Ok(_) => Vec::new(),
+            Err(error) => {
+                eprintln!("{reference}: {error}");
+                Vec::new()
             }
         }
-    }
-    assert!(count > 0);
-    assert!(
-        failures.is_empty(),
-        "{} of {count}:\n{}",
-        failures.len(),
-        failures.join("\n")
-    );
+    });
 }
 
 /// With `BLAM_TEST_H2EK`: each batch keeps its permutation's fade rate, and
