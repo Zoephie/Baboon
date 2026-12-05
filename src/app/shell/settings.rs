@@ -223,6 +223,16 @@ fn editing_kit_card(ui: &mut Ui, kit: EditingKitCard) -> EditingKitCardClicks {
 }
 
 /// Reserve only the width the shared icon-and-text button actually needs.
+/// The width left for a field with Browse and Clear buttons beside it.
+fn width_beside_browse_and_clear(ui: &Ui) -> f32 {
+    (ui.available_width()
+        - editing_kit_action_width(ui, "Browse")
+        - editing_kit_action_width(ui, "Clear")
+        - ui.spacing().item_spacing.x * 2.0
+        - 8.0)
+        .max(40.0)
+}
+
 fn editing_kit_action_width(ui: &Ui, label: &str) -> f32 {
     let font = TextStyle::Button.resolve(ui.style());
     let text = ui
@@ -429,12 +439,7 @@ fn draw_editing_kit_general(ui: &mut Ui, draft: &mut CustomEditingKitDraft) {
     editing_kit_field_label(ui, "Editing Kit Root Folder");
     let root_state = editing_kit_input_state(draft, CustomEditingKitInput::Root);
     ui.horizontal(|ui| {
-        let width = (ui.available_width()
-            - editing_kit_action_width(ui, "Browse")
-            - editing_kit_action_width(ui, "Clear")
-            - ui.spacing().item_spacing.x * 2.0
-            - 8.0)
-            .max(40.0);
+        let width = width_beside_browse_and_clear(ui);
         if ui
             .add(
                 editing_kit_text_input(&mut draft.root_input, width)
@@ -472,12 +477,7 @@ fn draw_editing_kit_general(ui: &mut Ui, draft: &mut CustomEditingKitDraft) {
         let mut display = icon_path.as_deref()
             .map(crate::app::kits::recovery::abbreviated_path_display)
             .unwrap_or_default();
-        let width = (ui.available_width()
-            - editing_kit_action_width(ui, "Browse")
-            - editing_kit_action_width(ui, "Clear")
-            - ui.spacing().item_spacing.x * 2.0
-            - 8.0)
-            .max(40.0);
+        let width = width_beside_browse_and_clear(ui);
         ui.add(
             editing_kit_text_input(&mut display, width)
                 .validation_state(icon_state)
@@ -895,12 +895,7 @@ fn draw_kit_folder_input(ui: &mut Ui, draft: &mut CustomEditingKitDraft, folder:
     let state = editing_kit_input_state(draft, field);
     let mut changed = false;
     ui.horizontal(|ui| {
-        let width = (ui.available_width()
-            - editing_kit_action_width(ui, "Browse")
-            - editing_kit_action_width(ui, "Clear")
-            - ui.spacing().item_spacing.x * 2.0
-            - 8.0)
-            .max(40.0);
+        let width = width_beside_browse_and_clear(ui);
         let hint = format!("{} (the root's own)", folder.name());
         let (input, auto) = folder.input(draft);
         if ui
