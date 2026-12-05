@@ -987,7 +987,7 @@ mod tests {
 
     fn record_at(utoc: &str, ubulk: &str) -> CreatedTagRecord {
         CreatedTagRecord {
-            utoc_path: utoc.to_owned(),
+            utoc_path: PathBuf::from(utoc),
             chunk_label: "pakchunk240-WinGDK".to_owned(),
             package_path: "/Game/Tags/objects/copy-biped".to_owned(),
             package_id: 7,
@@ -1088,7 +1088,7 @@ mod tests {
         ledger.record_rename(
             "Meteorite/Content/Tags/objects/shipped-biped.ubulk",
             CreatedTagRecord {
-                utoc_path: utoc.display().to_string(),
+                utoc_path: utoc.to_path_buf(),
                 ubulk_path: ubulk.to_owned(),
                 ..record_at(utoc.to_str().unwrap(), ubulk)
             },

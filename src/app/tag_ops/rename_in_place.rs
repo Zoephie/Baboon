@@ -98,7 +98,7 @@ fn rename_record(
     new_ubulk: &str,
 ) -> CreatedTagRecord {
     CreatedTagRecord {
-        utoc_path: target.utoc_path.display().to_string(),
+        utoc_path: target.utoc_path.clone(),
         chunk_label: target.chunk_label.clone(),
         package_id: package_id_for(&input.new_package),
         package_path: input.new_package.clone(),
@@ -836,7 +836,7 @@ impl Baboon {
     /// container, which keeps Delete refusing it if the ledger row is ever
     /// lost. Returns what could not be saved.
     fn file_container_rename(&mut self, old_ubulk: &str, record: CreatedTagRecord) -> Option<String> {
-        let utoc = PathBuf::from(&record.utoc_path);
+        let utoc = record.utoc_path.clone();
         let ubulk = record.ubulk_path.clone();
         self.tag_ops.created_tags.record_rename(old_ubulk, record);
         let mut errors = Vec::new();
@@ -1133,7 +1133,7 @@ mod tests {
         let old = "../../../Meteorite/Content/Tags/Objects/Warthog-vehicle.ubulk";
         let utoc = "C:/Game/Paks/pakchunk240-Windows.utoc";
         ledger.record(CreatedTagRecord {
-            utoc_path: utoc.to_owned(),
+            utoc_path: PathBuf::from(utoc),
             chunk_label: "pakchunk240-Windows".to_owned(),
             package_path: "/Game/Tags/objects/warthog-vehicle".to_owned(),
             package_id: 1,
@@ -1686,7 +1686,7 @@ mod tests {
 
     fn record(origin: CreatedTagOrigin) -> CreatedTagRecord {
         CreatedTagRecord {
-            utoc_path: UTOC.to_owned(),
+            utoc_path: PathBuf::from(UTOC),
             chunk_label: "pakchunk240-Windows".to_owned(),
             package_path: "/Game/Tags/objects/copy-biped".to_owned(),
             package_id: 7,

@@ -87,8 +87,9 @@ impl<'de> Deserialize<'de> for CreatedTagOrigin {
 /// to prove the copy on disk is still the one that was recorded.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CreatedTagRecord {
-    /// The container the copy was written into, as an absolute path.
-    pub(crate) utoc_path: String,
+    /// The container the copy was written into, as an absolute path. Written
+    /// to the ledger file as a string, the same shape as when this was one.
+    pub(crate) utoc_path: PathBuf,
     /// Pack label, e.g. `pakchunk240-WinGDK`. Half of the browser's tag key.
     pub(crate) chunk_label: String,
     pub(crate) package_path: String,
@@ -124,7 +125,7 @@ impl CreatedTagRecord {
     /// Both paths compare in any letter case: the container's is a Windows
     /// path a folder picker or the mount may spell differently.
     fn addresses(&self, utoc_path: &Path, ubulk_path: &str) -> bool {
-        crate::core::tag_key::path_identity(Path::new(&self.utoc_path)) == crate::core::tag_key::path_identity(utoc_path)
+        crate::core::tag_key::path_identity(&self.utoc_path) == crate::core::tag_key::path_identity(utoc_path)
             && self.ubulk_path.eq_ignore_ascii_case(ubulk_path)
     }
 }
@@ -243,9 +244,8 @@ impl CreatedTagLedger {
     /// path. A path can be reused after a delete, and the newer copy is the one
     /// that exists.
     pub(crate) fn record(&mut self, record: CreatedTagRecord) {
-        let utoc = PathBuf::from(&record.utoc_path);
         self.tags
-            .retain(|existing| !existing.addresses(&utoc, &record.ubulk_path));
+            .retain(|existing| !existing.addresses(&record.utoc_path, &record.ubulk_path));
         self.tags.push(record);
     }
 
@@ -264,7 +264,7 @@ impl CreatedTagLedger {
     /// path some earlier copy once used, since any record at the destination is
     /// dropped rather than inherited.
     pub(crate) fn record_rename(&mut self, old_ubulk_path: &str, moved: CreatedTagRecord) {
-        let utoc = PathBuf::from(&moved.utoc_path);
+        let utoc = moved.utoc_path.clone();
         let previous = self
             .tags
             .iter()
@@ -699,7 +699,7 @@ mod tests {
 
     fn record(utoc: &str, ubulk: &str) -> CreatedTagRecord {
         CreatedTagRecord {
-            utoc_path: utoc.to_owned(),
+            utoc_path: PathBuf::from(utoc),
             chunk_label: "pakchunk240-WinGDK".to_owned(),
             package_path: "/Game/Tags/objects/copy-biped".to_owned(),
             package_id: package_id_for("/Game/Tags/objects/copy-biped"),
