@@ -152,7 +152,8 @@ pub(in crate::app) enum ShaderRowEditKind {
         create: Option<ShaderParamCreateTarget>,
     },
     /// Index-valued dropdown over the given option labels.
-    Enum(Vec<String>),
+    /// Shared, so the sampler rows of every bitmap hold one list.
+    Enum(Arc<[String]>),
     /// Bitmask rendered as labelled checkboxes.
     Flags(Vec<String>),
     /// Animated parameter that is currently a constant function: shows as an
@@ -579,7 +580,7 @@ pub(in crate::app) fn build_shader_editor_model(
         "Sort layer".to_owned(),
         "normal".to_owned(),
         sort_layer_index as i64,
-        sort_layer_options,
+        sort_layer_options.into(),
         sort_layer_path,
     );
 

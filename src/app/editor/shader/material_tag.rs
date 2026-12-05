@@ -817,7 +817,7 @@ fn property_rows(root: &TagStruct<'_>, docs: Option<&crate::app::help::DefDocs>)
                 // A value that didn't read names no option; -1 shows that
                 // rather than option 0's name.
                 let current = current.unwrap_or(-1);
-                rows.push(without_default(shader_enum_value_row(clean_field_name(name), String::new(), current, options, path)));
+                rows.push(without_default(shader_enum_value_row(clean_field_name(name), String::new(), current, options.into(), path)));
             }
             Some(blam_tags::TagOptions::Flags(options)) => {
                 // The stored mask, unnamed bits included: a click writes

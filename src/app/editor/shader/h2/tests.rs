@@ -562,7 +562,7 @@ fn h2ek_shader_standard_enums_offer_every_schema_option() {
     let Some(ShaderRowEditKind::Enum(options)) = row.edit.as_ref().map(|edit| &edit.kind) else {
         panic!("an enum row");
     };
-    assert_eq!(options, &["none", "default", "dull", "shiny"]);
+    assert_eq!(&options[..], &["none", "default", "dull", "shiny"]);
 }
 
 #[test]
