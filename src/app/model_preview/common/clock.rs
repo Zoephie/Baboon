@@ -57,7 +57,7 @@ impl SimClock {
 
     /// Whether a simulation must start again to reach `time`: it has never
     /// run, or `time` is behind where it last ran to.
-    pub(in crate::app::model_preview) fn needs_reset(&self, time: f32) -> bool {
+    pub(in crate::app::model_preview) fn needs_reset(self, time: f32) -> bool {
         self.0.is_none_or(|last| time < last)
     }
 
@@ -67,7 +67,7 @@ impl SimClock {
     }
 
     /// Where it last ran to.
-    pub(in crate::app::model_preview) fn last(&self) -> Option<f32> {
+    pub(in crate::app::model_preview) fn last(self) -> Option<f32> {
         self.0
     }
 
@@ -78,7 +78,7 @@ impl SimClock {
 
     /// Where it picks up to reach `time`, no further back than `rollback`
     /// ([`resume_point`]); `time` itself before its first frame.
-    pub(in crate::app::model_preview) fn resume(&self, time: f32, rollback: f32) -> f32 {
+    pub(in crate::app::model_preview) fn resume(self, time: f32, rollback: f32) -> f32 {
         resume_point(self.0.unwrap_or(time), time, rollback)
     }
 
