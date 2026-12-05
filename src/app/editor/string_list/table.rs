@@ -738,8 +738,7 @@ pub(super) fn draw_group_header_row(
         view.selected = group.indices.iter().copied().collect();
         view.anchor = group.indices.iter().min().copied();
         // Resolve boundaries against all sections, even during Find filtering.
-        let full = display::layout(list,&(0..list.entries.len()).collect::<Vec<_>>(),true,
-            view.sort,view.descending,&view.expanded,false,editable);
+        let full = display::layout(list, &(0..list.entries.len()).collect::<Vec<_>>(), display::LayoutOptions { grouped: true, sort: view.sort, descending: view.descending, expanded: &view.expanded, filtered: false, editable });
         let owner = full.groups.iter().position(|g|g.prefix==group.prefix).unwrap();
         ctx.data_mut(|data|data.insert_temp(response.id.with("group menu target"),GroupMenuTarget {
             prefix:group.prefix.clone(),indices:view.selected.clone(),
