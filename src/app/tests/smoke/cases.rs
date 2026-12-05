@@ -686,6 +686,8 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                         model_library_open: false,
                         active_chimp_package: None,
                         was_active: true,
+                        layout: None,
+                        selected: None,
                     }],
                     dont_ask_again: false,
                 });

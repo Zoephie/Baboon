@@ -60,6 +60,7 @@ pub(in crate::app) mod menus;
 pub(in crate::app) use menus::draw_menu_bar;
 pub(in crate::app) mod jobs;
 pub(in crate::app) mod session;
+pub(in crate::app) mod session_layout;
 pub(in crate::app) use session::{LastOpenedWindowsPrompt, RestoreKit};
 pub(in crate::app) mod frame;
 pub(in crate::app) use frame::pane_header::draw_scenario_launcher_buttons;
