@@ -10,6 +10,7 @@ use super::metahuman::{cev_add_metahuman_head, cev_head_node_name};
 use super::packages::{
     CevMount, cev_load_variant_meshes, cev_read_bulk_by_package, cev_read_uasset_by_package,
 };
+use crate::app::chimp::material_import_names;
 use blam_tags::TagFile;
 use blam_tags::iostore::skeletal_mesh::SkeletalMesh;
 use blam_tags::iostore::static_mesh::StaticMesh;
@@ -282,7 +283,7 @@ pub(super) fn cev_read_default_materials(mount: CevMount<'_>, pkg: &str) -> Vec<
 /// heads, hair and helmets, the folder fallback) names a JMS material, so
 /// the same shader reads the same everywhere.
 pub(super) fn cev_mesh_materials(hdr: &FZenPackageHeader, overrides: &[(String, String)]) -> Vec<String> {
-    cev_effective_materials(&cev_default_materials(hdr), overrides)
+    cev_effective_materials(&material_import_names(hdr), overrides)
 }
 
 /// Decode the authoritative region→permutation→mesh mapping for a model from
@@ -501,19 +502,6 @@ pub(super) fn strip_material_prefix(name: &str) -> String {
     name.to_string()
 }
 
-/// A mesh's default per-slot materials: the material-instance packages it
-/// imports (`MI_`/`M_`), in import order — the order a section's
-/// `material_index` addresses. UE names each material slot after its default
-/// material, so an instance's [`MeshRef::material_overrides`] key (a slot name)
-/// matches one of these entries by name.
-fn cev_default_materials(hdr: &FZenPackageHeader) -> Vec<String> {
-    hdr.imported_package_names
-        .iter()
-        .map(|p| p.rsplit('/').next().unwrap_or(p).to_string())
-        .filter(|b| b.starts_with("MI_") || b.starts_with("M_"))
-        .collect()
-}
-
 /// The effective per-slot material names for one mesh instance: the mesh's
 /// default slot materials with this instance's variant overrides applied. An
 /// override binds by slot name, which equals the default material's name, so we
@@ -588,7 +576,7 @@ fn cev_collect_parts_from_regions(
                         hdr.summary.header_size as usize,
                     )
                     .map_err(|error| format!("{}: {error}", mref.package))?;
-                    Ok((std::sync::Arc::new(mesh), cev_default_materials(&hdr)))
+                    Ok((std::sync::Arc::new(mesh), material_import_names(&hdr)))
                 };
                 read().map_err(|error| out.skipped.push(error)).ok()
             });
@@ -627,7 +615,7 @@ fn cev_collect_parts_from_regions(
                         ubulk.as_deref(),
                     )
                     .map_err(|error| format!("{}: {error}", mref.package))?;
-                    Ok((std::sync::Arc::new(mesh), cev_default_materials(&hdr)))
+                    Ok((std::sync::Arc::new(mesh), material_import_names(&hdr)))
                 };
                 let result = read();
                 result.map_err(|error| skipped.push(error)).ok()
