@@ -7,10 +7,10 @@
 use super::*;
 use crate::app::shell::actions::pressed_shortcuts;
 use crate::app::editor::DraftFlush;
-use crate::app::shell::frame::terminal_line_is_strong;
-use crate::app::shell::frame::terminal_line_color;
+use crate::app::shell::frame::kit_banner::terminal_line_is_strong;
+use crate::app::shell::frame::kit_banner::terminal_line_color;
 use crate::app::kits::terminal::open_terminal_log;
-use crate::app::shell::frame::draw_index_progress_bar;
+use crate::app::shell::frame::kit_banner::draw_index_progress_bar;
 use std::fmt::Write as _;
 
 /// How often a progress bar is redrawn while its job runs.

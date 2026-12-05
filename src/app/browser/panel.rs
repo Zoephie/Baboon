@@ -13,7 +13,7 @@ use crate::app::editor::view_tab_button;
 use crate::app::shell::AppAction;
 use crate::app::shell::frame::pane_header::{PANE_HEADER_ACTION_GAP, PANE_HEADER_BOTTOM_SPACE};
 use crate::app::shell::frame::browser_favorites_divider;
-use crate::app::shell::frame::draw_game_banner_header;
+use crate::app::shell::frame::kit_banner::draw_game_banner_header;
 use crate::app::shell::frame::pane_header::navigate_folder_browser;
 use crate::app::shell::frame::browser_search_field_with_keywords;
 use crate::app::shell::frame::is_file_cached;

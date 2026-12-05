@@ -1,8 +1,8 @@
 //! Preferences window and its settings tabs.
 
 use super::*;
-use crate::app::shell::frame::draw_kit_banner_tile;
-use crate::app::shell::frame::editing_kit_title_text;
+use crate::app::shell::frame::kit_banner::draw_kit_banner_tile;
+use crate::app::shell::frame::kit_banner::editing_kit_title_text;
 use crate::app::shell::frame::recheck_cached;
 
 #[derive(Clone)]
@@ -3018,8 +3018,8 @@ mod tests {
     }
 
     use super::*;
-    use crate::app::shell::frame::EditingKitMenuEntry;
-    use crate::app::shell::frame::visible_editing_kit_menu_entries;
+    use crate::app::shell::frame::kit_banner::EditingKitMenuEntry;
+    use crate::app::shell::frame::kit_banner::visible_editing_kit_menu_entries;
 
     #[test]
     fn settings_ui_scale_waits_for_apply_and_reset_changes_only_the_draft() {

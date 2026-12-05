@@ -1,4 +1,11 @@
 use super::*;
+use crate::app::shell::frame::kit_banner::{
+    EDITING_KIT_MENU_MIN_WIDTH, EditingKitMenuEntry, draw_kit_banner_tile,
+    editing_kit_menu_row_with_read_only, editing_kit_menu_shortcuts,
+    editing_kit_title_text_with_style, monitor_commands_for_game, path_rows_at_separators,
+    terminal_line_color, terminal_line_is_strong, visible_builtin_editing_kit_shortcuts,
+    visible_editing_kit_menu_entries,
+};
 use crate::app::shell::frame::tab_paint::page_outline_clips;
 use crate::app::shell::frame::pane_header::{
     PANE_HEADER_ICON_SIZE, PANE_HEADER_WIDE_BREAKPOINT, pane_header_breadcrumbs,

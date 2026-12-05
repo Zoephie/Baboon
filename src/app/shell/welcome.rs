@@ -3,9 +3,9 @@
 
 use super::*;
 use super::recents::RecentAction;
-use crate::app::shell::frame::editing_kit_title_text;
-use crate::app::shell::frame::EditingKitMenuEntry;
-use crate::app::shell::frame::visible_editing_kit_menu_entries;
+use crate::app::shell::frame::kit_banner::editing_kit_title_text;
+use crate::app::shell::frame::kit_banner::EditingKitMenuEntry;
+use crate::app::shell::frame::kit_banner::visible_editing_kit_menu_entries;
 
 /// Paint the left pane to the taller column's bottom, not just its own content.
 fn draw_welcome_columns(ui: &mut Ui, contents: impl FnOnce(&mut [Ui])) {

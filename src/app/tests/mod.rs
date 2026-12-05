@@ -13,7 +13,9 @@ use crate::app::tests::tabs::three_tabs;
 use crate::app::tests::links::click;
 use crate::app::shell::*;
 use crate::app::shell::frame::*;
-use crate::app::browser::{BrowserAction, BrowserCommand, BrowserMode, KeywordManager, TagQueryResults};
+use crate::app::browser::{
+    BrowserAction, BrowserCommand, BrowserMode, KeywordManager, TagQueryResults,
+};
 use crate::app::chimp::KitSurface;
 use crate::app::compare::{GIT_REVIEW_KEY, TagCompareSource, TagDiffState};
 use crate::app::documents::PendingCloseAction;

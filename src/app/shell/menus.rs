@@ -5,7 +5,7 @@
 
 use super::*;
 use super::recents::draw_recent_folders_menu;
-use crate::app::shell::frame::{
+use crate::app::shell::frame::kit_banner::{
     EDITING_KIT_MENU_MIN_WIDTH, EditingKitMenuEntry, editing_kit_menu_row_with_read_only,
     monitor_commands_for_game, visible_editing_kit_menu_entries,
 };

@@ -1267,7 +1267,9 @@ mod tests {
     /// path configured, and drawing it panicked on the first frame.
     #[test]
     fn a_launch_into_a_profile_does_not_configure_the_built_in_kit() {
-        use crate::app::shell::frame::{EditingKitMenuEntry, visible_editing_kit_menu_entries};
+        use crate::app::shell::frame::kit_banner::{
+            EditingKitMenuEntry, visible_editing_kit_menu_entries,
+        };
         use crate::app::shell::launch::CommandLineLaunch;
         let base = temp_dir("launch-into-profile");
         let root = base.join("HCEEK");

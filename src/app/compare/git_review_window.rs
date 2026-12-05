@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::app::shell::frame::{browser_search_field, recheck_cached};
-use crate::app::shell::frame::pane_header::{PANE_HEADER_ACTION_GAP, PANE_HEADER_ICON_SIZE, PANE_HEADER_SECTION_GAP};
+use crate::app::shell::frame::pane_header::{
+    PANE_HEADER_ACTION_GAP, PANE_HEADER_ICON_SIZE, PANE_HEADER_SECTION_GAP,
+};
 
 pub(in crate::app) enum GitReviewAction {
     Refresh,
