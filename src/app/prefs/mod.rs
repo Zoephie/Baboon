@@ -2001,6 +2001,157 @@ mod tests {
         prefs_from_value(&prefs_to_value(prefs, true))
     }
 
+    /// Every preference with a value of its own survives a write and a read,
+    /// set away from its default so a key one side forgets reads back as
+    /// the default and fails. The exhaustive pattern at the end stops a new
+    /// field from compiling until it is added here too.
+    #[test]
+    fn every_preference_set_away_from_its_default_round_trips() {
+        use crate::app::model_preview::{ModelPreviewBackground, ModelShading};
+        let mut prefs = GuiPrefs::default();
+        prefs.browser_mode = BrowserMode::Groups;
+        prefs.browser_sort = BrowserSort::Type;
+        prefs.browser_search_scope = BrowserSearchScope { tags: false, folders: true, keywords: true };
+        prefs.nested_default = NestedDefault::Expanded;
+        prefs.show_browser_prefixes = !prefs.show_browser_prefixes;
+        prefs.folders_before_tags = !prefs.folders_before_tags;
+        prefs.double_click_to_open_tags = !prefs.double_click_to_open_tags;
+        prefs.reveal_active_tab_in_browser = !prefs.reveal_active_tab_in_browser;
+        prefs.session_restore = SessionRestore::Never;
+        prefs.update_channel = UpdateChannel::Development;
+        prefs.check_updates_on_startup = !prefs.check_updates_on_startup;
+        prefs.show_block_sizes = !prefs.show_block_sizes;
+        prefs.string_list_checkboxes = !prefs.string_list_checkboxes;
+        prefs.string_list_wrap_text = !prefs.string_list_wrap_text;
+        prefs.shader_grid_classic = !prefs.shader_grid_classic;
+        prefs.angles_in_degrees = !prefs.angles_in_degrees;
+        prefs.scroll_to_cycle_dropdowns = !prefs.scroll_to_cycle_dropdowns;
+        prefs.confirm_container_overwrite = !prefs.confirm_container_overwrite;
+        prefs.confirm_runtime_poke = !prefs.confirm_runtime_poke;
+        prefs.enable_chimp = !prefs.enable_chimp;
+        prefs.chimp_output_dir = Some(PathBuf::from("C:/Chimp/out"));
+        prefs.chimp_usmap_path = Some(PathBuf::from("C:/Chimp/mappings.usmap"));
+        prefs.expert_mode = !prefs.expert_mode;
+        prefs.dark_mode = !prefs.dark_mode;
+        prefs.follow_system_theme = !prefs.follow_system_theme;
+        prefs.light_theme = crate::app::ui_kit::themes::BuiltIn::ClassicLight.id().to_owned();
+        prefs.dark_theme = "my theme".to_owned();
+        prefs.ui_scale = 1.25;
+        prefs.scroll_speed = 2.5;
+        prefs.zoom_speed = 0.5;
+        prefs.model_setup_width = 480.0;
+        prefs.model_preview_perspective = !prefs.model_preview_perspective;
+        prefs.model_preview_background = ModelPreviewBackground::GreenScreen;
+        prefs.model_preview_snapshot_scale = 2.5;
+        prefs.model_preview_shading = ModelShading::Wireframe;
+        prefs.model_preview_unsaved_edits = !prefs.model_preview_unsaved_edits;
+        let view = &mut prefs.bitmap_preview_view;
+        view.bg = BitmapPreviewBg::Magenta;
+        view.show_checkerboard = !view.show_checkerboard;
+        view.show_border = !view.show_border;
+        view.sidebar_width = 420.0;
+        let sprites = &mut view.sprites;
+        sprites.show_all = !sprites.show_all;
+        sprites.show_content = !sprites.show_content;
+        sprites.show_registration = !sprites.show_registration;
+        sprites.show_image_registration = !sprites.show_image_registration;
+        sprites.pin_registration = !sprites.pin_registration;
+        sprites.playback_fps = 12;
+        prefs.shortcut_order = vec!["b".to_owned(), "a".to_owned()];
+        prefs.hidden_shortcuts = HashSet::from(["hidden".to_owned()]);
+        // Already migrated (the default): a Blender path then stays a path
+        // instead of becoming an app shortcut on the read.
+        prefs.blender_path = Some(PathBuf::from("C:/Blender/blender.exe"));
+        prefs.tool_commands_window_pos = Some(egui::pos2(40.0, 60.0));
+        prefs.tool_commands_window_size = Some(Vec2::new(900.0, 700.0));
+        prefs.tool_commands_left_width = 320.0;
+        prefs.tool_commands_collapsed_categories = HashSet::from(["Import".to_owned()]);
+        prefs.recent_folders = vec![PathBuf::from("C:/Kits/H3EK/tags"), PathBuf::from("C:/Kits/H2EK/tags")];
+        prefs.recents_handled_session = Some("session".to_owned());
+        prefs.palette_last_dir = Some(PathBuf::from("C:/Palettes"));
+        prefs.terminal_open_games = ["halo3_mcc".to_owned()].into();
+
+        let read = stored(&prefs);
+        assert_eq!(read, prefs);
+        assert_ne!(read, GuiPrefs::default(), "set away from the defaults");
+
+        // Nothing to round-trip, or round-tripped by a test of its own.
+        let GuiPrefs {
+            kit_shortcut_layouts: _,
+            shortcut_order: _,
+            shortcut_overrides: _,
+            hidden_shortcuts: _,
+            // Read only to upgrade an older file; see migrate_blender_shortcut.
+            blender_shortcut_migrated: _,
+            // app_shortcuts_survive_preferences_round_trip.
+            app_shortcuts: _,
+            browser_mode: _,
+            browser_sort: _,
+            browser_search_scope: _,
+            nested_default: _,
+            show_browser_prefixes: _,
+            folders_before_tags: _,
+            double_click_to_open_tags: _,
+            reveal_active_tab_in_browser: _,
+            session_restore: _,
+            update_channel: _,
+            check_updates_on_startup: _,
+            show_block_sizes: _,
+            string_list_checkboxes: _,
+            string_list_wrap_text: _,
+            shader_grid_classic: _,
+            angles_in_degrees: _,
+            scroll_to_cycle_dropdowns: _,
+            confirm_container_overwrite: _,
+            confirm_runtime_poke: _,
+            enable_chimp: _,
+            chimp_output_dir: _,
+            chimp_usmap_path: _,
+            expert_mode: _,
+            dark_mode: _,
+            follow_system_theme: _,
+            light_theme: _,
+            dark_theme: _,
+            ui_scale: _,
+            scroll_speed: _,
+            zoom_speed: _,
+            model_setup_width: _,
+            model_preview_perspective: _,
+            model_preview_background: _,
+            model_preview_snapshot_scale: _,
+            model_preview_shading: _,
+            model_preview_unsaved_edits: _,
+            bitmap_preview_view: _,
+            blender_path: _,
+            // Retired: never written, only read from an older file.
+            editing_kit_paths: _,
+            // custom_editing_kit_profiles_round_trip_in_creation_order and
+            // the alias tests.
+            ek_folder_aliases: _,
+            custom_editing_kit_profiles: _,
+            tool_commands_window_pos: _,
+            tool_commands_window_size: _,
+            tool_commands_left_width: _,
+            tool_commands_collapsed_categories: _,
+            recent_folders: _,
+            // recent_closed_tags_round_trip_in_order_and_reject_unsafe_and_duplicate_paths
+            // and the favourites tests.
+            editing_kit_favorites: _,
+            editing_kit_recents: _,
+            // browser_categories_round_trip_per_kit_and_default_to_collapsed.
+            browser_section_states: _,
+            recents_handled_session: _,
+            // a_swatch_colour_round_trips_through_its_hex_form.
+            custom_color_swatches: _,
+            palette_last_dir: _,
+            terminal_open_games: _,
+            // What an unknown or unsupported entry held, kept by the tests
+            // of unknown keys and unsupported games.
+            unusable_kit_entries: _,
+            unknown: _,
+        } = &read;
+    }
+
     #[test]
     fn app_shortcuts_survive_preferences_round_trip() {
         use crate::app::shell::shortcuts::AppShortcut;
