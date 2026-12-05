@@ -402,17 +402,6 @@ pub(super) fn blank_entries(list: &StringList, count: usize, taken: &mut BTreeSe
     }).collect()
 }
 
-/// `id` with `_copy` (or `_copy_2`, …) added, unused by any id in `taken`,
-/// which it joins.
-pub(super) fn unused_copy_id(id: &str, taken: &mut BTreeSet<String>, storage: Storage) -> String {
-    for number in 1.. {
-        let suffix = if number == 1 { "_copy".to_owned() } else { format!("_copy_{number}") };
-        let candidate = if storage == Storage::HudMessages { row_clipboard::fit_hud_name(id, &suffix) } else { format!("{id}{suffix}") };
-        if taken.insert(candidate.clone()) { return candidate; }
-    }
-    unreachable!()
-}
-
 pub(super) fn insert_entries(edit: &mut FieldEditContext<'_>, view: &mut StringListView, at: usize, entries: Vec<StringEntry>) {
     let count = entries.len();
     edit.string_list_ops.push(StringListOp { game: edit.game, edit: StringListEdit::Insert { at, entries } });

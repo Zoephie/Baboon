@@ -468,7 +468,7 @@ mod tests {
         copy(&mut app, &ctx, &a, &[0, 2], false);
         paste(&mut app, &ctx, &a, &[1], PasteMode::Overwrite);
         let result = list(&app, &a);
-        assert_eq!(result.entries.iter().map(|row| row.id.as_deref().unwrap()).collect::<Vec<_>>(), ["A", "A (1)", "C"]);
+        assert_eq!(result.entries.iter().map(|row| row.id.as_deref().unwrap()).collect::<Vec<_>>(), ["A", "A_copy", "C"]);
         assert_eq!(result.entries[1].texts[1].as_deref(), Some("A 日本語"));
         assert_eq!(result.damaged_offsets, 0);
         app.model.kits[0].selected_key = Some(a.clone());
@@ -619,7 +619,7 @@ mod tests {
         assert_eq!(list(&app, &b).entries[0].id.as_deref(), Some("A"));
         paste(&mut app, &ctx, &b, &[1], PasteMode::Above);
         assert!(!app.model.status.text().contains("copied instead of moved"), "a plain copy paste has nothing to explain");
-        assert_eq!(list(&app, &b).entries[1].id.as_deref(), Some("A (1)"));
+        assert_eq!(list(&app, &b).entries[1].id.as_deref(), Some("A_copy"));
     }
 
     /// Installs a second kit (`kits[1]`) of `game`, which `write` fills, and

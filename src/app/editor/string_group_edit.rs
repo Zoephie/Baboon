@@ -156,11 +156,20 @@ pub(super) fn transfer(
         }
         let base = entry.id.as_ref().unwrap();
         if !taken.insert(base.clone()) {
-            let id = (1..)
-                .map(|n| format!("{base}({n})"))
-                .find(|id| !taken.contains(id) && !reserved.contains(id))
-                .expect("unbounded");
-            taken.insert(id.clone());
+            // A copy is named as every copy of a string ID is; a move that
+            // lands on a taken name is numbered, as a rename is.
+            let id = if copy {
+                super::string_row_clipboard::unused_copy_id_where(base, list.storage, |id| {
+                    !reserved.contains(id) && taken.insert(id.to_owned())
+                })
+            } else {
+                let id = (1..)
+                    .map(|n| format!("{base}({n})"))
+                    .find(|id| !taken.contains(id) && !reserved.contains(id))
+                    .expect("unbounded");
+                taken.insert(id.clone());
+                id
+            };
             entry.id = Some(id);
         }
     }
@@ -289,6 +298,18 @@ mod tests {
         assert_eq!(entries[0].id.as_deref(),Some("new_one(2)"));
         assert_eq!(entries[1].id.as_deref(),Some("new_one(1)"));
         assert_eq!(entries[0].texts,source.entries[0].texts);
+    }
+
+    /// A copy dragged into a group is named as every copy of a string ID is
+    /// (`_copy`, `_copy_2`, …), and keeps clear of a natural name another
+    /// incoming row will take.
+    #[test]
+    fn cross_group_copy_names_collisions_as_copies_and_preserves_natural_incoming_ids() {
+        let source=list(&["old_one","old_one_copy","new_one","new_keep"]);
+        let plan=transfer(&source,&[0,1],4,"new",true).unwrap();
+        let [StringListEdit::Insert {at:4,entries}]=&plan.edits[..] else {panic!("unexpected transfer")};
+        assert_eq!(entries[0].id.as_deref(),Some("new_one_copy_2"));
+        assert_eq!(entries[1].id.as_deref(),Some("new_one_copy"));
     }
 
     #[test]

@@ -25,7 +25,7 @@ use crate::app::ui_kit::autoscroll::AutoscrollTable;
 use super::*;
 use crate::app::strings_syntax::text_syntax;
 use layout::{self as display, Row as DisplayRow, Sort as StringSort};
-use super::string_row_clipboard::{self as row_clipboard, RowAction, RowRequest, RowData, PasteMode};
+use super::string_row_clipboard::{self as row_clipboard, RowAction, RowRequest, RowData, PasteMode, unused_copy_id};
 
 mod layout;
 mod table;

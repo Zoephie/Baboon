@@ -1100,7 +1100,7 @@ fn control_drag_copies_rows_or_groups_at_the_drop_boundary_with_all_languages() 
                 assert!(dropped.orders.is_empty(),"copying must not reorder originals");
                 let [StringListEdit::Insert {at,entries}]=dropped.edits.as_slice() else {panic!("{:?}",dropped.edits)};
                 assert_eq!(*at,if whole_group {if descending {4}else{1}}else{3});
-                assert_eq!(entries[0].id.as_deref(),Some(if whole_group {"A(1)_zulu"}else{"A_zulu(1)"}));
+                assert_eq!(entries[0].id.as_deref(),Some(if whole_group {"A(1)_zulu"}else{"A_zulu_copy"}));
                 assert_eq!(entries[0].texts[1].as_deref(),Some("Japanese 0"));
                 assert_eq!(entries.len(),if whole_group {2}else{1});
                 if whole_group {
@@ -1193,9 +1193,9 @@ fn mixed_group_row_drag_includes_collapsed_selection_and_preserves_destination_i
             assert_eq!(*at,if copy {if into_source {3}else{4}}else if into_source {0}else{1});
             assert_eq!(entries.iter().map(|entry|entry.id.as_deref().unwrap()).collect::<Vec<_>>(),
                 if into_source {
-                    if copy {vec!["A_pickup(1)","A_swap(1)","A_pickup(2)","A_extra"]}
+                    if copy {vec!["A_pickup_copy","A_swap_copy","A_pickup_copy_2","A_extra"]}
                     else {vec!["A_pickup","A_swap","A_pickup(1)","A_extra"]}
-                } else if copy {vec!["B_pickup(1)","B_swap","B_pickup(2)","B_extra"]}
+                } else if copy {vec!["B_pickup_copy","B_swap","B_pickup_copy_2","B_extra"]}
                 else {vec!["B_pickup(1)","B_swap","B_pickup","B_extra"]});
             let original=panel.tag.write_to_bytes().unwrap();
             let mut doc=crate::core::document::TagDocument::clean(panel.tag);
