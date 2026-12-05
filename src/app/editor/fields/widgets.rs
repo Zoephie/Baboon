@@ -140,8 +140,20 @@ pub(super) fn findable_wrapped_galley(
 }
 
 /// Return whether the current Foundation cell has a rendered match of `kind`.
+///
+/// The same answer [`findable_highlight_data`] gives for an untruncated cell,
+/// without collecting the match ranges.
 pub(in crate::app) fn findable_text_has_match(ui: &Ui, text: &str, kind: FindTargetKind) -> bool {
-    findable_highlight_data(ui, text, text, kind).is_some()
+    let Some(snapshot) = ui.data(|data| {
+        data.get_temp::<std::sync::Arc<FindRenderSnapshot>>(find_render_snapshot_id())
+    }) else {
+        return false;
+    };
+    let in_matching_cell = ui
+        .data(|data| data.get_temp::<FindRenderCell>(find_render_cell_id()))
+        .is_some_and(|cell| snapshot.matching_cells.contains(&cell.tag_key, &cell.field_path, kind));
+    in_matching_cell
+        && crate::app::search::find::find_text_has_match(text, &snapshot.query, snapshot.match_case, snapshot.whole_word)
 }
 
 /// Build highlighted widget text only when the current cell contains a Find match.
@@ -152,10 +164,10 @@ pub(in crate::app) fn highlighted_widget_text(
     color: Color32,
     kind: FindTargetKind,
 ) -> Option<egui::WidgetText> {
-    findable_text_has_match(ui, text, kind).then(|| {
-        let font_id = ui.style().text_styles[text_style].clone();
-        findable_layout_job(ui, text, font_id, color, kind).into()
-    })
+    // One look-up of the matches, used for the answer and the layout both.
+    let highlight = findable_highlight_data(ui, text, text, kind)?;
+    let font_id = ui.style().text_styles[text_style].clone();
+    Some(findable_layout_job_from(text, Some(highlight), font_id, color).into())
 }
 
 /// The ranges of `text` that match Find, and the one that is the current match.
