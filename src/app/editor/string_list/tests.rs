@@ -304,7 +304,7 @@ fn group_context_menu_selects_members_and_hides_clipboard_actions() {
         row_clipboard::write(&panel.ctx,&data,&TextSyntax::unknown()).unwrap();
         row_clipboard::set_active(&panel.ctx,row_clipboard::ActiveRows {cutting:true,
             source:row_clipboard::RowDocument {kit:KitId(1),key:"strings.multilingual_unicode_string_list".into(),id:1},
-            revision:1,indices:BTreeSet::from([4]),token:data.token.clone(),data});
+            revision:1,indices:BTreeSet::from([4]),data});
         panel.frame(vec![]);
         let frame=panel.frame(vec![]);
         let menu=right_click_at(&mut panel,text_position(&frame,"A"));
@@ -436,7 +436,7 @@ fn undo_and_redo_of_group_moves_clear_selection_without_resetting_view_options()
         doc.tag=TagFile::read_from_bytes(&snapshot).unwrap();
         panel.tag=TagFile::read_from_bytes(&snapshot).unwrap();
         panel.content_revision+=1;
-        clear_selection_after_history(&panel.ctx,original_doc);
+        bump_history_epoch(&panel.ctx,original_doc);
         let frame=panel.frame(vec![]);
         assert!(frame.selected.is_empty(),"history must not select unrelated rows at restored indices");
         let view=panel.ctx.data(|data|data.get_temp::<StringListView>(egui::Id::unique((
@@ -447,7 +447,7 @@ fn undo_and_redo_of_group_moves_clear_selection_without_resetting_view_options()
         assert!(frame.edits.is_empty() && frame.orders.is_empty());
         // A different document's history cannot clear this pane's selection.
         set_selection(&panel,&[0]);
-        clear_selection_after_history(&panel.ctx,original_doc+100);
+        bump_history_epoch(&panel.ctx,original_doc+100);
         assert_eq!(panel.frame(vec![]).selected,BTreeSet::from([0]));
     }
 }
@@ -1645,7 +1645,7 @@ fn copied_and_cut_rows_have_the_requested_dashed_borders_and_escape_restores_ins
         row_clipboard::write(&panel.ctx, &data, &text_syntax(None, Some(GameId::Halo3))).unwrap();
         row_clipboard::set_active(&panel.ctx, row_clipboard::ActiveRows { cutting,
             source: row_clipboard::RowDocument { kit: KitId(1), key: "strings.multilingual_unicode_string_list".to_owned(), id: 1 },
-            revision: 1, indices: BTreeSet::from([0]), token: data.token.clone(), data });
+            revision: 1, indices: BTreeSet::from([0]), data });
         panel.frame(Vec::new());
         let frame = panel.frame(Vec::new());
         assert!(frame.row_borders.contains(&color), "the copied/cut row must paint its dashed border");

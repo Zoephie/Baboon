@@ -7,7 +7,7 @@ use super::*;
 /// hash and a clone each time.
 pub(super) fn id_cell(ui: &mut Ui, list: &StringList, index: usize, editable: bool, interactive: bool, syntax: &TextSyntax, edit: &mut FieldEditContext<'_>) -> egui::Response {
     let current = list.entries[index].id.clone().unwrap_or_default();
-    let key = format!("{}|strings|{index}|id", edit.tag_key);
+    let key = string_cell_key(edit.tag_key, index, StringCell::Id);
     let id = edit.widget_id(("string id", &key));
     apply_text_menu_event(ui, id);
     let tag_key = edit.tag_key.to_owned();
@@ -134,7 +134,7 @@ pub(super) fn text_cell(
     completion: &mut CompletionView,
 ) -> egui::Response {
     let TextTarget { index, language, max_units, list, syntax } = target;
-    let key = format!("{}|strings|{index}|{language}", edit.tag_key);
+    let key = string_cell_key(edit.tag_key, index, StringCell::Text(language));
     let id = edit.widget_id(("string text", &key));
     apply_text_menu_event(ui, id);
     let filter_id = id.with("completion filter");
