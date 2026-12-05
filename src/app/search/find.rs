@@ -820,7 +820,7 @@ impl Baboon {
                 if !same_context || run.context.kit != self.model.active_kit_id() { return None; }
                 let doc = self.model.kits[self.model.active].parsed_tags.get(&run.context.tag_key)?;
                 if doc.id != run.document_id { return None; }
-                let stamp = format!("{:?}", doc.content_stamp());
+                let stamp = doc.content_stamp();
                 if stamp == run.document_stamp { Some((stamp, None)) }
                 else {
                     blam_tags::string_list::read_string_list(&doc.tag).map(|list| {

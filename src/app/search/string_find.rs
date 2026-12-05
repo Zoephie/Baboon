@@ -198,7 +198,7 @@ impl Baboon {
         let Some(doc) = self.model.kits[self.model.active].parsed_tags.get(&context.tag_key) else { return; };
         let Some(list) = strings::read_string_list(&doc.tag) else { return; };
         self.search.find.selection_run = Some(StringSelectionRun {
-            query: find.query(), context, document_stamp: format!("{:?}", doc.content_stamp()),
+            query: find.query(), context, document_stamp: doc.content_stamp(),
             document_id: doc.id, rows: list.entries, changed: false,
         });
         self.refresh_string_find();
@@ -215,16 +215,16 @@ impl Baboon {
         let Some(run) = self.search.find.selection_run.as_ref().filter(|run| run.context.kit == kit && run.context.tag_key == key) else { return; };
         let Some(index) = self.model.kit_index(kit) else { return; };
         let Some(doc) = self.model.kits[index].parsed_tags.get(key) else { return; };
-        if doc.id != run.document_id || format!("{:?}", doc.content_stamp()) == run.document_stamp { return; }
+        if doc.id != run.document_id || doc.content_stamp() == run.document_stamp { return; }
         let Some(list) = strings::read_string_list(&doc.tag) else { return; };
         let mapping = edited_row_mapping(&run.rows, &list.entries, ops);
         let hud_messages = list.storage == strings::Storage::HudMessages;
-        self.rebase_selected_string_find(list.entries, hud_messages, mapping, format!("{:?}", doc.content_stamp()));
+        self.rebase_selected_string_find(list.entries, hud_messages, mapping, doc.content_stamp());
     }
 
     /// `hud_messages` is the list's own storage, which decides its glyph
     /// syntax as it does for Find; the tag key's spelling does not.
-    pub(super) fn rebase_selected_string_find(&mut self, rows: Vec<strings::StringEntry>, hud_messages: bool, mapping: Option<Vec<Option<usize>>>, stamp: String) {
+    pub(super) fn rebase_selected_string_find(&mut self, rows: Vec<strings::StringEntry>, hud_messages: bool, mapping: Option<Vec<Option<usize>>>, stamp: (u64, u64)) {
         let find = &mut self.search.find;
         let Some(run) = &mut find.selection_run else { return; };
         let mapping = mapping.unwrap_or_else(|| surviving_row_mapping(&run.rows, &rows));

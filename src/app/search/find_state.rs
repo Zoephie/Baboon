@@ -437,7 +437,8 @@ pub(in crate::app) struct FindQuery {
 pub(in crate::app) struct StringSelectionRun {
     pub(in crate::app) query: FindQuery,
     pub(in crate::app) context: StringFindContext,
-    pub(in crate::app) document_stamp: String,
+    /// The document's content stamp when the rows were read.
+    pub(in crate::app) document_stamp: (u64, u64),
     pub(in crate::app) document_id: u64,
     pub(in crate::app) rows: Vec<blam_tags::string_list::StringEntry>,
     pub(in crate::app) changed: bool,
