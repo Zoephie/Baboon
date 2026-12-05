@@ -449,17 +449,7 @@ fn plan_references(
     let string_ids = || -> Result<Arc<RuntimeStringIdIndex>, String> {
         Err("the string-id registry was read".to_owned())
     };
-    let mut planner = Planner {
-        memory,
-        index: &index,
-        string_ids: LazyStringIds::new(&string_ids),
-        prior: None,
-        patches: Vec::new(),
-        surveyed_references: Vec::new(),
-        deferred_fills: Vec::new(),
-        reference_targets: Vec::new(),
-        writes_string_ids: false,
-    };
+    let mut planner = Planner::new(memory, &index, &string_ids, None);
     planner.plan(baseline.root(), edited.root(), REFERENCE_ROOT)?;
     Ok(planner.patches)
 }
@@ -623,6 +613,25 @@ fn preflight_conflict_blocks_all_writes() {
     assert_eq!(memory.snapshot(), vec![1, 1, 0, 0, 5, 5, 0, 0, 3, 3]);
 }
 
+/// The planner the patch tests plan into: no tags, and a string-id registry
+/// that is never read (the tests resolve names through their own index).
+fn patch_planner<'a>(
+    memory: &'a MockMemory,
+    index: &'a RuntimeTagIndex,
+    prior: Option<&'a LastPoke>,
+) -> Planner<'a> {
+    static UNREAD: fn() -> Result<Arc<RuntimeStringIdIndex>, String> =
+        || Err("the string-id registry was read".to_owned());
+    Planner::new(memory, index, &UNREAD, prior)
+}
+
+fn empty_index() -> RuntimeTagIndex {
+    RuntimeTagIndex::new(
+        RuntimeIdentity { process_id: 1, creation_time: 2, module_base: 3, tag_table: 4 },
+        Vec::new(),
+    )
+}
+
 #[test]
 fn trusted_previous_poke_can_be_replaced_or_reverted() {
     let prior_patch = PokePatch {
@@ -634,33 +643,16 @@ fn trusted_previous_poke_can_be_replaced_or_reverted() {
     let prior = last_poke_for_test(prior_patch, vec![1]);
 
     let memory = MockMemory::new(vec![2]);
-    let mut replacement = Vec::new();
-    append_patch(
-        &memory,
-        &mut replacement,
-        Some(&prior),
-        0,
-        &[1],
-        &[3],
-        "projectile",
-    )
-    .unwrap();
-    assert_eq!(replacement[0].expected, vec![2]);
-    assert_eq!(replacement[0].edited, vec![3]);
+    let index = empty_index();
+    let mut replacement = patch_planner(&memory, &index, Some(&prior));
+    replacement.patch(0, &[1], &[3], "projectile").unwrap();
+    assert_eq!(replacement.patches[0].expected, vec![2]);
+    assert_eq!(replacement.patches[0].edited, vec![3]);
 
-    let mut revert = Vec::new();
-    append_patch(
-        &memory,
-        &mut revert,
-        Some(&prior),
-        0,
-        &[1],
-        &[1],
-        "projectile",
-    )
-    .unwrap();
-    assert_eq!(revert[0].expected, vec![2]);
-    assert_eq!(revert[0].edited, vec![1]);
+    let mut revert = patch_planner(&memory, &index, Some(&prior));
+    revert.patch(0, &[1], &[1], "projectile").unwrap();
+    assert_eq!(revert.patches[0].expected, vec![2]);
+    assert_eq!(revert.patches[0].edited, vec![1]);
 }
 
 #[test]
@@ -673,15 +665,15 @@ fn string_id_patch_uses_verified_runtime_values() {
         ]),
         registry: None,
     };
-    let mut patches = Vec::new();
-    append_string_id_patch(
-        &memory,
-        &mut patches,
-        None,
-        &string_ids,
-        StringIdChange { address: 0, before: "warthog_d", after: "fork_d", path: "unit/seats[0]/label" },
-    )
-    .unwrap();
+    let index = empty_index();
+    let mut planner = patch_planner(&memory, &index, None);
+    planner
+        .patch_string_id(
+            &string_ids,
+            StringIdChange { address: 0, before: "warthog_d", after: "fork_d", path: "unit/seats[0]/label" },
+        )
+        .unwrap();
+    let patches = planner.patches;
 
     assert_eq!(patches.len(), 1);
     assert_eq!(patches[0].expected, 0x0000_17d2u32.to_le_bytes());
@@ -695,14 +687,13 @@ fn string_id_patch_rejects_unloaded_or_conflicting_values() {
         registry: None,
     };
     let memory = MockMemory::new(0x0000_17d2u32.to_le_bytes().to_vec());
-    let missing = append_string_id_patch(
-        &memory,
-        &mut Vec::new(),
-        None,
-        &string_ids,
-        StringIdChange { address: 0, before: "warthog_d", after: "not_loaded", path: "label" },
-    )
-    .unwrap_err();
+    let index = empty_index();
+    let missing = patch_planner(&memory, &index, None)
+        .patch_string_id(
+            &string_ids,
+            StringIdChange { address: 0, before: "warthog_d", after: "not_loaded", path: "label" },
+        )
+        .unwrap_err();
     assert!(missing.contains("is not registered"), "{missing}");
 
     let string_ids = RuntimeStringIdIndex {
@@ -713,14 +704,12 @@ fn string_id_patch_rejects_unloaded_or_conflicting_values() {
         registry: None,
     };
     let memory = MockMemory::new(0x0000_2222u32.to_le_bytes().to_vec());
-    let conflict = append_string_id_patch(
-        &memory,
-        &mut Vec::new(),
-        None,
-        &string_ids,
-        StringIdChange { address: 0, before: "warthog_d", after: "fork_d", path: "label" },
-    )
-    .unwrap_err();
+    let conflict = patch_planner(&memory, &index, None)
+        .patch_string_id(
+            &string_ids,
+            StringIdChange { address: 0, before: "warthog_d", after: "fork_d", path: "label" },
+        )
+        .unwrap_err();
     assert!(conflict.contains("live value conflicts"), "{conflict}");
 }
 
@@ -783,16 +772,10 @@ fn previous_poke_does_not_allow_an_unrelated_live_value() {
         vec![1],
     );
     let memory = MockMemory::new(vec![4]);
-    let error = append_patch(
-        &memory,
-        &mut Vec::new(),
-        Some(&prior),
-        0,
-        &[1],
-        &[3],
-        "projectile",
-    )
-    .unwrap_err();
+    let index = empty_index();
+    let error = patch_planner(&memory, &index, Some(&prior))
+        .patch(0, &[1], &[3], "projectile")
+        .unwrap_err();
     assert!(error.contains("conflicts with the shipped tag"), "{error}");
 }
 
