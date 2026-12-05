@@ -8,7 +8,7 @@ use std::sync::Arc;
 /// One image of a bitmap, what its texels mean, and its stored mips: none
 /// for a bitmap built without them, `None` where the levels it stores would
 /// not continue the image as decoded, so they are generated.
-pub(in crate::app::model_preview) type Gen3Bitmap = (Arc<Image>, ImageTexels, Option<Arc<Vec<Image>>>);
+pub(in crate::app::model_preview) type Gen3Bitmap = (Arc<Image>, ImageTexels, Option<Arc<[Image]>>);
 
 /// Levels past the top, as the tag stores them. None when `image` was not
 /// decoded at the tag's own size, since these would not continue it.
@@ -159,7 +159,7 @@ fn decode_gen3_bitmap(
                 .chain(mips.iter_mut().flatten())
                 .for_each(red_only);
         }
-        (Arc::new(image), texels, mips.map(Arc::new))
+        (Arc::new(image), texels, mips.map(Arc::from))
     })
 }
 

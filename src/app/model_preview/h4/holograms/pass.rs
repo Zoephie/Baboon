@@ -416,7 +416,7 @@ impl H4Game {
                             gl,
                             &texture.image,
                             texture.texels,
-                            texture.mips.as_deref().map(Vec::as_slice),
+                            texture.mips.as_deref(),
                             texture.sampler,
                         ) {
                             map.insert(texture.uniform.clone(), uploaded);

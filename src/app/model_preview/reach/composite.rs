@@ -41,7 +41,7 @@ impl ReachGame {
                     filter: BitmapFilterMode::Point,
                 };
                 self.noise = noise.map(|(image, texels, mips)| {
-                    let uploaded = upload_image_linear(gl, image, *texels, mips.as_deref().map(Vec::as_slice), Some(sampler));
+                    let uploaded = upload_image_linear(gl, image, *texels, mips.as_deref(), Some(sampler));
                     (std::sync::Arc::clone(image), uploaded)
                 });
             }

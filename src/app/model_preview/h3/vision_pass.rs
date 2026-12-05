@@ -86,7 +86,7 @@ impl H3Game {
                 cx.frame.geometry_id,
                 || {
                     let (image, texels, mips) = vision.mask()?;
-                    upload_image_linear(gl, image, *texels, mips.as_deref().map(Vec::as_slice), None)
+                    upload_image_linear(gl, image, *texels, mips.as_deref(), None)
                 },
                 |old| gl.delete_texture(old),
             );

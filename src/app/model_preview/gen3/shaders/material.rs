@@ -22,7 +22,7 @@ pub(crate) struct Gen3Texture {
     pub(crate) texels: ImageTexels,
     /// The levels past `image`, as the bitmap stores them (none for one
     /// built without mips); `None` to generate them.
-    pub(crate) mips: Option<Arc<Vec<Image>>>,
+    pub(crate) mips: Option<Arc<[Image]>>,
     /// What the tag asks of the sampler; none for the engine's own textures.
     pub(crate) sampler: Option<Sampler>,
     /// The bitmap's other images, in order with `image` standing at its index,
@@ -42,7 +42,7 @@ impl Gen3Texture {
         uniform: impl Into<String>,
         image: Arc<Image>,
         texels: ImageTexels,
-        mips: Option<Arc<Vec<Image>>>,
+        mips: Option<Arc<[Image]>>,
         sampler: Option<Sampler>,
     ) -> Self {
         Self {
