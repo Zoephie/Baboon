@@ -121,12 +121,20 @@ pub(crate) struct AppliedDeferredOps {
     pub(crate) model_variants_changed: bool,
 }
 
-/// Apply one frame's deferred edits to `doc`. Any edit at all opens (or
-/// extends) an undo window first; a frame with none closes it.
+/// Apply one frame's deferred edits to `doc`. Any edit at all takes (or
+/// extends) an undo step first; a frame with none closes the window.
 ///
 /// The undo decision used to list the op kinds by hand, and missed the H2
 /// shader-parameter and function-data ops: the H2 shader grid's main edits
 /// changed the tag with no snapshot to undo to.
+///
+/// The step is held aside while the batch runs and kept only if the batch
+/// marked the tag dirty: a batch whose every op failed before touching the
+/// tag used to push a step that undid nothing and clear the redo history.
+/// That leans on every op path touching `dirty` whenever it changed the tag,
+/// including a failure part-way and a caught panic; each op loop below says
+/// how it does.
+///
 /// Apply one frame's edits to `doc`, resolving typed tag references against `game`.
 ///
 /// The game has to come from the caller because a `TagDocument` does not carry one:
@@ -153,17 +161,31 @@ pub(crate) fn apply_deferred_ops(
     for edit in &ops.pending {
         *edits_per_path.entry(edit.path.clone()).or_default() += 1;
     }
-    let unchanged: Vec<FieldEditOutcome> = ops
-        .pending
-        .extract_if(.., |edit| {
-            edits_per_path.get(&edit.path) == Some(&1) && edit_changes_nothing(&doc.tag, edit, game)
-        })
-        .map(|edit| FieldEditOutcome {
-            path: edit.path,
-            input: edit.input,
-            result: Ok(()),
-        })
-        .collect();
+    // The value each edit left in `ops.pending` was parsed to here, if it
+    // was, so applying it does not parse it again.
+    let mut parsed = Vec::with_capacity(ops.pending.len());
+    let mut unchanged = Vec::new();
+    for edit in std::mem::take(&mut ops.pending) {
+        let current_and_parsed = (edits_per_path.get(&edit.path) == Some(&1))
+            .then(|| parse_against_current(&doc.tag, &edit, game))
+            .flatten();
+        let value = match current_and_parsed {
+            Some((current, value)) => {
+                if same_stored_value(current, &value) {
+                    unchanged.push(FieldEditOutcome {
+                        path: edit.path,
+                        input: edit.input,
+                        result: Ok(()),
+                    });
+                    continue;
+                }
+                Some(value)
+            }
+            None => None,
+        };
+        ops.pending.push(edit);
+        parsed.push(value);
+    }
     if ops.is_empty() && !unchanged.is_empty() {
         return AppliedDeferredOps {
             status: None,
@@ -183,15 +205,21 @@ pub(crate) fn apply_deferred_ops(
         return refused_batch(ops, unchanged, &error);
     }
     if doc.tag.is_halo5() {
-        return apply_halo5_ops(doc, ops, label, unchanged, game);
+        return apply_halo5_ops(doc, ops, parsed, label, unchanged, game);
     }
-    let undoable = doc.journal.begin_edit(&doc.tag, label);
+    let revision = doc.dirty.revision();
+    let undoable = doc.journal.begin_pending_edit(&doc.tag, label);
     if ops.change_layout() {
         doc.note_layout_change();
     }
-    let mut applied = apply_ops_to(&mut doc.tag, &mut doc.dirty, ops, game);
-    if !undoable {
-        note_not_undoable(&mut applied);
+    let mut applied = apply_ops_to(&mut doc.tag, &mut doc.dirty, ops, parsed, game);
+    if doc.dirty.revision() == revision {
+        doc.journal.discard_pending_edit();
+    } else {
+        doc.journal.commit_pending_edit();
+        if !undoable {
+            note_not_undoable(&mut applied);
+        }
     }
     applied.outcomes.extend(unchanged);
     applied
@@ -214,6 +242,7 @@ fn note_not_undoable(applied: &mut AppliedDeferredOps) {
 fn apply_halo5_ops(
     doc: &mut TagDocument,
     ops: DeferredOps,
+    parsed: Vec<Option<TagFieldData>>,
     label: &str,
     unchanged: Vec<FieldEditOutcome>,
     game: Option<crate::core::game::GameId>,
@@ -230,7 +259,7 @@ fn apply_halo5_ops(
         Err(error) => return refused_batch(ops, unchanged, &error.to_string()),
     };
     let mut trial_dirty = Dirty::default();
-    let mut applied = apply_ops_to(&mut trial, &mut trial_dirty, ops, game);
+    let mut applied = apply_ops_to(&mut trial, &mut trial_dirty, ops, parsed, game);
     if let Err(error) = trial.write_to_bytes() {
         let reason = error.to_string();
         for outcome in &mut applied.outcomes {
@@ -287,10 +316,13 @@ fn block_edit_targets(ops: &DeferredOps) -> Result<Option<Arc<IndexTargets>>, St
     }
 }
 
+/// Apply `ops` to `tag`. `parsed` runs beside `ops.pending`: the value each
+/// field edit was already parsed to, if it was.
 fn apply_ops_to(
     tag: &mut TagFile,
     dirty: &mut Dirty,
     ops: DeferredOps,
+    parsed: Vec<Option<TagFieldData>>,
     game: Option<crate::core::game::GameId>,
 ) -> AppliedDeferredOps {
     let targets = match block_edit_targets(&ops) {
@@ -308,7 +340,7 @@ fn apply_ops_to(
         function_data_ops,
         string_list_ops,
     } = ops;
-    let applied = apply_pending_edits(tag, pending, dirty, game);
+    let applied = apply_parsed_pending_edits(tag, pending, parsed, dirty, game);
     let mut status = applied.status;
     let mut keep = |next: Option<String>| {
         if next.is_some() {
@@ -340,34 +372,57 @@ fn apply_ops_to(
     }
 }
 
-/// Whether `edit` would set its field to the value the field already holds,
-/// by [`same_stored_value`].
-fn edit_changes_nothing(
+/// The value `edit`'s field holds and the value the edit parses to, for
+/// telling whether it changes anything ([`same_stored_value`]). `None` when
+/// the path does not resolve, the field holds no value, or the input does not
+/// parse; the edit then applies (and fails) as usual.
+fn parse_against_current(
     tag: &TagFile,
     edit: &PendingFieldEdit,
     game: Option<crate::core::game::GameId>,
-) -> bool {
+) -> Option<(TagFieldData, TagFieldData)> {
     let root = tag.root();
-    let Some(field) = root.field_path(&edit.path) else {
-        return false;
-    };
-    let (Some(current), Ok(parsed)) =
-        (field.value(), parse_gui_field_value_in_game(&field, &edit.input, game))
-    else {
-        return false;
-    };
-    same_stored_value(current, parsed)
+    let field = root.field_path(&edit.path)?;
+    let current = field.value()?;
+    let parsed = parse_gui_field_value_in_game(&field, &edit.input, game).ok()?;
+    Some((current, parsed))
 }
 
 /// Whether two values of a field store the same thing. The option names an
-/// enum or flags value read from the tag carries are left out, as a parsed
-/// value has none. `==` settles every unequal pair, but it takes `0.0` and
-/// `-0.0` as equal, and an edit that only flips a zero's sign still changes
-/// the tag: the `Debug` forms, which print floats exactly, confirm an equal
-/// pair.
-fn same_stored_value(current: blam_tags::TagFieldData, parsed: blam_tags::TagFieldData) -> bool {
-    let (current, parsed) = (without_option_names(current), without_option_names(parsed));
-    current == parsed && format!("{current:?}") == format!("{parsed:?}")
+/// enum or flags value read from the tag carries are left out of `current`;
+/// a parsed value has none. `==` settles every unequal pair, but it takes
+/// `0.0` and `-0.0` as equal, and an edit that only flips a zero's sign still
+/// changes the tag, so the floats an equal pair holds are compared by their
+/// bits as well.
+fn same_stored_value(current: TagFieldData, parsed: &TagFieldData) -> bool {
+    let current = without_option_names(current);
+    current == *parsed && float_bits(&current) == float_bits(parsed)
+}
+
+/// The bits of every float `value` holds, in order, zero-padded; all zeros
+/// for a value with none. Only for telling apart values `==` calls equal,
+/// which differ at most in a zero's sign.
+fn float_bits(value: &TagFieldData) -> [u32; 4] {
+    use blam_tags::TagFieldData as D;
+    let floats = match value {
+        D::Angle(v) | D::Real(v) | D::RealSlider(v) | D::RealFraction(v) => [*v, 0.0, 0.0, 0.0],
+        D::RealPoint2d(p) => [p.x, p.y, 0.0, 0.0],
+        D::RealPoint3d(p) => [p.x, p.y, p.z, 0.0],
+        D::RealVector2d(v) => [v.i, v.j, 0.0, 0.0],
+        D::RealVector3d(v) => [v.i, v.j, v.k, 0.0],
+        D::RealQuaternion(q) => [q.i, q.j, q.k, q.w],
+        D::RealEulerAngles2d(e) => [e.yaw, e.pitch, 0.0, 0.0],
+        D::RealEulerAngles3d(e) => [e.yaw, e.pitch, e.roll, 0.0],
+        D::RealPlane2d(p) => [p.i, p.j, p.d, 0.0],
+        D::RealPlane3d(p) => [p.i, p.j, p.k, p.d],
+        D::RealRgbColor(c) => [c.red, c.green, c.blue, 0.0],
+        D::RealArgbColor(c) => [c.alpha, c.red, c.green, c.blue],
+        D::RealHsvColor(c) => [c.hue, c.saturation, c.value, 0.0],
+        D::RealAhsvColor(c) => [c.alpha, c.hue, c.saturation, c.value],
+        D::AngleBounds(b) | D::RealBounds(b) | D::FractionBounds(b) => [b.lower, b.upper, 0.0, 0.0],
+        _ => [0.0; 4],
+    };
+    floats.map(f32::to_bits)
 }
 
 /// `value` with the option names an enum or flags value resolves to dropped,
@@ -386,29 +441,69 @@ fn without_option_names(value: blam_tags::TagFieldData) -> blam_tags::TagFieldDa
 }
 
 /// Apply a frame's string list edits as one rebuild of the tag's strings.
+///
+/// The rebuild can fail after it has started writing (a reference that will
+/// not take its value, the substitution pairs after the strings), so a
+/// failure marks the tag dirty when the strings no longer read back as they
+/// did.
 fn apply_string_list_ops(tag: &mut TagFile, ops: &[StringListOp], dirty: &mut Dirty) -> Option<String> {
     let game = ops.first()?.game;
     let edits: Vec<_> = ops.iter().map(|op| op.edit.clone()).collect();
+    let before = blam_tags::string_list::try_read_string_list(tag);
     match catch_edit_unwind(|| apply_string_list_edits(tag, game, &edits)) {
         Ok(summary) => {
             dirty.touch();
             Some(summary)
         }
-        Err(error) => Some(format!("String list edit failed: {error}")),
+        Err(error) => {
+            if blam_tags::string_list::try_read_string_list(tag) != before {
+                dirty.touch();
+            }
+            Some(format!("String list edit failed: {error}"))
+        }
     }
 }
 
+/// Apply `edits` in order, parsing each. Production goes through
+/// [`apply_deferred_ops`]; this is the field-edit path on its own, for tests.
+#[cfg(test)]
 pub(crate) fn apply_pending_edits(
     tag: &mut TagFile,
     edits: Vec<PendingFieldEdit>,
     dirty: &mut Dirty,
     game: Option<crate::core::game::GameId>,
 ) -> AppliedFieldEdits {
+    let parsed = std::iter::repeat_with(|| None).take(edits.len()).collect();
+    apply_parsed_pending_edits(tag, edits, parsed, dirty, game)
+}
+
+/// [`apply_pending_edits`], where `parsed[i]`, when set, is the value
+/// `edits[i]` was already parsed to against this tag, set without parsing
+/// the input again. The values come from the tag as it stood before the
+/// batch, for paths no other edit in it names, so the edits before can only
+/// have changed other fields' values.
+fn apply_parsed_pending_edits(
+    tag: &mut TagFile,
+    edits: Vec<PendingFieldEdit>,
+    parsed: Vec<Option<TagFieldData>>,
+    dirty: &mut Dirty,
+    game: Option<crate::core::game::GameId>,
+) -> AppliedFieldEdits {
     let mut status = None;
     let mut outcomes = Vec::with_capacity(edits.len());
+    let mut parsed = parsed.into_iter();
     for edit in edits {
-        let result =
-            catch_edit_unwind(|| apply_field_edit_in_game(tag, &edit.path, &edit.input, game));
+        let value = parsed.next().flatten();
+        // A setter refuses before it writes; a panic part-way may have
+        // changed the tag, so it counts as a change.
+        let result = caught_edit_panic(|| match value {
+            Some(value) => set_field_value(tag, &edit.path, value),
+            None => apply_field_edit_in_game(tag, &edit.path, &edit.input, game),
+        })
+        .unwrap_or_else(|panic| {
+            dirty.touch();
+            Err(panic)
+        });
         match &result {
             Ok(()) => {
                 dirty.touch();
@@ -598,18 +693,55 @@ pub(crate) fn apply_h2_shader_param_ops(
 ) -> Option<String> {
     let mut status = None;
     for op in ops {
-        let result = catch_edit_unwind(|| apply_one_h2_shader_param_op(tag, &op, game));
+        let started = h2_shader_param_op_failure_may_change(tag, &op);
+        // A panic part-way may have changed the tag, so it counts as started.
+        let (result, started) = caught_edit_panic(|| apply_one_h2_shader_param_op(tag, &op, game))
+            .map_or_else(|panic| (Err(panic), true), |result| (result, started));
         match result {
             Ok(msg) => {
                 dirty.touch();
                 status = Some(msg);
             }
             Err(error) => {
+                if started {
+                    dirty.touch();
+                }
                 status = Some(format!("H2 shader edit failed: {error}"));
             }
         }
     }
     status
+}
+
+/// Whether `op` failing could leave `tag` changed. An element the op creates
+/// is deleted again when it fails, taking whatever was written into it; what
+/// it writes into elements that were already there stays. That is a function
+/// byte block replaced in place, which starts writing once the bytes parse
+/// (as [`apply_function_data_ops`] judges it).
+fn h2_shader_param_op_failure_may_change(tag: &TagFile, op: &H2ShaderParamOp) -> bool {
+    match op {
+        H2ShaderParamOp::EditFunctionData { data, .. } => H2Function::parse(data).is_ok(),
+        H2ShaderParamOp::EnsureAnimationProperty {
+            parameters_block_path,
+            parameter_name,
+            animation_type_index,
+            initial_function_data,
+            ..
+        } => {
+            H2Function::parse(initial_function_data).is_ok()
+                && h2_shader_parameter_index(tag, parameters_block_path, parameter_name).is_some_and(
+                    |parameter| {
+                        h2_animation_property_index(
+                            tag,
+                            &format!("{parameters_block_path}[{parameter}]/animation properties"),
+                            *animation_type_index,
+                        )
+                        .is_some()
+                    },
+                )
+        }
+        H2ShaderParamOp::EditTemplateBackedValue { .. } => false,
+    }
 }
 
 /// Apply one Halo 2 shader-parameter op, resolving a typed tag reference against
@@ -983,9 +1115,14 @@ fn block_element_remap(tag: &TagFile, op: &BlockOp) -> Result<Option<BlockElemen
         return Ok(None);
     };
     let len = block.len();
-    // Validate clipboard commands before deleting/replacing anything. Preserve
-    // the ability to repair existing over-limit blocks without growing them.
+    // Validate every op that grows the block before deleting/replacing
+    // anything, so the limit holds here and not only where a caller gated
+    // it. Preserve the ability to repair existing over-limit blocks without
+    // growing them.
     let next_len = match &op.kind {
+        BlockOpKind::Add | BlockOpKind::Insert(_) | BlockOpKind::Duplicate(_) => {
+            Some(len.saturating_add(1))
+        }
         BlockOpKind::Paste { elements, .. } | BlockOpKind::Duplicates { elements, .. } => {
             Some(len.saturating_add(elements.len()))
         }
@@ -1124,6 +1261,15 @@ pub(crate) fn apply_field_edit_in_game(
         return Err("field data is absent in this tag version".to_owned());
     }
     let value = parse_gui_field_value_in_game(&field_ref, input, game)?;
+    field.set(value).map_err(|error| format!("{error:?}"))
+}
+
+/// Set the field at `path` to `value`, already parsed for it.
+fn set_field_value(tag: &mut TagFile, path: &str, value: TagFieldData) -> Result<(), String> {
+    let mut root = tag.root_mut();
+    let mut field = root
+        .field_path_mut(path)
+        .ok_or_else(|| "field path no longer resolves".to_owned())?;
     field.set(value).map_err(|error| format!("{error:?}"))
 }
 
@@ -1568,6 +1714,25 @@ mod tests {
         assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().len(), 1);
     }
 
+    /// The shared entry point holds a block's limit for the ops that grow it
+    /// by one as well as for clipboard ops: a full block refuses Add, Insert
+    /// and Duplicate and is left as it was, whatever its caller gated.
+    #[test]
+    fn a_full_block_refuses_add_insert_and_duplicate() {
+        let mut tag = TagFile::new(crate::core::test_kits::definitions().join("halo2_mcc/new_hud_definition.json")).unwrap();
+        let add = |tag: &mut TagFile, path: &str| apply_one_block_op(tag,
+            &BlockOp { path: path.to_owned(), kind: BlockOpKind::Add });
+        add(&mut tag, "bitmap widgets").unwrap();
+        let path = "bitmap widgets[0]/effect";
+        add(&mut tag, path).unwrap();
+        assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().definition().max_count(), 1);
+        for kind in [BlockOpKind::Add, BlockOpKind::Insert(0), BlockOpKind::Duplicate(0)] {
+            let result = apply_one_block_op(&mut tag, &BlockOp { path: path.to_owned(), kind });
+            assert!(result.as_ref().is_err_and(|error| error.contains("maximum of 1")), "{result:?}");
+            assert_eq!(tag.root().field_path(path).unwrap().as_block().unwrap().len(), 1);
+        }
+    }
+
     #[test]
     fn entry_replacement_preserves_links_and_whole_block_replacement_clears_them() {
         for whole_block in [false, true] {
@@ -1685,19 +1850,37 @@ mod tests {
 
     /// Bits past the block's end stand for no element: they stay put, and a
     /// bit pushed past the field's width is dropped rather than wrapped.
+    ///
+    /// `basic block` holds at most 4, and an op refuses to grow it past
+    /// that, so the oversized block is built and the insert made through the
+    /// engine, then remapped as an Insert op remaps.
     #[test]
     fn block_flags_past_the_block_or_the_width() {
         let mut tag = test_tag();
-        add_basic_elements(&mut tag, 8);
+        let grow = |tag: &mut TagFile, insert_at: Option<usize>| {
+            let mut root = tag.root_mut();
+            let mut field = root.field_path_mut("basic block").unwrap();
+            let mut block = field.as_block_mut().unwrap();
+            match insert_at {
+                Some(at) => block.insert_element(at).unwrap(),
+                None => _ = block.add_element(),
+            }
+        };
+        for _ in 0..8 {
+            grow(&mut tag, None);
+        }
         // Element 7 set, plus (where the field is wide enough) bit 9, which no
         // element has.
         apply_field_edit(&mut tag, "byte block flags", &(1 << 7).to_string()).unwrap();
         for name in ["word block flags", "dword block flags"] {
             apply_field_edit(&mut tag, name, &((1 << 7) | (1 << 9)).to_string()).unwrap();
         }
-        apply_one_block_op(
+        grow(&mut tag, Some(0));
+        remap_block_index_references(
             &mut tag,
-            &BlockOp { path: "basic block".to_owned(), kind: BlockOpKind::Insert(0) },
+            "basic block",
+            &BlockElementRemap::inserted(8, 0, 1).excluding_new_elements(0..1),
+            &Default::default(),
         )
         .unwrap();
         let [byte, word, dword] = test_flags(&tag);
@@ -1873,7 +2056,7 @@ mod tests {
             ..Default::default()
         };
         let mut dirty = Dirty::default();
-        apply_ops_to(&mut tag, &mut dirty, ops, Some(GameId::Halo3));
+        apply_ops_to(&mut tag, &mut dirty, ops, Vec::new(), Some(GameId::Halo3));
 
         assert_eq!(parameter_count(&tag), 1, "the delete still applied");
         let root = tag.root();
@@ -2033,20 +2216,25 @@ mod tests {
         use blam_tags::TagFieldData as D;
         let named = D::ShortEnum { value: 2, name: Some("two".to_owned()) };
         let parsed = D::ShortEnum { value: 2, name: None };
-        assert!(same_stored_value(named, parsed));
+        assert!(same_stored_value(named, &parsed));
         let named = D::WordFlags { value: 5, names: vec![(0, "a".to_owned()), (2, "c".to_owned())] };
         let parsed = D::WordFlags { value: 5, names: Vec::new() };
-        assert!(same_stored_value(named, parsed));
+        assert!(same_stored_value(named, &parsed));
         let other = D::WordFlags { value: 4, names: Vec::new() };
-        assert!(!same_stored_value(D::WordFlags { value: 5, names: Vec::new() }, other));
+        assert!(!same_stored_value(D::WordFlags { value: 5, names: Vec::new() }, &other));
     }
 
     #[test]
     fn a_zero_whose_sign_flips_is_a_change() {
         use blam_tags::TagFieldData as D;
-        assert!(same_stored_value(D::Real(0.0), D::Real(0.0)));
-        assert!(!same_stored_value(D::Real(0.0), D::Real(-0.0)));
-        assert!(!same_stored_value(D::Real(1.0), D::Real(2.0)));
+        assert!(same_stored_value(D::Real(0.0), &D::Real(0.0)));
+        assert!(!same_stored_value(D::Real(0.0), &D::Real(-0.0)));
+        assert!(!same_stored_value(D::Real(1.0), &D::Real(2.0)));
+        let point = |z: f32| D::RealPoint3d(blam_tags::math::RealPoint3d { x: 1.0, y: 2.0, z });
+        assert!(same_stored_value(point(0.0), &point(0.0)));
+        assert!(!same_stored_value(point(0.0), &point(-0.0)), "a composite's zero counts too");
+        let bounds = |lower: f32| D::RealBounds(blam_tags::math::Bounds { lower, upper: 1.0 });
+        assert!(!same_stored_value(bounds(-0.0), &bounds(0.0)));
     }
 
     #[test]
@@ -2070,59 +2258,76 @@ mod tests {
         assert_eq!(after, before, "the second edit puts the value back");
     }
 
-    /// Every kind of deferred op must open an undo window, not just the ones
-    /// someone remembered to list. The H2 shader grid's value edits and the
-    /// function editor's byte-block writes go through the two kinds the old
-    /// hand-written condition left out, so they changed the tag with nothing
-    /// to undo to. Whether the op then applies is beside the point here: the
-    /// snapshot is taken before it runs.
+    /// A batch takes an undo step when it changes the tag, whatever kinds of
+    /// op it holds: the step is kept because the batch marked the tag dirty,
+    /// not because someone listed the op's kind (the H2 shader grid's and the
+    /// function editor's kinds were once left off such a list). A batch whose
+    /// every op fails before touching the tag takes none and leaves the redo
+    /// history alone; it used to push a step that undid nothing.
     #[test]
-    fn every_deferred_op_kind_opens_an_undo_window() {
-        let mut h2_param = document();
-        apply_deferred_ops(
-            &mut h2_param,
-            DeferredOps {
+    fn a_batch_takes_an_undo_step_only_when_it_changes_the_tag() {
+        // A document with a redo step to lose.
+        let with_redo = || {
+            let mut doc = document();
+            doc.journal.begin_edit(&doc.tag, "earlier");
+            doc.journal.end_edit_window();
+            let (bytes, _) = doc.journal.undo(&doc.tag).unwrap();
+            doc.tag = TagFile::read_from_bytes(&bytes).unwrap();
+            assert!(doc.journal.can_redo());
+            doc
+        };
+        let failing = [
+            ("H2 shader parameter op", DeferredOps {
                 h2_shader_param_ops: vec![H2ShaderParamOp::EditFunctionData {
                     block_path: "missing".to_owned(),
                     data: Vec::new(),
                 }],
                 ..DeferredOps::default()
-            },
-            "Edit", None);
-        assert!(h2_param.journal.can_undo(), "H2 shader parameter op");
-
-        let mut function_data = document();
-        let applied = apply_deferred_ops(
-            &mut function_data,
-            DeferredOps {
+            }),
+            ("function data op", DeferredOps {
                 function_data_ops: vec![FunctionDataOp {
                     block_path: "missing".to_owned(),
                     data: Vec::new(),
                 }],
                 ..DeferredOps::default()
-            },
-            "Edit", None);
-        assert!(function_data.journal.can_undo(), "function data op");
-        assert!(
-            applied
-                .status
-                .is_some_and(|status| status.starts_with("Function edit failed for missing")),
-            "the function data op never ran"
-        );
-
-        let mut string_list = document();
-        let applied = apply_deferred_ops(
-            &mut string_list,
-            DeferredOps {
+            }),
+            ("string list edit", DeferredOps {
                 string_list_ops: vec![StringListOp { game: None, edit: StringListEdit::Remove { indices: vec![0] } }],
+                ..DeferredOps::default()
+            }),
+            ("field edit", DeferredOps {
+                pending: vec![PendingFieldEdit { path: "missing".to_owned(), input: "1".to_owned() }],
+                ..DeferredOps::default()
+            }),
+        ];
+        for (kind, ops) in failing {
+            let mut doc = with_redo();
+            let applied = apply_deferred_ops(&mut doc, ops, "Edit", None);
+            assert!(applied.status.is_some(), "{kind}: the op ran and failed");
+            assert!(!doc.journal.can_undo(), "{kind}: no step for a batch that changed nothing");
+            assert!(doc.journal.can_redo(), "{kind}: the redo history survives");
+            assert!(!doc.journal.is_coalescing(), "{kind}: the next edit starts a step of its own");
+            assert!(!doc.dirty.is_set(), "{kind}");
+        }
+
+        let mut changed = with_redo();
+        let path = {
+            let root = changed.tag.root();
+            let field = root.fields().find(|f| f.type_name() == "long integer").expect("a long integer at the root");
+            blam_tags::TagFieldPath::default().with_field(&field).to_string()
+        };
+        apply_deferred_ops(
+            &mut changed,
+            DeferredOps {
+                pending: vec![
+                    PendingFieldEdit { path: "missing".to_owned(), input: "1".to_owned() },
+                    PendingFieldEdit { path, input: "7".to_owned() },
+                ],
                 ..DeferredOps::default()
             },
             "Edit", None);
-        assert!(string_list.journal.can_undo(), "string list edit");
-        assert!(
-            applied.status.is_some_and(|status| status.starts_with("String list edit failed")),
-            "a render model is no string list"
-        );
+        assert!(changed.journal.can_undo(), "a batch with one landed edit takes its step");
+        assert!(!changed.journal.can_redo(), "and drops the redo branch");
 
         let mut untouched = document();
         apply_deferred_ops(&mut untouched, DeferredOps::default(), "Edit", None);

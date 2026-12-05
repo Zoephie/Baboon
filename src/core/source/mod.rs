@@ -461,7 +461,7 @@ impl TagSource {
             .archive
             .read(rel_path)
             .map_err(|e| anyhow!("failed to read {rel_path} from container: {e}"))?;
-        TagFile::read_from_bytes(&bytes).map_err(|e| anyhow!("failed to parse {rel_path}: {e}"))
+        parse_container_tag(&bytes, rel_path)
     }
 }
 
@@ -775,7 +775,8 @@ impl LoadedSourceData {
     }
 
     /// Add `entry`, or replace the entry that has its key, and keep both lists,
-    /// both trees and the on-disk entry index in step with it.
+    /// both trees and the on-disk entry index in step with it (the index row
+    /// is written on the index row writer's thread, see [`IndexRowWrite`]).
     ///
     /// This is the one way to put a single tag into a loaded source. There
     /// used to be about eight hand-written versions, and they disagreed: some
@@ -838,7 +839,11 @@ impl LoadedSourceData {
                 self.all_entries.retain(|existing| existing.key != key);
                 insert_entry_sorted(&mut self.all_entries, entry.clone());
                 if let Some(game) = self.game.map(GameId::as_str) {
-                    let _ = upsert_entry_index_row(game, root, &entry);
+                    write_index_row_soon(IndexRowWrite::Upsert {
+                        game: game.to_owned(),
+                        root: root.to_path_buf(),
+                        entry,
+                    });
                 }
             }
             return;
@@ -852,7 +857,8 @@ impl LoadedSourceData {
     }
 
     /// Remove the entry with `key` from both lists, both trees and the on-disk
-    /// entry index. Whether there was one.
+    /// entry index (written on the index row writer's thread, see
+    /// [`IndexRowWrite`]). Whether there was one.
     pub fn remove_entry(&mut self, key: &str, pending_folders: &[String]) -> bool {
         let before = self.entries.len() + self.all_entries.len();
         let loose = self.source.is_loose_folder();
@@ -866,7 +872,11 @@ impl LoadedSourceData {
         if let (TagSource::LooseFolder { root, .. }, Some(game)) =
             (&self.source, self.game.map(GameId::as_str))
         {
-            let _ = delete_entry_index_row(game, root, key);
+            write_index_row_soon(IndexRowWrite::Delete {
+                game: game.to_owned(),
+                root: root.clone(),
+                key: key.to_owned(),
+            });
         }
         if loose {
             // Deleting a file leaves its directories intact. Rebuilding the

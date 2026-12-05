@@ -1209,7 +1209,7 @@ fn run_container_duplicate(
         },
     };
     let record = CreatedTagRecord {
-        utoc_path: target.utoc_path.display().to_string(),
+        utoc_path: target.utoc_path.clone(),
         chunk_label,
         package_id: package_id_for(&input.paths.package),
         package_path: input.paths.package.clone(),
@@ -1264,7 +1264,7 @@ mod tests {
         let mut app = crate::app::loose_fixture::app();
         app.tag_ops.created_tags = CreatedTagLedger::default();
         let record = CreatedTagRecord {
-            utoc_path: UTOC.to_owned(),
+            utoc_path: PathBuf::from(UTOC),
             chunk_label: "pakchunk240-Windows".to_owned(),
             package_path: "/Game/Tags/objects/copy-biped".to_owned(),
             package_id: 7,

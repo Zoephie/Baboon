@@ -947,6 +947,18 @@ impl MountedContainer {
             .read(rel_path)
             .map_err(|e| anyhow!("failed to read {rel_path} from {}: {e}", self.chunk_label))
     }
+
+    /// The tag at `rel_path` in this pack: [`Self::read_bytes`], parsed, a
+    /// parse error naming the tag as `label`.
+    pub fn read_tag(&self, rel_path: &str, label: &str) -> Result<TagFile> {
+        parse_container_tag(&self.read_bytes(rel_path)?, label)
+    }
+}
+
+/// Parse a container tag's payload, a byte-complete self-describing tag (no
+/// external layout needed), its error naming the tag as `label`.
+pub(crate) fn parse_container_tag(bytes: &[u8], label: &str) -> Result<TagFile> {
+    TagFile::read_from_bytes(bytes).map_err(|e| anyhow!("failed to parse {label}: {e}"))
 }
 
 /// Read a container tag as the **game's own packs** have it, ignoring any mod
@@ -960,9 +972,7 @@ pub fn read_shipped_entry(source: &TagSource, entry: &TagEntry) -> Result<Option
     let Some(bytes) = read_shipped_entry_bytes(source, entry)? else {
         return Ok(None);
     };
-    TagFile::read_from_bytes(&bytes)
-        .map(Some)
-        .map_err(|e| anyhow!("failed to parse {}: {e}", entry.display_path))
+    parse_container_tag(&bytes, &entry.display_path).map(Some)
 }
 
 /// The mounted containers an export to `out_utoc` would overwrite.
@@ -1051,14 +1061,10 @@ pub fn read_entry(source: &TagSource, entry: &TagEntry) -> Result<TagFile> {
             },
             TagSource::IoStoreContainerSet { containers, .. },
         ) => {
-            let mounted = containers
+            containers
                 .get(*container)
-                .context("container index out of range")?;
-            // The `.ubulk` payload is a byte-complete self-describing Reach MCC
-            // tag — no external layout needed.
-            let bytes = mounted.read_bytes(rel_path)?;
-            TagFile::read_from_bytes(&bytes)
-                .map_err(|e| anyhow!("failed to parse {}: {e}", entry.display_path))
+                .context("container index out of range")?
+                .read_tag(rel_path, &entry.display_path)
         }
         (TagEntryLocation::Container { .. }, _) => {
             anyhow::bail!("container entry selected outside a container source")
