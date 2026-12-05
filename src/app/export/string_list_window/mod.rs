@@ -8,8 +8,7 @@ use crate::core::document::apply::DeferredOps;
 use crate::app::search::{StringFindContext, string_find_context_id};
 use super::string_transfer::*;
 
-#[path = "string_transfer_ui.rs"]
-mod ui;
+mod transfer_ui;
 
 pub(in crate::app) struct StringToolReload {
     run_id: u64,

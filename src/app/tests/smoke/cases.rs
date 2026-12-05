@@ -1570,7 +1570,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "string_extract",
             &["dialog:StringTransferWindow"],
-            &["export/string_transfer_ui.rs"],
+            &["export/string_list_window/transfer_ui.rs"],
             string_kit,
             |h| h.app.open_string_transfer(&fixture::entry_key(STRING_TAG), false, &h.ctx),
             &["Extract Strings Settings", "Method:", "Destination:"],
@@ -1578,7 +1578,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "string_import",
             &["dialog:StringTransferWindow"],
-            &["export/string_transfer_ui.rs"],
+            &["export/string_list_window/transfer_ui.rs"],
             string_kit,
             |h| h.app.open_string_transfer(&fixture::entry_key(STRING_TAG), true, &h.ctx),
             &["Import Strings Settings", "Method:", "Destination:"],
