@@ -1976,22 +1976,14 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            game: GameId::from_id(game),
+            complete_scan: false,
+            chosen_kit_layout: chosen,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: tags.to_path_buf(),
                 game: GameId::from_id(game),
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: GameId::from_id(game),
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: chosen,
+            }, Vec::new())
         });
         app.apply_loaded_source_identity(GameId::from_id(game));
         app
@@ -2161,22 +2153,12 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.clone(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         });
         let before = app.model.kits[0].generation;
         let stamp = app.model.kit_stamp();
@@ -2204,11 +2186,8 @@ mod tests {
     fn background_source_completion_preserves_the_focused_workspace_and_home() {
         let source = || LoadedSourceData {
             label: "Loading kit".to_owned(),
-            source: TagSource::SingleFile { path: PathBuf::from("second.model") },
-            names: TagNameIndex::default(), game: None,
-            entries: Vec::new().into(), tree: TagTree::default(), group_tree: TagTree::default(),
-            all_entries: Vec::new().into(), reverse_dependencies: None, initial_tag: None,
-            key_hints: Default::default(), complete_scan: false, chosen_kit_layout: None,
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::SingleFile { path: PathBuf::from("second.model") }, Vec::new())
         };
         for success in [false, true] {
             for home in [false, true] {
@@ -2253,20 +2232,10 @@ mod tests {
             second,
             Ok(LoadedSourceData {
                 label: "second".to_owned(),
-                source: TagSource::SingleFile {
-                    path: PathBuf::from("second.model"),
-                },
-                names: TagNameIndex::default(),
-                game: None,
-                entries: Vec::new().into(),
-                tree: TagTree::default(),
-                group_tree: TagTree::default(),
-                all_entries: Vec::new().into(),
-                reverse_dependencies: None,
-                initial_tag: None,
-                key_hints: Default::default(),
                 complete_scan: false,
-                chosen_kit_layout: None,
+                ..LoadedSourceData::for_test(TagSource::SingleFile {
+                    path: PathBuf::from("second.model"),
+                }, Vec::new())
             }),
             None,
             &egui::Context::default(),
@@ -2285,22 +2254,12 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.clone(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         });
         let stamp = app.model.kit_stamp();
 
@@ -2330,22 +2289,12 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let loose = |root: &Path| LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.to_path_buf(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            tree: TagTree::default(),
-            group_tree: TagTree::default(),
-            all_entries: Vec::new().into(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         };
         let mut app = Baboon::for_test();
         app.install_loaded_source(loose(&root));
@@ -2432,22 +2381,13 @@ mod tests {
         let mut app = Baboon::for_test();
         app.install_loaded_source(LoadedSourceData {
             label: "test".to_owned(),
-            source: TagSource::LooseFolder {
+            tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
+            complete_scan: false,
+            ..LoadedSourceData::for_test(TagSource::LooseFolder {
                 root: root.clone(),
                 game: None,
                 definitions_root: PathBuf::new(),
-            },
-            names: TagNameIndex::default(),
-            game: None,
-            entries: Vec::new().into(),
-            all_entries: Vec::new().into(),
-            tree: crate::core::source::build_folder_directory_tree(&root).unwrap(),
-            group_tree: TagTree::default(),
-            reverse_dependencies: None,
-            initial_tag: None,
-            key_hints: Default::default(),
-            complete_scan: false,
-            chosen_kit_layout: None,
+            }, Vec::new())
         });
         (app, cleanup, tag)
     }
