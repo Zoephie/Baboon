@@ -99,9 +99,11 @@ impl ReachGame {
                     )
                 })?;
             if self.shadow_program.is_none() {
-                self.shadow_program = screen_program(gl, APPLY_FRAGMENT);
+                self.shadow_program = screen_program(gl, APPLY_FRAGMENT)
+                    .map(crate::app::model_preview::gl::program::Linked::new);
             }
-            let program = self.shadow_program?;
+            let linked = self.shadow_program.as_ref()?;
+            let program = linked.program;
             let bias = [caster.slope_bias, caster.depth_bias];
             let view_projection = camera.view_projection;
             state.generate_shadow_depth(
@@ -132,7 +134,7 @@ impl ReachGame {
                 &view_projection,
                 &screen_to_world,
             );
-            let at = |name: &str| gl.get_uniform_location(program, name);
+            let at = |name: &str| linked.location(gl, name);
             let texel = 1.0 / camera.pixels as f32;
             gl.uniform_2_f32(at("texel_offset").as_ref(), -texel, texel);
             gl.uniform_3_f32_slice(at("hull_center").as_ref(), &camera.center);

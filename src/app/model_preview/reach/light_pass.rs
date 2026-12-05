@@ -133,14 +133,14 @@ impl ReachGame {
     ) {
         let (gl, frame, core) = (cx.gl, cx.frame, &mut *cx.core);
         let state = &mut *cx.state;
-        let screen: Vec<&ReachLitLight> = lit
-            .iter()
-            .filter(|light| light.method == ReachLightMethod::Screenspace)
-            .collect();
+        let screen = || {
+            lit.iter()
+                .filter(|light| light.method == ReachLightMethod::Screenspace)
+        };
         let Some(targets) = state.targets.as_ref() else {
             return;
         };
-        if screen.is_empty() {
+        if screen().next().is_none() {
             return;
         }
         let (size, albedo, normal, depth_copy) = (
@@ -154,7 +154,7 @@ impl ReachGame {
         let depth_copy_framebuffer = targets.depth_copy_framebuffer;
         unsafe {
             state.begin_screen_lights(gl, size, accumulation_target, depth_copy_framebuffer);
-            for light in screen {
+            for light in screen() {
                 let combo = usize::from(light.frustum) + 2 * usize::from(light.specular);
                 let Some(pass) = frame
                     .preview

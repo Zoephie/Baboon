@@ -136,12 +136,53 @@ fn a_simple_box_occludes_against_its_inner_share() {
     );
 }
 
+/// A flare with nothing to draw, at the origin: enough for the arithmetic
+/// that reads only its flags.
+fn bare_flare_at() -> H4FlareAt {
+    let flare = H4LensFlare {
+        flags: H4FlareFlags {
+            rotate_occlusion_box: false,
+            no_occlusion_test: false,
+            first_person_only: false,
+            simple_occlusion_box: false,
+            no_opacity_feedback: false,
+        },
+        falloff: 0.0,
+        cutoff: 0.0,
+        near_fade: [0.0; 2],
+        far_fade: [0.0; 2],
+        occlusion_reflection: None,
+        occlusion_offset: 0.0,
+        offset_direction: OcclusionOffset::None,
+        inner_scale: 0.0,
+        falloff_function: 0,
+        rotation_function: 0,
+        rotation_scale: 0.0,
+        time_brightness: None,
+        age_brightness: None,
+        time_rotation: None,
+        age_rotation: None,
+        time_color: None,
+        age_color: None,
+        reflections: Vec::new(),
+        images: Vec::new(),
+    };
+    H4FlareAt {
+        object: 0,
+        node: 0,
+        position: [0.0; 3],
+        forward: [1.0, 0.0, 0.0],
+        only_under: None,
+        scale_by: String::new(),
+        secondary_by: String::new(),
+        change_color: None,
+        flare: Arc::new(flare),
+    }
+}
+
 #[test]
 fn visibility_counts_a_glimpse_as_ten_samples_and_expects_at_least_ten() {
-    let Some(source) = kit_source(GameId::Halo4) else {
-        return;
-    };
-    let at = sniper_eye(&source);
+    let at = bare_flare_at();
     assert_eq!(at.visibility(Some((5.0, 100.0))), 0.1);
     assert_eq!(at.visibility(Some((0.0, 100.0))), 0.0);
     assert_eq!(at.visibility(Some((20.0, 3.0))), 2.0);

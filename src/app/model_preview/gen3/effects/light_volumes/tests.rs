@@ -1,7 +1,7 @@
 use super::super::super::super::load_referenced_tag_from_source;
 use super::lod::{DistanceVolumeLod, lod_amount, max_profile_count, precompiles};
 use super::*;
-use crate::app::model_preview::harness::kit::{kit_root, kit_source};
+use crate::app::model_preview::harness::kit::{kit_source, tags_under};
 use crate::core::game::GameId;
 use blam_tags::TagFunction;
 use std::sync::Arc;
@@ -529,18 +529,17 @@ fn a_halo_4_frame_places_its_profiles_and_fills_its_inputs() {
 /// Reach's map, disc or baked rows.
 #[test]
 fn kit_halo_4_volumes_draw_through_their_material() {
-    let Some(root) = kit_root(GameId::Halo4) else {
+    let Some(source) = kit_source(GameId::Halo4) else {
         return;
     };
-    let source = super::super::super::super::particles::loose_kit(&root, GameId::Halo4);
+    let crate::core::source::TagSource::LooseFolder { root, .. } = &source else {
+        unreachable!("a kit is a loose folder")
+    };
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
     let path = "objects\\vehicles\\covenant\\turrets\\plasma_turret\\fx\\tripod_light_volume";
     let tag =
         load_referenced_tag_from_source(&source, path, "light_volume_system", *b"ltvl").expect(path);
-    let volume = read_definition(
-        &crate::app::model_preview::load::TagReader::new(&source),
-        elements(tag.root(), "light_volumes")[0],
-    )
-    .expect(path);
+    let volume = read_definition(&reader, elements(tag.root(), "light_volumes")[0]).expect(path);
     let (material, _) = volume.effect_material.as_ref().expect("a material");
     let material = (**material)
         .of::<super::super::super::super::h4::materials::H4EffectMaterial>()
@@ -560,33 +559,14 @@ fn kit_halo_4_volumes_draw_through_their_material() {
     // Every volume in the kit reads onto its material.
     let mut failures = Vec::new();
     let mut read = 0;
-    let mut stack = vec![std::path::PathBuf::from(&root)];
-    while let Some(folder) = stack.pop() {
-        for entry in std::fs::read_dir(&folder).unwrap().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if path
-                .extension()
-                .is_none_or(|extension| extension != "light_volume_system")
-            {
-                continue;
-            }
-            let relative = path.strip_prefix(&root).unwrap().with_extension("");
-            let relative = relative.to_string_lossy().replace('/', "\\");
-            let tag =
-                load_referenced_tag_from_source(&source, &relative, "light_volume_system", *b"ltvl")
-                    .unwrap();
-            for element in elements(tag.root(), "light_volumes") {
-                match read_definition(
-                    &crate::app::model_preview::load::TagReader::new(&source),
-                    element,
-                ) {
-                    Some(volume) if volume.effect_material.is_some() => read += 1,
-                    _ => failures.push(relative.clone()),
-                }
+    for relative in tags_under(root, root, "light_volume_system") {
+        let tag =
+            load_referenced_tag_from_source(&source, &relative, "light_volume_system", *b"ltvl")
+                .unwrap();
+        for element in elements(tag.root(), "light_volumes") {
+            match read_definition(&reader, element) {
+                Some(volume) if volume.effect_material.is_some() => read += 1,
+                _ => failures.push(relative.clone()),
             }
         }
     }

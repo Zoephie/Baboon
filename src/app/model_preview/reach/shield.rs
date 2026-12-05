@@ -16,9 +16,9 @@ use blam_tags::TagFile;
 
 use super::super::gen3::shaders::{Gen3Pass, Gen3Sources};
 use super::super::gen3::shield::{
-    DEPTH_DECODE, OSCILLATION, PLASMA, ShieldSettings, shield_impact_path,
+    DepthDecode, OSCILLATION, PLASMA, ShieldSettings, rewire_depth_decode, shield_impact_path,
 };
-use crate::core::hlsl::parse::{Scalar, TextureKind, Type};
+use crate::core::hlsl::parse::TextureKind;
 
 /// The two explicit shaders and the settings that pick between them.
 #[derive(Debug)]
@@ -50,11 +50,12 @@ pub(crate) fn read_reach_shield(reader: &TagReader, model: &TagFile) -> Option<A
     let path = shield_impact_path(model)?;
     let settings = ShieldSettings::read(reader, &path)?;
     let mut sources = Gen3Sources::new(&reader.source);
-    let pass = Arc::new(shield_pass(&*sources.explicit_pass("shield_impact").ok()?));
+    let pass = Arc::new(shield_pass(&*sources.explicit_pass("shield_impact").ok()?).ok()?);
     let procedural = sources
         .explicit_pass("shield_impact_procedural_uv")
         .ok()
-        .map(|pass| Arc::new(shield_pass(&pass)));
+        .and_then(|pass| shield_pass(&pass).ok())
+        .map(Arc::new);
     Some(Arc::new(ReachShield {
         settings,
         pass,
@@ -63,8 +64,9 @@ pub(crate) fn read_reach_shield(reader: &TagReader, model: &TagFile) -> Option<A
 }
 
 /// The translated pass, made to read the preview's depth and to give its
-/// vertex stage the oscillation textures.
-fn shield_pass(pass: &Gen3Pass) -> Gen3Pass {
+/// vertex stage the oscillation textures; an error when the depth decode
+/// it rewires is not in the translation.
+fn shield_pass(pass: &Gen3Pass) -> Result<Gen3Pass, String> {
     let mut vertex = pass.vertex.clone();
     for (plasma, oscillation) in PLASMA.iter().zip(OSCILLATION) {
         vertex = vertex.replace(plasma, oscillation);
@@ -72,37 +74,29 @@ fn shield_pass(pass: &Gen3Pass) -> Gen3Pass {
     // `compute_depth_fade`: Reach's reversed float depth, in the preview's
     // terms. Its view depth (`view_depth` of the soft particles) runs from the
     // orbit point; the eye sits `.w` before it, and `.z` scales to world units.
-    let pixel = pass.pixel.replace(
-        "float l_scene_depth = (1.0 / (depth_constants.z - (l_depth_value.x * depth_constants.y)));",
-        &format!(
-            "float l_window_ndc = l_depth_value.x * 2.0 - 1.0;
-float l_scene_depth = ((l_window_ndc - {DEPTH_DECODE}.y) / ({DEPTH_DECODE}.x - l_window_ndc * {DEPTH_DECODE}.z) + {DEPTH_DECODE}.w) / reach_shield_world_scale;"
-        ),
-    );
-    let pixel = pixel.replacen(
-        "uniform sampler2D depth_buffer;",
-        &format!("uniform sampler2D depth_buffer;\nuniform vec4 {DEPTH_DECODE};\nuniform float reach_shield_world_scale;"),
-        1,
-    );
-    let mut uniforms = pass.uniforms.clone();
-    uniforms.push((DEPTH_DECODE.to_owned(), Type::Vector(Scalar::Float, 4)));
-    uniforms.push((
-        "reach_shield_world_scale".to_owned(),
-        Type::Scalar(Scalar::Float),
-    ));
     let mut textures = pass.textures.clone();
     textures.extend(
         OSCILLATION
             .iter()
             .map(|name| ((*name).to_owned(), TextureKind::Flat)),
     );
-    Gen3Pass {
+    let mut shield = Gen3Pass {
         fullscreen: false,
         vertex,
-        pixel,
-        uniforms,
+        pixel: pass.pixel.clone(),
+        uniforms: pass.uniforms.clone(),
         textures,
-    }
+    };
+    rewire_depth_decode(
+        &mut shield,
+        DepthDecode {
+            line: "float l_scene_depth = (1.0 / (depth_constants.z - (l_depth_value.x * depth_constants.y)));",
+            sampled: "l_depth_value",
+            scene: "l_scene_depth",
+            anchor: "uniform sampler2D depth_buffer;",
+        },
+    )?;
+    Ok(shield)
 }
 
 /// `c_render_shield::render_object_internal`: every part that takes the

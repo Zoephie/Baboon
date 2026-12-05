@@ -13,6 +13,7 @@ use super::{
     upload_image_linear,
 };
 use crate::app::model_preview::gl::blit::blit_depth;
+use crate::app::model_preview::gl::texture::{SamplerFallbacks, bind_sampler};
 use eframe::glow;
 use eframe::glow::HasContext as _;
 use std::collections::HashMap;
@@ -457,15 +458,20 @@ impl H4Game {
                         set_value(gl, location.as_ref(), ty, &value);
                     }
                 }
-                for (unit, (name, _)) in pass.textures.iter().enumerate() {
+                let fallbacks = SamplerFallbacks {
+                    flat: this.placeholder,
+                    cube: this.black_cube,
+                    volume: this.black_volume,
+                    array: this.black_array,
+                };
+                for (unit, (name, kind)) in pass.textures.iter().enumerate() {
                     gl.active_texture(glow::TEXTURE0 + unit as u32);
                     let texture = targets
                         .iter()
                         .find(|(known, _)| known == name)
                         .map(|(_, texture)| *texture)
-                        .unwrap_or_else(|| uploaded.and_then(|map| map.get(name).copied()))
-                        .or(this.placeholder);
-                    gl.bind_texture(glow::TEXTURE_2D, texture);
+                        .unwrap_or_else(|| uploaded.and_then(|map| map.get(name).copied()));
+                    bind_sampler(gl, kind, texture, fallbacks);
                     gl.uniform_1_i32(program.location(gl, name).as_ref(), unit as i32);
                 }
                 gl.active_texture(glow::TEXTURE0);

@@ -45,6 +45,55 @@ pub(crate) const PLASMA: [&str; 2] = [
 pub(crate) const DEPTH_DECODE: &str = "reach_shield_depth_decode";
 pub(crate) const WORLD_SCALE: &str = "reach_shield_world_scale";
 
+/// A translated depth fade's decode of the game's reversed depth, as each
+/// game's translator spells it.
+pub(crate) struct DepthDecode<'a> {
+    /// The decode's line, replaced whole.
+    pub(crate) line: &'a str,
+    /// The sampled depth it reads (`.x` of it) and the scene depth it sets.
+    pub(crate) sampled: &'a str,
+    pub(crate) scene: &'a str,
+    /// The declaration the preview's two uniforms go after.
+    pub(crate) anchor: &'a str,
+}
+
+/// `decode` made to read the preview's window depth back as world distance
+/// from the eye, through [`DEPTH_DECODE`] and [`WORLD_SCALE`]. An error,
+/// and the pass untouched, when the translation no longer holds the line or
+/// its anchor.
+pub(crate) fn rewire_depth_decode(pass: &mut Gen3Pass, decode: DepthDecode<'_>) -> Result<(), String> {
+    use crate::core::hlsl::parse::{Scalar, Type};
+    let DepthDecode {
+        line,
+        sampled,
+        scene,
+        anchor,
+    } = decode;
+    if !pass.pixel.contains(line) {
+        return Err("the depth fade's decode is not where it was".to_owned());
+    }
+    if !pass.pixel.contains(anchor) {
+        return Err(format!("the depth fade's `{anchor}` is not where it was"));
+    }
+    pass.pixel = pass.pixel.replace(
+        line,
+        &format!(
+            "float l_window_ndc = {sampled}.x * 2.0 - 1.0;
+float {scene} = ((l_window_ndc - {DEPTH_DECODE}.y) / ({DEPTH_DECODE}.x - l_window_ndc * {DEPTH_DECODE}.z) + {DEPTH_DECODE}.w) / {WORLD_SCALE};"
+        ),
+    );
+    pass.pixel = pass.pixel.replacen(
+        anchor,
+        &format!("{anchor}\nuniform vec4 {DEPTH_DECODE};\nuniform float {WORLD_SCALE};"),
+        1,
+    );
+    pass.uniforms
+        .push((DEPTH_DECODE.to_owned(), Type::Vector(Scalar::Float, 4)));
+    pass.uniforms
+        .push((WORLD_SCALE.to_owned(), Type::Scalar(Scalar::Float)));
+    Ok(())
+}
+
 /// A `shield_impact` function: `shield_color_function_struct` and
 /// `shield_scalar_function_struct`.
 #[derive(Debug, Clone)]

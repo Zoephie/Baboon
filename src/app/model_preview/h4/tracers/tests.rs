@@ -4,7 +4,7 @@ use super::properties::{
     TRACER_SEED_2, TracerProperty, TracerState, state_named,
 };
 use super::*;
-use crate::app::model_preview::harness::kit::kit_root;
+use crate::app::model_preview::harness::kit::{kit_source, tags_under};
 use crate::core::game::GameId;
 use blam_tags::TagFunction;
 use blam_tags::tag_function::{FunctionEncoding, FunctionType, H2Function};
@@ -342,18 +342,17 @@ fn two_tracers_get_different_seeds_inside_the_unit_range() {
 /// systems all read onto their materials.
 #[test]
 fn kit_halo_4_tracers_read_and_run_between_their_markers() {
-    let Some(root) = kit_root(GameId::Halo4) else {
+    let Some(source) = kit_source(GameId::Halo4) else {
         return;
     };
-    let source = super::super::super::particles::loose_kit(&root, crate::core::game::GameId::Halo4);
+    let crate::core::source::TagSource::LooseFolder { root, .. } = &source else {
+        unreachable!("a kit is a loose folder")
+    };
+    let reader = crate::app::model_preview::load::TagReader::new(&source);
     let path = "environments\\solo\\m90_sacrifice\\fx\\beams\\parts\\beam_beamhole";
     let tag = load_referenced_tag_from_source(&source, path, "tracer_system", *b"trac").expect(path);
     let element = elements(tag.root(), "tracers")[0];
-    let tracer = read_tracer(
-        &crate::app::model_preview::load::TagReader::new(&source),
-        element,
-    )
-    .expect("its tracer");
+    let tracer = read_tracer(&reader, element).expect("its tracer");
     assert!(
         tracer
             .material
@@ -398,40 +397,21 @@ fn kit_halo_4_tracers_read_and_run_between_their_markers() {
     );
     // Every point-to-point tracer in the kit reads onto its material.
     let (mut read, mut disabled, mut failures) = (0, 0, Vec::new());
-    let mut stack = vec![std::path::PathBuf::from(&root)];
-    while let Some(folder) = stack.pop() {
-        for entry in std::fs::read_dir(&folder).unwrap().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
+    for relative in tags_under(root, root, "tracer_system") {
+        let tag =
+            load_referenced_tag_from_source(&source, &relative, "tracer_system", *b"trac").unwrap();
+        if !has_flag(tag.root(), "tracer system flags", "point-to-point") {
+            continue;
+        }
+        for element in elements(tag.root(), "tracers") {
+            // The postprocess deletes these.
+            if has_flag(element, "flags", "disabled for debugging") {
+                disabled += 1;
                 continue;
             }
-            if path
-                .extension()
-                .is_none_or(|extension| extension != "tracer_system")
-            {
-                continue;
-            }
-            let relative = path.strip_prefix(&root).unwrap().with_extension("");
-            let relative = relative.to_string_lossy().replace('/', "\\");
-            let tag = load_referenced_tag_from_source(&source, &relative, "tracer_system", *b"trac")
-                .unwrap();
-            if !has_flag(tag.root(), "tracer system flags", "point-to-point") {
-                continue;
-            }
-            for element in elements(tag.root(), "tracers") {
-                // The postprocess deletes these.
-                if has_flag(element, "flags", "disabled for debugging") {
-                    disabled += 1;
-                    continue;
-                }
-                match read_tracer(
-                    &crate::app::model_preview::load::TagReader::new(&source),
-                    element,
-                ) {
-                    Some(_) => read += 1,
-                    None => failures.push(relative.clone()),
-                }
+            match read_tracer(&reader, element) {
+                Some(_) => read += 1,
+                None => failures.push(relative.clone()),
             }
         }
     }

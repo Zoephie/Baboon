@@ -228,7 +228,7 @@ pub(crate) fn hull_planes() -> [[f32; 4]; 14] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::model_preview::harness::kit::kit_root;
+    use crate::app::model_preview::harness::kit::kit_source;
     use crate::core::game::GameId;
 
     fn inside(point: Vector) -> bool {
@@ -302,13 +302,8 @@ mod tests {
     #[test]
     fn the_kits_spartan_casts_and_its_rifle_does_not() {
         use crate::app::export::geometry::load_referenced_tag_from_source;
-        let Some(root) = kit_root(GameId::HaloReach) else {
+        let Some(source) = kit_source(GameId::HaloReach) else {
             return;
-        };
-        let source = crate::core::source::TagSource::LooseFolder {
-            root,
-            game: Some(crate::core::game::GameId::HaloReach),
-            definitions_root: crate::core::bundled::locate_definitions_root(),
         };
         let load = |path: &str, extension: &str, group: &[u8; 4]| {
             load_referenced_tag_from_source(&source, path, extension, *group).unwrap()

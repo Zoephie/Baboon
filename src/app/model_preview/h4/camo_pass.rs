@@ -47,17 +47,34 @@ impl H4Game {
             let hooks = super::pass_hooks::h4_pass_hooks(state);
             if hooks.camo_scene.is_none() {
                 hooks.camo_scene = gl.create_texture().ok();
+                hooks.camo_scene_size = None;
             }
             gl.bind_texture(glow::TEXTURE_2D, hooks.camo_scene);
-            gl.copy_tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8, 0, 0, size[0], size[1], 0);
-            for (name, value) in [
-                (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
-                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-            ] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
+            // The copy's storage and filtering are set once per size; each
+            // frame only copies the picture into it.
+            if hooks.camo_scene.is_some() && hooks.camo_scene_size != Some(size) {
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    size[0],
+                    size[1],
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                for (name, value) in [
+                    (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+                    (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+                    (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                    (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+                ] {
+                    gl.tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
+                }
+                hooks.camo_scene_size = Some(size);
             }
+            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, size[0], size[1]);
             gl.bind_texture(glow::TEXTURE_2D, None);
             gl.bind_vertex_array(Some(core.slots[slot].vertex_array));
             gen3_set_cull(gl, frame);

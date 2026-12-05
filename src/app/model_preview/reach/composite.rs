@@ -47,12 +47,14 @@ impl ReachGame {
             }
             let noise_texture = self.noise.as_ref().and_then(|(_, texture)| *texture);
             if self.composite_program.is_none() {
-                self.composite_program = screen_program(gl, REACH_COMPOSITE_FRAGMENT);
+                self.composite_program = screen_program(gl, REACH_COMPOSITE_FRAGMENT)
+                    .map(crate::app::model_preview::gl::program::Linked::new);
             }
-            let Some(program) = self.composite_program else {
+            let Some(linked) = self.composite_program.as_ref() else {
                 return;
             };
-            let at = |name: &str| gl.get_uniform_location(program, name);
+            let program = linked.program;
+            let at = |name: &str| linked.location(gl, name);
             PassState::new()
                 .use_program(program)
                 .sampler(0, glow::TEXTURE_2D, Some(accumulation), at("accumulation"))
@@ -69,12 +71,12 @@ impl ReachGame {
             let matrix = screen.color_matrix();
             let columns: [f32; 16] = std::array::from_fn(|at| matrix[at % 4][at / 4]);
             gl.uniform_matrix_4_f32_slice(
-                gl.get_uniform_location(program, "hue_saturation").as_ref(),
+                at("hue_saturation").as_ref(),
                 false,
                 &columns,
             );
             let gamma = reach_composite_gamma(screen.gamma());
-            gl.uniform_1_f32(gl.get_uniform_location(program, "gamma").as_ref(), gamma);
+            gl.uniform_1_f32(at("gamma").as_ref(), gamma);
             // With no map to read, no noise.
             let [bright, dark] = if noise_texture.is_some() {
                 screen.noise()
@@ -83,7 +85,7 @@ impl ReachGame {
             };
             let params = reach_noise_params(bright, dark);
             gl.uniform_4_f32_slice(
-                gl.get_uniform_location(program, "noise_params").as_ref(),
+                at("noise_params").as_ref(),
                 &params,
             );
             // `real_random`'s two draws, new each frame.
@@ -93,12 +95,12 @@ impl ReachGame {
                 [0, 1].map(|salt| super::super::gen3::shield::real_random(frame_number, salt));
             let [x, y] = reach_noise_offset(self.noise_frame, random);
             gl.uniform_2_f32(
-                gl.get_uniform_location(program, "noise_offset").as_ref(),
+                at("noise_offset").as_ref(),
                 x,
                 y,
             );
             gl.uniform_1_f32(
-                gl.get_uniform_location(program, "dark_multiplier").as_ref(),
+                at("dark_multiplier").as_ref(),
                 REACH_DARK_MULTIPLIER,
             );
             core.set_composite_window(gl, program, screen.view_scale(HALF_LENS));

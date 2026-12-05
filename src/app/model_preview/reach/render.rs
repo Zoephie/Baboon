@@ -19,15 +19,15 @@ pub(in crate::app::model_preview) struct ReachGame {
     mask: Option<glow::NativeTexture>,
     /// This frame's lights, from the inline lights to the screen lights.
     lit: Vec<ReachLitLight>,
-    /// The shadow's apply program.
-    pub(super) shadow_program: Option<glow::NativeProgram>,
+    /// The shadow's apply program, its uniforms looked up once.
+    pub(super) shadow_program: Option<crate::app::model_preview::gl::program::Linked>,
     /// The surfaces of the slot drawing now, traded in from `panes` around
     /// each hook that draws through them.
     pub(super) pane: ReachPane,
     /// Each slot's surfaces while another slot draws.
     panes: SlotSurfaces<ReachPane>,
-    /// The final composite's program.
-    pub(super) composite_program: Option<glow::NativeProgram>,
+    /// The final composite's program, its uniforms looked up once.
+    pub(super) composite_program: Option<crate::app::model_preview::gl::program::Linked>,
     /// `rasterizer_globals`' screen noise and the image it was uploaded
     /// from, so a preview with another image (another kit, or an edited
     /// `rasterizer_globals`) uploads its own; a failed upload keeps its image

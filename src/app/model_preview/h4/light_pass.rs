@@ -15,7 +15,7 @@ use super::super::gen3::shaders::Gen3Value;
 use super::super::gen3::state::Gen3State;
 use super::super::{RenderModelPreview, TagReader};
 use super::lights::{H4LightBlend, H4LitLight};
-use super::pass_hooks::h4_matrix;
+use super::pass_hooks::set_h4_matrix;
 use super::render::H4Game;
 use crate::app::model_preview::common::camera::eye_position;
 use crate::app::model_preview::h4::lights::{
@@ -126,15 +126,7 @@ impl H4Game {
                             gl.uniform_4_f32_slice(location.as_ref(), constants.as_flattened());
                             continue;
                         }
-                        if let Some(matrix) = h4_matrix(frame, name) {
-                            match matrix.len() {
-                                9 => {
-                                    gl.uniform_matrix_3_f32_slice(location.as_ref(), false, &matrix)
-                                }
-                                _ => {
-                                    gl.uniform_matrix_4_f32_slice(location.as_ref(), false, &matrix)
-                                }
-                            }
+                        if set_h4_matrix(gl, location.as_ref(), frame, name) {
                             continue;
                         }
                         // Its blend state is additive (1).

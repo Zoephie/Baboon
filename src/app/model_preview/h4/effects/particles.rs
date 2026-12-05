@@ -629,10 +629,6 @@ mod tests {
         assert_eq!(sprite_index(4, true, 1.0), 3, "one shot stops at the last");
     }
 
-    /// The sprint pickup's icon (`particles.md` §5): no attachments (main
-    /// 0x40), depth fade alone among the runtime bits, a static frame, the
-    /// whole sprite, `add_src_times_srcalpha`, and the unit quad for every
-    /// custom set, as its bitmap has no tight bounds.
     /// The rifle's casing packs into `mesh_vertices` so that the shader's
     /// unpack (`UnpackUShort4N`, `UnpackUShort2N`, `UnpackHalf4`, then the
     /// compression constants) gives back each strip vertex.
@@ -703,6 +699,10 @@ mod tests {
         }
     }
 
+    /// The sprint pickup's icon (`particles.md` §5): no attachments (main
+    /// 0x40), depth fade alone among the runtime bits, a static frame, the
+    /// whole sprite, `add_src_times_srcalpha`, and the unit quad for every
+    /// custom set, as its bitmap has no tight bounds.
     #[test]
     fn the_equipment_icon_reads_its_draw() {
         let Some(source) = kit_source(GameId::Halo4) else {

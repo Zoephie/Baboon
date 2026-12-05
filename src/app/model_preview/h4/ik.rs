@@ -273,6 +273,20 @@ mod tests {
             .map_or_else(Vec::new, |set| set.0.clone())
     }
 
+    /// Where `marker` sits in the world, on the skinning `rows` of its node.
+    fn marker_world(
+        rows: &[[f32; 4]],
+        marker: &crate::app::model_preview::animation::ik::solve::IkMarker,
+    ) -> [f32; 3] {
+        let skin = &rows[marker.node * 3..marker.node * 3 + 3];
+        let at = [
+            marker.bind.m[0][3],
+            marker.bind.m[1][3],
+            marker.bind.m[2][3],
+        ];
+        crate::app::model_preview::common::math::transform_point(skin, at)
+    }
+
     /// With `BLAM_TEST_H4EK` (the kit's tags): the Chief holding the AR in
     /// `combat:rifle:idle` puts each IK set point's marker on the weapon's, the
     /// left hand on `left_hand_spartan`, within a millimetre.
@@ -285,15 +299,7 @@ mod tests {
         let points = ik_set(&state);
         assert!(!points.is_empty(), "the clip's IK set");
         let rows = animation::animation_skinning_rows(&data, &state).expect("a posed frame");
-        let posed = |marker: &crate::app::model_preview::animation::ik::solve::IkMarker| {
-            let skin = &rows[marker.node * 3..marker.node * 3 + 3];
-            let at = [
-                marker.bind.m[0][3],
-                marker.bind.m[1][3],
-                marker.bind.m[2][3],
-            ];
-            crate::app::model_preview::common::math::transform_point(skin, at)
-        };
+        let posed = |marker| marker_world(&rows, marker);
         let markers = &data.preview.gen3.ik_markers;
         let find = |holder, name: &str| {
             markers
@@ -336,15 +342,7 @@ mod tests {
             .retain(|solver| solver.as_any().downcast_ref::<H4IkSet>().is_none());
         state.animation.pose = Some(Arc::new(pose));
         let rows = animation::animation_skinning_rows(&data, &state).expect("a posed frame");
-        let posed = |marker: &crate::app::model_preview::animation::ik::solve::IkMarker| {
-            let skin = &rows[marker.node * 3..marker.node * 3 + 3];
-            let at = [
-                marker.bind.m[0][3],
-                marker.bind.m[1][3],
-                marker.bind.m[2][3],
-            ];
-            crate::app::model_preview::common::math::transform_point(skin, at)
-        };
+        let posed = |marker| marker_world(&rows, marker);
         let point = &points[0];
         let (from, to) = (
             posed(

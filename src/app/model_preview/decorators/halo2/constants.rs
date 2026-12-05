@@ -9,10 +9,10 @@
 /// fade; and `c203` to `c207` a model's own, set per placement.
 pub(in crate::app::model_preview) fn halo_2_vertex_constants(
     frame: &super::super::super::ModelGpuFrame,
-) -> Vec<[f32; 4]> {
+) -> [[f32; 4]; HALO_2_CONSTANTS] {
     use super::super::super::gen3::pipeline::view_projection;
     use super::super::super::{eye_position, unrotate_view_vector};
-    let mut constants = vec![[0.0; 4]; HALO_2_CONSTANTS];
+    let mut constants = [[0.0; 4]; HALO_2_CONSTANTS];
     let columns = view_projection(&frame.camera);
     for (row, constant) in constants.iter_mut().take(4).enumerate() {
         *constant = std::array::from_fn(|column| columns[column * 4 + row]);
