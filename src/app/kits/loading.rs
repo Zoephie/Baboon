@@ -1939,15 +1939,9 @@ mod tests {
             location: TagEntryLocation::LooseFile(PathBuf::from(key)),
         };
         let refresh = |touched: Vec<TagEntry>, removed: Vec<&str>| EntryIndexRefresh {
-            entries: Vec::new(),
-            changed: true,
-            added: 0,
-            updated: 0,
-            removed: 0,
             touched,
             removed_keys: removed.into_iter().map(str::to_owned).collect(),
-            touched_dependencies: Vec::new(),
-            errors: Vec::new(),
+            ..EntryIndexRefresh::changed(Vec::new())
         };
         assert!(!refresh_touches_render_methods(&refresh(
             vec![entry(b"hlmt", "file:a.model")],
@@ -2356,22 +2350,14 @@ mod tests {
     // A folder path restored from a session holds '/', so on Windows, where
     // both separators work, a path joined as it was came out mixed.
 
-    /// Removes the fixture's folder however the test ends.
-    struct TempRoot(PathBuf);
-    impl Drop for TempRoot {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
     /// A loose kit holding one shader directly in `objects/characters/brute`
     /// and one beneath it in `shaders`, installed with nothing scanned yet.
-    fn lazy_shader_kit(forward_slash_root: bool) -> (Baboon, TempRoot, TagFile) {
+    fn lazy_shader_kit(forward_slash_root: bool) -> (Baboon, crate::core::test_kits::TempDirGuard, TagFile) {
         let mut root = crate::core::test_kits::unique_temp_path("tag-key-refresh");
         if forward_slash_root {
             root = PathBuf::from(root.to_string_lossy().replace('\\', "/"));
         }
-        let cleanup = TempRoot(root.clone());
+        let cleanup = crate::core::test_kits::TempDirGuard::adopt(root.clone());
         let brute = root.join("objects").join("characters").join("brute");
         let tag = TagFile::new(crate::app::test_definition_path("halo2_mcc/shader.json")).unwrap();
         for folder in [brute.clone(), brute.join("shaders")] {
@@ -2395,7 +2381,7 @@ mod tests {
     #[test]
     fn f5_refresh_keeps_the_loaded_view_and_selection_and_relists_empty_folders() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let ctx = egui::Context::default();
         let kit_id = app.model.kits[0].id;
         {
@@ -2422,10 +2408,7 @@ mod tests {
         assert!(app.model.kits[0].index_jobs.refresh_browser);
         std::fs::create_dir_all(root.join("empty_new_folder")).unwrap();
         let scan = || crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        let refresh = |entries, changed| EntryIndexRefresh {
-            entries, changed, added: 0, updated: 0, removed: 0, touched: Vec::new(),
-            removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new()
-        };
+        let refresh = EntryIndexRefresh::of;
         app.handle_entry_index_refreshed(stamp, Ok(refresh(scan(), false)), &ctx);
         let source = app.model.kits[0].source.as_mut().unwrap();
         assert!(source.tree.children.iter().any(|node| node.label == "empty_new_folder"));
@@ -2450,7 +2433,7 @@ mod tests {
     #[test]
     fn an_index_refresh_that_removes_tags_refreshes_the_favourites() {
         let (mut app, cleanup, _tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let ctx = egui::Context::default();
         let gone = TagEntry {
             key: crate::core::tag_key::file_entry_key(&root.join("gone.shader")),
@@ -2461,17 +2444,14 @@ mod tests {
         };
         app.model.kits[0].active_favorite_entries = vec![gone];
         let scan = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        app.apply_entry_index_refresh(0, EntryIndexRefresh {
-            entries: scan, changed: true, added: 0, updated: 0, removed: 1, touched: Vec::new(),
-            removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new()
-        }, &ctx);
+        app.apply_entry_index_refresh(0, EntryIndexRefresh { removed: 1, ..EntryIndexRefresh::changed(scan) }, &ctx);
         assert!(app.model.kits[0].active_favorite_entries.is_empty());
     }
 
     #[test]
     fn repeated_index_refreshes_preserve_loaded_sidebar_and_folder_pane_trees() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let ctx = egui::Context::default();
         {
             let source = app.model.kits[0].source.as_mut().unwrap();
@@ -2492,10 +2472,7 @@ mod tests {
             crate::core::source::load_folder_node_entries(&root, &mut pane.tree.children[0], &mut source.entries, &source.names).unwrap();
         }
         let scan = || crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        let refresh = |entries, changed| EntryIndexRefresh {
-            entries, changed, added: 0, updated: 0, removed: 0, touched: Vec::new(),
-            removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new()
-        };
+        let refresh = EntryIndexRefresh::of;
         app.apply_entry_index_refresh(0, refresh(scan(), true), &ctx.clone());
         let generation = app.model.kits[0].generation;
         let snapshot = app.model.kits[0].source.as_ref().unwrap().all_entries.as_ptr();
@@ -2522,7 +2499,7 @@ mod tests {
     #[test]
     fn refreshing_a_scrolled_browser_does_not_clamp_it_back_to_the_top() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let bytes = tag.write_to_bytes().unwrap();
         for index in 0..80 {
             std::fs::write(root.join(format!("objects/characters/brute/tag_{index:03}.shader")), &bytes).unwrap();
@@ -2559,10 +2536,7 @@ mod tests {
         let before = draw(&app, Some(500.0));
         assert!(before > 400.0, "the test browser must actually be scrolled");
         let entries = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
-        app.apply_entry_index_refresh(0, EntryIndexRefresh {
-            entries, changed: true, added: 0, updated: 0, removed: 0, touched: Vec::new(),
-            removed_keys: Vec::new(), touched_dependencies: Vec::new(), errors: Vec::new()
-        }, &ctx.clone());
+        app.apply_entry_index_refresh(0, EntryIndexRefresh::changed(entries), &ctx.clone());
         let after = draw(&app, None);
         assert!((before - after).abs() <= 1.0, "refresh moved the browser from {before} to {after}");
     }
@@ -2595,17 +2569,7 @@ mod tests {
             .unwrap();
             app.apply_entry_index_refresh(
                 0,
-                EntryIndexRefresh {
-                    entries,
-                    changed: true,
-                    added: 0,
-                    updated: 0,
-                    removed: 0,
-                    touched: Vec::new(),
-                    removed_keys: Vec::new(),
-                    touched_dependencies: Vec::new(),
-                    errors: Default::default(),
-                },
+                EntryIndexRefresh::changed(entries),
                 &ctx.clone(),
             );
             let source = app.model.kits[0].source.as_ref().unwrap();
@@ -2634,7 +2598,7 @@ mod tests {
     #[test]
     fn a_letter_case_rename_outside_baboon_carries_the_open_tag_to_its_new_key() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let old_key = full_scan_key(&root, r"objects\characters\brute\brute.shader");
         let bytes = tag.write_to_bytes().unwrap();
         let ctx = egui::Context::default();
@@ -2650,17 +2614,7 @@ mod tests {
         let entries = crate::core::source::scan_folder_subtree_entries(&root, Path::new(""), &TagNameIndex::default()).unwrap();
         app.apply_entry_index_refresh(
             0,
-            EntryIndexRefresh {
-                entries,
-                changed: true,
-                added: 0,
-                updated: 0,
-                removed: 0,
-                touched: Vec::new(),
-                removed_keys: Vec::new(),
-                touched_dependencies: Vec::new(),
-                errors: Vec::new(),
-            },
+            EntryIndexRefresh::changed(entries),
             &ctx,
         );
 
@@ -2680,7 +2634,7 @@ mod tests {
     #[cfg(windows)]
     fn assert_expanded_tag_survives_refresh(forward_slash_root: bool) {
         let (mut app, cleanup, tag) = lazy_shader_kit(forward_slash_root);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let mut node = crate::core::source::TagTreeNode {
             rel_path: PathBuf::from("objects/characters/brute").join("shaders"),
             ..Default::default()
@@ -2719,7 +2673,7 @@ mod tests {
     #[test]
     fn a_restored_folder_tabs_own_tag_keeps_its_tab_through_a_refresh() {
         let (mut app, cleanup, tag) = lazy_shader_kit(false);
-        let root = cleanup.0.clone();
+        let root = cleanup.to_path_buf();
         let source = app.model.kits[0].source.as_mut().unwrap();
         let names = source.names.clone();
         let tree = crate::core::source::build_lazy_folder_tree_beneath(

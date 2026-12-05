@@ -160,6 +160,11 @@ pub(crate) fn unique_temp_dir(name: &str) -> PathBuf {
 pub(crate) struct TempDirGuard(PathBuf);
 
 impl TempDirGuard {
+    /// Guard `path`, made or not yet: it is removed, if there, on drop.
+    pub(crate) fn adopt(path: PathBuf) -> Self {
+        Self(path)
+    }
+
     pub(crate) fn path(&self) -> &std::path::Path {
         &self.0
     }
