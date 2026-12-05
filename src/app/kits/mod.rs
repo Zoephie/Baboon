@@ -40,7 +40,7 @@ pub(in crate::app) mod scenario_palettes;
 pub(in crate::app) use scenario_palettes::*;
 pub(in crate::app) mod terminal;
 pub(in crate::app) use terminal::{
-    run_terminal_command_for_reimport, terminal_run_refusal, trim_terminal_lines,
+    run_terminal_command_for_reimport, terminal_run_refusal,
 };
 pub(in crate::app) mod detect;
 pub(in crate::app) use detect::*;
@@ -68,9 +68,10 @@ pub(in crate::app) struct KitsFeature {
     pub(in crate::app) editing_kit_path_inputs: HashMap<String, String>,
     /// A browser drag hovering Sapien's or Guerilla's window, if one is.
     pub(in crate::app) kit_tool_drag: KitToolDragState,
-    pub(in crate::app) terminal: TerminalState,
-    /// Game ids (`halo3_mcc`, saved as written) for which the user has chosen to
-    /// keep the terminal open. Persisted in prefs.json and restored per kit.
+    /// The id the next terminal run takes. Each kit has its own terminal
+    /// (`KitView::terminal`); ids are unique across them, so a run's output
+    /// and its end find the kit it started in.
+    pub(in crate::app) next_terminal_run_id: u64,
     /// Pending "import geometry via tool" request from an Import button.
     pub(in crate::app) pending_tool_import: Option<ToolImportRequest>,
 }
@@ -94,13 +95,13 @@ pub(in crate::app) enum KitsCommand {
     QueueToolImport(ToolImportRequest),
     /// Run a tool command line in the terminal.
     RunToolCommand(String),
-    /// Run what is typed into the terminal's input line.
+    /// Run what is typed into the focused kit's terminal input line.
     RunTerminalInput,
-    /// Stop the terminal's running command.
+    /// Stop the focused kit's running command.
     StopTerminal,
     /// Close the focused kit's terminal, remembering that for its game.
     CloseTerminal,
-    /// Clear the terminal's output.
+    /// Clear the focused kit's terminal output.
     ClearTerminal,
 }
 
@@ -121,7 +122,7 @@ impl Baboon {
             KitsCommand::RunToolCommand(command) => self.submit_terminal_command(&command, &ctx.clone()),
             KitsCommand::RunTerminalInput => self.begin_terminal_command(&ctx.clone()),
             KitsCommand::StopTerminal => self.stop_terminal_command(),
-            KitsCommand::ClearTerminal => self.kit_tools.terminal.lines.clear(),
+            KitsCommand::ClearTerminal => self.terminal_mut().lines.clear(),
             KitsCommand::CloseTerminal => {
                 let active = self.model.kits[self.model.active].id;
                 self.views[active].terminal.open = false;

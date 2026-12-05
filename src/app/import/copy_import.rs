@@ -1269,12 +1269,7 @@ impl Baboon {
             }
         }
         if !lines.is_empty() {
-            self.kit_tools
-                .terminal
-                .lines
-                .extend(lines.into_iter().map(crate::app::kits::TerminalLineEntry::new));
-            crate::app::kits::terminal::trim_terminal_lines(&mut self.kit_tools.terminal.lines);
-            self.kit_tools.terminal.scroll_to_bottom = true;
+            self.push_terminal_lines_in(done.kit, lines);
         }
         self.refresh_after_import(done.kit, ctx);
         true

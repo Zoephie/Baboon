@@ -4,8 +4,6 @@
 use super::*;
 use crate::app::documents::saving::lexical_normalize_path;
 use std::fmt::Write as _;
-use crate::app::kits::terminal::trim_terminal_lines;
-use crate::app::kits::TerminalLineEntry;
 use crate::app::browser::{FilterCache, FolderDateCache};
 
 impl Baboon {
@@ -2036,11 +2034,8 @@ impl Baboon {
         for key in open_tags {
             self.load_tag_in(kit_index, key, &ctx.clone(), true);
         }
-        self.kit_tools.terminal
-            .lines
-            .extend(done.lines.into_iter().map(TerminalLineEntry::new));
-        trim_terminal_lines(&mut self.kit_tools.terminal.lines);
-        self.kit_tools.terminal.scroll_to_bottom = true;
+        let kit = self.model.kits[kit_index].id;
+        self.push_terminal_lines_in(kit, done.lines);
         self.model.info(done.status);
         false
     }
@@ -2221,7 +2216,7 @@ mod tests {
 
     /// The terminal's text, one line each.
     fn terminal(app: &Baboon) -> Vec<String> {
-        app.kit_tools.terminal.lines.iter().map(|line| line.text.clone()).collect()
+        app.terminal().lines.iter().map(|line| line.text.clone()).collect()
     }
 
     fn settle(app: &mut Baboon, what: &str) {

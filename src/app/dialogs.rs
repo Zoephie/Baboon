@@ -43,6 +43,8 @@ pub(in crate::app) struct AppReads<'a> {
     pub(in crate::app) search: &'a SearchFeature,
     pub(in crate::app) shell: &'a ShellFeature,
     pub(in crate::app) editor: &'a crate::app::editor::EditorFeature,
+    /// Whether the focused kit's terminal is running a command.
+    pub(in crate::app) terminal_running: bool,
 }
 
 /// The [`AppReads`] of an application, borrowed beside its dialogs.
@@ -53,6 +55,7 @@ macro_rules! app_reads {
             search: &$app.search,
             shell: &$app.shell,
             editor: &$app.editor,
+            terminal_running: $app.terminal().running,
         }
     };
 }

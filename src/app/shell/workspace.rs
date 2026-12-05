@@ -44,7 +44,7 @@ impl Baboon {
         );
         // Terminal panel — rendered AFTER status so it sits above it.
         let active = self.model.kits[self.model.active].id;
-        draw_terminal_panel(&cx!(self, ctx), ui, &mut self.kit_tools, &mut self.views[active]);
+        draw_terminal_panel(&cx!(self, ctx), ui, &mut self.views[active]);
         set_window_work_area(ctx, ui.available_rect_before_wrap());
 
         // Before the kits draw: their folders can't reach the model to say
@@ -808,7 +808,6 @@ impl Dialog for IndexingNotice {
 pub(in crate::app) fn draw_terminal_panel(
     cx: &Ctx,
     ui: &mut egui::Ui,
-    kit_tools: &mut KitsFeature,
     view: &mut KitView,
 ) {
     if view.terminal.open {
@@ -862,30 +861,30 @@ pub(in crate::app) fn draw_terminal_panel(
                                         cx.send(KitsCommand::ClearTerminal);
                                     }
                                     let open_log_enabled =
-                                        kit_tools.terminal.last_log_path.is_some();
+                                        view.terminal.last_log_path.is_some();
                                     let mut open_log_button = ui.add_enabled(
                                         open_log_enabled,
                                         egui::Button::new(
                                             RichText::new("Open full log").small(),
                                         ),
                                     );
-                                    if let Some(path) = kit_tools.terminal.last_log_path.as_ref() {
+                                    if let Some(path) = view.terminal.last_log_path.as_ref() {
                                         open_log_button = open_log_button
                                             .on_hover_text(path.display().to_string());
                                     }
                                     if open_log_button.clicked()
-                                        && let Some(path) = kit_tools.terminal.last_log_path.clone()
+                                        && let Some(path) = view.terminal.last_log_path.clone()
                                         && let Err(error) = open_terminal_log(&path)
                                     {
                                         cx.set_status(Status::error(error));
                                     }
-                                    if kit_tools.terminal.running {
-                                        if kit_tools.terminal.process.is_some()
+                                    if view.terminal.running {
+                                        if view.terminal.process.is_some()
                                             && ui.small_button("Stop").clicked()
                                         {
                                             cx.send(KitsCommand::StopTerminal);
                                         }
-                                        let running_label = kit_tools
+                                        let running_label = view
                                             .terminal
                                             .running_command
                                             .as_deref()
@@ -924,22 +923,22 @@ pub(in crate::app) fn draw_terminal_panel(
                             let button_w = 52.0;
                             let text_w = (ui.available_width() - button_w - 8.0).max(40.0);
                             let resp = ui.add_enabled(
-                                !kit_tools.terminal.running,
-                                crate::app::ui_kit::singleline_text_edit(&mut kit_tools.terminal.input)
+                                !view.terminal.running,
+                                crate::app::ui_kit::singleline_text_edit(&mut view.terminal.input)
                                     .desired_width(text_w)
                                     .font(egui::TextStyle::Monospace)
                                     .hint_text(placeholder_text("tool <command> …")),
                             );
-                            if kit_tools.terminal.refocus_input && !kit_tools.terminal.running {
+                            if view.terminal.refocus_input && !view.terminal.running {
                                 resp.request_focus();
-                                kit_tools.terminal.refocus_input = false;
+                                view.terminal.refocus_input = false;
                             }
                             let run_clicked = ui
-                                .add_enabled(!kit_tools.terminal.running, egui::Button::new("Run"))
+                                .add_enabled(!view.terminal.running, egui::Button::new("Run"))
                                 .clicked();
                             let enter = lost_focus_once(&resp)
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if resp.has_focus() && !kit_tools.terminal.running {
+                            if resp.has_focus() && !view.terminal.running {
                                 let recall = ui.input(|i| {
                                     if i.key_pressed(egui::Key::ArrowUp) {
                                         -1
@@ -950,7 +949,7 @@ pub(in crate::app) fn draw_terminal_panel(
                                     }
                                 });
                                 if recall != 0 {
-                                    kit_tools.terminal.recall_history(recall);
+                                    view.terminal.recall_history(recall);
                                     resp.request_focus();
                                 }
                             }
@@ -977,9 +976,9 @@ pub(in crate::app) fn draw_terminal_panel(
                             }),
                     )
                     .show(ui, |ui| {
-                        let want_scroll_bottom = kit_tools.terminal.scroll_to_bottom;
-                        kit_tools.terminal.scroll_to_bottom = false;
-                        draw_terminal_output(ui, &kit_tools.terminal.lines, want_scroll_bottom);
+                        let want_scroll_bottom = view.terminal.scroll_to_bottom;
+                        view.terminal.scroll_to_bottom = false;
+                        draw_terminal_output(ui, &view.terminal.lines, want_scroll_bottom);
                     });
             });
     }
@@ -1277,9 +1276,9 @@ pub(in crate::app) mod tests {
         let mut app = Baboon::for_test();
         let ctx = egui::Context::default();
         app.handle_terminal_line("hello".to_owned());
-        assert!(!app.kit_tools.terminal.lines.is_empty());
+        assert!(!app.terminal().lines.is_empty());
         app.apply_kits_command(KitsCommand::ClearTerminal, &ctx);
-        assert!(app.kit_tools.terminal.lines.is_empty());
+        assert!(app.terminal().lines.is_empty());
     }
 
     /// A folder phase with no fraction does not keep the app redrawing every

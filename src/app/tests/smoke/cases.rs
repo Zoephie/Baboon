@@ -39,7 +39,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         ),
         case(
             "terminal",
-            &["kit_tools.terminal"],
+            &[],
             &[],
             memory_kit,
             |h| fixture::open_terminal(&mut h.app, (0..50).map(fixture::terminal_line)),

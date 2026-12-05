@@ -96,11 +96,8 @@ impl Baboon {
                     .map(|entry| entry.display_path.clone())
                     .unwrap_or_else(|| key.to_owned());
                 let message = format!("Could not load {name}: {error}");
-                self.kit_tools.terminal
-                    .lines
-                    .push(TerminalLineEntry::new(message.clone()));
-                trim_terminal_lines(&mut self.kit_tools.terminal.lines);
-                self.kit_tools.terminal.scroll_to_bottom = true;
+                let kit_id = self.model.kits[index].id;
+                self.views[kit_id].terminal.push_line(message.clone());
                 // A Material Editor waiting on this shader would ask for it
                 // again every frame and start another read each time. It
                 // shows the failure instead, until the user picks again.
@@ -134,13 +131,11 @@ impl Baboon {
         key: &str,
         result: Result<TagFile, String>,
     ) {
-        // The terminal reset is global and must run even when the owning kit
-        // has closed, so it happens before the routing check. A reimport the
-        // user stopped has already freed the terminal, perhaps for a command
-        // still running now, which this must not mark finished.
-        if self.kit_tools.terminal.running_id == Some(run_id) {
-            self.kit_tools.terminal.finish_run();
-        }
+        // The run ends in whichever kit's terminal holds it, before the
+        // routing check. A reimport the user stopped has already freed its
+        // terminal, perhaps for a command still running now, which this must
+        // not mark finished.
+        self.finish_terminal_run(run_id);
         let Some(index) = self.model.resolve_kit(kit) else {
             return;
         };
@@ -369,7 +364,7 @@ mod tests {
             Err("truncated".to_owned()),
         );
 
-        let line = &app.kit_tools.terminal.lines.last().expect("a terminal line").text;
+        let line = &app.terminal().lines.last().expect("a terminal line").text;
         assert_eq!(line, "Could not load objects/broken.model: truncated");
         assert_eq!(app.model.status, *line);
     }
@@ -631,6 +626,6 @@ mod tests {
             &egui::Context::default(),
         );
         assert!(app.model.kits[0].loading_tags.contains(&key));
-        assert!(app.kit_tools.terminal.lines.is_empty());
+        assert!(app.terminal().lines.is_empty());
     }
 }

@@ -123,13 +123,14 @@ pub(in crate::app) fn open_terminal(
     app: &mut Baboon,
     lines: impl IntoIterator<Item = String>,
 ) {
-    app.views[app.model.kits[app.model.active].id].terminal.open = true;
-    app.kit_tools.terminal.lines = lines.into_iter().map(TerminalLineEntry::new).collect();
-    app.kit_tools.terminal.scroll_to_bottom = true;
+    let terminal = app.terminal_mut();
+    terminal.open = true;
+    terminal.lines = lines.into_iter().map(TerminalLineEntry::new).collect();
+    terminal.scroll_to_bottom = true;
 }
 
 pub(in crate::app) fn last_terminal_line(app: &Baboon) -> Option<String> {
-    app.kit_tools.terminal.lines.last().map(|line| line.text.clone())
+    app.terminal().lines.last().map(|line| line.text.clone())
 }
 
 pub(in crate::app) fn terminal_line(index: usize) -> String {

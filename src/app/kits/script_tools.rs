@@ -107,10 +107,10 @@ impl Baboon {
             let (kit, source_session) = (self.model.kits[active].id, self.model.kits[active].source_session);
             let path = tag_path::without_extension(&scenario.display_path);
             // A run already going refuses this one; its id isn't ours.
-            let busy = self.kit_tools.terminal.running;
+            let busy = self.terminal().running;
             self.spawn_terminal_command(&format!("tool rebuild-scenario-scripts \"{path}\""), &ctx.clone());
             // Once Tool is done, the open scenario shows what it wrote.
-            if let Some(run_id) = self.kit_tools.terminal.running_id
+            if let Some(run_id) = self.terminal().running_id
                 && !busy
                 && !documents.is_empty()
             {
