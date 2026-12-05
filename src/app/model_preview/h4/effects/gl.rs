@@ -7,6 +7,7 @@
 
 use eframe::glow::{self, HasContext};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::super::super::common::image::Image;
 use super::super::super::gen3::shaders::{Gen3Pass, Gen3Value, Gen3Values};
@@ -86,10 +87,14 @@ pub(in crate::app::model_preview) struct MaterialValues<'a> {
 /// by material and sampler, and the buffer the states go through.
 #[derive(Default)]
 pub(in crate::app::model_preview) struct H4EffectGl {
-    programs: HashMap<usize, Option<Linked>>,
-    /// By material, then by sampler name, so a draw looks one up by `&str`
-    /// without building a key.
-    textures: HashMap<usize, HashMap<String, Option<glow::NativeTexture>>>,
+    /// By the pass's address, each entry holding the pass itself: the held
+    /// `Arc` keeps that address from being reused by another pass after a
+    /// reload while the program is still cached.
+    programs: HashMap<usize, (Arc<Gen3Pass>, Option<Linked>)>,
+    /// By material ([`H4EffectMaterial::id`], handed out once per resolve,
+    /// so never reused), then by sampler name, so a draw looks one up by
+    /// `&str` without building a key.
+    textures: HashMap<u64, HashMap<String, Option<glow::NativeTexture>>>,
     buffer: Option<(glow::NativeBuffer, glow::NativeTexture)>,
     /// `mesh_vertices`: a particle model's strip, 20 bytes a vertex.
     mesh: Option<(glow::NativeBuffer, glow::NativeTexture)>,
@@ -106,7 +111,7 @@ impl H4EffectGl {
     /// The context must be current on this thread, and the GL names used made in it.
     pub(in crate::app::model_preview) unsafe fn clear(&mut self, gl: &glow::Context) {
         unsafe {
-            for linked in self.programs.drain().filter_map(|(_, known)| known) {
+            for linked in self.programs.drain().filter_map(|(_, (_, known))| known) {
                 gl.delete_program(linked.program);
             }
             let textures = self.textures.drain().flat_map(|(_, by_name)| by_name.into_values());
@@ -153,10 +158,10 @@ impl H4EffectGl {
     unsafe fn program(
         &mut self,
         gl: &glow::Context,
-        pass: &Gen3Pass,
+        pass: &Arc<Gen3Pass>,
     ) -> Option<glow::NativeProgram> {
-        let key = pass as *const Gen3Pass as usize;
-        if let Some(known) = self.programs.get(&key) {
+        let key = Arc::as_ptr(pass) as usize;
+        if let Some((_, known)) = self.programs.get(&key) {
             return known.as_ref().map(|linked| linked.program);
         }
         let stages = [
@@ -166,7 +171,7 @@ impl H4EffectGl {
         let linked = unsafe { super::super::super::gl::link::link(gl, &stages, &[]) }
             .map_err(|error| eprintln!("h4 effect program: {error}"))
             .ok();
-        self.programs.insert(key, linked.map(Linked::new));
+        self.programs.insert(key, (Arc::clone(pass), linked.map(Linked::new)));
         linked
     }
 
@@ -203,8 +208,10 @@ impl H4EffectGl {
         pass: &Gen3Pass,
         name: &str,
     ) -> Option<glow::NativeUniformLocation> {
+        // Only a pass `program` cached is found, and that entry holds the
+        // pass, so its address names no other pass.
         let key = pass as *const Gen3Pass as usize;
-        unsafe { self.programs.get(&key)?.as_ref()?.location(gl, name) }
+        unsafe { self.programs.get(&key)?.1.as_ref()?.location(gl, name) }
     }
 
     /// A sampler's bitmap: a texture array of all its images where the pass
@@ -220,7 +227,7 @@ impl H4EffectGl {
         uniform: &str,
         kind: &TextureKind,
     ) -> Option<glow::NativeTexture> {
-        let key = material as *const H4EffectMaterial as usize;
+        let key = material.id;
         if let Some(known) = self.textures.get(&key).and_then(|by_name| by_name.get(uniform)) {
             return *known;
         }
