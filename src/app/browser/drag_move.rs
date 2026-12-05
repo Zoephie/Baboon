@@ -285,6 +285,17 @@ fn hint_id() -> egui::Id {
     egui::Id::unique("browser_drop_hint")
 }
 
+/// Whether a drop target has already set this frame's hint.
+fn hint_claimed(ctx: &egui::Context, frame: u64) -> bool {
+    ctx.data(|data| data.get_temp::<Hint>(hint_id()))
+        .is_some_and(|hint| hint.frame == frame)
+}
+
+/// Set this frame's hint, claiming it for the target that sets it.
+fn set_hint(ctx: &egui::Context, frame: u64, verdict: Option<Result<String, String>>) {
+    ctx.data_mut(|data| data.insert_temp(hint_id(), Hint { frame, verdict }));
+}
+
 /// The label a target gave the drag, if one did: what dropping does, or why
 /// it can't.
 #[cfg(test)]
@@ -310,9 +321,7 @@ pub(in crate::app) fn drop_target(
     writable: bool,
 ) -> Option<BrowserAction> {
     let frame = ctx.cumulative_frame_nr();
-    let claimed = ctx
-        .data(|data| data.get_temp::<Hint>(hint_id()))
-        .is_some_and(|hint| hint.frame == frame);
+    let claimed = hint_claimed(ctx, frame);
     if claimed || !over {
         return None;
     }
@@ -334,15 +343,7 @@ pub(in crate::app) fn drop_target(
     // behind its row (showing the folder above) doesn't take the drop and
     // move the items up a level.
     if verdict.as_ref().is_err_and(|reason| reason == ALREADY_HERE) {
-        ctx.data_mut(|data| {
-            data.insert_temp(
-                hint_id(),
-                Hint {
-                    frame,
-                    verdict: None,
-                },
-            )
-        });
+        set_hint(ctx, frame, None);
         return None;
     }
     if verdict.is_ok() {
@@ -354,15 +355,7 @@ pub(in crate::app) fn drop_target(
         );
     }
     let allowed = verdict.is_ok();
-    ctx.data_mut(|data| {
-        data.insert_temp(
-            hint_id(),
-            Hint {
-                frame,
-                verdict: Some(verdict),
-            },
-        )
-    });
+    set_hint(ctx, frame, Some(verdict));
     if !ctx.input(|input| input.pointer.any_released()) {
         return None;
     }
@@ -400,9 +393,7 @@ pub(in crate::app) fn kit_tab_target(
     verdict: impl FnOnce(&DraggedItems) -> Result<String, String>,
 ) -> Option<Arc<DraggedItems>> {
     let frame = ctx.cumulative_frame_nr();
-    let claimed = ctx
-        .data(|data| data.get_temp::<Hint>(hint_id()))
-        .is_some_and(|hint| hint.frame == frame);
+    let claimed = hint_claimed(ctx, frame);
     if claimed || !over {
         return None;
     }
@@ -420,15 +411,7 @@ pub(in crate::app) fn kit_tab_target(
             egui::StrokeKind::Inside,
         );
     }
-    ctx.data_mut(|data| {
-        data.insert_temp(
-            hint_id(),
-            Hint {
-                frame,
-                verdict: Some(verdict),
-            },
-        )
-    });
+    set_hint(ctx, frame, Some(verdict));
     if !ctx.input(|input| input.pointer.any_released()) {
         return None;
     }
@@ -523,21 +506,11 @@ pub(in crate::app) fn take_tree_drop(ctx: &egui::Context, kit: KitId) -> Option<
 /// the drag looking as if it would work. Letting go there does nothing.
 pub(in crate::app) fn refuse_drop(ctx: &egui::Context, over: bool, reason: &str) {
     let frame = ctx.cumulative_frame_nr();
-    let claimed = ctx
-        .data(|data| data.get_temp::<Hint>(hint_id()))
-        .is_some_and(|hint| hint.frame == frame);
+    let claimed = hint_claimed(ctx, frame);
     if claimed || !over || !egui::DragAndDrop::has_payload_of_type::<DraggedItems>(ctx) {
         return;
     }
-    ctx.data_mut(|data| {
-        data.insert_temp(
-            hint_id(),
-            Hint {
-                frame,
-                verdict: Some(Err(reason.to_owned())),
-            },
-        )
-    });
+    set_hint(ctx, frame, Some(Err(reason.to_owned())));
 }
 
 /// Once a frame, after the panes and tabs: while a Flat view drag is under
