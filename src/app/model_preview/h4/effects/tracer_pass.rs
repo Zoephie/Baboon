@@ -5,19 +5,8 @@
 //! 0x829E14B0) and a strip of rows in order.
 
 use super::super::super::h4::materials::H4EffectMaterial;
-use super::super::effects::gl::{EffectStates, H4EffectCx, MaterialValues, material_functions};
+use super::super::effects::gl::{EffectStates, H4EffectCx, StateEffect, draw_state_effect};
 use super::super::tracers::H4TracerDraw;
-use crate::core::hlsl::parse::Type;
-use eframe::glow::{self, HasContext};
-
-/// `k_maxRowsPerInstance`.
-const ROWS_PER_STRIP: usize = 8;
-
-/// `vs_tracerStrip.row`: the profiles fill the buffer in strip order, so
-/// row `n` of the strip is buffer row `n`.
-fn strip_rows() -> [f32; ROWS_PER_STRIP] {
-    std::array::from_fn(|row| row as f32)
-}
 
 /// `vs_tracerOverallState.inputs[n].value`, spelled once rather than
 /// formatted per tracer per frame. `inputs[18]`, the invalid state, is past
@@ -45,7 +34,7 @@ const INPUTS: [&str; 18] = [
 
 /// `vs_tracerOverallState`, member by member, in `SetMaterialState`'s order,
 /// each handed to `visit` by its full uniform name.
-fn each_overall_member(draw: &H4TracerDraw, mut visit: impl FnMut(&'static str, &[f32])) {
+fn each_overall_member(draw: &H4TracerDraw, visit: &mut dyn FnMut(&'static str, &[f32])) {
     visit("vs_tracerOverallState.profileShape", &[draw.shape]);
     visit("vs_tracerOverallState.ngonSides", &[draw.ngon_sides]);
     visit("vs_tracerOverallState.appearanceFlags", &[draw.appearance]);
@@ -81,64 +70,20 @@ pub(in crate::app::model_preview) unsafe fn draw_h4_tracer(
     material: &H4EffectMaterial,
     draw: &H4TracerDraw,
 ) {
-    let H4EffectCx {
-        gl,
-        ref mut state,
-        frame,
-        depth,
-        size,
-        placeholder,
-        object,
-    } = *cx;
-    let pass = &*material.pass;
     // `Render` skips one profile or fewer.
     let count = draw.states.len();
     if count <= 1 || draw.strips == 0 {
         return;
     }
-    unsafe {
-        if state.begin(gl, material).is_none() {
-            return;
-        }
-        let buffer = "vs_tracer_profile_state_buffer";
-        if state
-            .bind_textures(gl, material, EffectStates { buffer, states: &draw.states }, None, depth, placeholder)
-            .is_none()
-        {
-            // `begin` has set the effect's blend, mask and culling: put them
-            // back as a drawn one does, as the particle pass does.
-            state.end(gl);
-            return;
-        }
-        let functions = material_functions(frame, material, object);
-        for (name, ty) in &pass.uniforms {
-            match name.as_str() {
-                "vs_tracerOverallState" => {
-                    each_overall_member(draw, |member, value| {
-                        state.set_floats(gl, pass, member, value);
-                    });
-                }
-                "vs_tracerStrip" => {
-                    let location = state.location(gl, pass, "vs_tracerStrip.row[0]");
-                    gl.uniform_1_f32_slice(location.as_ref(), &strip_rows());
-                }
-                _ => {
-                    if state.location(gl, pass, name).is_none() && !matches!(ty, Type::Named(_)) {
-                        continue;
-                    }
-                    let values = MaterialValues { material, functions: &functions };
-                    state.set_shared_uniform(gl, frame, values, name, ty, size);
-                }
-            }
-        }
-        gl.draw_arrays_instanced(
-            glow::TRIANGLE_STRIP,
-            0,
-            2 * count as i32,
-            draw.strips as i32,
-        );
-        state.end(gl);
-    }
+    let effect = StateEffect {
+        states: EffectStates { buffer: "vs_tracer_profile_state_buffer", states: &draw.states },
+        overall: "vs_tracerOverallState",
+        each_member: &|visit| each_overall_member(draw, visit),
+        strip: ["vs_tracerStrip", "vs_tracerStrip.row[0]"],
+        vertices: 2 * count as i32,
+        instances: draw.strips as i32,
+    };
+    unsafe { draw_state_effect(cx, material, effect, |_, _, _, _| false) };
 }
 
 #[cfg(test)]
@@ -172,7 +117,7 @@ mod tests {
     #[test]
     fn the_overall_state_goes_member_by_member() {
         let mut members = Vec::new();
-        each_overall_member(&draw(), |member, value| members.push((member, value.to_vec())));
+        each_overall_member(&draw(), &mut |member, value| members.push((member, value.to_vec())));
         let value = |name: &str| {
             members
                 .iter()
@@ -192,7 +137,7 @@ mod tests {
 
     #[test]
     fn the_strip_puts_each_profile_at_its_own_state() {
-        let rows = strip_rows();
+        let rows = super::super::gl::strip_rows();
         for profile in [0usize, 15, 16, 127] {
             assert_eq!(rows[profile / 16] as usize * 16 + profile % 16, profile);
         }
