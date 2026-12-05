@@ -166,7 +166,6 @@ fn attached_inputs(
 }
 
 /// The second half of [`update_effect`]: the effect's events through the tick.
-#[allow(clippy::too_many_arguments)]
 fn run_events(
     index: usize,
     running: &mut RunningEffect,

@@ -10,21 +10,35 @@ use crate::app::model_preview::animation::ik::weapon::attached_marker_frame;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use blam_tags::TagFile;
 
+/// The tags of an object attached to another: the object's own, its
+/// model's (built into the attached preview), the variant it is made as, and
+/// the name its features take.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct AttachedTags<'a> {
+    pub(in crate::app::model_preview) object: &'a TagFile,
+    pub(in crate::app::model_preview) model: &'a TagFile,
+    pub(in crate::app::model_preview) variant: &'a str,
+    pub(in crate::app::model_preview) name: &'a str,
+}
+
 /// An attached object's lights and flares, then its geometry, into `preview`.
-/// `model` is the object's, built into `attached`, made as `variant`.
-#[allow(clippy::too_many_arguments)]
+/// `tags.model` is the object's, built into `attached`, made as
+/// `tags.variant`.
 pub(in crate::app::model_preview) fn fold_attached(
     reader: &TagReader,
-    object: &TagFile,
-    model: &TagFile,
-    variant: &str,
+    tags: AttachedTags<'_>,
     attached: RenderModelPreview,
     parent: MarkerFrame,
     child: MarkerFrame,
     owner: u8,
-    name: &str,
     preview: &mut RenderModelPreview,
 ) -> Option<AttachedObject> {
+    let AttachedTags {
+        object,
+        model,
+        variant,
+        name,
+    } = tags;
     let frame = |marker: &RenderModelPreviewMarker| {
         (
             attached_marker_frame(marker, &parent, &child),

@@ -50,7 +50,7 @@ fn sprites_of(
     occlusion: [f32; 2],
 ) -> Vec<FlareSprite> {
     let view = view();
-    let draw = FlareDraw {
+    let draw = AttachmentDraw {
         values,
         change_colors,
         bones: None,

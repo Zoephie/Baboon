@@ -8,6 +8,7 @@ use crate::app::model_preview::common::lazy::Tried;
 use eframe::glow::{self, HasContext as _};
 
 use super::super::super::effects::EffectOnsets;
+use super::effects::flares::Gen3FlareFrame;
 use super::super::particles::{ParticleDraw, ParticleLight, ParticleMaps};
 use super::super::common::sprite_gl::{SpriteGl, draw_flare_sprites, sprite_occlusion};
 use super::super::common::sprites::{
@@ -601,15 +602,22 @@ impl SpritePass<'_> {
                 Some(None) => continue,
                 state => state.flatten(),
             };
+            let flare_at = Gen3FlareFrame {
+                light,
+                values,
+                bones,
+                view,
+                time: event_time,
+            };
             let occlusion =
-                match at.occlusion_patch(light, values, bones, view, event_time, &pixels) {
+                match at.occlusion_patch(flare_at, &pixels) {
                     None => Some(1.0),
                     Some(patch) => unsafe { sprite_occlusion(gl, flares, camera, view, &patch) },
                 };
             let Some(occlusion) = occlusion else {
                 continue;
             };
-            if let Some(sprite) = at.sprite(light, values, bones, view, event_time, occlusion, 0)
+            if let Some(sprite) = at.sprite(flare_at, occlusion, 0)
                 && let Some(textures) = uploaded.flare_textures.get(index)
             {
                 unsafe { draw_flare_sprites(gl, flares, camera, view, &[sprite], textures) };

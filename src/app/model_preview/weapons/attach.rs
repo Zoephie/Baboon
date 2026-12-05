@@ -6,7 +6,7 @@ use super::graph::{descendants, string_id_in};
 use super::unit::UnitWeapons;
 use super::{
     AttachedObject, MarkerFrame, WeaponIk, attach_point, attach_vector, build_render_preview,
-    fold_attached, holder_of, object_variant, weapon_ik,
+    AttachedTags, fold_attached, holder_of, object_variant, weapon_ik,
 };
 use blam_tags::TagFile;
 
@@ -97,16 +97,11 @@ pub(in crate::app::model_preview) fn attach_weapon(
     let variant = object_variant(&weapon, &model, "")
         .map(|variant| variant.name)
         .unwrap_or_default();
-    fold_attached(
-        reader,
-        &weapon,
-        &model,
-        &variant,
-        attached,
-        parent,
-        child,
-        owner,
-        tag_path::name(path),
-        preview,
-    )
+    let tags = AttachedTags {
+        object: &weapon,
+        model: &model,
+        variant: &variant,
+        name: tag_path::name(path),
+    };
+    fold_attached(reader, tags, attached, parent, child, owner, preview)
 }

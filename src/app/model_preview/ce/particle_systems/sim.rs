@@ -200,7 +200,6 @@ impl CeParticleSystemField {
     /// Step every system to `time`, a frame at a time as `game_frame` runs
     /// `particle_systems_update`; `others` particles of the shared array are
     /// in effects' systems.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn advance(
         &mut self,
         systems: &[CeParticleSystemAt],

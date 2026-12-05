@@ -14,7 +14,7 @@ use super::super::gen3::pipeline::gen3_set_blend;
 use super::super::gen3::shaders::Gen3Blend;
 use super::super::gl::pass_state::PassState;
 use super::super::renderer::FrameCx;
-use super::lights::FlareDraw;
+use super::lights::AttachmentDraw;
 use super::prt::H2Binds;
 use super::slot::H2Slot;
 use crate::app::model_preview::common::sprite_gl::{draw_flare_sprites, sprite_occlusion};
@@ -146,7 +146,15 @@ impl Dx9Game for H2Game {
                         },
                     );
                     let colors = frame.change_colors_of_object(at.object);
-                    for quad in at.quads(volume, values, &colors, bones, view, frame.time, onset) {
+                    let draw = AttachmentDraw {
+                        values,
+                        change_colors: &colors,
+                        bones,
+                        view,
+                        time: frame.time,
+                        onset,
+                    };
+                    for quad in at.quads(volume, draw) {
                         draw_sprite_quad(gl, flares, camera, quad.corners, quad.color);
                     }
                 }
@@ -223,7 +231,7 @@ impl Dx9Game for H2Game {
                 let values = frame.function_values_of_object(at.object);
                 let colors = frame.change_colors_of_object(at.object);
                 let onset = cx.onsets.of(at.object, at.scale_name(), values, frame.time);
-                let draw = FlareDraw {
+                let draw = AttachmentDraw {
                     values,
                     change_colors: &colors,
                     bones,

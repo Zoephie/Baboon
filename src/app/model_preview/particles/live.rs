@@ -56,20 +56,33 @@ pub(in crate::app::model_preview) struct LiveEmitter {
     pub(in crate::app::model_preview) black_or_white: bool,
 }
 
+/// What a system's live emitters are read at this frame: its object's
+/// function values and bones, the view, the time and the effect's onset.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct LiveFrame<'a> {
+    pub(in crate::app::model_preview) values: Option<&'a FunctionValues>,
+    pub(in crate::app::model_preview) bones: Option<&'a [[f32; 4]]>,
+    pub(in crate::app::model_preview) view: &'a ViewFrame,
+    pub(in crate::app::model_preview) time: f32,
+    pub(in crate::app::model_preview) onset: f32,
+}
+
 impl ParticleField {
     /// Each emitter of `system`'s live particles, at each of its locations,
     /// for its material to draw.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::app::model_preview) fn live_emitters(
         &self,
         index: usize,
         system: &ParticleSystem,
-        values: Option<&FunctionValues>,
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        time: f32,
-        onset: f32,
+        at: LiveFrame<'_>,
     ) -> Vec<LiveEmitter> {
+        let LiveFrame {
+            values,
+            bones,
+            view,
+            time,
+            onset,
+        } = at;
         let mut draws = Vec::new();
         if system.hidden || system.look.material.is_none() {
             return draws;

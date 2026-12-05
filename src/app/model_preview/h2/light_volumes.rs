@@ -10,13 +10,14 @@ use blam_tags::{TagFile, TagFunction, TagStruct};
 use super::super::common::fields::{elements, function_slot_of, has_flag};
 use super::super::common::image::Image;
 use super::super::common::named_function::tag_function_at;
-use super::super::common::view::{ViewFrame, posed_on};
+use super::super::common::view::posed_on;
 use super::super::effects::marker_name;
 use super::super::effects::{for_each_attached_part, part_markers};
 use super::super::functions::FunctionValues;
 use super::super::materials::{decode_image, read_glow};
 use super::super::{RenderModelPreviewMarker, TagReader};
 use super::effect_part::H2EffectPart;
+use super::lights::AttachmentDraw;
 use crate::app::model_preview::common::marker::MarkerFrame;
 use crate::app::model_preview::common::math::dot;
 use crate::app::model_preview::common::sprites::AntennaQuad;
@@ -604,17 +605,15 @@ impl H2LightVolume {
     }
 
     /// `rasterizer_light_volume_render`, as a quad a sprite.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn quads(
-        &self,
-        volume: &H2Volume,
-        values: Option<&FunctionValues>,
-        change_colors: &[[f32; 3]; 4],
-        bones: Option<&[[f32; 4]]>,
-        view: &ViewFrame,
-        time: f32,
-        onset: f32,
-    ) -> Vec<AntennaQuad> {
+    pub(crate) fn quads(&self, volume: &H2Volume, draw: AttachmentDraw<'_>) -> Vec<AntennaQuad> {
+        let AttachmentDraw {
+            values,
+            change_colors,
+            bones,
+            view,
+            time,
+            onset,
+        } = draw;
         let Some((tint_by, submitted)) = self.submitted(values, change_colors, time, onset) else {
             return Vec::new();
         };

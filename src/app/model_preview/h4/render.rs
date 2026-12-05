@@ -17,7 +17,7 @@ use super::camo::H4CamoDraw;
 use super::effects::gl::H4EffectCx;
 use super::holograms::{HologramPicture, draws_as_hologram};
 use crate::app::model_preview::common::sprites::layered_distance;
-use crate::app::model_preview::particles::SimFrame;
+use crate::app::model_preview::particles::{LiveFrame, SimFrame};
 
 /// Halo 4's hooks, and what it carries through a frame: the holograms and
 /// their picture, the camo and what it draws over, and the shadow mask.
@@ -417,9 +417,16 @@ impl Gen3Game for H4Game {
                     let onset =
                         cx.onsets
                             .of(system.object, system.scale_name(), values, frame.time);
+                    let at = LiveFrame {
+                        values,
+                        bones,
+                        view,
+                        time: frame.time,
+                        onset,
+                    };
                     let draws: Vec<_> = cx
                         .particles
-                        .live_emitters(index, system, values, bones, view, frame.time, onset)
+                        .live_emitters(index, system, at)
                         .iter()
                         .map(super::effects::particle_pass::H4EmitterDraw::packed)
                         .collect();

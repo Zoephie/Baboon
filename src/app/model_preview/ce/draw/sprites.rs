@@ -503,7 +503,6 @@ pub(in crate::app::model_preview) fn ce_groups(
 
 /// `rasterizer_transparent_geometry_group_draw` for one of Halo CE's groups,
 /// tested against the model's depth and not written.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app::model_preview) unsafe fn draw_ce_group(
     gl: &glow::Context,
     effect_gl: &mut Tried<CeEffectGl>,

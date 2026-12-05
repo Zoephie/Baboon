@@ -6,7 +6,7 @@ use super::super::common::fields::elements;
 use super::super::common::fields::holder_of;
 use super::super::load::build_render_preview;
 use super::super::{ModelVariantPreview, RenderModelPreview, TagReader, object_default_variant};
-use super::attached::{AttachedObject, fold_attached};
+use super::attached::{AttachedObject, AttachedTags, fold_attached};
 use crate::app::model_preview::common::marker::MarkerFrame;
 use blam_tags::{TagFile, TagStruct};
 use std::sync::Arc;
@@ -140,9 +140,13 @@ pub(in crate::app::model_preview) fn attach_variant_objects(
             })
             .collect();
         let variant = chosen.as_ref().map_or("", |variant| variant.name.as_str());
-        let folded = fold_attached(
-            reader, &object, &child_tag, variant, attached, parent, child, owner, &name, preview,
-        );
+        let tags = AttachedTags {
+            object: &object,
+            model: &child_tag,
+            variant,
+            name: &name,
+        };
+        let folded = fold_attached(reader, tags, attached, parent, child, owner, preview);
         attached_objects.extend(folded);
         for (region, permutation) in choices {
             // With no variant chosen, no child shows.

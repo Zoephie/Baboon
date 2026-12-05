@@ -657,16 +657,7 @@ pub(crate) fn lay_blend_screens(
         let Some(deltas) = overlay_deltas(group, skeleton) else {
             continue;
         };
-        compose(
-            &deltas,
-            weights,
-            frames,
-            breaks,
-            screen.piecewise,
-            screen.weight,
-            &screen.mask,
-            pose,
-        );
+        compose(&deltas, weights, frames, breaks, &screen, pose);
     }
 }
 
@@ -680,17 +671,15 @@ fn overlay_deltas(
 /// `compute_node_orientations_from_blend_screen_with_object_space_override`:
 /// the first weighted frame is the base, the next two blend into it, and a
 /// sphere's pitch-only frame past the break is laid on its own.
-#[allow(clippy::too_many_arguments)]
 fn compose(
     deltas: &[Vec<OverlayDelta>],
     weights: [f32; 3],
     frames: [usize; 3],
     breaks: Option<usize>,
-    piecewise: bool,
-    weight: f32,
-    mask: &[bool],
+    screen: &Screen,
     pose: &mut Pose,
 ) {
+    let (piecewise, weight, mask) = (screen.piecewise, screen.weight, screen.mask.as_slice());
     let mut base = None;
     let mut extras = Vec::new();
     for index in 0..3 {

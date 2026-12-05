@@ -262,17 +262,23 @@ pub(super) fn axes_along(forward: [f32; 3]) -> [[f32; 3]; 3] {
 /// A particle's birth, death or hit: its id, place and velocity.
 type ParticleEvent = (u64, [f32; 3], [f32; 3]);
 
-/// One step of one location, `dt` long, returning what its particles started
-/// and ended.
-#[allow(clippy::too_many_arguments)]
+/// One step of a location: when it ends (`now`), how long it is (`dt`), and
+/// the height of the ground its particles land on.
+#[derive(Clone, Copy)]
+struct LocationStep {
+    now: f32,
+    dt: f32,
+    ground: f32,
+}
+
+/// One step of one location, `step.dt` long, returning what its particles
+/// started and ended.
 fn step_location(
     system: &ParticleSystem,
     emitters: &mut [RunningEmitter],
     state: Option<ParticleState>,
     (origin, axes): ([f32; 3], [[f32; 3]; 3]),
-    now: f32,
-    dt: f32,
-    ground: f32,
+    step: LocationStep,
     (births, deaths, hits): (
         &mut Vec<ParticleEvent>,
         &mut Vec<ParticleEvent>,
@@ -280,6 +286,7 @@ fn step_location(
     ),
     tracks: &mut Vec<ParticleTrack>,
 ) {
+    let LocationStep { now, dt, ground } = step;
     tracks.clear();
     for (at, (emitter, running)) in system.emitters.iter().zip(emitters).enumerate() {
         // What was made outlives its event, and goes on falling and landing.
@@ -954,9 +961,7 @@ impl ParticleField {
                             &mut run.running,
                             state,
                             place,
-                            now,
-                            dt,
-                            ground,
+                            LocationStep { now, dt, ground },
                             events,
                             &mut no_tracks,
                         );
@@ -981,9 +986,7 @@ impl ParticleField {
                     running,
                     state,
                     (origin, axes),
-                    now,
-                    dt,
-                    ground,
+                    LocationStep { now, dt, ground },
                     events,
                     tracks,
                 );

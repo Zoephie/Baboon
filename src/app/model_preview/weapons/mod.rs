@@ -16,7 +16,7 @@ use crate::app::model_preview::load::loose_weapon_paths;
 pub(in crate::app::model_preview) mod attached;
 pub(in crate::app::model_preview) mod variants;
 
-use attached::{AttachedObject, fold_attached};
+use attached::{AttachedObject, AttachedTags, fold_attached};
 use variants::object_variant;
 
 mod graph;
