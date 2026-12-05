@@ -13,8 +13,36 @@ use std::fmt::Write as _;
 // Re-exported, not merely imported: the `app` module pulls this one in with
 // `use conversion::*`, and the handlers, dialogs and document state all reach the
 // conversion types through that one path. A private `use` would resolve here and
-// nowhere else.
-pub(in crate::app) use blam_tags::convert::*;
+// nowhere else. Named rather than globbed, so the engine's whole convert module
+// does not land in every `use super::*` of the app.
+pub(in crate::app) use blam_tags::convert::{
+    CONVERSION_PROFILES,
+    ConversionIssueKind,
+    GameTagIndex,
+    LossPolicy,
+    NativeTemplateIndex,
+    TagConversionDraft,
+    TagConversionReport,
+    TemplateSource,
+    analyze_conversion,
+    apply_editing_kit_mcc_header,
+    conversion_pair_supported,
+    conversion_routes,
+    converted_group,
+    normalize_conversion_path,
+    prepare_companion_outputs,
+};
+// Only tests reach these.
+#[cfg(test)]
+pub(in crate::app) use blam_tags::convert::{
+    CAMPAIGN_EVOLVED_PARENT,
+    collect_reference_values,
+    is_enum_type,
+    is_flags_type,
+    is_real_scalar,
+    is_string_id_type,
+    real_field_value,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum FolderConversionFileStatus {
