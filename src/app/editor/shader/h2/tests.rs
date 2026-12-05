@@ -1,4 +1,13 @@
 use super::*;
+use crate::app::editor::{
+    H2TemplateCache, build_h2ek_shader_editor_model, extract_constant_color,
+    h2_constant_color_function_data, h2_constant_scalar_function_data, h2_tag_function,
+    halo2_function_bytes_from_struct,
+};
+use crate::core::document::apply::{
+    apply_field_edit, apply_one_block_op, apply_one_h2_shader_param_op,
+    replace_halo2_function_byte_block,
+};
 
 fn h2_template_parameter_rows(
     shader_root: TagStruct<'_>,
@@ -278,15 +287,6 @@ fn h2_shader_gauge_color_uses_primary_charged_as_range_input() {
         Some("primary_charged")
     );
 }
-use crate::app::editor::{
-    H2TemplateCache, build_h2ek_shader_editor_model, extract_constant_color,
-    h2_constant_color_function_data, h2_constant_scalar_function_data, h2_tag_function,
-    halo2_function_bytes_from_struct,
-};
-use crate::core::document::apply::{
-    apply_field_edit, apply_one_block_op, apply_one_h2_shader_param_op,
-    replace_halo2_function_byte_block,
-};
 
 #[test]
 fn an_unnamed_parameters_animation_row_is_labelled_with_its_own_index() {
