@@ -1,7 +1,7 @@
 use super::*;
 use crate::core::bundled::locate_definitions_root;
 use super::test_support::{Frame, Panel, checkbox_position, key, named_panel, set_display, string_list_tag, text, text_position};
-use super::test_support::{find_snapshot, string_list_tag_with_ids};
+use super::test_support::{TEXT_X, find_snapshot, grabber_near, panel_cache_id, panel_view_id, string_list_tag_with_ids};
 
 #[test]
 fn a_find_range_inside_a_character_selects_nothing_rather_than_panicking() {
@@ -262,7 +262,7 @@ fn group_header_click_selects_members_only_without_checkboxes_and_chevron_only_e
     assert_eq!(selected.selected,BTreeSet::from([0,2]));
     assert!(!selected.texts.contains(&"A_one".to_owned()),"header selection does not expand the group");
     let other = text_position(&selected,"B");
-    let selected = click_at(&mut panel,egui::pos2(850.0,other.y));
+    let selected = click_at(&mut panel,egui::pos2(TEXT_X,other.y));
     assert_eq!(selected.selected,BTreeSet::from([1,3]),"blank header band also selects its group");
     panel.checkboxes = true;
     panel.frame(vec![]);
@@ -317,12 +317,24 @@ fn group_context_menu_selects_members_and_hides_clipboard_actions() {
     }
 }
 
+/// A tag of a group the Strings Editor does not read gets no table: the tab
+/// says its strings could not be read and offers no edits. The same panel
+/// first draws a string list's table, so the refusal is the group's doing.
 #[test]
-fn strings_editor_supports_unicode_and_ce_hud_formats() {
-    assert!(supports_group(strings::MULTILINGUAL_GROUP));
-    assert!(supports_group(strings::CLASSIC_GROUP));
-    assert!(supports_group(strings::HUD_GROUP),"CE HUD editing and its safeguards are now integrated");
-    assert!(!supports_group(0));
+fn a_tag_of_a_group_the_strings_editor_does_not_read_draws_no_table() {
+    let mut panel = Panel::new(&["Hello"]);
+    assert!(supports_group(panel.tag.group().tag));
+    let frame = panel.frame(vec![]);
+    assert!(frame.texts.iter().any(|text| text == "Hello"), "{:?}", frame.texts);
+    panel.tag = TagFile::new(locate_definitions_root().join("halo3_mcc/antenna.json")).unwrap();
+    assert!(!supports_group(panel.tag.group().tag));
+    assert!(strings::read_string_list(&panel.tag).is_none(), "the gate and the reader agree");
+    panel.document_revision += 1;
+    panel.content_revision += 1;
+    let frame = panel.frame(vec![]);
+    assert!(frame.texts.iter().any(|text| text == "This tag's strings could not be read."), "{:?}", frame.texts);
+    assert!(!frame.texts.iter().any(|text| text == "Hello"));
+    assert!(frame.edits.is_empty());
 }
 
 #[test]
@@ -365,9 +377,7 @@ fn group_grabber_moves_or_copies_three_whole_groups_and_excludes_partial_rows() 
             panel.frame(vec![]);
             let frame=panel.frame(vec![]);
             let source=text_position(&frame,"A");
-            let handle=frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots|egui::pos2(
-                dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0))
-                .min_by(|a,b|(a.y-source.y).abs().total_cmp(&(b.y-source.y).abs())).unwrap();
+            let handle=grabber_near(&frame, source.y);
             let target=text_position(&frame,"D")+Vec2::new(0.0,12.0);
             let modifiers=if copy {egui::Modifiers::CTRL}else{egui::Modifiers::NONE};
             let pointer=|pos,pressed|egui::Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers};
@@ -388,7 +398,7 @@ fn group_grabber_moves_or_copies_three_whole_groups_and_excludes_partial_rows() 
                 assert!(dropped.edits.is_empty());
                 assert_eq!(dropped.orders,vec![if descending {vec![4,0,2,1,3,5,6,7,8]}else{vec![4,7,8,0,2,1,3,5,6]}]);
             }
-            let view=panel.ctx.data(|data|data.get_temp::<StringListView>(string_list_view_id("test", "strings.multilingual_unicode_string_list"))).unwrap();
+            let view=panel.ctx.data(|data|data.get_temp::<StringListView>(panel_view_id())).unwrap();
             for prefix in if copy {["A(1)","C(1)"]}else{["A","C"]} {assert!(view.expanded.contains(prefix));}
             assert!(!view.expanded.contains(if copy {"B(1)"}else{"B"}));
             let original=panel.tag.write_to_bytes().unwrap();
@@ -432,7 +442,7 @@ fn undo_and_redo_of_group_moves_clear_selection_without_resetting_view_options()
         bump_history_epoch(&panel.ctx,original_doc);
         let frame=panel.frame(vec![]);
         assert!(frame.selected.is_empty(),"history must not select unrelated rows at restored indices");
-        let view=panel.ctx.data(|data|data.get_temp::<StringListView>(string_list_view_id("test", "strings.multilingual_unicode_string_list"))).unwrap();
+        let view=panel.ctx.data(|data|data.get_temp::<StringListView>(panel_view_id())).unwrap();
         assert!(view.anchor.is_none() && view.scroll_to.is_none() && view.focus_new.is_none());
         assert_eq!(view.grouped,Some(true));
         assert_eq!(view.expanded,BTreeSet::from(["A".into(),"C".into()]));
@@ -452,7 +462,7 @@ fn group_rename_survives_index_refresh_but_stops_when_document_contents_change()
         begin_group_rename(&mut panel,"A");
         panel.frame(vec![text("Draft")]);
         let focused=panel.ctx.memory(|memory|memory.focused()).unwrap();
-        let view_id=string_list_view_id("test", "strings.multilingual_unicode_string_list");
+        let view_id=panel_view_id();
         // Periodic entry-index installation advances kit.generation without
         // replacing or editing this open document. Render metadata is also unrelated.
         for epoch in 2..=4 {
@@ -521,7 +531,7 @@ fn inline_group_rename_commits_all_members_as_one_undo_and_preserves_disclosure(
     assert_eq!(snapshot.as_slice(),original.as_slice());
     assert!(!doc.journal.can_undo());
     panel.tag=doc.tag;
-    let cache_id=egui::Id::unique(("field_edit","test","strings.multilingual_unicode_string_list","string list cache"));
+    let cache_id=panel_cache_id();
     panel.ctx.data_mut(|data|data.remove::<Arc<ListCache>>(cache_id));
     panel.frame(vec![]);
     let renamed=panel.frame(vec![]);
@@ -631,7 +641,7 @@ fn scrolling_an_inline_rename_out_of_view_commits_instead_of_leaving_an_invisibl
     panel.frame(vec![text("Renamed")]);
     let mut edits=Vec::new();
     for _ in 0..3 {
-        let frame=panel.frame(vec![egui::Event::PointerMoved(egui::pos2(850.0,400.0)),
+        let frame=panel.frame(vec![egui::Event::PointerMoved(egui::pos2(TEXT_X,400.0)),
             egui::Event::MouseWheel { source: egui::MouseWheelSource::Unknown,unit:egui::MouseWheelUnit::Point,delta:Vec2::new(0.0,-800.0),
                 phase:egui::TouchPhase::Move,modifiers:Default::default()}]);
         edits.extend(frame.edits);
@@ -670,7 +680,7 @@ fn fully_selected_groups_highlight_with_or_without_selection_checkboxes() {
         set_selection(&panel, &[0,1,2]);
         let frame = panel.frame(vec![]);
         let fill = |label| {
-            let sample = egui::pos2(850.0,text_position(&frame,label).y);
+            let sample = egui::pos2(TEXT_X,text_position(&frame,label).y);
             frame.rects.iter().rev().find(|(rect,fill)|rect.contains(sample)&&fill.a()>0).unwrap().1
         };
         assert_ne!(fill("A"),foundation_section_bar(),"fully selected group must highlight, checkboxes={checkboxes}");
@@ -730,9 +740,9 @@ fn grouped_headers_meet_the_first_row_and_fills_stop_at_the_bottom_outline() {
         if expanded {
             let first = text_position(&frame,"A_one");
             let last = text_position(&frame,"A_two");
-            let first_fill = frame.row_fill_bounds.iter().find(|rect|rect.contains(egui::pos2(850.0,first.y))).unwrap();
+            let first_fill = frame.row_fill_bounds.iter().find(|rect|rect.contains(egui::pos2(TEXT_X,first.y))).unwrap();
             assert!((first_fill.top()-header.bottom()).abs()<0.1, "header and first row must meet: {header:?}, {first_fill:?}");
-            for fill in frame.row_fill_bounds.iter().filter(|rect|rect.contains(egui::pos2(850.0,last.y))) {
+            for fill in frame.row_fill_bounds.iter().filter(|rect|rect.contains(egui::pos2(TEXT_X,last.y))) {
                 assert!(fill.bottom() <= bounds.bottom()+0.1,"row fill must not protrude below the group: {fill:?}, {bounds:?}");
             }
         } else { assert!((header.bottom()-bounds.bottom()).abs()<0.1); }
@@ -751,7 +761,7 @@ fn grouped_row_backgrounds_stay_inside_the_group_outline() {
     let next = text_position(&frame, "plain");
     let bounds = frame.rects.iter().find(|(rect, fill)| *fill == Color32::TRANSPARENT
         && rect.width() > 600.0 && rect.contains(first) && rect.contains(last) && rect.bottom() < next.y).unwrap().0;
-    for at in [egui::pos2(bounds.left() + 1.0, first.y), egui::pos2(850.0, first.y), egui::pos2(850.0, last.y)] {
+    for at in [egui::pos2(bounds.left() + 1.0, first.y), egui::pos2(TEXT_X, first.y), egui::pos2(TEXT_X, last.y)] {
         let fills: Vec<_> = frame.row_fill_bounds.iter().filter(|rect| rect.contains(at)).collect();
         assert!(!fills.is_empty(), "row background must be checked");
         for rect in fills {
@@ -785,8 +795,7 @@ fn deleting_a_group_preserves_the_next_groups_disclosure_state() {
     let deleted=click_at(&mut panel,text_position(&menu,"Delete Group"));
     assert_eq!(deleted.edits,vec![StringListEdit::Remove {indices:vec![0,1]}]);
     strings::apply_string_list_edits(&mut panel.tag,None,&deleted.edits).unwrap();
-    panel.ctx.data_mut(|data|data.remove::<Arc<ListCache>>(egui::Id::unique((
-        "field_edit","test","strings.multilingual_unicode_string_list","string list cache"))));
+    panel.ctx.data_mut(|data|data.remove::<Arc<ListCache>>(panel_cache_id()));
     panel.frame(vec![]);
     let remaining=panel.frame(vec![]);
     assert!(remaining.texts.contains(&"B".to_owned()));
@@ -829,7 +838,7 @@ fn columns_resize_only_from_header_and_defer_full_wrap_reflow_until_release() {
         let divider=frame.lines.iter().find(|(points,_)|points[0].x==points[1].x
             && points[0].x>heading.x && points[0].y<heading.y && points[1].y>heading.y).unwrap().0;
         assert!(divider[1].y<text_position(&frame,"A_one").y,"divider must stop at the header");
-        let view_id=string_list_view_id("test", "strings.multilingual_unicode_string_list");
+        let view_id=panel_view_id();
         let initial=panel.ctx.data(|data|data.get_temp::<StringListView>(view_id)).unwrap().wrapped_rows.unwrap().layout.widths.clone();
         let at=egui::pos2(divider[0].x,heading.y);
         let pointer=|pos,pressed|egui::Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
@@ -873,7 +882,7 @@ fn group_headers_use_standard_colour_align_counts_and_close_expanded_groups() {
         assert!((prefix.center().y-count.center().y).abs()<0.5);
         assert!((prefix.height()-count.height()).abs()<0.5, "same font metrics align their baselines");
         assert!(count.left()-prefix.right()>=10.0);
-        let sample = egui::pos2(850.0,prefix.center().y);
+        let sample = egui::pos2(TEXT_X,prefix.center().y);
         assert_eq!(frame.rects.iter().rev().find(|(rect,fill)|rect.contains(sample)&&fill.a()>0).unwrap().1,
             foundation_section_bar());
         let last = text_position(&frame, if editable { "Add String" } else { "A_two" }).y;
@@ -894,13 +903,13 @@ fn grouped_header_bands_keep_one_background_while_scrolling_virtual_rows() {
     panel.frame(vec![]);
     let mut seen = BTreeSet::new();
     for step in 0..16 {
-        let frame = panel.frame(vec![egui::Event::PointerMoved(egui::pos2(850.0,320.0)),
+        let frame = panel.frame(vec![egui::Event::PointerMoved(egui::pos2(TEXT_X,320.0)),
             egui::Event::MouseWheel { source: egui::MouseWheelSource::Unknown, unit:egui::MouseWheelUnit::Point,delta:Vec2::new(0.0,if step<10 {-53.0}else{53.0}),
                 phase:egui::TouchPhase::Move,modifiers:Default::default() }]);
         for (label,rect) in &frame.text_rects {
             if !label.starts_with("group") || label.contains('_') || rect.center().y < 150.0 || rect.center().y > 650.0 { continue; }
             seen.insert(label.clone());
-            let sample = egui::pos2(850.0,rect.center().y);
+            let sample = egui::pos2(TEXT_X,rect.center().y);
             let expected = frame.rects.iter().find(|(bounds,fill)| bounds.contains(sample)
                 && bounds.width()>600.0 && (bounds.height()-40.0).abs()<1.0 && fill.a()>0)
                 .unwrap_or_else(||panic!("{label}, frame {step}, at {sample:?}, covering shapes: {:?}",frame.rects.iter()
@@ -981,7 +990,7 @@ fn alphabetical_group_additions_stay_at_the_bottom_until_renamed() {
         let added = click_at(&mut panel, text_position(&frame, "Add String"));
         assert!(matches!(&added.edits[..], [StringListEdit::Insert { at: 3, .. }]));
         strings::apply_string_list_edits(&mut panel.tag, None, &added.edits).unwrap();
-        let cache_id = egui::Id::unique(("field_edit", "test", "strings.multilingual_unicode_string_list", "string list cache"));
+        let cache_id = panel_cache_id();
         panel.ctx.data_mut(|data| data.remove::<Arc<ListCache>>(cache_id));
         panel.frame(vec![]);
         let frame = panel.frame(vec![]);
@@ -1007,16 +1016,13 @@ fn dragging_into_another_group_replaces_prefix_reveals_destination_and_is_one_un
                 let mut panel=named_panel(&["A_pickup","B_hint","A_swap","B_other"]);
                 strings::apply_string_list_edits(&mut panel.tag,None,&[StringListEdit::SetText {
                     index:0,language:1,text:"Another language".into()}]).unwrap();
-                panel.ctx.data_mut(|data|data.remove::<Arc<ListCache>>(egui::Id::unique((
-                    "field_edit","test","strings.multilingual_unicode_string_list","string list cache"))));
+                panel.ctx.data_mut(|data|data.remove::<Arc<ListCache>>(panel_cache_id()));
                 let original=panel.tag.write_to_bytes().unwrap();
                 set_display(&panel,true,StringSort::Index,descending,if expanded {&["A","B"]}else{&["A"]});
                 panel.frame(vec![]);
                 let frame=panel.frame(vec![]);
                 let source=text_position(&frame,"A_pickup");
-                let handle=frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots|egui::pos2(
-                    dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0))
-                    .min_by(|a,b|(a.y-source.y).abs().total_cmp(&(b.y-source.y).abs())).unwrap();
+                let handle=grabber_near(&frame, source.y);
                 let target=if expanded {text_position(&frame,"B_other")+Vec2::new(0.0,if descending {-12.0}else{12.0})}
                     else {text_position(&frame,"B")+Vec2::new(0.0,12.0)};
                 let modifiers=if copy {egui::Modifiers::CTRL}else{egui::Modifiers::NONE};
@@ -1067,16 +1073,13 @@ fn control_drag_copies_rows_or_groups_at_the_drop_boundary_with_all_languages() 
                 let mut panel=named_panel(&["A_zulu","B_two","A_alpha","B_one","plain"]);
                 strings::apply_string_list_edits(&mut panel.tag,None,&(0..5).map(|index|
                     StringListEdit::SetText {index,language:1,text:format!("Japanese {index}")}).collect::<Vec<_>>()).unwrap();
-                panel.ctx.data_mut(|data|data.remove::<Arc<ListCache>>(egui::Id::unique((
-                    "field_edit","test","strings.multilingual_unicode_string_list","string list cache"))));
+                panel.ctx.data_mut(|data|data.remove::<Arc<ListCache>>(panel_cache_id()));
                 let original=panel.tag.write_to_bytes().unwrap();
                 set_display(&panel,true,StringSort::Index,descending,if expanded {&["A"]}else{&[]});
                 panel.frame(vec![]);
                 let frame=panel.frame(vec![]);
                 let source=text_position(&frame,if whole_group {"A"}else{"A_zulu"});
-                let handle=frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots|egui::pos2(
-                    dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0))
-                    .min_by(|a,b|(a.y-source.y).abs().total_cmp(&(b.y-source.y).abs())).unwrap();
+                let handle=grabber_near(&frame, source.y);
                 let target=if whole_group {text_position(&frame,"B")-Vec2::new(0.0,12.0)}
                     else {text_position(&frame,"A_alpha")+Vec2::new(0.0,if descending {-12.0}else{12.0})};
                 let pointer=|pos,pressed,modifiers|egui::Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers};
@@ -1102,7 +1105,7 @@ fn control_drag_copies_rows_or_groups_at_the_drop_boundary_with_all_languages() 
                     assert_eq!(entries[1].id.as_deref(),Some("A(1)_alpha"));
                     assert_eq!(entries[1].texts[1].as_deref(),Some("Japanese 2"));
                     let view=panel.ctx.data(|data|data.get_temp::<StringListView>(
-                        string_list_view_id("test", "strings.multilingual_unicode_string_list"))).unwrap();
+                        panel_view_id())).unwrap();
                     assert_eq!(view.expanded.contains("A(1)"),expanded);
                 }
                 let mut doc=crate::core::document::TagDocument::clean(panel.tag);
@@ -1128,9 +1131,7 @@ fn dragging_back_to_the_same_slot_does_not_alphabetize_group_members() {
             panel.frame(vec![]);
             let frame = panel.frame(vec![]);
             let at = text_position(&frame,"A_zulu");
-            let handle = frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots|egui::pos2(
-                dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0))
-                .min_by(|a,b|(a.y-at.y).abs().total_cmp(&(b.y-at.y).abs())).unwrap();
+            let handle = grabber_near(&frame, at.y);
             let pointer = |pos,pressed|egui::Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
             panel.frame(vec![egui::Event::PointerMoved(handle),pointer(handle,true)]);
             panel.frame(vec![egui::Event::PointerMoved(handle+Vec2::new(0.0,12.0))]);
@@ -1151,7 +1152,7 @@ fn add_string_rows_require_an_explicit_button_click() {
         panel.frame(vec![]);
         let frame = panel.frame(vec![]);
         let button = text_position(&frame,"Add String");
-        let outside = egui::pos2(850.0,button.y);
+        let outside = egui::pos2(TEXT_X,button.y);
         panel.frame(vec![egui::Event::PointerMoved(outside)]);
         let hovered = panel.frame(vec![egui::Event::PointerMoved(outside)]);
         let fill_at = |frame: &Frame| frame.rects.iter().filter(|(rect,_)|rect.contains(outside))
@@ -1174,9 +1175,7 @@ fn mixed_group_row_drag_includes_collapsed_selection_and_preserves_destination_i
             panel.frame(vec![]);
             let frame=panel.frame(vec![]);
             let source=text_position(&frame,"A_pickup");
-            let handle=frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots|egui::pos2(
-                dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0))
-                .min_by(|a,b|(a.y-source.y).abs().total_cmp(&(b.y-source.y).abs())).unwrap();
+            let handle=grabber_near(&frame, source.y);
             let target=text_position(&frame,if into_source {"A_swap"}else{"B_other"})+Vec2::new(0.0,if descending {-12.0}else{12.0});
             let modifiers=if copy {egui::Modifiers::CTRL}else{egui::Modifiers::NONE};
             let pointer=|pos,pressed|egui::Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers};
@@ -1227,9 +1226,7 @@ fn row_drags_keep_slots_locally_and_change_prefix_between_groups() {
             panel.frame(vec![]);
             let frame = panel.frame(vec![]);
             let source_y = text_position(&frame, "A_one").y;
-            let handle = frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots| {
-                egui::pos2(dots.iter().map(|p|p.x).sum::<f32>()/6.0, dots.iter().map(|p|p.y).sum::<f32>()/6.0)
-            }).min_by(|a,b|(a.y-source_y).abs().total_cmp(&(b.y-source_y).abs())).unwrap();
+            let handle = grabber_near(&frame, source_y);
             let target = text_position(&frame, if allowed { "A_two" } else { "B_one" })
                 + Vec2::new(0.0, if descending { -12.0 } else { 12.0 });
             let pointer = |pos,pressed| egui::Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
@@ -1259,7 +1256,7 @@ fn discarding_document_edits_keeps_view_options_until_the_pane_is_closed() {
         let mut panel=named_panel(&["A_one","A_two","plain"]);
         let saved=panel.tag.write_to_bytes().unwrap();
         set_display(&panel,grouped,StringSort::StringId,true,&["A",""]);
-        let id=string_list_view_id("test", "strings.multilingual_unicode_string_list");
+        let id=panel_view_id();
         let mut view=panel.ctx.data(|data|data.get_temp::<StringListView>(id)).unwrap();
         view.collect_ungrouped=true;
         let width=if grouped {210.0}else{view.id_column_width};
@@ -1331,9 +1328,7 @@ fn view_option_collects_ungrouped_rows_with_selection_but_no_group_actions() {
     let frame=panel.frame(vec![]);
     assert!(frame.texts.contains(&"solo_pickup".into()));
     let source=text_position(&frame,"solo_pickup");
-    let handle=frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots|egui::pos2(
-        dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0))
-        .min_by(|a,b|(a.y-source.y).abs().total_cmp(&(b.y-source.y).abs())).unwrap();
+    let handle=grabber_near(&frame, source.y);
     let target=text_position(&frame,"A_other")+Vec2::new(0.0,12.0);
     let pointer=|pos,pressed|egui::Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
     panel.frame(vec![egui::Event::PointerMoved(handle),pointer(handle,true)]);
@@ -1377,9 +1372,7 @@ fn whole_group_drop_indicator_has_one_position_per_gap() {
                 panel.frame(vec![]);
                 let frame = panel.frame(vec![]);
                 let source_y = text_position(&frame, "C").y;
-                let handle = frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots| {
-                    egui::pos2(dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0)
-                }).min_by(|a,b|(a.y-source_y).abs().total_cmp(&(b.y-source_y).abs())).unwrap();
+                let handle = grabber_near(&frame, source_y);
                 let mut sections: Vec<_> = ["A", "B", "plain", "C"].iter().map(|name| {
                     let top = text_position(&frame, name).y;
                     let bottom = if *name == "A" && expanded { text_position(&frame, "Add String").y } else { top };
@@ -1392,7 +1385,7 @@ fn whole_group_drop_indicator_has_one_position_per_gap() {
                 for pair in sections.windows(2) {
                     let mut positions = Vec::new();
                     for y in [pair[0].1 + 8.0, pair[1].0 - 8.0] {
-                        let event = egui::Event::PointerMoved(egui::pos2(850.0,y));
+                        let event = egui::Event::PointerMoved(egui::pos2(TEXT_X,y));
                         panel.frame(vec![event.clone()]);
                         let hovered = panel.frame(vec![event]);
                         let lines: Vec<_> = hovered.lines.iter().filter(|(points,stroke)|
@@ -1423,9 +1416,7 @@ fn dragging_an_interleaved_group_compacts_only_its_members_in_one_operation() {
             panel.frame(vec![]);
             let frame = panel.frame(vec![]);
             let header_y = text_position(&frame,"B").y;
-            let handle = frame.grabber_dots.as_chunks::<6>().0.iter().map(|dots| {
-                egui::pos2(dots.iter().map(|p|p.x).sum::<f32>()/6.0,dots.iter().map(|p|p.y).sum::<f32>()/6.0)
-            }).min_by(|a,b|(a.y-header_y).abs().total_cmp(&(b.y-header_y).abs())).unwrap();
+            let handle = grabber_near(&frame, header_y);
             let target = text_position(&frame,"plain") + Vec2::new(0.0,if descending {-12.0}else{12.0});
             let pointer = |pos,pressed| egui::Event::PointerButton {pos,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()};
             panel.frame(vec![egui::Event::PointerMoved(handle),pointer(handle,true)]);
@@ -1449,7 +1440,7 @@ fn dragging_an_interleaved_group_compacts_only_its_members_in_one_operation() {
             assert_eq!(snapshot.as_slice(),original.as_slice());
             assert!(!doc.journal.can_undo(),"the group move must be one atomic operation");
             panel.tag = doc.tag;
-            let cache_id = egui::Id::unique(("field_edit", "test", "strings.multilingual_unicode_string_list", "string list cache"));
+            let cache_id = panel_cache_id();
             panel.ctx.data_mut(|data| data.remove::<Arc<ListCache>>(cache_id));
             panel.frame(vec![]);
             let moved = panel.frame(vec![]);
@@ -1461,7 +1452,7 @@ fn dragging_an_interleaved_group_compacts_only_its_members_in_one_operation() {
 }
 
 fn set_selection(panel: &Panel, selected: &[usize]) {
-    let id = string_list_view_id("test", "strings.multilingual_unicode_string_list");
+    let id = panel_view_id();
     let mut view = panel.ctx.data(|data| data.get_temp::<StringListView>(id)).unwrap();
     view.selected = selected.iter().copied().collect();
     view.anchor = selected.first().copied();
@@ -1827,7 +1818,7 @@ fn bottom_placeholder_adds_one_entry_to_an_empty_list() {
     let added = click_at(&mut panel, at);
     assert!(matches!(added.edits.as_slice(), [StringListEdit::Insert { at: 0, entries }] if entries.len() == 1));
     strings::apply_string_list_edits(&mut panel.tag, Some(GameId::Halo3), &added.edits).unwrap();
-    let cache_id = egui::Id::unique(("field_edit", "test", "strings.multilingual_unicode_string_list", "string list cache"));
+    let cache_id = panel_cache_id();
     panel.ctx.data_mut(|data| data.remove::<Arc<ListCache>>(cache_id));
     panel.frame(Vec::new());
     let key = "strings.multilingual_unicode_string_list|strings|0|id";
@@ -1875,7 +1866,7 @@ fn table_keyboard_scroll_keys_match_edge_buttons_and_leave_text_navigation_alone
     panel.frame(Vec::new());
     panel.frame(Vec::new());
     let offset = |panel: &Panel| {
-        let id = string_list_view_id("test", "strings.multilingual_unicode_string_list");
+        let id = panel_view_id();
         panel.ctx.data(|data| data.get_temp::<StringListView>(id)).unwrap().scroll_offset
     };
     panel.frame(vec![key(egui::Key::End)]);
@@ -1904,7 +1895,7 @@ fn table_keyboard_scroll_keys_match_edge_buttons_and_leave_text_navigation_alone
 #[test]
 fn header_and_footer_buttons_scroll_to_both_ends_of_a_long_list() {
     let edges = |panel: &Panel| {
-        let id = string_list_view_id("test", "strings.multilingual_unicode_string_list");
+        let id = panel_view_id();
         let view = panel.ctx.data(|data| data.get_temp::<StringListView>(id)).unwrap();
         (view.can_scroll_up, view.can_scroll_down)
     };

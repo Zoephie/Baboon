@@ -624,20 +624,35 @@ mod tests {
         assert_eq!(list(&app, &b).entries[1].id.as_deref(), Some("A (1)"));
     }
 
+    /// Installs a second kit (`kits[1]`) of `game`, which `write` fills, and
+    /// opens its tag `file`. Returns the kit (kept for the test's length),
+    /// its id and the tag's key.
+    fn add_kit_with(app: &mut Baboon, name: &str, game: &'static str, write: impl FnOnce(&LooseKit), file: &str) -> (LooseKit, KitId, String) {
+        let other = LooseKit::new(name, game);
+        write(&other);
+        let kit = app.add_kit();
+        other.install(app);
+        let key = other.open(app, file);
+        (other, kit, key)
+    }
+
+    /// A paste of the row clipboard into the second kit's string list `key`.
+    fn paste_into_second_kit(app: &Baboon, ctx: &egui::Context, kit: KitId, key: &str, scope: &str, mode: PasteMode) -> RowCommand {
+        let target = strings::read_string_list(&app.model.kits[1].parsed_tags[key].tag).unwrap();
+        let data = std::sync::Arc::unwrap_or_clone(clipboard(ctx, &target, 0, &app.row_syntax(1)).unwrap());
+        RowCommand { document: RowDocument { kit, key: key.to_owned(), id: app.model.kits[1].parsed_tags[key].id }, revision: None,
+            request: RowRequest { selected: BTreeSet::new(), language: 0, scope: scope.to_owned(), action: RowAction::Paste { mode, data } },
+            confirmed: false, cut_token: None }
+    }
+
     #[test]
     fn cross_engine_cut_warns_then_moves_atomically_and_undoes_across_kits() {
         let (mut app, _kit, ctx, a, _) = fixture();
         copy(&mut app, &ctx, &a, &[0], true);
         let source_before = list(&app, &a);
-        let other = LooseKit::new("row-clipboard-h2", "halo2_mcc");
-        other.write_mcc("ui\\target", "multilingual_unicode_string_list", |_| {});
-        let target_kit = app.add_kit();
-        other.install(&mut app);
-        let b = other.open(&mut app, "ui\\target.multilingual_unicode_string_list");
-        let target = strings::read_string_list(&app.model.kits[1].parsed_tags[&b].tag).unwrap();
-        let data = std::sync::Arc::unwrap_or_clone(clipboard(&ctx, &target, 0, &app.row_syntax(1)).unwrap());
-        let command = RowCommand { document: RowDocument { kit: target_kit, key: b.clone(), id: app.model.kits[1].parsed_tags[&b].id }, revision: None,
-            request: RowRequest { selected: BTreeSet::new(), language: 0, scope: "row-h2".to_owned(), action: RowAction::Paste { mode: PasteMode::Above, data } }, confirmed: false, cut_token: None };
+        let (_other, target_kit, b) = add_kit_with(&mut app, "row-clipboard-h2", "halo2_mcc",
+            |kit| { kit.write_mcc("ui\\target", "multilingual_unicode_string_list", |_| {}); }, "ui\\target.multilingual_unicode_string_list");
+        let command = paste_into_second_kit(&app, &ctx, target_kit, &b, "row-h2", PasteMode::Above);
         app.apply_string_row_command(command, &ctx);
         assert_eq!(list(&app, &a), source_before, "no source mutation before warning confirmation");
         let warning = app.dialogs.get::<LanguageWarning>().unwrap();
@@ -661,15 +676,9 @@ mod tests {
     fn copying_to_a_classic_ce_tag_preflights_and_undoes_its_native_format() {
         let (mut app, _kit, ctx, a, _) = fixture();
         copy(&mut app, &ctx, &a, &[0], false);
-        let other = LooseKit::new("row-clipboard-ce", "haloce_mcc");
-        other.write_classic_ce("ui\\target", "unicode_string_list");
-        let target_kit = app.add_kit();
-        other.install(&mut app);
-        let b = other.open(&mut app, "ui\\target.unicode_string_list");
-        let target = strings::read_string_list(&app.model.kits[1].parsed_tags[&b].tag).unwrap();
-        let data = std::sync::Arc::unwrap_or_clone(clipboard(&ctx, &target, 0, &app.row_syntax(1)).unwrap());
-        let command = RowCommand { document: RowDocument { kit: target_kit, key: b.clone(), id: app.model.kits[1].parsed_tags[&b].id }, revision: None,
-            request: RowRequest { selected: BTreeSet::new(), language: 0, scope: "row-ce".to_owned(), action: RowAction::Paste { mode: PasteMode::Overwrite, data } }, confirmed: false, cut_token: None };
+        let (_other, target_kit, b) = add_kit_with(&mut app, "row-clipboard-ce", "haloce_mcc",
+            |kit| { kit.write_classic_ce("ui\\target", "unicode_string_list"); }, "ui\\target.unicode_string_list");
+        let command = paste_into_second_kit(&app, &ctx, target_kit, &b, "row-ce", PasteMode::Overwrite);
         app.apply_string_row_command(command, &ctx);
         assert_eq!(strings::read_string_list(&app.model.kits[1].parsed_tags[&b].tag).unwrap().entries[0].texts[0].as_deref(), Some("A"), "{}", app.model.status);
         app.model.kits[1].selected_key = Some(b.clone());
@@ -677,19 +686,49 @@ mod tests {
         assert!(strings::read_string_list(&app.model.kits[1].parsed_tags[&b].tag).unwrap().entries.is_empty());
     }
 
+    /// A real cut-move whose destination refuses the rows: the clipboard's
+    /// rows are the cut's own (so the paste is a move, not a copy), cut from a
+    /// mission HUD list and pasted as new slots into a global one, which
+    /// refuses a slot change outside Expert Mode. Neither tag, neither
+    /// history, nor the cut itself may change.
     #[test]
     fn invalid_destination_preflight_leaves_cut_source_and_both_histories_untouched() {
-        let (mut app, _kit, ctx, a, b) = fixture();
-        copy(&mut app, &ctx, &a, &[0], true);
-        let source = list(&app, &a);
-        let target = list(&app, &b);
-        let mut data = std::sync::Arc::unwrap_or_clone(clipboard(&ctx, &target, 0, &app.row_syntax(0)).unwrap());
-        data.rows[0].texts[0] = Some("x".repeat(target.max_text_units() + 1));
-        let request = command(&app, &b, &[0], RowAction::Paste { mode: PasteMode::Overwrite, data });
+        let (_kit, mut app, global, mission) = crate::app::editor::hud_messages::tests::fixture();
+        let ctx = egui::Context::default();
+        assert!(!app.model.prefs.expert_mode);
+        copy(&mut app, &ctx, &mission, &[0], true);
+        let token = cut(&ctx).expect("a mission list's rows can be cut").data.token.clone();
+        let source = list(&app, &mission);
+        let target = list(&app, &global);
+        let data = std::sync::Arc::unwrap_or_clone(clipboard(&ctx, &target, 0, &app.row_syntax(0)).unwrap());
+        assert!(cut(&ctx).is_some_and(|active| active.data == data), "the paste must take the move path");
+        let request = command(&app, &global, &[0], RowAction::Paste { mode: PasteMode::Below, data });
         app.apply_string_row_command(request, &ctx);
-        assert_eq!(list(&app, &a), source);
-        assert_eq!(list(&app, &b), target);
-        assert!(!app.model.kits[0].parsed_tags[&a].journal.can_undo());
-        assert!(!app.model.kits[0].parsed_tags[&b].journal.can_undo());
+        assert!(app.model.status.text().contains(crate::app::editor::hud_messages::EXPERT_REQUIRED), "{}", app.model.status);
+        assert_eq!(list(&app, &mission), source);
+        assert_eq!(list(&app, &global), target);
+        assert!(!app.model.kits[0].parsed_tags[&mission].journal.can_undo());
+        assert!(!app.model.kits[0].parsed_tags[&global].journal.can_undo());
+        assert_eq!(cut(&ctx).map(|active| active.data.token.clone()), Some(token), "a refused move keeps the cut");
+        assert!(app.editor.string_row_links.is_empty());
+    }
+
+    /// The disagreeing case for the test above: in Expert Mode the same
+    /// move goes through, so it is the destination's refusal, not the
+    /// fixture, that held both tags still.
+    #[test]
+    fn the_same_cut_move_goes_through_in_expert_mode() {
+        let (_kit, mut app, global, mission) = crate::app::editor::hud_messages::tests::fixture();
+        let ctx = egui::Context::default();
+        app.model.prefs.expert_mode = true;
+        copy(&mut app, &ctx, &mission, &[0], true);
+        let target = list(&app, &global);
+        let data = std::sync::Arc::unwrap_or_clone(clipboard(&ctx, &target, 0, &app.row_syntax(0)).unwrap());
+        let request = command(&app, &global, &[0], RowAction::Paste { mode: PasteMode::Below, data });
+        app.apply_string_row_command(request, &ctx);
+        assert_eq!(list(&app, &mission).entries.len(), 2, "{}", app.model.status);
+        assert_eq!(list(&app, &global).entries.len(), 4);
+        assert!(cut(&ctx).is_none());
+        assert_eq!(app.editor.string_row_links.len(), 1);
     }
 }
