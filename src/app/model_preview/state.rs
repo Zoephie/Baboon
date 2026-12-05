@@ -480,6 +480,62 @@ impl ModelPreviewState {
     }
 }
 
+/// A menu's choices from one list: `ALL` in menu order and each one's
+/// `label`, and, where each also names what the preferences keep it by,
+/// `as_str` and `from_str` (the choice `as_str` names, if any).
+macro_rules! choices {
+    ($ty:ident { $($variant:ident => $label:literal),* $(,)? }) => {
+        impl $ty {
+            pub(in crate::app) const ALL: [Self; [$(stringify!($variant)),*].len()] =
+                [$(Self::$variant),*];
+
+            pub(in crate::app) fn label(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label,)*
+                }
+            }
+        }
+    };
+    ($ty:ident { $($variant:ident => ($label:literal, $name:literal)),* $(,)? }) => {
+        choices!($ty { $($variant => $label),* });
+
+        impl $ty {
+            /// The name the preferences keep it by.
+            pub(in crate::app) fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+
+            pub(in crate::app) fn from_str(name: &str) -> Option<Self> {
+                Self::ALL.into_iter().find(|choice| choice.as_str() == name)
+            }
+        }
+    };
+}
+
+choices!(ModelRenderMode {
+    Solid => "Solid",
+    Wireframe => "Wireframe",
+    SolidWireframe => "Solid + Wireframe",
+    Textured => "Textured",
+    TexturedWireframe => "Textured + Wireframe",
+});
+
+choices!(ModelShading {
+    Wireframe => ("Wireframe", "wireframe"),
+    Solid => ("Solid", "solid"),
+    Textured => ("Textured", "textured"),
+    GameShaders => ("Game Shaders", "game_shaders"),
+});
+
+choices!(ModelPreviewBackground {
+    Theme => ("Theme", "theme"),
+    White => ("White", "white"),
+    Black => ("Black", "black"),
+    GreenScreen => ("Green Screen", "green_screen"),
+});
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::app) enum ModelRenderMode {
     Solid,
@@ -490,24 +546,6 @@ pub(in crate::app) enum ModelRenderMode {
 }
 
 impl ModelRenderMode {
-    pub(in crate::app) const ALL: [Self; 5] = [
-        Self::Solid,
-        Self::Wireframe,
-        Self::SolidWireframe,
-        Self::Textured,
-        Self::TexturedWireframe,
-    ];
-
-    pub(in crate::app) fn label(self) -> &'static str {
-        match self {
-            Self::Solid => "Solid",
-            Self::Wireframe => "Wireframe",
-            Self::SolidWireframe => "Solid + Wireframe",
-            Self::Textured => "Textured",
-            Self::TexturedWireframe => "Textured + Wireframe",
-        }
-    }
-
     pub(in crate::app) fn draws_shading(self) -> bool {
         !matches!(self, Self::Wireframe)
     }
@@ -544,34 +582,8 @@ pub(in crate::app) enum ModelShading {
 }
 
 impl ModelShading {
-    pub(in crate::app) const ALL: [Self; 4] =
-        [Self::Wireframe, Self::Solid, Self::Textured, Self::GameShaders];
-
-    pub(in crate::app) fn label(self) -> &'static str {
-        match self {
-            Self::Wireframe => "Wireframe",
-            Self::Solid => "Solid",
-            Self::Textured => "Textured",
-            Self::GameShaders => "Game Shaders",
-        }
-    }
-
     pub(in crate::app) fn uses_textures(self) -> bool {
         matches!(self, Self::Textured | Self::GameShaders)
-    }
-
-    /// The name the preferences keep it by.
-    pub(in crate::app) fn as_str(self) -> &'static str {
-        match self {
-            Self::Wireframe => "wireframe",
-            Self::Solid => "solid",
-            Self::Textured => "textured",
-            Self::GameShaders => "game_shaders",
-        }
-    }
-
-    pub(in crate::app) fn from_str(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|shading| shading.as_str() == name)
     }
 }
 
@@ -586,18 +598,6 @@ pub(in crate::app) enum ModelPreviewBackground {
 }
 
 impl ModelPreviewBackground {
-    pub(in crate::app) const ALL: [Self; 4] =
-        [Self::Theme, Self::White, Self::Black, Self::GreenScreen];
-
-    pub(in crate::app) fn label(self) -> &'static str {
-        match self {
-            Self::Theme => "Theme",
-            Self::White => "White",
-            Self::Black => "Black",
-            Self::GreenScreen => "Green Screen",
-        }
-    }
-
     /// The clear colour, `theme` being the page's own.
     pub(in crate::app) fn color(self, theme: [f32; 3]) -> [f32; 3] {
         match self {
@@ -607,21 +607,6 @@ impl ModelPreviewBackground {
             // Chroma-key green, #00B140.
             Self::GreenScreen => [0.0, 177.0 / 255.0, 64.0 / 255.0],
         }
-    }
-
-    pub(in crate::app) fn as_str(self) -> &'static str {
-        match self {
-            Self::Theme => "theme",
-            Self::White => "white",
-            Self::Black => "black",
-            Self::GreenScreen => "green_screen",
-        }
-    }
-
-    pub(in crate::app) fn from_str(value: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|background| background.as_str() == value)
     }
 }
 
