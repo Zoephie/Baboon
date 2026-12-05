@@ -366,8 +366,6 @@ pub(in crate::app) mod thumbnail_library;
 pub(in crate::app) use thumbnail_library::*;
 pub(in crate::app) mod state;
 pub(in crate::app) use state::*;
-// Its home is references now; the editor still imports it from here.
-pub(in crate::app) use crate::app::references::FieldNav;
 pub(in crate::app) mod keyword_manager;
 pub(in crate::app) use keyword_manager::KeywordManager;
 pub(in crate::app) mod keyword_bar;

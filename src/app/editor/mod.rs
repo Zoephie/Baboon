@@ -18,8 +18,9 @@ use crate::app::help::{
     group_hierarchy,
 };
 use crate::app::export::{ExportCommand, load_referenced_tag_from_source};
+use crate::app::references::FieldNav;
 use crate::app::browser::{
-    BrowserAction, BrowserCommand, CONTEXT_MENU_WIDTH, DraggedTagRef, FieldNav,
+    BrowserAction, BrowserCommand, CONTEXT_MENU_WIDTH, DraggedTagRef,
     begin_bitmap_hovers, bitmap_hover_preview_ui, bitmap_hover_texture, context_menu_separator,
     draw_tag_context_menu_contents, entry_reference_input, entry_rel_path,
     is_bitmap_tag, paint_bitmap_hover_preview, queue_bitmap_hover_thumbnails, style_list_menu,
