@@ -995,7 +995,7 @@ mod tests {
     /// map it loaded, so whichever saved second erased the first one's keywords.
     #[test]
     fn two_kits_of_one_game_keep_each_others_keywords() {
-        let dir = std::env::temp_dir().join(format!("baboon-keywords-{}", std::process::id()));
+        let dir = crate::core::test_kits::unique_temp_path("keywords");
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("halo2_mcc_keywords.json");
         let mut first = KeywordStore::default();
@@ -1029,7 +1029,7 @@ mod tests {
     /// other keyword for the game.
     #[test]
     fn an_unparseable_sidecar_is_kept_not_overwritten() {
-        let dir = std::env::temp_dir().join(format!("baboon-keywords-corrupt-{}", std::process::id()));
+        let dir = crate::core::test_kits::unique_temp_path("keywords-corrupt");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("halo3_mcc_keywords.json");
@@ -1063,7 +1063,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn an_unreadable_sidecar_keeps_the_change_pending() {
-        let dir = std::env::temp_dir().join(format!("baboon-keywords-unreadable-{}", std::process::id()));
+        let dir = crate::core::test_kits::unique_temp_path("keywords-unreadable");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // A directory where the file should be reads as an error other than

@@ -386,8 +386,7 @@ mod tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let root =
-                std::env::temp_dir().join(format!("baboon-recovery-{}", uuid::Uuid::new_v4()));
+            let root = crate::core::test_kits::unique_temp_path("recovery");
             fs::create_dir_all(root.join("kit/tags")).unwrap();
             Self(root)
         }
