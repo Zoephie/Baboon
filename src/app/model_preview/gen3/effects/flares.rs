@@ -14,17 +14,16 @@ use super::super::super::effects::{
     read_part_placement,
 };
 use super::super::super::functions::FunctionValues;
-use crate::app::model_preview::common::flares::FlareSprite;
+use crate::app::model_preview::common::flares::{FlareSprite, OcclusionOffset, bitmap_aspect, corona_rotation};
 use crate::app::model_preview::common::marker::MarkerFrame;
 use blam_tags::tag_function::transition_function_evaluate;
 
-use super::super::super::common::image::Image;
 use super::super::super::common::named_function::tag_function_at;
 use super::super::super::gen3::materials::{Gen3Bitmap, read_gen3_bitmap};
 use super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::super::pipeline::H3_RENDER_EXPOSURE;
 use crate::app::model_preview::common::attached::attached;
-use crate::app::model_preview::common::math::{SMALLEST, cross, dot, unit_by_reciprocal};
+use crate::app::model_preview::common::math::{SMALLEST, dot, unit_by_reciprocal};
 use crate::core::h2_pixel_shader::SamplerKind;
 
 /// A `lens_flare`'s first reflection, the only one H3 draws.
@@ -143,31 +142,6 @@ impl Gen3FlareColor {
     }
 }
 
-/// `lens_flares_evaluate_corona_rotation_function`.
-fn corona_rotation(
-    function: i128,
-    scale: f32,
-    position: [f32; 3],
-    forward: [f32; 3],
-    view: &ViewFrame,
-) -> f32 {
-    let across = cross(cross(forward, view.forward), forward);
-    let to_flare: [f32; 3] = std::array::from_fn(|axis| position[axis] - view.eye[axis]);
-    let back = forward.map(|axis| -axis);
-    let (x, y) = match function {
-        1 => (dot(view.forward, across), -dot(view.forward, forward)),
-        2 => (dot(back, view.forward), -dot(back, view.up)),
-        3 => (dot(to_flare, across), -dot(to_flare, forward)),
-        4 => (dot(to_flare, view.forward), -dot(to_flare, view.up)),
-        _ => return 0.0,
-    };
-    if x == 0.0 {
-        0.0
-    } else {
-        x.atan2(y) * scale / std::f32::consts::PI
-    }
-}
-
 /// A flare at a marker of the object it is attached to.
 #[derive(Debug, Clone)]
 pub(crate) struct Gen3FlareAt {
@@ -240,29 +214,6 @@ pub(in crate::app::model_preview) struct Gen3EffectScale {
     pub(in crate::app::model_preview) scaled: bool,
 }
 
-/// `occlusion offset direction`: where the occlusion quad moves
-/// `occlusion offset distance` to (`lens_flare_render_internal`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::app::model_preview) enum OcclusionOffset {
-    /// Along the flare-to-eye line.
-    TowardViewer,
-    MarkerForward,
-    None,
-}
-
-impl OcclusionOffset {
-    pub(in crate::app::model_preview) fn read(root: TagStruct<'_>) -> Self {
-        match root
-            .read_enum_option("occlusion offset direction")
-            .as_deref()
-        {
-            Some("marker forward") => Self::MarkerForward,
-            Some("none") => Self::None,
-            _ => Self::TowardViewer,
-        }
-    }
-}
-
 /// `rotation function`, as `lens_flares_evaluate_corona_rotation_function`
 /// numbers it: 0 for none.
 pub(in crate::app::model_preview) fn rotation_function(root: TagStruct<'_>) -> i128 {
@@ -300,18 +251,7 @@ pub(in crate::app::model_preview) fn read_h3_flare(
     let bitmap = override_map.or(bitmap)?;
     let index = reflection.read_int_any("bitmap index").unwrap_or(0).max(0) as usize;
     let bitmap = read_gen3_bitmap(reader, &bitmap, index as i16, SamplerKind::Texture2D)?;
-    let (width, height) = match &*bitmap.0 {
-        Image::Flat(image) => (image.width as f32, image.height as f32),
-        _ => (1.0, 1.0),
-    };
-    // `lens_flare_get_bitmap_aspect_ratio`.
-    let aspect = if width > height {
-        [1.0, (width / height).floor()]
-    } else if height > width {
-        [(height / width).floor(), 1.0]
-    } else {
-        [1.0, 1.0]
-    };
+    let aspect = bitmap_aspect(&bitmap.0);
     let radius = reflection.read_real_bounds("radius");
     let brightness = reflection.read_fraction_bounds("brightness");
     let curve = |name: &str| {
@@ -349,7 +289,7 @@ pub(in crate::app::model_preview) fn read_h3_flare(
             .and_then(|index| u8::try_from(index).ok())
             .unwrap_or(0),
         occlusion_offset: fade("occlusion offset distance"),
-        occlusion_offset_direction: OcclusionOffset::read(root),
+        occlusion_offset_direction: OcclusionOffset::read(root, OcclusionOffset::TowardViewer),
         inner,
         curves,
         rotation_offset: reflection
@@ -979,28 +919,6 @@ mod tests {
                 assert_eq!(flare.occlusion_offset_direction, direction, "{path}");
             }
         }
-    }
-
-    #[test]
-    fn a_coronas_rotation_follows_the_eye_only_when_it_has_a_function() {
-        let view = ViewFrame {
-            eye: [0.0; 3],
-            forward: [1.0, 0.0, 0.0],
-            right: [0.0, -1.0, 0.0],
-            up: [0.0, 0.0, 1.0],
-        };
-        assert_eq!(
-            corona_rotation(0, 1.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], &view),
-            0.0
-        );
-        let turned = corona_rotation(
-            4,
-            std::f32::consts::PI,
-            [1.0, 0.0, 1.0],
-            [0.0, 1.0, 0.0],
-            &view,
-        );
-        assert!((turned - (1.0f32).atan2(-1.0)).abs() < 1e-5, "{turned}");
     }
 
     /// A Halo 3 flare at 10 units ahead of the eye, scaled by distance,
