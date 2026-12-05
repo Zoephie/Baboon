@@ -7,6 +7,10 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The stamp the next message takes: 0 is the empty default's.
+static NEXT_STAMP: AtomicU64 = AtomicU64::new(1);
 
 /// What a status message reports.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,18 +27,40 @@ pub(in crate::app) enum StatusKind {
 
 /// A status message and its kind. The default is an empty info line, which
 /// the status bar shows as nothing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// Each message made carries a stamp of its own, so the same words raised
+/// again (a second save of the same tag, a retried check failing the same
+/// way) are a new message to time, though they compare equal.
+#[derive(Clone, Debug, Default)]
 pub(in crate::app) struct Status {
     text: Cow<'static, str>,
     kind: StatusKind,
+    stamp: u64,
 }
+
+/// The words and the kind; not the stamp.
+impl PartialEq for Status {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text && self.kind == other.kind
+    }
+}
+
+impl Eq for Status {}
 
 impl Status {
     pub(in crate::app) fn new(kind: StatusKind, text: impl Into<Cow<'static, str>>) -> Self {
         Self {
             text: text.into(),
             kind,
+            stamp: NEXT_STAMP.fetch_add(1, Ordering::Relaxed),
         }
+    }
+
+    /// Whether `other` is this very message as it stands, not just the same
+    /// words: the same message made once (or a copy of it), not since added
+    /// to.
+    pub(in crate::app) fn is_same_message(&self, other: &Self) -> bool {
+        self.stamp == other.stamp && self == other
     }
 
     pub(in crate::app) fn info(text: impl Into<Cow<'static, str>>) -> Self {
@@ -128,6 +154,22 @@ impl PartialEq<String> for Status {
 mod tests {
     use super::*;
     use std::fmt::Write as _;
+
+    /// The same words raised twice are two messages, so the status line
+    /// times the second from when it was raised; a copy is the same message,
+    /// and one added to is not.
+    #[test]
+    fn the_same_words_raised_again_are_a_new_message() {
+        let first = Status::info("Saved objects\\x.weapon");
+        let again = Status::info("Saved objects\\x.weapon");
+        assert_eq!(first, again);
+        assert!(!first.is_same_message(&again));
+        let shown = first.clone();
+        assert!(shown.is_same_message(&first));
+        let mut grown = first.clone();
+        grown.push_str(" (and more)");
+        assert!(!shown.is_same_message(&grown));
+    }
 
     #[test]
     fn appending_keeps_the_kind_and_escalating_only_raises_it() {

@@ -156,7 +156,8 @@ impl Baboon {
     /// than from `status`, so expiring it never blanks a running scan.
     pub(in crate::app) fn expire_status(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|input| input.time);
-        if self.model.status != self.status_shown {
+        // The same words raised again restart the time, not just new words.
+        if !self.model.status.is_same_message(&self.status_shown) {
             self.status_shown.clone_from(&self.model.status);
             self.status_changed_at = now;
         }
