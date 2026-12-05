@@ -1628,6 +1628,27 @@ fn effects_and_functions_reset_their_own_inputs() {
     assert_eq!(state.function_inputs.len(), 1);
 }
 
+/// A load keeps only the inputs of the geometry it drew and the settling
+/// page's: an earlier load's, Halo 2's by name and Halo CE's by object, are
+/// dropped once carried, not left for nothing to read.
+#[test]
+fn a_load_drops_the_inputs_of_earlier_loads() {
+    let mut state = ModelPreviewState::default();
+    state.function_inputs.insert(7, "heat", 0.5);
+    state.function_inputs.carry(7, 8);
+    state.function_inputs.insert(9, "speed", 0.3);
+    state.ce.function_inputs.insert((7, 0), [0.1; 4]);
+    state.ce.carry_function_inputs(7, 8);
+    state.forget_function_inputs_except(&[8, 9]);
+    assert!(!state.function_inputs.contains(7, "heat"), "the old geometry's went");
+    assert!(state.function_inputs.contains(8, "heat"), "carried");
+    assert!(state.function_inputs.contains(9, "speed"), "the settling page's stays");
+    assert_eq!(state.ce.function_inputs.len(), 1);
+    assert!(state.ce.function_inputs.contains_key(&(8, 0)));
+    state.forget_function_inputs_except(&[8]);
+    assert_eq!(state.function_inputs.len(), 1, "settled: only the loaded geometry's");
+}
+
 /// A name an earlier load set, carried through a reload into geometry that
 /// reads no such input, lights neither card's Reset: no row shows it.
 #[test]
