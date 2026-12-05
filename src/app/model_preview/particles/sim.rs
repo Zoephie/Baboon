@@ -1,7 +1,7 @@
 //! The simulation: runtime particles, emitters and fields, emitting and stepping a fixed step at a time.
 
 use super::super::{SimClock, frame_steps, resume_point};
-use super::emitter::{EmissionShape, Emitter, ParticleTrigger, emit_from_points};
+use super::emitter::{EmissionShape, Emitter, ParticleAxis, ParticleTrigger, emit_from_points};
 use super::look::ParticleLook;
 use super::movement::turbulence_push;
 use super::property::{ParticleState, lod_amount};
@@ -14,89 +14,174 @@ use super::system::ParticleSystem;
 use super::{
     EffectOnsets, FunctionValues, Gen3StripAt, ViewFrame, clamped_unit, cross, dot, minus,
 };
-use crate::app::model_preview::common::random::Random;
+use crate::app::model_preview::common::random::{Random, lcg_step};
+use crate::app::model_preview::common::time::TICKS_PER_SECOND;
 use crate::app::model_preview::functions::object_value;
 use std::sync::Arc;
 
-/// `initialize_particle`: where a shape puts a particle and which way it goes.
-/// Reach's volumes (the 360's 0x82EE3C98, MCC sub_1405C9A40) draw from
-/// `get_local_random_seed_address`, MCC's the same generator as [`Random`],
-/// so the emitter's own stream stands in. With `volume_random` (`volume
-/// emitter particle velocities are random`) they head any way, not outward.
-pub(super) fn emit(
+/// The generators `initialize_particle` draws from: the system's stream
+/// (`c_particle_system::real_internal_random_range`, the system's `+44`) and
+/// the local one (`get_local_random_seed_address`).
+pub(super) enum ShapeDraws<'a> {
+    /// One generator for both: Halo 2's and Halo 4's untraced systems, each
+    /// emitter on a stream of the preview's own ([`SystemSeeding::Indexed`]).
+    Shared(&'a mut Random),
+    /// Halo 3's, ODST's and Reach's: every shape up to `custom points`
+    /// (Ares `particle_system_definitions.cpp` 186-338; Reach 0x82EE3C98
+    /// cases 0-11) and a particle model's axis draw from the system's stream,
+    /// in between its particles' seeds; Reach's `cube`, `cylinder`, `plane` and
+    /// the radius of an `unweighted line` draw from the local generator,
+    /// which the emitter's own stream stands in for (MCC's is the same
+    /// generator as [`Random`]).
+    Split {
+        system: &'a mut Random,
+        local: &'a mut Random,
+    },
+}
+
+impl<'a> ShapeDraws<'a> {
+    /// A system's: split where its seeds are `streamed`, else the emitter's
+    /// own `local` for both.
+    pub(super) fn of(streamed: bool, system: &'a mut Random, local: &'a mut Random) -> Self {
+        if streamed {
+            Self::Split { system, local }
+        } else {
+            Self::Shared(local)
+        }
+    }
+}
+
+impl<'a> From<&'a mut Random> for ShapeDraws<'a> {
+    fn from(random: &'a mut Random) -> Self {
+        Self::Shared(random)
+    }
+}
+
+impl ShapeDraws<'_> {
+    /// `real_internal_random_range`'s generator.
+    pub(super) fn system(&mut self) -> &mut Random {
+        match self {
+            Self::Shared(random) | Self::Split { system: random, .. } => random,
+        }
+    }
+
+    /// `get_local_random_seed_address`'s.
+    fn local(&mut self) -> &mut Random {
+        match self {
+            Self::Shared(random) | Self::Split { local: random, .. } => random,
+        }
+    }
+}
+
+/// `initialize_particle`: where a shape puts a particle and which way it goes,
+/// each shape drawing what Ares' (and Reach's) draws, in its order. With
+/// `volume_random` (`volume emitter particle velocities are random`) Reach's
+/// volumes head any way, not outward. An attached effect has no impact, so
+/// the impact shapes spread over nothing, but still make their draws.
+pub(super) fn emit<'a>(
     shape: EmissionShape,
     radius: f32,
     angle_degrees: f32,
     volume_random: bool,
-    random: &mut Random,
+    draws: impl Into<ShapeDraws<'a>>,
 ) -> ([f32; 3], [f32; 3]) {
+    let mut draws = draws.into();
     let angle = angle_degrees.to_radians();
-    let turn = random.range(0.0, std::f32::consts::TAU);
-    let (sin_turn, cos_turn) = turn.sin_cos();
-    let spread = |cone: f32| {
+    let spread = |turn: f32, cone: f32| {
+        let (sin_turn, cos_turn) = turn.sin_cos();
         let (sin, cos) = cone.sin_cos();
         [cos, sin_turn * sin, cos_turn * sin]
     };
+    let around = |turn: f32| {
+        let (sin, cos) = turn.sin_cos();
+        [0.0, sin, cos]
+    };
+    let turn = |draws: &mut ShapeDraws<'_>| draws.system().range(0.0, std::f32::consts::TAU);
     match shape {
-        EmissionShape::Sprayer => ([0.0; 3], spread(random.range(0.0, angle))),
+        EmissionShape::Sprayer => {
+            let turn = turn(&mut draws);
+            ([0.0; 3], spread(turn, draws.system().range(0.0, angle)))
+        }
         EmissionShape::Disc => {
-            let out = [0.0, sin_turn, cos_turn];
+            let out = around(turn(&mut draws));
             (out.map(|axis| axis * radius), out)
         }
         EmissionShape::Globe => {
-            let out = random.direction();
+            let out = draws.system().direction();
             (out.map(|axis| axis * radius), out)
         }
         EmissionShape::Implode => {
-            let out = random.direction();
+            let out = draws.system().direction();
             (out.map(|axis| axis * radius), out.map(|axis| -axis))
         }
-        EmissionShape::Tube => ([0.0, sin_turn * radius, cos_turn * radius], spread(angle)),
-        EmissionShape::Halo => {
-            let velocity = spread(random.range(0.0, angle));
-            (random.direction().map(|axis| axis * radius), velocity)
+        EmissionShape::Tube => {
+            let turn = turn(&mut draws);
+            (around(turn).map(|axis| axis * radius), spread(turn, angle))
         }
-        EmissionShape::Debris => ([0.0, sin_turn * radius, cos_turn * radius], [0.0, 0.0, 1.0]),
+        EmissionShape::Halo => {
+            let turn = turn(&mut draws);
+            let velocity = spread(turn, draws.system().range(0.0, angle));
+            (draws.system().direction().map(|axis| axis * radius), velocity)
+        }
+        EmissionShape::Debris => (
+            around(turn(&mut draws)).map(|axis| axis * radius),
+            [0.0, 0.0, 1.0],
+        ),
         EmissionShape::Line | EmissionShape::UnweightedLine => {
-            let cone = random.range(0.0, angle);
-            ([0.0, random.range(-radius, radius), 0.0], spread(cone))
+            let turn = turn(&mut draws);
+            let cone = draws.system().range(0.0, angle);
+            let along = if shape == EmissionShape::Line {
+                draws.system()
+            } else {
+                draws.local()
+            };
+            ([0.0, along.range(-radius, radius), 0.0], spread(turn, cone))
         }
         EmissionShape::Cube => {
+            let local = draws.local();
             // Drawn z, y, x.
-            let [z, y, x] = [(); 3].map(|_| random.range(-radius, radius));
+            let [z, y, x] = [(); 3].map(|_| local.range(-radius, radius));
             let place = [x, y, z];
-            (place, volume_heading(volume_random, place, random))
+            (place, volume_heading(volume_random, place, local))
         }
         EmissionShape::Cylinder => {
+            let local = draws.local();
             // Two units long whatever the radius; `axis scale` stretches it.
-            let along = random.range(-1.0, 1.0);
-            let (sin, cos) = random.range(0.0, std::f32::consts::TAU).sin_cos();
-            let out = random.range(0.0, 1.0) * radius;
+            let along = local.range(-1.0, 1.0);
+            let (sin, cos) = local.range(0.0, std::f32::consts::TAU).sin_cos();
+            let out = local.range(0.0, 1.0) * radius;
             let place = [along, out * sin, out * cos];
-            (place, volume_heading(volume_random, place, random))
+            (place, volume_heading(volume_random, place, local))
         }
-        EmissionShape::Plane => (
-            [(); 3].map(|_| random.range(-1.0, 1.0) * radius),
-            [1.0, 0.0, 0.0],
-        ),
-        // An attached effect has no impact, whose size is all that spreads these.
+        EmissionShape::Plane => {
+            let local = draws.local();
+            ([(); 3].map(|_| local.range(-1.0, 1.0) * radius), [1.0, 0.0, 0.0])
+        }
         EmissionShape::ImpactContour => {
-            let cone = angle;
-            let sign = if random.next() < 0.5 { -1.0 } else { 1.0 };
-            let side = cone.sin() * sign;
+            // `internal_random() & 1`: the low bit of the raw word picks the
+            // side, then the sign; the impact's size spreads along the other.
+            let system = draws.system();
+            let vertical = system.bits() & 1 == 0;
+            let sign = if system.bits() & 1 != 0 { -1.0 } else { 1.0 };
+            // The spread along the impact, which has no size.
+            system.next();
+            let side = angle.sin() * sign;
             (
                 [0.0; 3],
-                if random.next() < 0.5 {
-                    [cone.cos(), side, 0.0]
+                if vertical {
+                    [angle.cos(), side, 0.0]
                 } else {
-                    [cone.cos(), 0.0, side]
+                    [angle.cos(), 0.0, side]
                 },
             )
         }
         EmissionShape::ImpactArea => {
-            let cone = angle;
-            let (sin, cos) = random.range(0.0, std::f32::consts::TAU).sin_cos();
-            ([0.0; 3], [cone.cos(), sin * cone.sin(), cos * cone.sin()])
+            let turn = turn(&mut draws);
+            let system = draws.system();
+            // The spread across the impact, which has no size.
+            system.next();
+            system.next();
+            ([0.0; 3], spread(turn, angle))
         }
         EmissionShape::Breakable | EmissionShape::CustomPoints => ([0.0; 3], [0.0; 3]),
     }
@@ -194,8 +279,10 @@ pub(crate) struct ParticleField {
     /// Per system, per emitter.
     pub(super) running: Vec<Vec<RunningEmitter>>,
     /// Per system, the system's own random stream its particles' seeds come
-    /// from (see [`SystemSeeding`]).
+    /// from (see [`SystemSeeding`]); a later location's goes unused.
     streams: Vec<Random>,
+    /// Per system, whose of `streams` it draws from ([`stream_owners`]).
+    stream_of: Vec<usize>,
     /// Per system, what particles have started of it.
     pub(super) instances: Vec<Vec<ChildInstance>>,
     /// Per system, where the particles something follows are.
@@ -227,6 +314,8 @@ pub(super) struct ChildInstance {
     lifetime: Option<f32>,
     /// The run's own system stream (see [`SystemSeeding`]).
     stream: Random,
+    /// What its stream is set to each step, under `use synchronized random seed`.
+    synchronized: Option<Synchronized>,
 }
 
 impl ChildInstance {
@@ -255,11 +344,48 @@ pub(in crate::app::model_preview) enum SystemSeeding {
     /// seeds are its first four draws, each location's seed the next draw
     /// (`add_particle_location`; this is its `location`th), and every
     /// particle's seeds come after, in emission order across all its
-    /// emitters (`particle_emitter.cpp` 633-635).
-    Stream { system_seed: u32, location: u32 },
+    /// emitters (`particle_emitter.cpp` 633-635). The system's `locations`
+    /// share the one stream (`add_particle_location` draws each location's
+    /// byte from it, and `c_particle_system::pulse` runs every location
+    /// against it), so the particles' draws come after all their bytes.
+    /// `synchronized` is Reach's `use synchronized random seed`, with its
+    /// effect's synchronized value (see [`Synchronized`]).
+    Stream {
+        system_seed: u32,
+        location: u32,
+        locations: u32,
+        synchronized: Option<Synchronized>,
+    },
     /// A child system's [`Self::Stream`], seeded anew by each run that makes
-    /// it from the run's own play.
-    StreamPerRun,
+    /// it from the run's own play; `synchronized` as for [`Self::Stream`],
+    /// with the run's own value.
+    StreamPerRun { synchronized: bool },
+}
+
+/// Reach's `use synchronized random seed` (system flag 13; `create` sets
+/// the system's flag `0x200` from it): `synchronize_random_seed_if_required`
+/// (the 360's 0x82ED0A98), at the top of every `c_particle_system::pulse` and
+/// `effect_update_particle_system`, sets the system's stream to its effect's
+/// synchronized value (`effect_get_synchronized_random_value`, the effect's
+/// `+152`) plus `game_time_get()`, so every system of the effect draws the
+/// same randoms on the same tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::app::model_preview) struct Synchronized(pub(in crate::app::model_preview) u32);
+
+impl Synchronized {
+    /// A stand-in for the effect's synchronized value, which the game takes
+    /// from what it keeps in step across the network: one of the preview's
+    /// own per effect, from the effect's `seed`, apart from the effect's
+    /// stream so the systems' seeds are as they were.
+    pub(in crate::app::model_preview) fn of_effect(seed: u32) -> Self {
+        Self(lcg_step(seed.rotate_left(16) ^ 0x5EED_5EED))
+    }
+
+    /// The system's stream as `synchronize_random_seed_if_required` sets it
+    /// at `time`.
+    pub(super) fn stream_at(self, time: f32) -> Random {
+        Random(self.0.wrapping_add((time * TICKS_PER_SECOND).max(0.0) as u32))
+    }
 }
 
 /// `(u32)(effect_real_random_range(effect seed, 0, 1) * 4294967295.0f)`:
@@ -292,14 +418,17 @@ fn fresh_emitters(system: &ParticleSystem, seed: u32) -> (Vec<RunningEmitter>, R
             std::array::from_fn(|at| Random(at as u32 + 1 + seed / 7).next()),
             Random(seed),
         ),
+        // The stream goes on past every location's byte; only the first
+        // location's is kept ([`stream_owners`]).
         SystemSeeding::Stream {
             system_seed,
-            location,
+            locations,
+            ..
         } => {
-            let (seeds, _, stream) = system_stream(system_seed, location);
+            let (seeds, _, stream) = system_stream(system_seed, locations.max(1) - 1);
             (seeds, stream)
         }
-        SystemSeeding::StreamPerRun => {
+        SystemSeeding::StreamPerRun { .. } => {
             let system_seed = system_seed_from(&mut Random(seed));
             let (seeds, _, stream) = system_stream(system_seed, 0);
             (seeds, stream)
@@ -320,6 +449,41 @@ fn fresh_emitters(system: &ParticleSystem, seed: u32) -> (Vec<RunningEmitter>, R
         })
         .collect();
     (emitters, stream)
+}
+
+/// Per system, which system's stream it draws from: its own, or for a later
+/// location of a streamed system, the first location's ([`SystemSeeding::Stream`]).
+/// A system's locations are read one after another, sharing its look.
+pub(super) fn stream_owners(systems: &[Arc<ParticleSystem>]) -> Vec<usize> {
+    let first_location = |system: &ParticleSystem| match system.seeding {
+        SystemSeeding::Stream {
+            system_seed,
+            location,
+            ..
+        } => Some((system_seed, location)),
+        _ => None,
+    };
+    systems
+        .iter()
+        .enumerate()
+        .map(|(at, system)| match first_location(system) {
+            Some((system_seed, location)) if location > 0 => systems[..at]
+                .iter()
+                .rposition(|first| {
+                    first_location(first) == Some((system_seed, 0))
+                        && Arc::ptr_eq(&first.look, &system.look)
+                })
+                .unwrap_or(at),
+            _ => at,
+        })
+        .collect()
+}
+
+/// A child run's synchronized value, where its system has one: a run is an
+/// effect of its own, so its value is its own play's.
+fn run_synchronized(system: &ParticleSystem, seed: u32) -> Option<Synchronized> {
+    matches!(system.seeding, SystemSeeding::StreamPerRun { synchronized: true })
+        .then(|| Synchronized::of_effect(seed))
 }
 
 /// A location's axes, looking along what a particle was doing.
@@ -588,16 +752,17 @@ pub(super) fn particle_id(made: u64, emitter: usize) -> u64 {
 impl Emitter {
     /// `initialize_particle`'s shape, then each axis of the place by `axis
     /// scale` (Reach's, after every shape; ones elsewhere).
-    pub(super) fn emitted(
+    pub(super) fn emitted<'a>(
         &self,
         radius: f32,
         angle: f32,
-        random: &mut Random,
+        draws: impl Into<ShapeDraws<'a>>,
     ) -> ([f32; 3], [f32; 3]) {
+        let mut draws = draws.into();
         let (position, velocity) = if self.shape == EmissionShape::CustomPoints {
-            emit_from_points(&self.points, radius, angle, random)
+            emit_from_points(&self.points, radius, angle, draws.system())
         } else {
-            emit(self.shape, radius, angle, self.volume_random, random)
+            emit(self.shape, radius, angle, self.volume_random, draws)
         };
         (
             std::array::from_fn(|axis| position[axis] * self.axis_scale[axis]),
@@ -654,13 +819,15 @@ impl Emitter {
                 birth as f32 * between
             };
             let random = &mut running.random;
+            let streamed = system.seeding != SystemSeeding::Indexed;
             // A particle's eight seeds: from the system's stream where the
             // game keeps one, else the emitter's own.
-            let seeds: [f32; SEEDS] = if system.seeding == SystemSeeding::Indexed {
-                std::array::from_fn(|_| random.next())
-            } else {
+            let seeds: [f32; SEEDS] = if streamed {
                 std::array::from_fn(|_| stream.next())
+            } else {
+                std::array::from_fn(|_| random.next())
             };
+
             let particle_state = ParticleState {
                 seeds,
                 emission_time: state.system_age,
@@ -670,7 +837,11 @@ impl Emitter {
                 self.radius.scalar(&particle_state),
                 self.angle.scalar(&particle_state),
             );
-            let (position, mut velocity) = self.emitted(radius, angle, random);
+            let (position, mut velocity) = self.emitted(
+                radius,
+                angle,
+                ShapeDraws::of(streamed, &mut *stream, &mut *random),
+            );
             let length = (velocity[0].powi(2) + velocity[1].powi(2) + velocity[2].powi(2))
                 .sqrt()
                 .max(1e-6);
@@ -708,19 +879,27 @@ impl Emitter {
                 random.next() >= 0.5,
                 random.next() >= 0.5,
             ];
-            // One random word gives both: `& 1` mirrors v, `% count` the sequence.
+            // One random word gives both: `& 1` mirrors v, `% count` the
+            // sequence. The raw word (`_random`), never 65536.
             let sequence = if look.sequences.is_empty() {
                 0
             } else {
-                let word = (random.next() * 65536.0) as usize;
+                let word = random.bits() as usize;
                 flip[1] = word & 1 != 0;
                 word % look.sequences.len()
             };
-            let axis = self.axis.pick(
-                self.reference_axis,
-                self.axis_angle.scalar(&particle_state),
-                random,
-            );
+            // Only a particle model turns about an axis of its own, and only
+            // it draws one (`get_particle_is_particle_model`, which tool's
+            // postprocess sets for a model with a mesh).
+            let axis = if look.model.is_some() {
+                self.axis.pick(
+                    self.reference_axis,
+                    self.axis_angle.scalar(&particle_state),
+                    ShapeDraws::of(streamed, &mut *stream, &mut *random).system(),
+                )
+            } else {
+                ParticleAxis::Constant.pick(self.reference_axis, 0.0, random)
+            };
             running.particles.push(Particle {
                 id,
                 colliding: false,
@@ -1012,6 +1191,7 @@ impl ParticleField {
                 .enumerate()
                 .map(|(at, system)| fresh_emitters(system, at as u32))
                 .unzip();
+            self.stream_of = stream_owners(systems);
             self.instances = vec![Vec::new(); systems.len()];
             self.tracks = vec![Vec::new(); systems.len()];
             self.clock.start(time - PRE_ROLL);
@@ -1085,6 +1265,9 @@ impl ParticleField {
                         let state = with_lod(system, state, run.origin, eye);
                         let rest =
                             resting_state(system, None, Some(terms), (run.origin, eye), now, age);
+                        if let Some(synchronized) = run.synchronized {
+                            run.stream = synchronized.stream_at(now);
+                        }
                         let (place, events) = (
                             (run.origin, run.axes),
                             (&mut births, &mut deaths, &mut hits),
@@ -1114,7 +1297,15 @@ impl ParticleField {
                 let state = with_lod(system, state, origin, eye);
                 let rest = resting_state(system, scope, None, (origin, eye), now, now - onset);
                 let (running, tracks) = (&mut self.running[index], &mut self.tracks[index]);
-                let stream = &mut self.streams[index];
+                let owner = self.stream_of[index];
+                // The first location sets the stream for the step, before any
+                // location pulses against it.
+                if let (true, SystemSeeding::Stream { synchronized: Some(synchronized), .. }) =
+                    (owner == index, system.seeding)
+                {
+                    self.streams[index] = synchronized.stream_at(now);
+                }
+                let stream = &mut self.streams[owner];
                 let events = (&mut births, &mut deaths, &mut hits);
                 step_location(
                     system,
@@ -1176,7 +1367,9 @@ impl ParticleField {
                     .wrapping_mul(index as u32 + 1)
                     .wrapping_add((now * 30.0) as u32);
                 let (running, stream) = fresh_emitters(system, seed);
+                let synchronized = run_synchronized(system, seed);
                 runs.push(ChildInstance {
+                    synchronized,
                     follows,
                     parent,
                     origin: place,

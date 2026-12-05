@@ -1570,6 +1570,8 @@ fn a_systems_seeds_are_consecutive_draws_of_its_own_stream() {
     system.seeding = SystemSeeding::Stream {
         system_seed: 12_345,
         location: 0,
+        locations: 1,
+        synchronized: None,
     };
     let mut field = ParticleField::default();
     let mut onsets = EffectOnsets::default();
@@ -1581,4 +1583,106 @@ fn a_systems_seeds_are_consecutive_draws_of_its_own_stream() {
         -1.0,
     );
     assert_eq!(field.running[0][0].system_seeds, seeds);
+}
+
+/// WP19-b-S5-01: the shapes up to `custom points` draw from the system's
+/// stream, Reach's volumes from the local generator, each only what the
+/// game's `initialize_particle` draws.
+#[test]
+fn a_shape_draws_from_the_generator_the_game_does() {
+    let drawn = |shape: EmissionShape| {
+        let (mut system, mut local) = (Random(11), Random(23));
+        emit(
+            shape,
+            2.0,
+            30.0,
+            false,
+            ShapeDraws::Split {
+                system: &mut system,
+                local: &mut local,
+            },
+        );
+        // How many steps take the generator from `start` to where it ended.
+        let count = |start: u32, end: Random| {
+            let mut state = start;
+            (0..16).find(|_| {
+                let there = state == end.0;
+                state = crate::app::model_preview::common::random::lcg_step(state);
+                there
+            })
+        };
+        (count(11, system), count(23, local))
+    };
+    assert_eq!(drawn(EmissionShape::Sprayer), (Some(2), Some(0)), "turn, then cone");
+    assert_eq!(drawn(EmissionShape::Disc), (Some(1), Some(0)));
+    assert_eq!(drawn(EmissionShape::Globe), (Some(2), Some(0)), "a direction and no turn");
+    assert_eq!(drawn(EmissionShape::Halo), (Some(4), Some(0)));
+    assert_eq!(drawn(EmissionShape::Line), (Some(3), Some(0)));
+    assert_eq!(drawn(EmissionShape::UnweightedLine), (Some(2), Some(1)), "its radius is local");
+    assert_eq!(drawn(EmissionShape::ImpactContour), (Some(3), Some(0)));
+    assert_eq!(drawn(EmissionShape::ImpactArea), (Some(3), Some(0)), "one turn, two spreads");
+    assert_eq!(drawn(EmissionShape::Breakable), (Some(0), Some(0)));
+    assert_eq!(drawn(EmissionShape::Cube), (Some(0), Some(3)));
+    assert_eq!(drawn(EmissionShape::Cylinder), (Some(0), Some(3)));
+    assert_eq!(drawn(EmissionShape::Plane), (Some(0), Some(3)));
+}
+
+/// WP19-b-S5-01: an impact contour's first low bit picks the side its
+/// velocity leans to, its second the sign.
+#[test]
+fn an_impact_contour_picks_its_side_then_its_sign_by_low_bits() {
+    for seed in 0..64 {
+        let mut bits = Random(seed);
+        let (vertical, negative) = (bits.bits() & 1 == 0, bits.bits() & 1 != 0);
+        let (_, velocity) = emit(EmissionShape::ImpactContour, 0.0, 90.0, false, &mut Random(seed));
+        let sign = if negative { -1.0 } else { 1.0 };
+        let expected = if vertical { [0.0, sign, 0.0] } else { [0.0, 0.0, sign] };
+        for axis in 0..3 {
+            assert!((velocity[axis] - expected[axis]).abs() < 1e-6, "seed {seed}: {velocity:?}");
+        }
+    }
+}
+
+/// WP19-b-S5-01: a cone axis draws its turn before its cone.
+#[test]
+fn a_cone_axis_draws_its_turn_first() {
+    let mut draws = Random(31);
+    let turn = draws.range(0.0, std::f32::consts::TAU);
+    let cone = draws.range(0.0, 40f32.to_radians());
+    let axis = ParticleAxis::Cone.pick(0, 40.0, &mut Random(31));
+    assert_eq!(axis, [cone.cos(), turn.sin() * cone.sin(), turn.cos() * cone.sin()]);
+}
+
+/// WP19-b-S5-01: a streamed system's later locations draw from its first
+/// location's stream; another system, or another read of the same one, keeps
+/// its own.
+#[test]
+fn a_systems_locations_share_one_stream() {
+    let emitters = vec![Arc::new(test_emitter(EmissionShape::Sprayer))];
+    let at = |location: u32, look: &Arc<ParticleLook>| {
+        let mut system = ParticleSystem::for_test(0, "", emitters.clone());
+        system.look = Arc::clone(look);
+        system.seeding = SystemSeeding::Stream {
+            system_seed: 99,
+            location,
+            locations: 2,
+            synchronized: None,
+        };
+        Arc::new(system)
+    };
+    let (look, other) = (Arc::new(ParticleLook::for_test()), Arc::new(ParticleLook::for_test()));
+    let systems = [at(0, &look), at(1, &look), at(0, &other), at(1, &other)];
+    assert_eq!(stream_owners(&systems), [0, 0, 2, 2]);
+    let unshared = [at(1, &look)];
+    assert_eq!(stream_owners(&unshared), [0], "no first location: its own");
+}
+
+/// WP19-b-S5-01: under `use synchronized random seed` the stream is the
+/// effect's synchronized value plus the game's ticks.
+#[test]
+fn a_synchronized_stream_is_its_value_plus_the_ticks() {
+    let synchronized = Synchronized(1_000);
+    assert_eq!(synchronized.stream_at(2.0).0, 1_060);
+    assert_eq!(synchronized.stream_at(-1.0).0, 1_000, "no ticks before the start");
+    assert_ne!(Synchronized::of_effect(1), Synchronized::of_effect(2));
 }

@@ -4,7 +4,7 @@ use super::super::{RenderModelPreviewMarker, TagReader};
 use super::emitter::{Emitter, ParticleTrigger, read_emitter};
 use super::look::{ParticleLook, read_look};
 use super::rules::{ParticleRules, baked_lod, later_baked_lod, near_fade_range};
-use super::sim::{SystemSeeding, location, system_seed_from, system_stream};
+use super::sim::{Synchronized, SystemSeeding, location, system_seed_from, system_stream};
 use crate::app::model_preview::common::random::Random;
 use super::{
     EffectTimes, Gen3StripAt, MarkerFrame, ObjectEffect, ViewFrame, attached, dot, elements,
@@ -56,6 +56,8 @@ pub(super) struct ParticleSystemParts {
     /// `particles die when effect ends`.
     die_with_effect: bool,
     lod: Option<[f32; 4]>,
+    /// Reach's `use synchronized random seed` ([`Synchronized`]).
+    synchronized: bool,
     sort_bias: f32,
     world: bool,
     near_range: f32,
@@ -135,6 +137,7 @@ pub(super) fn read_system_parts(
                 None
             }
         },
+        synchronized: flagged("use synchronized random seed"),
         sort_bias: system.read_int_any("sort bias").unwrap_or(0) as f32,
         world: system.read_enum_option("coordinate system").as_deref() == Some("world"),
         near_range: near_fade_range(look.later_look, real("near fade range")),
@@ -273,14 +276,13 @@ pub(in crate::app::model_preview) fn read_particles(
         // The effect's own stream (`effect_seed`): its `fixed random seed`
         // where it sets one, else a value of this play's, here the path's.
         let streams = reader.rules().particles.system_streams;
-        let mut effect_stream = Random(
-            effect
-                .root()
-                .read_int_any("fixed random seed")
-                .and_then(|seed| u32::try_from(seed).ok())
-                .filter(|seed| *seed != 0)
-                .unwrap_or_else(|| play_seed(&object_effect.path)),
-        );
+        let effect_seed = effect
+            .root()
+            .read_int_any("fixed random seed")
+            .and_then(|seed| u32::try_from(seed).ok())
+            .filter(|seed| *seed != 0)
+            .unwrap_or_else(|| play_seed(&object_effect.path));
+        let mut effect_stream = Random(effect_seed);
         for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
             for system in elements(event, "particle systems") {
                 // Each system of the event draws its seed in block order.
@@ -308,16 +310,24 @@ pub(in crate::app::model_preview) fn read_particles(
                     .enumerate()
                     .map(|(at, child)| (child.0, at + 1))
                     .collect();
-                for (location, marker) in
-                    object_effect.locations(markers, &name, &frame).iter().enumerate()
-                {
+                let placed = object_effect.locations(markers, &name, &frame);
+                let synchronized = parts
+                    .synchronized
+                    .then(|| Synchronized::of_effect(effect_seed));
+                for (location, marker) in placed.iter().enumerate() {
                     let (place, node) = frame(marker);
                     let parts = parts.clone();
                     // Each marker is one of the system's locations.
                     let (location_seed, seeding) = if streams {
                         let location = location as u32;
                         let (_, location_seed, _) = system_stream(system_seed, location);
-                        (location_seed, SystemSeeding::Stream { system_seed, location })
+                        let seeding = SystemSeeding::Stream {
+                            system_seed,
+                            location,
+                            locations: placed.len() as u32,
+                            synchronized,
+                        };
+                        (location_seed, seeding)
                     } else {
                         let location_seed = (systems.len() as f32 * 0.618_034).fract();
                         (location_seed, SystemSeeding::Indexed)
@@ -342,7 +352,9 @@ pub(in crate::app::model_preview) fn read_particles(
                         let location_seed = (systems.len() as f32 * 0.618_034).fract();
                         systems.push(ParticleSystem {
                             seeding: if streams {
-                                SystemSeeding::StreamPerRun
+                                SystemSeeding::StreamPerRun {
+                                    synchronized: parts.synchronized,
+                                }
                             } else {
                                 SystemSeeding::Indexed
                             },
