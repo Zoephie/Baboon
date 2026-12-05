@@ -199,18 +199,23 @@ impl Dx9Game for H2Game {
                 .contrails
                 .iter()
                 .zip(&h2.textures.contrails);
-            for (index, (at, texture)) in contrails.enumerate() {
+            let quads = &mut h2.scratch.contrail_quads;
+            for (index, (at, textures)) in contrails.enumerate() {
                 if !frame.shown.is(paths::H2_CONTRAILS, index) {
                     continue;
                 }
-                let Some(texture) = texture else {
+                let image = h2.contrails.image(index, at);
+                let Some(texture) = textures.get(image).copied().flatten() else {
                     continue;
                 };
-                gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
                 gen3_set_blend(gl, at.blend());
                 let colors = frame.change_colors_of_object(at.object);
-                for quad in h2.contrails.quads(index, at, view, &colors) {
-                    draw_sprite_quad(gl, flares, camera, quad.corners, quad.color);
+                h2.contrails.quads(index, at, view, &colors, quads);
+                // The sprite program takes one colour a quad: each corner's,
+                // as the vertex builder writes them, meet at their mean.
+                for quad in quads.iter() {
+                    draw_sprite_quad(gl, flares, camera, quad.corners, quad.mean_color());
                 }
             }
         }

@@ -10,51 +10,28 @@ use std::sync::Arc;
 use blam_tags::bitmap::BitmapDefinition;
 use blam_tags::{TagFile, TagStruct};
 
+use super::super::common::contrail::{
+    ContrailScales, ContrailSequence, contrail_fade, contrail_frames, points_due, spread_point,
+    trim_done_tail,
+};
+
 use super::super::common::fields::{elements, function_slot_of, has_flag};
 use super::super::common::image::Image;
 use super::super::common::view::{ViewFrame, posed_on};
-use super::super::materials::decode_image;
 use super::super::{SimClock, TagReader, frame_steps};
 use super::markers::CeObjectMarkers;
 use super::random::CeRandom;
 use super::ticks::PRE_ROLL;
 use crate::app::model_preview::ce::blend::FramebufferBlend;
-use crate::app::model_preview::ce::options::{CeOption, FadeMode, TransitionFunction};
+use crate::app::model_preview::ce::options::{CeOption, FadeMode};
 use crate::app::model_preview::common::fields::argb_alpha_first;
 use crate::app::model_preview::common::math::{cross, dot, unit_or_up};
 use crate::app::model_preview::common::point_physics::PointPhysics;
-use crate::core::shader_translate::SamplerKind;
 
 /// A generous bound; the game's is a shared pool.
 const MOST_POINTS: usize = 256;
 /// `contrail_new` follows at most this many markers of the name.
 const MOST_MARKERS: usize = 4;
-
-/// What a contrail's `scale flags` scale by its density, by name; ranges as
-/// their lower bound and delta.
-#[derive(Debug, Clone, Copy)]
-struct ContrailScales {
-    rate: bool,
-    velocity: [bool; 2],
-    cone: bool,
-    animation_rate: bool,
-    repeats: [bool; 2],
-    scroll: [bool; 2],
-}
-
-impl ContrailScales {
-    fn read(root: TagStruct<'_>) -> Self {
-        let set = |option: &str| has_flag(root, "scale flags", option);
-        Self {
-            rate: set("point generation rate"),
-            velocity: [set("point velocity"), set("point velocity delta")],
-            cone: set("point velocity cone angle"),
-            animation_rate: set("sequence animation rate"),
-            repeats: [set("texture scale u"), set("texture scale v")],
-            scroll: [set("texture animation u"), set("texture animation v")],
-        }
-    }
-}
 
 /// What a point state's `scale flags` scale by what the point was born with.
 #[derive(Debug, Clone, Copy, Default)]
@@ -202,25 +179,7 @@ fn read_contrail(reader: &TagReader, path: &str) -> Option<CeContrailDef> {
     let real = |name: &str| root.read_real(name).unwrap_or(0.0);
     let velocity = root.read_real_bounds("point velocity");
     let short = |name: &str| root.read_int_any(name).unwrap_or(0) as i32;
-    let bitmap_path = root
-        .read_tag_ref_path("bitmap")
-        .filter(|path| !path.is_empty());
-    let (sequences, images) = match &bitmap_path {
-        Some(path) => match reader.load(path, "bitmap", *b"bitm") {
-            Ok(bitmap) => {
-                let sequences = sequence_ranges(&bitmap);
-                let count = elements(bitmap.root(), "bitmaps").len();
-                let images = (0..count)
-                    .map(|index| {
-                        decode_image(reader, path, SamplerKind::Texture2D, index).map(Arc::new)
-                    })
-                    .collect();
-                (sequences, images)
-            }
-            Err(_) => (Vec::new(), Vec::new()),
-        },
-        None => (Vec::new(), Vec::new()),
-    };
+    let (sequences, images) = contrail_frames(reader, root);
     let flag = |option: &str| has_flag(root, "flags", option);
     Some(CeContrailDef {
         first_point_unfaded: flag("first point unfaded"),
@@ -397,9 +356,7 @@ struct RunningContrail {
     until_next: f32,
     density: f32,
     on: bool,
-    sequence: i32,
-    frame: i32,
-    frame_time: f32,
+    sequence: ContrailSequence,
     scroll: [f32; 2],
     random: CeRandom,
 }
@@ -421,21 +378,14 @@ pub(crate) struct CeContrailField {
     running: Vec<RunningContrail>,
 }
 
-/// `contrail_next_frame`: the next frame of the sequence, or a fresh random
-/// sequence of the tag's range past the last.
+/// `contrail_next_frame` over the tag's range of sequences.
 fn next_frame(running: &mut RunningContrail, def: &CeContrailDef) {
-    running.frame_time = 0.0;
-    running.frame += 1;
-    let count = usize::try_from(running.sequence)
-        .ok()
-        .and_then(|at| def.sequences.get(at))
-        .map_or(0, |sequence| sequence[1]);
-    if running.sequence < 0 || running.frame < 0 || running.frame as usize >= count {
-        let lower = def.first_sequence;
-        let upper = lower + def.sequence_count;
-        running.sequence = lower + (running.random.next() * (upper - lower) as f32) as i32;
-        running.frame = 0;
-    }
+    let RunningContrail {
+        sequence, random, ..
+    } = running;
+    sequence.next_frame(&def.sequences, def.first_sequence, def.sequence_count, || {
+        random.next()
+    });
 }
 
 impl CeContrailField {
@@ -458,9 +408,7 @@ impl CeContrailField {
                         until_next: 0.0,
                         density: 0.0,
                         on: false,
-                        sequence: -1,
-                        frame: 0,
-                        frame_time: 0.0,
+                        sequence: ContrailSequence::default(),
                         scroll: [0.0; 2],
                         random: CeRandom::for_slot(at),
                     };
@@ -494,17 +442,7 @@ impl CeContrailField {
                 if on {
                     // `contrail_compute_new_point_count`.
                     let rate = def.rate * if def.scale_flags.rate { density } else { 1.0 };
-                    let period = if rate != 0.0 { 1.0 / rate } else { f32::MAX };
-                    let mut left = step;
-                    while running.until_next <= left {
-                        left -= running.until_next;
-                        running.until_next = period;
-                        count += 1;
-                        if left == 0.0 || count > MOST_POINTS {
-                            break;
-                        }
-                    }
-                    running.until_next -= left.max(0.0).min(running.until_next);
+                    count = points_due(&mut running.until_next, rate, step, MOST_POINTS);
                 }
                 if count > 0 {
                     add_points(contrail, running, count, bones);
@@ -515,25 +453,18 @@ impl CeContrailField {
                     } else {
                         1.0
                     };
-                if rate > 0.0 {
-                    let mut left = step;
-                    loop {
-                        let span = 1.0 / rate - running.frame_time;
-                        if span > left {
-                            running.frame_time += left;
-                            break;
-                        }
-                        next_frame(running, def);
-                        // A frame shorter than `left`'s precision would never
-                        // use it up.
-                        if left - span == left {
-                            break;
-                        }
-                        left -= span;
-                        if left <= 0.0 {
-                            break;
-                        }
-                    }
+                {
+                    let RunningContrail {
+                        sequence, random, ..
+                    } = &mut *running;
+                    sequence.advance(
+                        rate,
+                        step,
+                        &def.sequences,
+                        def.first_sequence,
+                        def.sequence_count,
+                        || random.next(),
+                    );
                 }
                 let scroll = |speed: f32, scaled: bool| speed * if scaled { density } else { 1.0 };
                 running.scroll[0] -= scroll(def.scroll[0], def.scale_flags.scroll[0]) * step;
@@ -543,14 +474,7 @@ impl CeContrailField {
                     for point in line.iter_mut() {
                         step_point(point, &def.states, ground, step, random);
                     }
-                    // `contrail_update_points` drops the last point only once the
-                    // one before it is done too, so a done point anchors the tail.
-                    while line.len() > 1 && line[line.len() - 1].done && line[line.len() - 2].done {
-                        line.pop_back();
-                    }
-                    if line.len() == 1 && line[0].done {
-                        line.clear();
-                    }
+                    trim_done_tail(line, |point| point.done);
                 }
             }
         }
@@ -574,10 +498,7 @@ impl CeContrailField {
             ) {
                 continue;
             }
-            let image = usize::try_from(running.sequence)
-                .ok()
-                .and_then(|at| def.sequences.get(at))
-                .map_or(0, |[first, _]| first + running.frame.max(0) as usize);
+            let image = running.sequence.image(&def.sequences);
             let tint = contrail
                 .change_color
                 .map_or([1.0; 3], |channel| change_colors(contrail.object)[channel]);
@@ -625,20 +546,9 @@ impl CeContrailField {
                             (across, unit_or_up(cross(across, along)))
                         }
                     };
-                    // `contrail_fade`.
-                    let mut fade = 1.0;
-                    if def.fade_mode != FadeMode::None {
-                        let to_eye: [f32; 3] =
-                            std::array::from_fn(|axis| view.eye[axis] - point.place[axis]);
-                        let distance = dot(to_eye, to_eye).sqrt().max(0.0001);
-                        fade = (dot(normal, to_eye) / distance).abs();
-                        if def.edge_fades_slowly {
-                            fade = super::transition::transition_evaluate(TransitionFunction::VeryEarly, fade);
-                        }
-                        if def.fade_mode == FadeMode::WhenParallel {
-                            fade = 1.0 - fade;
-                        }
-                    }
+                    let to_eye: [f32; 3] =
+                        std::array::from_fn(|axis| view.eye[axis] - point.place[axis]);
+                    let fade = contrail_fade(def.fade_mode, def.edge_fades_slowly, normal, to_eye);
                     let unfaded = if at == 0 {
                         def.first_point_unfaded
                     } else {
@@ -740,20 +650,8 @@ fn add_points(
                     + (side[axis] * turn.cos() + lift[axis] * turn.sin()) * spread.sin()
             });
             let velocity = direction.map(|axis| axis * speed);
-            let (place, velocity, point_density) = match head.filter(|_| added < count) {
-                Some((from, from_velocity, from_density)) => {
-                    let t = added as f32 / count as f32;
-                    let lerp = |from: [f32; 3], to: [f32; 3]| -> [f32; 3] {
-                        std::array::from_fn(|axis| from[axis] * (1.0 - t) + to[axis] * t)
-                    };
-                    (
-                        lerp(from, origin),
-                        lerp(from_velocity, velocity),
-                        from_density * (1.0 - t) + density * t,
-                    )
-                }
-                None => (origin, velocity, density),
-            };
+            let (place, velocity, point_density) =
+                spread_point(head, (origin, velocity, density), added, count);
             line.push_front(
                 Point {
                     place,
