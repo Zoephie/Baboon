@@ -127,9 +127,70 @@ fn chimp_texture_previews_for(
         .iter()
         .map(|entry| (entry.serial_offset, entry.serial_size))
         .collect();
-    decode_chimp_texture_previews(
-        world, provider, header, payloads, names, &resolver, &bulk, exports,
-    )
+    exports
+        .iter()
+        .enumerate()
+        .filter(|(_, export)| export.class.as_deref() == Some("Texture2D"))
+        .map(|(export_index, export)| {
+            let decoded = (|| {
+                let package_entry = header
+                    .export_map
+                    .get(export_index)
+                    .ok_or_else(|| "Texture export is missing from the package map".to_owned())?;
+                let payload = payloads
+                    .get(export_index)
+                    .ok_or_else(|| "Texture export payload is missing".to_owned())?;
+                let export = export.decoded.as_ref().map_err(Clone::clone)?;
+                let context = TailContext {
+                    bulk_data: &bulk,
+                    origin: payload.len().saturating_sub(export.tail.len()),
+                    usmap: world.usmap(),
+                    resolver: Some(&resolver),
+                    object_flags: package_entry.object_flags,
+                };
+                let texture = parse_texture_chain_tail(&export.tail, names, context, true)
+                    .map_err(|error| error.to_string())?;
+                // Each read decompresses the whole sibling chunk, and the
+                // decoder asks once per mip and per virtual-texture chunk, so
+                // a chunk is read once and sliced from then on.
+                let mut chunks: HashMap<u16, Vec<u8>> = HashMap::new();
+                decode_texture2d_surfaces(&texture, |bulk_index| {
+                    let entry = usize::try_from(bulk_index)
+                        .ok()
+                        .and_then(|index| header.bulk_data.get(index))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("bulk-data index {bulk_index} names no bulk-data entry")
+                        })?;
+                    let cooked = entry.cooked_index as u16;
+                    let chunk = match chunks.entry(cooked) {
+                        std::collections::hash_map::Entry::Occupied(chunk) => chunk.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(slot) => {
+                            slot.insert(read_chimp_bulk(world, provider, cooked)?)
+                        }
+                    };
+                    slice_bulk_entry(chunk, entry.serial_offset, entry.serial_size)
+                })
+                .map_err(|error| error.to_string())
+            })();
+            let mut preview = BitmapPreviewState::default();
+            // Start on the largest mip that a GPU texture can actually hold.
+            // Mip 0 of a virtual texture is routinely wider than the driver's
+            // limit, and an oversized upload renders as noise rather than
+            // failing, so choosing here is the difference between a preview and
+            // an apparently corrupt one.
+            if let Ok(surfaces) = &decoded {
+                preview.mip_index = first_displayable_mip(surfaces, 0);
+            }
+            preview.decoded = Some(decoded.as_ref().map_err(Clone::clone).and_then(|surfaces| {
+                chimp_texture_mip_data(surfaces, preview.image_index, preview.mip_index)
+            }));
+            ChimpTexturePreview {
+                export_index,
+                preview,
+                surfaces: decoded,
+            }
+        })
+        .collect()
 }
 
 /// Which kind of mesh a package holds, if any, by its exports' classes.
@@ -534,81 +595,6 @@ fn chimp_mesh_preview_base(
     preview
 }
 
-fn decode_chimp_texture_previews(
-    world: &World,
-    provider: &PackageProvider,
-    header: &FZenPackageHeader,
-    payloads: &[Vec<u8>],
-    names: &[String],
-    resolver: &dyn blam_tags::iostore::object::archive::PackageResolver,
-    bulk: &[(i64, i64)],
-    exports: &[ChimpExport],
-) -> Vec<ChimpTexturePreview> {
-    exports
-        .iter()
-        .enumerate()
-        .filter(|(_, export)| export.class.as_deref() == Some("Texture2D"))
-        .map(|(export_index, export)| {
-            let decoded = (|| {
-                let package_entry = header
-                    .export_map
-                    .get(export_index)
-                    .ok_or_else(|| "Texture export is missing from the package map".to_owned())?;
-                let payload = payloads
-                    .get(export_index)
-                    .ok_or_else(|| "Texture export payload is missing".to_owned())?;
-                let export = export.decoded.as_ref().map_err(Clone::clone)?;
-                let context = TailContext {
-                    bulk_data: bulk,
-                    origin: payload.len().saturating_sub(export.tail.len()),
-                    usmap: world.usmap(),
-                    resolver: Some(resolver),
-                    object_flags: package_entry.object_flags,
-                };
-                let texture = parse_texture_chain_tail(&export.tail, names, context, true)
-                    .map_err(|error| error.to_string())?;
-                // Each read decompresses the whole sibling chunk, and the
-                // decoder asks once per mip and per virtual-texture chunk, so
-                // a chunk is read once and sliced from then on.
-                let mut chunks: HashMap<u16, Vec<u8>> = HashMap::new();
-                decode_texture2d_surfaces(&texture, |bulk_index| {
-                    let entry = usize::try_from(bulk_index)
-                        .ok()
-                        .and_then(|index| header.bulk_data.get(index))
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("bulk-data index {bulk_index} names no bulk-data entry")
-                        })?;
-                    let cooked = entry.cooked_index as u16;
-                    let chunk = match chunks.entry(cooked) {
-                        std::collections::hash_map::Entry::Occupied(chunk) => chunk.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(slot) => {
-                            slot.insert(read_chimp_bulk(world, provider, cooked)?)
-                        }
-                    };
-                    slice_bulk_entry(chunk, entry.serial_offset, entry.serial_size)
-                })
-                .map_err(|error| error.to_string())
-            })();
-            let mut preview = BitmapPreviewState::default();
-            // Start on the largest mip that a GPU texture can actually hold.
-            // Mip 0 of a virtual texture is routinely wider than the driver's
-            // limit, and an oversized upload renders as noise rather than
-            // failing, so choosing here is the difference between a preview and
-            // an apparently corrupt one.
-            if let Ok(surfaces) = &decoded {
-                preview.mip_index = first_displayable_mip(surfaces, 0);
-            }
-            preview.decoded = Some(decoded.as_ref().map_err(Clone::clone).and_then(|surfaces| {
-                chimp_texture_mip_data(surfaces, preview.image_index, preview.mip_index)
-            }));
-            ChimpTexturePreview {
-                export_index,
-                preview,
-                surfaces: decoded,
-            }
-        })
-        .collect()
-}
 
 /// A package's bulk-data chunk `cooked_index`, from whichever mounted
 /// container holds it: the active provider's first, then the rest in mount

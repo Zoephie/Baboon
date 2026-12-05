@@ -353,30 +353,34 @@ fn draw_chimp_value(
         PropValue::Array(values) => draw_chimp_sequence(
             ui,
             id,
-            "Array",
             values,
-            declared.and_then(|ty| match ty {
-                PropertyType::Array(inner) => Some(inner.as_ref()),
-                _ => None,
-            }),
+            ChimpSequence {
+                label: "Array",
+                inner_type: declared.and_then(|ty| match ty {
+                    PropertyType::Array(inner) => Some(inner.as_ref()),
+                    _ => None,
+                }),
+                allow_duplicates: true,
+            },
             names,
             types,
             depth,
-            true,
         ),
         PropValue::Set(values) => draw_chimp_sequence(
             ui,
             id,
-            "Set",
             values,
-            declared.and_then(|ty| match ty {
-                PropertyType::Set(inner) => Some(inner.as_ref()),
-                _ => None,
-            }),
+            ChimpSequence {
+                label: "Set",
+                inner_type: declared.and_then(|ty| match ty {
+                    PropertyType::Set(inner) => Some(inner.as_ref()),
+                    _ => None,
+                }),
+                allow_duplicates: false,
+            },
             names,
             types,
             depth,
-            false,
         ),
         PropValue::Map(values) => draw_chimp_map(ui, id, values, declared, names, types, depth),
         PropValue::WithRemovals { removals, inner } => {
@@ -402,13 +406,15 @@ fn draw_chimp_value(
                         changed |= draw_chimp_sequence(
                             ui,
                             id.with("removals"),
-                            "Removed values",
                             removals,
-                            removal_type,
+                            ChimpSequence {
+                                label: "Removed values",
+                                inner_type: removal_type,
+                                allow_duplicates: true,
+                            },
                             names,
                             types,
                             depth + 1,
-                            true,
                         );
                     }
                     changed |= draw_chimp_value(
@@ -763,17 +769,27 @@ fn draw_chimp_list<T: Clone>(
     changed
 }
 
+/// What kind of list [`draw_chimp_sequence`] edits: an array, a set, or a
+/// delta container's removals.
+#[derive(Clone, Copy)]
+struct ChimpSequence<'a> {
+    label: &'a str,
+    /// The declared element type, which a new element is defaulted from.
+    inner_type: Option<&'a PropertyType>,
+    /// False for a set: an edit that makes two elements equal is refused.
+    allow_duplicates: bool,
+}
+
 fn draw_chimp_sequence(
     ui: &mut Ui,
     id: egui::Id,
-    label: &str,
     values: &mut Vec<PropValue>,
-    inner_type: Option<&PropertyType>,
+    sequence: ChimpSequence<'_>,
     names: &mut blam_tags::iostore::package::name_map::FNameMap,
     types: ChimpTypes<'_>,
     depth: usize,
-    allow_duplicates: bool,
 ) -> bool {
+    let ChimpSequence { label, inner_type, allow_duplicates } = sequence;
     let usmap = types.usmap;
     // An element is inside a container: an enum there is an FName, not the raw
     // integer it is at the top of a block, and a default built for the top was
@@ -2627,7 +2643,7 @@ mod tests {
             let mut draw = |ui: &mut egui::Ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let types = ChimpTypes { usmap: &usmap, resolver };
-                    draw_chimp_sequence(ui, egui::Id::unique("structs"), "Array", &mut values, Some(&element), &mut names, types, 0, true);
+                    draw_chimp_sequence(ui, egui::Id::unique("structs"), &mut values, ChimpSequence { label: "Array", inner_type: Some(&element), allow_duplicates: true }, &mut names, types, 0);
                 });
             };
             frames.frame(Vec::new(), &mut draw);
@@ -2658,7 +2674,7 @@ mod tests {
         let mut draw = |ui: &mut egui::Ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 let types = ChimpTypes { usmap: &usmap, resolver: None };
-                draw_chimp_sequence(ui, egui::Id::unique("enums"), "Array", &mut values, Some(&element), &mut names, types, 0, true);
+                draw_chimp_sequence(ui, egui::Id::unique("enums"), &mut values, ChimpSequence { label: "Array", inner_type: Some(&element), allow_duplicates: true }, &mut names, types, 0);
             });
         };
         frames.frame(Vec::new(), &mut draw);
