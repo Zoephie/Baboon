@@ -97,6 +97,7 @@ pub(in crate::app) struct LastSessionKit {
 impl LastSessionKit {
     /// A kit of `source_kind` at `source_path` with nothing open and nothing
     /// else known: no game, profile, project or view, not the focused one.
+    #[cfg(test)]
     pub(in crate::app) fn new(source_kind: LastSessionSourceKind, source_path: PathBuf) -> Self {
         Self {
             source_kind,
