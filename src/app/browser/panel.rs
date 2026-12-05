@@ -206,18 +206,13 @@ pub(in crate::app) fn draw_folder_browser_pane(
         std::sync::Arc::clone(&cx.model.kits[kit_index].active_favorite_folders);
     let selected = current_browser_item(&cx.model.kits[kit_index], view);
     let modified_tags = std::sync::Arc::clone(&view.browser.modified_tags);
-    let deletable_keys = std::sync::Arc::clone(&view.browser.deletable_keys);
-    let game = cx.model.kits[kit_index].source.as_ref().and_then(|source| source.game);
-    let sound_tags_root = cx.model.kits[kit_index].source.as_ref().and_then(|source| source.source.loose_root().map(Path::to_path_buf));
-    let scenario_launch = cx.model.kits[kit_index]
-        .source
-        .as_ref()
-        .map(|source| {
-            crate::app::kits::scenario_launch::scenario_launch_availability_with(source, |path| {
-                is_file_cached(ui.ctx(), path)
-            })
-        })
-        .unwrap_or_default();
+    let menu_context = super::TagMenuContext::for_kit(
+        ui.ctx(),
+        cx.model,
+        kit_index,
+        std::sync::Arc::clone(&view.browser.deletable_keys),
+        sound_language,
+    );
     let mut show_browser_prefixes = cx.model.prefs.show_browser_prefixes;
     let mut folders_before_tags = cx.model.prefs.folders_before_tags;
     let double_click_to_open = cx.model.prefs.double_click_to_open_tags;
@@ -245,14 +240,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
         .show(ui, |ui| {
             set_browser_modified_tags(ui, modified_tags);
             set_browser_favorite_folders(ui, is_loose.then_some(pane_favorite_folders));
-            set_browser_deletable_keys(ui, deletable_keys);
-            set_browser_sound_language(ui, game, sound_language);
-            set_browser_sound_language_source(ui, game, sound_tags_root.as_deref());
-            set_browser_entries_scanning(ui, scanning);
-            set_browser_loose_source(ui, is_loose);
-            set_browser_data_root(ui, cx.model.kit_layout_for(kit_index).map(|layout| layout.data));
-            set_browser_game(ui, game);
-            set_browser_scenario_launch(ui, scenario_launch);
+            menu_context.publish(ui);
             set_browser_is_folder_pane(ui, true);
 
             let Some(source) = source else {
@@ -983,48 +971,15 @@ fn draw_kit_browser_inner(
             .is_some_and(|source| source.source.is_loose_folder())
             .then_some(active_favorite_folders),
     );
-    set_browser_game(
-        ui,
-        cx.model.kits[kit_index]
-            .source
-            .as_ref()
-            .and_then(|source| source.game),
-    );
-    set_browser_sound_language(
-        ui,
-        cx.model.kits[kit_index]
-            .source
-            .as_ref()
-            .and_then(|source| source.game),
+    super::TagMenuContext::for_kit(
+        ui.ctx(),
+        cx.model,
+        kit_index,
+        std::sync::Arc::clone(&view.browser.deletable_keys),
         sound_language,
-    );
-    let browser_game = cx.model.kits[kit_index].source.as_ref().and_then(|source| source.game);
-    let browser_tags_root = cx.model.kits[kit_index].source.as_ref().and_then(|source| source.source.loose_root());
-    set_browser_sound_language_source(ui, browser_game, browser_tags_root);
-    set_browser_data_root(ui, cx.model.kit_layout_for(kit_index).map(|layout| layout.data));
-    set_browser_entries_scanning(ui, cx.model.kits[kit_index].scanning_entries);
-    set_browser_loose_source(
-        ui,
-        cx.model.kits[kit_index]
-            .source
-            .as_ref()
-            .is_some_and(|source| source.source.is_loose_folder()),
-    );
-    // With the cached probe, as the folder pane does: this runs every frame.
-    set_browser_scenario_launch(
-        ui,
-        cx.model.kits[kit_index]
-            .source
-            .as_ref()
-            .map(|source| {
-                crate::app::kits::scenario_launch::scenario_launch_availability_with(source, |path| {
-                    is_file_cached(ui.ctx(), path)
-                })
-            })
-            .unwrap_or_default(),
-    );
+    )
+    .publish(ui);
     set_browser_is_folder_pane(ui, false);
-    set_browser_deletable_keys(ui, std::sync::Arc::clone(&view.browser.deletable_keys));
     let bitmap_hover_requests = begin_bitmap_hovers(ui, Arc::clone(&view.bitmap_browser.thumbnails));
     let mut shortcut = None;
     let mut custom_shortcut = None;

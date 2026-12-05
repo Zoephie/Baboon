@@ -351,6 +351,72 @@ pub(in crate::app) fn browser_scenario_launch(
     .unwrap_or_default()
 }
 
+/// The kit facts a tag's menu reads: which game, what it can launch a
+/// scenario in, which container tags may be deleted, the sound language and
+/// where its banks are, the data folder, whether it is a loose folder and
+/// whether it is scanning. Built for one kit and published before that kit's
+/// tag menus draw.
+///
+/// The tag header's "Other tag actions" menu is built by the same function
+/// as the browser's row menu, which reads these from egui memory. Only the
+/// browsers published them, so a header menu showed whatever the last browser
+/// drawn (any kit, any tile) had published: another kit's Sapien and Tag Test,
+/// deletable keys and languages. The header now publishes its own kit's.
+pub(in crate::app) struct TagMenuContext {
+    game: Option<GameId>,
+    scenario_launch: crate::app::kits::scenario_launch::ScenarioLaunchAvailability,
+    deletable: std::sync::Arc<HashSet<String>>,
+    sound_language: Option<String>,
+    tags_root: Option<PathBuf>,
+    data_root: Option<PathBuf>,
+    loose: bool,
+    scanning: bool,
+}
+
+impl TagMenuContext {
+    /// Kit `kit_index`'s facts, with its view's deletable keys and the sound
+    /// player's language. The executables are probed through the cached file
+    /// check: this runs every frame.
+    pub(in crate::app) fn for_kit(
+        ctx: &egui::Context,
+        model: &crate::app::Model,
+        kit_index: usize,
+        deletable: std::sync::Arc<HashSet<String>>,
+        sound_language: Option<&str>,
+    ) -> Self {
+        let kit = &model.kits[kit_index];
+        let source = kit.source.as_ref();
+        Self {
+            game: source.and_then(|source| source.game),
+            scenario_launch: source
+                .map(|source| {
+                    crate::app::kits::scenario_launch::scenario_launch_availability_with(source, |path| {
+                        crate::app::ui_kit::file_cache::is_file_cached(ctx, path)
+                    })
+                })
+                .unwrap_or_default(),
+            deletable,
+            sound_language: sound_language.map(str::to_owned),
+            tags_root: source.and_then(|source| source.source.loose_root().map(Path::to_path_buf)),
+            data_root: model.kit_layout_for(kit_index).map(|layout| layout.data),
+            loose: source.is_some_and(|source| source.source.is_loose_folder()),
+            scanning: kit.scanning_entries,
+        }
+    }
+
+    /// Publish these for the menus drawn next.
+    pub(in crate::app) fn publish(&self, ui: &Ui) {
+        set_browser_game(ui, self.game);
+        set_browser_scenario_launch(ui, self.scenario_launch);
+        set_browser_deletable_keys(ui, std::sync::Arc::clone(&self.deletable));
+        set_browser_sound_language(ui, self.game, self.sound_language.as_deref());
+        set_browser_sound_language_source(ui, self.game, self.tags_root.as_deref());
+        set_browser_data_root(ui, self.data_root.clone());
+        set_browser_loose_source(ui, self.loose);
+        set_browser_entries_scanning(ui, self.scanning);
+    }
+}
+
 pub(in crate::app) use crate::app::ui_kit::style::{
     added_text, added_wash, modified_text, removed_text, removed_wash,
 };

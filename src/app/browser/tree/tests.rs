@@ -2742,3 +2742,51 @@ fn deleting_a_visible_loose_tag_keeps_the_lazy_tree_scroll_position() {
     let _ = std::fs::remove_dir_all(&root);
     assert!(offsets.iter().all(|after| (after - offset).abs() <= 24.0), "deletion moved the scroll offset from {offset} to {offsets:?}");
 }
+
+/// What one kit published for its tag menus is replaced in full by the next
+/// kit's: a tag header publishing its own kit's facts before its menu no
+/// longer shows the last browser's executables, deletable keys or data root.
+#[test]
+fn a_tag_menu_context_replaces_every_fact_the_last_one_published() {
+    use crate::app::browser::TagMenuContext;
+    use crate::app::kits::scenario_launch::ScenarioLaunchAvailability;
+    let browser_kit = TagMenuContext {
+        game: Some(GameId::Halo3),
+        scenario_launch: ScenarioLaunchAvailability {
+            supported: true,
+            offers_sapien: true,
+            sapien_present: true,
+            tag_test_present: true,
+        },
+        deletable: std::sync::Arc::new(std::collections::HashSet::from(["a".to_owned()])),
+        sound_language: Some("french".to_owned()),
+        tags_root: Some(std::path::PathBuf::from("/kits/halo3/tags")),
+        data_root: Some(std::path::PathBuf::from("/kits/halo3/data")),
+        loose: true,
+        scanning: true,
+    };
+    let header_kit = TagMenuContext {
+        game: None,
+        scenario_launch: ScenarioLaunchAvailability::default(),
+        deletable: std::sync::Arc::default(),
+        sound_language: None,
+        tags_root: None,
+        data_root: None,
+        loose: false,
+        scanning: false,
+    };
+    let ctx = egui::Context::default();
+    let _ = crate::app::run_ui_test(&ctx, egui::RawInput::default(), |ui| {
+        browser_kit.publish(ui);
+        assert!(browser_scenario_launch(ui).sapien_present);
+        header_kit.publish(ui);
+        assert_eq!(browser_game(ui), None);
+        assert_eq!(browser_scenario_launch(ui), ScenarioLaunchAvailability::default());
+        assert!(browser_deletable_keys(ui).is_some_and(|keys| keys.is_empty()));
+        assert_eq!(browser_data_root(ui), None);
+        assert!(!browser_loose_source(ui));
+        assert!(!browser_entries_scanning(ui));
+        assert_eq!(browser_sound_language(ui), "English");
+        assert_eq!(browser_sound_available_languages(ui), None);
+    });
+}
