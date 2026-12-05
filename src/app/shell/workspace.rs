@@ -40,7 +40,7 @@ impl Baboon {
             ui,
             self.export.container_dump_job.as_ref(),
             self.tag_ops.folder_refactor.as_ref(),
-            self.shell.available_update.as_ref(),
+            self.shell.available_update(),
         );
         // Terminal panel — rendered AFTER status so it sits above it.
         let active = self.model.kits[self.model.active].id;

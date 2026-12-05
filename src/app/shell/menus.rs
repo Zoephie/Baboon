@@ -70,7 +70,7 @@ impl Baboon {
             poke_undo_running: self.poke.poke_undo_running,
             container_dump_running: self.export.container_dump_job.is_some(),
             chimp_surface: self.views[self.model.kits[self.model.active].id].surface == KitSurface::Chimp,
-            available_update: self.shell.available_update.as_ref().map(|update| {
+            available_update: self.shell.available_update().map(|update| {
                 (
                     format!("Update available: {}...", update.short_name()),
                     update.release_url.clone(),

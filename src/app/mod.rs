@@ -541,7 +541,6 @@ impl Baboon {
             shell: ShellFeature {
                 home_open: false,
                 home_groups: HashSet::new(),
-                available_update: None,
                 last_update_check: None,
                 restoring_kits: HashSet::new(),
                 restored_active_kit: None,

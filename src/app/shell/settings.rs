@@ -1690,7 +1690,6 @@ impl Baboon {
     /// Forget what the last update check found, as when the channel it
     /// checked changes.
     pub(in crate::app) fn forget_update_check(&mut self) {
-        self.shell.available_update = None;
         self.shell.last_update_check = None;
     }
 
@@ -2051,7 +2050,7 @@ pub(in crate::app) fn draw_update_channel_picker(ui: &mut Ui, prefs: &mut PrefsD
 /// One line describing what the last check concluded, with a link when
 /// there is something to go and get.
 fn draw_update_check_result(ui: &mut Ui, shell: &ShellFeature) {
-    if let Some(update) = shell.available_update.as_ref() {
+    if let Some(update) = shell.available_update() {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Update available:")

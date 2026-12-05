@@ -1098,7 +1098,7 @@ fn app_shots_of_the_themes() {
             h.app.model.prefs.light_theme = theme.to_owned();
         }
         // The status bar's one coloured message, to judge it on the bar.
-        h.app.shell.available_update = Some(UpdateCheckResult {
+        h.app.shell.last_update_check = Some(UpdateCheckResult {
             channel: UpdateChannel::Stable,
             latest_tag: "v9.9.9".to_owned(),
             release_url: String::new(),
