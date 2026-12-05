@@ -2236,7 +2236,8 @@ mod tests {
                     )
                 },
             },
-            // 46: offered only on container kits; the arm itself does not check.
+            // 46: the folder tab offers it on loose kits too, where applying the
+            // dialog creates a directory; this case only checks the dialog opens.
             Case {
                 action: |_| A::NewContainerFolder {
                     parent_rel: Some("objects\\props".to_owned()),
