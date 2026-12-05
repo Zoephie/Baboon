@@ -110,15 +110,19 @@ pub(super) fn system_quads(
                 if fade <= 0.01 {
                     continue;
                 }
-                // The frame picked once, fitted to each state's own sequence:
-                // the next state's may have fewer frames than this one's.
+                // The frame is picked once, against the current state's
+                // sequence, and handed unchanged to the next state's draw:
+                // `particle_system_render` (sub_529E90 in haloce_mcc_tag_test)
+                // passes the same index to both, and `build_sprite`
+                // (sub_832620) draws nothing when it is past that sequence's
+                // end rather than wrapping it. `sheet.corners` returns None
+                // for such an index, so the quad is skipped the same way.
                 let frames = state.sheet.as_ref().map_or(0, |(sheet, _)| {
                     sheet.count(state.sequence + i32::from(kind.rotational))
                 });
                 if frames == 0 {
                     continue;
                 }
-                let sprite = (sprite as i32).rem_euclid(frames as i32) as usize;
                 // The second sits a thousandth nearer, in view space.
                 let center: [f32; 3] = std::array::from_fn(|axis| {
                     particle.position[axis] - view.forward[axis] * nudge
