@@ -4,6 +4,35 @@ use super::{Made, Sampling, Texels};
 use eframe::glow;
 use eframe::glow::HasContext as _;
 
+/// Where a make last failed, so a frame does not try it again until what it
+/// was made for changes: [`Gen3Targets::new`] at one scene size and depth
+/// renderbuffer would otherwise allocate and free eight textures a frame
+/// (WP16a-22).
+pub(in crate::app::model_preview) struct FailedAt<K>(Option<K>);
+
+impl<K> Default for FailedAt<K> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<K: PartialEq> FailedAt<K> {
+    /// `make()` for `key`, unless it last failed for that same key; a
+    /// failure is remembered, a success forgets it.
+    pub(in crate::app::model_preview) fn make<T>(
+        &mut self,
+        key: K,
+        make: impl FnOnce() -> Option<T>,
+    ) -> Option<T> {
+        if self.0.as_ref() == Some(&key) {
+            return None;
+        }
+        let made = make();
+        self.0 = made.is_none().then_some(key);
+        made
+    }
+}
+
 /// The targets a frame draws through.
 pub(in crate::app::model_preview) struct Gen3Targets {
     pub(in crate::app::model_preview) size: [i32; 2],

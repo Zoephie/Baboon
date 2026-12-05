@@ -274,3 +274,25 @@ fn a_screen_shader_overlays_its_alpha_once_a_pass() {
     assert!(screen_overlay(&frame, 0, &animated, None).is_none(), "no screen shader draws, so there is no alpha to overlay");
     assert_eq!(function_value_copies(), before, "a skipped overlay still copied the map");
 }
+
+/// WP16a-22: a frame whose targets cannot be made tried again the next frame,
+/// allocating and freeing them sixty times a second. A failure is remembered
+/// for what it was made for; a new size (or depth renderbuffer) tries again,
+/// and a success forgets the failure.
+#[test]
+fn a_failed_make_is_not_retried_until_its_key_changes() {
+    let mut failed = FailedAt::default();
+    let mut tries = 0;
+    let mut attempt = |failed: &mut FailedAt<[i32; 2]>, size, works: bool| {
+        failed.make(size, || {
+            tries += 1;
+            works.then_some(())
+        })
+    };
+    assert_eq!(attempt(&mut failed, [64, 64], false), None);
+    assert_eq!(attempt(&mut failed, [64, 64], true), None, "retried at the size that failed");
+    assert_eq!(attempt(&mut failed, [128, 64], true), Some(()), "a new size is not tried");
+    assert_eq!(attempt(&mut failed, [64, 64], true), Some(()), "the success did not forget the failure");
+    drop(attempt);
+    assert_eq!(tries, 3);
+}

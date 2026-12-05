@@ -659,8 +659,10 @@ impl Gen3State {
                 {
                     evicted.delete(gl);
                 }
-                self.targets = take_sized(&mut core.gen3_targets, fits)
-                    .or_else(|| Gen3Targets::new(gl, size, depth));
+                let failed = &mut self.targets_failed;
+                self.targets = take_sized(&mut core.gen3_targets, fits).or_else(|| {
+                    failed.make((size, depth), || Gen3Targets::new(gl, size, depth))
+                });
             }
             let Some(targets) = self.targets.as_ref() else {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
