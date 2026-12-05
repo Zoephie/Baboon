@@ -72,14 +72,15 @@ pub(super) fn decode_inline_chunked(
     chunk_offsets: &[usize],
     channels: u16,
     sample_rate: u32,
-) -> Result<DecodedPcm, String> {
+) -> Result<SoundDecode, String> {
     if chunk_offsets.len() <= 1 || matches!(codec, InlineCodec::Opus) {
-        return decode_inline(codec, bytes, channels, sample_rate);
+        return decode_inline(codec, bytes, channels, sample_rate).map(SoundDecode::from);
     }
     let mut bounds: Vec<usize> = chunk_offsets.iter().map(|&o| o.min(bytes.len())).collect();
     bounds.push(bytes.len());
     let mut acc: Option<DecodedPcm> = None;
     let mut first_error: Option<String> = None;
+    let mut skipped_chunks = 0;
     for w in bounds.windows(2) {
         let (a, b) = (w[0], w[1]);
         if a >= b {
@@ -93,13 +94,36 @@ pub(super) fn decode_inline_chunked(
                 Some(x) => x.samples.extend_from_slice(&pcm.samples),
             },
             Err(error) => {
+                skipped_chunks += 1;
                 first_error.get_or_insert(error);
             }
         }
     }
-    acc.ok_or_else(|| match first_error {
+    acc.map(|pcm| SoundDecode { pcm, skipped_chunks }).ok_or_else(|| match first_error {
         Some(error) => format!("no decodable chunks: {error}"),
         None => "no decodable chunks".to_owned(),
+    })
+}
+
+/// A decoded sound, and how many of its chunks could not be decoded and were
+/// left out. A partly decoded sound used to play with no word that any of it
+/// was missing.
+pub(super) struct SoundDecode {
+    pub(super) pcm: DecodedPcm,
+    pub(super) skipped_chunks: usize,
+}
+
+impl From<DecodedPcm> for SoundDecode {
+    fn from(pcm: DecodedPcm) -> Self {
+        Self { pcm, skipped_chunks: 0 }
+    }
+}
+
+/// What the status line adds for a sound some of whose chunks were skipped.
+fn skipped_chunks_note(skipped_chunks: usize) -> Option<String> {
+    (skipped_chunks > 0).then(|| match skipped_chunks {
+        1 => "1 chunk could not be decoded and was skipped".to_owned(),
+        n => format!("{n} chunks could not be decoded and were skipped"),
     })
 }
 
@@ -1014,6 +1038,8 @@ enum AudioDone {
         owner: Option<SoundOwner>,
         clip: Option<String>,
         preview: bool,
+        /// Chunks of the sound that could not be decoded and were left out.
+        skipped_chunks: usize,
         result: Result<Arc<Waveform>, String>,
     },
     Extracted(Status),
@@ -1150,7 +1176,7 @@ fn extract_batch(request: ExtractRequest, sources: &ExtractSources) -> Status {
                 chunk_offsets,
             } => codec
                 .and_then(|codec| decode_inline_chunked(codec, &bytes, &chunk_offsets, channels, sample_rate))
-                .and_then(|pcm| write(&item.out_path, &pcm)),
+                .and_then(|decode| write(&item.out_path, &decode.pcm)),
             ExtractSource::Bank { id, key, language } => {
                 let banks = fmod_by_language
                     .get(&language)
@@ -1261,7 +1287,7 @@ impl AudioState {
         label: String,
         cache: Option<PcmKey>,
         ctx: &egui::Context,
-        decode: impl FnOnce() -> Result<DecodedPcm, String> + Send + 'static,
+        decode: impl FnOnce() -> Result<SoundDecode, String> + Send + 'static,
     ) {
         let owner = self.request_owner.clone();
         let clip = self.request_clip.clone();
@@ -1277,9 +1303,10 @@ impl AudioState {
         let request = self.play_request;
         self.spawn_job(ctx, move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(decode))
-                .unwrap_or_else(|panic| Err(crate::app::shell::worker::panic_text(&panic)))
-                // Summarised here, off the UI thread, and cached with the audio.
-                .map(|pcm| Arc::new(Waveform::new(Arc::new(pcm))));
+                .unwrap_or_else(|panic| Err(crate::app::shell::worker::panic_text(&panic)));
+            let skipped_chunks = result.as_ref().map_or(0, |decode| decode.skipped_chunks);
+            // Summarised here, off the UI thread, and cached with the audio.
+            let result = result.map(|decode| Arc::new(Waveform::new(Arc::new(decode.pcm))));
             AudioDone::Decoded {
                 request,
                 cache,
@@ -1287,6 +1314,7 @@ impl AudioState {
                 owner,
                 clip,
                 preview,
+                skipped_chunks,
                 result,
             }
         });
@@ -1322,6 +1350,7 @@ impl AudioState {
                 owner,
                 clip,
                 preview,
+                skipped_chunks,
                 result,
             } => {
                 if let Ok(pcm) = &result {
@@ -1352,6 +1381,14 @@ impl AudioState {
                 };
                 if request == self.play_request {
                     self.play_decoded(pcm, &label, owner, clip);
+                    // Said beside the play, as a warning: part of the sound
+                    // is missing. A failed start keeps its own status.
+                    if let Some(note) = skipped_chunks_note(skipped_chunks)
+                        && self.voice.is_some()
+                        && let Some(status) = self.status.as_ref().filter(|status| status.kind() == crate::app::StatusKind::Info)
+                    {
+                        self.status = Some(Status::warning(format!("{}; {note}", status.text())));
+                    }
                 }
             }
         }
@@ -1556,6 +1593,7 @@ impl AudioState {
         self.spawn_decode(label.to_owned(), Some(cache), ctx, move || {
             banks
                 .resolve(&name)
+                .map(SoundDecode::from)
                 .map_err(|error| format!("resolve failed: {error}"))
         });
     }
@@ -2064,7 +2102,7 @@ impl AudioState {
             } => {
                 let store = self.ce_media.clone();
                 self.spawn_decode(label, None, ctx, move || {
-                    decode_ce_media(&store, &paks_root, &media)
+                    decode_ce_media(&store, &paks_root, &media).map(SoundDecode::from)
                 });
                 return;
             }
@@ -2107,7 +2145,7 @@ impl AudioState {
             sub,
         };
         self.spawn_decode(label, Some(cache), ctx, move || {
-            decode_bank_subsound(&banks, bank, sub)
+            decode_bank_subsound(&banks, bank, sub).map(SoundDecode::from)
         });
     }
 
