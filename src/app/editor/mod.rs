@@ -682,7 +682,7 @@ pub(in crate::app) use function_editor::*;
 pub(in crate::app) mod state;
 pub(in crate::app) use state::*;
 pub(in crate::app) mod pane;
-pub(in crate::app) use pane::{PaneDrawn, PaneInputs, draw_tag_body, draw_tag_pane};
+pub(in crate::app) use pane::{PaneDrawn, PaneInputs, PaneTag, draw_tag_body, draw_tag_pane};
 pub(in crate::app) mod tsv_paste_window;
 mod block_table;
 mod block_table_window;
