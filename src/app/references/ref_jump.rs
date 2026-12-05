@@ -290,9 +290,19 @@ impl Baboon {
     /// source. Loose folders resolve a file path; Campaign Evolved resolves the
     /// existing stable entry from its mounted container catalog.
     pub(in crate::app) fn process_pending_open(&mut self, ctx: &egui::Context) {
-        let Some(req) = self.references.pending_open.take() else {
+        let Some((kit, req)) = self.references.pending_open.take() else {
             return;
         };
+        // A kit closed since its pane asked takes the request with it.
+        let Some(kit_index) = self.model.kit_index(kit) else {
+            return;
+        };
+        // The asking pane's kit is the active one (focus follows the pane);
+        // should another have become active since, the tag opens in the
+        // kit it was referenced from.
+        if kit_index != self.model.active {
+            self.focus_kit(kit_index);
+        }
         let active = self.model.active;
         let key = match self.reference_entry_key(active, req.group_tag, &req.rel_path) {
             Ok(key) => key,

@@ -38,23 +38,26 @@ pub(in crate::app) struct ReferencesFeature {
     /// Active reference-jump navigation: force ancestor blocks open and glow the
     /// exact referencing field until its glow window expires.
     pub(in crate::app) field_nav: Option<FieldNav>,
-    /// Pending "open referenced tag in a new tab" request.
-    pub(in crate::app) pending_open: Option<OpenTagRequest>,
+    /// Pending "open referenced tag in a new tab" request, and the kit whose
+    /// pane asked: the reference resolves there, not in whichever kit is
+    /// active when it is carried out.
+    pub(in crate::app) pending_open: Option<(KitId, OpenTagRequest)>,
 }
 
 /// What references can be asked to do.
 pub(in crate::app) enum ReferencesCommand {
     /// Carry out what the Content Explorer over `kit` asked for.
     Explorer { kit: KitId, act: ExplorerAct },
-    /// Open the tag a field refers to, once the frame's drawing is over.
-    Open(OpenTagRequest),
+    /// Open the tag a field of `kit` refers to, once the frame's drawing is
+    /// over.
+    Open { kit: KitId, request: OpenTagRequest },
 }
 
 impl Baboon {
     pub(in crate::app) fn apply_references_command(&mut self, command: ReferencesCommand, ctx: &egui::Context) {
         match command {
             ReferencesCommand::Explorer { kit, act } => self.apply_explorer_act(kit, act, ctx),
-            ReferencesCommand::Open(request) => self.references.pending_open = Some(request),
+            ReferencesCommand::Open { kit, request } => self.references.pending_open = Some((kit, request)),
         }
     }
 }
