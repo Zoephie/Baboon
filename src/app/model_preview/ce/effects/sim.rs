@@ -11,6 +11,7 @@ use super::{
     MOST_SYSTEM_PARTICLES, PRE_ROLL, STEP, ViewFrame, cross, dot, new_unattached, perpendicular,
     posed_on, rgb_colors_interpolate, unattached_quads, unit_or_unchanged, update_unattached,
 };
+use crate::app::model_preview::common::math::rotate_about_scaled_last;
 use blam_tags::TagStruct;
 use std::sync::Arc;
 
@@ -174,14 +175,6 @@ pub(super) fn scaled(
         delta *= effect.scale_b;
     }
     [lower, delta]
-}
-
-pub(super) fn rotate_about(vector: [f32; 3], axis: [f32; 3], sine: f32, cosine: f32) -> [f32; 3] {
-    let along = dot(axis, vector);
-    let across = cross(axis, vector);
-    std::array::from_fn(|at| {
-        vector[at] * cosine + across[at] * sine + axis[at] * along * (1.0 - cosine)
-    })
 }
 
 fn turn_by_location(location: &CeLocation, local: [f32; 3]) -> [f32; 3] {
@@ -925,7 +918,7 @@ pub(super) fn generate_systems(
             let mut direction = forward;
             if angle != 0.0 {
                 let (sine, cosine) = angle.sin_cos();
-                direction = rotate_about(direction, random.direction3d(), sine, cosine);
+                direction = rotate_about_scaled_last(direction, random.direction3d(), sine, cosine);
             }
             // Per second, as the system's own speed is: the spawn's is per tick.
             let inherited = effect
@@ -1016,7 +1009,7 @@ pub(super) fn generate_particles(
                 if angle != 0.0 {
                     let axis = random.direction3d();
                     let (sine, cosine) = angle.sin_cos();
-                    direction = rotate_about(direction, axis, sine, cosine);
+                    direction = rotate_about_scaled_last(direction, axis, sine, cosine);
                 }
                 let direction = turn_by_location(location, direction);
                 // Each particle goes with the effect too, which moves per tick.

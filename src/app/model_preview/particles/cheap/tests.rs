@@ -1,5 +1,5 @@
 use super::super::super::{RenderModelPreviewMarker, load_referenced_tag_from_source};
-use super::super::sim::Random;
+use crate::app::model_preview::common::random::Random;
 use super::*;
 use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;

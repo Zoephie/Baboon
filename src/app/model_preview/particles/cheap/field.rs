@@ -2,7 +2,7 @@
 
 use super::super::super::{SimClock, frame_steps, resume_point};
 use super::super::rules::PRE_ROLL;
-use super::super::sim::Random;
+use crate::app::model_preview::common::random::Random;
 use super::emitter::{
     CheapEmitterAt, CheapParticle, CheapSubmission, illumination, packed_lighting, spawn_count,
     spawn_input, spawn_transforms, turned_up,

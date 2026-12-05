@@ -162,6 +162,49 @@ pub(in crate::app::model_preview) const SMALLEST: f32 = 1e-6;
 /// Tool's postprocess takes bounds all under this as unset.
 pub(in crate::app::model_preview) const UNSET: f32 = 0.0001;
 
+/// `rotate_vector_about_axis`: `vector` turned about the unit `axis` by the
+/// angle whose sine and cosine are given (Rodrigues), summed as
+/// `v·cos + (axis × v)·sin + axis·(axis·v)(1 − cos)`. Halo 2 and Halo 3's
+/// cloth, winds and leaves.
+pub(in crate::app::model_preview) fn rotate_about(
+    vector: [f32; 3],
+    axis: [f32; 3],
+    sine: f32,
+    cosine: f32,
+) -> [f32; 3] {
+    let along = dot(axis, vector) * (1.0 - cosine);
+    let across = cross(axis, vector);
+    std::array::from_fn(|at| vector[at] * cosine + across[at] * sine + axis[at] * along)
+}
+
+/// [`rotate_about`] with the terms summed axis first, as Reach's antennas
+/// have it (`sub_421A90`): `axis·(axis·v)(1 − cos) + v·cos + (axis × v)·sin`.
+pub(in crate::app::model_preview) fn rotate_about_axis_first(
+    vector: [f32; 3],
+    axis: [f32; 3],
+    sine: f32,
+    cosine: f32,
+) -> [f32; 3] {
+    let along = dot(vector, axis) * (1.0 - cosine);
+    let across = cross(axis, vector);
+    std::array::from_fn(|i| axis[i] * along + vector[i] * cosine + across[i] * sine)
+}
+
+/// [`rotate_about`] with `1 − cos` applied last, after `axis·(axis·v)`, as
+/// Halo CE's effects have it.
+pub(in crate::app::model_preview) fn rotate_about_scaled_last(
+    vector: [f32; 3],
+    axis: [f32; 3],
+    sine: f32,
+    cosine: f32,
+) -> [f32; 3] {
+    let along = dot(axis, vector);
+    let across = cross(axis, vector);
+    std::array::from_fn(|at| {
+        vector[at] * cosine + across[at] * sine + axis[at] * along * (1.0 - cosine)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +226,32 @@ mod tests {
 
     /// Halo 2's `perpendicular3d` (`sub_41E220`): up gives +y, which the
     /// decorators' decal and aligned-model frames start from.
+    #[test]
+    fn rotations_that_look_alike_disagree() {
+        // A quarter turn about a unit axis lands square to it either way.
+        let axis = [0.0, 0.0, 1.0];
+        for rotate in [rotate_about, rotate_about_axis_first, rotate_about_scaled_last] {
+            let turned = rotate([1.0, 0.0, 0.0], axis, 1.0, 0.0);
+            assert!((turned[1] - 1.0).abs() < 1e-6 && turned[0].abs() < 1e-6);
+        }
+        // The three orders round differently somewhere, which is why they are kept.
+        let mut seed = 1u32;
+        let mut draw = || {
+            seed = crate::app::model_preview::common::random::lcg_step(seed);
+            (seed >> 8) as f32 / 16_777_216.0 * 2.0 - 1.0
+        };
+        let (mut first, mut last) = (false, false);
+        for _ in 0..4096 {
+            let vector = [draw(), draw(), draw()];
+            let axis = unit_or_unchanged([draw(), draw(), draw()]);
+            let (sine, cosine) = (draw() * 3.0).sin_cos();
+            let plain = bits(rotate_about(vector, axis, sine, cosine));
+            first |= plain != bits(rotate_about_axis_first(vector, axis, sine, cosine));
+            last |= plain != bits(rotate_about_scaled_last(vector, axis, sine, cosine));
+        }
+        assert!(first && last, "axis first {first}, scaled last {last}");
+    }
+
     #[test]
     fn perpendicular_follows_halo_2s_branches() {
         assert_eq!(perpendicular([0.0, 0.0, 1.0]), [0.0, 1.0, -0.0]);

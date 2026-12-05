@@ -12,38 +12,11 @@ use super::rules::{
 use super::shader::ParticleCorner;
 use super::system::ParticleSystem;
 use super::{
-    EffectOnsets, FunctionValues, Gen3StripAt, ViewFrame, clamped_unit, cross, dot, high_bits,
-    lcg_step, minus,
+    EffectOnsets, FunctionValues, Gen3StripAt, ViewFrame, clamped_unit, cross, dot, minus,
 };
+use crate::app::model_preview::common::random::Random;
 use crate::app::model_preview::functions::object_value;
 use std::sync::Arc;
-
-/// `real_internal_random_range`'s generator, seeded so a preview repeats.
-#[derive(Debug, Clone, Copy)]
-pub(in crate::app::model_preview) struct Random(pub(in crate::app::model_preview) u32);
-
-impl Random {
-    pub(in crate::app::model_preview) fn next(&mut self) -> f32 {
-        self.bits() as f32 / 65_535.0
-    }
-
-    /// `_random`: the next state's high 16 bits, which [`Self::next`] scales.
-    pub(in crate::app::model_preview) fn bits(&mut self) -> u32 {
-        self.0 = lcg_step(self.0);
-        high_bits(self.0)
-    }
-
-    pub(in crate::app::model_preview) fn range(&mut self, low: f32, high: f32) -> f32 {
-        low + (high - low) * self.next()
-    }
-
-    pub(super) fn direction(&mut self) -> [f32; 3] {
-        let z = self.range(-1.0, 1.0);
-        let (sin, cos) = self.range(0.0, std::f32::consts::TAU).sin_cos();
-        let flat = (1.0 - z * z).max(0.0).sqrt();
-        [flat * cos, flat * sin, z]
-    }
-}
 
 /// `initialize_particle`: where a shape puts a particle and which way it goes.
 /// Reach's volumes (the 360's 0x82EE3C98, MCC sub_1405C9A40) draw from

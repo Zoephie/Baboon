@@ -8,7 +8,7 @@
 //! - `compressed position`: the place within its 8-unit cell, 10 bits across
 //!   each way and 12 up.
 
-use super::super::super::particles::Random;
+use super::super::super::common::random::Random;
 use super::super::Layout;
 use super::Halo2Set;
 

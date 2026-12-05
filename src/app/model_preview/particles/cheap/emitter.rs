@@ -2,7 +2,7 @@
 
 use super::super::super::{RenderModelPreviewMarker, TagReader};
 use super::super::rules::particle_game_time;
-use super::super::sim::Random;
+use crate::app::model_preview::common::random::Random;
 use super::library::{CheapLibrary, CheapTexels};
 use super::{
     ALPHA, CHEAP_PARTICLE_EMITTER, CORRELATE, DEFAULT_POSITION, DEFAULT_VELOCITY, EffectTimes,

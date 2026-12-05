@@ -12,7 +12,7 @@
 //! `rotate x axis down`, which turns the model's x down the ground's slope.
 //! Reach's and Halo 4's `align random` turns up to a random direction.
 
-use super::super::particles::Random;
+use super::super::common::random::Random;
 use super::{DecoratorSet, Placement};
 
 /// What the patch is filled with, and how its stand-ins for a level draw it.
@@ -136,7 +136,7 @@ pub(in crate::app::model_preview) fn scatter(set: &DecoratorSet, layout: Layout)
         // Then up turned to the ground's normal (on flat ground, up), or to
         // a random direction.
         if kind.align_random {
-            rotation = multiply(up_to(random_direction(&mut random)), rotation);
+            rotation = multiply(up_to(random.direction()), rotation);
         }
         let scale = random.range(kind.scale[0], kind.scale[1]);
         let motion = random.range(kind.wind[0], kind.wind[1]);
@@ -183,14 +183,6 @@ fn mix(colors: [[f32; 3]; 3], random: &mut Random) -> [f32; 3] {
     std::array::from_fn(|channel| {
         colors[0][channel] * w + colors[1][channel] * u + colors[2][channel] * v
     })
-}
-
-/// A direction picked evenly over the sphere (`_random_direction3d`).
-fn random_direction(random: &mut Random) -> [f32; 3] {
-    let z = random.range(-1.0, 1.0);
-    let around = random.range(0.0, std::f32::consts::TAU);
-    let ring = (1.0 - z * z).max(0.0).sqrt();
-    [ring * around.cos(), ring * around.sin(), z]
 }
 
 /// The least turn of up onto the unit `direction`
@@ -356,7 +348,7 @@ mod tests {
     fn up_turns_onto_any_direction() {
         let mut random = Random(5);
         for _ in 0..50 {
-            let direction = random_direction(&mut random);
+            let direction = random.direction();
             let length = direction
                 .iter()
                 .map(|value| value * value)
