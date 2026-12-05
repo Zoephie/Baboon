@@ -102,6 +102,32 @@ pub(in crate::app) fn classic_ce_bytes(group: &str) -> Vec<u8> {
     bytes
 }
 
+/// [`classic_ce_bytes`] read back as a loose Halo CE kit reads its tags:
+/// `TagFile::new` builds only MCC containers, and a CE tag in one is not
+/// read as Halo CE by anything downstream.
+pub(in crate::app) fn classic_ce_tag(group: &str) -> TagFile {
+    let tag = crate::core::source::read_tag_from_bytes(
+        &classic_ce_bytes(group),
+        Some(GameId::HaloCe),
+        Some(&locate_definitions_root()),
+        group_tag("haloce_mcc", group),
+    )
+    .unwrap_or_else(|error| panic!("a fresh classic {group}: {error:#}"));
+    assert_eq!(blam_tags::game::Game::of(&tag), blam_tags::game::Game::Halo1);
+    tag
+}
+
+/// A temporary folder holding only the tag at `rel` (with its extension)
+/// copied from the tags folder `tags`, at the same path, removed on drop:
+/// for a test that a tag's references find nothing beside it.
+pub(in crate::app) fn lone_tag_kit(tags: &Path, rel: &str) -> crate::core::test_kits::TempDirGuard {
+    let guard = crate::core::test_kits::guarded_temp_dir("lone-tag");
+    let to = guard.join(rel);
+    fs::create_dir_all(to.parent().expect("a tag path has a folder")).unwrap();
+    fs::copy(tags.join(rel), &to).unwrap();
+    guard
+}
+
 /// A fresh context, for calls that only need one to hand.
 pub(in crate::app) fn ctx() -> egui::Context {
     egui::Context::default()
@@ -192,6 +218,23 @@ impl LooseKit {
         path
     }
 
+    /// Write `tag` at `rel_with_extension`, as it serializes.
+    pub(in crate::app) fn write_tag(&self, rel_with_extension: &str, tag: &TagFile) -> PathBuf {
+        let path = self.path(rel_with_extension);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, tag.write_to_bytes().expect("serialize the tag")).unwrap();
+        path
+    }
+
+    /// The loose-folder source this kit is.
+    pub(in crate::app) fn tag_source(&self) -> TagSource {
+        TagSource::LooseFolder {
+            root: self.root.clone(),
+            game: GameId::from_id(self.game),
+            definitions_root: locate_definitions_root(),
+        }
+    }
+
     /// Write a zeroed classic Halo CE tag of `group` at `rel`.
     pub(in crate::app) fn write_classic_ce(&self, rel: &str, group: &str) -> PathBuf {
         assert_eq!(self.game, "haloce_mcc");
@@ -220,11 +263,7 @@ impl LooseKit {
             tree: crate::core::source::build_folder_directory_tree(&self.root).unwrap(),
             ..LoadedSourceData::for_entries(
                 "fixture",
-                TagSource::LooseFolder {
-                    root: self.root.clone(),
-                    game: GameId::from_id(self.game),
-                    definitions_root: locate_definitions_root(),
-                },
+                self.tag_source(),
                 GameId::from_id(self.game),
                 self.names(),
                 self.entries(),
@@ -294,12 +333,7 @@ pub(in crate::app) fn app() -> Baboon {
 impl LooseKit {
     /// The reference index a full build over this kit makes.
     pub(in crate::app) fn index(&self) -> ReverseDependencyIndex {
-        let source = TagSource::LooseFolder {
-            root: self.root.clone(),
-            game: GameId::from_id(self.game),
-            definitions_root: locate_definitions_root(),
-        };
-        build_reverse_dependency_index_parallel(&source, &self.entries(), |_| {}).0
+        build_reverse_dependency_index_parallel(&self.tag_source(), &self.entries(), |_| {}).0
     }
 
     /// [`Self::install`], with the reference index already built.

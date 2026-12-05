@@ -3,7 +3,7 @@
 //! tab, and where its `.model` is under the Imposter toggle.
 
 use super::super::common::geometry::{
-    Overflow, VertexBase, empty_preview, expand_preview_bounds_local,
+    Overflow, empty_preview, part_indices, push_vertices, valid_triangles,
 };
 use super::super::{
     ModelPreviewData, ModelPreviewLayer, RenderModelPreview, RenderModelPreviewBatch,
@@ -258,41 +258,24 @@ fn append_mesh(
     region_name: &str,
     permutation_name: &str,
 ) {
-    let Some(base) = VertexBase::of(
-        preview.vertices.len(),
-        mesh.vertices.len(),
-        Overflow::DropsTriangle,
-    ) else {
+    let vertices = mesh.vertices.iter().map(|vertex| RenderModelPreviewVertex {
+        position: point3_to_array(vertex.position),
+        normal: vector3_to_array(vertex.normal),
+        texcoord: [vertex.texcoord.x, vertex.texcoord.y],
+        tangent: vector3_to_array(vertex.tangent),
+        binormal: vector3_to_array(vertex.binormal),
+        // Not posed: no weight draws it at its bind position.
+        node_indices: [0.0; 4],
+        node_weights: [0.0; 4],
+    });
+    let Some(base) = push_vertices(preview, vertices, Overflow::DropsTriangle) else {
         return;
     };
-    for vertex in &mesh.vertices {
-        let position = point3_to_array(vertex.position);
-        expand_preview_bounds_local(&mut preview.bounds_min, &mut preview.bounds_max, position);
-        preview.vertices.push(RenderModelPreviewVertex {
-            position,
-            normal: vector3_to_array(vertex.normal),
-            texcoord: [vertex.texcoord.x, vertex.texcoord.y],
-            tangent: vector3_to_array(vertex.tangent),
-            binormal: vector3_to_array(vertex.binormal),
-            // Not posed: no weight draws it at its bind position.
-            node_indices: [0.0; 4],
-            node_weights: [0.0; 4],
-        });
-    }
     let mut by_color: BTreeMap<[u8; 3], Vec<u32>> = BTreeMap::new();
     for part in &mesh.parts {
-        let start = part.index_start as usize;
-        let end = start
-            .saturating_add(part.index_count as usize)
-            .min(mesh.indices.len());
-        for triangle in mesh.indices.get(start..end).unwrap_or_default().as_chunks::<3>().0.iter() {
-            let corners = [triangle[0], triangle[1], triangle[2]];
-            let offsets = corners.map(|index| {
-                ((index as usize) < mesh.vertices.len())
-                    .then(|| base.checked_offset(index))
-                    .flatten()
-            });
-            let [Some(a), Some(b), Some(c)] = offsets else {
+        let indices = part_indices(&mesh.indices, part.index_start as usize, part.index_count as usize);
+        for corners in valid_triangles(indices, mesh.vertices.len()) {
+            let [Some(a), Some(b), Some(c)] = corners.map(|index| base.checked_offset(index)) else {
                 continue;
             };
             by_color

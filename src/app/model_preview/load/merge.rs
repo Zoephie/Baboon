@@ -1,6 +1,6 @@
 //! Merging one preview into another: overlays into a model, BSPs into a scenario, and attached objects into their parent.
 
-use super::super::{RenderModelPreview, RenderModelPreviewBatch};
+use super::super::{ModelVariantPreview, RenderModelPreview, RenderModelPreviewBatch};
 use super::super::common::geometry::{Overflow, VertexBase, expand_preview_bounds_local};
 use super::super::common::marker::{MarkerFrame, attach_point, attach_vector};
 
@@ -93,7 +93,80 @@ fn material_base(existing: usize, adding: usize) -> Option<u16> {
     Some(base)
 }
 
+/// The variant an attached object is made as, which chooses its instance
+/// placements once, when it joins the preview.
+pub(in crate::app::model_preview) struct AttachedVariant {
+    /// The variant, if its model has the one asked for (or a fallback).
+    pub(in crate::app::model_preview) variant: Option<ModelVariantPreview>,
+    /// What that variant's instance group chooses of the placements.
+    pub(in crate::app::model_preview) instances: u128,
+}
+
+impl AttachedVariant {
+    /// `model`'s variant `variant` (an object's choice, resolved by the
+    /// caller), with what its instance group chooses of `placements`; a NONE
+    /// group takes them all where `takes_all`
+    /// (`GameRules::none_instance_takes_all`).
+    pub(in crate::app::model_preview) fn read(
+        model: &blam_tags::TagFile,
+        variant: &str,
+        placements: &[String],
+        takes_all: bool,
+    ) -> Self {
+        // Both lists keep the tag's indices, a placeholder standing in for
+        // an element that will not read.
+        let variants = super::read_model_variants(model);
+        let index = variants.iter().position(|found| found.name == variant);
+        let instances = index
+            .and_then(|index| {
+                super::variants::read_variant_instances(model, placements, takes_all)
+                    .get(index)
+                    .copied()
+            })
+            .unwrap_or(0);
+        Self {
+            variant: index.map(|index| variants[index].clone()),
+            instances,
+        }
+    }
+
+    /// Each placement it shows, with the region and permutation that allow
+    /// it: `model_compute_instance_bitfield_visible` (the variant's choice
+    /// within the masks of the permutations it shows) over the object's
+    /// own regions, each placement under the first region allowing it.
+    fn shown_placements(&self, other: &RenderModelPreview) -> Vec<Option<(String, String)>> {
+        let selections = super::super::selection::selection_of(other, self.variant.as_ref());
+        let mut shown = vec![None; other.instances.names.len().min(128)];
+        for region in &other.regions {
+            let Some(selection) = selections.get(&region.name).filter(|found| found.enabled)
+            else {
+                continue;
+            };
+            let allowed = other
+                .instances
+                .masks
+                .get(&region.name)
+                .and_then(|masks| masks.get(&selection.permutation))
+                .copied()
+                .unwrap_or(0)
+                & self.instances;
+            for (placement, owner) in shown.iter_mut().enumerate() {
+                if owner.is_none() && allowed >> placement & 1 != 0 {
+                    *owner = Some((region.name.clone(), selection.permutation.clone()));
+                }
+            }
+        }
+        shown
+    }
+}
+
 /// Add `other` to `preview`, moved onto `parent` and owned by object `owner`.
+///
+/// Its instance placements are chosen here, by `variant`: the parent's
+/// instance mask numbers the parent's placements, so an attached batch
+/// cannot keep a placement key. A chosen placement's batches draw with the
+/// region and permutation that allow it; the rest, and all of them with no
+/// `variant`, are left out.
 pub(in crate::app::model_preview) fn merge_attached(
     preview: &mut RenderModelPreview,
     mut other: RenderModelPreview,
@@ -101,6 +174,7 @@ pub(in crate::app::model_preview) fn merge_attached(
     child: MarkerFrame,
     owner: u8,
     name: &str,
+    variant: Option<&AttachedVariant>,
 ) {
     let Some(vertex_base) = VertexBase::of(
         preview.vertices.len(),
@@ -144,7 +218,18 @@ pub(in crate::app::model_preview) fn merge_attached(
     preview.materials.append(&mut other.materials);
     let label = |region: &str| format!("{name}: {region}");
     let node = usize::try_from(parent.node).unwrap_or(0);
-    for mut batch in other.batches {
+    let shown = variant.map(|variant| variant.shown_placements(&other));
+    for (index, mut batch) in std::mem::take(&mut other.batches).into_iter().enumerate() {
+        if let Some(&placement) = other.instances.batches.get(&index) {
+            let owner = shown
+                .as_ref()
+                .and_then(|shown| shown.get(placement)?.clone());
+            let Some((region, permutation)) = owner else {
+                continue;
+            };
+            batch.region_name = region;
+            batch.permutation_name = permutation;
+        }
         batch.index_start += index_base;
         batch.material_index = batch.material_index.saturating_add(material_base);
         batch.region_name = label(&batch.region_name);

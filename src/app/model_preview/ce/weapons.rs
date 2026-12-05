@@ -504,7 +504,7 @@ pub(in crate::app::model_preview) fn attach_ce_weapon(
         })
         .collect();
     let held_origin = attached_marker_frame(&origin, &parent, &child);
-    merge_attached(preview, attached, parent, child, 1, &name);
+    merge_attached(preview, attached, parent, child, 1, &name, None);
     Some(attached_object(markers, held_origin.into(), false))
 }
 
@@ -737,7 +737,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        merge_attached(&mut preview, other, turned(), MarkerFrame::ORIGIN, 1, "gun");
+        merge_attached(&mut preview, other, turned(), MarkerFrame::ORIGIN, 1, "gun", None);
         assert_eq!(preview.indices, [0, 1, 2, 3, 5, 4]);
         let batch = &preview.batches[0];
         assert_eq!((batch.index_start, batch.material_index), (3, 1));

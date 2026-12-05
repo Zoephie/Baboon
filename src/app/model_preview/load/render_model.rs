@@ -8,9 +8,7 @@ use super::super::{
     object_reference, tag_path,
 };
 use super::errors::append_model_errors;
-use super::super::common::geometry::{
-    Overflow, VertexBase, empty_preview, expand_preview_bounds_local,
-};
+use super::super::common::geometry::{Overflow, empty_preview, push_vertices};
 use blam_tags::math::{RealPoint3d, RealQuaternion, RealVector3d};
 use blam_tags::render_model::{Marker, Node, RenderMesh};
 
@@ -103,26 +101,16 @@ pub(in crate::app::model_preview) fn build_particle_model_preview(
     let mut preview = empty_preview();
 
     for mesh in &meshes {
-        let Some(vertex_base) = VertexBase::of(
-            preview.vertices.len(),
-            mesh.vertices.len(),
-            Overflow::RefusesAppend,
-        ) else {
+        let vertices = mesh.vertices.iter().map(|vertex| RenderModelPreviewVertex {
+            position: [vertex.position.x, vertex.position.y, vertex.position.z],
+            normal: [vertex.normal.i, vertex.normal.j, vertex.normal.k],
+            // Particle models carry no tangent frame, and this path has no
+            // materials to texture with — the defaults leave it unshaded.
+            ..Default::default()
+        });
+        let Some(vertex_base) = push_vertices(&mut preview, vertices, Overflow::RefusesAppend) else {
             continue;
         };
-
-        preview.vertices.reserve(mesh.vertices.len());
-        for vertex in &mesh.vertices {
-            let position = [vertex.position.x, vertex.position.y, vertex.position.z];
-            expand_preview_bounds_local(&mut preview.bounds_min, &mut preview.bounds_max, position);
-            preview.vertices.push(RenderModelPreviewVertex {
-                position,
-                normal: [vertex.normal.i, vertex.normal.j, vertex.normal.k],
-                // Particle models carry no tangent frame, and this path has no
-                // materials to texture with — the defaults leave it unshaded.
-                ..Default::default()
-            });
-        }
 
         let Ok(index_start) = u32::try_from(preview.indices.len()) else {
             continue;
@@ -481,46 +469,19 @@ fn append_instances_to_preview(
         let turned = |vector: [f32; 3]| crate::app::model_preview::common::math::basis_apply(&axes, vector);
         let direction = |vector: [f32; 3]| turned(vector).map(|value| value * scale.signum());
         let origin = point3_to_array(placement.position);
-        // A triangle naming a vertex the mesh lacks is dropped whole, so the
-        // triangles after it keep their corners.
-        let triangles: Vec<&[u32; 3]> = source
-            .as_chunks::<3>().0.iter()
-            .filter(|corners| {
-                corners
-                    .iter()
-                    .all(|&index| (index as usize) < mesh.vertices.len())
-            })
-            .collect();
-        // Each vertex the triangles name is added once.
-        let adding = triangles
-            .iter()
-            .copied()
-            .flatten()
-            .collect::<std::collections::HashSet<_>>()
-            .len();
-        let Some(vertex_base) = common::geometry::VertexBase::of(
-            preview.vertices.len(),
-            adding,
-            common::geometry::Overflow::RefusesAppend,
-        ) else {
-            continue;
-        };
+        // Each vertex the triangles name is added once, numbered from 0 in
+        // the order they are first named.
         let mut remapped = HashMap::new();
+        let mut vertices = Vec::new();
         let mut indices = Vec::with_capacity(source.len());
-        for &index in triangles.into_iter().flatten() {
-            let next = vertex_base.offset(remapped.len() as u32);
+        for index in common::geometry::valid_triangles(source, mesh.vertices.len()).flatten() {
+            let next = remapped.len() as u32;
             let at = *remapped.entry(index).or_insert(next);
             if at == next {
                 let vertex = &mesh.vertices[index as usize];
                 let placed = turned(point3_to_array(vertex.position));
-                let position = std::array::from_fn(|axis| placed[axis] * scale + origin[axis]);
-                expand_preview_bounds_local(
-                    &mut preview.bounds_min,
-                    &mut preview.bounds_max,
-                    position,
-                );
-                preview.vertices.push(RenderModelPreviewVertex {
-                    position,
+                vertices.push(RenderModelPreviewVertex {
+                    position: std::array::from_fn(|axis| placed[axis] * scale + origin[axis]),
                     normal: direction(vector3_to_array(vertex.normal)),
                     texcoord: [vertex.texcoord.x, vertex.texcoord.y],
                     tangent: direction(vector3_to_array(vertex.tangent)),
@@ -530,6 +491,16 @@ fn append_instances_to_preview(
                 });
             }
             indices.push(at);
+        }
+        let Some(vertex_base) = common::geometry::push_vertices(
+            preview,
+            vertices.into_iter(),
+            common::geometry::Overflow::RefusesAppend,
+        ) else {
+            continue;
+        };
+        for index in &mut indices {
+            *index = vertex_base.offset(*index);
         }
         if scale < 0.0 {
             indices
@@ -584,60 +555,41 @@ fn append_render_mesh_to_preview(
     permutation_name: &str,
     rule: PartRule,
 ) {
-    let Some(vertex_base) = common::geometry::VertexBase::of(
-        preview.vertices.len(),
-        mesh.vertices.len(),
-        common::geometry::Overflow::DropsTriangle,
-    ) else {
+    let vertices = mesh.vertices.iter().map(|vertex| RenderModelPreviewVertex {
+        position: point3_to_array(vertex.position),
+        normal: vector3_to_array(vertex.normal),
+        // Already decompressed: `derive_render_meshes` applies the mesh's
+        // compression bounds, so these are real UVs rather than the packed
+        // [0,1] the buffer stores for the UShort2N formats.
+        texcoord: [vertex.texcoord.x, vertex.texcoord.y],
+        tangent: vector3_to_array(vertex.tangent),
+        binormal: vector3_to_array(vertex.binormal),
+        // Global skeleton indices — blam-tags resolves the per-mesh
+        // palettes, and rigid meshes arrive as a single full-weight
+        // influence, so animation needs no rigid special case.
+        node_indices: vertex.node_indices.map(|index| index as f32),
+        node_weights: vertex.node_weights,
+    });
+    let Some(vertex_base) =
+        common::geometry::push_vertices(preview, vertices, common::geometry::Overflow::DropsTriangle)
+    else {
         return;
     };
-
-    preview.vertices.reserve(mesh.vertices.len());
-    for vertex in &mesh.vertices {
-        let position = point3_to_array(vertex.position);
-        expand_preview_bounds_local(&mut preview.bounds_min, &mut preview.bounds_max, position);
-        preview.vertices.push(RenderModelPreviewVertex {
-            position,
-            normal: vector3_to_array(vertex.normal),
-            // Already decompressed: `derive_render_meshes` applies the mesh's
-            // compression bounds, so these are real UVs rather than the packed
-            // [0,1] the buffer stores for the UShort2N formats.
-            texcoord: [vertex.texcoord.x, vertex.texcoord.y],
-            tangent: vector3_to_array(vertex.tangent),
-            binormal: vector3_to_array(vertex.binormal),
-            // Global skeleton indices — blam-tags resolves the per-mesh
-            // palettes, and rigid meshes arrive as a single full-weight
-            // influence, so animation needs no rigid special case.
-            node_indices: vertex.node_indices.map(|index| index as f32),
-            node_weights: vertex.node_weights,
-        });
-    }
 
     for part in &mesh.parts {
         if !rule.draws(part, &preview.materials) {
             continue;
         }
-        let source_start = part.index_start as usize;
-        let source_end = source_start
-            .saturating_add(part.index_count as usize)
-            .min(mesh.indices.len());
-        let Some(source_indices) = mesh.indices.get(source_start..source_end) else {
-            continue;
-        };
+        let source_indices = common::geometry::part_indices(
+            &mesh.indices,
+            part.index_start as usize,
+            part.index_count as usize,
+        );
         let Ok(index_start) = u32::try_from(preview.indices.len()) else {
             continue;
         };
-        for triangle in source_indices.as_chunks::<3>().0.iter() {
-            let convert = |index: u32| {
-                ((index as usize) < mesh.vertices.len())
-                    .then(|| vertex_base.checked_offset(index))
-                    .flatten()
-            };
-            if let (Some(a), Some(b), Some(c)) = (
-                convert(triangle[0]),
-                convert(triangle[1]),
-                convert(triangle[2]),
-            ) {
+        for triangle in common::geometry::valid_triangles(source_indices, mesh.vertices.len()) {
+            if let [Some(a), Some(b), Some(c)] = triangle.map(|index| vertex_base.checked_offset(index)) {
                 preview.indices.extend_from_slice(&[a, b, c]);
             }
         }

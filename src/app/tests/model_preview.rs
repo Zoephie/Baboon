@@ -36,7 +36,7 @@ fn the_camera_copies_the_frame_on_screen_at_its_scale() {
     let ppp = h.ctx.pixels_per_point();
     assert_eq!(request.size, [points.x, points.y].map(|edge| (edge * ppp).round() as i32), "the viewport's size at 1×");
     // The paint draws it (no GL here): as it leaves its result.
-    request.set_result(Ok(SnapshotImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 0, 0] }));
+    request.set_result(Ok(SnapshotImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 0, 0], finish: None }));
     frames_until(&mut h, "the copy", |h| matches!(preview(h, id, &key).snapshot, SnapshotPhase::Idle));
     h.idle(4);
     let copied = TEST_CLIPBOARD.lock().unwrap().take().expect("written to the clipboard");

@@ -95,6 +95,62 @@ pub(in crate::app) struct SnapshotImage {
     pub(in crate::app) width: usize,
     pub(in crate::app) height: usize,
     pub(in crate::app) rgba: Vec<u8>,
+    /// What a tiled draw left to do to it, done by [`Self::finished`] on the
+    /// clipboard's worker rather than in the paint callback.
+    pub(in crate::app) finish: Option<TiledFinish>,
+}
+
+/// What a snapshot drawn in tiles leaves to do once they are put together:
+/// the zoom their composites left out, and then the helpers over it.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::app) struct TiledFinish {
+    /// The composites' field-of-view `view_scale`, which a tile can't apply
+    /// (it can't sample its neighbours).
+    pub(in crate::app) view_scale: f32,
+    /// The egui helpers, matted on their own: straight RGBA the image's size,
+    /// top row first. Kept apart so the zoom leaves them where they are on
+    /// screen, where an untiled draw paints them after the composite.
+    pub(in crate::app) helpers: Option<Vec<u8>>,
+}
+
+impl SnapshotImage {
+    /// The image with what its tiles left done: zoomed about its centre,
+    /// then the helpers over it. As it is when nothing was left.
+    pub(in crate::app) fn finished(mut self) -> Self {
+        let Some(finish) = self.finish.take() else {
+            return self;
+        };
+        if (finish.view_scale - 1.0).abs() > 1e-4 {
+            self = zoom_about_centre(&self, finish.view_scale);
+        }
+        if let Some(helpers) = finish.helpers {
+            over_straight(&mut self.rgba, &helpers);
+        }
+        self
+    }
+}
+
+/// `top` over `under`, both straight-alpha RGBA of one size, into `under`:
+/// what drawing `top`'s shapes over `under` and matting the two would make.
+fn over_straight(under: &mut [u8], top: &[u8]) {
+    for (under, top) in under.chunks_exact_mut(4).zip(top.chunks_exact(4)) {
+        match top[3] {
+            0 => continue,
+            255 => {
+                under.copy_from_slice(top);
+                continue;
+            }
+            _ => {}
+        }
+        let top_alpha = f32::from(top[3]) / 255.0;
+        let under_alpha = f32::from(under[3]) / 255.0 * (1.0 - top_alpha);
+        let alpha = top_alpha + under_alpha;
+        for channel in 0..3 {
+            let colour = f32::from(top[channel]) * top_alpha + f32::from(under[channel]) * under_alpha;
+            under[channel] = (colour / alpha).round().clamp(0.0, 255.0) as u8;
+        }
+        under[3] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
 }
 
 /// What the viewport drew last pass, kept for a snapshot: the frame, and the
@@ -197,7 +253,9 @@ pub(in crate::app) fn copy_to_clipboard(image: SnapshotImage, notes: Vec<String>
     crate::app::shell::spawn_background("copying the preview to the clipboard", move || {
         let (width, height) = (image.width, image.height);
         // A panic still says so, or the snapshot would wait on it forever.
-        let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write_clipboard(image)))
+        // A tiled image is finished here, off the UI thread: its zoom is a
+        // resample of at least 16 MP.
+        let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write_clipboard(image.finished())))
             .unwrap_or_else(|panic| Err(crate::app::shell::worker::panic_detail(panic.as_ref()).to_owned()));
         let message = copied_message(width, height, written, &notes);
         *slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(message);
@@ -250,7 +308,7 @@ fn write_clipboard(image: SnapshotImage) -> Result<(), String> {
 /// way across, sampled between its neighbours in premultiplied colour, and
 /// nothing past the edges. What a tiled snapshot's composites left out,
 /// since a tile can't sample its neighbours.
-pub(in crate::app) fn zoom_about_centre(image: &SnapshotImage, view_scale: f32) -> SnapshotImage {
+fn zoom_about_centre(image: &SnapshotImage, view_scale: f32) -> SnapshotImage {
     let (width, height) = (image.width, image.height);
     let premultiplied = |x: usize, y: usize| {
         let at = (y * width + x) * 4;
@@ -282,7 +340,7 @@ pub(in crate::app) fn zoom_about_centre(image: &SnapshotImage, view_scale: f32) 
             rgba[at + 3] = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
         }
     }
-    SnapshotImage { width, height, rgba }
+    SnapshotImage { width, height, rgba, finish: None }
 }
 
 /// One pixel of the matte, as `snapshot_matte.frag` makes it, from the frame
@@ -302,7 +360,7 @@ pub(in crate::app) fn matte_pixel(black: [f32; 3], white: [f32; 3]) -> [f32; 4] 
 
 #[cfg(test)]
 mod tests {
-    use super::{SnapshotImage, copied_message, matte_pixel, zoom_about_centre};
+    use super::{SnapshotImage, TiledFinish, copied_message, matte_pixel, zoom_about_centre};
 
     /// A request is drawn by the first paint that runs it, and by no other,
     /// so riding on later passes after a discarded one never draws it twice.
@@ -340,7 +398,7 @@ mod tests {
         for (x, y) in [(3, 3), (4, 3), (3, 4), (4, 4)] {
             rgba[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4].copy_from_slice(&[255, 0, 0, 255]);
         }
-        let image = SnapshotImage { width: 8, height: 8, rgba };
+        let image = SnapshotImage { width: 8, height: 8, rgba, finish: None };
         assert_eq!(zoom_about_centre(&image, 1.0), image, "at 1, as it was");
         let zoomed = zoom_about_centre(&image, 0.5);
         let at = |x: usize, y: usize| zoomed.rgba[(y * 8 + x) * 4..(y * 8 + x) * 4 + 4].to_vec();
@@ -348,6 +406,47 @@ mod tests {
         assert_eq!(at(0, 0), [0, 0, 0, 0], "outside it");
         let wider = zoom_about_centre(&image, 4.0);
         assert_eq!(wider.rgba[..4], [0, 0, 0, 0], "past the picture's edge, clear");
+    }
+
+    /// A tiled snapshot's helpers go over the picture after its zoom, as an
+    /// untiled one's are drawn after the composite that zooms: at
+    /// `view_scale` ½ the model grows about the centre and a marker stays on
+    /// its pixel, where zooming them together moved it.
+    #[test]
+    fn a_tiled_snapshots_helpers_go_over_its_zoom_unzoomed() {
+        let pixel = |x: usize, y: usize| (y * 8 + x) * 4..(y * 8 + x) * 4 + 4;
+        // 8 × 8, clear but for a red 2 × 2 square in the middle.
+        let mut model = vec![0u8; 8 * 8 * 4];
+        for (x, y) in [(3, 3), (4, 3), (3, 4), (4, 4)] {
+            model[pixel(x, y)].copy_from_slice(&[255, 0, 0, 255]);
+        }
+        // A green marker at (1, 1), and a half-covering one over the square.
+        let mut helpers = vec![0u8; 8 * 8 * 4];
+        helpers[pixel(1, 1)].copy_from_slice(&[0, 255, 0, 255]);
+        helpers[pixel(4, 4)].copy_from_slice(&[0, 255, 0, 128]);
+        let image = SnapshotImage {
+            width: 8,
+            height: 8,
+            rgba: model.clone(),
+            finish: Some(TiledFinish { view_scale: 0.5, helpers: Some(helpers.clone()) }),
+        };
+        let done = image.finished();
+        assert_eq!(done.finish, None, "finished once");
+        assert_eq!(done.rgba[pixel(1, 1)], [0, 255, 0, 255], "the marker on its pixel");
+        assert_eq!(done.rgba[pixel(2, 2)], [255, 0, 0, 255], "inside the grown square");
+        let over = &done.rgba[pixel(4, 4)];
+        assert_eq!(over[3], 255, "half a marker over an opaque square: opaque");
+        assert!(over[0].abs_diff(127) <= 1 && over[1].abs_diff(128) <= 1 && over[2] == 0, "{over:?}");
+
+        // What the tiles did before: the helpers zoomed with the model.
+        let mut together = model;
+        together[pixel(1, 1)].copy_from_slice(&[0, 255, 0, 255]);
+        let zoomed = zoom_about_centre(&SnapshotImage { width: 8, height: 8, rgba: together, finish: None }, 0.5);
+        assert_ne!(zoomed.rgba[pixel(1, 1)], [0, 255, 0, 255], "zoomed together, the marker moves");
+
+        // With no zoom and no helpers, as drawn.
+        let plain = SnapshotImage { width: 1, height: 1, rgba: vec![1, 2, 3, 4], finish: Some(TiledFinish { view_scale: 1.0, helpers: None }) };
+        assert_eq!(plain.finished().rgba, [1, 2, 3, 4]);
     }
 
     fn close(a: [f32; 4], b: [f32; 4]) -> bool {

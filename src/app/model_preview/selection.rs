@@ -55,7 +55,10 @@ pub(super) fn base_selection(
     selection_of(preview, None)
 }
 
-fn selection_of(
+/// The region selection `selected_variant` (`None` = base) gives
+/// `preview`; an attached object's own, when it chooses its instances as it
+/// joins its parent ([`super::load::AttachedVariant`]).
+pub(super) fn selection_of(
     preview: &RenderModelPreview,
     selected_variant: Option<&ModelVariantPreview>,
 ) -> HashMap<String, ModelRegionSelection> {

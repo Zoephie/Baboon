@@ -365,6 +365,73 @@ fn the_snapshot_has_the_helpers_shown_over_the_frame() {
     assert_eq!(at(70, 25), [0, 0, 0, 0], "beside it, clear");
 }
 
+/// A tiled snapshot puts the helpers on the pixels an untiled one does:
+/// drawn over the tiles once they are zoomed, never zoomed with them, so a
+/// field-of-view `view_scale` moves the model alone in both.
+#[test]
+fn a_tiled_snapshot_puts_the_helpers_where_an_untiled_one_does() {
+    let Some(source) = kit_source(GameId::Halo3) else { return };
+    let size = SHOT_SIZE.map(|edge| edge as i32 * 2);
+    let mut options = ShotOptions::new(GameId::Halo3);
+    options.time = 1.5;
+    let ShotFrame { frame, .. } = shot_frame(&source, &shot("objects\\characters\\masterchief\\masterchief", "biped", true), &options);
+    let ctx = eframe::egui::Context::default();
+    let _ = ctx.run_ui(Default::default(), |_| {});
+    let corner = eframe::egui::Rect::from_min_size(eframe::egui::pos2(10.0, 10.0), eframe::egui::vec2(40.0, 30.0));
+    let shape = eframe::egui::Shape::rect_filled(corner, 0.0, eframe::egui::Color32::from_rgb(255, 128, 0));
+    let helpers = ctx.tessellate(vec![eframe::egui::epaint::ClippedShape::new(eframe::egui::Rect::EVERYTHING, shape)], 2.0);
+    let request = crate::app::model_preview::snapshot::SnapshotRequest::new(
+        frame,
+        size,
+        helpers,
+        [SHOT_SIZE[0] as f32, SHOT_SIZE[1] as f32],
+        2.0,
+    );
+    let draw = |limit: i32| {
+        let gl = Arc::new(headless_gl());
+        let mut renderer = ModelGlRenderer::new(&gl).unwrap();
+        let white = white_texture(&gl);
+        unsafe { super::super::renderer::draw_snapshot_in_tiles(&gl, &|_| Some(white), &mut renderer, &request, limit) }
+            .expect("a snapshot")
+            .finished()
+    };
+    let (whole, tiled) = (draw(16384), draw(256));
+    let at = |image: &crate::app::model_preview::snapshot::SnapshotImage, x: usize, y: usize| {
+        image.rgba[(y * image.width + x) * 4..(y * image.width + x) * 4 + 4].to_vec()
+    };
+    // The square spans (20, 20) to (100, 80) in pixels at 2×.
+    for (x, y) in [(21, 21), (60, 50), (99, 79)] {
+        assert_eq!(at(&whole, x, y), [255, 128, 0, 255], "untiled helper at ({x}, {y})");
+        assert_eq!(at(&tiled, x, y), [255, 128, 0, 255], "tiled helper at ({x}, {y})");
+    }
+    let (beside_tiled, beside_whole) = (at(&tiled, 101, 50), at(&whole, 101, 50));
+    let off = beside_tiled.iter().zip(&beside_whole).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(off <= Some(8), "beside it, as untiled: {beside_tiled:?} against {beside_whole:?}");
+}
+
+/// egui's texture, white, as its font atlas is where shapes sample.
+fn white_texture(gl: &eframe::glow::Context) -> eframe::glow::NativeTexture {
+    use eframe::glow::HasContext as _;
+    unsafe {
+        let texture = gl.create_texture().unwrap();
+        gl.bind_texture(eframe::glow::TEXTURE_2D, Some(texture));
+        gl.tex_parameter_i32(eframe::glow::TEXTURE_2D, eframe::glow::TEXTURE_MIN_FILTER, eframe::glow::NEAREST as i32);
+        gl.tex_parameter_i32(eframe::glow::TEXTURE_2D, eframe::glow::TEXTURE_MAG_FILTER, eframe::glow::NEAREST as i32);
+        gl.tex_image_2d(
+            eframe::glow::TEXTURE_2D,
+            0,
+            eframe::glow::RGBA8 as i32,
+            1,
+            1,
+            0,
+            eframe::glow::RGBA,
+            eframe::glow::UNSIGNED_BYTE,
+            eframe::glow::PixelUnpackData::Slice(Some(&[255, 255, 255, 255])),
+        );
+        texture
+    }
+}
+
 /// A snapshot of `frame` at `size`.
 fn snapshot_of(
     frame: &crate::app::model_preview::frame::ModelGpuFrame,
@@ -497,6 +564,7 @@ fn a_snapshot_drawn_in_tiles_is_the_snapshot_drawn_whole() {
                 let mut renderer = ModelGlRenderer::new(&gl).unwrap();
                 unsafe { super::super::renderer::draw_snapshot_in_tiles(&gl, &|_| None, &mut renderer, &request, limit) }
                     .expect("a snapshot")
+                    .finished()
             };
             let (whole, tiled) = (draw(16384), draw(1024));
             let label = format!("{game:?} {model} shaders {shaders}");

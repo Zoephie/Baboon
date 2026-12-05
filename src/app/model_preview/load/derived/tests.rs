@@ -31,10 +31,8 @@ fn an_overlay_that_will_not_load_says_why() {
     }
     // The model alone, so its collision model has nothing to find.
     // Removed on drop too, so a failed assertion leaves nothing behind.
-    let guard = crate::core::test_kits::guarded_temp_dir("lone-model");
+    let guard = crate::app::loose_fixture::lone_tag_kit(&tags, rel);
     let root = guard.to_path_buf();
-    std::fs::create_dir_all(root.join("objects/vehicles/warthog")).unwrap();
-    std::fs::copy(tags.join(rel), root.join(rel)).unwrap();
     let model = blam_tags::TagFile::read(root.join(rel)).unwrap();
     let source = TagSource::LooseFolder {
         root: root.clone(),
@@ -758,9 +756,73 @@ fn a_merge_whose_materials_overflow_sixteen_bits_is_refused() {
         crate::app::model_preview::common::marker::MarkerFrame::ORIGIN,
         1,
         "gun",
+        None,
     );
     assert_eq!(dst.materials.len(), usize::from(u16::MAX), "nothing attaches");
     assert!(dst.batches.is_empty() && dst.vertices.is_empty());
+}
+
+/// An attached object's instance placements draw as its variant chooses
+/// them: the placements its variant's instance group picks that the
+/// permutation it shows allows, under the region that allows them. They
+/// used to keep no placement key and an empty region, so none drew.
+#[test]
+fn an_attached_objects_chosen_instances_draw_with_it() {
+    use super::super::super::{ModelRegionSelection, ModelVariantPreview, RenderModelPreviewBatch};
+    use super::super::merge::{AttachedVariant, merge_attached};
+    let batch = |region: &str| RenderModelPreviewBatch {
+        region_name: region.to_owned(),
+        permutation_name: if region.is_empty() { String::new() } else { "base".to_owned() },
+        index_count: 3,
+        ..Default::default()
+    };
+    let mut other = empty_preview();
+    other.vertices = vec![super::super::super::RenderModelPreviewVertex::default(); 3];
+    other.indices = vec![0, 1, 2];
+    other.materials = vec![RenderModelPreviewMaterial::default()];
+    other.regions = vec![RenderModelPreviewRegion {
+        name: "hull".to_owned(),
+        permutations: vec!["base".to_owned(), "alt".to_owned()],
+    }];
+    // The hull, then one batch for each of placements 0, 1 and 2.
+    other.batches = vec![batch("hull"), batch(""), batch(""), batch("")];
+    for placement in 0..3 {
+        other.instances.batches.insert(placement + 1, placement);
+    }
+    other.instances.names = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+    let masks = other.instances.masks.entry("hull".to_owned()).or_default();
+    masks.insert("base".to_owned(), 0b011);
+    masks.insert("alt".to_owned(), 0b100);
+    let variant = ModelVariantPreview {
+        name: "default".to_owned(),
+        regions: [("hull".to_owned(), "base".to_owned())].into(),
+        hidden_regions: Default::default(),
+        muted_nodes: Vec::new(),
+    };
+    // The group picks 1 and 2; `base` allows 0 and 1: placement 1 alone.
+    let chosen = AttachedVariant {
+        variant: Some(variant),
+        instances: 0b110,
+    };
+    let origin = crate::app::model_preview::common::marker::MarkerFrame::ORIGIN;
+    let mut dst = empty_preview();
+    merge_attached(&mut dst, other, origin, origin, 1, "gun", Some(&chosen));
+    let drawn: Vec<_> = dst
+        .batches
+        .iter()
+        .map(|batch| (batch.region_name.as_str(), batch.permutation_name.as_str()))
+        .collect();
+    assert_eq!(drawn, [("gun: hull", "base"), ("gun: hull", "base")]);
+    assert_eq!(dst.batches[1].index_start, 3, "placement 1's own triangles");
+    assert!(dst.instances.batches.is_empty(), "the parent's mask never chooses them");
+
+    let mut state = ModelPreviewState::default();
+    state.region_selections.insert(
+        "gun: hull".to_owned(),
+        ModelRegionSelection { enabled: true, permutation: "base".to_owned() },
+    );
+    let visible = crate::app::model_preview::frame::visible_batch_indices(&dst, &state);
+    assert_eq!(visible, [0, 1]);
 }
 
 #[test]

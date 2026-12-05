@@ -4,7 +4,8 @@ use crate::app::model_preview::harness::kit::kit_source;
 use crate::core::game::GameId;
 use std::collections::BTreeSet;
 
-/// Bad node data gives no descendants rather than a hang or a panic.
+/// Bad node data gives no descendants rather than a hang or a panic: the
+/// weapon hand's carried nodes come from the IK solver's walk.
 #[test]
 fn descendants_survive_a_parent_cycle_and_a_parent_past_the_end() {
     let node = |parent: i16| RenderModelPreviewNode {
@@ -16,7 +17,10 @@ fn descendants_survive_a_parent_cycle_and_a_parent_past_the_end() {
         nodes: vec![node(-1), node(2), node(1), node(9), node(0)],
         ..Default::default()
     };
-    assert_eq!(descendants(&preview, 0), vec![4]);
+    let descendants = crate::app::model_preview::animation::ik::solve::descendants;
+    assert_eq!(descendants(&preview.nodes, 0), vec![4]);
+    // 1 and 2 loop: below 1 is 2 alone, never 1 again.
+    assert_eq!(descendants(&preview.nodes, 1), vec![2]);
 }
 
 fn entry(mode: &str, class: &str, kind: &str, has_idle: bool) -> GraphEntry {
