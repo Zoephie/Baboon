@@ -15,11 +15,11 @@ pub(in crate::app::model_preview) fn read_reach_object_features(
 ) {
     // Game Shaders' alone (`TagReader::game_shaders`).
     if reader.game_shaders() {
-        preview.reach.shield = super::super::reach::shield::read_reach_shield(reader, model);
+        preview.reach.shield = super::shield::read_reach_shield(reader, model);
         preview.reach.camo =
-            super::super::reach::camo::ReachCamo::read(reader).map(std::sync::Arc::new);
+            super::camo::ReachCamo::read(reader).map(std::sync::Arc::new);
         preview.reach.shadow_caster =
-            super::super::reach::shadow::reach_shadow_caster(model_tag, model);
+            super::shadow::reach_shadow_caster(model_tag, model);
     }
     let own = |frame: &crate::app::model_preview::common::marker::MarkerFrame| {
         (frame.axes, frame.position)
@@ -42,5 +42,5 @@ pub(in crate::app::model_preview) fn read_reach_object_features(
         frame: &frame,
         name: None,
     };
-    super::super::reach::attached::read_reach_attached_features(&cx, center, preview);
+    super::attached::read_reach_attached_features(&cx, center, preview);
 }

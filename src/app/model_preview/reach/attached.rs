@@ -37,7 +37,7 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
         super::super::gen3::effects::flares::read_h3_flares(reader, object, owner, markers, frame);
     preview.gen3.flares.extend(named(flares, name));
     let (lights, cheap) =
-        super::super::reach::lights::read_reach_lights(reader, object, owner, markers, frame);
+        super::lights::read_reach_lights(reader, object, owner, markers, frame);
     preview.reach.lights.extend(named(lights, name));
     preview.reach.cheap_lights.extend(named(cheap, name));
     let volumes = super::super::gen3::effects::light_volumes::read_h3_light_volumes(
@@ -65,7 +65,7 @@ pub(in crate::app::model_preview) fn read_reach_attached_features<
     }
     preview
         .antennas
-        .extend(super::super::reach::antennas::read_reach_antennas(
+        .extend(super::antennas::read_reach_antennas(
             reader, object, markers, frame, name,
         ));
     super::super::cloth::read_cloth(cx, preview, ClothGame::Reach, center);
