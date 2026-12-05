@@ -40,7 +40,7 @@ impl Baboon {
         } else {
             self.begin_load_editing_kit_layout(
                 layout,
-                shortcut.game.as_str(),
+                shortcut.game,
                 shortcut.game.display_name().to_owned(),
                 None,
                 false,
@@ -123,7 +123,7 @@ impl Baboon {
         self.model.kits[self.model.active].restore.pending_launch_tags = Some(launch.tag_paths);
         self.begin_load_editing_kit_layout(
             layout,
-            shortcut.game.as_str(),
+            shortcut.game,
             shortcut.game.display_name().to_owned(),
             None,
             false,
@@ -205,9 +205,18 @@ impl Baboon {
             return true;
         }
         let chosen_folders = profile.has_chosen_folders();
+        // Profiles keep the game id they were saved with; one this build does
+        // not know has no definitions to load against.
+        let Some(game) = GameId::from_id(&profile.game) else {
+            self.model.warning(format!(
+                "{} is for a game this version of Baboon does not know ({})",
+                profile.name, profile.game
+            ));
+            return true;
+        };
         self.begin_load_editing_kit_layout(
             layout,
-            &profile.game.clone(),
+            game,
             profile.name.clone(),
             Some(EditingKitProfileIdentity {
                 id: profile.id,
@@ -227,18 +236,12 @@ impl Baboon {
     pub(in crate::app) fn begin_load_editing_kit_layout(
         &mut self,
         layout: EditingKitLayout,
-        game: &str,
+        game: GameId,
         label: String,
         profile: Option<EditingKitProfileIdentity>,
         chosen_folders: bool,
         ctx: &egui::Context,
     ) {
-        // Profiles keep the game id they were saved with; one this build does
-        // not know has no definitions to load against.
-        let Some(game) = GameId::from_id(game) else {
-            self.model.warning(format!("{label} is for a game this version of Baboon does not know ({game})"));
-            return;
-        };
         let chosen_layout = chosen_folders.then(|| KitLayout {
             root: layout.root.clone(),
             tags: layout.tags.clone(),

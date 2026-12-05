@@ -363,7 +363,7 @@ impl Baboon {
         self.views[self.model.kits[self.model.active].id].tag_tree = egui_tiles::Tree::empty(tag_tree_id(id));
         self.views[id].navigation_hidden = false;
         self.model.kits[self.model.active].open_tabs.clear();
-        self.kit_and_view(self.model.active).drop_documents_except(None);
+        self.kit_and_view(self.model.active).drop_all_documents();
         self.model.kits[self.model.active].selected_key = None;
         self.model.kits[self.model.active].current_pane = None;
         self.close_tag_popups(id, |_| true);

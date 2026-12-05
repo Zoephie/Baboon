@@ -1173,12 +1173,12 @@ mod tests {
                 .insert_clean(format!("{key}|name"), "x".to_owned());
         }
 
-        KitMut::new(&mut kit, &mut view).drop_documents_except(Some("kept"));
+        KitMut::new(&mut kit, &mut view).drop_document("closed");
         assert_eq!(view.caches.model_previews.keys().collect::<Vec<_>>(), ["kept"]);
         assert_eq!(view.caches.bitmap_previews.keys().collect::<Vec<_>>(), ["kept"]);
         assert_eq!(kit.loading_tags.iter().collect::<Vec<_>>(), ["kept"]);
 
-        KitMut::new(&mut kit, &mut view).drop_document("kept");
+        KitMut::new(&mut kit, &mut view).drop_all_documents();
         assert!(view.caches.model_previews.is_empty());
         assert!(view.caches.bitmap_previews.is_empty());
         assert!(kit.loading_tags.is_empty());

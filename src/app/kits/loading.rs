@@ -1439,11 +1439,11 @@ impl Baboon {
             // with unloaded descendants clamps the scroll area back to the top.
             let rebuilt = (|| -> Result<_, String> {
                 let mut rebuild = MaterializedFolderRefresh::new(root, &source.all_entries);
-                let tree = rebuild.tree(Path::new(""), &source.tree, true)?;
+                let tree = rebuild.tree(Path::new(""), &source.tree)?;
                 let mut panes = Vec::new();
                 for (key, pane) in &browser.folder_browsers {
                     let tree = if root.join(&pane.rel_path).exists() {
-                        rebuild.tree(&pane.rel_path, &pane.tree, true)?
+                        rebuild.tree(&pane.rel_path, &pane.tree)?
                     } else {
                         TagTree::default()
                     };
@@ -1580,13 +1580,13 @@ impl<'a> MaterializedFolderRefresh<'a> {
         Ok(tree)
     }
 
-    fn tree(&mut self, folder: &Path, previous: &TagTree, direct_entries: bool) -> Result<TagTree, String> {
+    /// `folder`'s tree with its own tags, re-expanding the folders `previous`
+    /// had loaded.
+    fn tree(&mut self, folder: &Path, previous: &TagTree) -> Result<TagTree, String> {
         let mut loaded = LoadedFolderFlags::default();
         loaded.remember(&previous.children);
         let mut tree = self.directories(folder)?;
-        if direct_entries || !previous.entries.is_empty() {
-            tree.entries = self.direct_entries(folder);
-        }
+        tree.entries = self.direct_entries(folder);
         self.restore(&mut tree.children, &loaded)?;
         Ok(tree)
     }
@@ -1847,7 +1847,7 @@ mod tests {
         }
         let entries = kit.entries();
         let mut rebuild = MaterializedFolderRefresh::new(&root, &entries);
-        let tree = rebuild.tree(Path::new(""), &TagTree::default(), true).expect("list the folders");
+        let tree = rebuild.tree(Path::new(""), &TagTree::default()).expect("list the folders");
         assert_eq!(tree.children.len(), 2);
         for node in &tree.children {
             let listed = rebuild.direct_entries(&node.rel_path);
