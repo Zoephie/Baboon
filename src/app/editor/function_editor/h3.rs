@@ -321,17 +321,23 @@ pub(in crate::app) fn draw_inline_mapping_function_editor(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The function editor's selection and graph view, kept between frames: the
+/// selected graph (of a two-graph function) and point, and the graph's zoom.
+struct GraphSelection<'a> {
+    graph: &'a mut usize,
+    point: &'a mut usize,
+    view: &'a mut FunctionGraphView,
+}
+
 fn draw_function_type_row(
     ui: &mut Ui,
     editor: &mut TagFunctionEditor,
     editable: bool,
     color_types: ColorTypeChoices,
-    selected_graph: &mut usize,
-    selected_point: &mut usize,
-    graph_view: &mut FunctionGraphView,
+    selection: GraphSelection<'_>,
     rail_width: f32,
 ) -> bool {
+    let GraphSelection { graph: selected_graph, point: selected_point, view: graph_view } = selection;
     let mut changed = false;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -453,9 +459,7 @@ fn draw_function_editor_contents(
         &mut editor,
         editable,
         view.color_types,
-        selected_graph,
-        selected_point,
-        &mut graph_view,
+        GraphSelection { graph: &mut *selected_graph, point: &mut *selected_point, view: &mut graph_view },
         FUNCTION_RAIL_WIDTH,
     );
     if show_wrapper {
@@ -581,9 +585,7 @@ fn draw_function_editor_contents(
         ui,
         &mut editor,
         editable,
-        selected_graph,
-        selected_point,
-        &mut graph_view,
+        GraphSelection { graph: &mut *selected_graph, point: &mut *selected_point, view: &mut graph_view },
         color_popup,
         show_wrapper,
         &mut time,
@@ -601,19 +603,17 @@ fn draw_function_editor_contents(
 
 /// The graph, its Max/Min (or colour) rail and the selected-point box, with
 /// the preview strip under an inline graph and the shortcut hints below.
-#[allow(clippy::too_many_arguments)]
 fn draw_function_graph_section(
     ui: &mut Ui,
     editor: &mut TagFunctionEditor,
     editable: bool,
-    selected_graph: &mut usize,
-    selected_point: &mut usize,
-    graph_view: &mut FunctionGraphView,
+    selection: GraphSelection<'_>,
     color_popup: &mut Option<MaterialColorPopup>,
     show_wrapper: bool,
     time: &mut Option<(&mut f32, bool)>,
     rail_width: f32,
 ) -> bool {
+    let GraphSelection { graph: selected_graph, point: selected_point, view: graph_view } = selection;
     let mut changed = false;
     let master = editor.master_type();
     ui.add_space(4.0);
@@ -1589,9 +1589,7 @@ pub(in crate::app) fn draw_variable_function_editor(
         &mut editor,
         editable,
         color_types,
-        selected_graph,
-        selected_point,
-        &mut graph_view,
+        GraphSelection { graph: &mut *selected_graph, point: &mut *selected_point, view: &mut graph_view },
         VARIABLE_PANEL_WIDTH,
     );
     let basic = editor.master_type() == EngineMasterType::Basic;
@@ -1667,9 +1665,7 @@ pub(in crate::app) fn draw_variable_function_editor(
             ui,
             &mut editor,
             editable,
-            selected_graph,
-            selected_point,
-            &mut graph_view,
+            GraphSelection { graph: &mut *selected_graph, point: &mut *selected_point, view: &mut graph_view },
             color_popup,
             false,
             &mut None,
