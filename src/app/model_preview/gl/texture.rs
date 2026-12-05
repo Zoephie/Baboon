@@ -8,7 +8,6 @@ use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 
 use eframe::glow::{self, HasContext as _};
 
-use super::super::TextureImage;
 use super::super::common::image::{Image, ImageTexels, Sampler};
 
 /// The texture bound to a slot whose material has none: one opaque white
@@ -61,77 +60,30 @@ pub(in crate::app::model_preview) unsafe fn upload_solid(
     }
 }
 
+/// [`upload_image_linear`] of RGBA8 texels, with a generated mip chain and
+/// no bake's sampler; a cube map is clamped at its edges.
+///
+/// Mipmaps matter here beyond quality: a detail map tiling twenty times across
+/// a model aliases into noise without them, which is exactly where a preview
+/// looks worst.
 pub(in crate::app::model_preview) unsafe fn upload_image(
     gl: &glow::Context,
     image: &Image,
 ) -> Option<glow::NativeTexture> {
-    if !image.whole() {
-        return None;
-    }
-    let texture_parameters = |target| unsafe {
-        gl.generate_mipmap(target);
-        gl.tex_parameter_i32(
-            target,
-            glow::TEXTURE_MIN_FILTER,
-            glow::LINEAR_MIPMAP_LINEAR as i32,
-        );
-        gl.tex_parameter_i32(target, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-    };
     unsafe {
-        match image {
-            Image::Flat(image) => upload_texture(gl, image),
-            Image::Cube { size, faces } => {
-                let texture = gl.create_texture().ok()?;
-                gl.bind_texture(glow::TEXTURE_CUBE_MAP, Some(texture));
-                for (face, rgba) in faces.iter().enumerate() {
-                    gl.tex_image_2d(
-                        glow::TEXTURE_CUBE_MAP_POSITIVE_X + face as u32,
-                        0,
-                        glow::RGBA8 as i32,
-                        *size as i32,
-                        *size as i32,
-                        0,
-                        glow::RGBA,
-                        glow::UNSIGNED_BYTE,
-                        glow::PixelUnpackData::Slice(Some(rgba)),
-                    );
-                }
-                texture_parameters(glow::TEXTURE_CUBE_MAP);
-                for wrap in [
-                    glow::TEXTURE_WRAP_S,
-                    glow::TEXTURE_WRAP_T,
-                    glow::TEXTURE_WRAP_R,
-                ] {
-                    gl.tex_parameter_i32(glow::TEXTURE_CUBE_MAP, wrap, glow::CLAMP_TO_EDGE as i32);
-                }
-                gl.bind_texture(glow::TEXTURE_CUBE_MAP, None);
-                Some(texture)
+        let texture = upload_image_linear(gl, image, ImageTexels::Linear, None, None)?;
+        if let Image::Cube { .. } = image {
+            gl.bind_texture(glow::TEXTURE_CUBE_MAP, Some(texture));
+            for wrap in [
+                glow::TEXTURE_WRAP_S,
+                glow::TEXTURE_WRAP_T,
+                glow::TEXTURE_WRAP_R,
+            ] {
+                gl.tex_parameter_i32(glow::TEXTURE_CUBE_MAP, wrap, glow::CLAMP_TO_EDGE as i32);
             }
-            Image::Volume {
-                width,
-                height,
-                depth,
-                rgba,
-            } => {
-                let texture = gl.create_texture().ok()?;
-                gl.bind_texture(glow::TEXTURE_3D, Some(texture));
-                gl.tex_image_3d(
-                    glow::TEXTURE_3D,
-                    0,
-                    glow::RGBA8 as i32,
-                    *width as i32,
-                    *height as i32,
-                    *depth as i32,
-                    0,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelUnpackData::Slice(Some(rgba)),
-                );
-                texture_parameters(glow::TEXTURE_3D);
-                gl.bind_texture(glow::TEXTURE_3D, None);
-                Some(texture)
-            }
+            gl.bind_texture(glow::TEXTURE_CUBE_MAP, None);
         }
+        Some(texture)
     }
 }
 
@@ -179,58 +131,6 @@ pub(in crate::app::model_preview) unsafe fn upload_solid_volume(
             gl.tex_parameter_i32(target, name, value as i32);
         }
         gl.bind_texture(target, None);
-        Some(texture)
-    }
-}
-
-/// Upload one decoded texture, with mipmaps and the wrap modes the shader
-/// authored.
-///
-/// Mipmaps matter here beyond quality: a detail map tiling twenty times across
-/// a model aliases into noise without them, which is exactly where a preview
-/// looks worst.
-pub(in crate::app::model_preview) unsafe fn upload_texture(
-    gl: &glow::Context,
-    image: &TextureImage,
-) -> Option<glow::NativeTexture> {
-    if image.width == 0 || image.height == 0 || !image.whole() {
-        return None;
-    }
-    unsafe {
-        let texture = gl.create_texture().ok()?;
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            glow::RGBA8 as i32,
-            image.width as i32,
-            image.height as i32,
-            0,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelUnpackData::Slice(Some(&image.rgba)),
-        );
-        gl.generate_mipmap(glow::TEXTURE_2D);
-        let wrap = |repeat: bool| {
-            if repeat {
-                glow::REPEAT as i32
-            } else {
-                glow::CLAMP_TO_EDGE as i32
-            }
-        };
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, wrap(image.repeat_x));
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, wrap(image.repeat_y));
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MIN_FILTER,
-            glow::LINEAR_MIPMAP_LINEAR as i32,
-        );
-        gl.tex_parameter_i32(
-            glow::TEXTURE_2D,
-            glow::TEXTURE_MAG_FILTER,
-            glow::LINEAR as i32,
-        );
-        gl.bind_texture(glow::TEXTURE_2D, None);
         Some(texture)
     }
 }
@@ -458,6 +358,7 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
 #[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests {
     use super::*;
+    use crate::app::model_preview::TextureImage;
 
     fn flat(side: usize) -> Image {
         Image::Flat(TextureImage {

@@ -3,7 +3,8 @@
 use super::super::dx9::draw::sort_points;
 use super::super::dx9::passes::{DX9_LAYER_COUNT, Dx9DrawPass};
 use super::super::gl::buffer::slice_bytes;
-use super::super::gl::texture::{upload_image, upload_texture};
+use super::super::common::image::Image;
+use super::super::gl::texture::upload_image;
 use super::super::load::vertex_streams;
 use super::super::particles::{sprite_maps, upload_cheap_render_texture};
 use super::super::{
@@ -484,7 +485,7 @@ impl ModelGpuSlot {
                     uploaded.uv_scales[index] = image.scale;
                     let key = (Arc::as_ptr(&image.rgba) as usize, image.repeat_x, image.repeat_y);
                     uploaded.textures[index] =
-                        slots.get(key, || Arc::clone(&image.rgba), || unsafe { upload_texture(gl, image) });
+                        slots.get(key, || Arc::clone(&image.rgba), || unsafe { upload_image(gl, &Image::Flat(image.clone())) });
                 }
                 uploaded.detail = material.detail;
                 let mut upload = |passes: &[Dx9DrawPass]| -> Vec<Vec<Option<glow::NativeTexture>>> {
