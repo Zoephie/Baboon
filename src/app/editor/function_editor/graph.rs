@@ -1447,12 +1447,19 @@ pub(super) mod tests {
     use super::super::h3::tests::constant_editor;
     use blam_tags::PeriodicParams;
 
-    fn interactive_graph_frame(
+    /// The one frame harness for the graph tests: an editable graph at the
+    /// origin of an 800x600 screen, drawn with `view` and the `selected`
+    /// point under `modifiers`, inside a wheel gesture as the editor's panel
+    /// draws it.
+    fn graph_frame_full(
         ctx: &egui::Context,
         editor: &mut TagFunctionEditor,
         view: &mut FunctionGraphView,
-        events: Vec<egui::Event>,
+        selected: &mut (usize, usize),
+        mut events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
     ) -> egui::FullOutput {
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
         crate::app::run_ui_test(
             ctx,
             egui::RawInput {
@@ -1464,15 +1471,25 @@ pub(super) mod tests {
                 ..Default::default()
             },
             |_| {
-                egui::Area::new(egui::Id::unique("interactive_graph_controls_test"))
+                egui::Area::new(egui::Id::unique("function_graph_test"))
                     .fixed_pos(egui::Pos2::ZERO)
                     .show(ctx, |ui| {
                         crate::app::ui_kit::wheel::begin_wheel_gesture(ui.ctx());
-                        draw_foundation_graph_with_view(ui, editor, true, &mut 0, &mut 0, view);
+                        draw_foundation_graph_with_view(ui, editor, true, &mut selected.0, &mut selected.1, view);
                         crate::app::ui_kit::wheel::end_wheel_gesture(ui.ctx());
                     });
             },
         )
+    }
+
+    /// [`graph_frame_full`] with nothing selected and no modifiers.
+    fn interactive_graph_frame(
+        ctx: &egui::Context,
+        editor: &mut TagFunctionEditor,
+        view: &mut FunctionGraphView,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        graph_frame_full(ctx, editor, view, &mut (0, 0), events, egui::Modifiers::NONE)
     }
 
     #[test]
@@ -2328,32 +2345,15 @@ pub(super) mod tests {
         graph_frame_with_modifiers(ctx, editor, selected, events, egui::Modifiers::NONE);
     }
 
+    /// [`graph_frame_full`] at the default view.
     fn graph_frame_with_modifiers(
         ctx: &egui::Context,
         editor: &mut TagFunctionEditor,
         selected: &mut (usize, usize),
-        mut events: Vec<egui::Event>,
+        events: Vec<egui::Event>,
         modifiers: egui::Modifiers,
     ) {
-        events.insert(0, egui::Event::ModifiersChanged(modifiers));
-        let _ = crate::app::run_ui_test(
-            ctx,
-            egui::RawInput {
-                events,
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    Vec2::new(800.0, 600.0),
-                )),
-                ..Default::default()
-            },
-            |_| {
-                egui::Area::new(egui::Id::unique("function_graph_test"))
-                    .fixed_pos(egui::Pos2::ZERO)
-                    .show(ctx, |ui| {
-                        draw_foundation_graph(ui, editor, true, &mut selected.0, &mut selected.1);
-                    });
-            },
-        );
+        let _ = graph_frame_full(ctx, editor, &mut FunctionGraphView::default(), selected, events, modifiers);
     }
 
     fn graph_screen((x, y): (f32, f32)) -> egui::Pos2 {
