@@ -1113,11 +1113,7 @@ mod tests {
     #[test]
     fn an_unreadable_file_is_skipped_by_a_folder_listing() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!(
-            "baboon-unreadable-listing-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_dir("unreadable-listing");
         fs::create_dir_all(&root).unwrap();
         let mut header = [0u8; 64];
         header[48..52].copy_from_slice(b"weap");
@@ -1144,11 +1140,7 @@ mod tests {
     #[test]
     fn a_tag_held_open_without_sharing_is_skipped_by_a_scan() {
         use std::os::windows::fs::OpenOptionsExt;
-        let root = std::env::temp_dir().join(format!(
-            "baboon-locked-scan-{}-{}",
-            std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
-        ));
+        let root = crate::core::test_kits::unique_temp_dir("locked-scan");
         fs::create_dir_all(&root).unwrap();
         let mut header = [0u8; 64];
         header[48..52].copy_from_slice(b"weap");

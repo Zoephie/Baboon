@@ -1611,31 +1611,14 @@ mod tests {
         assert!(fingerprint_from_index_item(&fingerprint).is_none());
     }
 
-    fn samples() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/compat/samples")
-    }
-
-    fn sample_json(rel: &str) -> serde_json::Value {
-        let text = std::fs::read_to_string(samples().join(rel))
-            .unwrap_or_else(|error| panic!("{rel}: {error}"));
-        serde_json::from_str(&text).unwrap_or_else(|error| panic!("{rel}: {error}"))
-    }
+    use crate::core::test_kits::{compat_json as sample_json, compat_samples as samples};
 
     fn group(fourcc: [u8; 4]) -> u32 {
         u32::from_be_bytes(fourcc)
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "baboon-compat-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        dir
+        crate::core::test_kits::unique_temp_dir(&format!("compat-{name}"))
     }
 
     /// Every key kind in `tag_keys.json`, rebuilt by the function the loaders use.

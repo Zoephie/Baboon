@@ -1728,7 +1728,7 @@ mod tests {
         edited[last] ^= 0xFF;
 
         let archive = containers[container].archive.clone();
-        let dir = std::env::temp_dir().join(format!("baboon-modexport-{}", std::process::id()));
+        let dir = crate::core::test_kits::unique_temp_dir("modexport");
         std::fs::create_dir_all(&dir).expect("temp dir");
         let out = dir.join("mymod-WinGDK_P.utoc");
         blam_tags::iostore::writer::write_mod_container_ex(

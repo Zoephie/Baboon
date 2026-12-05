@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn a_change_under_the_folder_settles_once_after_the_quiet_period() {
-        let root = std::env::temp_dir().join(format!("baboon-folder-watch-{}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_dir("folder-watch");
         let nested = root.join("objects").join("vehicles");
         std::fs::create_dir_all(&nested).unwrap();
         let watch = FolderWatch::start(&root, |_| {}).unwrap();
@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn changes_inside_git_are_not_changes() {
-        let root = std::env::temp_dir().join(format!("baboon-folder-watch-git-{}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_dir("folder-watch-git");
         let git = root.join(".git").join("refs");
         std::fs::create_dir_all(&git).unwrap();
         let watch = FolderWatch::start(&root, |_| {}).unwrap();
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn a_reported_change_shows_the_watch_is_running() {
-        let root = std::env::temp_dir().join(format!("baboon-folder-watch-heard-{}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_dir("folder-watch-heard");
         std::fs::create_dir_all(&root).unwrap();
         let watch = FolderWatch::start(&root, |_| {}).unwrap();
         std::fs::write(root.join("warthog.model"), b"tag").unwrap();
