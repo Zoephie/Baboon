@@ -406,7 +406,6 @@ impl Baboon {
     /// which owns the side effects — context setup, reading prefs and the last
     /// session off disk, startup restores and update checks — so tests can
     /// build an app without any of them.
-    #[allow(clippy::too_many_arguments)]
     fn assemble(
         ctx: &egui::Context,
         window_state: crate::app::shell::window_state::WindowStateTracker,

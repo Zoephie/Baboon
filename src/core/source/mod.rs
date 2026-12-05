@@ -571,7 +571,7 @@ impl std::ops::DerefMut for RevisedEntries {
     fn deref_mut(&mut self) -> &mut Self::Target {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.revision = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        &mut *self.list
+        &mut self.list
     }
 }
 

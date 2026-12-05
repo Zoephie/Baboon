@@ -666,7 +666,7 @@ mod tests {
                 status: "Renamed".into(),
                 lines: Vec::new(),
                 tree: TagTree::default(),
-                all_entries: Vec::new().into(),
+                all_entries: Vec::new(),
                 reverse_dependencies: None,
                 old_to_new_keys: HashMap::from([(old_key.clone(), new_key.clone())]),
                 moved: true,
