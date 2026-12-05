@@ -304,12 +304,17 @@ fn randoms_take_seeds_in_turn_and_wrap() {
         seeds.allocate(&mut input);
         input
     };
-    assert_eq!(take(ParticleInput::Random), ParticleInput::Seed(0));
+    // Past the last seed of each kind the count comes round to the first.
+    for turn in 0..=SEEDS {
+        assert_eq!(take(ParticleInput::Random), ParticleInput::Seed(turn % SEEDS));
+    }
+    for turn in 0..=SYSTEM_SEEDS {
+        assert_eq!(
+            take(ParticleInput::SystemRandom),
+            ParticleInput::SystemSeed(turn % SYSTEM_SEEDS)
+        );
+    }
     assert_eq!(take(ParticleInput::Random), ParticleInput::Seed(1));
-    assert_eq!(
-        take(ParticleInput::SystemRandom),
-        ParticleInput::SystemSeed(0)
-    );
     assert_eq!(take(ParticleInput::Age), ParticleInput::Age);
 }
 
