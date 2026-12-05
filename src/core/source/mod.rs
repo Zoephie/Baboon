@@ -1188,13 +1188,7 @@ mod tests {
     }
 
     fn entry(key: &str) -> TagEntry {
-        TagEntry {
-            key: key.to_owned(),
-            display_path: key.to_owned(),
-            group_tag: 0,
-            group_name: None,
-            location: TagEntryLocation::LooseFile(PathBuf::from(key)),
-        }
+        crate::core::test_kits::loose_entry(key, key, 0, None)
     }
 
     fn source(entries: Vec<TagEntry>, all_entries: Vec<TagEntry>) -> LoadedSourceData {

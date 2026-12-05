@@ -2671,13 +2671,7 @@ mod tests {
     }
 
     fn folder_entry(key: &str, display_path: &str) -> TagEntry {
-        TagEntry {
-            key: key.into(),
-            display_path: display_path.into(),
-            group_tag: u32::from_be_bytes(*b"hlmt"),
-            group_name: None,
-            location: TagEntryLocation::LooseFile(PathBuf::from(key)),
-        }
+        crate::core::test_kits::loose_entry(key, display_path, u32::from_be_bytes(*b"hlmt"), None)
     }
 
     fn child<'a>(node: &'a TagTreeNode, label: &str) -> &'a TagTreeNode {

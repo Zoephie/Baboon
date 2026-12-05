@@ -315,7 +315,6 @@ fn ranked_rows(mut ranked: Vec<(u8, Suggestion)>) -> Vec<Suggestion> {
 mod tests {
     use crate::core::format::TagNameIndexExt as _;
     use super::*;
-    use crate::core::source::TagEntryLocation;
 
     const SKY: u32 = u32::from_be_bytes(*b"sky ");
     const BITMAP: u32 = u32::from_be_bytes(*b"bitm");
@@ -323,13 +322,7 @@ mod tests {
     const SCENERY: u32 = u32::from_be_bytes(*b"scen");
 
     fn entry(display_path: &str, group_tag: u32) -> TagEntry {
-        TagEntry {
-            key: display_path.to_owned(),
-            display_path: display_path.to_owned(),
-            group_tag,
-            group_name: None,
-            location: TagEntryLocation::LooseFile(display_path.into()),
-        }
+        crate::core::test_kits::loose_entry(display_path, display_path, group_tag, None)
     }
 
     fn labels(rows: &[Suggestion]) -> Vec<&str> {
