@@ -6,8 +6,6 @@
 use crate::app::model_preview::load::TagReader;
 use blam_tags::{TagFieldData, TagFunction};
 
-use super::super::common::named_function::tag_function_at;
-
 /// `active camo[0]`'s third person curves and its distortion texture's
 /// placement.
 #[derive(Debug)]
@@ -45,21 +43,17 @@ fn read_vector(holder: blam_tags::TagStruct<'_>, name: &str) -> Option<[f32; 2]>
 
 impl H4Camo {
     pub(crate) fn read(reader: &TagReader) -> Option<Self> {
-        let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
-        let root = globals.root();
-        let camo = super::super::common::fields::elements(root, "active camo")
-            .into_iter()
-            .next()?;
-        let curve = |name: &str| tag_function_at(&camo.descend(name)?, "function");
-        Some(Self {
-            distortion: curve("camo value to distortion")?,
-            transparency: curve("camo value to transparency")?,
-            texture_strength: curve("camo distortion texture strength")?,
-            scale: read_vector(camo, "camo distortion scale").unwrap_or([1.0; 2]),
-            speed: read_vector(camo, "camo distortion translate speed").unwrap_or([0.0; 2]),
-            texture: camo
-                .read_tag_ref_path("camo distortion texture")
-                .filter(|path| !path.is_empty()),
+        super::super::reach::camo::read_active_camo(reader, |camo, curve| {
+            Some(Self {
+                distortion: curve("camo value to distortion")?,
+                transparency: curve("camo value to transparency")?,
+                texture_strength: curve("camo distortion texture strength")?,
+                scale: read_vector(camo, "camo distortion scale").unwrap_or([1.0; 2]),
+                speed: read_vector(camo, "camo distortion translate speed").unwrap_or([0.0; 2]),
+                texture: camo
+                    .read_tag_ref_path("camo distortion texture")
+                    .filter(|path| !path.is_empty()),
+            })
         })
     }
 

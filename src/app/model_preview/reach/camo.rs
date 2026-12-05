@@ -24,17 +24,29 @@ pub(crate) struct ReachCamoDraw {
     pub(crate) opaque: bool,
 }
 
+/// `read` of `globals`' `active camo[0]`, the element Reach's and Halo 4's
+/// camo both draw by, with its curves' reader (`camo value to …`'s
+/// `function`); None without the globals or the element.
+pub(crate) fn read_active_camo<T>(
+    reader: &TagReader,
+    read: impl FnOnce(blam_tags::TagStruct<'_>, &dyn Fn(&str) -> Option<TagFunction>) -> Option<T>,
+) -> Option<T> {
+    let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
+    let root = globals.root();
+    let camo = super::super::common::fields::elements(root, "active camo")
+        .into_iter()
+        .next()?;
+    let curve = |name: &str| tag_function_at(&camo.descend(name)?, "function");
+    read(camo, &curve)
+}
+
 impl ReachCamo {
     pub(crate) fn read(reader: &TagReader) -> Option<Self> {
-        let globals = reader.load("globals\\globals", "globals", *b"matg").ok()?;
-        let root = globals.root();
-        let camo = super::super::common::fields::elements(root, "active camo")
-            .into_iter()
-            .next()?;
-        let curve = |name: &str| tag_function_at(&camo.descend(name)?, "function");
-        Some(Self {
-            distortion: curve("camo value to distortion")?,
-            transparency: curve("camo value to transparency")?,
+        read_active_camo(reader, |_, curve| {
+            Some(Self {
+                distortion: curve("camo value to distortion")?,
+                transparency: curve("camo value to transparency")?,
+            })
         })
     }
 
