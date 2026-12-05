@@ -805,14 +805,13 @@ fn delete_review(
             continue;
         };
         tags += 1;
-        if let Some(target) = dependency_entry_reference_path(entry, names) {
-            referrer_keys.extend(
-                index
-                    .dependents_for(entry.group_tag, &target)
-                    .iter()
-                    .filter(|key| !deleting.contains(*key)),
-            );
-        }
+        let target = dependency_entry_reference_path(entry, names);
+        referrer_keys.extend(
+            index
+                .dependents_for(entry.group_tag, &target)
+                .iter()
+                .filter(|key| !deleting.contains(*key)),
+        );
     }
     let mut referrers: Vec<_> = entries
         .iter()

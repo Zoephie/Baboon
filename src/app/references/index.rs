@@ -348,7 +348,7 @@ fn strip_ordinal_token(name: &str) -> &str {
 pub(in crate::app) fn dependency_entry_reference_path(
     entry: &TagEntry,
     names: &TagNameIndex,
-) -> Option<String> {
+) -> String {
     reference_path_without_group_extension(&entry.display_path, entry.group_tag, names)
 }
 
@@ -412,14 +412,14 @@ pub(in crate::app) fn reference_path_without_group_extension(
     path: &str,
     group_tag: u32,
     names: &TagNameIndex,
-) -> Option<String> {
+) -> String {
     if let Some(extension) = group_extension(names, group_tag) {
         let stripped = strip_extension_ci(path, extension);
         if stripped.len() != path.len() {
-            return Some(stripped.to_owned());
+            return stripped.to_owned();
         }
     }
-    Some(tag_path::without_extension(path).to_owned())
+    tag_path::without_extension(path).to_owned()
 }
 
 pub(in crate::app) fn dependency_leaf_key(rel_path: &str) -> String {

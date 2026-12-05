@@ -65,9 +65,7 @@ pub(in crate::app) fn outside_referrer_keys(
         .collect::<HashSet<_>>();
     let mut out = BTreeSet::new();
     for entry in inside {
-        let Some(rel) = dependency_entry_reference_path(entry, names) else {
-            continue;
-        };
+        let rel = dependency_entry_reference_path(entry, names);
         for key in index.dependents_for(entry.group_tag, &rel) {
             if !inside_keys.contains(key.as_str()) {
                 out.insert(key.clone());

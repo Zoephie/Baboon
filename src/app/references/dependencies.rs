@@ -559,9 +559,7 @@ pub(in crate::app) fn build_dependency_candidate_index(
     let mut index: DependencyCandidateIndex = HashMap::new();
     let mut seen = HashSet::new();
     for entry in entries {
-        let Some(rel_path) = dependency_entry_reference_path(entry, names) else {
-            continue;
-        };
+        let rel_path = dependency_entry_reference_path(entry, names);
         if !seen.insert((entry.group_tag, rel_path.to_ascii_lowercase())) {
             continue;
         }
@@ -682,7 +680,7 @@ pub(in crate::app) fn reference_path_from_rel_file(
     group_tag: u32,
     names: &TagNameIndex,
 ) -> Option<String> {
-    reference_path_without_group_extension(&tag_path::relative_tag_path(rel_file), group_tag, names)
+    Some(reference_path_without_group_extension(&tag_path::relative_tag_path(rel_file), group_tag, names))
 }
 
 impl Model {
@@ -833,7 +831,7 @@ mod tests {
         let entry = entry("objects\\weapons\\decal_road_1.bitmap.bitmap", bitmap);
 
         assert_eq!(
-            dependency_entry_reference_path(&entry, &names).unwrap(),
+            dependency_entry_reference_path(&entry, &names),
             "objects\\weapons\\decal_road_1.bitmap"
         );
     }
@@ -1407,7 +1405,7 @@ mod tests {
         // The model reference must land on the entry the browser shows.
         let model = find_entry(&loaded, *b"hlmt", "objects/characters/elite/elite.model").clone();
         let model_ref =
-            dependency_entry_reference_path(&model, &names).expect("model reference path");
+            dependency_entry_reference_path(&model, &names);
         let mut index = ReverseDependencyIndex::default();
         index.set_tag_dependencies(biped.key.clone(), deps);
         assert!(
@@ -1458,7 +1456,7 @@ mod tests {
         // must be among the referrers of its own model.
         let model = find_entry(&loaded, *b"hlmt", "objects/characters/elite/elite.model").clone();
         let model_ref =
-            dependency_entry_reference_path(&model, &names).expect("model reference path");
+            dependency_entry_reference_path(&model, &names);
         let referrers = index.dependents_for(model.group_tag, &model_ref);
         assert!(
             !referrers.is_empty(),
@@ -1468,9 +1466,7 @@ mod tests {
             .full_entry_set()
             .iter()
             .filter(|entry| {
-                dependency_entry_reference_path(entry, &names)
-                    .map(|rel| index.dependents_for(entry.group_tag, &rel).is_empty())
-                    .unwrap_or(false)
+                index.dependents_for(entry.group_tag, &dependency_entry_reference_path(entry, &names)).is_empty()
             })
             .count();
         eprintln!(

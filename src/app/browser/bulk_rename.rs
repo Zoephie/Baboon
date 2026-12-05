@@ -205,11 +205,7 @@ impl RenameReferences {
                     inside[item] += 1;
                 }
             }
-            let Some(reference) =
-                crate::app::references::dependency_entry_reference_path(entry, &source.names)
-            else {
-                continue;
-            };
+            let reference = crate::app::references::dependency_entry_reference_path(entry, &source.names);
             for item in selected {
                 keys[item].extend(
                     index
