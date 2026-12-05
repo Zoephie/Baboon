@@ -330,7 +330,7 @@ mod tests {
                 body.enabled = !body.enabled;
             }
             assert!(!selection_matches(&data, held, &changed), "{held:?} changed");
-            let mut extra = selections.clone();
+            let mut extra = selections;
             extra.insert("other".to_owned(), ModelRegionSelection { enabled: true, permutation: String::new() });
             assert!(!selection_matches(&data, held, &extra), "{held:?} with a region more");
         }

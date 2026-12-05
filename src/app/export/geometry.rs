@@ -590,6 +590,7 @@ fn halo1_collision_jms(
 
 /// Where a Halo 1 collision BSP sits in the model: the node it moves with,
 /// and the region and permutation its surfaces belong to.
+#[derive(Clone, Copy)]
 struct BspPlacement<'a> {
     node_index: usize,
     region_index: i32,

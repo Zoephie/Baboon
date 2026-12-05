@@ -646,7 +646,7 @@ pub(super) fn draw_group_header_row(
     let mut toggle_clicked = false;
     let mut selection_control_clicked = false;
     if handles {
-        string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| {
+        string_group_column(&mut row, row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| {
             if group.is_ungrouped() {return;}
             let handle = string_grabber(ui, reorder);
             header_controls.push(handle.clone());
@@ -662,8 +662,8 @@ pub(super) fn draw_group_header_row(
             }
         });
     }
-    string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |_| {});
-    if checkboxes { string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| padded_table_cell(ui, |ui| {
+    string_group_column(&mut row, row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |_| {});
+    if checkboxes { string_group_column(&mut row, row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| padded_table_cell(ui, |ui| {
         let any = group.members.iter().any(|index| view.selected.contains(index));
         let mut all = group.members.iter().all(|index| view.selected.contains(index));
         let partial = any && !all;
@@ -677,7 +677,7 @@ pub(super) fn draw_group_header_row(
             view.anchor = group.members.first().copied();
         }
     })); }
-    string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| padded_table_cell(ui, |ui| {
+    string_group_column(&mut row, row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| padded_table_cell(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let toggle = foundation_header_toggle_cell(ui, group.open, cache.filter_key.is_none());
         header_controls.push(toggle.clone());
@@ -710,7 +710,7 @@ pub(super) fn draw_group_header_row(
             header_controls.push(label);
         }
     }));
-    string_group_column(&mut row, &row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| {
+    string_group_column(&mut row, row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| {
         if editing_group { padded_table_cell(ui, |ui| {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.label(RichText::new("⚠").size(16.0).color(markup_warning_text()));
@@ -728,7 +728,7 @@ pub(super) fn draw_group_header_row(
     let modifiers=ctx.input(|input|input.modifiers);
     if (!checkboxes || modifiers.ctrl || modifiers.command || modifiers.shift)
         && !toggle_clicked && !selection_control_clicked && (title_clicked || response.clicked()) {
-        select_group(view,&layout,group_index,modifiers);
+        select_group(view,layout,group_index,modifiers);
         ctx.request_repaint();
     }
     if response.secondary_clicked() && !editing_group && !group.is_ungrouped() {
@@ -749,8 +749,8 @@ pub(super) fn draw_group_header_row(
             draw_group_menu(ui,cache,&target,syntax,editable,edit,view,actions);
         }
     }); }
-    if reorder && let Some(drop) = string_drop_target(&ctx, &response,
-        &layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut out.drop_indicator) { out.drop_move = Some(drop); }
+    if reorder && let Some(drop) = string_drop_target(ctx, &response,
+        layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut out.drop_indicator) { out.drop_move = Some(drop); }
 
 }
 
@@ -788,8 +788,8 @@ pub(super) fn draw_add_row(
                 view.sort, view.descending, list.entries.len())));
         } else { actions.add = true; }
     }
-    if reorder && let Some(drop) = string_drop_target(&ctx, &response,
-        &layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut out.drop_indicator) { out.drop_move = Some(drop); }
+    if reorder && let Some(drop) = string_drop_target(ctx, &response,
+        layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut out.drop_indicator) { out.drop_move = Some(drop); }
     context_menu(&response, |ui| {
         let clipboard = row_clipboard::clipboard(ui.ctx(), list, language, syntax);
         row_actions_menu(
@@ -825,7 +825,7 @@ pub(super) fn draw_entry_row(
     let mut controls = Vec::new();
     let row_reorder = reorder && (!checkboxes || view.selected.contains(&index));
     row.set_selected(view.selected.contains(&index));
-    if handles { string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| {
+    if handles { string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], row_painter, table_background, |ui| {
         if list.storage == Storage::HudMessages && !structural {
             ui.allocate_exact_size(Vec2::new(18.0,30.0),Sense::hover()).1
                 .on_hover_text(super::hud_messages::EXPERT_REQUIRED);
@@ -854,14 +854,14 @@ pub(super) fn draw_entry_row(
             handle.on_hover_text("Show the full list to reorder strings");
         }
     }); }
-    string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_index_cell(ui, |ui| {
+    string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], row_painter, table_background, |ui| padded_index_cell(ui, |ui| {
         let response = ui.add(egui::Label::new(RichText::new(index.to_string()).monospace()).sense(Sense::click()));
         controls.push(response.clone());
         if !checkboxes && response.clicked() {
             out.clicked = Some((index, ui.input(|input| input.modifiers)));
         }
     }));
-    if checkboxes { string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
+    if checkboxes { string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
         let mut selected = view.selected.contains(&index);
         let response = ui.add(ThemedCheckbox::without_text(&mut selected)
             .icon_center_x(checkbox_center_x.expect("selection header defines the column centre")));
@@ -874,14 +874,14 @@ pub(super) fn draw_entry_row(
     })); }
     let mut text_cells = Vec::new();
     if multilingual {
-        string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
+        string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
             let selecting = text_row_selection_gesture(ui, checkboxes);
             let response = id_cell(ui, list, index, editable, !selecting, syntax, edit);
             let response = if selecting { response.interact(Sense::click()) } else { response };
             text_cells.push((response, "string id", format!("{}|strings|{index}|id", edit.tag_key), entry.id.clone().unwrap_or_default()));
         }));
     }
-    string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], &row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
+    string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
         let text = entry.texts.get(language).cloned().flatten().unwrap_or_default();
         let shown = strings::format_shown(&text, syntax);
         let target = TextTarget { index, language, max_units: list.max_text_units(), list };
@@ -896,7 +896,7 @@ pub(super) fn draw_entry_row(
     if !editable && group.is_some_and(|g| layout.groups[g].members.last() == Some(&index)) {
         row_painter.hline(current_rect.x_range(), current_rect.bottom(), Stroke::new(1.0, foundation_block_edge()));
     }
-    if let Some(active) = row_clipboard::active(&ctx).filter(|active| edit.string_row_document.as_ref() == Some(&active.source) && active.revision == cache.revision.edit && active.indices.contains(&index)) {
+    if let Some(active) = row_clipboard::active(ctx).filter(|active| edit.string_row_document.as_ref() == Some(&active.source) && active.revision == cache.revision.edit && active.indices.contains(&index)) {
         // The sizing pass can offer effectively unbounded table
         // cells. Bound the path before generating individual dashes.
         let rect = row_response.rect.intersect(row_painter.clip_rect()).intersect(ctx.content_rect()).shrink(1.0);
@@ -935,7 +935,7 @@ pub(super) fn draw_entry_row(
             let id = edit.widget_id((salt, &key));
             let text = edit.buffers.draft_mut_exact(&key, &original).text.clone();
             let selection = ctx.data(|data| data.get_temp::<Option<egui::text::CCursorRange>>(id.with("context selection")))
-                .unwrap_or_else(|| egui::TextEdit::load_state(&ctx, id).and_then(|state| state.cursor.char_range()));
+                .unwrap_or_else(|| egui::TextEdit::load_state(ctx, id).and_then(|state| state.cursor.char_range()));
             text_target = Some(StringTextMenu { id, text, selection });
         }
         response = response.union(cell);
@@ -965,8 +965,8 @@ pub(super) fn draw_entry_row(
                 actions,
             );
     });
-    if reorder && let Some(drop) = string_drop_target(&ctx, &response,
-        &layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut out.drop_indicator) { out.drop_move = Some(drop); }
+    if reorder && let Some(drop) = string_drop_target(ctx, &response,
+        layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut out.drop_indicator) { out.drop_move = Some(drop); }
 
 }
 
@@ -1005,7 +1005,7 @@ pub(super) fn draw_drag_feedback(
     row_spacing: f32,
 ) {
     let RowContext { layout, ctx, row_painter, table_id, .. } = *f;
-    if let Some(source)=egui::DragAndDrop::payload::<StringRowDrag>(&ctx).filter(|source|source.table==table_id) {
+    if let Some(source)=egui::DragAndDrop::payload::<StringRowDrag>(ctx).filter(|source|source.table==table_id) {
         if let Some((index,_))=drop_indicator {
             let target=layout.row_group(layout.rows[index]);
             let changing_prefix=!source.whole_group && target.is_some()
@@ -1034,7 +1034,7 @@ pub(super) fn draw_drag_feedback(
         }
         ctx.set_cursor_icon(if drop_indicator.is_some() {
             if ctx.input(|input|input.modifiers.ctrl) {
-                paint_string_copy_badge(&ctx,table_id);
+                paint_string_copy_badge(ctx,table_id);
                 egui::CursorIcon::Copy
             } else {egui::CursorIcon::Grabbing}
         } else {egui::CursorIcon::NotAllowed});

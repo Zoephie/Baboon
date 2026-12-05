@@ -1838,6 +1838,7 @@ fn alongside_path(rel: &str, folder: &str) -> String {
 
 /// The kit a port copies into: its tags folder, its game, and where the
 /// journal that can undo the copy is kept (or why there is none).
+#[derive(Clone, Copy)]
 struct CopyTarget<'a> {
     root: &'a Path,
     game: Option<GameId>,

@@ -234,6 +234,7 @@ fn delete_contents(tags: usize, files: usize, folders: usize) -> String {
 }
 
 /// What a bulk delete or move review shows.
+#[derive(Clone, Copy)]
 struct ItemsReview<'a> {
     action: &'a ItemsAction,
     selected: &'a [(String, crate::app::ui_kit::review_rows::RowIcon)],

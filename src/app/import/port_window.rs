@@ -478,7 +478,7 @@ fn source_panel(
         let kits = game.map(|game| port_source_kits(cx.model, game)).unwrap_or_default();
         let chosen_kit = dialog.source_kit.as_deref().and_then(|tags| {
             kits.iter()
-                .find(|kit| path_identity(&kit.tags) == path_identity(&tags))
+                .find(|kit| path_identity(&kit.tags) == path_identity(tags))
         });
         let chosen = dialog.source_kit.as_deref().map(|tags| {
             let name = chosen_kit.map_or_else(|| tags.display().to_string(), |kit| kit.name.clone());
@@ -839,7 +839,7 @@ fn routed_line(dialog: &TagImportDialog) -> Option<String> {
         .filter(|row| {
             row.output
                 .as_ref()
-                .is_none_or(|output| ported.contains(&path_identity(&output)))
+                .is_none_or(|output| ported.contains(&path_identity(output)))
         })
         .collect();
     if routed.is_empty() {
@@ -1227,7 +1227,7 @@ fn ported_losses<'a>(staged: &'a Staged, include: bool, ported: &HashSet<String>
         .filter(|row| {
             row.output
                 .as_ref()
-                .is_none_or(|output| ported.contains(&path_identity(&output)))
+                .is_none_or(|output| ported.contains(&path_identity(output)))
         })
         .collect()
 }

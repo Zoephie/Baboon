@@ -550,6 +550,7 @@ fn clear_container_duplicate_running(running: &mut HashSet<KitId>, kit: KitId) {
 /// Where a container duplicate landed: the container written into, the new
 /// package, its `.uasset` and `.ubulk` paths there, and whether that
 /// container is a mod rather than one the game ships.
+#[derive(Clone, Copy)]
 struct DuplicatePlacement<'a> {
     target_container: usize,
     package: &'a str,

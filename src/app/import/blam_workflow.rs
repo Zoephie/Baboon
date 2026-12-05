@@ -44,7 +44,7 @@ impl Baboon {
             .trim_matches(tag_path::SEPARATOR)
             .to_owned();
         if asset_rel.is_empty() {
-            self.views[self.model.kits[kit_index].id].blam.status = "Pick an asset data folder first".to_owned();
+            "Pick an asset data folder first".clone_into(&mut self.views[self.model.kits[kit_index].id].blam.status);
             return;
         }
         // The asset path becomes both the data folder read and the tag paths
@@ -55,13 +55,11 @@ impl Baboon {
             return;
         }
         let Some(layout) = self.model.kit_layout_for(kit_index) else {
-            self.views[self.model.kits[kit_index].id].blam.status =
-                "This workspace has no loose editing kit to import into".to_owned();
+            "This workspace has no loose editing kit to import into".clone_into(&mut self.views[self.model.kits[kit_index].id].blam.status);
             return;
         };
         let Some(tags_root) = self.model.loaded_tags_root_for(kit_index) else {
-            self.views[self.model.kits[kit_index].id].blam.status =
-                "This workspace has no loose tags folder to import into".to_owned();
+            "This workspace has no loose tags folder to import into".clone_into(&mut self.views[self.model.kits[kit_index].id].blam.status);
             return;
         };
         let Some(game) = self.model.kits[kit_index]
@@ -69,8 +67,7 @@ impl Baboon {
             .as_ref()
             .and_then(|source| source.game)
         else {
-            self.views[self.model.kits[kit_index].id].blam.status =
-                "This workspace's game is unknown, so no schemas can be chosen".to_owned();
+            "This workspace's game is unknown, so no schemas can be chosen".clone_into(&mut self.views[self.model.kits[kit_index].id].blam.status);
             return;
         };
         let names = self.model.kits[kit_index]
@@ -124,7 +121,7 @@ impl Baboon {
         let blam = &mut self.views[self.model.kits[kit_index].id].blam;
         blam.running = true;
         blam.run_session = run_session;
-        blam.status = "Importing…".to_owned();
+        "Importing…".clone_into(&mut blam.status);
         blam.log.clear();
         blam.push_log(
             BlamLogKind::Info,
@@ -171,7 +168,7 @@ impl Baboon {
         };
         let blam = &mut self.views[self.model.kits[kit_index].id].blam;
         if kind == BlamLogKind::Info {
-            blam.status = message.clone();
+            blam.status.clone_from(&message);
         }
         blam.push_log(kind, message);
         false
@@ -250,7 +247,7 @@ impl Baboon {
             },
             tally.clone(),
         );
-        blam.status = tally.clone();
+        blam.status.clone_from(&tally);
         if kit_index == self.model.active {
             self.model.info(format!("Blam! — {tally}"));
         }

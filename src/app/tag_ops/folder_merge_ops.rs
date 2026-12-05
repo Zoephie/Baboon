@@ -253,6 +253,7 @@ fn validate_rename_roots(
 /// What a Move Selected Items? review is about: each `(source, destination)`
 /// moved, the kit's entries before the move, and every tag whose references
 /// the move fixes, as keys.
+#[derive(Clone, Copy)]
 struct MoveScope<'a> {
     roots: &'a [(PathBuf, PathBuf)],
     entries: &'a [TagEntry],

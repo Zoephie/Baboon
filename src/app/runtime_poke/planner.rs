@@ -432,6 +432,7 @@ pub(super) fn append_patch(
 
 /// A string id a poke changes: the field's live address and path, and its
 /// shipped and edited text.
+#[derive(Clone, Copy)]
 pub(super) struct StringIdChange<'a> {
     pub(super) address: u64,
     pub(super) before: &'a str,
@@ -1106,6 +1107,7 @@ pub(super) fn root_data_address(
 
 /// The edit a poke plan is compiled for: the tag as shipped and as edited,
 /// and the path and group it is loaded under in the game.
+#[derive(Clone, Copy)]
 pub(super) struct PokeEdit<'a> {
     pub(super) baseline: &'a TagFile,
     pub(super) edited: &'a TagFile,

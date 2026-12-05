@@ -415,7 +415,7 @@ pub(super) fn local_status(repo: &Repo, groups: &GroupHierarchy) -> Result<Vec<G
         let Some(moved) = files.iter_mut().find(|file| file.path == to && (file.status == "?" || file.status.starts_with('A'))) else {
             continue;
         };
-        moved.status = "R".to_owned();
+        "R".clone_into(&mut moved.status);
         moved.from = Some(from.clone());
         files.retain(|file| !(file.path == from && file.status.starts_with('D')));
     }

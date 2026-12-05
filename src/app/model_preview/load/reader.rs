@@ -69,9 +69,7 @@ impl TagReader {
     /// folder's parent, as a kit is laid out by default. `None` for a source
     /// that isn't a loose folder.
     pub(in crate::app::model_preview) fn kit_root(&self) -> Option<std::path::PathBuf> {
-        let Some(root) = self.source.loose_root() else {
-            return None;
-        };
+        let root = self.source.loose_root()?;
         self.kit_root.clone().or_else(|| root.parent().map(std::path::Path::to_path_buf))
     }
 

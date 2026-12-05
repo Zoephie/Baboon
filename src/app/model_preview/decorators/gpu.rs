@@ -229,12 +229,10 @@ impl DecoratorBuffers {
         }
         if let (Some(detail), Some(stipple), true) =
             (&set.detail, &set.stipple, set.layout.fade && frame.camera.perspective > 0.0)
-        {
-            if let Some(writer) = buffers.stipple.get_or_try(|| unsafe { StippleWriter::new(gl) }) {
+            && let Some(writer) = buffers.stipple.get_or_try(|| unsafe { StippleWriter::new(gl) }) {
                 let (test, _) = lod::stipple(detail.rule, 1.0, false);
                 unsafe { writer.write(gl, stipple, test.mask, frame.time) };
             }
-        }
         Some(buffers)
     }
 

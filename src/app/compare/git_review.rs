@@ -136,12 +136,12 @@ fn retain_source_tags(files: &mut Vec<GitReviewFile>, tags_prefix: &str, groups:
                 true
             }
             (false, true) => {
-                file.status = "A".to_owned();
+                "A".clone_into(&mut file.status);
                 true
             }
             (true, false) => {
                 file.group_tag = tag_group_for_path(&from, groups).unwrap_or(file.group_tag);
-                file.status = "D".to_owned();
+                "D".clone_into(&mut file.status);
                 file.path = from;
                 true
             }
@@ -665,9 +665,7 @@ impl Baboon {
         let mut key = file_entry_key(&absolute);
         if self.model.kits[kit].entry_for_key(&key).is_none() {
             let new_entry = self.model.kits[kit].source.as_ref().and_then(|source| {
-                let Some(root) = source.source.loose_root() else {
-                    return None;
-                };
+                let root = source.source.loose_root()?;
                 loose_file_entry(root, &absolute, &source.names)
                     .ok()
                     .flatten()

@@ -73,10 +73,10 @@ impl H3Bloom {
     /// `gaussian_blur_fixed`, `pair[1]` being its scratch.
     unsafe fn blur(&self, gl: &glow::Context, pair: [&ColorTarget; 2], scale: f32) {
         unsafe {
-            self.step(gl, &pair[1], 2, (pair[0].texture, pair[0].size), None, 1.0);
+            self.step(gl, pair[1], 2, (pair[0].texture, pair[0].size), None, 1.0);
             self.step(
                 gl,
-                &pair[0],
+                pair[0],
                 3,
                 (pair[1].texture, pair[1].size),
                 None,

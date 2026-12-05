@@ -961,6 +961,7 @@ pub(in crate::app) fn run_folder_conversion_job(
 /// What the walk for tags outside a converted folder reads: the source's
 /// tags by key, the ones already being converted, where converted tags land,
 /// the source game's groups and the definitions to read them with.
+#[derive(Clone, Copy)]
 struct OutsideWalk<'a> {
     by_key: &'a HashMap<String, TagEntry>,
     converted: &'a HashSet<String>,

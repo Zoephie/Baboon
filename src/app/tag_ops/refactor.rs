@@ -607,6 +607,7 @@ pub(in crate::app) struct RefactorSnapshot<'a> {
 }
 
 /// Which folder a folder refactor moves or copies, and where to.
+#[derive(Clone, Copy)]
 pub(in crate::app) struct FolderMove<'a> {
     /// The folder, relative to the tags folder.
     pub(in crate::app) rel_path: &'a Path,
