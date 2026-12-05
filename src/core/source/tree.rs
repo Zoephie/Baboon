@@ -824,16 +824,7 @@ fn scan_folder_direct_entries(
             Err(error) if skippable_file_error(&error) => continue,
             Err(error) => return Err(error),
         };
-        let rel = path.strip_prefix(root).unwrap_or(path.as_path());
-        let group_name = names.name_for(group_tag).map(str::to_owned);
-        let display_path = display_path_with_friendly_extension(rel, group_tag, names);
-        entries.push(TagEntry {
-            key: file_entry_key(&path),
-            display_path,
-            group_tag,
-            group_name,
-            location: TagEntryLocation::LooseFile(path),
-        });
+        entries.push(walked_entry(root, path, group_tag, names));
     }
     Ok(entries)
 }
