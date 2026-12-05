@@ -366,13 +366,19 @@ fn function_target(
             parameter_type_index: parameter_type_index(parameter.parsed.kind),
             output_type_index: function_type_index(kind),
             // The bake takes a colour's alpha from `color` alone (a colour
-            // function fills red, green and blue): a new override keeps the
-            // shader's rather than baking alpha 0.
-            seed: if parameter.parsed.kind == MaterialParameterType::Color {
-                let [alpha, red, green, blue] = parameter.parsed.color.map(exact_shader_float);
-                vec![ShaderParamInitialField { field: "color".to_owned(), input: format!("{alpha}, {red}, {green}, {blue}") }]
-            } else {
-                Vec::new()
+            // function fills red, green and blue), and a real's later
+            // registers from `vector` (a value function fills only the
+            // first): a new override keeps the shader's rather than baking 0.
+            seed: match parameter.parsed.kind {
+                MaterialParameterType::Color => {
+                    let [alpha, red, green, blue] = parameter.parsed.color.map(exact_shader_float);
+                    vec![ShaderParamInitialField { field: "color".to_owned(), input: format!("{alpha}, {red}, {green}, {blue}") }]
+                }
+                MaterialParameterType::Real => vec![ShaderParamInitialField {
+                    field: "vector".to_owned(),
+                    input: parameter.parsed.vector.map(exact_shader_float).join(", "),
+                }],
+                _ => Vec::new(),
             },
         },
     }
@@ -1024,6 +1030,20 @@ mod tests {
         };
         let seeded: Vec<(&str, &str)> = seed.iter().map(|f| (f.field.as_str(), f.input.as_str())).collect();
         assert_eq!(seeded, vec![("color", "0.75, 1.0, 0.5, 0.25")]);
+    }
+
+    /// A real override created with a value function (f()+) keeps the
+    /// shader's `vector` too: the function fills only the first register
+    /// (WP06-a-S9-01).
+    #[test]
+    fn a_new_real_function_override_keeps_the_shaders_later_registers() {
+        let mut tint = bitmap_parameter(0, 0.5, [0.25, 0.75, 1.0]);
+        tint.parsed.kind = MaterialParameterType::Real;
+        let ShaderFunctionCreateTarget::NewParameter { seed, .. } = function_target(&tint, None, MaterialFunctionType::Value) else {
+            panic!("no override yet: a new parameter");
+        };
+        let seeded: Vec<(&str, &str)> = seed.iter().map(|f| (f.field.as_str(), f.input.as_str())).collect();
+        assert_eq!(seeded, vec![("vector", "0.25, 0.75, 1.0")]);
     }
 
     /// A real override created from the grid keeps the shader's `vector`,
