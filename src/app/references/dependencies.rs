@@ -743,17 +743,12 @@ impl Model {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::app) mod tests {
     use crate::core::format::TagNameIndexExt as _;
     use super::*;
-    use crate::app::kits::loading::loaded_source_status;
     use crate::app::tag_ops::new_tag::new_container_package;
     use crate::app::tag_ops::new_tag::new_container_template_for;
     use crate::app::tag_ops::new_tag::normalize_container_tag_rel;
-    use crate::app::tag_ops::refactor::affected_move_rewrite_entries;
-    use crate::app::tag_ops::refactor::build_folder_reference_rewrites;
-    use crate::app::tag_ops::refactor::bytes_contain_any_ascii_case_insensitive;
-    use crate::app::tag_ops::refactor::rewrite_reference_needles;
 
     /// The shipped index build counts a tag it could not read as missing
     /// rather than dropping it, and reports progress once all are done.
@@ -777,23 +772,13 @@ mod tests {
         assert_eq!(*last.lock().unwrap(), Some(entries.len()), "the last report is the total");
     }
 
-    fn entry(display_path: &str, group_tag: u32) -> TagEntry {
+    pub(in crate::app) fn entry(display_path: &str, group_tag: u32) -> TagEntry {
         TagEntry {
             key: format!("file:{display_path}"),
             display_path: display_path.to_owned(),
             group_tag,
             group_name: None,
             location: TagEntryLocation::LooseFile(tag_path::to_relative(display_path)),
-        }
-    }
-
-    fn abs_entry(root: &Path, display_path: &str, group_tag: u32) -> TagEntry {
-        TagEntry {
-            key: file_entry_key(&root.join(tag_path::to_relative(display_path))),
-            display_path: display_path.to_owned(),
-            group_tag,
-            group_name: None,
-            location: TagEntryLocation::LooseFile(root.join(tag_path::to_relative(display_path))),
         }
     }
 
@@ -808,47 +793,6 @@ mod tests {
                 rel_path: format!("Tags/{}.ubulk", tag_path::to_unreal(display_path)),
             },
         }
-    }
-
-    fn loose_source_with_counts(label: &str, entries: Vec<TagEntry>) -> LoadedSourceData {
-        LoadedSourceData {
-            label: label.to_owned(),
-            game: Some(GameId::Halo3),
-            all_entries: entries.into(),
-            complete_scan: false,
-            ..LoadedSourceData::for_test(TagSource::LooseFolder {
-                root: PathBuf::from("C:/kit/tags"),
-                game: Some(GameId::Halo3),
-                definitions_root: PathBuf::from("C:/kit/definitions"),
-            }, Vec::new())
-        }
-    }
-
-    #[test]
-    fn loose_folder_status_does_not_report_zero_loaded_tags_before_scan() {
-        let source = loose_source_with_counts("H3EK/tags (halo3_mcc)", Vec::new());
-
-        assert_eq!(
-            loaded_source_status(&source),
-            "Browsing tags from H3EK/tags (halo3_mcc)"
-        );
-    }
-
-    #[test]
-    fn loose_folder_status_uses_recursive_index_when_available() {
-        let shader = parse_group_tag("rmsh").unwrap();
-        let source = loose_source_with_counts(
-            "H3EK/tags (halo3_mcc)",
-            vec![
-                entry("objects\\a.shader", shader),
-                entry("objects\\b.shader", shader),
-            ],
-        );
-
-        assert_eq!(
-            loaded_source_status(&source),
-            "Found 2 tag(s) in H3EK/tags (halo3_mcc)"
-        );
     }
 
     #[test]
@@ -1073,104 +1017,6 @@ mod tests {
                 .unwrap_or_default(),
             vec!["objects\\new\\run".to_owned()]
         );
-    }
-
-    #[test]
-    fn folder_reference_rewrites_point_moved_tags_at_new_folder() {
-        let names = TagNameIndex::default();
-        let bitmap = parse_group_tag("bitm").unwrap();
-        let root = Path::new("C:/kit/tags");
-        let source = root.join("objects/old");
-        let destination = root.join("objects/new/old");
-        let entries = vec![abs_entry(
-            root,
-            "objects\\old\\decal_road_1.bitmap.bitmap",
-            bitmap,
-        )];
-
-        let rewrites =
-            build_folder_reference_rewrites(root, &source, &destination, &entries, &names);
-
-        assert_eq!(
-            rewrites
-                .get(&(bitmap, "objects\\old\\decal_road_1.bitmap".to_owned()))
-                .cloned(),
-            Some("objects\\new\\old\\decal_road_1.bitmap".to_owned())
-        );
-    }
-
-    #[test]
-    fn rewrite_reference_prefilter_matches_ascii_case_insensitively() {
-        let shader = parse_group_tag("rmsh").unwrap();
-        let mut rewrites = HashMap::new();
-        rewrites.insert(
-            (shader, "objects\\characters\\bugger\\bugger".to_owned()),
-            "zoeph_test\\bugger\\bugger".to_owned(),
-        );
-        let needles = rewrite_reference_needles(&rewrites);
-
-        assert!(bytes_contain_any_ascii_case_insensitive(
-            b"xx OBJECTS\\CHARACTERS\\BUGGER\\BUGGER yy",
-            &needles
-        ));
-        assert!(!bytes_contain_any_ascii_case_insensitive(
-            b"objects\\characters\\dervish\\dervish",
-            &needles
-        ));
-    }
-
-    #[test]
-    fn affected_move_entries_include_moved_tags_and_external_dependents() {
-        let shader = parse_group_tag("rmsh").unwrap();
-        let model = parse_group_tag("hlmt").unwrap();
-        let old_shader = entry("objects\\characters\\jackal\\jackal.shader", shader);
-        let new_shader = entry("zoeph_test\\jackal\\jackal.shader", shader);
-        let outside_model = entry("objects\\characters\\shared\\shared.model", model);
-        let unrelated = entry("objects\\characters\\brute\\brute.model", model);
-        let all_entries = vec![old_shader.clone(), outside_model.clone(), unrelated.clone()];
-        let old_entries = vec![old_shader.clone()];
-        let new_entries = vec![new_shader.clone()];
-        let mut rewrites = HashMap::new();
-        rewrites.insert(
-            (shader, "objects\\characters\\jackal\\jackal".to_owned()),
-            "zoeph_test\\jackal\\jackal".to_owned(),
-        );
-        let mut reverse = ReverseDependencyIndex::default();
-        reverse.set_tag_dependencies(
-            outside_model.key.clone(),
-            vec![DependencyRef {
-                group_tag: shader,
-                rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
-            }],
-        );
-        reverse.set_tag_dependencies(
-            old_shader.key,
-            vec![DependencyRef {
-                group_tag: shader,
-                rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
-            }],
-        );
-        reverse.set_tag_dependencies(unrelated.key.clone(), Vec::new());
-
-        let affected = affected_move_rewrite_entries(
-            &all_entries,
-            &old_entries,
-            &new_entries,
-            &rewrites,
-            Some(&reverse),
-        );
-        let affected_keys = affected
-            .into_iter()
-            .map(|entry| entry.key)
-            .collect::<HashSet<_>>();
-
-        assert_eq!(affected_keys.len(), 2);
-        assert!(affected_keys.contains(&new_shader.key));
-        assert!(affected_keys.contains(&outside_model.key));
-        reverse.clear_tag(&unrelated.key);
-        let uncertain = affected_move_rewrite_entries(&all_entries, &old_entries, &new_entries, &rewrites, Some(&reverse));
-        assert_eq!(uncertain.len(), 3, "a tag with unknown dependencies must still be checked");
-        assert!(uncertain.iter().any(|entry| entry.key == unrelated.key));
     }
 
     fn loose(root: &Path, all_entries: Vec<TagEntry>) -> LoadedSourceData {

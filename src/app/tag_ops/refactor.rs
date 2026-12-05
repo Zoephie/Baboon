@@ -2046,6 +2046,7 @@ mod tests {
     use crate::app::loose_fixture::*;
     use super::*;
     use crate::app::browser::{BrowserAction, BrowserSearchScope, folder_pane_key};
+    use crate::app::references::dependencies::tests::entry;
 
     /// A quick copy that fails part way takes back what it made: the first
     /// item's copy and the folder made for it go, and the error says nothing
@@ -3704,5 +3705,113 @@ mod tests {
             Path::new("objects/brute_other")
         );
         assert_eq!(app.model.kits[1].keywords.keywords(&old_key), &["other kit"]);
+    }
+
+    fn abs_entry(root: &Path, display_path: &str, group_tag: u32) -> TagEntry {
+        TagEntry {
+            key: file_entry_key(&root.join(tag_path::to_relative(display_path))),
+            display_path: display_path.to_owned(),
+            group_tag,
+            group_name: None,
+            location: TagEntryLocation::LooseFile(root.join(tag_path::to_relative(display_path))),
+        }
+    }
+
+    #[test]
+    fn folder_reference_rewrites_point_moved_tags_at_new_folder() {
+        let names = TagNameIndex::default();
+        let bitmap = parse_group_tag("bitm").unwrap();
+        let root = Path::new("C:/kit/tags");
+        let source = root.join("objects/old");
+        let destination = root.join("objects/new/old");
+        let entries = vec![abs_entry(
+            root,
+            "objects\\old\\decal_road_1.bitmap.bitmap",
+            bitmap,
+        )];
+
+        let rewrites =
+            build_folder_reference_rewrites(root, &source, &destination, &entries, &names);
+
+        assert_eq!(
+            rewrites
+                .get(&(bitmap, "objects\\old\\decal_road_1.bitmap".to_owned()))
+                .cloned(),
+            Some("objects\\new\\old\\decal_road_1.bitmap".to_owned())
+        );
+    }
+
+    #[test]
+    fn rewrite_reference_prefilter_matches_ascii_case_insensitively() {
+        let shader = parse_group_tag("rmsh").unwrap();
+        let mut rewrites = HashMap::new();
+        rewrites.insert(
+            (shader, "objects\\characters\\bugger\\bugger".to_owned()),
+            "zoeph_test\\bugger\\bugger".to_owned(),
+        );
+        let needles = rewrite_reference_needles(&rewrites);
+
+        assert!(bytes_contain_any_ascii_case_insensitive(
+            b"xx OBJECTS\\CHARACTERS\\BUGGER\\BUGGER yy",
+            &needles
+        ));
+        assert!(!bytes_contain_any_ascii_case_insensitive(
+            b"objects\\characters\\dervish\\dervish",
+            &needles
+        ));
+    }
+
+    #[test]
+    fn affected_move_entries_include_moved_tags_and_external_dependents() {
+        let shader = parse_group_tag("rmsh").unwrap();
+        let model = parse_group_tag("hlmt").unwrap();
+        let old_shader = entry("objects\\characters\\jackal\\jackal.shader", shader);
+        let new_shader = entry("zoeph_test\\jackal\\jackal.shader", shader);
+        let outside_model = entry("objects\\characters\\shared\\shared.model", model);
+        let unrelated = entry("objects\\characters\\brute\\brute.model", model);
+        let all_entries = vec![old_shader.clone(), outside_model.clone(), unrelated.clone()];
+        let old_entries = vec![old_shader.clone()];
+        let new_entries = vec![new_shader.clone()];
+        let mut rewrites = HashMap::new();
+        rewrites.insert(
+            (shader, "objects\\characters\\jackal\\jackal".to_owned()),
+            "zoeph_test\\jackal\\jackal".to_owned(),
+        );
+        let mut reverse = ReverseDependencyIndex::default();
+        reverse.set_tag_dependencies(
+            outside_model.key.clone(),
+            vec![DependencyRef {
+                group_tag: shader,
+                rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
+            }],
+        );
+        reverse.set_tag_dependencies(
+            old_shader.key,
+            vec![DependencyRef {
+                group_tag: shader,
+                rel_path: "objects\\characters\\jackal\\jackal".to_owned(),
+            }],
+        );
+        reverse.set_tag_dependencies(unrelated.key.clone(), Vec::new());
+
+        let affected = affected_move_rewrite_entries(
+            &all_entries,
+            &old_entries,
+            &new_entries,
+            &rewrites,
+            Some(&reverse),
+        );
+        let affected_keys = affected
+            .into_iter()
+            .map(|entry| entry.key)
+            .collect::<HashSet<_>>();
+
+        assert_eq!(affected_keys.len(), 2);
+        assert!(affected_keys.contains(&new_shader.key));
+        assert!(affected_keys.contains(&outside_model.key));
+        reverse.clear_tag(&unrelated.key);
+        let uncertain = affected_move_rewrite_entries(&all_entries, &old_entries, &new_entries, &rewrites, Some(&reverse));
+        assert_eq!(uncertain.len(), 3, "a tag with unknown dependencies must still be checked");
+        assert!(uncertain.iter().any(|entry| entry.key == unrelated.key));
     }
 }
