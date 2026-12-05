@@ -598,18 +598,6 @@ impl Baboon {
     }
 }
 
-fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
-    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
-    let rgba = image.to_rgba8();
-    let size = [rgba.width() as usize, rgba.height() as usize];
-    let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-    Some(ctx.load_texture(
-        name,
-        color,
-        egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
-    ))
-}
-
 /// One box per built-in kit, holding the kit Baboon has configured for it.
 fn editing_kit_path_inputs(prefs: &GuiPrefs) -> HashMap<String, String> {
     let mut inputs: HashMap<String, String> = EDITING_KIT_SHORTCUTS
