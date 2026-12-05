@@ -332,8 +332,8 @@ fn handle_camera_input(
         state.focus[2] += moved[2];
     };
     state.pose.follow(data.geometry_id);
-    let wheel = viewport_wheel_zoom(ui, &response);
-    let posing = state.pose.on && pose_drag(ui, &response, data, state, rect, wheel);
+    let wheel = viewport_wheel_zoom(ui, response);
+    let posing = state.pose.on && pose_drag(ui, response, data, state, rect, wheel);
     if response.dragged_by(egui::PointerButton::Middle) {
         pan_world(state, response.drag_delta());
     } else if response.dragged_by(egui::PointerButton::Primary) && !posing {

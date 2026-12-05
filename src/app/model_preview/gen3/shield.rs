@@ -459,7 +459,7 @@ impl Gen3State {
         gl: &glow::Context,
         frame: &ModelGpuFrame,
         slot: usize,
-        shield: ShieldDraw<'_>,
+        shield: &ShieldDraw<'_>,
     ) {
         let ShieldDraw { parts, pass, values } = shield;
         let camera = &frame.camera;
@@ -497,10 +497,11 @@ impl Gen3State {
             gl.color_mask(true, true, true, true);
             self.pass_values.set(
                 values
-                    .into_iter()
+                    .iter()
+                    .copied()
                     .chain([(DEPTH_DECODE, decode), (WORLD_SCALE, [camera.scale; 4])]),
             );
-            for (batch, material) in parts {
+            for (batch, material) in parts.iter() {
                 self.draw_pass(core, crate::app::model_preview::gen3::pipeline::FrameSlot { gl, frame, slot }, batch, material, pass, None);
             }
             self.pass_values.clear();

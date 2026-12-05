@@ -140,5 +140,5 @@ pub(in crate::app::model_preview) unsafe fn draw_reach_shield(
         pass: shield.pass(),
         values,
     };
-    unsafe { pipeline.draw_shield_parts(core, gl, frame, slot, draw) }
+    unsafe { pipeline.draw_shield_parts(core, gl, frame, slot, &draw) }
 }

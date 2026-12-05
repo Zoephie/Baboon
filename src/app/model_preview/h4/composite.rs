@@ -59,7 +59,7 @@ impl H4Game {
             pass: &shield.pass,
             values,
         };
-        unsafe { state.draw_shield_parts(core, gl, frame, slot, draw) }
+        unsafe { state.draw_shield_parts(core, gl, frame, slot, &draw) }
     }
 
     /// Halo 4's colour grading lookup, uploaded once per preview, and how a

@@ -24,6 +24,7 @@ pub(in crate::app) use block_index_row::*;
 
 /// The block or array a copy reads from: its path, its field name for the
 /// clipboard's label, and its element size (`None` for an inline array).
+#[derive(Clone, Copy)]
 pub(super) struct CopyTarget<'a> {
     pub(super) path: &'a str,
     pub(super) name: &'a str,
@@ -31,6 +32,7 @@ pub(super) struct CopyTarget<'a> {
 }
 
 /// What the header's copy menu asked for: the selected entry, or every one.
+#[derive(Clone, Copy)]
 pub(super) struct CopyAsked {
     pub(super) entry: bool,
     pub(super) whole: bool,

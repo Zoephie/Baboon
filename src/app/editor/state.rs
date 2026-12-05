@@ -1417,11 +1417,9 @@ impl FieldEditContext<'_> {
         }
         if let Some(nav) = self.field_nav
             && nav.tag_key == self.tag_key
-        {
-            if field_paths.iter().any(|path| path_is_ancestor(path, &nav.field_path)) {
+            && field_paths.iter().any(|path| path_is_ancestor(path, &nav.field_path)) {
                 return Some(true);
             }
-        }
         match self.field_filter? {
             FieldFilterAction::RestoreDefaults => Some(default_open),
             FieldFilterAction::Apply(_) => Some(true),

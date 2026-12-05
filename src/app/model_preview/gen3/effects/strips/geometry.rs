@@ -110,7 +110,7 @@ fn strip_vertices(
     };
     let mut vertices = Vec::with_capacity(profiles.len() * shape.strips() * 6);
     for strip in 0..shape.strips() {
-        for first in 0..profiles.len().saturating_sub(1) {
+        for (first, profile) in profiles.iter().enumerate().take(profiles.len().saturating_sub(1)) {
             let second = first + 1;
             // The n-gon's sides wind so the inward ones cull.
             if let (StripShape::Ngon(_), false) = (shape, look.double_sided) {
@@ -119,7 +119,7 @@ fn strip_vertices(
                     let other = vertex(first, strip, 1).place;
                     std::array::from_fn(|axis| (side[axis] + other[axis]) * 0.5)
                 };
-                if dot(minus(middle, profiles[first].place), minus(view.eye, middle)) < 0.0 {
+                if dot(minus(middle, profile.place), minus(view.eye, middle)) < 0.0 {
                     continue;
                 }
             }
