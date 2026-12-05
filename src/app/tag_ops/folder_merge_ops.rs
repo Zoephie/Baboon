@@ -321,6 +321,112 @@ fn inside_root<'a>(root: &Path, path: &'a Path) -> &'a Path {
     path.strip_prefix(root).unwrap_or(path)
 }
 
+/// Refuse a move while a tag Baboon can't read could name one of the tags
+/// moving.
+///
+/// A tag Baboon can't read (a damaged file, or a layout it doesn't know yet)
+/// matters only if it could name a tag that moves: it would be left pointing at
+/// the old place. Its raw bytes are searched for those paths. One that names
+/// them, or can't even be opened, stops the move; the rest are skipped, so one
+/// bad tag elsewhere in the kit doesn't block every move. A copy changes no
+/// outside reference, so only a move calls this. `first_pass` says the skipped
+/// tags are reported once, not again on every rebuilt review.
+fn refuse_unread_referrers(
+    all_before: &[TagEntry],
+    index: &ReverseDependencyIndex,
+    roots: &[(PathBuf, PathBuf)],
+    names: &TagNameIndex,
+    first_pass: bool,
+    tx: &Sender<WorkerMessage>,
+) -> Result<(), String> {
+    let unread: Vec<_> = all_before
+        .iter()
+        .filter(|entry| !index.contains_tag(&entry.key))
+        .collect();
+    if unread.is_empty() {
+        return Ok(());
+    }
+    let needles = ReferenceNeedles::new(&moving_reference_needles(all_before, roots, names));
+    if let Some(entry) = unread.iter().find(|entry| {
+        matches!(&entry.location, TagEntryLocation::LooseFile(path)
+            if fs::read(path).map_or(true, |bytes| needles.found_in(&bytes)))
+    }) {
+        return Err(format!(
+            "Baboon can't read {}, and it may refer to the tags being moved, so no files changed. Fix or remove that tag, then try again.",
+            entry.display_path
+        ));
+    }
+    if first_pass {
+        let _ = tx.send(WorkerMessage::TerminalLine(format!(
+            "Skipped {} tag(s) Baboon can't read, such as {}; none of them name the tags being moved.",
+            unread.len(),
+            unread[0].display_path
+        )));
+    }
+    Ok(())
+}
+
+/// Every tag that refers to a tag under one of the moving `roots`, as keys.
+fn moving_referrers(
+    all_before: &[TagEntry],
+    index: &ReverseDependencyIndex,
+    roots: &[(PathBuf, PathBuf)],
+    names: &TagNameIndex,
+) -> HashSet<String> {
+    let mut referrers = HashSet::new();
+    for entry in all_before {
+        if matches!(&entry.location, TagEntryLocation::LooseFile(path) if roots.iter().any(|(source,_)| path.starts_with(source)))
+            && let Some(path) = dependency_entry_reference_path(entry, names) {
+                referrers
+                    .extend(index.dependents_for(entry.group_tag, &path).iter().cloned());
+            }
+    }
+    referrers
+}
+
+/// A fingerprint of every loose tag in the kit, taken before a review so that
+/// applying it can tell what changed meanwhile: the content of each of the
+/// `referrers`, and only the metadata of the rest. Each entry is
+/// `(path, content hashed, fingerprint)`.
+fn reference_fingerprints(
+    all_before: &[TagEntry],
+    referrers: &HashSet<String>,
+    label: &str,
+    tx: &Sender<WorkerMessage>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Vec<(PathBuf, bool, disk::Fingerprint)>, String> {
+    all_before
+        .iter()
+        .enumerate()
+        .filter_map(|(number, entry)| match &entry.location {
+            TagEntryLocation::LooseFile(path) => Some(if cancelled() {
+                Err("Folder operation cancelled; no files changed".into())
+            } else {
+                if number % 100 == 0 {
+                    send_folder_refactor_progress(
+                        tx,
+                        label,
+                        &format!(
+                            "Checking files before review: {}/{}",
+                            number,
+                            all_before.len()
+                        ),
+                        Some(number as f32 / all_before.len().max(1) as f32),
+                    );
+                }
+                let contents = referrers.contains(&entry.key);
+                let result = if contents {
+                    disk::fingerprint_cancellable(path, cancelled)
+                } else {
+                    disk::metadata_fingerprint(path)
+                };
+                result.map(|info| (path.clone(), contents, info))
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 fn run_batch(
     snapshot: RefactorSnapshot<'_>,
     roots: &[(PathBuf, PathBuf)],
@@ -380,50 +486,18 @@ fn run_batch(
                 tx,
                 &cancelled,
             )?;
-        // A tag Baboon can't read (a damaged file, or a layout it doesn't
-        // know yet) matters only if it could name a tag that moves: it would
-        // be left pointing at the old place. Its raw bytes are searched for
-        // those paths. One that names them, or can't even be opened, stops
-        // the move; the rest are skipped, so one bad tag elsewhere in the kit
-        // doesn't block every move. A copy changes no outside reference.
-        let unread: Vec<_> = all_before
-            .iter()
-            .filter(|entry| !index.contains_tag(&entry.key))
-            .collect();
-        if moving && !unread.is_empty() {
-            let needles =
-                ReferenceNeedles::new(&moving_reference_needles(&all_before, roots, names));
-            if let Some(entry) = unread.iter().find(|entry| {
-                matches!(&entry.location, TagEntryLocation::LooseFile(path)
-                    if fs::read(path).map_or(true, |bytes| needles.found_in(&bytes)))
-            }) {
-                return Err(format!(
-                    "Baboon can't read {}, and it may refer to the tags being moved, so no files changed. Fix or remove that tag, then try again.",
-                    entry.display_path
-                ));
-            }
-            if rebuilds == 0 {
-                let _ = tx.send(WorkerMessage::TerminalLine(format!(
-                    "Skipped {} tag(s) Baboon can't read, such as {}; none of them name the tags being moved.",
-                    unread.len(),
-                    unread[0].display_path
-                )));
-            }
+        if moving {
+            refuse_unread_referrers(&all_before, &index, roots, names, rebuilds == 0, tx)?;
         }
         // Inventory already hashes the reviewed source/destination trees. Only
         // their possible referrers need content hashes, not every tag payload
         // in the kit (which can total many GB). Metadata still catches edits
         // elsewhere that could introduce a new reference while review is open.
-        let mut referrers = HashSet::new();
-        if moving {
-            for entry in &all_before {
-                if matches!(&entry.location, TagEntryLocation::LooseFile(path) if roots.iter().any(|(source,_)| path.starts_with(source)))
-                    && let Some(path) = dependency_entry_reference_path(entry, names) {
-                        referrers
-                            .extend(index.dependents_for(entry.group_tag, &path).iter().cloned());
-                    }
-            }
-        }
+        let referrers = if moving {
+            moving_referrers(&all_before, &index, roots, names)
+        } else {
+            HashSet::new()
+        };
         // A rename has no review, so there is nothing to watch for changes
         // across: the only window is the time these checks themselves take.
         // `vacant_targets` and `unchanged` below still guard the items and
@@ -432,37 +506,11 @@ fn run_batch(
         if !renaming {
             send_folder_refactor_progress(tx, label, "Checking files before review", None);
         }
-        let reference_files = all_before
-            .iter()
-            .filter(|_| !renaming)
-            .enumerate()
-            .filter_map(|(number, entry)| match &entry.location {
-                TagEntryLocation::LooseFile(path) => Some(if cancelled() {
-                    Err("Folder operation cancelled; no files changed".into())
-                } else {
-                    if number % 100 == 0 {
-                        send_folder_refactor_progress(
-                            tx,
-                            label,
-                            &format!(
-                                "Checking files before review: {}/{}",
-                                number,
-                                all_before.len()
-                            ),
-                            Some(number as f32 / all_before.len().max(1) as f32),
-                        );
-                    }
-                    let contents = referrers.contains(&entry.key);
-                    let result = if contents {
-                        disk::fingerprint_cancellable(path, &cancelled)
-                    } else {
-                        disk::metadata_fingerprint(path)
-                    };
-                    result.map(|info| (path.clone(), contents, info))
-                }),
-                _ => None,
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let reference_files = if renaming {
+            Vec::new()
+        } else {
+            reference_fingerprints(&all_before, &referrers, label, tx, &cancelled)?
+        };
         // Counting conflicts plans the whole inventory, so it is done once a
         // pass, and only when a review below shows or tests the count.
         let conflicts = if mode == BatchMode::ItemsReview || !renaming {
