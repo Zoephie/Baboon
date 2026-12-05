@@ -82,6 +82,7 @@ fn legacy_genesis_path(filename: &str) -> PathBuf {
 /// `root` is recorded so a stale index from a different folder for the same
 /// game is rejected on load.
 pub fn save_entry_index(game: &str, root: &Path, entries: &[TagEntry]) -> Result<()> {
+    flush_index_row_writes();
     save_entry_index_to_db(game, root, entries, |_| RowFingerprint::Current)
 }
 
@@ -346,6 +347,99 @@ pub fn delete_entry_index_row(game: &str, root: &Path, key: &str) -> Result<bool
     Ok(true)
 }
 
+/// A single-row index write made for the UI thread, run on
+/// [`IndexRowWriter`]'s thread instead: each opens the index database, which
+/// is a file open and pragmas on the thread that draws.
+pub(crate) enum IndexRowWrite {
+    /// [`upsert_entry_index_row`].
+    Upsert { game: String, root: PathBuf, entry: TagEntry },
+    /// [`delete_entry_index_row`].
+    Delete { game: String, root: PathBuf, key: String },
+}
+
+impl IndexRowWrite {
+    fn run(self) -> Result<bool> {
+        match self {
+            IndexRowWrite::Upsert { game, root, entry } => upsert_entry_index_row(&game, &root, &entry),
+            IndexRowWrite::Delete { game, root, key } => delete_entry_index_row(&game, &root, &key),
+        }
+    }
+}
+
+enum IndexRowMessage {
+    Write(IndexRowWrite),
+    /// Answered once every write sent before it has run.
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+/// One thread that runs [`IndexRowWrite`]s in the order they were sent.
+///
+/// Every reader of the index that a queued write could race waits for the
+/// queue first ([`flush_index_row_writes`]): a refresh, a load, a full save.
+/// Without that a refresh could read the index before a delete landed and
+/// write the deleted tag's row back, or a full save could be overwritten by
+/// an older upsert. A refresh that started earlier still runs: what it reads
+/// is the file system, and the next one sees what the queue wrote.
+struct IndexRowWriter {
+    sender: std::sync::Mutex<std::sync::mpsc::Sender<IndexRowMessage>>,
+}
+
+static INDEX_ROW_WRITER: std::sync::OnceLock<IndexRowWriter> = std::sync::OnceLock::new();
+
+fn index_row_writer() -> &'static IndexRowWriter {
+    INDEX_ROW_WRITER.get_or_init(|| {
+        let (sender, receiver) = std::sync::mpsc::channel::<IndexRowMessage>();
+        // A thread that cannot start leaves `receiver` dropped, and every
+        // send fails, which `queue_index_row_write` answers by writing inline.
+        let _ = std::thread::Builder::new()
+            .name("index row writer".to_owned())
+            .spawn(move || {
+                for message in receiver {
+                    match message {
+                        // The row is a cache: a failed write leaves it stale
+                        // until the next refresh rewrites it from the files,
+                        // as it did when this ran on the UI thread.
+                        IndexRowMessage::Write(write) => _ = write.run(),
+                        IndexRowMessage::Flush(done) => _ = done.send(()),
+                    }
+                }
+            });
+        IndexRowWriter { sender: std::sync::Mutex::new(sender) }
+    })
+}
+
+/// Run `write` on the index row writer's thread, after every write queued
+/// before it.
+pub(crate) fn queue_index_row_write(write: IndexRowWrite) {
+    let sender = index_row_writer().sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Err(std::sync::mpsc::SendError(IndexRowMessage::Write(write))) = sender.send(IndexRowMessage::Write(write)) {
+        drop(sender);
+        let _ = write.run();
+    }
+}
+
+/// [`queue_index_row_write`] in the app; inline under test, where a test
+/// that changes a source reads its index row straight after.
+/// `queued_index_row_writes_land_in_order_before_a_flush_returns` covers the
+/// queue itself.
+pub(crate) fn write_index_row_soon(write: IndexRowWrite) {
+    #[cfg(not(test))]
+    queue_index_row_write(write);
+    #[cfg(test)]
+    let _ = write.run();
+}
+
+/// Wait until every queued [`IndexRowWrite`] has run. Cheap when nothing was
+/// queued, and never started a writer thread that was not running.
+pub(crate) fn flush_index_row_writes() {
+    let Some(writer) = INDEX_ROW_WRITER.get() else { return };
+    let (done, wait) = std::sync::mpsc::channel();
+    let sent = writer.sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send(IndexRowMessage::Flush(done));
+    if sent.is_ok() {
+        let _ = wait.recv();
+    }
+}
+
 /// Drop every index row a test wrote under `game`.
 #[cfg(test)]
 pub(crate) fn remove_test_index_rows(game: &str) {
@@ -498,6 +592,7 @@ fn execute_entry_row(
 /// it can't be parsed, or it was saved for a different `root` folder (the keys
 /// are absolute paths, so the index is only valid for its original root).
 pub fn load_entry_index(game: &str, root: &Path) -> Option<Vec<TagEntry>> {
+    flush_index_row_writes();
     if let Some((entries, _)) = load_entry_index_from_db(game, root) {
         return (!entries.is_empty()).then_some(entries);
     }
@@ -528,6 +623,7 @@ pub fn refresh_entry_index_with_progress(
     progress: &(impl Fn(EntryIndexScanProgress) -> Result<()> + Sync),
 ) -> Result<EntryIndexRefresh> {
     progress(EntryIndexScanProgress::default())?;
+    flush_index_row_writes();
     let (cached_entries, cached_fingerprints) = load_entry_index_from_db(game, root)
         .or_else(|| {
             let value = load_legacy_entry_index_value(game, root)?;
@@ -1133,6 +1229,7 @@ pub fn save_reverse_dependency_index(
 
 /// Loads a dependency index only when its canonical source root still matches.
 pub fn load_reverse_dependency_index(game: &str, root: &Path) -> Option<ReverseDependencyIndex> {
+    flush_index_row_writes();
     if let Some(index) = load_reverse_dependency_index_from_db(game, root) {
         return Some(index);
     }
@@ -2296,5 +2393,45 @@ mod tests {
             fingerprints.get(&normalize_rel_path(Path::new("objects/crate.render_model"))),
             Some(&before)
         );
+    }
+
+    /// Queued row writes run in the order they were sent, and a reader of
+    /// the index waits for them: a delete then an upsert of the same tag
+    /// leaves its row, the reverse removes it.
+    #[test]
+    fn queued_index_row_writes_land_in_order_before_a_flush_returns() {
+        let names = halo3_names();
+        let root = scratch("queued-row-writes");
+        let entry = |rel: &str| {
+            let path = root.join(rel);
+            write_render_model(&path);
+            loose_file_entry(&root, &path, &names).unwrap().expect("a tag")
+        };
+        let (first, second) = (entry("objects/first.render_model"), entry("objects/second.render_model"));
+        let game = "test-queued-row-writes";
+        save_entry_index(game, &root, std::slice::from_ref(&first)).unwrap();
+        let upsert = |entry: &TagEntry| IndexRowWrite::Upsert { game: game.to_owned(), root: root.clone(), entry: entry.clone() };
+        let delete = |entry: &TagEntry| IndexRowWrite::Delete { game: game.to_owned(), root: root.clone(), key: entry.key.clone() };
+        let keys = || {
+            let mut keys: Vec<_> = load_entry_index(game, &root).unwrap_or_default().into_iter().map(|entry| entry.key).collect();
+            keys.sort();
+            keys
+        };
+
+        queue_index_row_write(delete(&first));
+        queue_index_row_write(upsert(&second));
+        queue_index_row_write(upsert(&first));
+        let mut both = vec![first.key.clone(), second.key.clone()];
+        both.sort();
+        let after_upserts = keys();
+
+        queue_index_row_write(upsert(&first));
+        queue_index_row_write(delete(&first));
+        let after_delete = keys();
+
+        remove_test_index_rows(game);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(after_upserts, both, "the upsert after the delete wins");
+        assert_eq!(after_delete, vec![second.key.clone()], "the delete after the upsert wins");
     }
 }
