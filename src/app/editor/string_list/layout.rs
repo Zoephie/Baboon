@@ -433,7 +433,10 @@ mod tests {
         let source=list(&["solo_pickup","A_two","plain","A_one","B_one","B_two"]);
         for sort in [Sort::Index,Sort::StringId] {
             for descending in [false,true] {
-                let shown=layout_with_ungrouped(&source, &[0,1,2,3,4,5], LayoutOptions { grouped: true, sort, descending, expanded: &BTreeSet::from([String::new()]), filtered: false, editable: true }, true);
+                let options = LayoutOptions {
+                    grouped: true, sort, descending, expanded: &BTreeSet::from([String::new()]), filtered: false, editable: true,
+                };
+                let shown=layout_with_ungrouped(&source, &[0,1,2,3,4,5], options, true);
                 let collection=shown.groups.iter().position(Group::is_ungrouped).unwrap();
                 assert_eq!(collection,if descending {0}else{shown.groups.len()-1});
                 assert_eq!(shown.groups[collection].indices,vec![0,2]);
@@ -460,7 +463,9 @@ mod tests {
     fn row_drags_can_enter_groups_but_keep_grouped_members_off_top_level() {
         for descending in [false, true] {
             let list = list(&["A_one", "B_one", "A_two", "B_two", "plain"]);
-            let layout = layout(&list, &[0,1,2,3,4], LayoutOptions { grouped: true, sort: Sort::Index, descending, expanded: &BTreeSet::from(["A".into(), "B".into()]), filtered: false, editable: true });
+            let expanded = BTreeSet::from(["A".into(), "B".into()]);
+            let options = LayoutOptions { grouped: true, sort: Sort::Index, descending, expanded: &expanded, filtered: false, editable: true };
+            let layout = layout(&list, &[0,1,2,3,4], options);
             let a = layout.group_for(0).unwrap();
             let b = layout.group_for(1).unwrap();
             let selected = BTreeSet::from([0,1,2,4]);

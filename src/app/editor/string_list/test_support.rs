@@ -223,7 +223,11 @@ impl Panel {
                 })
             })
         }).count();
-        Frame { copied: crate::app::copied_text(&output.platform_output), cursor: output.platform_output.cursor_icon, texts, text_rects, grabber_dots, row_borders, row_fill_bounds, row_border_clips, lines, occluded_drop_lines, orders, selected, text_backgrounds, text_colours, pink, edits, rects, image_rects, colour_picker, row_request }
+        Frame {
+            copied: crate::app::copied_text(&output.platform_output), cursor: output.platform_output.cursor_icon,
+            texts, text_rects, grabber_dots, row_borders, row_fill_bounds, row_border_clips, lines, occluded_drop_lines,
+            orders, selected, text_backgrounds, text_colours, pink, edits, rects, image_rects, colour_picker, row_request,
+        }
     }
 
     /// Focus string 0's text, with the cursor at its end.

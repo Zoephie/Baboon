@@ -51,7 +51,8 @@ fn a_wrapped_list_relays_only_the_strings_an_edit_changed() {
 fn hud_table_uses_native_names_and_rejects_unknown_runtime_tokens() {
     let mut panel = Panel::new(&[]);
     panel.tag = TagFile::new_classic(locate_definitions_root().join("haloce_mcc/hud_message_text.json"), blam_tags::classic::ClassicEngine::HaloCe).unwrap();
-    strings::apply_string_list_edits(&mut panel.tag, Some(GameId::HaloCe), &[StringListEdit::Insert { at: 0, entries: vec![StringEntry { id: Some("pickup".into()), texts: vec![Some("Hold %{18}|n%{32}".into())] }] }]).unwrap();
+    let entries = vec![StringEntry { id: Some("pickup".into()), texts: vec![Some("Hold %{18}|n%{32}".into())] }];
+    strings::apply_string_list_edits(&mut panel.tag, Some(GameId::HaloCe), &[StringListEdit::Insert { at: 0, entries }]).unwrap();
     let frame = panel.frame(Vec::new());
     for label in ["Index", "Name", "Text", "pickup", "Hold %action|n%custom-1"] {
         assert!(frame.texts.iter().any(|text| text == label), "{label} missing: {:?}", frame.texts);
@@ -69,7 +70,8 @@ fn hud_index_safety_banner_and_reorder_controls_follow_usage_and_expert_mode() {
     use super::super::hud_messages::HudMessageUsage;
     let mut panel = Panel::new(&[]);
     panel.tag = TagFile::new_classic(locate_definitions_root().join("haloce_mcc/hud_message_text.json"), blam_tags::classic::ClassicEngine::HaloCe).unwrap();
-    strings::apply_string_list_edits(&mut panel.tag, Some(GameId::HaloCe), &[StringListEdit::Insert { at:0, entries:vec![StringEntry {id:Some("pickup".into()),texts:vec![Some("Hold %{18}".into())]}] }]).unwrap();
+    let entries = vec![StringEntry { id: Some("pickup".into()), texts: vec![Some("Hold %{18}".into())] }];
+    strings::apply_string_list_edits(&mut panel.tag, Some(GameId::HaloCe), &[StringListEdit::Insert { at: 0, entries }]).unwrap();
     panel.hud_usage = HudMessageUsage::Global;
     let frame = panel.frame(Vec::new());
     assert!(frame.texts.iter().any(|s| s.contains("Global HUD prompts use fixed indexes")));
@@ -1754,7 +1756,8 @@ fn row_paste_menu_checks_the_clipboard_and_copy_shortcut_still_works() {
         let result = click_at(&mut panel, paste);
         assert_eq!(result.row_request.is_some(), should_paste, "clipboard={clipboard:?}, editable={editable}");
         if should_paste {
-            assert!(matches!(result.row_request.unwrap().action, RowAction::Paste { mode: PasteMode::Overwrite, data } if data.rows.len() == 1 && data.rows[0].id.as_deref() == Some("new") && data.rows[0].texts[0].as_deref() == Some("Added")));
+            assert!(matches!(result.row_request.unwrap().action, RowAction::Paste { mode: PasteMode::Overwrite, data }
+                if data.rows.len() == 1 && data.rows[0].id.as_deref() == Some("new") && data.rows[0].texts[0].as_deref() == Some("Added")));
         }
     }
 }
