@@ -152,6 +152,7 @@ pub(in crate::app) fn resolve_launch_tag_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     /// A tag named on the command line gets the key the folder scan gives it,
     /// even when the root is not in canonical form. On macOS the temp folder is
@@ -185,8 +186,6 @@ mod tests {
         assert_eq!(launched.entries[0].key, scanned[0].key);
         assert_eq!(launched.entries[0].display_path, scanned[0].display_path);
     }
-    use std::time::{SystemTime, UNIX_EPOCH};
-
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
     }

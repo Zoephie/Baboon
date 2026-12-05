@@ -99,12 +99,9 @@ pub(crate) use launch::{StartupArguments, parse_startup_arguments};
 pub(in crate::app) struct ShellFeature {
     pub(in crate::app) home_open: bool,
     pub(in crate::app) home_groups: HashSet<egui_tiles::TileId>,
-    /// The most recent check's result, kept only while it is actually an
-    /// update. The status line expires on a timer, so this is what keeps the
-    /// news reachable after a silent startup check.
-    pub(in crate::app) available_update: Option<UpdateCheckResult>,
     /// The most recent successful check, update or not, so Settings can report
-    /// the outcome after the status line has expired.
+    /// the outcome after the status line has expired. See
+    /// [`ShellFeature::available_update`].
     pub(in crate::app) last_update_check: Option<UpdateCheckResult>,
     /// Kits whose session-restore load has not landed yet, and the one the
     /// session named as focused. Starting each load leaves its own kit active,

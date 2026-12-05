@@ -477,11 +477,7 @@ pub fn mount_additional_container(
         }
     }
     crate::core::source::rebuild_folder_tree(source, pending_folders);
-    source.group_tree = build_group_tree(if source.all_entries.is_empty() {
-        &source.entries
-    } else {
-        &source.all_entries
-    });
+    source.group_tree = build_group_tree(source.full_entry_set());
     Ok(contributed)
 }
 
@@ -1732,7 +1728,7 @@ mod tests {
         edited[last] ^= 0xFF;
 
         let archive = containers[container].archive.clone();
-        let dir = std::env::temp_dir().join(format!("baboon-modexport-{}", std::process::id()));
+        let dir = crate::core::test_kits::unique_temp_dir("modexport");
         std::fs::create_dir_all(&dir).expect("temp dir");
         let out = dir.join("mymod-WinGDK_P.utoc");
         blam_tags::iostore::writer::write_mod_container_ex(

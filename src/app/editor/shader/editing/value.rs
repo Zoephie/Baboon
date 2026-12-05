@@ -139,9 +139,16 @@ pub(in crate::app::editor::shader) const SHADER_VALUE_MARK_WIDTH: f32 = 20.0;
 pub(super) fn creates_its_value(kind: &ShaderRowEditKind) -> bool {
     matches!(
         kind,
-        ShaderRowEditKind::BitmapRef { create: Some(_), .. }
-            | ShaderRowEditKind::Bool { create: Some(_) }
-            | ShaderRowEditKind::CreateScalarParam { .. }
+        ShaderRowEditKind::BitmapRef { create: Some(_), .. } | ShaderRowEditKind::Bool { create: Some(_) }
+    ) || creates_its_element(kind)
+}
+
+/// Whether an edit of this kind adds the parameter or function element its
+/// value lives in, so the row has no element of its own to reset.
+pub(super) fn creates_its_element(kind: &ShaderRowEditKind) -> bool {
+    matches!(
+        kind,
+        ShaderRowEditKind::CreateScalarParam { .. }
             | ShaderRowEditKind::CreateFunctionColor { .. }
             | ShaderRowEditKind::CreateFunctionScalar { .. }
             | ShaderRowEditKind::H2CreateFunctionScalar { .. }

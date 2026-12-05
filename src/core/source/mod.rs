@@ -304,7 +304,11 @@ impl ContainerPackageIndex {
     /// keep the first insert, which is the base game: a mod's copy of a
     /// package was ignored, so a modded tag read its `.ubulk` from the mod and
     /// its `.uasset` wrapper from the game.
-    pub fn insert(&mut self, package: String, container: usize, rel_path: String) {
+    ///
+    /// `package` is lowercased here, as [`Self::lookup`] and [`Self::remove`]
+    /// lowercase theirs.
+    pub fn insert(&mut self, mut package: String, container: usize, rel_path: String) {
+        package.make_ascii_lowercase();
         let layers = self.by_package.entry(package).or_default();
         layers.retain(|(existing, _)| *existing != container);
         let at = layers.partition_point(|(existing, _)| *existing < container);
@@ -317,11 +321,12 @@ impl ContainerPackageIndex {
     /// that is read.
     pub(crate) fn insert_below(
         &mut self,
-        package: String,
+        mut package: String,
         container: usize,
         rel_path: String,
         outranks: impl Fn(usize) -> bool,
     ) {
+        package.make_ascii_lowercase();
         let layers = self.by_package.entry(package).or_default();
         layers.retain(|(existing, _)| *existing != container);
         let above = layers.iter().rev().take_while(|(existing, _)| outranks(*existing)).count();
@@ -445,9 +450,8 @@ impl TagSource {
         };
         let (container, rel_path) = index.lookup(group_tag, reference).ok_or_else(|| {
             anyhow!(
-                "{}.{:08x} not found in mounted containers",
-                reference,
-                group_tag
+                "{reference} ({}) not found in mounted containers",
+                format_group_tag(group_tag)
             )
         })?;
         let mounted = containers
@@ -779,11 +783,7 @@ impl LoadedSourceData {
             return;
         }
         if self.source.is_loose_folder() {
-            self.group_tree = build_group_tree(if self.all_entries.is_empty() {
-                &self.entries
-            } else {
-                &self.all_entries
-            });
+            self.group_tree = build_group_tree(self.full_entry_set());
         } else {
             self.rebuild_trees(pending_folders);
         }
@@ -851,11 +851,7 @@ impl LoadedSourceData {
             // Deleting a file leaves its directories intact. Rebuilding the
             // lazy tree would unload their rows for a frame and clamp the
             // browser's scroll offset to the top before they load again.
-            self.group_tree = build_group_tree(if self.all_entries.is_empty() {
-                &self.entries
-            } else {
-                &self.all_entries
-            });
+            self.group_tree = build_group_tree(self.full_entry_set());
         } else {
             self.rebuild_trees(pending_folders);
         }
@@ -873,11 +869,7 @@ impl LoadedSourceData {
         } else {
             rebuild_folder_tree(self, pending_folders);
         }
-        self.group_tree = build_group_tree(if self.all_entries.is_empty() {
-            &self.entries
-        } else {
-            &self.all_entries
-        });
+        self.group_tree = build_group_tree(self.full_entry_set());
     }
 
     /// The entry with `key`, from `entries` first and then `all_entries`.

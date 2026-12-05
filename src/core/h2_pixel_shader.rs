@@ -559,7 +559,8 @@ pub(crate) fn convert_assignments(statement: &str, widths: &mut HashMap<String, 
     format!("{converted};")
 }
 
-fn word_end(bytes: &[u8], start: usize) -> usize {
+/// The end of the identifier (letters, digits, `_`) starting at `start`.
+pub(super) fn word_end(bytes: &[u8], start: usize) -> usize {
     let mut end = start;
     while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
         end += 1;

@@ -1,10 +1,12 @@
 //! The UI kit: the theme and its colours, button and tag-group icons, and game
-//! artwork. It knows nothing about tags or features.
+//! artwork. It knows nothing about features, and about tags only what picking
+//! a group's icon takes: `tag_icons` maps group tags and names to icons,
+//! following the bundled group hierarchy from `help`.
 
 use super::*;
 mod focus;
 pub(in crate::app) mod autoscroll;
-pub(in crate::app) use focus::{install_focus_outlines, workspace_has_focus};
+pub(in crate::app) use focus::{install_focus_outlines, surrender_keyboard_focus, workspace_has_focus};
 pub(in crate::app) mod scroll;
 pub(in crate::app) mod dock;
 
@@ -21,6 +23,8 @@ pub(in crate::app) use table_header::*;
 mod dropdown;
 pub(in crate::app) mod wheel;
 pub(in crate::app) mod window_header;
+mod texture;
+pub(in crate::app) use texture::load_png_texture;
 pub(in crate::app) mod review_rows;
 pub(in crate::app) use dropdown::{ValueComboBox, ValueComboUi, value_dropdown_contents};
 pub(in crate::app) mod button_icons;

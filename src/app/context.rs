@@ -166,112 +166,36 @@ pub(in crate::app) enum Command {
     OpenDialog(Box<dyn Dialog>),
 }
 
-impl From<HelpCommand> for Command {
-    fn from(command: HelpCommand) -> Self {
-        Command::Help(command)
-    }
+/// `impl From<$command> for Command`, wrapping it in `Command::$variant`.
+macro_rules! command_from {
+    ($($command:ty => $variant:ident),* $(,)?) => {
+        $(impl From<$command> for Command {
+            fn from(command: $command) -> Self {
+                Command::$variant(command)
+            }
+        })*
+    };
 }
 
-impl From<ChimpCommand> for Command {
-    fn from(command: ChimpCommand) -> Self {
-        Command::Chimp(command)
-    }
-}
-
-impl From<CompareCommand> for Command {
-    fn from(command: CompareCommand) -> Self {
-        Command::Compare(command)
-    }
-}
-
-impl From<SearchCommand> for Command {
-    fn from(command: SearchCommand) -> Self {
-        Command::Search(command)
-    }
-}
-
-impl From<ReferencesCommand> for Command {
-    fn from(command: ReferencesCommand) -> Self {
-        Command::References(command)
-    }
-}
-
-impl From<ExportCommand> for Command {
-    fn from(command: ExportCommand) -> Self {
-        Command::Export(command)
-    }
-}
-
-impl From<ModsCommand> for Command {
-    fn from(command: ModsCommand) -> Self {
-        Command::Mods(command)
-    }
-}
-
-impl From<TagOpsCommand> for Command {
-    fn from(command: TagOpsCommand) -> Self {
-        Command::TagOps(command)
-    }
-}
-
-impl From<ImportCommand> for Command {
-    fn from(command: ImportCommand) -> Self {
-        Command::Import(command)
-    }
-}
-
-impl From<DocumentsCommand> for Command {
-    fn from(command: DocumentsCommand) -> Self {
-        Command::Documents(command)
-    }
-}
-
-impl From<EditorCommand> for Command {
-    fn from(command: EditorCommand) -> Self {
-        Command::Editor(command)
-    }
-}
-
-impl From<BrowserCommand> for Command {
-    fn from(command: BrowserCommand) -> Self {
-        Command::Browser(command)
-    }
-}
-
-impl From<KitsCommand> for Command {
-    fn from(command: KitsCommand) -> Self {
-        Command::Kits(command)
-    }
-}
-
-impl From<AudioCommand> for Command {
-    fn from(command: AudioCommand) -> Self {
-        Command::Audio(command)
-    }
-}
-
-impl From<AppAction> for Command {
-    fn from(action: AppAction) -> Self {
-        Command::App(action)
-    }
-}
-
-impl From<SettingsCommand> for Command {
-    fn from(command: SettingsCommand) -> Self {
-        Command::Settings(command)
-    }
-}
-
-impl From<FirstRunCommand> for Command {
-    fn from(command: FirstRunCommand) -> Self {
-        Command::FirstRun(command)
-    }
-}
-
-impl From<PokeCommand> for Command {
-    fn from(command: PokeCommand) -> Self {
-        Command::Poke(command)
-    }
+command_from! {
+    HelpCommand => Help,
+    ChimpCommand => Chimp,
+    CompareCommand => Compare,
+    SearchCommand => Search,
+    ReferencesCommand => References,
+    ExportCommand => Export,
+    ModsCommand => Mods,
+    TagOpsCommand => TagOps,
+    ImportCommand => Import,
+    DocumentsCommand => Documents,
+    EditorCommand => Editor,
+    BrowserCommand => Browser,
+    KitsCommand => Kits,
+    AudioCommand => Audio,
+    AppAction => App,
+    SettingsCommand => Settings,
+    FirstRunCommand => FirstRun,
+    PokeCommand => Poke,
 }
 
 impl Baboon {

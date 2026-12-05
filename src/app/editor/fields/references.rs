@@ -1646,7 +1646,7 @@ mod tests {
             with_test_edit_context(|edit| {
                 let path = "model";
                 if let Some(text) = draft_text {
-                    let draft = edit.buffers.draft_mut(&format!("{}|{path}", edit.tag_key), value);
+                    let draft = edit.buffers.draft_mut(&edit.buffer_key(path), value);
                     draft.text = text.to_owned();
                     draft.changed = true;
                 }
@@ -1689,7 +1689,7 @@ mod tests {
                     assert_eq!(edit.pending[0].input, "NONE");
                 }
                 if draft_text.is_some() {
-                    let draft = edit.buffers.draft_mut(&format!("{}|{path}", edit.tag_key), value);
+                    let draft = edit.buffers.draft_mut(&edit.buffer_key(path), value);
                     assert!(!draft.changed);
                     assert!(draft.text.is_empty() || draft.text.eq_ignore_ascii_case("none"));
                 }

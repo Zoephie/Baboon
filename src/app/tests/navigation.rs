@@ -64,7 +64,7 @@ fn navigation_toggle_restores_width_and_survives_closing_all_tags() {
 
     h.app.views[kit].tag_tree =
         egui_tiles::Tree::new_horizontal(egui::Id::unique("navigation_split"), keys.clone());
-    idle(&mut h);
+    h.idle(4);
     navigation_button_rect(&mut h); // The primary split keeps the toggle reachable.
     h.app.views[kit].navigation_hidden = true;
     h.app.reveal_in_browser(&keys[2]);
@@ -79,7 +79,7 @@ fn navigation_toggle_restores_width_and_survives_closing_all_tags() {
         !h.app.views[kit].navigation_hidden,
         "closing all tabs restores navigation"
     );
-    idle(&mut h);
+    h.idle(4);
     assert!(
         h.ctx
             .read_response(egui::Id::unique(("navigation_pane_toggle", kit.0)))
@@ -129,7 +129,7 @@ fn closing_the_last_tag_restores_navigation_but_other_tabs_keep_it_hidden() {
     }
     h.app.kit_and_view(0).close_tag_pane(&keys[2]);
     assert!(!h.app.views[kit].navigation_hidden);
-    idle(&mut h);
+    h.idle(4);
     assert!(h.ctx.read_response(egui::Id::unique(("navigation_pane_toggle", kit.0))).is_none());
 }
 
@@ -144,7 +144,7 @@ fn navigation_view_menu_and_button_share_workspace_state() {
         key: egui::Key::Escape, physical_key: None, pressed: true,
         repeat: false, modifiers: egui::Modifiers::NONE,
     }]);
-    idle(&mut h);
+    h.idle(4);
     let toggle = navigation_button_rect(&mut h);
     press_at(&mut h, toggle.center(), egui::PointerButton::Primary);
     assert!(!h.app.views[kit].navigation_hidden);

@@ -36,11 +36,9 @@ impl Baboon {
                         self.model.info(update_check_status(&result));
                     }
                 }
-                self.shell.available_update = outdated.then(|| result.clone());
                 self.shell.last_update_check = Some(result);
             }
             Err(error) => {
-                self.shell.available_update = None;
                 self.shell.last_update_check = None;
                 if !silent {
                     self.model.error(update_check_error_status(channel, &error));
@@ -382,6 +380,13 @@ impl Model {
 }
 
 impl ShellFeature {
+    /// The last check's result while it is actually an update. The status
+    /// line expires on a timer, so this is what keeps the news reachable after
+    /// a silent startup check.
+    pub(in crate::app) fn available_update(&self) -> Option<&UpdateCheckResult> {
+        self.last_update_check.as_ref().filter(|result| is_update_available(result))
+    }
+
     /// One sentence on where this build stands: the last check's verdict when
     /// there has been one, otherwise a description of what is running.
     pub(in crate::app) fn update_check_summary(&self) -> String {
@@ -446,7 +451,7 @@ mod tests {
             Ok(release(UpdateChannel::Development, "dev", "0123456789abcdef")),
         );
         assert!(dropped);
-        assert!(app.shell.available_update.is_none());
+        assert!(app.shell.available_update().is_none());
         assert!(app.shell.last_update_check.is_none());
 
         // A failure is worded for the channel it checked.

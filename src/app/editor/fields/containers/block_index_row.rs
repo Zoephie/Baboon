@@ -93,7 +93,7 @@ pub(in crate::app) fn draw_foundation_block_index_row(
         unresolved_block_index_text(current)
     };
 
-    let breakpoint = foundation_field_breakpoint(ui, depth, 180.0 + 32.0, "");
+    let breakpoint = foundation_field_breakpoint(ui, 180.0 + 32.0, "");
     foundation_field_row_at(ui, meta, depth, breakpoint, |ui| {
         let value_width = 300.0_f32.min((ui.available_size_before_wrap().x - 32.0).max(1.0));
 

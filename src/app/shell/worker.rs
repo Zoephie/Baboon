@@ -159,10 +159,15 @@ pub(in crate::app) struct ContainerDeleteResult {
 
 /// Results and progress events delivered from background work to the UI thread.
 ///
-/// Kit-scoped variants carry a [`KitStamp`] identifying which kit the job ran
-/// for and against which revision of it; handlers resolve the stamp and drop
-/// the result if the kit has closed or its source was replaced, while
-/// preserving receive order for current work.
+/// Most kit-scoped variants carry a [`KitStamp`] identifying which kit the job
+/// ran for and against which revision of it; handlers resolve the stamp and
+/// drop the result if the kit has closed or its source was replaced, while
+/// preserving receive order for current work. The rest carry a bare `kit:
+/// KitId`, which only says the kit is still open: `SourceLoaded` (the load
+/// reserves its kit), `TagLoaded` (which has its own epoch), and the Chimp,
+/// mod export and review, Git Review, reference-jump, bitmap reimport and
+/// poke results, so one of those from before a source reload in the same kit
+/// still resolves.
 pub(in crate::app) enum WorkerMessage {
     BrowserBulkFinished { stamp: KitStamp, result: Result<Box<crate::app::browser::bulk::BulkOutcome>, String> },
     SourceLoaded {

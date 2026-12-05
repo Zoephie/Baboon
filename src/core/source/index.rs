@@ -14,16 +14,12 @@ thread_local! {
 
 /// Returns the legacy per-game JSON entry-index path used for migration.
 pub fn index_path(game: &str) -> PathBuf {
-    app_cache_path(&format!("{game}_index.json"), "Baboon", "baboon")
+    baboon_cache_path(&format!("{game}_index.json"))
 }
 
 /// Legacy JSON reverse-dependency path. New saves use [`index_db_path`].
 pub fn reverse_dependency_index_path(game: &str) -> PathBuf {
-    app_cache_path(
-        &format!("{game}_reverse_dependencies.json"),
-        "Baboon",
-        "baboon",
-    )
+    baboon_cache_path(&format!("{game}_reverse_dependencies.json"))
 }
 
 /// Returns the shared SQLite index path used by current entry/dependency caches.
@@ -38,18 +34,18 @@ pub fn index_db_path() -> PathBuf {
     }
     #[cfg(not(test))]
     {
-        app_cache_path("indexes.sqlite3", "Baboon", "baboon")
+        baboon_cache_path("indexes.sqlite3")
     }
 }
 
 /// Sidecar file storing user keywords for a game's tags (kept outside the tag
 /// binaries). Keyed by tag entry key → sorted unique keyword list.
 pub fn keywords_path(game: &str) -> PathBuf {
-    app_cache_path(&format!("{game}_keywords.json"), "Baboon", "baboon")
+    baboon_cache_path(&format!("{game}_keywords.json"))
 }
 
 fn legacy_index_path(game: &str) -> PathBuf {
-    app_cache_path(&format!("{game}_index.json"), "Genesis", "genesis")
+    legacy_genesis_path(&format!("{game}_index.json"))
 }
 
 fn cache_root_key(root: &Path) -> String {
@@ -69,13 +65,16 @@ fn cache_root_str_key(root: &str) -> String {
     cache_root_key(Path::new(root))
 }
 
-fn app_cache_path(filename: &str, windows_folder: &str, unix_folder: &str) -> PathBuf {
-    if windows_folder == "Baboon" && unix_folder == "baboon" {
-        return crate::core::storage::data_path(filename);
-    }
-    // The same root as installed-mode state (see `user_data_root`); this is
-    // only reached for the legacy Genesis files, which are read, not written.
-    crate::core::storage::user_data_root(windows_folder, unix_folder).join(filename)
+/// `filename` in Baboon's own data folder.
+fn baboon_cache_path(filename: &str) -> PathBuf {
+    crate::core::storage::data_path(filename)
+}
+
+/// `filename` in Genesis's data folder: the same root as installed-mode
+/// state (see `user_data_root`), for the legacy Genesis files, which are
+/// read, not written.
+fn legacy_genesis_path(filename: &str) -> PathBuf {
+    crate::core::storage::user_data_root("Genesis", "genesis").join(filename)
 }
 
 /// Persist `entries` to the shared SQLite index DB. Called from the background
@@ -223,26 +222,26 @@ pub fn patch_refactor_indexes(
     };
     for (key, deps) in &index.by_tag {
         if !saved_keys.contains(key) {
-            replace_tag_dependencies(&tx, source_id, key, Some(deps))?;
+            replace_tag_dependencies_unchecked(&tx, source_id, key, Some(deps))?;
         }
     }
     for key in saved_keys.iter().filter(|key| !index.contains_tag(key)) {
-        replace_tag_dependencies(&tx, source_id, key, None)?;
+        replace_tag_dependencies_unchecked(&tx, source_id, key, None)?;
     }
-    // Insert new keys first: deleting the sole old key must not make the
-    // reference writer mistake a one-tag rename for an absent index.
+    // Insert new keys first, so the index never empties partway through a
+    // one-tag rename.
     for entry in changed.iter().filter(|entry| index.contains_tag(&entry.key)) {
         upsert_entry_row(&tx, source_id, root, entry, RowFingerprint::Current)?;
-        replace_tag_dependencies(&tx, source_id, &entry.key, Some(index.dependencies_of(&entry.key)))?;
+        replace_tag_dependencies_unchecked(&tx, source_id, &entry.key, Some(index.dependencies_of(&entry.key)))?;
     }
     for entry in changed.iter().filter(|entry| !index.contains_tag(&entry.key)) {
         // Do not advance the fingerprint of a tag whose references could not
         // be read. The next refresh must still retry it.
-        replace_tag_dependencies(&tx, source_id, &entry.key, None)?;
+        replace_tag_dependencies_unchecked(&tx, source_id, &entry.key, None)?;
     }
     for key in removed {
         tx.execute("DELETE FROM entries WHERE source_id = ?1 AND key = ?2", params![source_id, key])?;
-        replace_tag_dependencies(&tx, source_id, key, None)?;
+        replace_tag_dependencies_unchecked(&tx, source_id, key, None)?;
     }
     tx.commit().context("commit refactor index update")?;
     Ok(true)
@@ -410,6 +409,18 @@ fn replace_tag_dependencies(
     if !has_index {
         return Ok(false);
     }
+    replace_tag_dependencies_unchecked(tx, source_id, tag_key, deps)?;
+    Ok(true)
+}
+
+/// [`replace_tag_dependencies`] for a caller that has already checked the
+/// source has a reverse-dependency index.
+fn replace_tag_dependencies_unchecked(
+    tx: &Connection,
+    source_id: i64,
+    tag_key: &str,
+    deps: Option<&[DependencyRef]>,
+) -> Result<()> {
     tx.execute(
         "DELETE FROM dependencies WHERE source_id = ?1 AND tag_key = ?2",
         params![source_id, tag_key],
@@ -444,7 +455,7 @@ fn replace_tag_dependencies(
                 .context("insert tag dependency row")?;
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Run an `entries` insert (or upsert) statement for one tag, filling its
@@ -1585,7 +1596,7 @@ mod tests {
     fn tests_write_their_own_index_database() {
         let path = index_db_path();
         assert!(path.starts_with(std::env::temp_dir()), "{}", path.display());
-        assert_ne!(path, app_cache_path("indexes.sqlite3", "Baboon", "baboon"));
+        assert_ne!(path, baboon_cache_path("indexes.sqlite3"));
     }
     use std::path::MAIN_SEPARATOR;
 
@@ -1600,31 +1611,14 @@ mod tests {
         assert!(fingerprint_from_index_item(&fingerprint).is_none());
     }
 
-    fn samples() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/compat/samples")
-    }
-
-    fn sample_json(rel: &str) -> serde_json::Value {
-        let text = std::fs::read_to_string(samples().join(rel))
-            .unwrap_or_else(|error| panic!("{rel}: {error}"));
-        serde_json::from_str(&text).unwrap_or_else(|error| panic!("{rel}: {error}"))
-    }
+    use crate::core::test_kits::{compat_json as sample_json, compat_samples as samples};
 
     fn group(fourcc: [u8; 4]) -> u32 {
         u32::from_be_bytes(fourcc)
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "baboon-compat-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).expect("scratch dir");
-        dir
+        crate::core::test_kits::unique_temp_dir(&format!("compat-{name}"))
     }
 
     /// Every key kind in `tag_keys.json`, rebuilt by the function the loaders use.

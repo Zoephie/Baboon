@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::h2_pixel_shader::{
     HELPERS, SamplerBinding, SamplerKind, convert_assignments, float_literal, promoting_helpers,
-    strip_block_comments, translate_statement,
+    strip_block_comments, translate_statement, word_end,
 };
 use std::fmt::Write as _;
 
@@ -75,14 +75,6 @@ struct Macro {
     body: String,
 }
 
-fn word_at(bytes: &[u8], start: usize) -> usize {
-    let mut end = start;
-    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
-        end += 1;
-    }
-    end
-}
-
 /// Split at commas outside any brackets.
 fn split_arguments(text: &str) -> Vec<String> {
     let (mut parts, mut depth, mut start) = (Vec::new(), 0usize, 0);
@@ -139,7 +131,7 @@ fn substitute(body: &str, parameters: &[String], arguments: &[String]) -> String
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
-            let end = word_at(bytes, at);
+            let end = word_end(bytes, at);
             let word = &body[at..end];
             let swizzle = at > 0 && bytes[at - 1] == b'.';
             match parameters.iter().position(|name| name == word).filter(|_| !swizzle) {
@@ -148,7 +140,7 @@ fn substitute(body: &str, parameters: &[String], arguments: &[String]) -> String
             }
             at = end;
         } else if bytes[at].is_ascii_digit() {
-            let end = word_at(bytes, at);
+            let end = word_end(bytes, at);
             out.push_str(&body[at..end]);
             at = end;
         } else {
@@ -175,7 +167,7 @@ fn expand_macros_within(
     while at < bytes.len() {
         if !(bytes[at].is_ascii_alphabetic() || bytes[at] == b'_') {
             if bytes[at].is_ascii_digit() {
-                let end = word_at(bytes, at);
+                let end = word_end(bytes, at);
                 out.push_str(&text[at..end]);
                 at = end;
             } else {
@@ -183,7 +175,7 @@ fn expand_macros_within(
             }
             continue;
         }
-        let end = word_at(bytes, at);
+        let end = word_end(bytes, at);
         let word = &text[at..end];
         let swizzle = at > 0 && bytes[at - 1] == b'.';
         let active = expanding.iter().any(|name| name == word);
@@ -284,7 +276,7 @@ impl<R: Fn(&str) -> Result<String, String>> FxPreprocessor<'_, R> {
                     "define" if live => {
                         let rest = trimmed["#define".len()..].trim_start();
                         let bytes = rest.as_bytes();
-                        let end = word_at(bytes, 0);
+                        let end = word_end(bytes, 0);
                         let (parameters, body) = if bytes.get(end) == Some(&b'(') {
                             let close = closing(bytes, end).ok_or("Unclosed #define")?;
                             (Some(split_arguments(&rest[end + 1..close])), &rest[close + 1..])
@@ -426,7 +418,7 @@ fn rewrite_registers(code: &str, constants: &[RegisterConstant]) -> String {
     while at < bytes.len() {
         if !(bytes[at].is_ascii_alphabetic() || bytes[at] == b'_') {
             if bytes[at].is_ascii_digit() {
-                let end = word_at(bytes, at);
+                let end = word_end(bytes, at);
                 out.push_str(&code[at..end]);
                 at = end;
             } else {
@@ -434,7 +426,7 @@ fn rewrite_registers(code: &str, constants: &[RegisterConstant]) -> String {
             }
             continue;
         }
-        let end = word_at(bytes, at);
+        let end = word_end(bytes, at);
         let word = &code[at..end];
         let constant = constants.iter().find(|constant| constant.name == word);
         let Some(constant) = constant.filter(|_| at == 0 || bytes[at - 1] != b'.') else {
@@ -459,7 +451,7 @@ fn rewrite_registers(code: &str, constants: &[RegisterConstant]) -> String {
         if constant.boolean {
             // The component read after the `]`, if any: `flags[0].y`. The
             // `]` may be the last byte (`table[flags[0]]` recursing).
-            let component = if bytes.get(at) == Some(&b'.') { word_at(bytes, at + 1) } else { at };
+            let component = if bytes.get(at) == Some(&b'.') { word_end(bytes, at + 1) } else { at };
             let _ = write!(out, "({register}{} != 0.0)", &code[at..component]);
             at = component;
         } else {
@@ -480,7 +472,7 @@ fn splat_scalars(code: &str, widths: &HashMap<String, usize>) -> String {
             at = copy_char(&mut out, code, at);
             continue;
         }
-        let end = word_at(bytes, at);
+        let end = word_end(bytes, at);
         let word = &code[at..end];
         let member = at > 0 && bytes[at - 1] == b'.';
         let scalar = !member && widths.get(word) == Some(&1);
@@ -518,7 +510,7 @@ fn truncate_to_rgb(code: &str, widths: &HashMap<String, usize>) -> String {
             _ => {}
         }
         if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
-            let end = word_at(bytes, at);
+            let end = word_end(bytes, at);
             let word = &value[at..end];
             out.push_str(word);
             let bare = depth == 0 && !matches!(bytes.get(end), Some(b'.' | b'(' | b'['));
@@ -527,7 +519,7 @@ fn truncate_to_rgb(code: &str, widths: &HashMap<String, usize>) -> String {
             }
             at = end;
         } else if bytes[at].is_ascii_digit() {
-            let end = word_at(bytes, at);
+            let end = word_end(bytes, at);
             out.push_str(&value[at..end]);
             at = end;
         } else {
@@ -543,13 +535,13 @@ fn renamed(code: &str) -> String {
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
-            let end = word_at(bytes, at);
+            let end = word_end(bytes, at);
             let word = &code[at..end];
             let name = RENAMED.iter().find(|(from, _)| *from == word);
             out.push_str(name.map_or(word, |(_, to)| to));
             at = end;
         } else if bytes[at].is_ascii_digit() {
-            let end = word_at(bytes, at);
+            let end = word_end(bytes, at);
             out.push_str(&code[at..end]);
             at = end;
         } else {

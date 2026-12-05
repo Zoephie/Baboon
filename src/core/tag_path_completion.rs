@@ -442,7 +442,7 @@ mod tests {
 
     #[test]
     fn a_loose_folder_is_read_from_disk() {
-        let root = std::env::temp_dir().join(format!("baboon-completion-{}", std::process::id()));
+        let root = crate::core::test_kits::unique_temp_dir("completion");
         let folder = root.join("altis").join("sky");
         std::fs::create_dir_all(folder.join("snow")).unwrap();
         std::fs::write(folder.join("clear.sky"), b"").unwrap();

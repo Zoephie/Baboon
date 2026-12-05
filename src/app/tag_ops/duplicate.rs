@@ -13,7 +13,7 @@ use std::sync::Arc;
 use blam_tags::iostore::parse_ublock_stem;
 use serde::Serialize;
 
-const DUPLICATE_BACKUP_SUFFIX: &str = ".baboon-duplicate-backup";
+use crate::core::created_tags::DUPLICATE_BACKUP_SUFFIX;
 const DUPLICATE_BACKUP_MANIFEST_TAIL: &str = ".manifest.json";
 #[cfg(test)]
 const DUPLICATE_BACKUP_MANIFEST_SUFFIX: &str = ".baboon-duplicate-backup.manifest.json";

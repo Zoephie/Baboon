@@ -30,10 +30,11 @@ pub(in crate::app) fn browser_search_field(
 
 /// What a search box reads to suggest keywords: the kit's keywords and the
 /// shared list's spelling, colours and order.
-pub(in crate::app) type KeywordReads<'a> = (
-    &'a crate::core::keywords::KeywordStore,
-    &'a crate::core::keyword_catalog::KeywordCatalog,
-);
+#[derive(Clone, Copy)]
+pub(in crate::app) struct KeywordReads<'a> {
+    pub(in crate::app) store: &'a crate::core::keywords::KeywordStore,
+    pub(in crate::app) catalog: &'a crate::core::keyword_catalog::KeywordCatalog,
+}
 
 /// [`browser_search_field`] with keyword pills: `pills` show inside the box
 /// ahead of the text, each with its own ×, and Backspace in an empty box
@@ -106,7 +107,7 @@ pub(in crate::app) fn browser_search_field_with_keywords(
     let mut hidden_from = None;
     for (index, pill) in pills.iter().enumerate() {
         let (label, colour) = match keywords {
-            Some((_, catalog)) => (catalog.display(pill), catalog.colour(pill)),
+            Some(KeywordReads { catalog, .. }) => (catalog.display(pill), catalog.colour(pill)),
             None => (pill.as_str(), None),
         };
         let pill_width = crate::app::ui_kit::keyword_pill_width(
@@ -152,7 +153,7 @@ pub(in crate::app) fn browser_search_field_with_keywords(
             .on_hover_ui(|ui| {
                 ui.label("Also searching for:");
                 for pill in &pills[from..] {
-                    let label = keywords.map_or(pill.as_str(), |(_, catalog)| catalog.display(pill));
+                    let label = keywords.map_or(pill.as_str(), |reads| reads.catalog.display(pill));
                     ui.label(label);
                 }
             });
@@ -202,7 +203,7 @@ pub(in crate::app) fn browser_search_field_with_keywords(
     // click on the list both land in a frame where the box has just lost the keyboard.
     let live = KeywordSuggestionFrame::read(ui, suggestions_id, &edit_response).live();
     let mut listed = false;
-    if let Some((store, catalog)) = keywords.filter(|_| suggest && live) {
+    if let Some(KeywordReads { store, catalog }) = keywords.filter(|_| suggest && live) {
         // The longest run of typed words, at the end, that some keyword
         // matches: "to be d" can be one keyword, and "elite wi" text then
         // a keyword.

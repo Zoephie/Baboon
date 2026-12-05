@@ -223,6 +223,16 @@ fn editing_kit_card(ui: &mut Ui, kit: EditingKitCard) -> EditingKitCardClicks {
 }
 
 /// Reserve only the width the shared icon-and-text button actually needs.
+/// The width left for a field with Browse and Clear buttons beside it.
+fn width_beside_browse_and_clear(ui: &Ui) -> f32 {
+    (ui.available_width()
+        - editing_kit_action_width(ui, "Browse")
+        - editing_kit_action_width(ui, "Clear")
+        - ui.spacing().item_spacing.x * 2.0
+        - 8.0)
+        .max(40.0)
+}
+
 fn editing_kit_action_width(ui: &Ui, label: &str) -> f32 {
     let font = TextStyle::Button.resolve(ui.style());
     let text = ui
@@ -429,12 +439,7 @@ fn draw_editing_kit_general(ui: &mut Ui, draft: &mut CustomEditingKitDraft) {
     editing_kit_field_label(ui, "Editing Kit Root Folder");
     let root_state = editing_kit_input_state(draft, CustomEditingKitInput::Root);
     ui.horizontal(|ui| {
-        let width = (ui.available_width()
-            - editing_kit_action_width(ui, "Browse")
-            - editing_kit_action_width(ui, "Clear")
-            - ui.spacing().item_spacing.x * 2.0
-            - 8.0)
-            .max(40.0);
+        let width = width_beside_browse_and_clear(ui);
         if ui
             .add(
                 editing_kit_text_input(&mut draft.root_input, width)
@@ -472,12 +477,7 @@ fn draw_editing_kit_general(ui: &mut Ui, draft: &mut CustomEditingKitDraft) {
         let mut display = icon_path.as_deref()
             .map(crate::app::kits::recovery::abbreviated_path_display)
             .unwrap_or_default();
-        let width = (ui.available_width()
-            - editing_kit_action_width(ui, "Browse")
-            - editing_kit_action_width(ui, "Clear")
-            - ui.spacing().item_spacing.x * 2.0
-            - 8.0)
-            .max(40.0);
+        let width = width_beside_browse_and_clear(ui);
         ui.add(
             editing_kit_text_input(&mut display, width)
                 .validation_state(icon_state)
@@ -895,12 +895,7 @@ fn draw_kit_folder_input(ui: &mut Ui, draft: &mut CustomEditingKitDraft, folder:
     let state = editing_kit_input_state(draft, field);
     let mut changed = false;
     ui.horizontal(|ui| {
-        let width = (ui.available_width()
-            - editing_kit_action_width(ui, "Browse")
-            - editing_kit_action_width(ui, "Clear")
-            - ui.spacing().item_spacing.x * 2.0
-            - 8.0)
-            .max(40.0);
+        let width = width_beside_browse_and_clear(ui);
         let hint = format!("{} (the root's own)", folder.name());
         let (input, auto) = folder.input(draft);
         if ui
@@ -1377,8 +1372,7 @@ impl Baboon {
                 .custom_editing_kit_profiles
                 .push(profile.clone());
         }
-        let prefs = self.current_prefs();
-        if let Err(error) = save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, true) {
+        if let Err(error) = self.write_prefs(true) {
             self.model.prefs.custom_editing_kit_profiles = previous_profiles;
             if previous.as_ref().and_then(|profile| profile.icon.as_ref()) != profile.icon.as_ref()
                 && let Some(icon) = &profile.icon
@@ -1391,8 +1385,6 @@ impl Baboon {
             draft.error = Some(error);
             return false;
         }
-        self.saved_prefs = prefs;
-        self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
         self.shell.artwork.forget_custom_editing_kit(&id);
         self.refresh_editing_kit_validation();
 
@@ -1442,14 +1434,11 @@ impl Baboon {
             .prefs
             .custom_editing_kit_profiles
             .retain(|profile| profile.id != removal.id);
-        let prefs = self.current_prefs();
-        if let Err(error) = save_gui_prefs(&prefs, &self.kit_tools.terminal_open_games, true) {
+        if let Err(error) = self.write_prefs(true) {
             self.model.prefs.custom_editing_kit_profiles = previous_profiles;
             self.model.error(error);
             return;
         }
-        self.saved_prefs = prefs;
-        self.kit_tools.saved_terminal_open_games = self.kit_tools.terminal_open_games.clone();
         self.shell.artwork.forget_custom_editing_kit(&removal.id);
         self.refresh_editing_kit_validation();
         // A form left open on the removed kit would bring it back on Save,
@@ -1690,7 +1679,6 @@ impl Baboon {
     /// Forget what the last update check found, as when the channel it
     /// checked changes.
     pub(in crate::app) fn forget_update_check(&mut self) {
-        self.shell.available_update = None;
         self.shell.last_update_check = None;
     }
 
@@ -1699,18 +1687,11 @@ impl Baboon {
         let previous = self.model.prefs.custom_editing_kit_profiles.clone();
         if reorder_editing_kit_profiles(&mut self.model.prefs.custom_editing_kit_profiles, request)
         {
-            let prefs = self.current_prefs();
-            if let Err(error) = save_gui_prefs(
-                &prefs,
-                &self.kit_tools.terminal_open_games,
-                self.dialogs.get::<FirstRunWizardState>().is_none(),
-            ) {
+            let first_run_complete = self.dialogs.get::<FirstRunWizardState>().is_none();
+            if let Err(error) = self.write_prefs(first_run_complete) {
                 self.model.prefs.custom_editing_kit_profiles = previous;
                 self.model.error(error);
             } else {
-                self.saved_prefs = prefs;
-                self.kit_tools.saved_terminal_open_games =
-                    self.kit_tools.terminal_open_games.clone();
                 self.model.info("Editing kit order saved");
             }
         }
@@ -2051,7 +2032,7 @@ pub(in crate::app) fn draw_update_channel_picker(ui: &mut Ui, prefs: &mut PrefsD
 /// One line describing what the last check concluded, with a link when
 /// there is something to go and get.
 fn draw_update_check_result(ui: &mut Ui, shell: &ShellFeature) {
-    if let Some(update) = shell.available_update.as_ref() {
+    if let Some(update) = shell.available_update() {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("Update available:")
@@ -2912,6 +2893,10 @@ fn ui_scale_from_percent(percent: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::app::shell::frame::kit_banner::EditingKitMenuEntry;
+    use crate::app::shell::frame::kit_banner::visible_editing_kit_menu_entries;
+
     /// A draft holds the twenty-two fields the window edits, and its write-back says nothing
     /// about the rest: the shortcut layouts, the recents and favourites, the swatches, the
     /// editing-kit profiles, and `show_browser_prefixes`, which the View menu owns. Those keep
@@ -3006,9 +2991,6 @@ mod tests {
         assert_eq!(editing_kit_input_state(&draft, CustomEditingKitInput::Icon), InputState::Warning);
     }
 
-    use super::*;
-    use crate::app::shell::frame::kit_banner::EditingKitMenuEntry;
-    use crate::app::shell::frame::kit_banner::visible_editing_kit_menu_entries;
 
     #[test]
     fn settings_ui_scale_waits_for_apply_and_reset_changes_only_the_draft() {

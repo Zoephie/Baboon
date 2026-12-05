@@ -22,12 +22,6 @@ const FOLDER_HEADER_ACTIONS_SINGLE_ROW_BREAKPOINT: f32 = 900.0;
 const FOLDER_HEADER_LAUNCHER_WIDTH: f32 = 190.0;
 const FOLDER_BROWSER_SEARCH_STACK_BREAKPOINT: f32 = 600.0;
 
-/// A Shortcuts row with a tinted button icon; the tests' stand-in for one.
-#[cfg(test)]
-fn sidebar_list_button(ui: &mut Ui, icon: ButtonIcon, label: &str) -> egui::Response {
-    sidebar_shortcut_button(ui, label, |ui, rect| paint_button_icon_at(ui, icon, rect, text_dark()))
-}
-
 fn sidebar_app_button(ui: &mut Ui, texture: Option<&egui::TextureHandle>, label: &str,
     fallback: &str, enabled: bool) -> egui::Response {
     ui.add_enabled_ui(enabled, |ui| {
@@ -242,8 +236,10 @@ pub(in crate::app) fn draw_folder_browser_pane(
     let scan_failure = cx.model.kits[kit_index].index_jobs.scan_failure_at(generation);
     let table_keywords = cx.model.kits[kit_index].keywords.snapshot();
     let table_catalog = Arc::clone(&cx.model.keyword_catalog);
-    let keyword_reads: crate::app::ui_kit::search_field::KeywordReads =
-        (&cx.model.kits[kit_index].keywords, &cx.model.keyword_catalog);
+    let keyword_reads = crate::app::ui_kit::search_field::KeywordReads {
+        store: &cx.model.kits[kit_index].keywords,
+        catalog: &cx.model.keyword_catalog,
+    };
     let source = cx.model.kits[kit_index].source.as_ref();
     let (bitmap_library, model_library) = (&mut view.bitmap_browser, &mut view.model_browser);
 
@@ -317,7 +313,7 @@ pub(in crate::app) fn draw_folder_browser_pane(
             let header = egui::Frame::NONE.inner_margin(6)
                 .show(ui, |ui| {
             if folder_browser_search_stacks(ui.available_width()) {
-                let search_response = browser_search_field_with_keywords(
+                browser_search_field_with_keywords(
                     ui,
                     ("folder_pane_search", kit_id, pane_key),
                     &mut pane.filter,
@@ -337,7 +333,6 @@ pub(in crate::app) fn draw_folder_browser_pane(
                         &mut action,
                     );
                 });
-                search_response
             } else {
                 ui.horizontal(|ui| {
                     draw_folder_browser_controls(
@@ -357,9 +352,8 @@ pub(in crate::app) fn draw_folder_browser_pane(
                         &search_hint,
                         Some(keyword_reads),
                         pane.search_scope.keywords,
-                    )
-                })
-                .inner
+                    );
+                });
             }
             });
             paint_frame_band(ui, header_background, header.response.rect,
@@ -1066,7 +1060,10 @@ fn draw_kit_browser_inner(
             &mut view.browser.filter,
             &mut view.browser.keyword_terms,
             &view.browser.search_scope.hint(),
-            Some((&cx.model.kits[kit_index].keywords, &cx.model.keyword_catalog)),
+            Some(crate::app::ui_kit::search_field::KeywordReads {
+                store: &cx.model.kits[kit_index].keywords,
+                catalog: &cx.model.keyword_catalog,
+            }),
             view.browser.search_scope.keywords,
         );
         if let Some(warning) = browser::browser_filter_warning(&view.browser.filter) {
@@ -2159,7 +2156,9 @@ mod tests {
                                 } else {
                                     // The shortcut rows' own predicate, which is what
                                     // production calls for them.
-                                    let response = sidebar_list_button(ui, ButtonIcon::Git, "favorite");
+                                    let response = sidebar_kit_app_button(ui, "favorite", None,
+                                        crate::app::compare::GIT_REVIEW_ICON_URI,
+                                        crate::app::compare::GIT_REVIEW_ICON_BYTES, true);
                                     opened = browser_shortcut_open_requested(&response, double_click);
                                 }
                             });
@@ -2282,7 +2281,9 @@ mod tests {
                             show_browser_navigation_section(ui, "browser_shortcuts", "Shortcuts",
                                 ButtonIcon::Pin, text_dark(), |ui| {
                                     visible[kit] = true;
-                                    sidebar_list_button(ui, ButtonIcon::Git, GIT_REVIEW_TITLE);
+                                    let _ = sidebar_kit_app_button(ui, GIT_REVIEW_TITLE, None,
+                                        crate::app::compare::GIT_REVIEW_ICON_URI,
+                                        crate::app::compare::GIT_REVIEW_ICON_BYTES, true);
                                 });
                         });
                     }

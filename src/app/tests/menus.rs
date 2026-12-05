@@ -14,21 +14,21 @@ fn view_menu_toggles_keep_it_open_and_an_action_closes_it() {
     let mut h = Harness::new();
     let kit = h.app.model.active_kit_id();
     h.app.views[kit].terminal.work_dir = Some(std::env::temp_dir());
-    idle(&mut h);
+    h.idle(4);
     assert!(!view_menu_open(&h));
     h.click("View", 0);
-    idle(&mut h);
+    h.idle(4);
     assert!(view_menu_open(&h), "the View menu opened");
 
     let block_sizes = h.app.model.prefs.show_block_sizes;
     h.click("Show block sizes", 0);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(h.app.model.prefs.show_block_sizes, !block_sizes, "the checkbox toggled");
     assert!(view_menu_open(&h), "a toggle leaves the menu open");
 
     let expert = h.app.model.prefs.expert_mode;
     h.click("Expert mode", 0);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(h.app.model.prefs.expert_mode, !expert);
     assert!(view_menu_open(&h), "so does a second one");
 
@@ -36,7 +36,7 @@ fn view_menu_toggles_keep_it_open_and_an_action_closes_it() {
         || text.starts_with("Sort by:") || text == "Scroll wheel cycles dropdowns"),
         "browser controls stay in the browser toolbar and wheel cycling lives in Settings");
     h.click("Terminal", 0);
-    idle(&mut h);
+    h.idle(4);
     assert!(h.app.views[kit].terminal.open);
     assert!(!view_menu_open(&h), "an action closes it");
 }
@@ -44,12 +44,12 @@ fn view_menu_toggles_keep_it_open_and_an_action_closes_it() {
 #[test]
 fn a_click_outside_a_menu_closes_it() {
     let mut h = Harness::new();
-    idle(&mut h);
+    h.idle(4);
     h.click("View", 0);
-    idle(&mut h);
+    h.idle(4);
     assert!(view_menu_open(&h));
     h.click("Recent", 0);
-    idle(&mut h);
+    h.idle(4);
     assert!(!view_menu_open(&h));
 }
 
@@ -90,14 +90,14 @@ fn close_menu_outside_a_menu_leaves_its_container_alone() {
 #[test]
 fn a_help_menu_item_opens_help_on_its_tab() {
     let mut h = Harness::new();
-    idle(&mut h);
+    h.idle(4);
     assert!(h.app.dialogs.get::<HelpWindow>().is_none());
     assert!(!h.painted.iter().any(|text| text == "Baboon Help"));
 
     h.click("Help", 0);
-    idle(&mut h);
+    h.idle(4);
     h.click("Map Names...", 0);
-    idle(&mut h);
+    h.idle(4);
     let help = h.app.dialogs.get::<HelpWindow>().expect("Help opened");
     assert!(help.tab == HelpPanelTab::MapNames);
     assert!(h.painted.iter().any(|text| text == "Baboon Help"), "the window draws");

@@ -35,7 +35,7 @@ fn eframe_is_built_with_its_links_feature() {
 #[test]
 fn the_welcome_links_ask_to_open_their_pages() {
     let mut h = Harness::new();
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(urls(&click(&mut h, "Baboon GitHub", 0)), [BABOON_GITHUB_URL]);
     assert_eq!(
         urls(&click(&mut h, "Halo Mods Discord", 0)),
@@ -50,11 +50,11 @@ fn the_help_window_links_ask_to_open_their_pages() {
     h.app
         .dialogs
         .open(HelpWindow::new(&h.app.help, HelpPanelTab::About));
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(urls(&click(&mut h, BABOON_GITHUB_URL, 0)), [BABOON_GITHUB_URL]);
 
     h.app.dialogs.get_mut::<HelpWindow>().unwrap().tab = HelpPanelTab::Tutorials;
-    idle(&mut h);
+    h.idle(4);
     let opened = click(&mut h, "Watch on YouTube", 0);
     assert_eq!(opened.len(), 1, "{opened:?}");
     assert!(opened[0].url.starts_with("https://"), "{opened:?}");
@@ -66,13 +66,13 @@ fn the_help_window_links_ask_to_open_their_pages() {
 fn the_update_links_ask_to_open_the_release() {
     let release = "https://github.com/Zoephie/Baboon/releases/tag/v9.9.9";
     let mut h = Harness::new();
-    h.app.shell.available_update = Some(UpdateCheckResult {
+    h.app.shell.last_update_check = Some(UpdateCheckResult {
         channel: UpdateChannel::Stable,
         latest_tag: "v9.9.9".to_owned(),
         release_url: release.to_owned(),
         commit: "0123456789abcdef".to_owned(),
     });
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(urls(&click(&mut h, "Update available: v9.9.9", 0)), [release]);
 
     assert!(click(&mut h, "Help", 0).is_empty(), "opening the menu opens nothing");

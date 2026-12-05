@@ -186,22 +186,18 @@ pub(in crate::app) fn draw_foundation_block(
         }
         if actions.replace_block {
             // Destructive (clears the block) — route through the confirm modal.
-            *edit.block_confirm = Some(BlockConfirm {
-                // Stamped by the pane once this render returns; the field
-                // renderers are shared and have no kit of their own.
-                kit: None,
-                opened_at: None,
-                tag_key: edit.tag_key.to_owned(),
-                path: path_prefix.to_owned(),
-                kind: BlockOpKind::ReplaceBlock { elements },
-                message: format!(
+            *edit.block_confirm = Some(BlockConfirm::unstamped(
+                edit.tag_key,
+                path_prefix,
+                BlockOpKind::ReplaceBlock { elements },
+                format!(
                     "Replace ALL {count} entries in this block with {} copied entries?\n\n\
                      Known block-index references to the old entries will be cleared. \
                      Indices inside the copied entries keep their copied values and may need review.",
                     edit.block_clipboard.map_or(0, |c| c.elements.len())
                 ),
-                confirm_label: "Replace".to_owned(),
-            });
+                "Replace",
+            ));
         }
     }
 }
@@ -275,31 +271,22 @@ pub(in crate::app) fn handle_block_actions(
             // element that moves into its place is shown (or the new last
             // one, as the stored index is clamped).
         } else {
-            *edit.block_confirm = Some(BlockConfirm {
-                // Stamped by the pane once this render returns; the field
-                // renderers are shared and have no kit of their own.
-                kit: None,
-                opened_at: None,
-                tag_key: edit.tag_key.to_owned(),
-                path: path.to_owned(),
-                kind: BlockOpKind::Delete(sel),
-                message: format!("Delete element {sel} of {count} from this block?"),
-                confirm_label: "Delete".to_owned(),
-            });
+            *edit.block_confirm = Some(BlockConfirm::unstamped(
+                edit.tag_key,
+                path,
+                BlockOpKind::Delete(sel),
+                format!("Delete element {sel} of {count} from this block?"),
+                "Delete",
+            ));
         }
     }
     if actions.delete_all && count > 0 {
-        *edit.block_confirm = Some(BlockConfirm {
-            // Stamped by the pane once this render returns; the field
-            // renderers are shared and have no kit of their own.
-            kit: None,
-            opened_at: None,
-            tag_key: edit.tag_key.to_owned(),
-
-            path: path.to_owned(),
-            kind: BlockOpKind::DeleteAll,
-            message: format!("Delete ALL {count} elements from this block?"),
-            confirm_label: "Delete".to_owned(),
-        });
+        *edit.block_confirm = Some(BlockConfirm::unstamped(
+            edit.tag_key,
+            path,
+            BlockOpKind::DeleteAll,
+            format!("Delete ALL {count} elements from this block?"),
+            "Delete",
+        ));
     }
 }

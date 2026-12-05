@@ -24,7 +24,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             &["shell.home_open"],
             &[],
             memory_kit,
-            |h| { idle(h); let group = home_group(h); h.app.apply_app_action(AppAction::ShowHome { group }, &h.ctx.clone()); },
+            |h| { h.idle(4); let group = home_group(h); h.app.apply_app_action(AppAction::ShowHome { group }, &h.ctx.clone()); },
             &["Start", "Open a tags folder"],
         ),
         // --- the shell ---
@@ -1492,7 +1492,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             |h| {
                 // The steps run before anything is drawn; the badge is
                 // found where the header paints it.
-                idle(h);
+                h.idle(4);
                 click_layout_badge(h);
             },
             &["Layout differences: smoke.sound_mix"],
@@ -1719,8 +1719,7 @@ pub(in crate::app::tests) const NOT_WINDOWS: &[(&str, &str)] = &[
     ("import.undoing_kit", "the kit a running Undo Import reports to, not a window"),
     ("import.undo_lost", "a flag beside Undo Import, not a window"),
     ("import.undo_held", "the last import's undo, set aside while a port runs"),
-    ("shell.available_update", "data shown in Settings and the status bar"),
-    ("shell.last_update_check", "data shown in Settings"),
+    ("shell.last_update_check", "data shown in Settings and, when it is an update, the status bar"),
     ("shell.first_run_pending", "a flag: setup is not finished, so automatic prefs writes leave it unfinished"),
     ("shell.prefs_writes_blocked", "a flag: the prefs file could not be read, so automatic writes leave it alone"),
     ("shell.unrestored_session_kept", "a flag: an unreachable saved session is kept on quit"),

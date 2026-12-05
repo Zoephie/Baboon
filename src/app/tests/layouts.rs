@@ -8,7 +8,7 @@ pub(super) fn click_layout_badge(h: &mut Harness) {
     assert_eq!(marks, 1, "the layout badge isn't painted once: {:?}", h.painted);
     assert!(!h.painted.iter().any(|text| text.contains(" layout: ")), "{:?}", h.painted);
     h.click("!", 0);
-    idle(h);
+    h.idle(4);
 }
 
 /// A tag saved with an older layout carries a badge on its header icon,
@@ -32,7 +32,7 @@ fn an_older_layout_is_noted_in_the_header_and_explained_on_click() {
     };
     fixture::install_kit_for_game(&mut h.app, vec![entry], "haloreach_mcc");
     fixture::open_document(&mut h.app, display, blam_tags::TagFile::read(&path).unwrap());
-    idle(&mut h);
+    h.idle(4);
     assert!(!h.painted.iter().any(|text| text.contains("default transmission settings")));
     click_layout_badge(&mut h);
     assert!(
@@ -70,7 +70,7 @@ fn the_layout_badge_leaves_the_header_where_it_was() {
         };
         fixture::install_kit_for_game(&mut h.app, vec![entry], "haloreach_mcc");
         fixture::open_document(&mut h.app, display, tag);
-        idle(&mut h);
+        h.idle(4);
         let badged = h.painted.iter().any(|text| text == "!");
         let at = h
             .painted_rects
@@ -114,7 +114,7 @@ fn a_field_the_definitions_dropped_is_drawn_with_the_tags_value() {
     };
     fixture::install_kit_for_game(&mut h.app, vec![entry], "haloreach_mcc");
     fixture::open_document(&mut h.app, display, tag);
-    idle(&mut h);
+    h.idle(4);
     // The tag's own editor may draw the field too; the window adds one.
     let labels = |h: &Harness| h.painted.iter().filter(|text| *text == "hud text message index").count();
     let before = labels(&h);

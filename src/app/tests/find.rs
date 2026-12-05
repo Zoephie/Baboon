@@ -11,11 +11,11 @@ fn find_searches_a_large_tag_over_frames_and_reveals_the_first_match() {
     let tag = fixture::new_tag("scenario");
     pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
     let key = fixture::open_document(&mut h.app, SCENARIO, tag);
-    settle(&mut h, 3);
+    h.idle(3);
     // Stopping at every chance: too large for a frame, on any machine.
     h.app.search.find.slice = Some(Duration::ZERO);
     h.app.open_find();
-    settle(&mut h, 2);
+    h.idle(2);
     h.frame(vec![egui::Event::Text("0".to_owned())]);
     assert_eq!(h.app.search.find.query, "0");
     assert!(h.app.search.find.run.is_some(), "still searching after the keystroke's frame");
@@ -67,10 +67,10 @@ fn find_keeps_the_first_matches_while_typing_and_the_rest_on_enter() {
     let tag = fixture::new_tag("scenario");
     pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
     fixture::open_document(&mut h.app, SCENARIO, tag);
-    settle(&mut h, 3);
+    h.idle(3);
     h.app.search.find.typing_limit = Some(3);
     h.app.open_find();
-    settle(&mut h, 2);
+    h.idle(2);
     h.frame(vec![egui::Event::Text("0".to_owned())]);
     frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
     assert_eq!(h.app.search.find.occurrences.len(), 3);
@@ -102,10 +102,10 @@ fn stepping_back_from_the_first_capped_match_lands_on_the_last_of_all() {
     let tag = fixture::new_tag("scenario");
     pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
     fixture::open_document(&mut h.app, SCENARIO, tag);
-    settle(&mut h, 3);
+    h.idle(3);
     h.app.search.find.typing_limit = Some(3);
     h.app.open_find();
-    settle(&mut h, 2);
+    h.idle(2);
     h.frame(vec![egui::Event::Text("0".to_owned())]);
     frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
     assert!(h.app.search.find.capped && h.app.search.find.active == Some(0));
@@ -135,10 +135,10 @@ fn replace_never_acts_on_the_matches_typing_capped() {
     let tag = fixture::new_tag("scenario");
     pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
     fixture::open_document(&mut h.app, SCENARIO, tag);
-    settle(&mut h, 3);
+    h.idle(3);
     h.app.search.find.typing_limit = Some(3);
     h.app.open_find();
-    settle(&mut h, 2);
+    h.idle(2);
     h.frame(vec![egui::Event::Text("0".to_owned())]);
     frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
     assert!(h.app.search.find.capped, "typing kept only the first matches");
@@ -167,12 +167,12 @@ fn a_waiting_search_ends_when_replace_or_all_tags_takes_over() {
     let tag = fixture::new_tag("scenario");
     pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
     fixture::open_document(&mut h.app, SCENARIO, tag);
-    settle(&mut h, 3);
+    h.idle(3);
     let ctx = h.ctx.clone();
     let waiting = |h: &mut Harness| {
         h.app.search.find.close();
         h.app.open_find();
-        settle(h, 2);
+        h.idle(2);
         // As after a slow search: the next one waits for typing to pause.
         h.app.search.find.slow_search = true;
         h.frame(vec![egui::Event::Text("0".to_owned())]);
@@ -183,7 +183,7 @@ fn a_waiting_search_ends_when_replace_or_all_tags_takes_over() {
 
     waiting(&mut h);
     h.app.set_find_mode(true, &ctx);
-    settle(&mut h, 2);
+    h.idle(2);
     assert!(!h.app.search.find.busy(), "Replace left the waiting search running");
 
     h.app.set_find_mode(false, &ctx);
@@ -210,7 +210,7 @@ fn find_marks_its_matches_along_the_tag_scroll_bar() {
     let tag = fixture::new_tag("scenario");
     pane_kit(&mut h, fixture::GAME, SCENARIO, &tag);
     fixture::open_document(&mut h.app, SCENARIO, tag);
-    settle(&mut h, 3);
+    h.idle(3);
     let marks = |h: &Harness, color: egui::Color32| -> Vec<egui::Rect> {
         h.recording.as_ref().unwrap().shapes.iter().filter_map(|clipped| match &clipped.shape {
             egui::Shape::Rect(rect) if rect.fill == color && rect.rect.height() > 0.0 => Some(rect.rect),
@@ -219,11 +219,11 @@ fn find_marks_its_matches_along_the_tag_scroll_bar() {
     };
     assert!(marks(&h, search_match_bg()).is_empty(), "no marks before Find");
     h.app.open_find();
-    settle(&mut h, 2);
+    h.idle(2);
     h.frame(vec![egui::Event::Text("name".to_owned())]);
     frames_until(&mut h, "the search", |h| !h.app.search.find.busy());
     assert!(!h.app.search.find.occurrences.is_empty(), "matches to mark");
-    settle(&mut h, 3);
+    h.idle(3);
     let found = marks(&h, search_match_bg());
     let bar = h.ctx.global_style().spacing.scroll.bar_width;
     assert!(!found.is_empty(), "marks drawn");
@@ -238,13 +238,13 @@ fn find_marks_its_matches_along_the_tag_scroll_bar() {
     assert_eq!(active[0].right(), right);
 
     h.app.search.find.filter_results = true;
-    settle(&mut h, 3);
+    h.idle(3);
     assert!(marks(&h, search_match_bg()).iter().all(|mark| mark.right() != right), "none while filtering");
     h.app.search.find.filter_results = false;
-    settle(&mut h, 3);
+    h.idle(3);
     assert!(!marks(&h, search_match_bg()).is_empty());
     h.app.search.find.close();
-    settle(&mut h, 3);
+    h.idle(3);
     assert!(marks(&h, search_match_bg()).iter().all(|mark| mark.right() != right), "none once Find closes");
 }
 
@@ -271,13 +271,13 @@ fn probe_find_on_a_large_scenario() {
     frames_until(&mut h, "the scenario", |h| {
         h.app.model.kits[h.app.model.active].parsed_tags.contains_key(&key)
     });
-    settle(&mut h, 30);
+    h.idle(30);
     let frames = |h: &mut Harness| -> Vec<Duration> {
         (0..5).map(|_| h.frame(Vec::new()).total()).collect()
     };
     eprintln!("Find closed: {:?}", frames(&mut h));
     h.app.open_find();
-    settle(&mut h, 2);
+    h.idle(2);
     eprintln!("Find open, empty: {:?}", frames(&mut h));
     // One input, then frames until Find has settled on its results.
     let press = |h: &mut Harness, event: egui::Event| {

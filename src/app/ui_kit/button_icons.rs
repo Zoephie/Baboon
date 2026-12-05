@@ -89,10 +89,6 @@ pub(in crate::app) enum ButtonIcon {
     SearchBar,
     Function,
     Garbage,
-    /// Drawn only by the browser's tests, which build a sidebar list button
-    /// with it.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only the browser's tests draw it"))]
-    Git,
     GitHub,
     Group,
     HaloMods,
@@ -227,7 +223,6 @@ pub(in crate::app) fn button_icon_svg(icon: ButtonIcon) -> &'static str {
         ButtonIcon::SearchBar => include_root_str!("assets/Button Icons/Search Bar Icon.svg"),
         ButtonIcon::Function => include_root_str!("assets/Button Icons/Function.svg"),
         ButtonIcon::Garbage => include_root_str!("assets/Button Icons/Garbage.svg"),
-        ButtonIcon::Git => include_root_str!("assets/Button Icons/Git.svg"),
         ButtonIcon::GitHub => include_root_str!("assets/Button Icons/GitHub.svg"),
         ButtonIcon::Group => include_root_str!("assets/Button Icons/Group.svg"),
         ButtonIcon::HaloMods => include_root_str!("assets/Button Icons/Halo Mods.svg"),
@@ -723,14 +718,7 @@ fn dropdown_menu_button<R>(
 ) -> (egui::Response, Option<egui::InnerResponse<R>>) {
     let popup_id = dropdown_popup_id(ui, salt);
     let response = with_open_dropdown_visuals(ui, Some(popup_id), |ui| ui.add(button));
-    let config = menu_config();
-    let inner = egui::Popup::menu(&response)
-        .id(popup_id)
-        .close_behavior(config.close_behavior)
-        .style(config.style.clone())
-        .info(egui::UiStackInfo::new(egui::UiKind::Menu)
-            .with_tag_value(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG, config))
-        .show(contents);
+    let inner = baboon_menu(&response, popup_id).show(contents);
     (response, inner)
 }
 
@@ -793,16 +781,7 @@ fn aligned_menu_custom_button<R>(
         });
     // As `egui::containers::menu::MenuButton` opens its menu, in the menu
     // bar's style, but placed by the shifted response.
-    let config = menu_config();
-    let inner = egui::Popup::menu(&positioning_response)
-        .id(popup_id)
-        .close_behavior(config.close_behavior)
-        .style(config.style.clone())
-        .info(
-            egui::UiStackInfo::new(egui::UiKind::Menu)
-                .with_tag_value(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG, config),
-        )
-        .show(add_contents);
+    let inner = baboon_menu(&positioning_response, popup_id).show(add_contents);
     egui::InnerResponse::new(inner.map(|response| response.inner), button_response)
 }
 
@@ -810,6 +789,20 @@ fn aligned_menu_custom_button<R>(
 /// on a click outside it, as egui 0.29 closed menus. egui 0.36 closes a menu
 /// on any click inside it by default, so ticking a checkbox in one shut it.
 /// Submenus inherit it from the menu they open in.
+/// A menu popup `popup_id` under `anchor`, in Baboon's menu style and
+/// carrying its [`menu_config`] the way egui's own menu buttons do.
+fn baboon_menu<'a>(anchor: &egui::Response, popup_id: egui::Id) -> egui::Popup<'a> {
+    let config = menu_config();
+    egui::Popup::menu(anchor)
+        .id(popup_id)
+        .close_behavior(config.close_behavior)
+        .style(config.style.clone())
+        .info(
+            egui::UiStackInfo::new(egui::UiKind::Menu)
+                .with_tag_value(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG, config),
+        )
+}
+
 pub(in crate::app) fn menu_config() -> egui::containers::menu::MenuConfig {
     egui::containers::menu::MenuConfig::new()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -982,17 +975,9 @@ fn icon_text_dropdown_button_sized<R>(
         let content_width = (response.rect.width() - frame.total_margin().sum().x).max(0.0);
         let mut anchor = response.clone();
         anchor.rect.min.x += frame.total_margin().left;
-        let config = menu_config();
-        let inner = egui::Popup::menu(&anchor)
-            .id(popup_id)
-            .close_behavior(config.close_behavior)
-            .style(config.style.clone())
+        let inner = baboon_menu(&anchor, popup_id)
             .frame(frame)
             .width(response.rect.width())
-            .info(
-                egui::UiStackInfo::new(egui::UiKind::Menu)
-                    .with_tag_value(egui::containers::menu::MenuConfig::MENU_CONFIG_TAG, config),
-            )
             .show(|ui| {
                 // The trigger stays fixed; the menu can grow for longer labels.
                 ui.set_min_width(content_width);

@@ -145,7 +145,7 @@ fn fill_source_files(tag: &mut TagFile, files: &[(String, Vec<u8>)]) -> anyhow::
 
 /// `(name, source bytes)` per element of the scenario's `source files` block.
 fn read_source_files(tag: &TagFile) -> anyhow::Result<Vec<(String, Vec<u8>)>> {
-    crate::core::script_paths::scenario_source_files(tag)
+    crate::core::script_tags::scenario_source_files(tag)
         .ok_or_else(|| anyhow::anyhow!("Tag has no 'source files' block"))
 }
 

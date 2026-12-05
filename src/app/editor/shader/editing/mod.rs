@@ -82,17 +82,7 @@ pub(super) fn reset_op_for_row(row: &ShaderGridRow) -> Option<BlockOp> {
         return None;
     }
     let row_edit = row.edit.as_ref()?;
-    if matches!(
-        row_edit.kind,
-        ShaderRowEditKind::CreateScalarParam { .. }
-            | ShaderRowEditKind::CreateFunctionColor { .. }
-            | ShaderRowEditKind::CreateFunctionScalar { .. }
-            | ShaderRowEditKind::H2CreateFunctionScalar { .. }
-            | ShaderRowEditKind::H2CreateFunctionColor { .. }
-            | ShaderRowEditKind::H2CreateTemplateValue { .. }
-            | ShaderRowEditKind::H2CreateTemplateColor { .. }
-            | ShaderRowEditKind::CreateFromAction(_)
-    ) {
+    if value::creates_its_element(&row_edit.kind) {
         return None;
     }
     // A sampler field is one setting of the bitmap parameter: deleting the

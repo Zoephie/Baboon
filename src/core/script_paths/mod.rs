@@ -32,6 +32,7 @@ use blam_tags::{TagFieldData, TagFile};
 use crate::core::folder_merge::Transaction;
 use crate::core::game::GameId;
 use crate::core::source::{KitLayout, TagEntry, TagEntryLocation, TagSource, read_entry};
+use crate::core::script_tags::{SCRIPT_TAG_GROUP, scenario_source_files};
 use crate::core::tag_path;
 
 use hs::Place;
@@ -482,7 +483,7 @@ fn collect(
             continue;
         };
         let scenario = group.eq_ignore_ascii_case("scenario");
-        if (!scenario && !group.eq_ignore_ascii_case("scenario_hs_source_file"))
+        if (!scenario && !group.eq_ignore_ascii_case(SCRIPT_TAG_GROUP))
             || changes.deletes(&entry.display_path)
         {
             continue;
@@ -524,29 +525,6 @@ fn collect(
         }
     }
     Ok(copies)
-}
-
-/// A scenario's `source files` block: each element's name and script text
-/// (empty when it holds none), in block order. `None` when the tag has no
-/// such block. Shared with the script export and import.
-pub(crate) fn scenario_source_files(tag: &TagFile) -> Option<Vec<(String, Vec<u8>)>> {
-    let root = tag.root();
-    let block = root
-        .field_path("source files")
-        .and_then(|field| field.as_block())?;
-    Some(
-        (0..block.len())
-            .filter_map(|index| block.element(index))
-            .map(|element| {
-                let name = element.read_string("name").unwrap_or_default();
-                let source = match element.field_path("source").and_then(|field| field.value()) {
-                    Some(TagFieldData::Data(data)) => data,
-                    _ => Vec::new(),
-                };
-                (name, source)
-            })
-            .collect(),
-    )
 }
 
 /// A scenario's saved script copies that hold text: element index, name and

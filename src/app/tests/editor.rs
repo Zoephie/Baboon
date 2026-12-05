@@ -1,6 +1,5 @@
 use super::*;
 use crate::app::tests::typed_edits::click_point;
-use crate::app::tests::typed_edits::settle;
 
 // An open tag's pane hands its edits on every frame, an empty set included,
 // because applying none is what ends the undo step that typing coalesces
@@ -103,13 +102,13 @@ fn ce_collision_material_type_dropdown_stays_open() {
     let mut h = Harness::new();
     kit.install(&mut h.app);
     let key = kit.open(&mut h.app, "objects/collision.model_collision_geometry");
-    settle(&mut h, 8);
+    h.idle(8);
     for _ in 0..15 {
         if h.painted.iter().any(|text| text == "material type") { break; }
         h.frame(vec![pointer_at(PANE_POINT), wheel(-200.0)]);
-        settle(&mut h, 3);
+        h.idle(3);
     }
-    settle(&mut h, 40); // Let wheel inertia finish before targeting a field.
+    h.idle(40); // Let wheel inertia finish before targeting a field.
     assert!(h.painted.iter().any(|text| text == "material type"), "material field not visible: {:?}", h.painted);
     let option = h.painted_rects.iter().rfind(|(text, _)| text.contains("dirt"))
         .expect("default material type is displayed").1.center();
@@ -121,10 +120,10 @@ fn ce_collision_material_type_dropdown_stays_open() {
     assert!(!h.app.model.kits[h.app.model.active].parsed_tags[&key].dirty.is_set(),
         "opening the dropdown does not modify the tag");
     h.frame(vec![egui::Event::Text("metal".to_owned())]);
-    settle(&mut h, 4);
+    h.idle(4);
     assert!(h.painted.iter().any(|text| text == "metal (thin)"), "search filters the material options");
     click(&mut h, "metal (thin)", 0);
-    settle(&mut h, 4);
+    h.idle(4);
     let tag = &h.app.model.kits[h.app.model.active].parsed_tags[&key].tag;
     assert_eq!(
         tag.root().descend("materials[0]").unwrap().read_enum_option("material type").as_deref(),
@@ -148,19 +147,19 @@ fn block_entry_dropdown_focuses_search_in_full_editor() {
     let mut h = Harness::new();
     kit.install(&mut h.app);
     let key = kit.open(&mut h.app, "objects/collision.model_collision_geometry");
-    settle(&mut h, 12);
+    h.idle(12);
     let jump = h.ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique((
         "block_index_jump_test", key.as_str(), "indirect damage material",
     )))).unwrap();
     click_point(&mut h, jump.center());
-    settle(&mut h, 30);
+    h.idle(30);
     let selector = h.painted_rects.iter().find(|(text, _)| text.contains("0.") && text.contains("Alpha"))
         .expect("the materials selector is visible").1.center();
     click_point(&mut h, selector);
-    settle(&mut h, 8);
+    h.idle(8);
     assert!(h.painted.iter().any(|text| text == "Search Entries"));
     h.frame(vec![egui::Event::Text("Bravo".to_owned())]);
-    settle(&mut h, 3);
+    h.idle(3);
     assert!(h.painted.iter().any(|text| text == "Bravo"),
         "the popup filters immediately: {:?}", h.painted);
 }
@@ -185,12 +184,12 @@ fn block_index_jump_scrolls_to_already_selected_and_other_entries() {
         let mut h = Harness::new();
         kit.install(&mut h.app);
         let key = kit.open(&mut h.app, "objects/collision.model_collision_geometry");
-        settle(&mut h, 12);
+        h.idle(12);
         let jump = h.ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::unique((
             "block_index_jump_test", key.as_str(), "indirect damage material",
         )))).expect("the index reference's Jump To button is visible");
         click_point(&mut h, jump.center());
-        settle(&mut h, 30);
+        h.idle(30);
         let expected = if index == 0 { "Alpha" } else { "Bravo" };
         assert!(h.painted_rects.iter().any(|(text, rect)| text == expected
             && rect.top() > 150.0 && rect.bottom() < SCREEN.y - 40.0),
@@ -253,7 +252,7 @@ fn block_index_pick(nested: bool) {
     let mut h = Harness::new();
     kit.install(&mut h.app);
     let key = kit.open(&mut h.app, &format!("{rel}.{group}"));
-    settle(&mut h, 12);
+    h.idle(12);
     let value = |h: &Harness| {
         let doc = &h.app.model.kits[h.app.model.active].parsed_tags[&key];
         doc.tag.root().field_path(field).and_then(|field| field.value()).map(|value| format!("{value:?}"))
@@ -274,11 +273,11 @@ fn block_index_pick(nested: bool) {
             break;
         }
         h.frame(vec![pointer_at(PANE_POINT), wheel(-200.0)]);
-        settle(&mut h, 2);
+        h.idle(2);
     }
     button.unwrap_or_else(|| panic!("nested {nested}: the dropdown shows Bravo: {:?}", h.painted));
     // Where it comes to rest once the scroll has eased out.
-    settle(&mut h, 60);
+    h.idle(60);
     let row = h.painted_rects.iter().find(|(text, _)| text == label).map(|(_, rect)| *rect).unwrap();
     let button = h
         .painted_rects
@@ -306,7 +305,7 @@ fn block_index_pick(nested: bool) {
         .min_by(|a, b| a.top().total_cmp(&b.top()))
         .unwrap_or_else(|| panic!("nested {nested}: the dropdown lists Alpha: {:?}", h.painted));
     click_point(&mut h, row.center());
-    settle(&mut h, 4);
+    h.idle(4);
     assert_eq!(value(&h).as_deref(), Some("ShortBlockIndex(0)"), "nested {nested}: picking Alpha writes its index");
 }
 
@@ -323,13 +322,13 @@ fn rows_out_of_view_are_skipped_and_nothing_in_view_changes() {
         let mut h = Harness::new();
         kit.install(&mut h.app);
         kit.open(&mut h.app, "weapons\\b.weapon");
-        settle(&mut h, 8);
+        h.idle(8);
         let mut views = Vec::new();
         let mut built = Vec::new();
         for _ in 0..6 {
             FIELD_ROWS_BUILT.with(|rows| rows.set(0));
             h.frame(vec![pointer_at(PANE_POINT), wheel(-600.0)]);
-            settle(&mut h, 2);
+            h.idle(2);
             FIELD_ROWS_BUILT.with(|rows| rows.set(0));
             h.frame(Vec::new());
             built.push(FIELD_ROWS_BUILT.with(std::cell::Cell::get));
@@ -365,7 +364,7 @@ fn a_pasted_reference_takes_its_group_from_the_kits_game() {
     let mut h = Harness::new();
     kit.install(&mut h.app);
     let key = kit.open(&mut h.app, "weapons\\b.weapon");
-    settle(&mut h, 2);
+    h.idle(2);
     let active = h.app.model.active;
     let block = "item/object/attachments";
     crate::core::document::apply::add_block_element(
@@ -429,7 +428,7 @@ fn each_object_type_dropdown_opens_its_own_popup() {
     };
     fixture::install_kit_for_game(&mut h.app, vec![entry], "haloreach_mcc");
     fixture::open_document(&mut h.app, display, blam_tags::TagFile::read(&path).unwrap());
-    settle(&mut h, 20);
+    h.idle(20);
 
     // Each `object type` row in the field area (below the pane's header:
     // text scrolled under it is still in the shapes, clipped), top to
@@ -471,9 +470,9 @@ fn each_object_type_dropdown_opens_its_own_popup() {
         assert!(shown.len() >= 2, "{case}: object type rows on screen: {shown:?}");
         for (row, text) in shown.iter().enumerate() {
             egui::Popup::close_all(&h.ctx);
-            settle(h, 3);
+            h.idle(3);
             click_point(h, text.center());
-            settle(h, 6);
+            h.idle(6);
             let opened = popup(h).unwrap_or_else(|| panic!("{case}: row {row}'s dropdown at {text:?} opened nothing"));
             // Below the button, or flipped above it near the pane's bottom.
             let below = (opened.top() - text.bottom()).abs() < 16.0;
@@ -484,7 +483,7 @@ fn each_object_type_dropdown_opens_its_own_popup() {
             );
         }
         egui::Popup::close_all(&h.ctx);
-        settle(h, 3);
+        h.idle(3);
     };
 
     // All four in view, weapons first.
@@ -492,14 +491,14 @@ fn each_object_type_dropdown_opens_its_own_popup() {
     check(&mut h, "all in view");
     // Scrolled until the weapons row is out of view.
     h.frame(vec![pointer_at(PANE_POINT), wheel(-300.0)]);
-    settle(&mut h, 30);
+    h.idle(30);
     assert_eq!(buttons(&h).len(), 3, "the weapons row is out of view: {:?}", h.painted);
     check(&mut h, "weapons out of view");
     // At the bottom: vehicles' row under the header, grenades' and
     // equipment's in view.
     for _ in 0..3 {
         h.frame(vec![pointer_at(PANE_POINT), wheel(-300.0)]);
-        settle(&mut h, 30);
+        h.idle(30);
     }
     assert_eq!(buttons(&h).len(), 2, "grenades and equipment show at the bottom: {:?}", h.painted);
     check(&mut h, "scrolled to the bottom");

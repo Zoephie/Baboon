@@ -219,9 +219,7 @@ impl Baboon {
                 self.shell.home_groups.insert(group);
                 self.shell.home_open = true;
                 self.clear_browser_selection(ctx);
-                ctx.memory_mut(|memory| {
-                    if let Some(id) = memory.focused() { memory.surrender_focus(id); }
-                });
+                surrender_keyboard_focus(ctx);
                 ctx.request_repaint();
             }
             AppAction::Defer(action) => self.defer_file_action(action, ctx),

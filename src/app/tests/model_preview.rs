@@ -12,7 +12,7 @@ fn the_camera_copies_the_frame_on_screen_at_its_scale() {
     use crate::app::model_preview::snapshot::{SnapshotImage, SnapshotPhase, TEST_CLIPBOARD};
     let mut h = Harness::new();
     let _kit = model_preview_pane(&mut h);
-    idle(&mut h);
+    h.idle(4);
     let rect = |h: &Harness, needle: &str| {
         h.painted_rects.iter().find(|(text, _)| text.trim() == needle).map(|(_, rect)| *rect)
     };
@@ -38,17 +38,17 @@ fn the_camera_copies_the_frame_on_screen_at_its_scale() {
     // The paint draws it (no GL here): as it leaves its result.
     request.set_result(Ok(SnapshotImage { width: 2, height: 1, rgba: vec![255, 0, 0, 255, 0, 0, 0, 0] }));
     frames_until(&mut h, "the copy", |h| matches!(preview(h, id, &key).snapshot, SnapshotPhase::Idle));
-    idle(&mut h);
+    h.idle(4);
     let copied = TEST_CLIPBOARD.lock().unwrap().take().expect("written to the clipboard");
     assert_eq!((copied.width, copied.height), (2, 1));
     assert!(h.painted_contains("Copied the preview to the clipboard (2 × 1)"), "{:?}", h.painted);
 
     // Past a gigabyte of image, the first press asks; the second copies.
     h.app.model.prefs.model_preview_snapshot_scale = 25.0;
-    idle(&mut h);
+    h.idle(4);
     let scale = rect(&h, "25×").expect("the camera at 25×");
     h.click_at(scale.center());
-    idle(&mut h);
+    h.idle(4);
     assert!(matches!(preview(&h, id, &key).snapshot, SnapshotPhase::Confirming(_)), "asks first");
     assert!(h.painted.iter().any(|text| text.contains("press the camera again")), "{:?}", h.painted);
     h.click_at(scale.center());
@@ -65,7 +65,7 @@ fn the_camera_copies_the_frame_on_screen_at_its_scale() {
 fn the_snapshot_scale_menu_takes_any_scale_above_zero() {
     let mut h = Harness::new();
     let _kit = model_preview_pane(&mut h);
-    idle(&mut h);
+    h.idle(4);
     let id = h.app.model.kits[0].id;
     let key = h.app.views[id].caches.model_previews.keys().next().unwrap().clone();
     let points = h.app.views[id].caches.model_previews[&key].snapshot_source.as_ref().unwrap().points;
@@ -73,7 +73,7 @@ fn the_snapshot_scale_menu_takes_any_scale_above_zero() {
     let open_menu = |h: &mut Harness| {
         let chevron = h.ctx.data(|data| data.get_temp::<egui::Rect>(crate::app::model_preview::snapshot_chevron_id())).expect("the chevron");
         h.click_at(chevron.center());
-        idle(h);
+        h.idle(4);
     };
     open_menu(&mut h);
     assert!(h.painted_contains("Snapshot scale"), "{:?}", h.painted);
@@ -90,7 +90,7 @@ fn the_snapshot_scale_menu_takes_any_scale_above_zero() {
         press_key(h, egui::Key::A, egui::Modifiers::COMMAND);
         h.frame(vec![egui::Event::Text(text.to_owned())]);
         press_key(h, egui::Key::Enter, egui::Modifiers::NONE);
-        idle(h);
+        h.idle(4);
     };
     typed(&mut h, "25");
     assert_eq!(h.app.model.prefs.model_preview_snapshot_scale, 25.0, "past the slider, kept");
@@ -111,7 +111,7 @@ fn the_snapshot_scale_menu_takes_any_scale_above_zero() {
         press_key(h, egui::Key::A, egui::Modifiers::COMMAND);
         h.frame(vec![egui::Event::Text(text.to_owned())]);
         press_key(h, egui::Key::Enter, egui::Modifiers::NONE);
-        idle(h);
+        h.idle(4);
     };
     let viewport = [points.x * ppp, points.y * ppp];
     in_box(&mut h, 0, "2000");
@@ -129,7 +129,7 @@ fn the_snapshot_scale_menu_takes_any_scale_above_zero() {
         h.app.model.prefs.model_preview_snapshot_scale
     );
     h.app.model.prefs.model_preview_snapshot_scale = 25.0;
-    idle(&mut h);
+    h.idle(4);
     for refused in ["0", "-2", "abc"] {
         if !h.painted_contains("Snapshot scale") {
             open_menu(&mut h);
@@ -148,14 +148,14 @@ fn the_preview_opens_on_the_shading_last_picked() {
     use crate::app::model_preview::ModelShading;
     let mut h = Harness::new();
     let _kit = model_preview_pane(&mut h);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(h.app.model.prefs.model_preview_shading, ModelShading::Textured, "Textured to begin with");
     // The menu's button pads its label.
     let menu = h.painted_rects.iter().find(|(text, _)| text.trim() == "Textured").map(|(_, rect)| *rect).expect("the Shading menu");
     h.click_at(menu.center());
-    idle(&mut h);
+    h.idle(4);
     h.click("Game Shaders", 0);
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(h.app.model.prefs.model_preview_shading, ModelShading::GameShaders, "the pick kept");
 
     // A preview made afresh (as for another tag) opens on it.
@@ -165,14 +165,14 @@ fn the_preview_opens_on_the_shading_last_picked() {
         key.clone(),
         crate::app::model_preview::state::ModelPreviewState::loaded_empty_for_test(&key),
     );
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(h.app.views[id].caches.model_previews[&key].shading(), ModelShading::GameShaders, "opens on it");
 
     // A game's own fallback isn't a pick.
     if let Some(state) = h.app.views[id].caches.model_previews.get_mut(&key) {
         state.set_shading(ModelShading::Solid);
     }
-    idle(&mut h);
+    h.idle(4);
     assert_eq!(h.app.model.prefs.model_preview_shading, ModelShading::GameShaders, "kept as picked");
 }
 
@@ -371,7 +371,7 @@ fn the_model_preview_tab_fills_the_pane_without_scrolling() {
         for _ in 0..20 {
             h.frame(vec![wheel(-200.0)]);
         }
-        idle(&mut h);
+        h.idle(4);
         let after = rect_of(&h, "Tag Fields").map(|rect| rect.top());
         (player, screen, tabs.top(), after)
     };

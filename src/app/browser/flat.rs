@@ -3,7 +3,23 @@ use super::*;
 use std::hash::{Hash, Hasher};
 /// A row's key and name, the entry or folder it shows, and in a search the
 /// folder path below this one that it is in.
-type FlatRow = (String, String, Option<usize>, Option<usize>, Option<String>);
+/// One row of a flat listing.
+struct FlatRow {
+    key: String,
+    name: String,
+    item: FlatItem,
+    /// The folder the row is in below the listed one, as shown before its
+    /// name (`sub\`), when it is not the listed folder itself.
+    shown_folder: Option<String>,
+}
+
+/// What a flat row lists: a tag, by its index in the source's entries, or a
+/// folder, by its index in the listing's nodes.
+#[derive(Clone, Copy)]
+enum FlatItem {
+    Tag(usize),
+    Folder(usize),
+}
 struct FlatListing {
     rows: Vec<FlatRow>,
     nodes: Vec<TagTreeNode>,
@@ -268,25 +284,23 @@ pub(super) fn draw(
             .into_iter()
             .map(|i| {
                 let folder = node_folder(&nodes[i]);
-                let row = (
-                    folder_pane_key(&nodes[i].rel_path),
-                    nodes[i].label.clone(),
-                    None,
-                    Some(i),
-                    shown_path(&folder),
-                );
+                let row = FlatRow {
+                    key: folder_pane_key(&nodes[i].rel_path),
+                    name: nodes[i].label.clone(),
+                    item: FlatItem::Folder(i),
+                    shown_folder: shown_path(&folder),
+                };
                 (folder, true, row)
             })
             .collect();
         let tags = indices.into_iter().map(|i| {
             let folder = tag_folder.remove(&i).unwrap_or_default();
-            let row = (
-                entries[i].key.clone(),
-                tag_path::name(&entries[i].display_path).into(),
-                Some(i),
-                None,
-                shown_path(&folder),
-            );
+            let row = FlatRow {
+                key: entries[i].key.clone(),
+                name: tag_path::name(&entries[i].display_path).into(),
+                item: FlatItem::Tag(i),
+                shown_folder: shown_path(&folder),
+            };
             (folder, false, row)
         });
         if folders_first {
@@ -304,7 +318,7 @@ pub(super) fn draw(
         let rows: Vec<FlatRow> = listed.into_iter().map(|(_, _, row)| row).collect();
         let selection_rows = Arc::new(
             rows.iter()
-                .map(|row| (row.0.clone(), row.1.clone()))
+                .map(|row| (row.key.clone(), row.name.clone()))
                 .collect(),
         );
         let value = Arc::new((
@@ -370,7 +384,7 @@ pub(super) fn draw(
         .auto_shrink([false, false]);
     let viewport_id = egui::Id::unique(("flat_browser_viewport", kit, pane_key));
     if let Some((key, _)) = browser_navigation_target(ui)
-        && let Some(index) = rows.iter().position(|row| row.0 == key) {
+        && let Some(index) = rows.iter().position(|row| row.key == key) {
             let (offset, height) = ui
                 .data(|data| data.get_temp::<(f32, f32)>(viewport_id))
                 .unwrap_or((0.0, ui.available_height()));
@@ -393,8 +407,8 @@ pub(super) fn draw(
         rows.len(),
         |ui, visible| {
             if browser_navigation_building(ui) {
-                for (key, label, entry, _, _) in rows {
-                    let id = if entry.is_some() {
+                for FlatRow { key, name: label, item, .. } in rows {
+                    let id = if matches!(item, FlatItem::Tag(_)) {
                         ui.make_persistent_id(("browser_tag", key))
                     } else {
                         ui.make_persistent_id(("flat_folder", key))
@@ -404,8 +418,8 @@ pub(super) fn draw(
                 }
             }
             let at_end = visible.end == rows.len();
-            for (key, label, entry, folder, path) in &rows[visible] {
-                if let Some(i) = entry {
+            for FlatRow { key, name: label, item, shown_folder: path } in &rows[visible] {
+                if let FlatItem::Tag(i) = item {
                     if let Some(request) = draw_entry_in(
                         ui,
                         &entries[*i],
@@ -419,7 +433,7 @@ pub(super) fn draw(
                     ) {
                         *action = Some(request);
                     }
-                } else if let Some(i) = folder {
+                } else if let FlatItem::Folder(i) = item {
                     let node = &nodes[*i];
                     let (rect, _) = ui.allocate_exact_size(
                         egui::vec2(

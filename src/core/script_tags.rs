@@ -66,6 +66,29 @@ pub(crate) fn scenario_folder(display_path: &str) -> &str {
     }
 }
 
+/// A scenario's `source files` block: each element's name and script text
+/// (empty when it holds none), in block order. `None` when the tag has no
+/// such block. Shared with the script export and import.
+pub(crate) fn scenario_source_files(tag: &TagFile) -> Option<Vec<(String, Vec<u8>)>> {
+    let root = tag.root();
+    let block = root
+        .field_path("source files")
+        .and_then(|field| field.as_block())?;
+    Some(
+        (0..block.len())
+            .filter_map(|index| block.element(index))
+            .map(|element| {
+                let name = element.read_string("name").unwrap_or_default();
+                let source = match element.field_path("source").and_then(|field| field.value()) {
+                    Some(TagFieldData::Data(data)) => data,
+                    _ => Vec::new(),
+                };
+                (name, source)
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

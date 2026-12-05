@@ -371,14 +371,7 @@ impl Baboon {
         }
         egui_extras::install_image_loaders(ctx);
         // Pop-out windows move only by their headers.
-        let registered = egui::Id::unique("window_header_moves_registered");
-        if !ctx.data(|data| data.get_temp::<bool>(registered).unwrap_or(false)) {
-            ctx.data_mut(|data| data.insert_temp(registered, true));
-            ctx.on_begin_pass(
-                "window_header_moves",
-                std::sync::Arc::new(|ui: &mut egui::Ui| crate::app::ui_kit::window_header::keep_windows_to_header_drags(ui.ctx())),
-            );
-        }
+        ui_kit::window_header::install(ctx);
         install_focus_outlines(ctx);
         install_text_focus(ctx);
         ui_kit::autoscroll::install(ctx);
@@ -541,7 +534,6 @@ impl Baboon {
             shell: ShellFeature {
                 home_open: false,
                 home_groups: HashSet::new(),
-                available_update: None,
                 last_update_check: None,
                 restoring_kits: HashSet::new(),
                 restored_active_kit: None,
@@ -604,18 +596,6 @@ impl Baboon {
         self.shell.artwork.clear();
         ctx.request_repaint();
     }
-}
-
-fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
-    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
-    let rgba = image.to_rgba8();
-    let size = [rgba.width() as usize, rgba.height() as usize];
-    let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-    Some(ctx.load_texture(
-        name,
-        color,
-        egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
-    ))
 }
 
 /// One box per built-in kit, holding the kit Baboon has configured for it.

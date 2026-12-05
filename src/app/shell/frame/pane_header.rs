@@ -6,6 +6,11 @@ use super::*;
 pub(in crate::app) const PANE_HEADER_ICON_SIZE: f32 = 32.0;
 pub(in crate::app) const PANE_HEADER_SECTION_GAP: f32 = 20.0;
 pub(in crate::app) const PANE_HEADER_ICON_TEXT_GAP: f32 = 10.0;
+pub(in crate::app) const PANE_HEADER_ACTION_GAP: f32 = 4.0;
+pub(in crate::app) const PANE_HEADER_BOTTOM_SPACE: f32 = 20.0;
+pub(in crate::app) const PANE_HEADER_WIDE_BREAKPOINT: f32 = 600.0;
+const PANE_HEADER_MIN_LEFT_WIDTH: f32 = 200.0;
+pub(in crate::app) const PANE_HEADER_COMMON_ACTIONS_WIDTH: f32 = 205.0;
 
 /// The shared loaded-workspace state for a canvas that has no open document.
 pub(in crate::app) fn centered_empty_state(ui: &mut Ui, detail: &str) {
@@ -30,11 +35,6 @@ pub(in crate::app) fn centered_empty_state(ui: &mut Ui, detail: &str) {
         ui.label(RichText::new(detail).color(subtle_dark()));
     });
 }
-pub(in crate::app) const PANE_HEADER_ACTION_GAP: f32 = 4.0;
-pub(in crate::app) const PANE_HEADER_BOTTOM_SPACE: f32 = 20.0;
-pub(in crate::app) const PANE_HEADER_WIDE_BREAKPOINT: f32 = 600.0;
-const PANE_HEADER_MIN_LEFT_WIDTH: f32 = 200.0;
-pub(in crate::app) const PANE_HEADER_COMMON_ACTIONS_WIDTH: f32 = 205.0;
 
 /// Width of the title column when pane actions can remain beside it. Returning
 /// `None` is the shared signal for tag and folder headers to put actions below
@@ -158,7 +158,8 @@ pub(in crate::app) fn pane_header_breadcrumbs(
 }
 
 pub(in crate::app) fn navigate_folder_browser(pane: &mut FolderBrowserState, path: PathBuf, label: String) {
-    pane.selection.clear(); pane.selected_tag = None;
+    pane.selection.clear();
+    pane.selected_tag = None;
     if pane.rel_path == path {
         return;
     }
@@ -197,7 +198,8 @@ fn scenario_launcher_button(
     )
 }
 
-/// The scenario header's launch buttons. `kit_index` is the workspace whose
+/// The scenario header's launch buttons, for a scenario tag's header (the
+/// caller dispatches on the group). `kit_index` is the workspace whose
 /// pane is drawing this. Readiness is resolved against that workspace's
 /// editing kit rather than the focused one, and a launch makes it active
 /// first: it saves the tag and starts an external editor, neither of which
@@ -209,9 +211,6 @@ pub(in crate::app) fn draw_scenario_launcher_buttons(
     entry: &TagEntry,
 ) {
     let kit = cx.model.kits[kit_index].id;
-    if entry.group_tag != u32::from_be_bytes(*b"scnr") {
-        return;
-    }
     let key = entry.key.clone();
     // Halo Combat Evolved's Sapien cannot be handed a scenario, and
     // Campaign Evolved has no Sapien at all. Neither is a button worth

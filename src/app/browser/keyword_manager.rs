@@ -324,8 +324,8 @@ fn colour_swatch(ui: &mut Ui, colour: KeywordColour, picked: bool) -> egui::Resp
     ui.painter().circle(
         circle.center(),
         circle.width() / 2.0,
-        colours.dot.unwrap_or(colours.fill),
-        Stroke::new(1.0, colours.border.unwrap_or(subtle_dark())),
+        colours.dot,
+        Stroke::new(1.0, colours.border),
     );
     if picked || response.hovered() {
         ui.painter().circle_stroke(

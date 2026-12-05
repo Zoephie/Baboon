@@ -349,7 +349,7 @@ pub(super) fn draw_row(
     let list = snapshot(edit, editors, editor, path, false);
     let caption = editors.caption(editor);
     let enabled = edit.can_edit(meta);
-    let buffer_key = format!("{}|{}", edit.tag_key, path);
+    let buffer_key = edit.buffer_key(path);
     let id = edit.widget_id(("text", &buffer_key));
     let popup_id = edit.widget_id(("string references", path));
     let filter_id = popup_id.with("filter");
