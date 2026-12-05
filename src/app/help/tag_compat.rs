@@ -4,7 +4,7 @@
 //! `crate::tag_compat_build` and acting on it to `app::conversion`.
 
 use super::*;
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 const TAG_COMPAT_FILE: &str = "tag_compat.sqlite3";
 use crate::core::artifacts::{TAG_COMPAT_SCHEMA_VERSION, csv_row};
@@ -365,24 +365,12 @@ impl TagCompatUiState {
 }
 
 fn open_database(path: &Path) -> Result<Connection, String> {
-    let connection = Connection::open_with_flags(
+    let (connection, version) = crate::core::bundled::open_readonly_with_schema_version(
         path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|error| format!("Could not open {}: {error}", path.display()))?;
-    let version: Option<String> = connection
-        .query_row(
-            "SELECT value FROM meta WHERE key='schema_version'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|error| format!("Could not read the tag compatibility schema: {error}"))?;
-    if version
-        .as_deref()
-        .and_then(|value| value.parse::<i64>().ok())
-        != Some(TAG_COMPAT_SCHEMA_VERSION)
-    {
+        "meta",
+        "the tag compatibility",
+    )?;
+    if version != Some(TAG_COMPAT_SCHEMA_VERSION) {
         return Err(format!(
             "Unsupported tag compatibility schema in {} (expected version {}). \
              Rebuild it with `cargo run --bin build_tag_compat`.",
