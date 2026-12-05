@@ -477,11 +477,7 @@ pub fn mount_additional_container(
         }
     }
     crate::core::source::rebuild_folder_tree(source, pending_folders);
-    source.group_tree = build_group_tree(if source.all_entries.is_empty() {
-        &source.entries
-    } else {
-        &source.all_entries
-    });
+    source.group_tree = build_group_tree(source.full_entry_set());
     Ok(contributed)
 }
 

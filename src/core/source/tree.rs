@@ -56,19 +56,38 @@ pub fn build_lazy_folder_tree_beneath(
     let mut direct_entries = scan_folder_direct_entries(root, &root.join(&folder), names)?;
     direct_entries.sort_by_cached_key(|a| natural_key(&a.display_path));
 
-    let mut indices = Vec::with_capacity(direct_entries.len());
-    for entry in direct_entries {
-        if let Some(index) = entries.iter().position(|known| known.key == entry.key) {
-            indices.push(index);
-        } else {
-            indices.push(entries.len());
-            entries.push(entry);
-        }
-    }
+    let indices = merge_found_entries(entries, direct_entries);
     Ok(TagTree {
         children,
         entries: indices,
     })
+}
+
+/// Add the tags a folder scan `found` to `entries`, returning each one's
+/// index there in `found`'s order. A tag already in the list (loaded before
+/// the tree was rebuilt, or added by a save or a new tag) keeps its first
+/// slot; appending it again left the same key in the list twice after every
+/// Save As or New Tag followed by re-expanding its folder. New entries are
+/// appended, so existing indices stay valid.
+fn merge_found_entries(entries: &mut Vec<TagEntry>, found: Vec<TagEntry>) -> Vec<usize> {
+    let mut known: HashMap<&str, usize> = HashMap::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        known.entry(entry.key.as_str()).or_insert(index);
+    }
+    let mut indices = Vec::with_capacity(found.len());
+    let mut appended = Vec::new();
+    for entry in found {
+        match known.get(entry.key.as_str()) {
+            Some(&index) => indices.push(index),
+            None => {
+                indices.push(entries.len() + appended.len());
+                appended.push(entry);
+            }
+        }
+    }
+    drop(known);
+    entries.extend(appended);
+    indices
 }
 
 /// Build a group tree containing only entries beneath `folder`, while keeping
@@ -326,28 +345,7 @@ pub fn load_folder_node_entries(
     let folder = root.join(&node.rel_path);
     let mut found = scan_folder_direct_entries(root, &folder, names)?;
     found.sort_by_cached_key(|entry| natural_key(&entry.display_path));
-    // A tag already in the list (loaded before the tree was rebuilt, or added
-    // by a save or a new tag) keeps its slot. Appending it again, as this
-    // used to, left the same key in the list twice after every Save As or New
-    // Tag followed by re-expanding its folder.
-    let known: HashMap<&str, usize> = entries
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| (entry.key.as_str(), index))
-        .collect();
-    let mut indices = Vec::with_capacity(found.len());
-    let mut appended = Vec::new();
-    for entry in found {
-        match known.get(entry.key.as_str()) {
-            Some(&index) => indices.push(index),
-            None => {
-                indices.push(entries.len() + appended.len());
-                appended.push(entry);
-            }
-        }
-    }
-    drop(known);
-    entries.extend(appended);
+    let indices = merge_found_entries(entries, found);
     node.entries.extend(indices);
     node.entries_loaded = true;
     Ok(())
