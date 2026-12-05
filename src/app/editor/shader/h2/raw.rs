@@ -29,6 +29,7 @@ pub(super) fn h2_compact_parameter_row(
         default_cell: Some(ShaderGridCell {
             text: h2_parameter_type_label(parameter_type).to_owned(),
             color: None,
+            value: None,
         }),
         value_cell: ShaderGridCell {
             text: if color.is_some() {
@@ -37,6 +38,7 @@ pub(super) fn h2_compact_parameter_row(
                 formatted
             },
             color,
+            value: None,
         },
         parameter_type: Some(parameter_type_label.to_owned()),
         is_overridden: true,
@@ -64,6 +66,7 @@ pub(super) fn h2_animation_parameter_row(
     row.default_cell = Some(ShaderGridCell {
         text: h2_animation_type_label(animation).to_owned(),
         color: None,
+        value: None,
     });
     Some(row)
 }
@@ -80,6 +83,7 @@ pub(super) fn h2_raw_parameter_rows(root: TagStruct<'_>) -> Vec<ShaderGridRow> {
         value_cell: ShaderGridCell {
             text: count.to_string(),
             color: None,
+            value: None,
         },
         parameter_type: Some("count".to_owned()),
         is_overridden: false,
@@ -208,6 +212,7 @@ pub(super) fn h2_shader_row_from_field(
                 formatted
             },
             color,
+            value: None,
         },
         parameter_type: Some(classic_shader_value_kind(&value).to_owned()),
         is_overridden: false,

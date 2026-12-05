@@ -765,10 +765,12 @@ pub(in crate::app) fn shader_bitmap_row(
         default_cell: Some(ShaderGridCell {
             text: bitmap_reference_text(&parameter.default_bitmap_path),
             color: None,
+            value: None,
         }),
         value_cell: ShaderGridCell {
             text: display.clone(),
             color: None,
+            value: None,
         },
         parameter_type: Some("bitmap".to_owned()),
         is_overridden: instance.is_some(),
@@ -973,7 +975,7 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
                 ));
             } else {
                 let mut row = shader_function_grid_row(format!("{name}_{suffix}"), view);
-                row.default_cell = Some(shader_default_value_cell(bitmap_transform_default(kind, instance.real_parameter)));
+                row.default_cell = Some(shader_default_number_cell(bitmap_transform_default(kind, instance.real_parameter)));
                 rows.push(row);
             }
         }
@@ -986,7 +988,7 @@ pub(in crate::app) fn shader_bitmap_expansion_rows(
 /// What a bitmap transform draws with when the shader has no function for
 /// it: 1 for a scale, the element's image index (`real`, which tool's bake
 /// uses as the bitmap index) for the frame index, else 0.
-fn bitmap_transform_default(kind: Option<RenderMethodAnimatedParameterType>, image_index: f32) -> String {
+fn bitmap_transform_default(kind: Option<RenderMethodAnimatedParameterType>, image_index: f32) -> f32 {
     let value = match kind {
         Some(
             RenderMethodAnimatedParameterType::ScaleUniform
@@ -996,7 +998,7 @@ fn bitmap_transform_default(kind: Option<RenderMethodAnimatedParameterType>, ima
         Some(RenderMethodAnimatedParameterType::FrameIndex) => image_index,
         _ => 0.0,
     };
-    format!("value: {}", format_shader_float(value))
+    value
 }
 
 pub(in crate::app) fn shader_scalar_row(
@@ -1025,7 +1027,7 @@ pub(in crate::app) fn shader_scalar_row(
             if let Some(const_val) = function.as_constant() {
                 return constant_function_scalar_row(
                     parameter.parameter_name.clone(),
-                    format!("value: {}", format_shader_float(parameter.default_real_value)),
+                    parameter.default_real_value,
                     "animated scalar",
                     view,
                     const_val,
@@ -1033,10 +1035,7 @@ pub(in crate::app) fn shader_scalar_row(
             } else {
                 // Non-constant animated scalar → orange graph row.
                 let mut row = shader_function_grid_row(parameter.parameter_name.clone(), view);
-                row.default_cell = Some(shader_default_value_cell(format!(
-                    "value: {}",
-                    format_shader_float(parameter.default_real_value)
-                )));
+                row.default_cell = Some(shader_default_number_cell(parameter.default_real_value));
                 return row;
             }
         }
@@ -1044,16 +1043,12 @@ pub(in crate::app) fn shader_scalar_row(
 
     let (slot, _) = compile_real_constant(parameter, instance);
     let current = format_shader_float(slot[0]);
-    let default_val = format!(
-        "value: {}",
-        format_shader_float(parameter.default_real_value)
-    );
 
     // Parameter has an instance entry — use the plain real field path.
     if let Some(path) = shader_param_field_path(edit_prefix, param_index, "real") {
         return ShaderGridRow {
             label: parameter.parameter_name.clone(),
-            default_cell: Some(shader_default_value_cell(default_val)),
+            default_cell: Some(shader_default_number_cell(parameter.default_real_value)),
             value_cell: shader_value_cell(format!("value: {current}")),
             parameter_type: Some("real".to_owned()),
             is_overridden: true,
@@ -1089,7 +1084,7 @@ pub(in crate::app) fn shader_scalar_row(
     };
     ShaderGridRow {
         label: parameter.parameter_name.clone(),
-        default_cell: Some(shader_default_value_cell(default_val)),
+        default_cell: Some(shader_default_number_cell(parameter.default_real_value)),
         value_cell: shader_value_cell(format!("value: {current}")),
         parameter_type: Some("real".to_owned()),
         is_overridden: false,
@@ -1269,10 +1264,12 @@ pub(in crate::app) fn shader_color_row(
                     default_cell: Some(ShaderGridCell {
                         text: "color: RGB".to_owned(),
                         color: Some(default_color),
+                        value: None,
                     }),
                     value_cell: ShaderGridCell {
                         text: "color: RGB".to_owned(),
                         color: Some(color_val),
+                        value: None,
                     },
                     parameter_type: Some("color".to_owned()),
                     is_overridden: true,
@@ -1302,6 +1299,7 @@ pub(in crate::app) fn shader_color_row(
                 row.default_cell = Some(ShaderGridCell {
                     text: "color: RGB".to_owned(),
                     color: Some(default_color),
+                    value: None,
                 });
                 return row;
             }
@@ -1316,10 +1314,12 @@ pub(in crate::app) fn shader_color_row(
         default_cell: Some(ShaderGridCell {
             text: "color: RGB".to_owned(),
             color: Some(default_color),
+            value: None,
         }),
         value_cell: ShaderGridCell {
             text: "color: RGB".to_owned(),
             color: Some(value_color),
+            value: None,
         },
         parameter_type: Some("color".to_owned()),
         is_overridden: false,
@@ -1374,7 +1374,7 @@ pub(in crate::app) fn shader_alpha_row(
             if let Some(const_val) = function.as_constant() {
                 return constant_function_scalar_row(
                     format!("{}_alpha", parameter.parameter_name),
-                    format!("value: {}", format_shader_float(default_alpha)),
+                    default_alpha,
                     "alpha",
                     view,
                     const_val,
@@ -1382,10 +1382,7 @@ pub(in crate::app) fn shader_alpha_row(
             }
             let mut row =
                 shader_function_grid_row(format!("{}_alpha", parameter.parameter_name), view);
-            row.default_cell = Some(shader_default_value_cell(format!(
-                "value: {}",
-                format_shader_float(default_alpha)
-            )));
+            row.default_cell = Some(shader_default_number_cell(default_alpha));
             return row;
         }
     }
@@ -1407,10 +1404,7 @@ pub(in crate::app) fn shader_alpha_row(
         });
     ShaderGridRow {
         label: format!("{}_alpha", parameter.parameter_name),
-        default_cell: Some(shader_default_value_cell(format!(
-            "value: {}",
-            format_shader_float(default_alpha)
-        ))),
+        default_cell: Some(shader_default_number_cell(default_alpha)),
         value_cell: shader_value_cell(format!("value: {}", format_shader_float(current_alpha))),
         parameter_type: Some("alpha".to_owned()),
         is_overridden: instance.is_some(),
@@ -1620,10 +1614,12 @@ pub(in crate::app) fn shader_plain_value_row(
         default_cell: Some(ShaderGridCell {
             text: default,
             color: None,
+            value: None,
         }),
         value_cell: ShaderGridCell {
             text: value,
             color: None,
+            value: None,
         },
         parameter_type,
         is_overridden: false,
@@ -1645,10 +1641,12 @@ pub(in crate::app) fn shader_function_grid_row(
         default_cell: Some(ShaderGridCell {
             text: "value: 1.00".to_owned(),
             color: None,
+            value: None,
         }),
         value_cell: ShaderGridCell {
             text: shader_function_grid_text(&function.function),
             color: None,
+            value: None,
         },
         parameter_type: Some("function".to_owned()),
         is_overridden: true,
@@ -1680,7 +1678,7 @@ fn function_edit_target(view: &FunctionView) -> (String, String, usize) {
 /// `value`, with `view` kept for the full graph editor.
 fn constant_function_scalar_row(
     label: String,
-    default_text: String,
+    default_value: f32,
     parameter_type: &'static str,
     view: FunctionView,
     value: f32,
@@ -1689,7 +1687,7 @@ fn constant_function_scalar_row(
     let current = format_shader_float(value);
     ShaderGridRow {
         label,
-        default_cell: Some(shader_default_value_cell(default_text)),
+        default_cell: Some(shader_default_number_cell(default_value)),
         value_cell: shader_value_cell(format!("value: {current}")),
         parameter_type: Some(parameter_type.to_owned()),
         is_overridden: true,
@@ -1717,6 +1715,7 @@ pub(in crate::app) fn shader_value_cell(text: String) -> ShaderGridCell {
     ShaderGridCell {
         text,
         color: None,
+        value: None,
     }
 }
 
@@ -1724,6 +1723,17 @@ pub(in crate::app) fn shader_default_value_cell(text: String) -> ShaderGridCell 
     ShaderGridCell {
         text,
         color: None,
+        value: None,
+    }
+}
+
+/// A default cell showing `value` as `value: <4 decimals>` and keeping the
+/// exact number, which reset writes back unrounded.
+pub(in crate::app) fn shader_default_number_cell(value: f32) -> ShaderGridCell {
+    ShaderGridCell {
+        text: format!("value: {}", format_shader_float(value)),
+        color: None,
+        value: Some(value),
     }
 }
 
@@ -2009,13 +2019,13 @@ mod tests {
     fn bitmap_transform_defaults_are_one_for_scales_and_zero_otherwise() {
         use RenderMethodAnimatedParameterType as Kind;
         for kind in [Kind::ScaleUniform, Kind::ScaleX, Kind::ScaleY] {
-            assert_eq!(bitmap_transform_default(Some(kind), 3.0), format!("value: {}", format_shader_float(1.0)));
+            assert_eq!(bitmap_transform_default(Some(kind), 3.0), 1.0);
         }
         for kind in [Kind::TranslationX, Kind::TranslationY, Kind::FrameIndex] {
-            assert_eq!(bitmap_transform_default(Some(kind), 0.0), format!("value: {}", format_shader_float(0.0)));
+            assert_eq!(bitmap_transform_default(Some(kind), 0.0), 0.0);
         }
         // Without its function the frame index is the element's image index.
-        assert_eq!(bitmap_transform_default(Some(Kind::FrameIndex), 3.0), format!("value: {}", format_shader_float(3.0)));
+        assert_eq!(bitmap_transform_default(Some(Kind::FrameIndex), 3.0), 3.0);
     }
 
     /// The extern mode only applies with its `bitmap flags` bit: turning it

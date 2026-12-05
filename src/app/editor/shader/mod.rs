@@ -26,13 +26,16 @@ pub(in crate::app) use template::*;
 pub(in crate::app) struct ShaderGridCell {
     text: String,
     color: Option<MaterialColorPopup>,
+    /// The exact stored number a scalar cell shows rounded in `text`; `None`
+    /// where the builder had no single number to keep.
+    value: Option<f32>,
 }
 
 impl ShaderGridCell {
-    /// The number a scalar cell shows, read back from its text (`"label: 0.5"`
-    /// or `"0.5"`), as written there.
+    /// The number a scalar cell holds: the stored value its builder kept, else
+    /// the number read back from its text (`"label: 0.5"` or `"0.5"`).
     fn number(&self) -> Option<f32> {
-        self.text.rsplit(": ").next()?.trim().parse::<f32>().ok()
+        self.value.or_else(|| self.text.rsplit(": ").next()?.trim().parse::<f32>().ok())
     }
 }
 
@@ -442,7 +445,7 @@ pub(in crate::app) struct UnusedShaderParameter {
 
 fn mark_unused_shader_rows(rows: &mut [ShaderGridRow]) {
     for row in rows {
-        row.default_cell = Some(ShaderGridCell { text: "Unused".to_owned(), color: None });
+        row.default_cell = Some(ShaderGridCell { text: "Unused".to_owned(), color: None, value: None });
         row.is_overridden = true;
     }
 }

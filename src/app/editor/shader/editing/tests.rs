@@ -809,6 +809,7 @@ fn shader_painted_inputs_keep_borders_for_default_and_override_values() {
         let output = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
             draw_shader_grid_cell(ui, rect, Some(&ShaderGridCell {
                 text: "0.5".to_owned(), color: None,
+                value: None,
             }), id, &mut None);
         });
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
@@ -1243,6 +1244,7 @@ fn cell(text: &str) -> ShaderGridCell {
     ShaderGridCell {
         text: text.to_owned(),
         color: None,
+        value: None,
     }
 }
 
@@ -1286,6 +1288,29 @@ fn a_set_material_name_clears_to_empty() {
     assert_eq!((edit.path.as_str(), edit.input.as_str()), ("material name", ""));
     row.is_overridden = false;
     assert!(shader_function_default_edit(&row).is_none());
+}
+
+/// Reset on a function row writes the default the shader stores, not the
+/// four-decimal number its cell shows (WP06a-23).
+#[test]
+fn a_function_reset_writes_the_exact_stored_default() {
+    let stored = 128.0 / 255.0;
+    let mut row = empty_shader_grid_row();
+    row.default_cell = Some(shader_default_number_cell(stored));
+    assert_ne!(row.default_cell.as_ref().unwrap().text, format!("value: {stored}"), "the cell rounds");
+    row.is_overridden = true;
+    row.edit = Some(ShaderRowEdit {
+        path: "parameters[0]/animated parameters[0]/function/data".to_owned(),
+        current: "2".to_owned(),
+        kind: ShaderRowEditKind::FunctionScalar {
+            block_path: "parameters[0]/animated parameters".to_owned(),
+            block_index: 0,
+        },
+    });
+    let Some(ShaderFunctionReset::Field(edit)) = shader_function_default_edit(&row) else {
+        panic!("a function row resets its data in place");
+    };
+    assert_eq!(edit.input, constant_function_hex(stored));
 }
 
 /// Resetting one sampler field writes that field's default; it does not

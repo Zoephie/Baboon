@@ -170,6 +170,7 @@ pub(super) fn empty_shader_grid_row() -> ShaderGridRow {
         value_cell: ShaderGridCell {
             text: String::new(),
             color: None,
+            value: None,
         },
         parameter_type: None,
         is_overridden: false,

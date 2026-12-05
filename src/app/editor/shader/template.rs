@@ -679,7 +679,7 @@ mod tests {
         ShaderGridRow {
             label: label.to_owned(),
             default_cell: None,
-            value_cell: ShaderGridCell { text: value.to_owned(), color: None },
+            value_cell: ShaderGridCell { text: value.to_owned(), color: None, value: None },
             parameter_type: None,
             is_overridden: overridden,
             function: None,

@@ -531,6 +531,7 @@ fn value_row(
                 format!("value: {}", format_shader_float(current)),
                 Some("real".to_owned()),
             );
+            row.default_cell = Some(shader_default_number_cell(default.real));
             row.is_overridden = own.is_some();
             row.edit = Some(match own {
                 Some(own) => ShaderRowEdit {
@@ -664,10 +665,12 @@ fn value_row(
                 default_cell: Some(ShaderGridCell {
                     text: "color: RGB".to_owned(),
                     color: Some(swatch(default_rgba)),
+                    value: None,
                 }),
                 value_cell: ShaderGridCell {
                     text: "color: RGB".to_owned(),
                     color: Some(swatch(current)),
+                    value: None,
                 },
                 parameter_type: Some("color".to_owned()),
                 is_overridden: own.is_some(),
@@ -722,10 +725,12 @@ fn function_value_row(
             default_cell: Some(ShaderGridCell {
                 text: "color: RGB".to_owned(),
                 color: Some(swatch(default_rgba)),
+                value: None,
             }),
             value_cell: ShaderGridCell {
                 text: "color: RGB".to_owned(),
                 color: Some(swatch(rgba)),
+                value: None,
             },
             parameter_type: Some("color".to_owned()),
             is_overridden: true,
@@ -751,6 +756,7 @@ fn function_value_row(
             format!("value: {current}"),
             Some("animated scalar".to_owned()),
         );
+        row.default_cell = Some(shader_default_number_cell(default.real));
         row.is_overridden = true;
         row.edit = Some(ShaderRowEdit {
             path: data_path,
@@ -761,7 +767,10 @@ fn function_value_row(
         return row;
     }
     let mut row = shader_function_grid_row(label.to_owned(), view);
-    row.default_cell = Some(shader_default_value_cell(describe_value(default)));
+    row.default_cell = Some(match default.kind {
+        MaterialParameterType::Real => shader_default_number_cell(default.real),
+        _ => shader_default_value_cell(describe_value(default)),
+    });
     row
 }
 

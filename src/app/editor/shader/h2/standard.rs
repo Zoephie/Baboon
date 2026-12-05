@@ -83,6 +83,7 @@ pub(super) fn h2_standard_parameter_rows(
                 row.default_cell = Some(ShaderGridCell {
                     text,
                     color: None,
+                    value: None,
                 });
             }
         }

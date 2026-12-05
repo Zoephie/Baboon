@@ -232,15 +232,8 @@ pub(in crate::app) fn shader_function_default_edit(
             .clone(),
     };
     let default = row.default_cell.as_ref()?;
-    let color = default.color.as_ref().map(|color| {
-        let rgba = color.color32();
-        [
-            byte_to_float(rgba.r()),
-            byte_to_float(rgba.g()),
-            byte_to_float(rgba.b()),
-            byte_to_float(rgba.a()),
-        ]
-    });
+    // The stored default channels, not the 8-bit swatch rounding of them.
+    let color = default.color.as_ref().map(MaterialColorPopup::channels);
     let value = if color.is_none() {
         Some(default.number()?)
     } else {
