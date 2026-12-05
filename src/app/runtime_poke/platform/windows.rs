@@ -839,10 +839,12 @@ pub(super) fn prepare(
             memory.profile,
             &index,
             &string_ids,
-            &baseline,
-            &edited,
-            &entry.display_path,
-            entry.group_tag,
+            PokeEdit {
+                baseline: &baseline,
+                edited: &edited,
+                tag_path: &entry.display_path,
+                group_tag: entry.group_tag,
+            },
             prior,
         ) {
             Ok(plan) => return Ok(plan),
@@ -868,10 +870,12 @@ pub(super) fn prepare(
         memory.profile,
         &index,
         &string_ids,
-        &baseline,
-        &edited,
-        &entry.display_path,
-        entry.group_tag,
+        PokeEdit {
+            baseline: &baseline,
+            edited: &edited,
+            tag_path: &entry.display_path,
+            group_tag: entry.group_tag,
+        },
         prior,
     )
 }

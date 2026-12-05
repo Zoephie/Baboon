@@ -1100,17 +1100,24 @@ pub(super) fn root_data_address(
     Ok(data)
 }
 
+/// The edit a poke plan is compiled for: the tag as shipped and as edited,
+/// and the path and group it is loaded under in the game.
+pub(super) struct PokeEdit<'a> {
+    pub(super) baseline: &'a TagFile,
+    pub(super) edited: &'a TagFile,
+    pub(super) tag_path: &'a str,
+    pub(super) group_tag: u32,
+}
+
 pub(super) fn compile_plan(
     memory: &dyn RuntimeMemory,
     profile: RuntimeBuildProfile,
     index: &RuntimeTagIndex,
     string_ids: LoadStringIds<'_>,
-    baseline: &TagFile,
-    edited: &TagFile,
-    tag_path: &str,
-    group_tag: u32,
+    edit: PokeEdit<'_>,
     prior: Option<&LastPoke>,
 ) -> Result<PokePlan, String> {
+    let PokeEdit { baseline, edited, tag_path, group_tag } = edit;
     let live_tag = index.find(tag_path, group_tag)?.clone();
     validate_runtime_tag_entry(memory, &live_tag)?;
     let root_address = root_data_address(memory, &live_tag, baseline.root().size())?;
