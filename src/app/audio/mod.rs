@@ -294,9 +294,11 @@ impl<'a> SoundRequests<'a> {
 /// What the player shows of the sound its tab owns.
 #[derive(Clone)]
 pub(in crate::app) struct PlaybackView {
-    pub(in crate::app) label: String,
+    /// Shared with the voice, so the view the sound panes take every frame
+    /// copies no text.
+    pub(in crate::app) label: Arc<str>,
     /// The clip it was played as, if the player named one.
-    pub(in crate::app) clip: Option<String>,
+    pub(in crate::app) clip: Option<Arc<str>>,
     pub(in crate::app) position: f64,
     pub(in crate::app) duration: f64,
     pub(in crate::app) playing: bool,
@@ -617,8 +619,8 @@ impl Source for PcmSource {
 /// that has finished can be played again or sought from where it stands.
 struct Voice {
     owner: Option<SoundOwner>,
-    clip: Option<String>,
-    label: String,
+    clip: Option<Arc<str>>,
+    label: Arc<str>,
     /// The sound as decoded, with its summaries.
     waveform: Arc<Waveform>,
     /// The audio as played: at most stereo, so the output device takes it.
@@ -649,8 +651,8 @@ impl Voice {
         };
         Self {
             owner,
-            clip,
-            label,
+            clip: clip.map(Arc::from),
+            label: Arc::from(label),
             waveform,
             pcm,
             shared: Arc::new(PlaybackShared::new(looping, speed)),

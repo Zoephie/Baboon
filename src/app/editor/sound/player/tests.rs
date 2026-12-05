@@ -486,8 +486,8 @@ fn sound(channels: u16, frames: usize, sample: impl Fn(usize, usize) -> i16) -> 
 
 fn loaded(clip: &str, playing: bool) -> PlaybackView {
     PlaybackView {
-        label: clip.to_owned(),
-        clip: Some(clip.to_owned()),
+        label: clip.into(),
+        clip: Some(clip.into()),
         position: 0.0,
         duration: 2.0,
         playing,
