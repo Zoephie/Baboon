@@ -1025,24 +1025,6 @@ fn function_bound_stepper(ui: &mut Ui, id: egui::Id, editable: bool) -> f32 {
     crate::app::editor::fields::value_stepper(ui, id, editable, "Increase by 1", "Decrease by 1")
 }
 
-#[cfg(test)]
-fn draw_curve_selection(
-    ui: &mut Ui,
-    editor: &mut TagFunctionEditor,
-    editable: bool,
-    selected_graph: &mut usize,
-    selected_point: &mut usize,
-) -> bool {
-    draw_curve_selection_with_view(
-        ui,
-        editor,
-        editable,
-        selected_graph,
-        selected_point,
-        FunctionGraphView::default(),
-    )
-}
-
 fn draw_curve_selection_with_view(
     ui: &mut Ui,
     editor: &mut TagFunctionEditor,
@@ -1704,6 +1686,23 @@ pub(in crate::app) fn draw_variable_function_editor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn draw_curve_selection(
+        ui: &mut Ui,
+        editor: &mut TagFunctionEditor,
+        editable: bool,
+        selected_graph: &mut usize,
+        selected_point: &mut usize,
+    ) -> bool {
+        draw_curve_selection_with_view(
+            ui,
+            editor,
+            editable,
+            selected_graph,
+            selected_point,
+            FunctionGraphView::default(),
+        )
+    }
 
     #[test]
     fn inline_graph_output_bounds_accept_typed_values() {
