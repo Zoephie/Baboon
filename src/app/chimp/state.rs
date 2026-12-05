@@ -475,7 +475,7 @@ impl ChimpView {
                     };
                     archive_matches
                         && (query.is_empty()
-                            || contains_ignore_ascii_case(&file.path, &query)
+                            || contains_ignore_ascii_case(&file.name, &query)
                             || file.providers.iter().any(|provider| {
                                 container_matches(&matching_pak_containers, provider.container)
                             }))
@@ -502,7 +502,7 @@ impl ChimpView {
         }
         for &index in self.filtered_files.iter() {
             self.content_tree
-                .insert_file(index, &world.pak_files()[index].path);
+                .insert_file(index, &world.pak_files()[index].name);
         }
     }
 
