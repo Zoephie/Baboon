@@ -296,11 +296,15 @@ pub(super) fn unique_permutation_reordered(before: &[u64], after: &[u64]) -> boo
         && before_unique == after_unique
 }
 
-pub(super) fn validate_poke_structure(
-    baseline: TagStruct<'_>,
-    edited: TagStruct<'_>,
+/// The shipped and edited struct's fields, paired, once their layouts are
+/// shown to match: the same size, the same number of fields, and each pair
+/// of one type at one offset. The structure check and the planner both walk
+/// pairs from here, so they cannot disagree about what a matching layout is.
+fn paired_fields<'a, 'b>(
+    baseline: TagStruct<'a>,
+    edited: TagStruct<'b>,
     parent_path: &str,
-) -> Result<(), String> {
+) -> Result<Vec<(TagField<'a>, TagField<'b>)>, String> {
     if baseline.size() != edited.size() {
         return Err(format!("structural edit cannot be poked at {parent_path}"));
     }
@@ -309,12 +313,22 @@ pub(super) fn validate_poke_structure(
     if baseline_fields.len() != edited_fields.len() {
         return Err(format!("schema mismatch at {parent_path}"));
     }
-    for (before_field, after_field) in baseline_fields.into_iter().zip(edited_fields) {
-        if before_field.field_type() != after_field.field_type()
+    let pairs: Vec<_> = baseline_fields.into_iter().zip(edited_fields).collect();
+    if pairs.iter().any(|(before_field, after_field)| {
+        before_field.field_type() != after_field.field_type()
             || before_field.definition().offset() != after_field.definition().offset()
-        {
-            return Err(format!("schema mismatch at {parent_path}"));
-        }
+    }) {
+        return Err(format!("schema mismatch at {parent_path}"));
+    }
+    Ok(pairs)
+}
+
+pub(super) fn validate_poke_structure(
+    baseline: TagStruct<'_>,
+    edited: TagStruct<'_>,
+    parent_path: &str,
+) -> Result<(), String> {
+    for (before_field, after_field) in paired_fields(baseline, edited, parent_path)? {
         let path = field_path(parent_path, before_field);
         match before_field.field_type() {
             TagFieldType::Struct => {
@@ -386,50 +400,6 @@ pub(super) fn validate_poke_structure(
     Ok(())
 }
 
-pub(super) fn append_patch(
-    memory: &dyn RuntimeMemory,
-    patches: &mut Vec<PokePatch>,
-    prior: Option<&LastPoke>,
-    address: u64,
-    expected: &[u8],
-    edited: &[u8],
-    path: &str,
-) -> Result<(), String> {
-    let prior_patch = prior.and_then(|last| {
-        last.plan.patches.iter().find(|patch| {
-            patch.address == address
-                && patch.edited.len() == edited.len()
-                && patch.field_path == path
-        })
-    });
-    if expected == edited && prior_patch.is_none() {
-        return Ok(());
-    }
-    let live = memory.read(address, expected.len())?;
-    let effective_expected = if live == expected || live == edited {
-        expected
-    } else if let Some(prior_patch) = prior_patch.filter(|patch| live == patch.edited) {
-        prior_patch.edited.as_slice()
-    } else {
-        return Err(format!(
-            "live value conflicts with the shipped tag at {path}"
-        ));
-    };
-    if live == edited && expected == edited {
-        return Ok(());
-    }
-    if !memory.is_writable(address, expected.len())? {
-        return Err(format!("destination is not writable at {path}"));
-    }
-    patches.push(PokePatch {
-        address,
-        expected: effective_expected.to_vec(),
-        edited: edited.to_vec(),
-        field_path: path.to_owned(),
-    });
-    Ok(())
-}
-
 /// A string id a poke changes: the field's live address and path, and its
 /// shipped and edited text.
 #[derive(Clone, Copy)]
@@ -438,31 +408,6 @@ pub(super) struct StringIdChange<'a> {
     pub(super) before: &'a str,
     pub(super) after: &'a str,
     pub(super) path: &'a str,
-}
-
-pub(super) fn append_string_id_patch(
-    memory: &dyn RuntimeMemory,
-    patches: &mut Vec<PokePatch>,
-    prior: Option<&LastPoke>,
-    string_ids: &RuntimeStringIdIndex,
-    change: StringIdChange<'_>,
-) -> Result<(), String> {
-    let StringIdChange { address, before, after, path } = change;
-    let expected = string_ids
-        .resolve(before)
-        .map_err(|error| format!("shipped {error} at {path}"))?;
-    let edited = string_ids
-        .resolve(after)
-        .map_err(|error| format!("{error} at {path}"))?;
-    append_patch(
-        memory,
-        patches,
-        prior,
-        address,
-        &expected.to_le_bytes(),
-        &edited.to_le_bytes(),
-        path,
-    )
 }
 
 /// Reads the running game's string-id index on demand.
@@ -508,20 +453,86 @@ pub(super) struct Planner<'a> {
     pub(super) writes_string_ids: bool,
 }
 
+impl<'a> Planner<'a> {
+    /// An empty plan against `memory` and `index`, reading string ids
+    /// through `string_ids` only if a value needs one, and trusting what
+    /// `prior` (the last poke of this same tag) wrote.
+    pub(super) fn new(
+        memory: &'a dyn RuntimeMemory,
+        index: &'a RuntimeTagIndex,
+        string_ids: LoadStringIds<'a>,
+        prior: Option<&'a LastPoke>,
+    ) -> Self {
+        Self {
+            memory,
+            index,
+            string_ids: LazyStringIds::new(string_ids),
+            prior,
+            patches: Vec::new(),
+            surveyed_references: Vec::new(),
+            deferred_fills: Vec::new(),
+            reference_targets: Vec::new(),
+            writes_string_ids: false,
+        }
+    }
+}
+
 impl Planner<'_> {
-    /// [`append_patch`] into this plan, against its memory and the prior poke.
-    fn patch(&mut self, address: u64, expected: &[u8], edited: &[u8], path: &str) -> Result<(), String> {
-        append_patch(self.memory, &mut self.patches, self.prior, address, expected, edited, path)
+    /// Plan writing `edited` over `expected` at `address`, if the live value
+    /// allows it: the shipped value, the edited one already, or what the
+    /// prior poke of this field wrote. A value equal to the shipped one is
+    /// planned only to undo a prior poke.
+    pub(super) fn patch(&mut self, address: u64, expected: &[u8], edited: &[u8], path: &str) -> Result<(), String> {
+        let prior_patch = self.prior.and_then(|last| {
+            last.plan.patches.iter().find(|patch| {
+                patch.address == address
+                    && patch.edited.len() == edited.len()
+                    && patch.field_path == path
+            })
+        });
+        if expected == edited && prior_patch.is_none() {
+            return Ok(());
+        }
+        let live = self.memory.read(address, expected.len())?;
+        let effective_expected = if live == expected || live == edited {
+            expected
+        } else if let Some(prior_patch) = prior_patch.filter(|patch| live == patch.edited) {
+            prior_patch.edited.as_slice()
+        } else {
+            return Err(format!(
+                "live value conflicts with the shipped tag at {path}"
+            ));
+        };
+        if live == edited && expected == edited {
+            return Ok(());
+        }
+        if !self.memory.is_writable(address, expected.len())? {
+            return Err(format!("destination is not writable at {path}"));
+        }
+        self.patches.push(PokePatch {
+            address,
+            expected: effective_expected.to_vec(),
+            edited: edited.to_vec(),
+            field_path: path.to_owned(),
+        });
+        Ok(())
     }
 
-    /// [`append_string_id_patch`] into this plan, against its memory and the
-    /// prior poke.
-    fn patch_string_id(
+    /// [`Self::patch`] for a string id: both names resolved to the ids the
+    /// running game registered for them.
+    pub(super) fn patch_string_id(
         &mut self,
         string_ids: &RuntimeStringIdIndex,
         change: StringIdChange<'_>,
     ) -> Result<(), String> {
-        append_string_id_patch(self.memory, &mut self.patches, self.prior, string_ids, change)
+        let StringIdChange { address, before, after, path } = change;
+        let expected = string_ids
+            .resolve(before)
+            .map_err(|error| format!("shipped {error} at {path}"))?;
+        let edited = string_ids
+            .resolve(after)
+            .map_err(|error| format!("{error} at {path}"))?;
+        self.patch(address, &expected.to_le_bytes(), &edited.to_le_bytes(), path)
     }
 }
 
@@ -566,23 +577,9 @@ impl Planner<'_> {
         live_address: u64,
         parent_path: &str,
     ) -> Result<(), String> {
-        if baseline.size() != edited.size() {
-            return Err(format!("structural edit cannot be poked at {parent_path}"));
-        }
-        let baseline_fields: Vec<_> = baseline.fields_all().collect();
-        let edited_fields: Vec<_> = edited.fields_all().collect();
-        if baseline_fields.len() != edited_fields.len() {
-            return Err(format!("schema mismatch at {parent_path}"));
-        }
+        let pairs = paired_fields(baseline, edited, parent_path)?;
         let spans = field_spans(baseline)?;
-        for ((before_field, after_field), (offset, span)) in
-            baseline_fields.into_iter().zip(edited_fields).zip(spans)
-        {
-            if before_field.field_type() != after_field.field_type()
-                || before_field.definition().offset() != after_field.definition().offset()
-            {
-                return Err(format!("schema mismatch at {parent_path}"));
-            }
+        for ((before_field, after_field), (offset, span)) in pairs.into_iter().zip(spans) {
             let path = field_path(parent_path, before_field);
             let field_address = checked_add(live_address, offset as u64)?;
             match before_field.field_type() {
@@ -885,7 +882,7 @@ impl Planner<'_> {
 
     /// Plans a tag reference by the engine's `s_tag_reference` layout: the
     /// index is written at `+0xc`, and the group at `+0x0` when the edit
-    /// changes it. Placement is verified, never searched for: `append_patch`
+    /// changes it. Placement is verified, never searched for: `Planner::patch`
     /// refuses unless `+0xc` already holds the handle the shipped target
     /// resolves to (or one a previous poke wrote there).
     pub(super) fn plan_reference(
@@ -961,7 +958,7 @@ impl Planner<'_> {
     /// shipped group (or the value a previous poke wrote): a value that
     /// disagrees means the encoding is not what we think, and nothing derived
     /// from it is written. An unchanged group never gates the edit, since
-    /// `append_patch` has already proven placement through the index.
+    /// `Planner::patch` has already proven placement through the index.
     pub(super) fn plan_reference_group(
         &mut self,
         group_address: u64,
@@ -1137,17 +1134,7 @@ pub(super) fn compile_plan(
             && last.plan.tag_name_pointer == live_tag.name_pointer
             && last.plan.root_address == root_address
     });
-    let mut planner = Planner {
-        memory,
-        index,
-        string_ids: LazyStringIds::new(string_ids),
-        prior,
-        patches: Vec::new(),
-        surveyed_references: Vec::new(),
-        deferred_fills: Vec::new(),
-        reference_targets: Vec::new(),
-        writes_string_ids: false,
-    };
+    let mut planner = Planner::new(memory, index, string_ids, prior);
     planner.plan(baseline.root(), edited.root(), root_address)?;
     // A plan that restores a previous poke's string id writes one without
     // resolving a name, but it is still refused if the registry is rebuilt

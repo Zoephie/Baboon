@@ -503,7 +503,7 @@ pub(in crate::app) fn shortcut_interactions(
     }
     response.context_menu(|ui| {
         crate::app::browser::style_tag_context_menu(ui);
-        if crate::app::browser::context_menu_button(ui, "Edit Shortcut...").clicked() {
+        if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::Edit, "Edit Shortcut...").clicked() {
             let app = if editable_builtin(key) {
                 Some(builtin_shortcut(
                     &cx.model.prefs,
@@ -537,7 +537,7 @@ pub(in crate::app) fn shortcut_interactions(
             }
             ui.close();
         }
-        if crate::app::browser::context_menu_button(ui, "Remove Shortcut").clicked() {
+        if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::Garbage, "Remove Shortcut").clicked() {
             if let Some(dialog) = AddShortcutDialog::for_global_removal(cx.model, kit_index, key) {
                 cx.open_dialog(dialog);
             } else {
@@ -637,22 +637,13 @@ impl AddShortcutDialog {
                 ui.add_space(8.0);
                 ui.label("Copies you keep will become local. New Editing Kit profiles won’t inherit this global setup.");
                 ui.add_space(12.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 40.0),
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| {
-                        let background = ui.max_rect().expand2(Vec2::new(20.0, 0.0));
-                        let mut painter = ui.painter().clone();
-                        painter.set_clip_rect(background.intersect(cx.egui.content_rect()));
-                        let mut rounding = ui.visuals().window_corner_radius;
-                        rounding.nw = 0;
-                        rounding.ne = 0;
-                        painter.rect_filled(background, rounding, foundation_block_bar());
+                popup_footer(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         cancel = ui.button("Cancel").clicked();
                         if ui.button("Keep Others as Copies").clicked() { choice = Some(false); }
                         if ui.button("Remove From Other Kits").clicked() { choice = Some(true); }
-                    },
-                );
+                    });
+                });
             });
         if cancel {
             self.confirmation = None;
@@ -873,31 +864,22 @@ impl Dialog for AddShortcutDialog {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 ui.add_space(12.0);
-                let footer = ui
-                    .allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), 40.0),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            let background = ui.max_rect().expand2(Vec2::new(20.0, 0.0));
-                            let mut painter = ui.painter().clone();
-                            painter.set_clip_rect(background.intersect(ctx.content_rect()));
-                            let mut rounding = ui.visuals().window_corner_radius;
-                            rounding.nw = 0;
-                            rounding.ne = 0;
-                            painter.rect_filled(background, rounding, foundation_block_bar());
-                            if editing && !internal {
-                                remove = ui.button("Remove Shortcut").clicked();
-                            }
-                            cancel = ui.button("Cancel").clicked();
-                            save = if editing {
-                                ui.button("Save").clicked()
-                            } else {
-                                icon_text_button(ui, ButtonIcon::Add, "Add Shortcut", true).clicked()
-                            };
-                            background
-                        },
-                    )
-                    .inner;
+                let footer = popup_footer(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if editing && !internal {
+                            remove = ui.button("Remove Shortcut").clicked();
+                        }
+                        cancel = ui.button("Cancel").clicked();
+                        save = if editing {
+                            ui.button("Save").clicked()
+                        } else {
+                            icon_text_button(ui, ButtonIcon::Add, "Add Shortcut", true).clicked()
+                        };
+                    });
+                });
+                // The band popup_footer paints reaches through the window's
+                // side and bottom margins.
+                let footer = footer.response.rect + margin;
                 (banner, footer)
             });
         #[cfg(test)]

@@ -947,13 +947,17 @@ fn icon_text_dropdown_button_sized<R>(
     width: Option<f32>,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
+    // Room for the icon and chevron painted over the trigger, as atoms of
+    // their own width: leading and trailing spaces made it depend on the
+    // font's space. A truncated label stops short of the chevron.
+    let padding = ui.spacing().button_padding.x;
+    let gap = ui.spacing().icon_spacing;
+    let icon_room = chevron_room(DROPDOWN_ICON_INSET + BUTTON_ICON_SIZE / 2.0 + DROPDOWN_ICON_GAP - padding - gap);
+    let button = egui::Button::new((icon_room, label))
+        .right_text(chevron_room(DROPDOWN_CHEVRON_INSET + BUTTON_ICON_SIZE / 2.0 - padding));
     let button = match width {
-        // A truncated label stops short of the chevron painted at the right.
-        Some(width) => egui::Button::new(format!("     {label}"))
-            .right_text(chevron_room(DROPDOWN_CHEVRON_INSET + BUTTON_ICON_SIZE / 2.0 - ui.spacing().button_padding.x))
-            .min_size(Vec2::new(width, BUTTON_HEIGHT))
-            .truncate(),
-        None => egui::Button::new(format!("     {label}      ")),
+        Some(width) => button.min_size(Vec2::new(width, BUTTON_HEIGHT)).truncate(),
+        None => button,
     };
     let menu = if width.is_some() {
         let popup_id = dropdown_popup_id(ui, icon);
@@ -985,6 +989,9 @@ const DROPDOWN_CHEVRON_INSET: f32 = 12.0;
 
 /// How far in from a dropdown trigger's left edge its leading icon is centred.
 const DROPDOWN_ICON_INSET: f32 = 13.0;
+
+/// The space between a dropdown trigger's leading icon and its label.
+const DROPDOWN_ICON_GAP: f32 = 4.0;
 
 /// Paint a dropdown trigger's leading icon, if it has one, and its chevron
 /// over the trigger's `rect`, both vertically centred.

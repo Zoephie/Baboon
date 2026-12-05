@@ -237,6 +237,7 @@ impl ThumbnailSource for Bitmaps {
     const SINGULAR: &'static str = "bitmap";
     const TEXTURE_PREFIX: &'static str = "bitmap_thumb";
     const MENU_ITEM: &'static str = "Extract bitmap images...";
+    const MENU_ICON: Option<ButtonIcon> = Some(ButtonIcon::Export);
     const LIBRARY: Library = Library::Bitmaps;
     const CRASHED: &'static str = "bitmap decoder crashed";
 

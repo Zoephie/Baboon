@@ -87,7 +87,7 @@ impl TagPaneBehavior<'_, '_, '_> {
         key: &str,
         group: &[egui_tiles::TileId],
     ) {
-        if crate::app::browser::context_menu_button(ui, "Close Tab").clicked() {
+        if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::CloseTab, "Close Tab").clicked() {
             self.close_requests.push(key.to_owned());
             close_menu(ui);
         }
@@ -340,9 +340,9 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             context_menu(&button_response, |ui| {
                 crate::app::browser::style_tag_context_menu(ui);
                 if is_folder_pane_key(&key) {
-                    if crate::app::browser::context_menu_button(ui,"Reveal in Browser").clicked() {self.reveal=Some(key.clone());close_menu(ui);}
+                    if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::NavigationPane,"Reveal in Browser").clicked() {self.reveal=Some(key.clone());close_menu(ui);}
                     let loose=self.cx.model.kits[self.kit_index].source.as_ref().is_some_and(|source|source.source.is_loose_folder());
-                    if ui.add_enabled_ui(loose,|ui|crate::app::browser::context_menu_button(ui,crate::app::browser::actions::folder_opener_label())).inner
+                    if ui.add_enabled_ui(loose,|ui|crate::app::browser::context_menu_icon_button(ui, ButtonIcon::FileExplorer,crate::app::browser::actions::folder_opener_label())).inner
                         .on_disabled_hover_text("This folder is inside a container and has no folder on disk").clicked() {self.reveal_in_explorer=Some(key.clone());close_menu(ui);}
                     ui.separator();
                 }
@@ -357,11 +357,11 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             .tag_has_discardable_changes(self.kit_index, &key);
         context_menu(&button_response, |ui| {
             crate::app::browser::style_tag_context_menu(ui);
-            if crate::app::browser::context_menu_button(ui,"Reveal in Browser").clicked() {
+            if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::NavigationPane,"Reveal in Browser").clicked() {
                 self.reveal = Some(key.clone());
                 close_menu(ui);
             }
-            if crate::app::browser::context_menu_button(ui,crate::app::browser::actions::folder_opener_label()).clicked() {
+            if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::FileExplorer,crate::app::browser::actions::folder_opener_label()).clicked() {
                 self.reveal_in_explorer = Some(key.clone());
                 close_menu(ui);
             }
@@ -370,7 +370,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
             // edits and re-reads the file; for a container kit it also forgets
             // what the project stashed, or the edit comes straight back.
             if ui
-                .add_enabled_ui(discardable,|ui|crate::app::browser::context_menu_button(ui,"Discard Unsaved Changes")).inner
+                .add_enabled_ui(discardable,|ui|crate::app::browser::context_menu_icon_button(ui, ButtonIcon::Undo,"Discard Unsaved Changes")).inner
                 .on_disabled_hover_text("This tag has no unsaved changes")
                 .clicked()
             {
@@ -385,7 +385,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
                 self.expand = Some((key.clone(), true));
                 close_menu(ui);
             }
-            if crate::app::browser::context_menu_button(ui,"Collapse All").clicked() {
+            if crate::app::browser::context_menu_icon_button(ui, ButtonIcon::Closed,"Collapse All").clicked() {
                 self.expand = Some((key.clone(), false));
                 close_menu(ui);
             }

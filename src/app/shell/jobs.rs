@@ -344,12 +344,6 @@ impl Baboon {
                 WorkerMessage::AllEntriesScanned { stamp, result } => {
                     self.handle_all_entries_scanned(stamp, result, ctx)
                 }
-                WorkerMessage::FolderExtractablesLoaded {
-                    stamp,
-                    rel_path,
-                    label,
-                    result,
-                } => self.handle_folder_extractables_loaded(stamp, &rel_path, &label, result),
                 WorkerMessage::EntryIndexScanProgress {
                     stamp,
                     processed,
@@ -571,24 +565,6 @@ mod tests {
         app.model.kits[0].field_index.mark_building(stamp.generation);
         app.apply_worker_message(WorkerMessage::FieldIndexBuilt { stamp, blobs: Ok(Vec::new()) }, &ctx);
         assert!(!app.model.kits[0].field_index.is_building());
-    }
-
-    #[test]
-    fn a_stale_folder_load_ends_the_scan() {
-        let mut app = Baboon::for_test();
-        let ctx = egui::Context::default();
-        app.model.kits[0].scanning_entries = true;
-        let stamp = stale_stamp(&app);
-        app.apply_worker_message(
-            WorkerMessage::FolderExtractablesLoaded {
-                stamp,
-                rel_path: PathBuf::from("weapons"),
-                label: "weapons".to_owned(),
-                result: Ok(Vec::new()),
-            },
-            &ctx,
-        );
-        assert!(!app.model.kits[0].scanning_entries);
     }
 
     /// A full scan made stale -- by Refresh pressed while it ran -- ends, and

@@ -232,7 +232,16 @@ pub(in crate::app) fn draw_tag_pane(
     let ctx = cx.egui;
     if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && string_row_clipboard::escape_dismisses(ctx) { string_row_clipboard::dismiss(ctx); }
     let kit_read_only = cx.model.editing_kit_is_read_only(kit_index);
-    draw_responsive_tag_header(cx, ui, kit_index, entry, show_keyword_bar);
+    // The header's tag menu reads its own kit's facts, not the last
+    // browser's drawn.
+    let menu_context = crate::app::browser::TagMenuContext::for_kit(
+        ctx,
+        cx.model,
+        kit_index,
+        std::sync::Arc::clone(&view.browser.deletable_keys),
+        inputs.audio.language.as_deref(),
+    );
+    draw_responsive_tag_header(cx, ui, kit_index, entry, show_keyword_bar, &menu_context);
     disk_banner::draw_disk_banner(cx, ui, kit_index, entry);
     if kit_read_only {
         ui.label(
@@ -930,6 +939,7 @@ fn draw_responsive_tag_header(
     kit_index: usize,
     entry: &TagEntry,
     show_keyword_bar: bool,
+    menu_context: &crate::app::browser::TagMenuContext,
 ) {
     // Taken before the layout branches on width, so the keyword bar keeps its
     // draft and focus whichever spot it lands in.
@@ -1058,13 +1068,13 @@ fn draw_responsive_tag_header(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     draw_tag_header_common_actions(
-                                        cx, ui, kit_index, entry,
+                                        cx, ui, kit_index, entry, menu_context,
                                     );
                                 },
                             );
                         });
                     } else {
-                        draw_tag_header_common_actions(cx, ui, kit_index, entry);
+                        draw_tag_header_common_actions(cx, ui, kit_index, entry, menu_context);
                         if has_dynamic_actions {
                             draw_tag_header_specific_actions(cx, ui, kit_index, entry);
                         }
@@ -1086,7 +1096,7 @@ fn draw_responsive_tag_header(
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), BUTTON_HEIGHT),
             egui::Layout::right_to_left(egui::Align::Center),
-            |ui| draw_tag_header_common_actions(cx, ui, kit_index, entry),
+            |ui| draw_tag_header_common_actions(cx, ui, kit_index, entry, menu_context),
         );
     }
     ui.add_space(PANE_HEADER_BOTTOM_SPACE);
@@ -1201,7 +1211,13 @@ fn draw_script_tag_buttons(cx: &Ctx, ui: &mut Ui, kit_index: usize, entry: &TagE
     }
 }
 
-fn draw_tag_header_common_actions(cx: &Ctx, ui: &mut Ui, kit_index: usize, entry: &TagEntry) {
+fn draw_tag_header_common_actions(
+    cx: &Ctx,
+    ui: &mut Ui,
+    kit_index: usize,
+    entry: &TagEntry,
+    menu_context: &crate::app::browser::TagMenuContext,
+) {
     let key = entry.key.clone();
     let kit = cx.model.kits[kit_index].id;
     let is_favorite = cx.model.kits[kit_index].active_favorite_entries
@@ -1218,6 +1234,7 @@ fn draw_tag_header_common_actions(cx: &Ctx, ui: &mut Ui, kit_index: usize, entry
             "Other tag actions",
             CONTEXT_MENU_WIDTH,
             |ui| {
+                menu_context.publish(ui);
                 if let Some(menu_action) = draw_tag_context_menu_contents(ui, entry, None, true, true)
                 {
                     action = Some(menu_action);
