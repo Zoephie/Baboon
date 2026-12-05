@@ -61,12 +61,12 @@ fn locate_beside_exe(name: &str, dev: &[PathBuf]) -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
         && let Some(exe_dir) = exe.parent() {
             let beside_exe = exe_dir.join(name);
-            if beside_exe.is_dir() {
+            if super::fs_probe::is_dir(&beside_exe) {
                 return beside_exe;
             }
             expected = Some(beside_exe);
         }
-    if let Some(found) = dev.iter().find(|candidate| candidate.is_dir()) {
+    if let Some(found) = dev.iter().find(|candidate| super::fs_probe::is_dir(candidate)) {
         return found.clone();
     }
     expected

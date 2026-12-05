@@ -19,6 +19,13 @@ pub(super) struct Counters {
     pub(super) terminal_lines: usize,
     /// Shader editor models built (should be 0 once warm: it is memoized).
     pub(super) shader_models: usize,
+    /// File-system probes made through `core::fs_probe` (a stat per frame is a
+    /// stall per frame on a slow drive).
+    pub(super) disk_probes: usize,
+    /// Reads of the OS clipboard by the string-row clipboard.
+    pub(super) clipboard_reads: usize,
+    /// Heap allocations (and reallocations) on the UI thread during `ctx.run`.
+    pub(super) allocations: usize,
 }
 
 impl Counters {
@@ -28,6 +35,9 @@ impl Counters {
         crate::app::editor::fields::DROPDOWN_LABELS_BUILT.with(|c| c.set(0));
         crate::app::shell::workspace::tests::LINES_BUILT.with(|c| c.set(0));
         crate::app::editor::material::SHADER_MODELS_BUILT.with(|c| c.set(0));
+        crate::core::fs_probe::DISK_PROBES.with(|c| c.set(0));
+        crate::app::editor::string_row_clipboard::CLIPBOARD_READS.with(|c| c.set(0));
+        super::counting_alloc::ALLOCATIONS.with(|c| c.set(0));
     }
 
     fn read() -> Self {
@@ -40,6 +50,10 @@ impl Counters {
             terminal_lines: crate::app::shell::workspace::tests::LINES_BUILT
                 .with(std::cell::Cell::get),
             shader_models: crate::app::editor::material::SHADER_MODELS_BUILT.with(std::cell::Cell::get),
+            disk_probes: crate::core::fs_probe::DISK_PROBES.with(std::cell::Cell::get),
+            clipboard_reads: crate::app::editor::string_row_clipboard::CLIPBOARD_READS
+                .with(std::cell::Cell::get),
+            allocations: super::counting_alloc::ALLOCATIONS.with(std::cell::Cell::get),
         }
     }
 }
@@ -77,6 +91,9 @@ pub(super) struct Harness {
     pub(super) painted_rects: Vec<(String, egui::Rect)>,
     /// What the last frame asked the platform to do.
     pub(super) commands: Vec<egui::OutputCommand>,
+    /// How soon the last frame asked to be followed by another, as eframe
+    /// reads it: `Duration::MAX` is an app that may sleep until input.
+    pub(super) repaint_delay: Duration,
     /// Every texture upload since the harness began, in order, and the
     /// last frame's shapes: what [`Harness::shoot`] paints. `None`
     /// keeps neither.
@@ -124,6 +141,7 @@ impl Harness {
             painted: Vec::new(),
             painted_rects: Vec::new(),
             commands: Vec::new(),
+            repaint_delay: Duration::MAX,
             recording: None,
             _temp_dirs: TempDirs,
         }
@@ -187,6 +205,10 @@ impl Harness {
         let tessellate = started.elapsed();
         std::hint::black_box(primitives);
         self.commands = output.platform_output.commands;
+        self.repaint_delay = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::MAX, |viewport| viewport.repaint_delay);
         FrameSample {
             run,
             tessellate,

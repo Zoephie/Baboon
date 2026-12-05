@@ -311,9 +311,18 @@ pub(in crate::app) fn write(ctx: &egui::Context, data: &RowData, syntax: &TextSy
     Ok(())
 }
 
+// How many times the OS clipboard was read, per thread, under `cfg(test)` only: the
+// frame harness's `clipboard_reads` column. Each read is two OS calls (text, then HTML),
+// and the payload behind them can be 16 MiB.
+#[cfg(test)]
+thread_local! {
+    pub(in crate::app) static CLIPBOARD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn read(_ctx: &egui::Context) -> Option<(String, Option<String>)> {
     #[cfg(test)]
     {
+        CLIPBOARD_READS.with(|reads| reads.set(reads.get() + 1));
         if let Some(text) = _ctx.data(|data| data.get_temp::<String>(egui::Id::unique("test string row clipboard"))) {
             return Some((text, None));
         }

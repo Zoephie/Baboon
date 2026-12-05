@@ -687,7 +687,7 @@ fn perf_baseline() {
         }
     );
     eprintln!(
-        "{:<34} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} | {:>8} {:>7} {:>7} {:>7} {:>6} | {:>8}",
+        "{:<34} {:>6} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} | {:>8} {:>7} {:>7} {:>7} {:>6} {:>6} {:>6} {:>8} | {:>8}",
         "scenario",
         "frames",
         "mean",
@@ -701,6 +701,9 @@ fn perf_baseline() {
         "ddLbl",
         "termLn",
         "shader",
+        "disk",
+        "clip",
+        "allocs",
         "setup s"
     );
     let csv_path = std::env::var("BABOON_PERF_CSV").ok();
@@ -710,7 +713,7 @@ fn perf_baseline() {
         let run = measured.millis(|sample| sample.run);
         let tess = measured.millis(|sample| sample.tessellate);
         let line = format!(
-            "{:<34} {:>6} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3} | {:>8.1} {:>7.1} {:>7.1} {:>7.1} {:>6.2} | {:>8.1}",
+            "{:<34} {:>6} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3} | {:>8.1} {:>7.1} {:>7.1} {:>7.1} {:>6.2} {:>6.2} {:>6.2} {:>8.1} | {:>8.1}",
             name,
             measured.samples.len(),
             mean(&total),
@@ -724,10 +727,13 @@ fn perf_baseline() {
             measured.mean_counter(|c| c.dropdown_labels),
             measured.mean_counter(|c| c.terminal_lines),
             measured.mean_counter(|c| c.shader_models),
+            measured.mean_counter(|c| c.disk_probes),
+            measured.mean_counter(|c| c.clipboard_reads),
+            measured.mean_counter(|c| c.allocations),
             setup.as_secs_f64(),
         );
         eprintln!("{line}");
-        let _ = writeln!(csv, "{label},{profile},{ppp},{name},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.2},{:.2},{:.2},{:.2},{:.3}",
+        let _ = writeln!(csv, "{label},{profile},{ppp},{name},{},{:.4},{:.4},{:.4},{:.4},{:.4},{:.4},{:.2},{:.2},{:.2},{:.2},{:.3},{:.3},{:.3},{:.1}",
             measured.samples.len(),
             mean(&total),
             percentile(&total, 50.0),
@@ -739,7 +745,10 @@ fn perf_baseline() {
             measured.mean_counter(|c| c.function_previews),
             measured.mean_counter(|c| c.dropdown_labels),
             measured.mean_counter(|c| c.terminal_lines),
-            measured.mean_counter(|c| c.shader_models),);
+            measured.mean_counter(|c| c.shader_models),
+            measured.mean_counter(|c| c.disk_probes),
+            measured.mean_counter(|c| c.clipboard_reads),
+            measured.mean_counter(|c| c.allocations),);
     }
     eprintln!(
         "(ms per frame; run = ctx.run around Baboon::run_frame, tess = ctx.tessellate; counters are per-frame means)"
@@ -756,7 +765,8 @@ fn perf_baseline() {
             writeln!(
                 file,
                 "label,profile,ppp,scenario,frames,mean_ms,median_ms,p95_ms,max_ms,run_ms,tess_ms,\
-             tree_rows,function_previews,dropdown_labels,terminal_lines,shader_models"
+             tree_rows,function_previews,dropdown_labels,terminal_lines,shader_models,\
+             disk_probes,clipboard_reads,allocations"
             )
             .unwrap();
         }
@@ -764,4 +774,99 @@ fn perf_baseline() {
         eprintln!("appended to {path}");
     }
     assert!(failures.is_empty(), "scenarios failed: {failures:#?}");
+}
+
+// ---------------------------------------------------------------------------
+// The counters' disagreeing cases
+// ---------------------------------------------------------------------------
+//
+// A column that can only ever read 0 proves nothing, so each work counter the
+// harness reports is shown here to count a frame that does the work.
+
+/// The `disk` column sees a draw that touches the disk: a loose kit's browser
+/// re-asks whether its tools and launch targets exist once a second (through
+/// `is_file_cached`), so a second and a half of frames probes on some and not
+/// on the frames in between.
+#[test]
+fn the_disk_counter_sees_a_loose_kit_recheck_its_files_once_a_second() {
+    let mut h = Harness::new();
+    loose_kit(&mut h);
+    h.idle(3);
+    let probes: Vec<usize> = (0..90).map(|_| h.frame(Vec::new()).counters.disk_probes).collect();
+    let probing = probes.iter().filter(|&&count| count > 0).count();
+    assert!(probing > 0, "90 frames of a loose kit's browser counted no probe");
+    assert!(
+        probing <= 3,
+        "the browser's file checks are cached for a second, yet {probing} of 90 frames probed: {probes:?}"
+    );
+}
+
+/// The other side: an in-memory kit has no file to ask about.
+#[test]
+fn an_in_memory_kit_frame_counts_no_disk_probe() {
+    let mut h = Harness::new();
+    setup_kit_60k(&mut h);
+    let probes: usize = (0..90).map(|_| h.frame(Vec::new()).counters.disk_probes).sum();
+    assert_eq!(probes, 0);
+}
+
+/// The `allocs` column counts the UI thread's allocations during the frame,
+/// which any drawn frame makes some of (egui's shapes, if nothing else).
+#[test]
+fn the_allocation_counter_sees_a_frame_allocate() {
+    let mut h = Harness::new();
+    setup_kit_60k(&mut h);
+    let sample = h.frame(Vec::new());
+    assert!(sample.counters.allocations > 0, "a whole frame allocated nothing");
+}
+
+/// Copy the open string list's first row, as its context menu's Copy does.
+fn copy_first_string_row(h: &mut Harness) {
+    use crate::app::editor::string_row_clipboard::{RowAction, RowCommand, RowDocument, RowRequest};
+    let key = fixture::entry_key(STRING_TAG);
+    let doc = &h.app.model.kits[h.app.model.active].parsed_tags[&key];
+    let command = RowCommand {
+        document: RowDocument { kit: active_id(h), key, id: doc.id },
+        revision: None,
+        confirmed: false,
+        cut_token: None,
+        request: RowRequest {
+            action: RowAction::Copy { cut: false },
+            selected: [0].into_iter().collect(),
+            language: 0,
+            scope: "perf".to_owned(),
+        },
+    };
+    h.app.apply_string_row_command(command, &h.ctx);
+}
+
+/// What another application's copy looks like to the string-row clipboard in
+/// a test build.
+fn copy_elsewhere(h: &Harness, text: &str) {
+    h.ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique("test string row clipboard"), text.to_owned());
+    });
+}
+
+/// The `clip` column sees a frame read the clipboard: with rows copied and the
+/// list on screen, a copy made in another application is noticed, which takes
+/// a read, and it ends the copy mode.
+#[test]
+fn the_clipboard_counter_sees_a_copy_made_elsewhere_get_read() {
+    let mut h = Harness::new();
+    string_kit(&mut h);
+    h.idle(3);
+    copy_first_string_row(&mut h);
+    h.idle(3);
+    assert!(
+        crate::app::editor::string_row_clipboard::active(&h.ctx).is_some(),
+        "the copy did not start the copy mode"
+    );
+    copy_elsewhere(&h, "something else");
+    let reads: usize = (0..30).map(|_| h.frame(Vec::new()).counters.clipboard_reads).sum();
+    assert!(reads > 0, "half a second of frames never read the changed clipboard");
+    assert!(
+        crate::app::editor::string_row_clipboard::active(&h.ctx).is_none(),
+        "the copy mode outlived a clipboard that no longer holds its rows"
+    );
 }
