@@ -23,7 +23,7 @@ fn effects_tick_at_30_whatever_the_frame_rate() {
         change_colors: [[0.0; 3]; 4],
     };
     let mut field = CeParticleField::default();
-    field.advance(&[], &CeEventPlays::default(), inputs, None, 0.0, 10.0, 0);
+    field.advance(&[], &CeEventPlays::default(), inputs, CeAdvanceTo { bones: None, ground: 0.0, time: 10.0 }, 0);
     let settled = field.tick;
     let mut ticks = Vec::new();
     for frame in 1..=8 {
@@ -31,9 +31,11 @@ fn effects_tick_at_30_whatever_the_frame_rate() {
             &[],
             &CeEventPlays::default(),
             inputs,
-            None,
-            0.0,
-            10.0 + frame as f32 / 120.0,
+            CeAdvanceTo {
+                bones: None,
+                ground: 0.0,
+                time: 10.0 + frame as f32 / 120.0,
+            },
             0,
         );
         ticks.push(field.tick - settled);

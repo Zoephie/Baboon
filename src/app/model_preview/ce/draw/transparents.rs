@@ -1,6 +1,7 @@
 //! Halo CE's sorted transparents: the model's transparent parts and its
 //! effects' sprite groups, far to near, as `render_transparent_geometry` has them.
 
+use crate::app::model_preview::dx9::draw::Dx9Batches;
 use super::super::super::common::sprite_gl::link_sprite_gl;
 use super::super::super::common::view::camera_view_frame;
 use super::super::super::dx9::binds::Dx9Binds;
@@ -70,9 +71,7 @@ pub(in crate::app::model_preview) unsafe fn draw_ce_transparents(
                     }
                     core.draw_dx9_layer(
                         gl,
-                        frame,
-                        slot,
-                        &[index],
+                        Dx9Batches { frame, slot, order: &[index] },
                         Dx9Layer::Transparent,
                         None,
                         own,

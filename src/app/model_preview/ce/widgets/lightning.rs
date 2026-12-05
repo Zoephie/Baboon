@@ -180,6 +180,15 @@ impl Lcg {
     }
 }
 
+/// What the lightning's functions make of every bolt this frame: its
+/// thickness and brightness scales and its tint.
+#[derive(Clone, Copy)]
+struct BoltLook {
+    thickness_scale: f32,
+    brightness_scale: f32,
+    tint: [f32; 3],
+}
+
 /// A point of a bolt: place, thickness, and tint (alpha first).
 #[derive(Debug, Clone, Copy)]
 struct BoltPoint {
@@ -239,15 +248,12 @@ impl CeLightning {
                 // point placed.
                 if marker.ends || at + 1 == self.markers.len() {
                     if points.len() > 3 {
-                        self.strip(
-                            &points,
+                        let look = BoltLook {
                             thickness_scale,
                             brightness_scale,
                             tint,
-                            view,
-                            random.next(),
-                            &mut quads,
-                        );
+                        };
+                        self.strip(&points, look, view, random.next(), &mut quads);
                         fresh = true;
                     }
                     continue;
@@ -296,17 +302,19 @@ impl CeLightning {
     }
 
     /// One strip of a bolt, facing the camera, `u` started at random.
-    #[allow(clippy::too_many_arguments)]
     fn strip(
         &self,
         points: &[BoltPoint],
-        thickness_scale: f32,
-        brightness_scale: f32,
-        tint: [f32; 3],
+        look: BoltLook,
         view: &ViewFrame,
         start_u: f32,
         quads: &mut Vec<CeLightningQuad>,
     ) {
+        let BoltLook {
+            thickness_scale,
+            brightness_scale,
+            tint,
+        } = look;
         let last = points.len() - 1;
         let step = 1.0 / points.len() as f32;
         let vertex = |at: usize| {

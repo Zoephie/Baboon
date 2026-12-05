@@ -67,9 +67,11 @@ pub(in crate::app::model_preview) fn advance_ce_effects(
         effects,
         &frame.ce.plays,
         inputs,
-        bones,
-        ground,
-        frame.time,
+        ce::effects::CeAdvanceTo {
+            bones,
+            ground,
+            time: frame.time,
+        },
         others,
     );
     let running = ce.simulations.particles.runs_played(effects.len());

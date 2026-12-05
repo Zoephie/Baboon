@@ -2,7 +2,7 @@
 
 use super::super::super::{SimClock, frame_steps, resume_point};
 use super::super::ticks::PRE_ROLL;
-use super::draw::{CePctlQuad, system_quads};
+use super::draw::{CePctlQuad, SeenAt, system_quads};
 use super::read::{
     ANIMATION, COLOR, CeParticleSystemAt, CePctlDef, CreationPhysics, MINIMUM, ParticleType,
     ParticleVariables, RADIUS, RATE, ROTATION, SCALE, TypeVariables,
@@ -260,16 +260,12 @@ impl CeParticleSystemField {
         let mut random = self.random.take().unwrap_or(CeRandom(1));
         let time = self.clock.last().unwrap_or(0.0);
         for (index, (system, running)) in systems.iter().zip(&mut self.systems).enumerate() {
-            system_quads(
-                &system.def,
-                running,
-                index,
+            let seen = SeenAt {
                 view,
-                &pixel,
-                &mut random,
+                pixel: &pixel,
                 time,
-                &mut quads,
-            );
+            };
+            system_quads(&system.def, running, index, seen, &mut random, &mut quads);
         }
         self.random = Some(random);
         quads

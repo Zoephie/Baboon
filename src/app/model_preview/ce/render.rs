@@ -1,5 +1,6 @@
 //! Halo CE's hooks into the dx9 pipeline, and its state for each slot.
 
+use crate::app::model_preview::dx9::draw::Dx9Batches;
 use super::super::common::slots::GameSlots;
 use super::super::common::view::ViewFrame;
 use super::super::dx9::binds::Dx9Binds;
@@ -102,9 +103,7 @@ impl Dx9Game for CeGame {
             } else {
                 cx.core.draw_dx9_layer(
                     cx.gl,
-                    cx.frame,
-                    cx.slot,
-                    order,
+                    Dx9Batches { frame: cx.frame, slot: cx.slot, order },
                     Dx9Layer::Transparent,
                     None,
                     &self.points,

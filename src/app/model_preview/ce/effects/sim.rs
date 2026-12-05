@@ -201,17 +201,15 @@ impl CeParticleField {
     /// `game_frame` does. `others` particles of the systems' shared array are
     /// in the object's attached systems. Each new play in `plays` starts a
     /// copy of its event effect.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn advance(
         &mut self,
         effects: &[CeEffectAt],
         plays: &CeEventPlays,
         inputs: impl Fn(u8) -> CeObjectInputs,
-        bones: Option<&[[f32; 4]]>,
-        ground: f32,
-        time: f32,
+        to: CeAdvanceTo<'_>,
         others: usize,
     ) {
+        let CeAdvanceTo { bones, ground, time } = to;
         let own = effects.len();
         if self.effects.len() != own + self.spawned.len()
             || self.clock.needs_reset(time)
@@ -785,6 +783,15 @@ pub(crate) fn reachable_defs(effects: &[CeEffectAt]) -> Vec<Arc<CeEffectDef>> {
         found.push(def);
     }
     found
+}
+
+/// The frame Halo CE's effects advance to: the object's pose, the height of
+/// the ground under it and the time.
+#[derive(Clone, Copy)]
+pub(crate) struct CeAdvanceTo<'a> {
+    pub(crate) bones: Option<&'a [[f32; 4]]>,
+    pub(crate) ground: f32,
+    pub(crate) time: f32,
 }
 
 /// What an effect's update makes: particles and lights, and the tick, the

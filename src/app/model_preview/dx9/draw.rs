@@ -26,6 +26,15 @@ use eframe::glow::{self, HasContext as _};
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// The batches a dx9 layer draws: the frame, the slot whose materials they
+/// are, and the batches in the order they draw.
+#[derive(Clone, Copy)]
+pub(in crate::app::model_preview) struct Dx9Batches<'a> {
+    pub(in crate::app::model_preview) frame: &'a ModelGpuFrame,
+    pub(in crate::app::model_preview) slot: usize,
+    pub(in crate::app::model_preview) order: &'a [usize],
+}
+
 /// What every pass of one dx9 layer draw binds alike: the frame, the eye
 /// the camera sits at, the light the layer draws under, and the slot's own
 /// binds.
@@ -493,8 +502,8 @@ impl RenderCore {
                 } else {
                     glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT
                 });
-                self.draw_dx9_layer(gl, frame, slot, order, Dx9Layer::Texaccum, None, own);
-                self.draw_dx9_layer(gl, frame, slot, order, Dx9Layer::LightAlbedo, None, own);
+                self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::Texaccum, None, own);
+                self.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::LightAlbedo, None, own);
             }
             state.restore(gl);
         }
@@ -572,17 +581,15 @@ impl RenderCore {
     /// Draw the dx9 passes of `layer` (Halo 2's and Halo CE's materials, and
     /// the shadow passes Halo 3 and ODST borrow), in `order`. Leaves the GL
     /// state the wireframe pass and the UI expect.
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::app::model_preview) unsafe fn draw_dx9_layer(
         &mut self,
         gl: &glow::Context,
-        frame: &ModelGpuFrame,
-        slot: usize,
-        order: &[usize],
+        batches: Dx9Batches<'_>,
         layer: Dx9Layer,
         light: Option<&Dx9Light>,
         own: &dyn Dx9Binds,
     ) {
+        let Dx9Batches { frame, slot, order } = batches;
         let eye = eye_position(&frame.camera);
         let mut drew = false;
         let camouflaged = self.dx9_camo_on(frame);

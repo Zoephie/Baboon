@@ -3,6 +3,7 @@
 //! pass; their object lights; VISR and the motion suck over the finished
 //! picture; their leaves; and their bloom and composite.
 
+use crate::app::model_preview::dx9::draw::Dx9Batches;
 use eframe::glow::{self, HasContext};
 
 use super::super::common::slots::{GameSlots, SlotSurfaces};
@@ -224,9 +225,7 @@ impl Gen3Game for H3Game {
         unsafe {
             cx.core.draw_dx9_layer(
                 gl,
-                frame,
-                slot,
-                order,
+                Dx9Batches { frame, slot, order },
                 Dx9Layer::ShadowApply,
                 None,
                 &NoOwnBinds,

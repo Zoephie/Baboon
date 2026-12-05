@@ -1,5 +1,6 @@
 //! Halo 2's hooks into the dx9 pipeline, and its state for each slot.
 
+use crate::app::model_preview::dx9::draw::Dx9Batches;
 use eframe::glow::{self, HasContext as _};
 
 use super::super::cloth::ClothGame;
@@ -74,7 +75,7 @@ impl Dx9Game for H2Game {
             if value(name) > 0.0 {
                 unsafe {
                     cx.core
-                        .draw_dx9_layer(cx.gl, frame, cx.slot, order, layer, None, &H2Binds)
+                        .draw_dx9_layer(cx.gl, Dx9Batches { frame, slot: cx.slot, order }, layer, None, &H2Binds)
                 };
             }
         }

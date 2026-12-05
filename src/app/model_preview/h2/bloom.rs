@@ -9,6 +9,7 @@
 //! (08b's control room: 0.3 and 0.2); a lone model takes what
 //! `rasterizer_postprocess_scene` uses with no override.
 
+use crate::app::model_preview::dx9::draw::Dx9Batches;
 use eframe::glow::{self, HasContext};
 
 use super::super::dx9::passes::{Dx9Layer, PASS_GLSL_VERSION};
@@ -248,7 +249,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_bloom(
         gl.clear_color(0.0, 0.0, 0.0, 0.0);
         gl.clear(glow::COLOR_BUFFER_BIT);
         PassState::new().color_mask([true; 4]).apply(gl);
-        core.draw_dx9_layer(gl, frame, slot, order, Dx9Layer::Bloom, None, &H2Binds);
+        core.draw_dx9_layer(gl, Dx9Batches { frame, slot, order }, Dx9Layer::Bloom, None, &H2Binds);
         // `sub_6C18F0`: the hologram shader draws while its control is up.
         let hologram = frame
             .preview
@@ -265,9 +266,7 @@ pub(in crate::app::model_preview) unsafe fn draw_h2_bloom(
         if hologram {
             core.draw_dx9_layer(
                 gl,
-                frame,
-                slot,
-                order,
+                Dx9Batches { frame, slot, order },
                 Dx9Layer::HologramBloom,
                 None,
                 &H2Binds,

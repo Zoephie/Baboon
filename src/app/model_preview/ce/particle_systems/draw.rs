@@ -5,18 +5,24 @@ use super::sim::{CeParticleState, CeRunningSystem};
 use super::{CeRandom, CeSecondaryDraw, FramebufferBlend, ViewFrame, dot, unit_or_unchanged};
 use crate::app::model_preview::ce::sprite_sheet::SpritePlaced;
 
+/// How a system's particles are seen this frame: the view, the world size
+/// of a pixel at a place (`pixel`), and the game's time.
+pub(super) struct SeenAt<'a, P: Fn([f32; 3]) -> f32> {
+    pub(super) view: &'a ViewFrame,
+    pub(super) pixel: &'a P,
+    pub(super) time: f32,
+}
+
 /// `particle_system_render` for one system.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn system_quads(
     def: &CePctlDef,
     running: &mut CeRunningSystem,
     index: usize,
-    view: &ViewFrame,
-    pixel: &impl Fn([f32; 3]) -> f32,
+    seen: SeenAt<'_, impl Fn([f32; 3]) -> f32>,
     random: &mut CeRandom,
-    time: f32,
     quads: &mut Vec<CePctlQuad>,
 ) {
+    let SeenAt { view, pixel, time } = seen;
     let lighting = running.lighting;
     for (kind, run) in def.types.iter().zip(&mut running.types) {
         if run.state.is_none() || kind.flags.disabled {
@@ -320,6 +326,11 @@ pub(crate) fn unattached_quads(
     time: f32,
 ) -> Vec<CePctlQuad> {
     let mut quads = Vec::new();
-    system_quads(def, running, index, view, &pixel, random, time, &mut quads);
+    let seen = SeenAt {
+        view,
+        pixel: &pixel,
+        time,
+    };
+    system_quads(def, running, index, seen, random, &mut quads);
     quads
 }
