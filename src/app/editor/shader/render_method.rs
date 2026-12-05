@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Parsed render-method definitions by cache key, `None` for one that could
+/// not be read.
+pub(in crate::app) type RenderMethodDefinitionCache = HashMap<String, Option<Arc<RenderMethodDefinition>>>;
+/// Parsed render-method options by cache key, `None` for one that could not
+/// be read.
+pub(in crate::app) type RenderMethodOptionCache = HashMap<String, Option<Arc<RenderMethodOption>>>;
+
 pub(in crate::app) fn render_method_flags_mask(render_method: &RenderMethod) -> u64 {
     let mut mask = 0u64;
     for flag in render_method.flags.get() {
@@ -62,7 +69,7 @@ pub(in crate::app) fn render_method_sort_layer_schema(tag: &TagFile, path: &str)
 pub(in crate::app) fn cached_render_method_definition(
     source: &TagSource,
     reference: &str,
-    cache: &mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
+    cache: &mut RenderMethodDefinitionCache,
 ) -> Option<Arc<RenderMethodDefinition>> {
     // A definition that cannot be read degrades to `None`, which is the
     // raw-field fallback. It no longer needs a panic to get there: an
@@ -78,7 +85,7 @@ pub(in crate::app) fn cached_render_method_definition(
 pub(in crate::app) fn cached_render_method_option(
     source: &TagSource,
     reference: &str,
-    cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
+    cache: &mut RenderMethodOptionCache,
 ) -> Option<Arc<RenderMethodOption>> {
     // As for the definition above: an rmop naming an option this build has
     // no variant for reads with that field defaulted, so "section omitted"

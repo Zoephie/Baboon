@@ -88,8 +88,8 @@ pub(in crate::app) struct DrawnTag<'a> {
 /// caches the shader grid is built from, and the grid's open colour and
 /// function popups.
 pub(in crate::app) struct ShaderPageState<'a> {
-    pub(in crate::app) rmdf_cache: &'a mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
-    pub(in crate::app) rmop_cache: &'a mut HashMap<String, Option<Arc<RenderMethodOption>>>,
+    pub(in crate::app) rmdf_cache: &'a mut RenderMethodDefinitionCache,
+    pub(in crate::app) rmop_cache: &'a mut RenderMethodOptionCache,
     pub(in crate::app) shader_templates: &'a mut ShaderTemplateCache,
     pub(in crate::app) h2_templates: &'a mut H2TemplateCache,
     pub(in crate::app) color_popup: &'a mut Option<MaterialColorPopup>,
@@ -720,9 +720,9 @@ pub(in crate::app) struct EditorCaches {
     pub(in crate::app) bitmap_previews: HashMap<String, BitmapPreviewState>,
     pub(in crate::app) model_previews: HashMap<String, ModelPreviewState>,
     /// Source-local render-method definition cache; `None` is a cached miss.
-    pub(in crate::app) rmdf_cache: HashMap<String, Option<Arc<RenderMethodDefinition>>>,
+    pub(in crate::app) rmdf_cache: RenderMethodDefinitionCache,
     /// Source-local render-method option cache; `None` is a cached miss.
-    pub(in crate::app) rmop_cache: HashMap<String, Option<Arc<RenderMethodOption>>>,
+    pub(in crate::app) rmop_cache: RenderMethodOptionCache,
     /// Moves on whenever `rmdf_cache` and `rmop_cache` are cleared, so the
     /// shader grid, which memoises its model per document revision, rebuilds
     /// from the definitions as they are now.

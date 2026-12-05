@@ -417,8 +417,8 @@ pub(in crate::app) fn build_shader_editor_model(
     tag: &TagFile,
     group_tag: u32,
     source: Option<&TagSource>,
-    rmdf_cache: &mut HashMap<String, Option<Arc<RenderMethodDefinition>>>,
-    rmop_cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
+    rmdf_cache: &mut RenderMethodDefinitionCache,
+    rmop_cache: &mut RenderMethodOptionCache,
     templates: &mut ShaderTemplateCache,
     open_tags: Option<&dyn OpenTags>,
 ) -> Option<ShaderEditorModel> {
@@ -715,7 +715,7 @@ pub(in crate::app) fn build_shader_editor_model(
 fn place_unused_parameters_in_categories(
     source: &TagSource,
     definition: &RenderMethodDefinition,
-    cache: &mut HashMap<String, Option<Arc<RenderMethodOption>>>,
+    cache: &mut RenderMethodOptionCache,
     unused: &mut [UnusedShaderParameter],
 ) {
     if unused.is_empty() {
@@ -828,8 +828,8 @@ mod tests {
 
     /// The definition and option caches a shader grid reads, by tag path.
     type RenderMethodCaches = (
-        HashMap<String, Option<Arc<RenderMethodDefinition>>>,
-        HashMap<String, Option<Arc<RenderMethodOption>>>,
+        RenderMethodDefinitionCache,
+        RenderMethodOptionCache,
     );
 
     /// `categories` categories of two options each; every option declares one
@@ -915,8 +915,8 @@ mod tests {
         entry: TagEntry,
         names: TagNameIndex,
         source: TagSource,
-        rmdf: HashMap<String, Option<Arc<RenderMethodDefinition>>>,
-        rmop: HashMap<String, Option<Arc<RenderMethodOption>>>,
+        rmdf: RenderMethodDefinitionCache,
+        rmop: RenderMethodOptionCache,
         templates: ShaderTemplateCache,
         h2_templates: H2TemplateCache,
         buffers: EditDrafts,
