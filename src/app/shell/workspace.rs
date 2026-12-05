@@ -557,20 +557,7 @@ pub(in crate::app) fn draw_status_bar(
                         .unwrap_or("Indexing tags...");
                     ui.label(RichText::new(label).strong());
                     if let Some(progress) = progress {
-                        let fraction = if progress.total == 0 {
-                            0.0
-                        } else {
-                            progress.processed as f32 / progress.total as f32
-                        };
-                        let text = if progress.total == 0 {
-                            "Discovering files...".to_owned()
-                        } else {
-                            format!(
-                                "{} / {} files, {} tags",
-                                progress.processed, progress.total, progress.matched
-                            )
-                        };
-                        draw_index_progress_bar(ui, 260.0, Some(fraction), &text);
+                        draw_index_progress_bar(ui, 260.0, Some(progress.fraction()), &progress.text());
                     }
                 } else if cx.model.kits[cx.model.active].index_jobs.building_references {
                     let progress = cx.model.kits[cx.model.active]
@@ -582,13 +569,7 @@ pub(in crate::app) fn draw_status_bar(
                         .unwrap_or("Building reference index...");
                     ui.label(RichText::new(label).strong());
                     if let Some(progress) = progress {
-                        let fraction = if progress.total == 0 {
-                            0.0
-                        } else {
-                            progress.processed as f32 / progress.total as f32
-                        };
-                        let text = format!("{} / {} tags", progress.processed, progress.total);
-                        draw_index_progress_bar(ui, 260.0, Some(fraction), &text);
+                        draw_index_progress_bar(ui, 260.0, Some(progress.fraction()), &progress.text());
                     }
                 } else {
                     let room = status_text_room(
@@ -788,20 +769,7 @@ impl Dialog for IndexingNotice {
                             .unwrap_or("Indexing tags...");
                         ui.label(RichText::new(label).strong());
                         if let Some(progress) = progress {
-                            let fraction = if progress.total == 0 {
-                                0.0
-                            } else {
-                                progress.processed as f32 / progress.total as f32
-                            };
-                            let text = if progress.total == 0 {
-                                "Discovering files...".to_owned()
-                            } else {
-                                format!(
-                                    "{} / {} files, {} tags",
-                                    progress.processed, progress.total, progress.matched
-                                )
-                            };
-                            draw_index_progress_bar(ui, 330.0, Some(fraction), &text);
+                            draw_index_progress_bar(ui, 330.0, Some(progress.fraction()), &progress.text());
                         }
                     } else if cx.model.kits[cx.model.active]
                         .index_jobs
@@ -813,13 +781,7 @@ impl Dialog for IndexingNotice {
                             .reference_progress
                             .as_ref()
                         {
-                            let fraction = if progress.total == 0 {
-                                0.0
-                            } else {
-                                progress.processed as f32 / progress.total as f32
-                            };
-                            let text = format!("{} / {} tags", progress.processed, progress.total);
-                            draw_index_progress_bar(ui, 330.0, Some(fraction), &text);
+                            draw_index_progress_bar(ui, 330.0, Some(progress.fraction()), &progress.text());
                         } else {
                             draw_index_progress_bar(
                                 ui,
