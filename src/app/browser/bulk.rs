@@ -757,20 +757,20 @@ pub(in crate::app) fn selection_rows(
     root: &Path,
     roots: &[PathBuf],
     entries: &[TagEntry],
-) -> Vec<(String, crate::app::ui_kit::review_rows::RenameIcon)> {
-    use crate::app::ui_kit::review_rows::RenameIcon;
+) -> Vec<(String, crate::app::ui_kit::review_rows::RowIcon)> {
+    use crate::app::ui_kit::review_rows::RowIcon;
     let relative =
         |path: &Path| tag_path::relative_tag_path(path.strip_prefix(root).unwrap_or(path));
     let by_path = entries_by_path(entries);
     let mut selected: Vec<_> = roots
         .iter()
         .map(|path| match by_path.get(path.as_path()) {
-            _ if path.is_dir() => (relative(path), RenameIcon::Folder),
+            _ if path.is_dir() => (relative(path), RowIcon::Folder),
             Some(entry) => (
                 entry.display_path.clone(),
-                RenameIcon::Tag(Some(entry.group_tag)),
+                RowIcon::Tag(Some(entry.group_tag)),
             ),
-            None => (relative(path), RenameIcon::Tag(None)),
+            None => (relative(path), RowIcon::Tag(None)),
         })
         .collect();
     selected.sort_by_cached_key(|(path, _)| crate::core::source::natural_key(path));
@@ -1401,7 +1401,7 @@ mod tests {
                                     path.replace('\\', "/"),
                                     matches!(
                                         icon,
-                                        crate::app::ui_kit::review_rows::RenameIcon::Folder
+                                        crate::app::ui_kit::review_rows::RowIcon::Folder
                                     ),
                                 )
                             })
@@ -1489,7 +1489,7 @@ mod tests {
                                     path.replace('\\', "/"),
                                     matches!(
                                         icon,
-                                        crate::app::ui_kit::review_rows::RenameIcon::Folder
+                                        crate::app::ui_kit::review_rows::RowIcon::Folder
                                     ),
                                 )
                             })

@@ -13,7 +13,7 @@
 
 use super::*;
 use super::tags_window::{ImportDialogAction, describe_file, dispatch_import_action};
-use crate::app::ui_kit::review_rows::{RenameIcon, draw_item_row};
+use crate::app::ui_kit::review_rows::{RowIcon, draw_item_row};
 use crate::app::editor::{TagPathCompletion, add_completing};
 use crate::app::import::copy_import::{ConflictPolicy, IncludePlace, PortTab};
 use crate::app::import::into_kit::{KitTarget, OtherKit, kit_holding, kits_of_game, port_source_kits};
@@ -1346,7 +1346,7 @@ fn all_tags_box(
                 }
             };
             let hover = if hover.is_empty() { tag.rel.clone() } else { format!("{}\n{hover}", tag.rel) };
-            let icon = RenameIcon::Tag(Some(tag.group_tag).filter(|group| *group != 0).or_else(|| group(&tag.rel)));
+            let icon = RowIcon::Tag(Some(tag.group_tag).filter(|group| *group != 0).or_else(|| group(&tag.rel)));
             if tick_row(ui, &mut on, !busy, |ui| box_row(ui, icon, game, &tag.rel, &note, color, &hover)) {
                 toggles.push((tag.rel.clone(), on));
             }
@@ -1485,7 +1485,7 @@ const TAB_RULE_GAP: f32 = 1.0;
 /// note at the right in `color`. `hover` is its tooltip.
 fn box_row(
     ui: &mut Ui,
-    icon: RenameIcon,
+    icon: RowIcon,
     game: Option<GameId>,
     path: &str,
     note: &str,
@@ -1775,7 +1775,7 @@ fn missing_box(
             };
             if tickable {
                 let shown = |ui: &mut Ui| {
-                    box_row(ui, RenameIcon::Tag(group(&row.path)), game, shown_path, note, color, &hover);
+                    box_row(ui, RowIcon::Tag(group(&row.path)), game, shown_path, note, color, &hover);
                 };
                 if tick_row(ui, &mut ticked, !busy, shown) {
                     toggles.push((row.path.clone(), ticked));
@@ -1795,7 +1795,7 @@ fn missing_box(
                         if !including && !row.direct {
                             ui.set_opacity(0.4);
                         }
-                        box_row(ui, RenameIcon::Tag(group(&row.path)), game, shown_path, note, color, &hover);
+                        box_row(ui, RowIcon::Tag(group(&row.path)), game, shown_path, note, color, &hover);
                     },
                 );
             });
@@ -1892,7 +1892,7 @@ fn conflicts_box(
                     ),
                     _ => format!("{}\nA folder here has this name", item.target_rel),
                 };
-                let icon = RenameIcon::Tag(Some(item.group_tag));
+                let icon = RowIcon::Tag(Some(item.group_tag));
                 box_row(ui, icon, game, &item.target_rel, note, color, &hover);
             }
         },
@@ -1927,9 +1927,9 @@ fn note_footer(ui: &mut Ui, hint: &str) {
 /// The icon for one of `game`'s tag paths, by what that game calls its
 /// extension: the source's, which can differ from the kit's (Halo CE's
 /// `model` is `mode`, Halo 3's is `hlmt`).
-fn path_icon(game: Option<GameId>, path: &str) -> RenameIcon {
+fn path_icon(game: Option<GameId>, path: &str) -> RowIcon {
     let groups = crate::app::help::bundled_group_hierarchy(game);
-    RenameIcon::Tag(tag_path::split_extension(path).and_then(|(_, extension)| groups.group_named(extension)))
+    RowIcon::Tag(tag_path::split_extension(path).and_then(|(_, extension)| groups.group_named(extension)))
 }
 
 /// The tags a conversion leaves out: the source's tags that don't convert,
@@ -2359,7 +2359,7 @@ fn decide_for_each(
     let item = &review.items[index];
     let (path, icon, clash, unsaved) = (
         item.target_rel.clone(),
-        RenameIcon::Tag(Some(item.group_tag)),
+        RowIcon::Tag(Some(item.group_tag)),
         item.clash.clone(),
         review.unsaved[index],
     );

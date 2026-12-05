@@ -770,7 +770,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             &[],
             loose_kit,
             |h| {
-                use crate::app::ui_kit::review_rows::RenameIcon;
+                use crate::app::ui_kit::review_rows::RowIcon;
                 use crate::app::tag_ops::folder_merge_review::{MergeControl, MergeUi, MergeReview, ReviewKind};
                 let (answer, _rx) = mpsc::channel();
                 h.app.tag_ops.folder_merge = Some(MergeUi {
@@ -778,7 +778,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                     covered: None,
                     items_preview: None,
                     review: Some(MergeReview { notice: None, kind: ReviewKind::Delete {
-                        selected: vec![("objects/props".into(), RenameIcon::Folder), ("smoke.scenario".into(), RenameIcon::Tag(None))],
+                        selected: vec![("objects/props".into(), RowIcon::Folder), ("smoke.scenario".into(), RowIcon::Tag(None))],
                         referrers: vec![("levels/test.scenario".into(), 0)],
                         scripts: crate::app::ui_kit::review_rows::ScriptRows {
                             rows: vec![crate::app::ui_kit::review_rows::ScriptRow {
@@ -802,7 +802,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             &[],
             loose_kit,
             |h| {
-                use crate::app::ui_kit::review_rows::RenameIcon;
+                use crate::app::ui_kit::review_rows::RowIcon;
                 use crate::app::tag_ops::folder_merge_review::{ItemsPreview, MergeControl, MergeUi};
                 h.app.tag_ops.folder_merge = Some(MergeUi {
                     control: std::sync::Arc::new(MergeControl::default()),
@@ -810,7 +810,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                     review: None,
                     items_preview: Some(ItemsPreview {
                         action: crate::app::tag_ops::folder_merge_review::ItemsAction::Delete,
-                        selected: vec![("objects/props".into(), RenameIcon::Folder), ("smoke.scenario".into(), RenameIcon::Tag(None))],
+                        selected: vec![("objects/props".into(), RowIcon::Folder), ("smoke.scenario".into(), RowIcon::Tag(None))],
                         game: None,
                         covered: Some("\u{201c}crate.scenery\u{201d} moves with its folder \u{201c}props\u{201d}, which is also selected.".into()),
                     }),
@@ -824,7 +824,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             &[],
             loose_kit,
             |h| {
-                use crate::app::ui_kit::review_rows::RenameIcon;
+                use crate::app::ui_kit::review_rows::RowIcon;
                 use crate::app::tag_ops::folder_merge_review::{MergeControl, MergeUi, MergeReview, ReviewKind};
                 let (answer, _rx) = mpsc::channel();
                 h.app.tag_ops.folder_merge = Some(MergeUi {
@@ -832,7 +832,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                     covered: None,
                     items_preview: None,
                     review: Some(MergeReview { notice: Some("Files changed while this was open, so it was checked again: the selected items changed.".into()), kind: ReviewKind::Move {
-                        selected: vec![("objects/props".into(), RenameIcon::Folder), ("smoke.scenario".into(), RenameIcon::Tag(None))],
+                        selected: vec![("objects/props".into(), RowIcon::Folder), ("smoke.scenario".into(), RowIcon::Tag(None))],
                         referrers: vec![("levels/test.scenario".into(), 0)],
                         scripts: Default::default(),
                         game: None, destination: "levels\\props".into(), conflicts: 1,
@@ -847,7 +847,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
             &[],
             loose_kit,
             |h| {
-                use crate::app::ui_kit::review_rows::RenameIcon;
+                use crate::app::ui_kit::review_rows::RowIcon;
                 use crate::app::tag_ops::folder_merge_review::{MergeControl, MergeUi, MergeReview, ReviewKind};
                 let (answer, _rx) = mpsc::channel();
                 h.app.tag_ops.folder_merge = Some(MergeUi {
@@ -855,7 +855,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
                     covered: None,
                     items_preview: None,
                     review: Some(MergeReview { notice: None, kind: ReviewKind::Move {
-                        selected: vec![("smoke.scenario".into(), RenameIcon::Tag(None))],
+                        selected: vec![("smoke.scenario".into(), RowIcon::Tag(None))],
                         referrers: vec![("levels/test.scenario".into(), 0)],
                         scripts: Default::default(),
                         game: None, destination: "levels/props".into(), conflicts: 1,

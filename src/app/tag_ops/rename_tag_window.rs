@@ -140,7 +140,7 @@ fn show_rename(state: &mut RenameTagState, cx: &Ctx) -> bool {
                     current: &current,
                     location: state.old_display.clone(),
                     extension: Some(&state.extension),
-                    icon: crate::app::ui_kit::review_rows::RenameIcon::Tag(group),
+                    icon: crate::app::ui_kit::review_rows::RowIcon::Tag(group),
                     game,
                     noun: "Tag names",
                     error: None,

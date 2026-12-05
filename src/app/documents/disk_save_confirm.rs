@@ -5,7 +5,7 @@
 //! the choice is still waiting there.
 
 use super::*;
-use crate::app::ui_kit::review_rows::{ITEM_ROW_HEIGHT, RenameIcon, draw_item_row, padded_body};
+use crate::app::ui_kit::review_rows::{ITEM_ROW_HEIGHT, RowIcon, draw_item_row, padded_body};
 use crate::app::search::draw_icon_window_header_without_close;
 
 /// Save stopped because `key`'s file changed since it was opened. Usually
@@ -58,7 +58,7 @@ impl Dialog for DiskSaveConfirm {
                 draw_icon_window_header_without_close(ui, "Tag Changed on Disk", ButtonIcon::Warning);
                 ui.add_space(12.0);
                 padded_body(ui, |ui| {
-                    draw_item_row(ui, RenameIcon::Tag(Some(self.group_tag)), game, &self.display_path, ITEM_ROW_HEIGHT);
+                    draw_item_row(ui, RowIcon::Tag(Some(self.group_tag)), game, &self.display_path, ITEM_ROW_HEIGHT);
                     ui.add_space(10.0);
                     ui.label(RichText::new(situation).color(text_dark()));
                     ui.add_space(6.0);

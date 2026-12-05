@@ -700,9 +700,9 @@ impl Dialog for BulkRenameDialog {
                                                             subtle_dark()
                                                         };
                                                         let icon = if item.extension.is_none() {
-                                                            RenameIcon::Folder
+                                                            RowIcon::Folder
                                                         } else {
-                                                            RenameIcon::Tag(item.group_tag)
+                                                            RowIcon::Tag(item.group_tag)
                                                         };
                                                         let original = item
                                                             .path
@@ -1051,7 +1051,7 @@ mod tests {
             let _ = crate::app::run_ui_test(&ctx, input, |ui| {
                 clicked = draw_link_row(
                     ui,
-                    RenameIcon::Tag(None),
+                    RowIcon::Tag(None),
                     None,
                     "objects\\weapons\\rifle.weapon",
                     "Explore",

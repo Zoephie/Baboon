@@ -4,7 +4,7 @@
 
 use super::*;
 use super::single_rename::{SingleRename, draw_single_rename};
-use crate::app::ui_kit::review_rows::{RenameIcon, referrer_rows};
+use crate::app::ui_kit::review_rows::{RowIcon, referrer_rows};
 
 /// Rename Folder for a loose folder: the new name, and what it will change
 /// counted before anything is touched.
@@ -55,7 +55,7 @@ impl Dialog for LooseFolderRenameState {
                     current: &state.old_name,
                     location: tag_path::join(&state.parent_display, &state.old_name),
                     extension: None,
-                    icon: RenameIcon::Folder,
+                    icon: RowIcon::Folder,
                     game,
                     noun: "Folder names",
                     error: state.error.as_deref(),

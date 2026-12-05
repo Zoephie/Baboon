@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::app::ui_kit::review_rows::{
-    ITEM_ROW_HEIGHT, RenameIcon, ScriptRows, draw_item_row, draw_references_box, missing_references_title,
+    ITEM_ROW_HEIGHT, RowIcon, ScriptRows, draw_item_row, draw_references_box, missing_references_title,
     references_box_height, referrer_rows,
 };
 
@@ -47,7 +47,7 @@ impl Dialog for DeleteConfirm {
                 crate::app::search::draw_icon_window_header_without_close(ui, title, ButtonIcon::Garbage);
                 ui.add_space(12.0);
                 crate::app::ui_kit::review_rows::padded_body(ui, |ui| {
-                    draw_item_row(ui, RenameIcon::Tag(group), game, &confirm.display_path, ITEM_ROW_HEIGHT);
+                    draw_item_row(ui, RowIcon::Tag(group), game, &confirm.display_path, ITEM_ROW_HEIGHT);
                     ui.add_space(10.0);
                     match &container_target {
                         Some(target_label) => {

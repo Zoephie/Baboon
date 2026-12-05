@@ -72,7 +72,7 @@ pub(in crate::app) enum ItemsAction {
 /// What a bulk delete or move review shows before its check finishes.
 pub(in crate::app) struct ItemsPreview {
     pub action: ItemsAction,
-    pub selected: Vec<(String, crate::app::ui_kit::review_rows::RenameIcon)>,
+    pub selected: Vec<(String, crate::app::ui_kit::review_rows::RowIcon)>,
     pub game: Option<GameId>,
     /// Selected items left out because a selected folder holds them.
     pub covered: Option<String>,
@@ -106,7 +106,7 @@ pub(in crate::app) enum ReviewKind {
     /// A bulk delete: the selected items as icon rows, how much they hold,
     /// and every tag outside the selection that will lose a reference.
     Delete {
-        selected: Vec<(String, crate::app::ui_kit::review_rows::RenameIcon)>,
+        selected: Vec<(String, crate::app::ui_kit::review_rows::RowIcon)>,
         referrers: Vec<(String, u32)>,
         /// The scripts that will have missing paths.
         scripts: crate::app::ui_kit::review_rows::ScriptRows,
@@ -119,7 +119,7 @@ pub(in crate::app) enum ReviewKind {
     /// whose references the move fixes, and how many items clash with what
     /// is already there.
     Move {
-        selected: Vec<(String, crate::app::ui_kit::review_rows::RenameIcon)>,
+        selected: Vec<(String, crate::app::ui_kit::review_rows::RowIcon)>,
         referrers: Vec<(String, u32)>,
         /// The scripts whose paths the move fixes.
         scripts: crate::app::ui_kit::review_rows::ScriptRows,
@@ -236,7 +236,7 @@ fn delete_contents(tags: usize, files: usize, folders: usize) -> String {
 /// What a bulk delete or move review shows.
 struct ItemsReview<'a> {
     action: &'a ItemsAction,
-    selected: &'a [(String, crate::app::ui_kit::review_rows::RenameIcon)],
+    selected: &'a [(String, crate::app::ui_kit::review_rows::RowIcon)],
     /// `None` until the check is in.
     check: Option<&'a ItemsCheck<'a>>,
     game: Option<GameId>,
@@ -431,8 +431,8 @@ fn draw_items_review(ui: &mut Ui, ctx: &egui::Context, review: ItemsReview<'_>) 
 /// The one item a Move review moves, when it moves just one.
 fn single_item_review<'a>(
     action: &ItemsAction,
-    selected: &'a [(String, crate::app::ui_kit::review_rows::RenameIcon)],
-) -> Option<&'a (String, crate::app::ui_kit::review_rows::RenameIcon)> {
+    selected: &'a [(String, crate::app::ui_kit::review_rows::RowIcon)],
+) -> Option<&'a (String, crate::app::ui_kit::review_rows::RowIcon)> {
     match (action, selected) {
         (ItemsAction::Move { .. }, [item]) => Some(item),
         _ => None,
@@ -444,7 +444,7 @@ fn single_item_review<'a>(
 fn items_review_width(
     ctx: &egui::Context,
     action: &ItemsAction,
-    selected: &[(String, crate::app::ui_kit::review_rows::RenameIcon)],
+    selected: &[(String, crate::app::ui_kit::review_rows::RowIcon)],
 ) -> f32 {
     window_width(
         ctx,

@@ -5,7 +5,7 @@
 use super::*;
 use crate::app::browser::bulk_rename::template;
 use crate::app::ui_kit::review_rows::{
-    RenameIcon, ScriptRows, draw_references_box, padded_body, references_box_height,
+    RowIcon, ScriptRows, draw_references_box, padded_body, references_box_height,
     references_to_fix_title, rename_table_header, rename_table_row,
 };
 
@@ -27,7 +27,7 @@ pub(in crate::app) struct SingleRename<'a> {
     pub location: String,
     /// The tag's extension, shown after the name in the table; none for a folder.
     pub extension: Option<&'a str>,
-    pub icon: RenameIcon,
+    pub icon: RowIcon,
     pub game: Option<GameId>,
     /// "Tag names" or "Folder names", for validation messages.
     pub noun: &'a str,

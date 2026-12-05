@@ -53,7 +53,7 @@ pub(in crate::app) fn missing_references_title(count: usize) -> String {
 /// One item as a row: its icon, then its path with the folder muted.
 pub(in crate::app) fn draw_item_row(
     ui: &mut Ui,
-    icon: RenameIcon,
+    icon: RowIcon,
     game: Option<GameId>,
     path: &str,
     height: f32,
@@ -67,7 +67,7 @@ pub(in crate::app) fn draw_item_row(
 /// `hint` follows the path in its tooltip. True when clicked.
 pub(in crate::app) fn draw_link_row(
     ui: &mut Ui,
-    icon: RenameIcon,
+    icon: RowIcon,
     game: Option<GameId>,
     path: &str,
     hint: &str,
@@ -100,7 +100,7 @@ fn paint_item_row(
     ui: &mut Ui,
     row: egui::Rect,
     response: Option<egui::Response>,
-    icon: RenameIcon,
+    icon: RowIcon,
     game: Option<GameId>,
     path: &str,
 ) {
@@ -109,10 +109,10 @@ fn paint_item_row(
         Vec2::splat(ROW_ICON_SIZE),
     );
     match icon {
-        RenameIcon::Folder => {
+        RowIcon::Folder => {
             paint_button_icon_at(ui, ButtonIcon::FolderClosed, icon_rect, text_dark())
         }
-        RenameIcon::Tag(group) => paint_tag_icon_at(ui, group, game, icon_rect),
+        RowIcon::Tag(group) => paint_tag_icon_at(ui, group, game, icon_rect),
     }
     let text = egui::Rect::from_min_max(egui::pos2(icon_rect.right() + 10.0, row.top()), row.max);
     if crate::app::compare::tag_compare::paint_path_label(ui, path, text)
@@ -153,7 +153,7 @@ pub(in crate::app) fn draw_references_box(
         |ui, row| match rows.get(row) {
             Some((path, group)) => draw_item_row(
                 ui,
-                RenameIcon::Tag(Some(*group)),
+                RowIcon::Tag(Some(*group)),
                 game,
                 path,
                 REFERENCE_ROW_HEIGHT,
@@ -360,7 +360,7 @@ pub(in crate::app) fn draw_items_box(
     ui: &mut Ui,
     id: &str,
     title: &str,
-    rows: &[(String, RenameIcon)],
+    rows: &[(String, RowIcon)],
     notes: &[String],
     game: Option<GameId>,
     height: f32,
@@ -406,7 +406,7 @@ pub(in crate::app) fn draw_links_box(
             let (path, group) = &rows[row];
             if draw_link_row(
                 ui,
-                RenameIcon::Tag(Some(*group)),
+                RowIcon::Tag(Some(*group)),
                 game,
                 path,
                 hint,
@@ -488,10 +488,10 @@ pub(in crate::app) fn padded_body<R>(ui: &mut Ui, contents: impl FnOnce(&mut Ui)
         .inner
 }
 
-/// What a rename row's icon shows: the browser's closed folder, or a tag
+/// What a review row's icon shows: the browser's closed folder, or a tag
 /// group's own icon.
 #[derive(Clone, Copy)]
-pub(in crate::app) enum RenameIcon {
+pub(in crate::app) enum RowIcon {
     Folder,
     Tag(Option<u32>),
 }
@@ -527,7 +527,7 @@ pub(in crate::app) fn rename_table_row(
     ui: &mut Ui,
     width: f32,
     column: f32,
-    icon: RenameIcon,
+    icon: RowIcon,
     game: Option<GameId>,
     original: &str,
     original_hover: &str,
@@ -540,10 +540,10 @@ pub(in crate::app) fn rename_table_row(
         Vec2::splat(ROW_ICON_SIZE),
     );
     match icon {
-        RenameIcon::Folder => {
+        RowIcon::Folder => {
             paint_button_icon_at(ui, ButtonIcon::FolderClosed, icon_rect, text_dark())
         }
-        RenameIcon::Tag(group) => paint_tag_icon_at(ui, group, game, icon_rect),
+        RowIcon::Tag(group) => paint_tag_icon_at(ui, group, game, icon_rect),
     }
     let cells = [
         (
