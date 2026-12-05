@@ -366,6 +366,12 @@ pub(in crate::app) mod thumbnail_library;
 pub(in crate::app) use thumbnail_library::*;
 pub(in crate::app) mod state;
 pub(in crate::app) use state::*;
+// Their homes are references and search now; editor, shell and the app tests
+// still import them from here.
+pub(in crate::app) use crate::app::references::{FieldNav, RefOccurrence};
+#[cfg(test)]
+pub(in crate::app) use crate::app::references::ContentExplorer;
+pub(in crate::app) use crate::app::search::TagQueryResults;
 pub(in crate::app) mod keyword_manager;
 pub(in crate::app) use keyword_manager::KeywordManager;
 pub(in crate::app) mod keyword_bar;

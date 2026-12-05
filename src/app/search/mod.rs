@@ -10,7 +10,7 @@ use crate::app::editor::{
     is_inherited_parent_name, is_previewable_geometry_group_for_game, jump_target_id,
     lost_focus_once, supports_field_search,
 };
-use crate::app::browser::{PendingRefJump, RefOccurrence, TagQueryResults};
+use crate::app::references::{PendingRefJump, RefOccurrence};
 
 pub(in crate::app) mod find;
 pub(in crate::app) use find::*;
@@ -28,7 +28,7 @@ pub(in crate::app) use field_index::*;
 pub(in crate::app) mod field_search;
 pub(in crate::app) use field_search::*;
 pub(in crate::app) mod result_windows;
-pub(in crate::app) use result_windows::{FieldValueSearchWindow, QueryResultAction, QueryResultsWindow, next_query_request};
+pub(in crate::app) use result_windows::{FieldValueSearchWindow, TagQueryResults, QueryResultAction, QueryResultsWindow, next_query_request};
 pub(in crate::app) mod listings;
 
 

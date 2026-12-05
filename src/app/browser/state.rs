@@ -376,64 +376,6 @@ pub(in crate::app) struct RenameTagState {
     pub(in crate::app) scripts: Option<crate::app::tag_ops::script_fixes::ScriptCheck>,
 }
 
-/// Results of a tag query (find-references / unreferenced), shown in a floating
-/// results window. Each entry is clickable to open the tag.
-pub(in crate::app) struct TagQueryResults {
-    /// The kit the query ran against. Its rows name tags in that kit, so
-    /// opening one has to go back to it rather than to whichever kit is
-    /// active by the time the row is clicked.
-    pub(in crate::app) kit: KitId,
-    pub(in crate::app) title: String,
-    pub(in crate::app) entries: Vec<TagEntry>,
-    /// Optional per-entry annotation (parallel to `entries`), e.g. the map id.
-    /// Empty when there are no annotations.
-    pub(in crate::app) annotations: Vec<String>,
-    /// Optional explanatory note (e.g. when the reference index is unavailable).
-    pub(in crate::app) note: Option<String>,
-    /// For a "References to X" query: the referenced tag's `(group_tag, rel_path)`
-    /// so a clicked row can jump to the exact referencing field. `None` for other
-    /// query kinds (unreferenced, map-id, …), which only open the tag.
-    pub(in crate::app) ref_target: Option<(u32, String)>,
-}
-
-/// One place a referrer tag points at the "References to X" target, shown in the
-/// popup's per-referrer expander. `field_path` is the exact indexed path handed
-/// to `navigate_to_field`; `label` is its human breadcrumb.
-pub(in crate::app) struct RefOccurrence {
-    pub(in crate::app) label: String,
-    pub(in crate::app) field_path: String,
-}
-
-/// A reference-jump awaiting its referrer tag to finish loading. Once that tag
-/// is the focused tab and parsed, the application walks it for the exact field
-/// referencing `(group_tag, rel_path)` and hands off to a [`FieldNav`].
-#[derive(Clone)]
-pub(in crate::app) struct PendingRefJump {
-    /// The kit the referring tag belongs to.
-    pub(in crate::app) kit: KitId,
-    pub(in crate::app) tag_key: String,
-    pub(in crate::app) group_tag: u32,
-    pub(in crate::app) rel_path: String,
-}
-
-/// Active "jump to a referencing field" navigation: force the target field's
-/// ancestor blocks open and glow the field until `glow_until` (egui time,
-/// seconds). The scroll target is set once via egui temp-data when the nav is
-/// created; element selection is applied by each pane as it draws the block.
-pub(in crate::app) struct FieldNav {
-    /// The kit holding the tag being navigated.
-    pub(in crate::app) kit: KitId,
-    pub(in crate::app) tag_key: String,
-    /// Exact indexed field path, e.g. `custom references[3]/sounds[1]/melee sound`.
-    pub(in crate::app) field_path: String,
-    /// The element to select in each ancestor block, keyed by the block's drawn
-    /// path. Applied by the renderer rather than written into egui memory up
-    /// front: selection is keyed by the pane's view scope, and a tag can be
-    /// open in any number of tiles whose scopes only the renderer knows.
-    pub(in crate::app) block_indices: Vec<(String, usize)>,
-    pub(in crate::app) glow_until: f64,
-}
-
 /// Drag-and-drop payload carried when dragging a tag from the browser onto a
 /// tag-reference cell. `input` is the ready-to-apply reference string
 /// (`"fourcc:back\\slash\\path"`); `group_tag` lets a drop target validate it.
@@ -541,38 +483,6 @@ pub(in crate::app) struct RevealRequest {
     pub(in crate::app) folder: bool,
     /// How the target is scrolled into view; see [`set_reveal_align`].
     pub(in crate::app) align: Option<egui::Align>,
-}
-
-/// Reference-graph navigator centered on one tag: who references it (parents)
-/// and what it references (children). Navigating to a parent/child re-centers
-/// and records back/forward history.
-pub(in crate::app) struct ContentExplorer {
-    /// The kit whose reference graph this is.
-    pub(in crate::app) kit: KitId,
-    pub(in crate::app) focus: TagEntry,
-    pub(in crate::app) parents: Vec<TagEntry>,
-    pub(in crate::app) children: Vec<TagEntry>,
-    /// Substring filter applied to both the parents and children lists.
-    pub(in crate::app) filter: String,
-    /// True when no reverse-dependency index was available to build the view.
-    pub(in crate::app) index_unavailable: bool,
-    pub(in crate::app) back: Vec<TagEntry>,
-    pub(in crate::app) forward: Vec<TagEntry>,
-    /// Changes whenever `parents` and `children` are rebuilt, so the rows
-    /// drawn from them are cached by what they hold, not by their lengths:
-    /// coming Back to a tag whose referrers changed but kept their count
-    /// drew the old rows, and a click opened the new list's tag.
-    pub(in crate::app) revision: u64,
-    /// The references of `focus` that name no tag in the source, as paths:
-    /// listed beside the References, where a user looks for broken links,
-    /// rather than dropped from it.
-    pub(in crate::app) missing_children: Vec<String>,
-}
-
-/// A revision no other Content Explorer list has had.
-pub(in crate::app) fn next_explorer_revision() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
