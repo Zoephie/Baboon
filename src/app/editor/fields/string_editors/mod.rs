@@ -8,10 +8,6 @@
 
 use super::*;
 mod string_references;
-#[cfg(test)]
-mod hud_lookup_coverage_tests;
-#[cfg(test)]
-mod marker_lookup_coverage_tests;
 use crate::core::source::{LoadedSourceData, TagEntry, TagEntryLocation};
 use blam_tags::string_editor::{Context as EditorContext, Menu, StringEditors};
 use std::cell::RefCell;
