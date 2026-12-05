@@ -12,6 +12,10 @@ pub(in crate::app::model_preview) const RULES: GameRules = GameRules {
         root_flare_on_node_zero: true,
         ..Gen3Rules::DEFAULT
     },
+    particles: ParticleRules {
+        system_streams: true,
+        ..ParticleRules::DEFAULT
+    },
     ..GameRules::DEFAULT
 };
 

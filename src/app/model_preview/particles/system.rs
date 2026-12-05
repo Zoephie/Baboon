@@ -4,7 +4,8 @@ use super::super::{RenderModelPreviewMarker, TagReader};
 use super::emitter::{Emitter, ParticleTrigger, read_emitter};
 use super::look::{ParticleLook, read_look};
 use super::rules::{ParticleRules, baked_lod, later_baked_lod, near_fade_range};
-use super::sim::location;
+use super::sim::{SystemSeeding, location, system_seed_from, system_stream};
+use crate::app::model_preview::common::random::Random;
 use super::{
     EffectTimes, Gen3StripAt, MarkerFrame, ObjectEffect, ViewFrame, attached, dot, elements,
     has_flag, has_flag_labelled, object_effects, part_runs_by, read_carried_strips,
@@ -43,6 +44,8 @@ pub(crate) struct ParticleSystem {
     pub(super) hidden: bool,
     pub(super) die_with_effect: bool,
     pub(super) lod: Option<[f32; 4]>,
+    /// How its random seeds are drawn.
+    pub(super) seeding: SystemSeeding,
 }
 
 /// What a tag's `particle system` holds, wherever it ends up.
@@ -228,6 +231,7 @@ impl ParticleSystem {
             hidden: parts.hidden,
             die_with_effect: parts.die_with_effect,
             lod: parts.lod,
+            seeding: SystemSeeding::Indexed,
         }
     }
 
@@ -238,6 +242,15 @@ impl ParticleSystem {
     pub(crate) fn scale_names(&self) -> [&str; 2] {
         [&self.scale_by, &self.secondary_by]
     }
+}
+
+/// A seed of the preview's own for an effect that fixes none: the game takes
+/// a fresh one each play; this one is the path's (FNV-1a, letter case
+/// folded), so a preview repeats.
+fn play_seed(path: &str) -> u32 {
+    path.bytes().fold(0x811C_9DC5_u32, |hash, byte| {
+        (hash ^ u32::from(byte.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
+    })
 }
 
 /// The systems of an object's attached effects, one at each marker of a location.
@@ -257,8 +270,21 @@ pub(in crate::app::model_preview) fn read_particles(
         let baked = reader.rules().particles.bakes_event_durations;
         let times = Arc::new(object_effect.times_of(effect.root(), baked));
         let world_oriented = ObjectEffect::world_oriented(effect.root());
+        // The effect's own stream (`effect_seed`): its `fixed random seed`
+        // where it sets one, else a value of this play's, here the path's.
+        let streams = reader.rules().particles.system_streams;
+        let mut effect_stream = Random(
+            effect
+                .root()
+                .read_int_any("fixed random seed")
+                .and_then(|seed| u32::try_from(seed).ok())
+                .filter(|seed| *seed != 0)
+                .unwrap_or_else(|| play_seed(&object_effect.path)),
+        );
         for (at, event) in elements(effect.root(), "events").into_iter().enumerate() {
             for system in elements(event, "particle systems") {
+                // Each system of the event draws its seed in block order.
+                let system_seed = system_seed_from(&mut effect_stream);
                 let location = usize::try_from(system.read_block_index("location")).ok();
                 let Some(location) = location.and_then(|location| locations.get(location)) else {
                     continue;
@@ -282,11 +308,22 @@ pub(in crate::app::model_preview) fn read_particles(
                     .enumerate()
                     .map(|(at, child)| (child.0, at + 1))
                     .collect();
-                for marker in &object_effect.locations(markers, &name, &frame) {
+                for (location, marker) in
+                    object_effect.locations(markers, &name, &frame).iter().enumerate()
+                {
                     let (place, node) = frame(marker);
                     let parts = parts.clone();
-                    let location_seed = (systems.len() as f32 * 0.618_034).fract();
+                    // Each marker is one of the system's locations.
+                    let (location_seed, seeding) = if streams {
+                        let location = location as u32;
+                        let (_, location_seed, _) = system_stream(system_seed, location);
+                        (location_seed, SystemSeeding::Stream { system_seed, location })
+                    } else {
+                        let location_seed = (systems.len() as f32 * 0.618_034).fract();
+                        (location_seed, SystemSeeding::Indexed)
+                    };
                     systems.push(ParticleSystem {
+                        seeding,
                         scale_by: object_effect.scale_by.clone(),
                         secondary_by: object_effect.secondary_by.clone(),
                         attached: attached.clone(),
@@ -303,13 +340,20 @@ pub(in crate::app::model_preview) fn read_particles(
                     });
                     for (_, parts, times, event) in &children {
                         let location_seed = (systems.len() as f32 * 0.618_034).fract();
-                        systems.push(ParticleSystem::placed(
-                            parts.clone(),
-                            (&place, node, marker),
-                            owner,
-                            (Arc::clone(times), *event),
-                            location_seed,
-                        ));
+                        systems.push(ParticleSystem {
+                            seeding: if streams {
+                                SystemSeeding::StreamPerRun
+                            } else {
+                                SystemSeeding::Indexed
+                            },
+                            ..ParticleSystem::placed(
+                                parts.clone(),
+                                (&place, node, marker),
+                                owner,
+                                (Arc::clone(times), *event),
+                                location_seed,
+                            )
+                        });
                     }
                 }
             }
@@ -365,6 +409,7 @@ impl ParticleSystem {
             hidden: false,
             die_with_effect: false,
             lod: None,
+            seeding: SystemSeeding::Indexed,
         }
     }
 }

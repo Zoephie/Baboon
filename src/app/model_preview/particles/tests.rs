@@ -1544,3 +1544,41 @@ fn a_child_run_is_drawn_by_its_own_effect_a_and_age() {
     let late = system.location_state(([0.0; 3], Some(carried)), None, [0.0; 3], 9.0, 1.0);
     assert_eq!(late.system_age, 1.0, "held at the end of its lifespan");
 }
+
+/// WP19-b-S5-01 (Halo 3, ODST, Reach): a system's four seeds are four
+/// consecutive draws of one stream seeded by its system seed, each location's
+/// seed the next draw as a byte over 255, and the system seed is drawn from
+/// the effect's stream in block order.
+#[test]
+fn a_systems_seeds_are_consecutive_draws_of_its_own_stream() {
+    let mut expected = Random(12_345);
+    let draws: Vec<f32> = (0..7).map(|_| expected.next()).collect();
+    let (seeds, location_seed, mut stream) = system_stream(12_345, 0);
+    assert_eq!(seeds, [draws[0], draws[1], draws[2], draws[3]]);
+    let byte = |draw: f32| f32::from((draw * 65_535.0) as i64 as u8) / 255.0;
+    assert_eq!(location_seed, byte(draws[4]));
+    assert_eq!(stream.next(), draws[5], "the particles draw on from there");
+    let (_, second, _) = system_stream(12_345, 1);
+    assert_eq!(second, byte(draws[5]), "the second location's is the draw after");
+    let mut effect = Random(7);
+    let mut check = Random(7);
+    let first = system_seed_from(&mut effect);
+    assert_eq!(first, (check.next() * 4_294_967_295.0) as u32);
+    assert_ne!(system_seed_from(&mut effect), first, "the next system draws on");
+    // The field hands a streamed system's emitters those four seeds.
+    let mut system = ParticleSystem::for_test(0, "", vec![Arc::new(test_emitter(EmissionShape::Sprayer))]);
+    system.seeding = SystemSeeding::Stream {
+        system_seed: 12_345,
+        location: 0,
+    };
+    let mut field = ParticleField::default();
+    let mut onsets = EffectOnsets::default();
+    field.advance(
+        &[Arc::new(system)],
+        |_| None,
+        &mut onsets,
+        SimFrame { bones: None, eye: [0.0; 3], time: 0.5 },
+        -1.0,
+    );
+    assert_eq!(field.running[0][0].system_seeds, seeds);
+}
