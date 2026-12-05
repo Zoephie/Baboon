@@ -7,10 +7,11 @@
 //! anything and need not be read. Halo 2's bitmaps alone were about a sixth
 //! of a full index build.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::core::game::GameId;
+use crate::core::game_cache::GameCache;
 use crate::core::group_definitions::GroupDefinitions;
 
 /// Whether a `group` (its name, as tag files are named: `bitmap`) tag in
@@ -21,15 +22,8 @@ pub(crate) fn cannot_reference(game: GameId, group: &str) -> bool {
 }
 
 fn reference_free_groups(game: GameId) -> Arc<HashSet<String>> {
-    static CACHE: OnceLock<Mutex<HashMap<GameId, Arc<HashSet<String>>>>> = OnceLock::new();
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache
-        .entry(game)
-        .or_insert_with(|| Arc::new(reference_free(&GroupDefinitions::for_game(game))))
-        .clone()
+    static CACHE: GameCache<Arc<HashSet<String>>> = GameCache::new();
+    CACHE.get(game, || Arc::new(reference_free(&GroupDefinitions::for_game(game))))
 }
 
 /// The groups with no `tag_reference` field in themselves or any parent. A

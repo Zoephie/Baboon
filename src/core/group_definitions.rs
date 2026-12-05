@@ -5,11 +5,12 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use serde::Deserialize;
 
 use crate::core::game::GameId;
+use crate::core::game_cache::GameCache;
 
 /// One group's definition.
 #[derive(Clone, Debug)]
@@ -43,19 +44,12 @@ struct Head {
 impl GroupDefinitions {
     /// `game`'s groups, from the bundled definitions, read once per run.
     pub fn for_game(game: GameId) -> Arc<Self> {
-        static CACHE: OnceLock<Mutex<HashMap<GameId, Arc<GroupDefinitions>>>> = OnceLock::new();
-        let mut cache = CACHE
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache
-            .entry(game)
-            .or_insert_with(|| {
-                Arc::new(Self::read(
-                    &crate::core::bundled::locate_definitions_root().join(game.as_str()),
-                ))
-            })
-            .clone()
+        static CACHE: GameCache<Arc<GroupDefinitions>> = GameCache::new();
+        CACHE.get(game, || {
+            Arc::new(Self::read(
+                &crate::core::game_cache::bundled_definitions_root().join(game.as_str()),
+            ))
+        })
     }
 
     /// The groups in a game's definitions folder. Files starting with `_`

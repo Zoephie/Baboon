@@ -3,9 +3,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use crate::core::game::GameId;
+use crate::core::game_cache::GameCache;
 use crate::core::group_definitions::GroupDefinitions;
 
 /// The tag groups a script value type accepts.
@@ -87,19 +88,12 @@ impl Signatures {
     /// The game's signatures from the bundled script docs, read once per run.
     /// Empty (everything [`Expected::Unknown`]) if the docs are missing.
     pub fn for_game(game: GameId) -> Arc<Signatures> {
-        static CACHE: OnceLock<Mutex<HashMap<GameId, Arc<Signatures>>>> = OnceLock::new();
-        let mut cache = CACHE
-            .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        cache
-            .entry(game)
-            .or_insert_with(|| {
-                let path = crate::core::bundled::locate_help_docs_root()
-                    .join(crate::core::bundled::SCRIPT_DOCS_FILE);
-                Arc::new(Self::load(&path, game.as_str()).unwrap_or_default())
-            })
-            .clone()
+        static CACHE: GameCache<Arc<Signatures>> = GameCache::new();
+        CACHE.get(game, || {
+            let path = crate::core::bundled::locate_help_docs_root()
+                .join(crate::core::bundled::SCRIPT_DOCS_FILE);
+            Arc::new(Self::load(&path, game.as_str()).unwrap_or_default())
+        })
     }
 
     fn load(path: &Path, game: &str) -> Option<Signatures> {
@@ -193,30 +187,23 @@ fn same_kind(a: &Expected, b: &Expected) -> bool {
 /// Every object group in `game`: `object`, and the groups whose parent chain
 /// reaches it.
 pub(super) fn object_groups(game: GameId) -> Arc<HashSet<String>> {
-    static CACHE: OnceLock<Mutex<HashMap<GameId, Arc<HashSet<String>>>>> = OnceLock::new();
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache
-        .entry(game)
-        .or_insert_with(|| {
-            let definitions = GroupDefinitions::for_game(game);
-            let mut objects: HashSet<String> = definitions
-                .groups()
-                .filter(|group| {
-                    definitions
-                        .ancestors(group)
-                        .0
-                        .iter()
-                        .any(|parent| parent.tag == "obje")
-                })
-                .map(|group| group.name.clone())
-                .collect();
-            objects.insert("object".to_owned());
-            Arc::new(objects)
-        })
-        .clone()
+    static CACHE: GameCache<Arc<HashSet<String>>> = GameCache::new();
+    CACHE.get(game, || {
+        let definitions = GroupDefinitions::for_game(game);
+        let mut objects: HashSet<String> = definitions
+            .groups()
+            .filter(|group| {
+                definitions
+                    .ancestors(group)
+                    .0
+                    .iter()
+                    .any(|parent| parent.tag == "obje")
+            })
+            .map(|group| group.name.clone())
+            .collect();
+        objects.insert("object".to_owned());
+        Arc::new(objects)
+    })
 }
 
 #[cfg(test)]
