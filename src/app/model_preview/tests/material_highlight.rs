@@ -76,7 +76,7 @@ fn the_highlight_lights_its_material_and_nothing_else() {
                     // backdrop (an additive light adds little), where Solid
                     // colours every pixel it covers.
                     if alone.is_some() {
-                        options.mode = Some("solid".to_owned());
+                        options.mode = Some(crate::app::ModelRenderMode::Solid);
                     }
                     options
                 };

@@ -82,7 +82,7 @@ fn shot_game() -> GameId {
 pub(in crate::app::model_preview) struct ShotOptions {
     pub(in crate::app::model_preview) game: GameId,
     /// An object tag's kind (`H2_SHOT_OBJECT`), for every shot without its own.
-    pub(in crate::app::model_preview) kind: Option<String>,
+    pub(in crate::app::model_preview) kind: Option<ObjectKind>,
     pub(in crate::app::model_preview) biped: bool,
     pub(in crate::app::model_preview) weapon: Option<String>,
     pub(in crate::app::model_preview) secondary_weapon: Option<String>,
@@ -100,8 +100,8 @@ pub(in crate::app::model_preview) struct ShotOptions {
     /// Materials whose shaders end in these are left out.
     pub(in crate::app::model_preview) hidden: Vec<String>,
     pub(in crate::app::model_preview) time: f32,
-    /// `solid`, `wire`, `solid_wire` or `textured_wire`.
-    pub(in crate::app::model_preview) mode: Option<String>,
+    /// `H2_SHOT_MODE`: `solid`, `wire`, `solid_wire` or `textured_wire`.
+    pub(in crate::app::model_preview) mode: Option<ModelRenderMode>,
     pub(in crate::app::model_preview) light_theme: bool,
     pub(in crate::app::model_preview) grid: bool,
     /// The markers drawn, those whose names hold this (`H2_SHOT_MARKERS`;
@@ -205,7 +205,7 @@ impl ShotOptions {
         };
         Self {
             game: shot_game(),
-            kind: var("H2_SHOT_OBJECT"),
+            kind: var("H2_SHOT_OBJECT").map(|kind| ObjectKind::named(&kind)),
             biped: set("H2_SHOT_BIPED"),
             weapon: var("H2_SHOT_WEAPON"),
             secondary_weapon: var("H2_SHOT_SECONDARY"),
@@ -221,7 +221,7 @@ impl ShotOptions {
             clip: var("H2_SHOT_CLIP"),
             hidden: list("H2_SHOT_HIDE"),
             time: var("H2_SHOT_TIME").map_or(0.0, |time| time.parse().unwrap()),
-            mode: var("H2_SHOT_MODE"),
+            mode: var("H2_SHOT_MODE").map(|mode| shot_mode(&mode)),
             light_theme: set("H2_SHOT_LIGHT"),
             grid: set("H2_SHOT_GRID"),
             markers: var("H2_SHOT_MARKERS"),
@@ -282,14 +282,34 @@ pub(super) const OBJECT_KINDS: [(&str, &str, &[u8; 4], bool); 14] = [
     ("detail_object_collection", "detail_object_collection", b"dobc", false),
 ];
 
-/// [`OBJECT_KINDS`]' extension and group for `kind`; a biped for a name it
-/// lacks.
-fn object_kind(kind: &str) -> (&'static str, &'static [u8; 4]) {
-    let (_, extension, group, _) = OBJECT_KINDS
-        .iter()
-        .find(|(name, ..)| *name == kind)
-        .unwrap_or(&OBJECT_KINDS[0]);
-    (extension, group)
+/// One of [`OBJECT_KINDS`]: an object tag's extension and group.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app::model_preview) struct ObjectKind {
+    extension: &'static str,
+    group: &'static [u8; 4],
+}
+
+impl ObjectKind {
+    /// The kind [`OBJECT_KINDS`] names `kind`; a dev tool's panic for a name
+    /// it lacks, rather than a shot of something else.
+    pub(in crate::app::model_preview) fn named(kind: &str) -> Self {
+        let Some((_, extension, group, _)) = OBJECT_KINDS.iter().find(|(name, ..)| *name == kind) else {
+            let names: Vec<_> = OBJECT_KINDS.iter().map(|(name, ..)| *name).collect();
+            panic!("no object kind {kind:?}; the kinds are {}", names.join(", "));
+        };
+        Self { extension, group }
+    }
+}
+
+/// `H2_SHOT_MODE`'s render mode, panicking for a name it lacks.
+fn shot_mode(mode: &str) -> ModelRenderMode {
+    match mode {
+        "solid" => ModelRenderMode::Solid,
+        "wire" => ModelRenderMode::Wireframe,
+        "solid_wire" => ModelRenderMode::SolidWireframe,
+        "textured_wire" => ModelRenderMode::TexturedWireframe,
+        other => panic!("no render mode {other:?}; the modes are solid, wire, solid_wire, textured_wire"),
+    }
 }
 
 /// What [`render`] gives back of a shot.
@@ -361,9 +381,9 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     let root = source.loose_root().unwrap();
     // A sky has a render_model and nothing above it.
     let file = root.join(format!("{}.model", shot.model.replace('\\', "/")));
-    let (extension, group) = if let Some(kind) = shot.kind.clone().or_else(|| options.kind.clone())
-    {
-        object_kind(&kind)
+    let kind = shot.kind.as_deref().map(ObjectKind::named).or(options.kind);
+    let (extension, group) = if let Some(ObjectKind { extension, group }) = kind {
+        (extension, group)
     } else if options.biped {
         ("biped", b"bipd")
     } else if options.game == GameId::HaloCe {
@@ -521,13 +541,7 @@ pub(in crate::app::model_preview) fn shot_frame(source: &TagSource, shot: &Shot,
     let (width, height) = (SHOT_SIZE[0] as i32, SHOT_SIZE[1] as i32);
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width as f32, height as f32));
     // The shot's options, as the panel would set them.
-    if let Some(mode) = match options.mode.as_deref() {
-        Some("solid") => Some(ModelRenderMode::Solid),
-        Some("wire") => Some(ModelRenderMode::Wireframe),
-        Some("solid_wire") => Some(ModelRenderMode::SolidWireframe),
-        Some("textured_wire") => Some(ModelRenderMode::TexturedWireframe),
-        _ => None,
-    } {
+    if let Some(mode) = options.mode {
         state.render_mode = mode;
     }
     state.show_grid = options.grid;
