@@ -248,7 +248,7 @@ pub(super) fn h2_template_base_parameter_row(
         }) {
             let mut row = h2_function_template_row(label, function, template_param, 12);
             row.default_cell = default_cell;
-            row.parameter_type = Some(parameter_type_label.to_owned());
+            row.parameter_type = Some(parameter_type_label.to_owned().into());
             return Some(row);
         }
     let parameter_value = instance.and_then(|instance| {
@@ -351,7 +351,7 @@ pub(super) fn h2_template_base_parameter_row(
             color,
             value: None,
         },
-        parameter_type: Some(parameter_type_label.to_owned()),
+        parameter_type: Some(parameter_type_label.to_owned().into()),
         is_overridden: instance.is_some(),
         function: None,
         edit,
@@ -565,7 +565,7 @@ pub(super) fn h2_function_template_row(
                     color: Some(color),
                     value: None,
                 },
-                parameter_type: Some("color".to_owned()),
+                parameter_type: Some("color".into()),
                 is_overridden: true,
                 function: None,
                 edit: (!block_path.is_empty()).then(|| ShaderRowEdit {
@@ -621,7 +621,7 @@ pub(super) fn h2_function_template_row(
                 value: None,
             }),
             value_cell: shader_value_cell(format!("value: {current}")),
-            parameter_type: Some("animated scalar".to_owned()),
+            parameter_type: Some("animated scalar".into()),
             is_overridden: true,
             function: None,
             edit: (!block_path.is_empty()).then(|| ShaderRowEdit {
@@ -654,7 +654,7 @@ pub(super) fn h2_function_template_row(
                 color: None,
                 value: None,
             },
-            parameter_type: Some("function".to_owned()),
+            parameter_type: Some("function".into()),
             is_overridden: true,
             function: None,
             edit: None,
@@ -698,7 +698,7 @@ pub(super) fn h2_missing_function_row(
                 )),
                 value: None,
             },
-            parameter_type: Some("function".to_owned()),
+            parameter_type: Some("function".into()),
             is_overridden: false,
             function: None,
             edit: Some(ShaderRowEdit {
@@ -725,7 +725,7 @@ pub(super) fn h2_missing_function_row(
             color: None,
             value: None,
         },
-        parameter_type: Some("function".to_owned()),
+        parameter_type: Some("function".into()),
         is_overridden: false,
         function: None,
         edit: Some(ShaderRowEdit {

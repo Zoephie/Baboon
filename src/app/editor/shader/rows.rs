@@ -765,7 +765,7 @@ pub(in crate::app) fn shader_bitmap_row(
             color: None,
             value: None,
         },
-        parameter_type: Some("bitmap".to_owned()),
+        parameter_type: Some("bitmap".into()),
         is_overridden: instance.is_some(),
         function: None,
         edit: shader_param_field_path(edit_prefix, param_index, "bitmap")
@@ -1049,7 +1049,7 @@ pub(in crate::app) fn shader_scalar_row(
             label: parameter.parameter_name.clone(),
             default_cell: Some(shader_default_number_cell(parameter.default_real_value)),
             value_cell: shader_value_cell(format!("value: {current}")),
-            parameter_type: Some("real".to_owned()),
+            parameter_type: Some("real".into()),
             is_overridden: true,
             function: None,
             edit: Some(ShaderRowEdit {
@@ -1088,7 +1088,7 @@ pub(in crate::app) fn shader_scalar_row(
         label: parameter.parameter_name.clone(),
         default_cell: Some(shader_default_number_cell(parameter.default_real_value)),
         value_cell: shader_value_cell(format!("value: {current}")),
-        parameter_type: Some("real".to_owned()),
+        parameter_type: Some("real".into()),
         is_overridden: false,
         function: None,
         edit,
@@ -1115,7 +1115,7 @@ pub(in crate::app) fn shader_int_row(
         parameter.parameter_name.clone(),
         parameter.default_int_bool_value.to_string(),
         value.to_string(),
-        Some("integer".to_owned()),
+        Some("integer".into()),
     );
     row.is_overridden = instance.is_some();
     // With no element yet, Override Default makes one, as the real and bool
@@ -1157,7 +1157,7 @@ pub(in crate::app) fn shader_bool_row(
         parameter.parameter_name.clone(),
         (parameter.default_int_bool_value != 0).to_string(),
         (raw != 0).to_string(),
-        Some("bool".to_owned()),
+        Some("bool".into()),
     );
     row.is_overridden = instance.is_some();
     row.edit = shader_param_field_path(edit_prefix, param_index, "int/bool")
@@ -1276,7 +1276,7 @@ pub(in crate::app) fn shader_color_row(
                         color: Some(color_val),
                         value: None,
                     },
-                    parameter_type: Some("color".to_owned()),
+                    parameter_type: Some("color".into()),
                     is_overridden: true,
                     function: None,
                     edit: if data_path.is_empty() {
@@ -1329,7 +1329,7 @@ pub(in crate::app) fn shader_color_row(
             color: Some(value_color),
             value: None,
         },
-        parameter_type: Some("color".to_owned()),
+        parameter_type: Some("color".into()),
         is_overridden: false,
         function: None,
         edit: Some(ShaderRowEdit {
@@ -1420,7 +1420,7 @@ pub(in crate::app) fn shader_alpha_row(
         label: format!("{}_alpha", parameter.parameter_name),
         default_cell: Some(shader_default_number_cell(default_alpha)),
         value_cell: shader_value_cell(format!("value: {}", format_shader_float(current_alpha))),
-        parameter_type: Some("alpha".to_owned()),
+        parameter_type: Some("alpha".into()),
         is_overridden: instance.is_some(),
         function: None,
         edit: Some(ShaderRowEdit {
@@ -1453,7 +1453,7 @@ pub(in crate::app) fn shader_option_value_row(
         label,
         default,
         value,
-        Some("option".to_owned()),
+        Some("option".into()),
     )
 }
 
@@ -1467,7 +1467,7 @@ pub(in crate::app) fn shader_int_value_row(
         label,
         default,
         value.clone(),
-        Some("integer".to_owned()),
+        Some("integer".into()),
     );
     if !path.is_empty() {
         row.edit = Some(ShaderRowEdit {
@@ -1629,7 +1629,7 @@ pub(in crate::app) fn shader_plain_value_row(
     label: String,
     default: String,
     value: String,
-    parameter_type: Option<String>,
+    parameter_type: Option<std::borrow::Cow<'static, str>>,
 ) -> ShaderGridRow {
     ShaderGridRow {
         label,
@@ -1673,7 +1673,7 @@ pub(in crate::app) fn shader_function_grid_row(
             color: None,
             value: None,
         },
-        parameter_type: Some("function".to_owned()),
+        parameter_type: Some("function".into()),
         is_overridden: true,
         function: Some(function),
         edit: None,
@@ -1717,7 +1717,7 @@ fn constant_function_scalar_row(
         label,
         default_cell: Some(shader_default_number_cell(default_value)),
         value_cell: shader_value_cell(format!("value: {current}")),
-        parameter_type: Some(parameter_type.to_owned()),
+        parameter_type: Some(parameter_type.into()),
         is_overridden: true,
         function: None,
         edit: if data_path.is_empty() {

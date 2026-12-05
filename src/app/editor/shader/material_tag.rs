@@ -126,7 +126,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
         } else {
             "did not load: its parameters can't be listed"
         };
-        top_rows.push(shader_plain_value_row("material shader".to_owned(), String::new(), why.to_owned(), Some("note".to_owned())));
+        top_rows.push(shader_plain_value_row("material shader".to_owned(), String::new(), why.to_owned(), Some("note".into())));
     }
 
     // Sections in the shader's order, named for their display groups.
@@ -159,7 +159,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
                     own.parsed.name.clone(),
                     String::new(),
                     describe_value(&own.parsed),
-                    Some(type_label(own.parsed.kind).to_owned()),
+                    Some(type_label(own.parsed.kind).to_owned().into()),
                 )
             })
             .collect();
@@ -178,7 +178,7 @@ pub(in crate::app) fn build_material_tag_editor_model(
                 own.parsed.name.clone(),
                 String::new(),
                 describe_value(&own.parsed),
-                Some(type_label(own.parsed.kind).to_owned()),
+                Some(type_label(own.parsed.kind).to_owned().into()),
             )];
             mark_unused_shader_rows(&mut rows);
             UnusedShaderParameter {
@@ -242,7 +242,7 @@ fn material_shader_row(shader_path: &str) -> ShaderGridRow {
         label: "material shader".to_owned(),
         default_cell: None,
         value_cell: shader_value_cell(shown.clone()),
-        parameter_type: Some("tag reference".to_owned()),
+        parameter_type: Some("tag reference".into()),
         is_overridden: true,
         function: None,
         edit: Some(ShaderRowEdit {
@@ -484,7 +484,7 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
         format!("{label} scale u{suffix}"),
         format_shader_float(parameter.parsed.real),
         format_shader_float(effective.real),
-        Some("real".to_owned()),
+        Some("real".into()),
     );
     scale_u.is_overridden = holds;
     scale_u.edit = editable.then(|| ShaderRowEdit {
@@ -503,7 +503,7 @@ fn transform_rows(label: &str, parameter: &Parameter, own: &Parameter) -> [Shade
         format!("{label} scale v, offset u, offset v{suffix}"),
         transform_vector_text(parameter.parsed.vector),
         transform_vector_text(effective.vector),
-        Some("vector".to_owned()),
+        Some("vector".into()),
     );
     rest.is_overridden = holds;
     // A text box: the field parser reads the three components.
@@ -543,7 +543,7 @@ fn value_row(
                 label.to_owned(),
                 format!("value: {}", format_shader_float(default.real)),
                 format!("value: {}", format_shader_float(current)),
-                Some("real".to_owned()),
+                Some("real".into()),
             );
             row.default_cell = Some(shader_default_number_cell(default.real));
             row.is_overridden = own.is_some();
@@ -582,7 +582,7 @@ fn value_row(
                 label.to_owned(),
                 default.int_bool.to_string(),
                 current.to_string(),
-                Some("int".to_owned()),
+                Some("int".into()),
             );
             row.is_overridden = own.is_some();
             row.edit = Some(match own {
@@ -611,7 +611,7 @@ fn value_row(
                 label.to_owned(),
                 (default.int_bool != 0).to_string(),
                 (current != 0).to_string(),
-                Some("bool".to_owned()),
+                Some("bool".into()),
             );
             row.is_overridden = own.is_some();
             row.edit = Some(ShaderRowEdit {
@@ -635,7 +635,7 @@ fn value_row(
                 label.to_owned(),
                 shown(default),
                 current,
-                Some("bitmap".to_owned()),
+                Some("bitmap".into()),
             );
             row.is_overridden = own.is_some();
             row.edit = Some(ShaderRowEdit {
@@ -686,7 +686,7 @@ fn value_row(
                     color: Some(swatch(current)),
                     value: None,
                 },
-                parameter_type: Some("color".to_owned()),
+                parameter_type: Some("color".into()),
                 is_overridden: own.is_some(),
                 function: None,
                 edit: Some(match own {
@@ -749,7 +749,7 @@ fn function_value_row(
                 color: Some(swatch(rgba)),
                 value: None,
             },
-            parameter_type: Some("color".to_owned()),
+            parameter_type: Some("color".into()),
             is_overridden: true,
             function: None,
             edit: Some(ShaderRowEdit {
@@ -774,7 +774,7 @@ fn function_value_row(
             label.to_owned(),
             format!("value: {}", format_shader_float(default.real)),
             format!("value: {current}"),
-            Some("animated scalar".to_owned()),
+            Some("animated scalar".into()),
         );
         row.default_cell = Some(shader_default_number_cell(default.real));
         row.is_overridden = true;
@@ -863,7 +863,7 @@ fn property_rows(root: &TagStruct<'_>, docs: Option<&crate::app::help::DefDocs>)
                     clean_field_name(name),
                     String::new(),
                     raw.to_string(),
-                    Some("flags".to_owned()),
+                    Some("flags".into()),
                 );
                 row.is_overridden = true;
                 row.edit = Some(ShaderRowEdit { path, current: raw.to_string(), kind: ShaderRowEditKind::Flags(labels) });
@@ -876,7 +876,7 @@ fn property_rows(root: &TagStruct<'_>, docs: Option<&crate::app::help::DefDocs>)
                         clean_field_name(name),
                         String::new(),
                         current.clone(),
-                        Some("real".to_owned()),
+                        Some("real".into()),
                     );
                     row.is_overridden = true;
                     row.edit = Some(ShaderRowEdit { path, current, kind: ShaderRowEditKind::Scalar });
@@ -888,7 +888,7 @@ fn property_rows(root: &TagStruct<'_>, docs: Option<&crate::app::help::DefDocs>)
                         clean_field_name(name),
                         String::new(),
                         none_if_empty(&current),
-                        Some("string id".to_owned()),
+                        Some("string id".into()),
                     );
                     row.is_overridden = true;
                     row.edit = Some(ShaderRowEdit { path, current, kind: ShaderRowEditKind::StringId });

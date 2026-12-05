@@ -46,7 +46,7 @@ pub(in crate::app) struct ShaderGridRow {
     label: String,
     default_cell: Option<ShaderGridCell>,
     value_cell: ShaderGridCell,
-    parameter_type: Option<String>,
+    parameter_type: Option<std::borrow::Cow<'static, str>>,
     /// True when this row is backed by an explicit shader parameter/template
     /// instance. False means the visible value is inherited from the
     /// render-method option or H2 shader-template default.
@@ -677,7 +677,7 @@ pub(in crate::app) fn build_shader_editor_model(
             label: "is template".to_owned(),
             default_cell: None,
             value_cell: shader_value_cell(render_method.is_template.to_string()),
-            parameter_type: Some("long integer".to_owned()),
+            parameter_type: Some("long integer".into()),
             is_overridden: true,
             function: None,
             edit: Some(ShaderRowEdit {
@@ -709,7 +709,7 @@ pub(in crate::app) fn build_shader_editor_model(
                 label: "reference".to_owned(),
                 default_cell: None,
                 value_cell: shader_value_cell(current.clone()),
-                parameter_type: Some("tag reference".to_owned()),
+                parameter_type: Some("tag reference".into()),
                 is_overridden: true,
                 function: None,
                 edit: Some(ShaderRowEdit {
