@@ -190,6 +190,22 @@ pub(in crate::app::model_preview) fn object_block<'a>(
     }
 }
 
+/// A real field's value, or `default` where there is none.
+pub(in crate::app::model_preview) fn real_or(root: TagStruct<'_>, name: &str, default: f32) -> f32 {
+    root.read_real(name).unwrap_or(default)
+}
+
+/// A tag reference field's path, `None` where it is empty.
+pub(in crate::app::model_preview) fn ref_path(root: TagStruct<'_>, name: &str) -> Option<String> {
+    root.read_tag_ref_path(name).filter(|path| !path.is_empty())
+}
+
+/// A scale field that stores 0 for "unset": a 0 (or a value that is not
+/// finite) can only mean 1, as at runtime it would collapse every texel to one.
+pub(in crate::app::model_preview) fn scale_or_one(value: Option<f32>) -> f32 {
+    value.filter(|v| v.is_finite() && *v != 0.0).unwrap_or(1.0)
+}
+
 /// A `real_argb_color` field as red, green, blue and alpha; the tag stores
 /// alpha first.
 pub(in crate::app::model_preview) fn argb(root: TagStruct<'_>, name: &str) -> [f32; 4] {

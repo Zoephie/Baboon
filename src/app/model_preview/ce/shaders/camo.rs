@@ -8,6 +8,7 @@ use super::{
     DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9DrawPass, Dx9VertexStage, Image, PASS_GLSL_VERSION,
     SamplerKind, TagReader, has_flag, translate_fx,
 };
+use crate::app::model_preview::common::fields;
 use std::sync::Arc;
 
 /// What `globals` gives every object's active camouflage.
@@ -58,9 +59,7 @@ pub(in crate::app::model_preview) fn read_ce_camo_settings(
         refraction: data.read_real("refraction amount").unwrap_or(0.0),
         falloff: data.read_real("distance falloff").unwrap_or(0.0),
         tint: [tint.red, tint.green, tint.blue],
-        distortion: data
-            .read_tag_ref_path("active camouflage distortion")
-            .filter(|path| !path.is_empty()),
+        distortion: fields::ref_path(data, "active camouflage distortion"),
     })
 }
 

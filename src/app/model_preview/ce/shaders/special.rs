@@ -12,6 +12,7 @@ use super::{
     DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9Compare, Dx9Depth, Dx9DrawPass, Dx9VertexStage, Image,
     PASS_GLSL_VERSION, SamplerKind, translate_fx,
 };
+use crate::app::model_preview::common::fields;
 use blam_tags::TagStruct;
 use std::sync::Arc;
 
@@ -23,9 +24,9 @@ pub(super) fn meter_pass(
     flags: &ShaderFlags<'_>,
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
 ) -> Result<Dx9DrawPass, String> {
-    let rgb = |name: &str| crate::app::model_preview::common::fields::rgb(root, name);
+    let rgb = |name: &str| fields::rgb(root, name);
     let has = |flag: &str| flags.has(flag);
-    let real = |name: &str| root.read_real(name).unwrap_or(0.0);
+    let real = |name: &str| fields::real_or(root, name, 0.0);
     let meter = CeMeter {
         sources: [
             function_source(root, "meter brightness source"),
@@ -42,10 +43,7 @@ pub(super) fn meter_pass(
             .then(|| [real("meter transparency"), real("background transparency")]),
         negative: has("flash color is negative"),
     };
-    let image = root
-        .read_tag_ref_path("map")
-        .filter(|path| !path.is_empty())
-        .and_then(|path| bitmap(&path, SamplerKind::Texture2D));
+    let image = fields::ref_path(root, "map").and_then(|path| bitmap(&path, SamplerKind::Texture2D));
     let read = |name: &str| read_shader_source(directory, name);
     let shader = translate_fx(METER_FILE, PASS_GLSL_VERSION, &[], read)?;
     let mut pass = SimplePass {
@@ -81,7 +79,7 @@ pub(super) fn water_passes(
 ) -> Result<Vec<Dx9DrawPass>, String> {
     let read = |name: &str| read_shader_source(directory, name);
     let has = |flag: &str| flags.has(flag);
-    let path = |name: &str| root.read_tag_ref_path(name).filter(|path| !path.is_empty());
+    let path = |name: &str| fields::ref_path(root, name);
     let base = path("base map")
         .and_then(|path| bitmap(&path, SamplerKind::Texture2D))
         .or_else(|| Some(flat(WHITE)));
@@ -163,7 +161,7 @@ pub(super) fn plasma_pass(
     root: TagStruct<'_>,
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
 ) -> Result<Dx9DrawPass, String> {
-    let real = |name: &str| root.read_real(name).unwrap_or(0.0);
+    let real = |name: &str| fields::real_or(root, name, 0.0);
     let tinted = |brightness: &str, tint: &str| {
         let color = root.read_rgb(tint);
         [color.red, color.green, color.blue, real(brightness)]
@@ -188,10 +186,7 @@ pub(super) fn plasma_pass(
         secondary: noise("secondary"),
     };
     let mut volume = |slot, name: &str| {
-        let image = root
-            .read_tag_ref_path(name)
-            .filter(|path| !path.is_empty())
-            .and_then(|path| bitmap(&path, SamplerKind::Volume));
+        let image = fields::ref_path(root, name).and_then(|path| bitmap(&path, SamplerKind::Volume));
         texture(slot, SamplerKind::Volume, image)
     };
     let textures = vec![

@@ -12,6 +12,7 @@ use super::{
     Dx9DrawPass, Dx9VertexStage, Image, PASS_GLSL_VERSION, PassAnimation, SamplerKind, TagReader,
     TranslatedFxShader, translate_fx,
 };
+use crate::app::model_preview::common::fields;
 use blam_tags::TagStruct;
 use std::sync::Arc;
 
@@ -219,14 +220,9 @@ pub(in crate::app::model_preview) fn ce_model_passes(
     }
     let common = common.get_or_insert_with(|| read_common(reader)).clone()?;
     let has = |flag: &str| flags.has(flag);
-    let factor = |value: Option<f32>| value.filter(|v| v.is_finite() && *v != 0.0).unwrap_or(1.0);
-    let mut map = |name: &str, kind| {
-        root.read_tag_ref_path(name)
-            .filter(|path| !path.is_empty())
-            .and_then(|path| bitmap(&path, kind))
-    };
-    let real = |name: &str| root.read_real(name).unwrap_or(0.0);
-    let rgb = |name: &str| crate::app::model_preview::common::fields::rgb(root, name);
+    let mut map = |name: &str, kind| fields::ref_path(root, name).and_then(|path| bitmap(&path, kind));
+    let real = |name: &str| fields::real_or(root, name, 0.0);
+    let rgb = |name: &str| fields::rgb(root, name);
     let pass = if &group == b"soso" {
         let detail_mask = option_index(
             root,
@@ -234,11 +230,8 @@ pub(in crate::app::model_preview) fn ce_model_passes(
             &super::resolve::CE_DETAIL_MASKS,
         );
         let decal = has("alpha-blended decal");
-        let scale = factor(root.read_real("detail map scale"));
-        let base_scale = [
-            factor(root.read_real("map u-scale")),
-            factor(root.read_real("map v-scale")),
-        ];
+        let scales = super::resolve::SosoScales::of(root);
+        let base_scale = scales.map;
         let xbox_order = if has("multipurpose map uses OG Xbox channel order") {
             1.0
         } else {
@@ -257,7 +250,7 @@ pub(in crate::app::model_preview) fn ce_model_passes(
             multipurpose: map("multipurpose map", SamplerKind::Texture2D),
             reflection: map("reflection cube map", SamplerKind::Cube),
             base_scale,
-            detail_scale: [scale, scale * factor(root.read_real("detail map v-scale"))],
+            detail_scale: [scales.detail, scales.detail * scales.detail_v],
             self_illumination: [0.0, 0.0, 0.0, xbox_order],
             change_color: color_channel(root, "change color source"),
             animation: Some(read_model_animation(root, base_scale, detail_mask)),
@@ -278,7 +271,7 @@ pub(in crate::app::model_preview) fn ce_model_passes(
         }
     } else {
         let alpha_tested = has("alpha-tested");
-        let scale = factor(root.read_real("primary detail map scale"));
+        let scale = fields::scale_or_one(root.read_real("primary detail map scale"));
         ModelPass {
             environment: true,
             detail_mask: 0,
