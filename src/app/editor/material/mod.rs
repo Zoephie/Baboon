@@ -173,6 +173,13 @@ pub(in crate::app) fn byte_to_float(value: u8) -> f32 {
     value as f32 / 255.0
 }
 
+/// A packed `0xAARRGGBB` colour (`argb_color`, or `rgb_color` with its top
+/// byte unused) as unit floats, in `[red, green, blue, alpha]` order.
+pub(in crate::app) fn argb_unit_channels(raw: u32) -> [f32; 4] {
+    let [alpha, red, green, blue] = raw.to_be_bytes();
+    [red, green, blue, alpha].map(byte_to_float)
+}
+
 pub(in crate::app) fn format_pc_float(value: f32) -> String {
     format_float_trimmed(value.clamp(0.0, 1.0))
 }
