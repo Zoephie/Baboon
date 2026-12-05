@@ -11,6 +11,9 @@ use std::collections::HashMap;
 use super::super::super::common::image::Image;
 use super::super::super::gen3::shaders::{Gen3Pass, Gen3Value, Gen3Values};
 use super::super::super::gl::buffer::slice_bytes;
+use super::super::super::gl::texture::{
+    SamplerFallbacks, bind_sampler, gl_format, signed_bytes, upload_solid, upload_solid_volume,
+};
 use super::super::super::gl::program::Linked;
 use super::super::super::h4::materials::H4EffectMaterial;
 use super::super::super::{ModelGpuFrame, TextureImage};
@@ -57,6 +60,10 @@ pub(in crate::app::model_preview) struct H4EffectGl {
     /// `mesh_vertices`: a particle model's strip, 20 bytes a vertex.
     mesh: Option<(glow::NativeBuffer, glow::NativeTexture)>,
     vertex_array: Option<glow::NativeVertexArray>,
+    /// The cube, volume and array a sampler of that kind reads where its
+    /// map did not upload, made the first time a draw binds textures (the
+    /// 2D one is the renderer's placeholder).
+    fallbacks: Option<SamplerFallbacks>,
 }
 
 impl H4EffectGl {
@@ -69,6 +76,33 @@ impl H4EffectGl {
             for texture in textures.flatten() {
                 gl.delete_texture(texture);
             }
+            if let Some(made) = self.fallbacks.take() {
+                for texture in [made.cube, made.volume, made.array].into_iter().flatten() {
+                    gl.delete_texture(texture);
+                }
+            }
+        }
+    }
+
+    /// The fallbacks for every sampler kind: `placeholder` for a 2D map, a
+    /// black cube and volume as the object binder's, and a white
+    /// one-layer array that reads as the 2D placeholder does.
+    unsafe fn fallbacks(
+        &mut self,
+        gl: &glow::Context,
+        placeholder: Option<glow::NativeTexture>,
+    ) -> SamplerFallbacks {
+        let made = *self.fallbacks.get_or_insert_with(|| unsafe {
+            SamplerFallbacks {
+                flat: None,
+                cube: upload_solid(gl, glow::TEXTURE_CUBE_MAP, [0, 0, 0, 255]),
+                volume: upload_solid_volume(gl, glow::TEXTURE_3D, [0, 0, 0, 255]),
+                array: upload_solid_volume(gl, glow::TEXTURE_2D_ARRAY, [255; 4]),
+            }
+        });
+        SamplerFallbacks {
+            flat: placeholder,
+            ..made
         }
     }
 
@@ -234,6 +268,7 @@ impl H4EffectGl {
                 Some(mesh) => Some(Self::upload_words(gl, &mut self.mesh, slice_bytes(mesh))?),
                 None => None,
             };
+            let fallbacks = self.fallbacks(gl, placeholder);
             let pass = &*material.pass;
             for (unit, (name, kind)) in pass.textures.iter().enumerate() {
                 gl.active_texture(glow::TEXTURE0 + unit as u32);
@@ -247,12 +282,7 @@ impl H4EffectGl {
                     }
                     _ => {
                         let texture = self.texture(gl, material, name, kind);
-                        match kind {
-                            TextureKind::FlatArray => {
-                                gl.bind_texture(glow::TEXTURE_2D_ARRAY, texture)
-                            }
-                            _ => gl.bind_texture(glow::TEXTURE_2D, texture.or(placeholder)),
-                        }
+                        bind_sampler(gl, kind, texture, fallbacks);
                     }
                 }
                 let location = self.location(gl, pass, name);
@@ -384,7 +414,12 @@ fn shared_value(
     }
 }
 
-/// Every image as a layer of one texture array, all of the first's size.
+/// Every image as a layer of one texture array, all of the first's size,
+/// in the format [`upload_image_linear`] gives one image. None when any
+/// layer is not a whole flat image of that size: skipping one would shift
+/// every later layer down an index.
+///
+/// [`upload_image_linear`]: crate::app::model_preview::gl::texture::upload_image_linear
 unsafe fn upload_array(
     gl: &glow::Context,
     layers: &[&Image],
@@ -393,11 +428,11 @@ unsafe fn upload_array(
 ) -> Option<glow::NativeTexture> {
     let flats: Vec<&TextureImage> = layers
         .iter()
-        .filter_map(|image| match image {
+        .map(|image| match image {
             Image::Flat(image) => Some(image),
             _ => None,
         })
-        .collect();
+        .collect::<Option<_>>()?;
     let first = flats.first()?;
     let (width, height) = (first.width, first.height);
     if width == 0
@@ -410,13 +445,10 @@ unsafe fn upload_array(
     {
         return None;
     }
-    let format = match texels {
-        crate::app::model_preview::common::image::ImageTexels::Srgb => glow::SRGB8_ALPHA8,
-        _ => glow::RGBA8,
-    };
+    let (format, kind) = gl_format(texels);
     let mut rgba = Vec::with_capacity(flats.len() * (width * height * 4));
     for image in &flats {
-        rgba.extend_from_slice(&image.rgba);
+        rgba.extend_from_slice(&signed_bytes(&image.rgba, texels));
     }
     unsafe {
         let texture = gl.create_texture().ok()?;
@@ -430,7 +462,7 @@ unsafe fn upload_array(
             flats.len() as i32,
             0,
             glow::RGBA,
-            glow::UNSIGNED_BYTE,
+            kind,
             glow::PixelUnpackData::Slice(Some(&rgba)),
         );
         gl.generate_mipmap(glow::TEXTURE_2D_ARRAY);

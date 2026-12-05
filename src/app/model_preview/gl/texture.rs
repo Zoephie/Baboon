@@ -183,6 +183,51 @@ pub(in crate::app::model_preview) fn signed_bytes(
     }
 }
 
+/// The internal format and texel type `texels` upload as: sRGB decoded by
+/// the card, signed as `SNORM` bytes (after [`signed_bytes`]), the rest as
+/// plain bytes.
+pub(in crate::app::model_preview) fn gl_format(texels: ImageTexels) -> (u32, u32) {
+    match texels {
+        ImageTexels::Linear => (glow::RGBA8, glow::UNSIGNED_BYTE),
+        ImageTexels::Srgb => (glow::SRGB8_ALPHA8, glow::UNSIGNED_BYTE),
+        ImageTexels::Signed => (glow::RGBA8_SNORM, glow::BYTE),
+    }
+}
+
+/// What a sampler reads where its own map did not upload, by the sampler's
+/// kind: each must match the kind's target, or the bind fails and the unit
+/// keeps whatever an earlier pass left on it.
+#[derive(Clone, Copy, Default)]
+pub(in crate::app::model_preview) struct SamplerFallbacks {
+    pub(in crate::app::model_preview) flat: Option<glow::NativeTexture>,
+    pub(in crate::app::model_preview) cube: Option<glow::NativeTexture>,
+    pub(in crate::app::model_preview) volume: Option<glow::NativeTexture>,
+    pub(in crate::app::model_preview) array: Option<glow::NativeTexture>,
+}
+
+/// Bind `texture`, or the fallback for `kind`, to the active unit at the
+/// target a sampler of `kind` reads. A line or byte sampler has no fallback.
+pub(in crate::app::model_preview) unsafe fn bind_sampler(
+    gl: &glow::Context,
+    kind: &crate::core::hlsl::parse::TextureKind,
+    texture: Option<glow::NativeTexture>,
+    fallbacks: SamplerFallbacks,
+) {
+    use crate::core::hlsl::parse::TextureKind;
+    unsafe {
+        match kind {
+            TextureKind::Line => gl.bind_texture(glow::TEXTURE_1D, texture),
+            TextureKind::Flat => gl.bind_texture(glow::TEXTURE_2D, texture.or(fallbacks.flat)),
+            TextureKind::Cube => gl.bind_texture(glow::TEXTURE_CUBE_MAP, texture.or(fallbacks.cube)),
+            TextureKind::Volume => gl.bind_texture(glow::TEXTURE_3D, texture.or(fallbacks.volume)),
+            TextureKind::FlatArray => {
+                gl.bind_texture(glow::TEXTURE_2D_ARRAY, texture.or(fallbacks.array))
+            }
+            TextureKind::Bytes => gl.bind_texture(glow::TEXTURE_BUFFER, texture),
+        }
+    }
+}
+
 /// `upload_image` with an sRGB format, for the curve the card decodes.
 /// `mips` are the levels past `image` as its bitmap stores them: none at
 /// all for a bitmap built without mips (its `max mipmap level` of 1), which
@@ -203,11 +248,7 @@ pub(in crate::app::model_preview) unsafe fn upload_image_linear(
     let mips = mips.filter(|mips| mips.iter().all(Image::whole));
     let stored = mips.is_some();
     let mips = mips.unwrap_or_default();
-    let (format, kind) = match texels {
-        ImageTexels::Linear => (glow::RGBA8, glow::UNSIGNED_BYTE),
-        ImageTexels::Srgb => (glow::SRGB8_ALPHA8, glow::UNSIGNED_BYTE),
-        ImageTexels::Signed => (glow::RGBA8_SNORM, glow::BYTE),
-    };
+    let (format, kind) = gl_format(texels);
     let format = format as i32;
     // A flat or cube image's stored mips stand in for generated ones: with
     // them, the max level set below stops sampling at the last, so generating

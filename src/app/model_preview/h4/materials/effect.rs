@@ -3,7 +3,7 @@
 use super::super::super::gen3::materials::read_gen3_bitmap;
 use super::super::super::{ResolveCaches, TagReader};
 use super::options::{ENTRY_DEFAULT, bitmap_kind, h4_address, h4_filter, read_shader};
-use super::resolve::texture_uniform;
+use super::resolve::{sampler_kind, texture_uniform};
 use super::{
     Gen3Pass, Gen3Texture, H4Submit, Sampler, SamplerKind, Stage, TextureKind, elements,
     translate_pass,
@@ -88,13 +88,8 @@ pub(in crate::app::model_preview) fn resolve_h4_effect_material(
         if textures.iter().any(|known| known.uniform == uniform) {
             continue;
         }
-        let sampler_kind = match kind {
-            TextureKind::Cube => SamplerKind::Cube,
-            TextureKind::Volume => SamplerKind::Volume,
-            _ => SamplerKind::Texture2D,
-        };
         let Some((image, texels, mips)) =
-            read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind)
+            read_gen3_bitmap(reader, &texture.bitmap, 0, sampler_kind(kind))
         else {
             continue;
         };
