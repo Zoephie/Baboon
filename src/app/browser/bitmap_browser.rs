@@ -51,13 +51,14 @@ pub(in crate::app) fn begin_bitmap_hovers(
 }
 
 /// Return a cached hover texture, or enqueue this entry for an asynchronous
-/// decode. The outer `Option` distinguishes "not decoded" from a cached miss.
+/// decode. `None` is "not decoded yet"; a cached miss is
+/// [`CachedThumbnail::Failed`].
 ///
 /// Call it for a hovered widget only: a request is a tag read and a decode.
 pub(in crate::app) fn bitmap_hover_texture(
     ui: &Ui,
     entry: &TagEntry,
-) -> Option<Option<egui::TextureHandle>> {
+) -> Option<CachedThumbnail> {
     let context = ui.data(|data| data.get_temp::<BitmapHoverContext>(bitmap_hover_context_id()))?;
     let (cached, covered) = context
         .thumbnails
@@ -485,7 +486,7 @@ mod tests {
         let mut cache = ThumbnailCache::default();
         cache.insert("broken".to_owned(), None);
         assert!(cache.contains("broken"));
-        assert!(matches!(cache.get("broken"), Some(None)));
+        assert!(matches!(cache.get("broken"), Some(CachedThumbnail::Failed)));
     }
 
     #[test]

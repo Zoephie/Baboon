@@ -476,7 +476,7 @@ pub(in crate::app) fn draw_foundation_tag_reference_row(
                     &draft.text,
                     if draft.changed { None } else { target },
                 )
-                && let Some(Some(texture)) = bitmap_hover_texture(ui, &entry)
+                && let Some(crate::app::browser::CachedThumbnail::Ready(texture)) = bitmap_hover_texture(ui, &entry)
             {
                 paint_bitmap_hover_preview(ui, &value_response, &texture, &entry.display_path);
             }
