@@ -569,7 +569,9 @@ fn recovery_before_open(
         return RecoveryBeforeOpen::Clear;
     }
     match load_campaign_project_upgrading(path) {
-        Ok((recovery, _)) if source_root.is_none_or(|root| recovery.source_path == root) => {
+        Ok((recovery, _))
+            if source_root.is_none_or(|root| recovery_source_matches(&recovery.source_path, root)) =>
+        {
             if stash_the_project_lacks(&recovery, project).is_empty() {
                 RecoveryBeforeOpen::Clear
             } else {
@@ -704,18 +706,97 @@ fn move_recovery_file_aside(path: &Path, now: f64, why: &str) -> SetAside {
     SetAside::Blocked
 }
 
+/// The recovery file a workspace on `source_root` stashes into.
+///
+/// Named by a hash of [`recovery_root_key`], not of the root as some caller
+/// spelled it: a root reached in another letter case, through a symlink, with a
+/// verbatim `\\?\` prefix or a trailing separator is the same install and
+/// must find the same file. The key is part of the file name's format; files
+/// written before it existed are adopted by [`adopt_legacy_recovery_file`].
 pub(in crate::app) fn campaign_recovery_path(source_root: Option<&Path>) -> PathBuf {
     let Some(root) = source_root else {
         return crate::core::storage::data_path("campaign_evolved_recovery.baboon");
     };
-    let mut hasher = Sha256::new();
-    hasher.update(root.to_string_lossy().as_bytes());
-    let digest = hasher.finalize();
+    recovery_path_for_hashed(&recovery_root_key(root))
+}
+
+/// The name versions before [`recovery_root_key`] gave the recovery file: a
+/// hash of the root exactly as given.
+fn legacy_campaign_recovery_path(root: &Path) -> PathBuf {
+    recovery_path_for_hashed(&root.to_string_lossy())
+}
+
+/// `{CAMPAIGN_RECOVERY_STEM}-{first 6 bytes of sha256(text), hex}.baboon` in
+/// Baboon's data folder.
+fn recovery_path_for_hashed(text: &str) -> PathBuf {
+    let digest = Sha256::digest(text.as_bytes());
     let tag = digest[..6]
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect::<String>();
     crate::core::storage::data_path(&format!("{CAMPAIGN_RECOVERY_STEM}-{tag}.baboon"))
+}
+
+/// `root` in the one spelling every route to the same folder agrees on: its
+/// canonical form where it exists (symlinks resolved, `.`/`..` gone), without
+/// a Windows verbatim prefix, with Windows separators made `\`, no trailing
+/// separator, and folded to lower case where the filesystem ignores case
+/// (Windows, and macOS, whose volumes are case-insensitive by default; two
+/// roots on a case-sensitive Mac volume differing only in case would share a
+/// file, and the source check at adoption would still tell them apart only by
+/// this same key).
+///
+/// Also what adoption compares a recovery file's recorded `source_path` by,
+/// so the file it finds under this name is taken as its own.
+pub(in crate::app) fn recovery_root_key(root: &Path) -> String {
+    let resolved = std::fs::canonicalize(root)
+        .unwrap_or_else(|_| crate::app::documents::saving::lexical_normalize_path(root));
+    let mut text = crate::app::prefs::clean_recent_path(&resolved)
+        .to_string_lossy()
+        .into_owned();
+    if cfg!(windows) {
+        text = text.replace('/', "\\");
+    }
+    let is_separator = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    // A bare root (`/`, `C:\`) keeps its separator: without it, it names
+    // something else.
+    while text.len() > 1 && text.ends_with(is_separator) && !text.trim_end_matches(is_separator).ends_with(':') {
+        text.pop();
+    }
+    if cfg!(any(windows, target_os = "macos")) {
+        text = text.to_lowercase();
+    }
+    text
+}
+
+/// Whether a recovery file recorded for `recorded` belongs to a workspace on
+/// `root`: the same [`recovery_root_key`].
+fn recovery_source_matches(recorded: &Path, root: &Path) -> bool {
+    recorded == root || recovery_root_key(recorded) == recovery_root_key(root)
+}
+
+/// Give the recovery file an older version wrote for `root` (named by
+/// [`legacy_campaign_recovery_path`]) the name [`campaign_recovery_path`] now
+/// gives it, when nothing is at the new name yet. Called before a workspace
+/// reads its recovery file, so the edits stashed before the rename are
+/// adopted rather than orphaned. A rename that fails leaves the old file
+/// where it was, and the next adoption tries again.
+pub(in crate::app) fn adopt_legacy_recovery_file(root: Option<&Path>) {
+    let Some(root) = root else {
+        return;
+    };
+    let current = campaign_recovery_path(Some(root));
+    let legacy = legacy_campaign_recovery_path(root);
+    migrate_recovery_file(&legacy, &current);
+}
+
+/// Move `legacy` to `current` when `current` is not taken and `legacy` is a
+/// file; anything else leaves both alone.
+fn migrate_recovery_file(legacy: &Path, current: &Path) {
+    if legacy == current || current.try_exists().unwrap_or(true) || !legacy.is_file() {
+        return;
+    }
+    let _ = std::fs::rename(legacy, current);
 }
 
 pub(in crate::app) const CAMPAIGN_RECOVERY_STEM: &str = "campaign_evolved_recovery";

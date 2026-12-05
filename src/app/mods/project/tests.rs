@@ -623,6 +623,69 @@ fn an_adopted_recovery_file_is_believed() {
     );
 }
 
+/// One folder reached by different spellings is one workspace: the recovery
+/// file's name and the adoption check go by the normalized root, so a trailing
+/// separator, a `..` detour or a symlink does not orphan the stash. A different
+/// folder still gets a different file.
+#[test]
+fn a_root_spelled_differently_keeps_its_recovery_file() {
+    let root = fs::canonicalize(unique_temp_dir("recovery-root")).unwrap();
+    let inner = root.join("Paks");
+    fs::create_dir_all(&inner).unwrap();
+    let mut trailing = inner.as_os_str().to_owned();
+    trailing.push(std::path::MAIN_SEPARATOR_STR);
+    let detour = inner.join("..").join("Paks");
+    for spelling in [PathBuf::from(trailing), detour] {
+        assert_eq!(recovery_root_key(&spelling), recovery_root_key(&inner), "{spelling:?}");
+        assert_eq!(campaign_recovery_path(Some(&spelling)), campaign_recovery_path(Some(&inner)));
+        assert!(recovery_source_matches(&spelling, &inner));
+    }
+    #[cfg(unix)]
+    {
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&inner, &link).unwrap();
+        assert_eq!(campaign_recovery_path(Some(&link)), campaign_recovery_path(Some(&inner)));
+    }
+    if cfg!(any(windows, target_os = "macos")) {
+        let upper = PathBuf::from(inner.to_string_lossy().to_uppercase());
+        assert_eq!(recovery_root_key(&upper), recovery_root_key(&inner));
+    }
+    // The disagreeing case: another folder is another workspace.
+    let other = root.join("Other");
+    fs::create_dir_all(&other).unwrap();
+    assert_ne!(campaign_recovery_path(Some(&other)), campaign_recovery_path(Some(&inner)));
+    assert!(!recovery_source_matches(&other, &inner));
+    // A bare root keeps its separator.
+    #[cfg(unix)]
+    assert_eq!(recovery_root_key(Path::new("/")), "/");
+}
+
+/// A recovery file an older version named by the unnormalized root is moved
+/// to the new name when nothing is there yet, and left alone when the new
+/// name is already taken (that file is the fresher one).
+#[test]
+fn a_legacy_recovery_file_moves_to_the_normalized_name() {
+    let scratch = unique_temp_dir("recovery-migrate");
+    let legacy = scratch.join("legacy.baboon");
+    let current = scratch.join("current.baboon");
+    fs::write(&legacy, b"old").unwrap();
+    migrate_recovery_file(&legacy, &current);
+    assert!(!legacy.exists());
+    assert_eq!(fs::read(&current).unwrap(), b"old");
+
+    // The new name taken: neither file changes.
+    fs::write(&legacy, b"older").unwrap();
+    migrate_recovery_file(&legacy, &current);
+    assert_eq!(fs::read(&legacy).unwrap(), b"older");
+    assert_eq!(fs::read(&current).unwrap(), b"old");
+
+    // Nothing to migrate: nothing appears.
+    let absent = scratch.join("absent.baboon");
+    let target = scratch.join("target.baboon");
+    migrate_recovery_file(&absent, &target);
+    assert!(!target.exists());
+}
+
 /// Baboon's own recovery files are not save targets, and a session that
 /// recorded one — every session written while the two were the same file —
 /// must not come back reading as though the user had a project open.
@@ -952,8 +1015,8 @@ fn compat_projects() {
         (2, 1),
         "a stack name this build does not know is skipped"
     );
-    // The recovery file is named by sha256(source_path); the loader compares
-    // source_path exactly, so renormalizing the root orphans the file.
+    // Versions before the root was normalized named the recovery file by
+    // sha256(source_path as given); that name is what migration looks for.
     let expected = {
         use sha2::Digest;
         let digest = sha2::Sha256::digest(snap.source_path.to_string_lossy().as_bytes());
@@ -963,13 +1026,18 @@ fn compat_projects() {
             .collect::<String>()
     };
     assert_eq!(expected, "46ec1ffb674b");
-    // And the name the app actually derives, so a change to the derivation
+    // And the legacy name the app derives, so a change to the derivation
     // fails here rather than only a hand-computed copy of it.
     assert_eq!(
-        crate::app::mods::project::campaign_recovery_path(Some(&snap.source_path))
+        legacy_campaign_recovery_path(&snap.source_path)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned()),
         Some("campaign_evolved_recovery-46ec1ffb674b.baboon".to_owned())
+    );
+    // The current name hashes the normalized root instead.
+    assert_eq!(
+        campaign_recovery_path(Some(&snap.source_path)),
+        recovery_path_for_hashed(&recovery_root_key(&snap.source_path))
     );
 
     let scratch = unique_temp_dir("project");

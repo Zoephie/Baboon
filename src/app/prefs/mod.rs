@@ -822,7 +822,7 @@ fn load_custom_color_swatches(value: &Value) -> Vec<Option<ColorPaletteSwatch>> 
 /// spelling `canonicalize` returns. Done on path components rather than on
 /// the displayed text, which replaced any bytes that weren't valid UTF-8, so
 /// such a path no longer named its folder.
-pub(super) fn clean_recent_path(path: &Path) -> PathBuf {
+pub(in crate::app) fn clean_recent_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};

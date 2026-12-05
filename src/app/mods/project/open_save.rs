@@ -227,6 +227,7 @@ impl Baboon {
             ));
             return;
         }
+        adopt_legacy_recovery_file(root.as_deref());
         let recovery_path = campaign_recovery_path(root.as_deref());
         match recovery_before_open(&recovery_path, root.as_deref(), &snapshot, now) {
             RecoveryBeforeOpen::Clear => {

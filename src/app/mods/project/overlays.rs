@@ -119,6 +119,7 @@ impl Baboon {
             .source
             .as_ref()
             .map(|source| source.source.root_path().to_path_buf());
+        adopt_legacy_recovery_file(root.as_deref());
         let path = campaign_recovery_path(root.as_deref());
         // Adopt the recovery file already sitting at this path rather than
         // starting empty. It holds this very source's stashed edits, and it is
@@ -137,7 +138,7 @@ impl Baboon {
             Ok((snapshot, upgraded))
                 if root
                     .as_deref()
-                    .is_none_or(|root| snapshot.source_path == root) =>
+                    .is_none_or(|root| recovery_source_matches(&snapshot.source_path, root)) =>
             {
                 Some((snapshot, upgraded))
             }
