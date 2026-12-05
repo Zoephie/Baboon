@@ -316,10 +316,8 @@ fn apply_ops_to(
     }
 }
 
-/// Whether `edit` would set its field to the value the field already holds.
-/// Compared through the values' `Debug` forms, which are exact: `TagFieldData`
-/// has no equality of its own. The option names an enum or flags value read
-/// from the tag carries are left out, as a parsed value has none.
+/// Whether `edit` would set its field to the value the field already holds,
+/// by [`same_stored_value`].
 fn edit_changes_nothing(
     tag: &TagFile,
     edit: &PendingFieldEdit,
@@ -334,7 +332,18 @@ fn edit_changes_nothing(
     else {
         return false;
     };
-    format!("{:?}", without_option_names(current)) == format!("{:?}", without_option_names(parsed))
+    same_stored_value(current, parsed)
+}
+
+/// Whether two values of a field store the same thing. The option names an
+/// enum or flags value read from the tag carries are left out, as a parsed
+/// value has none. `==` settles every unequal pair, but it takes `0.0` and
+/// `-0.0` as equal, and an edit that only flips a zero's sign still changes
+/// the tag: the `Debug` forms, which print floats exactly, confirm an equal
+/// pair.
+fn same_stored_value(current: blam_tags::TagFieldData, parsed: blam_tags::TagFieldData) -> bool {
+    let (current, parsed) = (without_option_names(current), without_option_names(parsed));
+    current == parsed && format!("{current:?}") == format!("{parsed:?}")
 }
 
 /// `value` with the option names an enum or flags value resolves to dropped,
@@ -1984,15 +1993,20 @@ mod tests {
         use blam_tags::TagFieldData as D;
         let named = D::ShortEnum { value: 2, name: Some("two".to_owned()) };
         let parsed = D::ShortEnum { value: 2, name: None };
-        assert_eq!(format!("{:?}", without_option_names(named)), format!("{:?}", without_option_names(parsed)));
+        assert!(same_stored_value(named, parsed));
         let named = D::WordFlags { value: 5, names: vec![(0, "a".to_owned()), (2, "c".to_owned())] };
         let parsed = D::WordFlags { value: 5, names: Vec::new() };
-        assert_eq!(format!("{:?}", without_option_names(named)), format!("{:?}", without_option_names(parsed)));
+        assert!(same_stored_value(named, parsed));
         let other = D::WordFlags { value: 4, names: Vec::new() };
-        assert_ne!(
-            format!("{:?}", without_option_names(D::WordFlags { value: 5, names: Vec::new() })),
-            format!("{:?}", without_option_names(other))
-        );
+        assert!(!same_stored_value(D::WordFlags { value: 5, names: Vec::new() }, other));
+    }
+
+    #[test]
+    fn a_zero_whose_sign_flips_is_a_change() {
+        use blam_tags::TagFieldData as D;
+        assert!(same_stored_value(D::Real(0.0), D::Real(0.0)));
+        assert!(!same_stored_value(D::Real(0.0), D::Real(-0.0)));
+        assert!(!same_stored_value(D::Real(1.0), D::Real(2.0)));
     }
 
     #[test]
