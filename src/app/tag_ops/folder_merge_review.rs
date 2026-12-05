@@ -233,21 +233,26 @@ fn delete_contents(tags: usize, files: usize, folders: usize) -> String {
     text
 }
 
+/// What a bulk delete or move review shows.
+struct ItemsReview<'a> {
+    action: &'a ItemsAction,
+    selected: &'a [(String, crate::app::browser::bulk_rename::RenameIcon)],
+    /// `None` until the check is in.
+    check: Option<&'a ItemsCheck<'a>>,
+    game: Option<GameId>,
+    /// The check's progress, shown while it runs.
+    phase: Option<&'a str>,
+    /// Why the review is being asked again, when it is.
+    notice: Option<&'a str>,
+    covered: Option<&'a str>,
+}
+
 /// The bulk delete and move reviews, in the Rename and Delete windows'
 /// style. Until the check is in (`check` is `None`) the references box shows
 /// a spinner with the check's `phase`, and the action is unavailable. Returns
 /// `Some(true)` to go ahead and `Some(false)` for Cancel.
-fn draw_items_review(
-    ui: &mut Ui,
-    ctx: &egui::Context,
-    action: &ItemsAction,
-    selected: &[(String, crate::app::browser::bulk_rename::RenameIcon)],
-    check: Option<&ItemsCheck>,
-    game: Option<GameId>,
-    phase: Option<&str>,
-    notice: Option<&str>,
-    covered: Option<&str>,
-) -> Option<bool> {
+fn draw_items_review(ui: &mut Ui, ctx: &egui::Context, review: ItemsReview<'_>) -> Option<bool> {
+    let ItemsReview { action, selected, check, game, phase, notice, covered } = review;
     use crate::app::browser::bulk_rename::{
         ITEM_ROW_HEIGHT, draw_folder_band, draw_item_row, draw_items_box, draw_references_box,
         missing_references_title, references_box_height, references_to_fix_title, rename_box,
@@ -472,17 +477,15 @@ pub(in crate::app) fn draw(ctx: &egui::Context, state: &mut MergeUi, phase: Opti
             .frame(egui::Frame::window(&ctx.global_style()))
             .show(ctx, |ui| {
                 ui.set_width(items_review_width(ctx, &preview.action, &preview.selected));
-                cancel = draw_items_review(
-                    ui,
-                    ctx,
-                    &preview.action,
-                    &preview.selected,
-                    None,
-                    preview.game,
+                cancel = draw_items_review(ui, ctx, ItemsReview {
+                    action: &preview.action,
+                    selected: &preview.selected,
+                    check: None,
+                    game: preview.game,
                     phase,
-                    None,
-                    preview.covered.as_deref(),
-                ) == Some(false);
+                    notice: None,
+                    covered: preview.covered.as_deref(),
+                }) == Some(false);
             });
         if cancel || modal.should_close() {
             state.control.cancel();
@@ -507,7 +510,15 @@ pub(in crate::app) fn draw(ctx: &egui::Context, state: &mut MergeUi, phase: Opti
             };
             if let Some((action, selected, game, check)) = items {
                 ui.set_width(items_review_width(ctx, &action, selected));
-                response = draw_items_review(ui, ctx, &action, selected, Some(&check), game, None, review.notice.as_deref(), covered.as_deref())
+                response = draw_items_review(ui, ctx, ItemsReview {
+                    action: &action,
+                    selected,
+                    check: Some(&check),
+                    game,
+                    phase: None,
+                    notice: review.notice.as_deref(),
+                    covered: covered.as_deref(),
+                })
                     .map(|go| go.then_some(MergeAnswer { choice: None, apply_remaining: false }));
                 return;
             }
