@@ -52,12 +52,12 @@ impl LoopingRef {
 pub(super) fn sound_looping_refs(tag: &TagFile) -> Vec<LoopingRef> {
     let root = tag.root();
     let mut out = Vec::new();
-    if let Some(tracks) = find_block_field(&root, "track") {
+    if let Some(tracks) = root.block_containing("track") {
         for index in 0..tracks.len() {
             let Some(track) = tracks.element(index) else {
                 continue;
             };
-            let track_name = find_full_field_name(&track, "name")
+            let track_name = track.field_ci("name").map(|f| f.name())
                 .and_then(|full| read_name_text(&track, full))
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| format!("track {index}"));
@@ -68,7 +68,7 @@ pub(super) fn sound_looping_refs(tag: &TagFile) -> Vec<LoopingRef> {
             }
         }
     }
-    if let Some(details) = find_block_field(&root, "detail sound") {
+    if let Some(details) = root.block_containing("detail sound") {
         for index in 0..details.len() {
             let Some(detail) = details.element(index) else {
                 continue;

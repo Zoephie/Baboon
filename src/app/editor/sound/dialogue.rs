@@ -6,34 +6,6 @@ pub(in crate::app) fn is_dialogue_group(group_tag: u32) -> bool {
     &group_tag.to_be_bytes() == b"udlg"
 }
 
-/// Whether a stored field name, cleaned of its markup, contains `needle`
-/// whatever the letter case. The sound views look fields up this way for
-/// every row they draw, so it borrows rather than building lowercase copies.
-pub(super) fn clean_name_contains(name: &str, needle: &str) -> bool {
-    crate::app::browser::contains_ignore_ascii_case(&blam_tags::clean_field_name(name), needle)
-}
-
-/// First block field whose cleaned name contains `needle` (lowercased).
-pub(in crate::app::editor) fn find_block_field<'a>(element: &TagStruct<'a>, needle: &str) -> Option<TagBlock<'a>> {
-    element.field_names().find_map(|name| {
-        if clean_name_contains(name, needle) {
-            element.field(name).and_then(|field| field.as_block())
-        } else {
-            None
-        }
-    })
-}
-
-/// First field whose cleaned name contains `needle` (lowercased).
-pub(in crate::app::editor) fn find_field_name_containing<'a>(
-    element: &TagStruct<'a>,
-    needle: &str,
-) -> Option<&'a str> {
-    element
-        .field_names()
-        .find(|name| clean_name_contains(name, needle))
-}
-
 pub(super) struct DialogueRow {
     name: String,
     sounds: Vec<(u32, String)>,
@@ -442,7 +414,7 @@ pub(super) fn dialogue_model(ui: &Ui, tag: &TagFile, edit: &FieldEditContext<'_>
 /// [`dialogue_model`], built from the tag.
 pub(super) fn build_dialogue_model(tag: &TagFile, language: Option<&str>) -> Option<DialogueModel> {
     let root = tag.root();
-    let vocalizations = find_block_field(&root, "vocali")?;
+    let vocalizations = root.block_containing("vocali")?;
     let total = vocalizations.len();
     let mut rows: Vec<DialogueRow> = Vec::new();
     let mut total_sounds = 0usize;
@@ -450,22 +422,22 @@ pub(super) fn build_dialogue_model(tag: &TagFile, language: Option<&str>) -> Opt
         let Some(vocal) = vocalizations.element(index) else {
             continue;
         };
-        let name = find_field_name_containing(&vocal, "vocali")
+        let name = vocal.field_containing("vocali").map(|f| f.name())
             .and_then(|full| read_name_text(&vocal, full))
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| format!("#{index}"));
         let mut sounds = Vec::new();
         // Direct: a `sound` reference on the vocalization itself.
-        if let Some(reference) = find_full_field_name(&vocal, "sound")
+        if let Some(reference) = vocal.field_ci("sound").map(|f| f.name())
             .and_then(|full| vocal.read_tag_ref_with_group(full))
         {
             sounds.push(reference);
         }
         // Nested: each `stimuli` element carries its own `sound` reference.
-        if let Some(stimuli) = find_block_field(&vocal, "stimul") {
+        if let Some(stimuli) = vocal.block_containing("stimul") {
             for stimulus_index in 0..stimuli.len() {
                 if let Some(reference) = stimuli.element(stimulus_index).and_then(|stimulus| {
-                    find_full_field_name(&stimulus, "sound")
+                    stimulus.field_ci("sound").map(|f| f.name())
                         .and_then(|full| stimulus.read_tag_ref_with_group(full))
                 }) {
                     sounds.push(reference);

@@ -24,15 +24,6 @@ fn an_extract_status_names_the_tag_rather_than_its_key() {
     assert_eq!(tag_key_name(r"cache:sound\loop\x"), "x");
 }
 
-#[test]
-fn a_field_is_found_by_its_clean_name_whatever_the_markup_and_letter_case() {
-    assert!(clean_name_contains("Pitch Ranges:range#the pitch bands", "pitch range"));
-    assert!(clean_name_contains("PERMUTATIONS*", "permutations"));
-    // Markup after the name is not part of it.
-    assert!(!clean_name_contains("gain:dB#permutation volume", "permutation"));
-    assert!(!clean_name_contains("flags", "pitch"));
-}
-
 /// English spelled as `None` by one game and `"english"` by another, or
 /// in another letter case, is the same language: no pane re-commits it.
 #[test]
@@ -418,15 +409,15 @@ fn sound_player_permutations_resolve_and_decode() {
     }
     let tag = blam_tags::TagFile::read(&tag_path).expect("read sound tag");
     let root = tag.root();
-    let pitch_ranges = find_block_field(&root, "pitch range").expect("pitch ranges block");
+    let pitch_ranges = root.block_containing("pitch range").expect("pitch ranges block");
     let mut names = Vec::new();
     for pr_index in 0..pitch_ranges.len() {
         let pitch_range = pitch_ranges.element(pr_index).unwrap();
         let permutations =
-            find_block_field(&pitch_range, "permutation").expect("permutations block");
+            pitch_range.block_containing("permutation").expect("permutations block");
         for perm_index in 0..permutations.len() {
             let perm = permutations.element(perm_index).unwrap();
-            if let Some(name) = find_full_field_name(&perm, "name")
+            if let Some(name) = perm.field_ci("name").map(|f| f.name())
                 .and_then(|full| perm.read_string_id(full))
                 .filter(|n| !n.is_empty())
             {
@@ -552,7 +543,7 @@ fn fmod_id_resolves_every_permutation() {
             continue;
         };
         let tag_root = tag.root();
-        let Some(pitch_ranges) = find_block_field(&tag_root, "pitch range") else {
+        let Some(pitch_ranges) = tag_root.block_containing("pitch range") else {
             no_pr += 1;
             continue;
         };
@@ -565,18 +556,18 @@ fn fmod_id_resolves_every_permutation() {
             let Some(pr) = pitch_ranges.element(pr_index) else {
                 continue;
             };
-            let pr_name = find_full_field_name(&pr, "name")
+            let pr_name = pr.field_ci("name").map(|f| f.name())
                 .and_then(|full| pr.read_string_id(full))
                 .unwrap_or_default();
             let folder = fmod_pitch_range_folder(&pr_name, multi_pr);
-            let Some(permutations) = find_block_field(&pr, "permutation") else {
+            let Some(permutations) = pr.block_containing("permutation") else {
                 continue;
             };
             for perm_index in 0..permutations.len() {
                 let Some(perm) = permutations.element(perm_index) else {
                     continue;
                 };
-                let Some(name) = find_full_field_name(&perm, "name")
+                let Some(name) = perm.field_ci("name").map(|f| f.name())
                     .and_then(|full| perm.read_string_id(full))
                     .filter(|n| !n.is_empty())
                 else {
@@ -685,9 +676,9 @@ fn ce_inline_xbox_adpcm_extracts_and_decodes() {
 
     // The tag reports Xbox-ADPCM, mono, 22050 Hz — and carries no Ogg stream.
     let root = tag.root();
-    let perm = find_block_field(&root, "pitch range")
+    let perm = root.block_containing("pitch range")
         .and_then(|ranges| ranges.element(0))
-        .and_then(|range| find_block_field(&range, "permutation"))
+        .and_then(|range| range.block_containing("permutation"))
         .and_then(|perms| perms.element(0))
         .expect("first permutation");
     let (codec, channels, sample_rate) = permutation_inline_params(&root, &perm);
@@ -1158,8 +1149,8 @@ fn material_effects_summary_walks_effects_and_materials_cross_game() {
         .and_then(|field| field.as_block())
         .unwrap();
     let material = materials.element(0).unwrap();
-    assert!(find_full_field_name(&material, "effect").is_some());
-    assert!(find_full_field_name(&material, "sound").is_some());
+    assert!(material.field_ci("effect").is_some());
+    assert!(material.field_ci("sound").is_some());
 
     // Modern (H3): effect → `sounds` block; materials use a `tag (effect or
     // sound)` reference and a `material name` string_id.
@@ -1197,7 +1188,7 @@ fn material_effects_summary_walks_effects_and_materials_cross_game() {
         "modern material carries a `tag (effect or sound)` reference"
     );
     assert!(
-        find_field_name_containing(&material, "material name").is_some(),
+        material.field_containing("material name").is_some(),
         "modern material carries a `material name` field"
     );
 }
@@ -1207,7 +1198,7 @@ fn dialogue_summary_detects_direct_vs_nested_and_classic() {
     // Classic CE: no vocalizations block (flat per-context fields).
     let tag = new_tag_for("haloce_mcc", "dialogue");
     assert!(
-        find_block_field(&tag.root(), "vocali").is_none(),
+        tag.root().block_containing("vocali").is_none(),
         "CE has no vocalizations block"
     );
 
@@ -1221,11 +1212,11 @@ fn dialogue_summary_detects_direct_vs_nested_and_classic() {
         .unwrap();
     let vocal = vocals.element(0).unwrap();
     assert!(
-        find_full_field_name(&vocal, "sound").is_some(),
+        vocal.field_ci("sound").is_some(),
         "H3 keeps `sound` directly on the vocalization"
     );
     assert!(
-        find_block_field(&vocal, "stimul").is_none(),
+        vocal.block_containing("stimul").is_none(),
         "H3 has no stimuli sub-block"
     );
 
@@ -1239,11 +1230,11 @@ fn dialogue_summary_detects_direct_vs_nested_and_classic() {
         .unwrap();
     let vocal = vocals.element(0).unwrap();
     assert!(
-        find_block_field(&vocal, "stimul").is_some(),
+        vocal.block_containing("stimul").is_some(),
         "Reach nests sounds under a `stimuli` block"
     );
     assert!(
-        find_full_field_name(&vocal, "sound").is_none(),
+        vocal.field_ci("sound").is_none(),
         "Reach vocalization has no direct `sound` field"
     );
 }

@@ -73,7 +73,7 @@ fn language_permutation_info<'a>(root: &TagStruct<'a>) -> Option<TagBlock<'a>> {
     root.fields().find_map(|field| {
         let block = field.as_block()?;
         (0..block.len())
-            .find_map(|index| find_block_field(&block.element(index)?, "language permutation info"))
+            .find_map(|index| block.element(index)?.block_containing("language permutation info"))
     })
 }
 
@@ -82,7 +82,7 @@ fn language_permutation_info<'a>(root: &TagStruct<'a>) -> Option<TagBlock<'a>> {
 fn entry_struct<'a>(lpi: &TagBlock<'a>, group: usize, raw: Option<usize>) -> Option<TagStruct<'a>> {
     let element = lpi.element(group)?;
     match raw {
-        Some(raw) => find_block_field(&element, "raw info block")?.element(raw),
+        Some(raw) => element.block_containing("raw info block")?.element(raw),
         None => Some(element),
     }
 }
@@ -135,13 +135,13 @@ pub(in crate::app) fn h2_rate_for(sample_rate: &str) -> u32 {
 }
 
 fn read_enum_clean(element: &TagStruct, clean: &str) -> Option<String> {
-    find_full_field_name(element, clean).and_then(|full| element.read_enum_name(full))
+    element.field_ci(clean).map(|f| f.name()).and_then(|full| element.read_enum_name(full))
 }
 
 /// The `language` enum's position in the schema, to order languages the way
 /// the tool lists them.
 fn language_order(element: &TagStruct) -> i64 {
-    find_full_field_name(element, "language")
+    element.field_ci("language").map(|f| f.name())
         .and_then(|full| element.field(full))
         .and_then(|field| field.value())
         .and_then(|value| match value {
@@ -200,7 +200,7 @@ impl H2Sound {
                 groups.push(Vec::new());
                 continue;
             };
-            let raws: Vec<Option<usize>> = match find_block_field(&element, "raw info block") {
+            let raws: Vec<Option<usize>> = match element.block_containing("raw info block") {
                 Some(raw) => (0..raw.len()).map(Some).collect(),
                 None => vec![None],
             };
