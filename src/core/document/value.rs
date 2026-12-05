@@ -192,34 +192,34 @@ fn parse_gui_field_value_inner(
             ))
         }
         TagFieldType::AngleBounds => {
-            let (lower, upper) = parse_float_bounds(trimmed, "angle bounds")?;
+            let (lower, upper) = parse_float_bounds(trimmed, "angle bounds", stored_components(field), angle_to_radians)?;
             Ok(TagFieldData::AngleBounds(blam_tags::math::AngleBounds {
-                lower: angle_to_radians(lower),
-                upper: angle_to_radians(upper),
+                lower,
+                upper,
             }))
         }
         TagFieldType::RealBounds => {
-            let (lower, upper) = parse_float_bounds(trimmed, "real bounds")?;
+            let (lower, upper) = parse_float_bounds(trimmed, "real bounds", stored_components(field), std::convert::identity)?;
             Ok(TagFieldData::RealBounds(blam_tags::math::RealBounds {
                 lower,
                 upper,
             }))
         }
         TagFieldType::FractionBounds => {
-            let (lower, upper) = parse_float_bounds(trimmed, "fraction bounds")?;
+            let (lower, upper) = parse_float_bounds(trimmed, "fraction bounds", stored_components(field), std::convert::identity)?;
             Ok(TagFieldData::FractionBounds(
                 blam_tags::math::FractionBounds { lower, upper },
             ))
         }
         TagFieldType::RealVector2d => {
-            let [i, j] = parse_float_channels::<2>(trimmed, "real vector 2d")?;
+            let [i, j] = parse_float_channels::<2>(trimmed, "real vector 2d", stored_components(field), std::convert::identity)?;
             Ok(TagFieldData::RealVector2d(blam_tags::math::RealVector2d {
                 i,
                 j,
             }))
         }
         TagFieldType::RealVector3d => {
-            let [i, j, k] = parse_float_channels::<3>(trimmed, "real vector 3d")?;
+            let [i, j, k] = parse_float_channels::<3>(trimmed, "real vector 3d", stored_components(field), std::convert::identity)?;
             Ok(TagFieldData::RealVector3d(blam_tags::math::RealVector3d {
                 i,
                 j,
@@ -240,14 +240,14 @@ fn parse_gui_field_value_inner(
             }))
         }
         TagFieldType::RealPoint2d => {
-            let [x, y] = parse_float_channels::<2>(trimmed, "real point 2d")?;
+            let [x, y] = parse_float_channels::<2>(trimmed, "real point 2d", stored_components(field), std::convert::identity)?;
             Ok(TagFieldData::RealPoint2d(blam_tags::math::RealPoint2d {
                 x,
                 y,
             }))
         }
         TagFieldType::RealPoint3d => {
-            let [x, y, z] = parse_float_channels::<3>(trimmed, "real point 3d")?;
+            let [x, y, z] = parse_float_channels::<3>(trimmed, "real point 3d", stored_components(field), std::convert::identity)?;
             Ok(TagFieldData::RealPoint3d(blam_tags::math::RealPoint3d {
                 x,
                 y,
@@ -255,28 +255,28 @@ fn parse_gui_field_value_inner(
             }))
         }
         TagFieldType::RealQuaternion => {
-            let [i, j, k, w] = parse_float_channels::<4>(trimmed, "real quaternion")?;
+            let [i, j, k, w] = parse_float_channels::<4>(trimmed, "real quaternion", stored_components(field), std::convert::identity)?;
             Ok(TagFieldData::RealQuaternion(
                 blam_tags::math::RealQuaternion { i, j, k, w },
             ))
         }
         // Euler angles are angles: converted in, radians stored.
         TagFieldType::RealEulerAngles2d => {
-            let [yaw, pitch] = parse_float_channels::<2>(trimmed, "real euler angles 2d")?;
+            let [yaw, pitch] = parse_float_channels::<2>(trimmed, "real euler angles 2d", stored_components(field), angle_to_radians)?;
             Ok(TagFieldData::RealEulerAngles2d(
                 blam_tags::math::RealEulerAngles2d {
-                    yaw: angle_to_radians(yaw),
-                    pitch: angle_to_radians(pitch),
+                    yaw,
+                    pitch,
                 },
             ))
         }
         TagFieldType::RealEulerAngles3d => {
-            let [yaw, pitch, roll] = parse_float_channels::<3>(trimmed, "real euler angles 3d")?;
+            let [yaw, pitch, roll] = parse_float_channels::<3>(trimmed, "real euler angles 3d", stored_components(field), angle_to_radians)?;
             Ok(TagFieldData::RealEulerAngles3d(
                 blam_tags::math::RealEulerAngles3d {
-                    yaw: angle_to_radians(yaw),
-                    pitch: angle_to_radians(pitch),
-                    roll: angle_to_radians(roll),
+                    yaw,
+                    pitch,
+                    roll,
                 },
             ))
         }
@@ -501,9 +501,67 @@ pub(crate) fn color_float_to_u8(value: f32) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
+/// What a multi-box row (bounds, a point, a vector, euler angles) writes for a
+/// box the user did not touch: "the stored component, as it is". The box holds
+/// display text (an angle rounded to six significant digits of degrees, `-0`
+/// shown as `0`), so writing that text back would change the untouched
+/// component's bytes whenever another box is edited (the audit's WP05-b-S5-02).
+pub(crate) const KEEP_STORED_COMPONENT: &str = "=";
+
+/// A float value's components, in the order its parser reads them, in storage
+/// units (radians for angles). `None` for a value that is not a multi-component
+/// float kind.
+fn float_components_of(value: &TagFieldData) -> Option<Vec<f32>> {
+    use blam_tags::math::*;
+    Some(match *value {
+        TagFieldData::AngleBounds(AngleBounds { lower, upper })
+        | TagFieldData::RealBounds(RealBounds { lower, upper })
+        | TagFieldData::FractionBounds(FractionBounds { lower, upper }) => vec![lower, upper],
+        TagFieldData::RealVector2d(RealVector2d { i, j }) => vec![i, j],
+        TagFieldData::RealVector3d(RealVector3d { i, j, k }) => vec![i, j, k],
+        TagFieldData::RealPoint2d(RealPoint2d { x, y }) => vec![x, y],
+        TagFieldData::RealPoint3d(RealPoint3d { x, y, z }) => vec![x, y, z],
+        TagFieldData::RealQuaternion(RealQuaternion { i, j, k, w }) => vec![i, j, k, w],
+        TagFieldData::RealEulerAngles2d(RealEulerAngles2d { yaw, pitch }) => vec![yaw, pitch],
+        TagFieldData::RealEulerAngles3d(RealEulerAngles3d { yaw, pitch, roll }) => vec![yaw, pitch, roll],
+        _ => return None,
+    })
+}
+
+/// Whether a multi-box row editing `value` may write [`KEEP_STORED_COMPONENT`]
+/// for an untouched box: the float bounds, points, vectors, quaternions and
+/// euler angles. Integer and color rows write every box.
+pub(crate) fn keeps_untouched_components(value: &TagFieldData) -> bool {
+    float_components_of(value).is_some()
+}
+
+/// A field's stored float components (see [`float_components_of`]).
+fn stored_components<const N: usize>(field: &TagField<'_>) -> Option<[f32; N]> {
+    float_components_of(&field.value()?)?.try_into().ok()
+}
+
+/// One component of a multi-box value: [`KEEP_STORED_COMPONENT`] reads the
+/// stored one as it is; anything else parses as a typed number and goes
+/// through `convert` (degrees to radians for an angle).
+fn float_component(
+    text: &str,
+    stored: Option<f32>,
+    convert: impl Fn(f32) -> f32,
+) -> Option<f32> {
+    if text == KEEP_STORED_COMPONENT {
+        stored
+    } else {
+        finite_f32(text).map(convert)
+    }
+}
+
+/// Parse exactly `N` float components, comma- or space-separated, typed ones
+/// through `convert`, a [`KEEP_STORED_COMPONENT`] one from `stored`.
 pub(crate) fn parse_float_channels<const N: usize>(
     input: &str,
     expected: &str,
+    stored: Option<[f32; N]>,
+    convert: impl Fn(f32) -> f32,
 ) -> Result<[f32; N], String> {
     let parts = if input.contains(',') {
         input
@@ -516,7 +574,8 @@ pub(crate) fn parse_float_channels<const N: usize>(
     };
     let values = parts
         .into_iter()
-        .map(finite_f32)
+        .enumerate()
+        .map(|(index, part)| float_component(part, stored.and_then(|stored| stored.get(index).copied()), &convert))
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| format!("expected {N} values for {expected}"))?;
     values
@@ -524,13 +583,19 @@ pub(crate) fn parse_float_channels<const N: usize>(
         .map_err(|_: Vec<f32>| format!("expected {N} values for {expected}"))
 }
 
+/// Parse a float bounds value, as [`parse_float_channels`] parses its components.
 pub(crate) fn parse_float_bounds(
     input: &str,
     expected: &str,
+    stored: Option<[f32; 2]>,
+    convert: impl Fn(f32) -> f32,
 ) -> Result<(f32, f32), String> {
     let (lower, upper) = parse_bounds_parts(input, expected)?;
-    let bound = |text: &str| finite_f32(text).ok_or_else(|| format!("expected {expected} as lower..upper"));
-    Ok((bound(lower)?, bound(upper)?))
+    let bound = |text: &str, index: usize| {
+        float_component(text, stored.map(|stored| stored[index]), &convert)
+            .ok_or_else(|| format!("expected {expected} as lower..upper"))
+    };
+    Ok((bound(lower, 0)?, bound(upper, 1)?))
 }
 
 pub(crate) fn parse_short_bounds(
@@ -891,8 +956,8 @@ mod tests {
         assert_eq!(parse_real("2.5", "f32"), Ok(2.5));
         assert!(parse_real("inf", "f32").is_ok_and(f32::is_infinite));
         assert!(parse_real("NaN", "f32").is_ok_and(f32::is_nan));
-        assert!(parse_float_bounds("0 to 1e39", "real bounds").is_err());
-        assert!(parse_float_channels::<3>("1, 2, 1e39", "real point").is_err());
+        assert!(parse_float_bounds("0 to 1e39", "real bounds", None, std::convert::identity).is_err());
+        assert!(parse_float_channels::<3>("1, 2, 1e39", "real point", None, std::convert::identity).is_err());
         assert!(parse_color_channels::<3>("1, 1e39, 0").is_err());
     }
 

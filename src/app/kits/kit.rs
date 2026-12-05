@@ -722,6 +722,13 @@ pub(in crate::app) struct IndexJobs {
     /// give up: its result would be refused by the stamp check anyway, and a
     /// first scan of a large kit keeps every core busy until it ends.
     pub(in crate::app) scan_cancel: Option<ScanCancel>,
+    /// A full scan was wanted while a folder refactor ran: one that started,
+    /// or one that finished, in which case its result was dropped. It runs
+    /// once the refactor ends. A refactor owns the catalog and the old-to-new
+    /// tab map; a scan installed under it listed the folder halfway through
+    /// the move and moved the generation, so the refactor's own completion
+    /// looked stale and open panes were left at deleted paths.
+    pub(in crate::app) scan_after_refactor: bool,
 }
 
 /// Asks a loose-folder scan on a worker to stop once nothing wants its result.

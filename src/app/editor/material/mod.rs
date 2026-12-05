@@ -104,7 +104,7 @@ pub(in crate::app) fn draw_material_tag(
                 };
                 ui.label(RichText::new(why).color(subtle_dark()));
                 ui.add_space(4.0);
-                draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+                draw_struct_fields(ui, tag.root(), 0, "", edit);
                 return;
             }
             // A shader-like tag without a grid of its own (Halo 4's
@@ -112,7 +112,7 @@ pub(in crate::app) fn draw_material_tag(
             // a summary of its template; like every tag, it stays editable.
             draw_material_template_summary(ui, tag, names, color_popup);
             ui.add_space(2.0);
-            draw_struct_fields(ui, tag.root(), names, 0, expert_mode, "", edit);
+            draw_struct_fields(ui, tag.root(), 0, "", edit);
         });
 }
 

@@ -4,14 +4,15 @@ use super::animation::{CeModelAnimation, nonzero};
 use super::base::{
     AMBIENT, FIRST_LIGHT_COLOR, GLASS_BUMPED_FILE, GLASS_DIFFUSE_FILE, GLASS_FLAT_FILE,
     GLASS_TINT_FILE, GREY, SECOND_LIGHT_COLOR, SECOND_LIGHT_DIRECTION, ShaderFlags, SimplePass,
-    WHITE, flat, flat_normal, normalization, option_index, plain_blend, read_shader_source,
+    WHITE, flat, flat_normal, normalization, plain_blend, CeShaderSource,
     texture,
 };
+use super::options::GlassReflection;
 use super::special::unseen_pass;
+use crate::app::model_preview::ce::options::CeOption;
 use super::transparent::TRANSPARENT_DECAL_DEPTH_BIAS;
 use super::{
-    DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9DrawPass, Dx9VertexStage, Image, PASS_GLSL_VERSION,
-    SamplerKind, translate_fx,
+    DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9DrawPass, Dx9VertexStage, Image, SamplerKind,
 };
 use crate::app::model_preview::common::fields;
 use blam_tags::TagStruct;
@@ -38,12 +39,11 @@ pub(super) fn bumped_rows(scale: f32) -> [[f32; 4]; DX9_TEXTURE_ROWS] {
 
 /// `rasterizer_glass_draw_tint`, `_reflection` and `_diffuse`, in that order.
 pub(super) fn glass_passes(
-    directory: &std::path::Path,
+    source: &mut CeShaderSource<'_>,
     root: TagStruct<'_>,
     flags: &ShaderFlags<'_>,
     bitmap: &mut impl FnMut(&str, SamplerKind) -> Option<Arc<Image>>,
 ) -> Result<Vec<Dx9DrawPass>, String> {
-    let read = |name: &str| read_shader_source(directory, name);
     let has = |flag: &str| flags.has(flag);
     let two_sided = has("two-sided");
     let mut map = |name: &str, kind| fields::ref_path(root, name).and_then(|path| bitmap(&path, kind));
@@ -55,7 +55,7 @@ pub(super) fn glass_passes(
     let tint = rgb("background tint color");
     let tint_map = map("background tint map", SamplerKind::Texture2D);
     if tint_map.is_some() || tint != [0.0; 3] {
-        let shader = translate_fx(GLASS_TINT_FILE, PASS_GLSL_VERSION, &[], read)?;
+        let shader = source.translate(GLASS_TINT_FILE, &[])?;
         let register = shader.register("c_tint_and_intensity").unwrap_or(0);
         let size = scale("background tint map scale");
         passes.push(
@@ -81,21 +81,21 @@ pub(super) fn glass_passes(
     let perpendicular = real("perpendicular brightness");
     let parallel = real("parallel brightness");
     let reflection = map("reflection map", SamplerKind::Cube);
-    let reflection_type = option_index(
-        root,
-        "reflection type",
-        &["bumped cube-map", "flat cube-map", "dynamic mirror"],
-    );
-    if (perpendicular > 0.0 || parallel > 0.0) && reflection.is_some() && reflection_type != 2 {
+    let reflection_type = GlassReflection::read(root, "reflection type").unwrap_or_default();
+    if (perpendicular > 0.0 || parallel > 0.0)
+        && reflection.is_some()
+        && reflection_type != GlassReflection::DynamicMirror
+    {
         let bump = map("bump map", SamplerKind::Texture2D);
         let specular_mask = has("bump map is specular mask");
-        let flat_surface = reflection_type != 0 || specular_mask || bump.is_none();
+        let flat_surface =
+            reflection_type != GlassReflection::BumpedCubeMap || specular_mask || bump.is_none();
         let file = if flat_surface {
             GLASS_FLAT_FILE
         } else {
             GLASS_BUMPED_FILE
         };
-        let shader = translate_fx(file, PASS_GLSL_VERSION, &[], read)?;
+        let shader = source.translate(file, &[])?;
         let mut constants = Vec::new();
         let mut constant = |name: &str, value: [f32; 4]| {
             if let Some(register) = shader.register(name) {
@@ -156,7 +156,7 @@ pub(super) fn glass_passes(
     let diffuse = map("diffuse map", SamplerKind::Texture2D);
     let detail = map("diffuse detail map", SamplerKind::Texture2D);
     if diffuse.is_some() || detail.is_some() {
-        let shader = translate_fx(GLASS_DIFFUSE_FILE, PASS_GLSL_VERSION, &[], read)?;
+        let shader = source.translate(GLASS_DIFFUSE_FILE, &[])?;
         let (base, fine) = (
             scale("diffuse map scale"),
             scale("diffuse detail map scale"),

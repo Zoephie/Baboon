@@ -159,8 +159,8 @@ fn kit_reach_warthog_hangs_its_antenna_straight() {
     let (marker, forward) = antenna.marker(None);
     assert!(forward[2] > 0.99, "the marker faces up: {forward:?}");
     let mut field = super::super::antennas::spring::AntennaSprings::default();
-    field.advance(antennas, None, 0.0);
-    let tip = field.advance(antennas, None, 20.0)[0].unwrap();
+    field.advance(antennas, None, 0.0, 0);
+    let tip = field.advance(antennas, None, 20.0, 0)[0].unwrap();
     let rest: [f32; 3] = std::array::from_fn(|axis| marker[axis] + forward[axis] * spring.length);
     // The marker leans a little off up, so gravity bends the tip a hair.
     assert!(
@@ -340,9 +340,9 @@ fn a_flag_restarted_late_starts_settled() {
     );
     let flags = &data.preview.ce.flags;
     assert!(!flags.is_empty(), "the flag weapon's flag");
-    let at_open = super::super::ce::flags::CeFlagField::default().advance(flags, None, 0.0, 0.0);
+    let at_open = super::super::ce::flags::CeFlagField::default().advance(flags, None, 0.0, 0.0, 0);
     let a_minute_in =
-        super::super::ce::flags::CeFlagField::default().advance(flags, None, 0.0, 60.0);
+        super::super::ce::flags::CeFlagField::default().advance(flags, None, 0.0, 60.0, 0);
     assert_eq!(at_open, a_minute_in);
 }
 
@@ -363,10 +363,10 @@ fn a_flag_moves_only_on_frames_a_tick_runs() {
     );
     let flags = &data.preview.ce.flags;
     let mut field = super::super::ce::flags::CeFlagField::default();
-    let mut last = field.advance(flags, None, 0.0, 10.0);
+    let mut last = field.advance(flags, None, 0.0, 10.0, 0);
     let mut moved = Vec::new();
     for frame in 1..=12 {
-        let now = field.advance(flags, None, 0.0, 10.0 + frame as f32 / 120.0);
+        let now = field.advance(flags, None, 0.0, 10.0 + frame as f32 / 120.0, 0);
         moved.push(now != last);
         last = now;
     }
@@ -629,7 +629,7 @@ fn a_played_firing_effect_runs_once_on_the_held_weapon() {
     let mut time = 10.0;
     let step = |field: &mut CeParticleField, plays: &CeEventPlays, time: &mut f32| {
         *time += 1.0 / 60.0;
-        field.advance(effects, plays, inputs, CeAdvanceTo { bones: None, ground: 0.0, time: *time }, 0);
+        field.advance(effects, plays, inputs, CeAdvanceTo { bones: None, ground: 0.0, time: *time, load: 0 }, 0);
     };
     step(&mut field, &plays, &mut time);
     for _ in 0..60 {
@@ -787,7 +787,7 @@ fn a_played_event_effect_does_not_loop() {
         scales: [1.0, 0.0],
     };
     let mut field = CeParticleField::default();
-    field.advance(effects, &plays, inputs, CeAdvanceTo { bones: None, ground: 0.0, time: 10.0 }, 0);
+    field.advance(effects, &plays, inputs, CeAdvanceTo { bones: None, ground: 0.0, time: 10.0, load: 0 }, 0);
     plays.counts[overheated] = 1;
     let mut ran = false;
     for frame in 1..=30 * 60 {
@@ -799,6 +799,7 @@ fn a_played_event_effect_does_not_loop() {
                 bones: None,
                 ground: 0.0,
                 time: 10.0 + frame as f32 / 30.0,
+                load: 0,
             },
             0,
         );
@@ -832,7 +833,7 @@ fn particle_systems_make_only_what_the_shared_array_has_room_for() {
     let on = |_: u8| ([1.0; 4], [true; 4], [[1.0; 3]; 4]);
     let made = |others: usize| {
         let mut field = CeParticleSystemField::default();
-        field.advance(systems, on, None, 0.0, 10.0, others);
+        field.advance(systems, on, None, 0.0, 10.0, 0, others);
         field.particle_count()
     };
     let left = 10;

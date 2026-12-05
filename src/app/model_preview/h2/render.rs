@@ -36,6 +36,17 @@ impl Dx9Game for H2Game {
         &H2Binds
     }
 
+    /// A slot that took another model, a Halo CE or gen3 one included, or
+    /// this one again with Game Shaders turned off, lets go of the last
+    /// one's sprite maps and gels: they were deleted only when the slot next
+    /// synced a different Halo 2 geometry.
+    unsafe fn slot_released(&mut self, gl: &glow::Context, slot: usize) {
+        if let Some(h2) = self.slots.held_mut(slot) {
+            // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+            unsafe { h2.release_textures(gl) };
+        }
+    }
+
     /// `cloth_update`, before anything draws the cloth's vertices; then the
     /// sprites' maps.
     unsafe fn prepare(&mut self, cx: &mut FrameCx<'_>) {
@@ -123,7 +134,7 @@ impl Dx9Game for H2Game {
         let h2 = self.slots.of(slot, uploads);
         let values = |object: u8| frame.function_values_of_object(object);
         h2.contrails
-            .advance(&frame.preview.h2.contrails, values, bones, frame.time);
+            .advance(&frame.preview.h2.contrails, values, bones, frame.time, frame.geometry_id);
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
             let volumes = frame

@@ -99,12 +99,10 @@ pub(in crate::app) enum BrowserAction {
         keys: Vec<String>,
         all_languages: bool,
     },
-    /// Recursively discover a loose folder's tags so its bulk-extraction
-    /// counts and actions cover unopened subfolders as well.
-    LoadFolderExtractables {
-        rel_path: PathBuf,
-        label: String,
-    },
+    /// Load the workspace's complete tag list, so the bulk-extraction counts
+    /// and actions cover unopened subfolders as well. The Extract menu offers
+    /// it only while that catalogue is incomplete.
+    LoadExtractionCatalog,
     ExtractGeometry(String),
     ExtractImportInfo(String),
     ExtractAnimation(String),
@@ -192,9 +190,8 @@ pub(in crate::app) struct FolderBrowserState {
     pub(in crate::app) filter_cache: FilterCache,
     /// Which of the search's result folders are open.
     pub(in crate::app) search_folders: SearchFolders,
-    /// View → Collapse All (`Some(false)`), for the next draw. The `true`
-    /// arm (an Expand All) has no menu item any more.
-    pub(in crate::app) open_all: Option<bool>,
+    /// View → Collapse All, for the next draw.
+    pub(in crate::app) collapse_all: bool,
     /// Rows to select once the listing has them, by their keys'
     /// [`key_identity`](crate::core::tag_key::key_identity): what an import
     /// just added, which the kit's index may not list until it refreshes.
@@ -241,7 +238,7 @@ impl FolderBrowserState {
             asset_cell_size: DEFAULT_CELL,
             keyword_terms: Vec::new(),
             search_folders: SearchFolders::default(),
-            open_all: None,
+            collapse_all: false,
             select_when_listed: None,
         }
     }

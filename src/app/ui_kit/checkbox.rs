@@ -114,86 +114,37 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::disallowed_methods, reason = "compare the themed wrapper with native checkbox behavior")]
     fn svg_checkbox_retains_native_layout_click_keyboard_and_disabled_behaviour() {
-        #[allow(clippy::disallowed_methods, reason = "compare the themed wrapper with native checkbox behavior")]
-        fn frame(
-            ctx: &egui::Context,
-            value: &mut bool,
-            custom: bool,
-            enabled: bool,
-            time: f64,
-            events: Vec<egui::Event>,
-        ) -> egui::Response {
-            let mut response = None;
-            let _ = crate::app::run_ui_test(
-                ctx,
-                crate::app::loose_fixture::screen(events, time),
-                |ui| {
+        for enabled in [false, true] {
+            let mut results = Vec::new();
+            for custom in [false, true] {
+                let mut probe = crate::app::loose_fixture::ToggleProbe::new(move |ui: &mut Ui, value: &mut bool| {
                     ui.spacing_mut().icon_width = 16.0;
                     let original = ui.style().clone();
-                    response = Some(if custom {
+                    let response = if custom {
                         ui.add_enabled(enabled, ThemedCheckbox::new(value, "Selection"))
                     } else {
                         ui.add_enabled(enabled, egui::Checkbox::new(value, "Selection"))
-                    });
+                    };
                     assert_eq!(
                         ui.visuals().widgets.inactive.bg_fill,
                         original.visuals.widgets.inactive.bg_fill,
                         "checkbox styling must not leak into neighbouring controls"
                     );
-                },
-            );
-            response.unwrap()
-        }
-        for enabled in [false, true] {
-            let mut results = Vec::new();
-            for custom in [false, true] {
-                let ctx = egui::Context::default();
-                Baboon::configure_context(&ctx);
-                let mut value = false;
-                let response = frame(&ctx, &mut value, custom, enabled, 0.0, vec![]);
+                    response
+                });
+                let response = probe.frame(Vec::new());
                 let rect = response.rect;
-                let pointer = |pressed| egui::Event::PointerButton {
-                    pos: rect.center(),
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                };
-                frame(
-                    &ctx,
-                    &mut value,
-                    custom,
-                    enabled,
-                    0.1,
-                    vec![egui::Event::PointerMoved(rect.center()), pointer(true)],
-                );
-                let clicked = frame(&ctx, &mut value, custom, enabled, 0.2, vec![pointer(false)]);
-                let after_click = value;
-                ctx.memory_mut(|memory| memory.request_focus(response.id));
-                let mut keyboard_changed = false;
-                for (step, pressed) in [true, false].into_iter().enumerate() {
-                    keyboard_changed |= frame(
-                        &ctx,
-                        &mut value,
-                        custom,
-                        enabled,
-                        0.3 + step as f64 * 0.1,
-                        vec![egui::Event::Key {
-                            key: egui::Key::Space,
-                            physical_key: None,
-                            pressed,
-                            repeat: false,
-                            modifiers: Default::default(),
-                        }],
-                    )
-                    .changed();
-                }
+                let clicked = probe.click(rect.center());
+                let after_click = probe.value;
+                let keyboard_changed = probe.space(response.id);
                 results.push((
                     rect.size(),
                     clicked.changed(),
                     after_click,
                     keyboard_changed,
-                    value,
+                    probe.value,
                 ));
             }
             assert_eq!(

@@ -16,51 +16,51 @@ fn tag_extract_menu_button(
         let mut action = None;
         ui.set_min_width(280.0);
         if supports_tag_geometry_extraction(entry)
-            && context_menu_button(ui, "Extract model geometry").clicked()
+            && context_menu_icon_button(ui, ButtonIcon::Export, "Extract model geometry").clicked()
         {
             action = Some(BrowserAction::ExtractGeometry(entry.key.clone()));
             close_menu(ui);
         }
         if supports_bsp_geometry_extraction(entry.group_tag)
-            && context_menu_button(ui, "Extract BSP geometry").clicked()
+            && context_menu_icon_button(ui, ButtonIcon::Export, "Extract BSP geometry").clicked()
         {
             action = Some(BrowserAction::ExtractGeometry(entry.key.clone()));
             close_menu(ui);
         }
         if supports_scenario_geometry_extraction(entry.group_tag)
-            && context_menu_button(ui, "Extract level geometry (one file per BSP)").clicked()
+            && context_menu_icon_button(ui, ButtonIcon::Export, "Extract level geometry (one file per BSP)").clicked()
         {
             action = Some(BrowserAction::ExtractGeometry(entry.key.clone()));
             close_menu(ui);
         }
         if supports_particle_geometry_extraction(entry.group_tag)
-            && context_menu_button(ui, "Extract particle geometry (JMI + one JMS per object)")
+            && context_menu_icon_button(ui, ButtonIcon::Export, "Extract particle geometry (JMI + one JMS per object)")
                 .clicked()
         {
             action = Some(BrowserAction::ExtractGeometry(entry.key.clone()));
             close_menu(ui);
         }
         if supports_animation_extraction(entry, browser_game(ui))
-            && context_menu_button(ui, "Extract animations").clicked()
+            && context_menu_icon_button(ui, ButtonIcon::Export, "Extract animations").clicked()
         {
             action = Some(BrowserAction::ExtractAnimation(entry.key.clone()));
             close_menu(ui);
         }
         if supports_tag_import_info_extraction(entry)
-            && context_menu_button(ui, "Extract import-info").clicked()
+            && context_menu_icon_button(ui, ButtonIcon::Export, "Extract import-info").clicked()
         {
             action = Some(BrowserAction::ExtractImportInfo(entry.key.clone()));
             close_menu(ui);
         }
         if is_bitmap_tag(entry)
-            && context_menu_button(ui, "Extract bitmap images...").clicked()
+            && context_menu_icon_button(ui, ButtonIcon::Export, "Extract bitmap images...").clicked()
         {
             action = Some(BrowserAction::ExtractBitmap(entry.key.clone()));
             close_menu(ui);
         }
         if is_bitmap_tag(entry)
             && browser_game_keeps_bitmap_sources(ui)
-            && context_menu_button(ui, "Extract bitmap source...")
+            && context_menu_icon_button(ui, ButtonIcon::Export, "Extract bitmap source...")
                 .on_hover_text(BITMAP_SOURCE_HOVER)
                 .clicked()
         {
@@ -75,7 +75,7 @@ fn tag_extract_menu_button(
             } else {
                 "Extract sounds".to_owned()
             };
-            if context_menu_button(ui, &extract_label).clicked() {
+            if context_menu_icon_button(ui, ButtonIcon::Export, &extract_label).clicked() {
                 action = Some(BrowserAction::ExtractSound {
                     keys: vec![entry.key.clone()],
                     all_languages: false,
@@ -87,8 +87,8 @@ fn tag_extract_menu_button(
                 let suffix = available.map_or_else(String::new, |count| format!(" ×{count}"));
                 let response = ui
                     .add_enabled_ui(available != Some(0), |ui| {
-                        context_menu_button(
-                            ui,
+                        context_menu_icon_button(
+                            ui, ButtonIcon::Export,
                             &format!("Extract sounds (All Available Languages){suffix}"),
                         )
                     })
@@ -106,7 +106,7 @@ fn tag_extract_menu_button(
             }
         }
         if crate::app::editor::is_material_shader_tag(entry)
-            && context_menu_button(ui, "Extract source shaders...").clicked()
+            && context_menu_icon_button(ui, ButtonIcon::Export, "Extract source shaders...").clicked()
         {
             action = Some(BrowserAction::ExtractMaterialShaderSources(
                 entry.key.clone(),
@@ -114,7 +114,7 @@ fn tag_extract_menu_button(
             close_menu(ui);
         }
         if is_hlsl_include_tag(entry)
-            && context_menu_button(ui, "Extract HLSL include...").clicked()
+            && context_menu_icon_button(ui, ButtonIcon::Export, "Extract HLSL include...").clicked()
         {
             action = Some(BrowserAction::ExtractHlslIncludeSource(entry.key.clone()));
             close_menu(ui);
@@ -154,7 +154,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     // A cache tag's way out is a conversion, and one tag is the case where
     // the user may want it somewhere other than the path the build gave it.
     if matches!(entry.location, TagEntryLocation::Monolithic { .. })
-            && context_menu_button(ui, "Import into editing kit...")
+            && context_menu_icon_button(ui, ButtonIcon::Import, "Import into editing kit...")
                 .on_hover_text(
                     "Convert this tag to a little-endian tag in an open editing kit, at a \
                      folder you choose",
@@ -181,17 +181,17 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     let primary_button_width = (ui.available_width() - PRIMARY_BUTTON_GAP * 3.0) / 4.0;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = PRIMARY_BUTTON_GAP;
-        if context_menu_primary_button(ui, "Rename", rename_enabled, primary_button_width).clicked()
+        if context_menu_primary_button(ui, ButtonIcon::Rename, "Rename", rename_enabled, primary_button_width).clicked()
         {
             action = Some(BrowserAction::RenameTag(entry.key.clone()));
             close_menu(ui);
         }
-        if context_menu_primary_button(ui, "Move", rename_enabled, primary_button_width).clicked() {
+        if context_menu_primary_button(ui, ButtonIcon::Move, "Move", rename_enabled, primary_button_width).clicked() {
             action = Some(BrowserAction::MoveTag(entry.key.clone()));
             close_menu(ui);
         }
         // The same Copy To as a selection's: one key, the folder picked next.
-        if context_menu_primary_button(ui, "Copy To", copy_enabled, primary_button_width)
+        if context_menu_primary_button(ui, ButtonIcon::Copy, "Copy To", copy_enabled, primary_button_width)
             .on_disabled_hover_text(if loose {
                 "This editing kit is read-only"
             } else {
@@ -206,7 +206,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
             });
             close_menu(ui);
         }
-        if context_menu_primary_button(ui, "Delete", delete_enabled, primary_button_width)
+        if context_menu_primary_button(ui, ButtonIcon::Garbage, "Delete", delete_enabled, primary_button_width)
             .on_disabled_hover_text(
                 "Only loose tags and Campaign Evolved tags duplicated by Baboon can be deleted",
             )
@@ -227,16 +227,16 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
         is_scenario_group(entry.group_tag) && browser_game_is_campaign_evolved(ui);
     if is_embedded_tag_entry(entry) || scenario_scripts {
         context_menu_separator(ui);
-        if is_embedded_tag_entry(entry) && context_menu_button(ui, "Extract raw tag...").clicked() {
+        if is_embedded_tag_entry(entry) && context_menu_icon_button(ui, ButtonIcon::Export, "Extract raw tag...").clicked() {
             action = Some(BrowserAction::ExtractRaw(entry.key.clone()));
             close_menu(ui);
         }
         if scenario_scripts {
-            if context_menu_button(ui, "Extract scripts...").clicked() {
+            if context_menu_icon_button(ui, ButtonIcon::Export, "Extract scripts...").clicked() {
                 action = Some(BrowserAction::ExtractScenarioScripts(entry.key.clone()));
                 close_menu(ui);
             }
-            if context_menu_button(ui, "Import scripts...").clicked() {
+            if context_menu_icon_button(ui, ButtonIcon::Import, "Import scripts...").clicked() {
                 action = Some(BrowserAction::ImportScenarioScripts(entry.key.clone()));
                 close_menu(ui);
             }
@@ -250,7 +250,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
         } else {
             "Add to Favorites"
         };
-        if context_menu_button(ui, label).clicked() {
+        if context_menu_icon_button(ui, ButtonIcon::Favourite, label).clicked() {
             action = Some(BrowserAction::ToggleFavorite(entry.key.clone()));
             close_menu(ui);
         }
@@ -260,7 +260,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
         if favorite_keys.is_some() {
             context_menu_separator(ui);
         }
-        if context_menu_button(ui, "Duplicate").clicked() {
+        if context_menu_icon_button(ui, ButtonIcon::Duplicate, "Duplicate").clicked() {
             action = Some(BrowserAction::DuplicateTag(entry.key.clone()));
             close_menu(ui);
         }
@@ -280,7 +280,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
         if launch.offers_sapien {
             let response = ui
                 .add_enabled_ui(launch.sapien_present, |ui| {
-                    context_menu_button(ui, "Open in Sapien")
+                    context_menu_icon_button(ui, AppIcon::Sapien, "Open in Sapien")
                 })
                 .inner;
             if response.clicked() {
@@ -293,7 +293,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
         }
         let response = ui
             .add_enabled_ui(launch.tag_test_present, |ui| {
-                context_menu_button(ui, "Open in Tag Test")
+                context_menu_icon_button(ui, AppIcon::TagTest, "Open in Tag Test")
             })
             .inner;
         if response.clicked() {
@@ -322,7 +322,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
             &entry.display_path,
         );
         let response = ui
-            .add_enabled_ui(blocked.is_none(), |ui| context_menu_button(ui, "Open in VS Code"))
+            .add_enabled_ui(blocked.is_none(), |ui| context_menu_icon_button(ui, AppIcon::VsCode, "Open in VS Code"))
             .inner
             .on_hover_text(OPEN_IN_VSCODE_HELP);
         if response.clicked() {
@@ -332,7 +332,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
         if let Some(blocked) = blocked {
             response.on_disabled_hover_text(blocked);
         }
-        if context_menu_button(ui, "Recompile")
+        if context_menu_icon_button(ui, ButtonIcon::Import, "Recompile")
             .on_hover_text(RECOMPILE_HELP)
             .clicked()
         {
@@ -345,11 +345,11 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
         context_menu_separator(ui);
     }
     if crate::app::editor::string_list::supports_group(entry.group_tag) {
-        if context_menu_button(ui, "Export Strings...").clicked() {
+        if context_menu_icon_button(ui, ButtonIcon::Export, "Export Strings...").clicked() {
             action = Some(BrowserAction::StringTransfer { key: entry.key.clone(), import: false });
             close_menu(ui);
         }
-        if context_menu_button(ui, "Import Strings...").clicked() {
+        if context_menu_icon_button(ui, ButtonIcon::Import, "Import Strings...").clicked() {
             action = Some(BrowserAction::StringTransfer { key: entry.key.clone(), import: true });
             close_menu(ui);
         }
@@ -357,7 +357,7 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     if supports_tag_reimport(entry) {
         let enabled = matches!(entry.location, TagEntryLocation::LooseFile(_));
         let response = ui
-            .add_enabled_ui(enabled, |ui| context_menu_button(ui, "Reimport"))
+            .add_enabled_ui(enabled, |ui| context_menu_icon_button(ui, ButtonIcon::Import, "Reimport"))
             .inner;
         if response.clicked() {
             action = Some(BrowserAction::ReimportGeometry(entry.key.clone()));
@@ -383,15 +383,15 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     }
 
     context_menu_separator(ui);
-    if context_menu_button(ui, crate::app::browser::actions::folder_opener_label()).clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::FileExplorer, crate::app::browser::actions::folder_opener_label()).clicked() {
         action = Some(BrowserAction::OpenInExplorer(entry.key.clone()));
         close_menu(ui);
     }
-    if context_menu_button(ui, "Copy Tag Path").clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::CopyPath, "Copy Tag Path").clicked() {
         action = Some(BrowserAction::CopyTagName(entry.key.clone()));
         close_menu(ui);
     }
-    if context_menu_button(ui, "Find Tag References...").clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::Find, "Find Tag References...").clicked() {
         action = Some(BrowserAction::FindReferences(entry.key.clone()));
         close_menu(ui);
     }
@@ -401,11 +401,11 @@ pub(in crate::app) fn draw_tag_context_menu_contents(
     }
 
     context_menu_separator(ui);
-    if context_menu_button(ui, "Dump Tag to JSON...").clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::Json, "Dump Tag to JSON...").clicked() {
         action = Some(BrowserAction::DumpJson(entry.key.clone()));
         close_menu(ui);
     }
-    if context_menu_button(ui, "Dump Tag References...").clicked() {
+    if context_menu_icon_button(ui, ButtonIcon::Doc, "Dump Tag References...").clicked() {
         action = Some(BrowserAction::DumpReferences(entry.key.clone()));
         close_menu(ui);
     }

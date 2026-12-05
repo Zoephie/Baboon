@@ -486,22 +486,6 @@ pub(in crate::app) fn paint_checkbox_row_hover(ui: &Ui, checkbox_rect: egui::Rec
     paint_checkbox_at(ui, glyph, checked, true);
 }
 
-pub(in crate::app) fn icon_for_foundation_button(label: &str) -> Option<ButtonIcon> {
-    match label {
-        "Add" => Some(ButtonIcon::Add),
-        "..." => Some(ButtonIcon::Browse),
-        "Open" => Some(ButtonIcon::Open),
-        "Import" => Some(ButtonIcon::Import),
-        "Clear" => Some(ButtonIcon::Clear),
-        "f()" => Some(ButtonIcon::Function),
-        "Insert" => Some(ButtonIcon::InsertRow),
-        "Duplicate" => Some(ButtonIcon::Duplicate),
-        "Delete" => Some(ButtonIcon::Remove),
-        "Delete all" => Some(ButtonIcon::Garbage),
-        _ => None,
-    }
-}
-
 fn icon_color(icon: ButtonIcon, fallback: Color32) -> Color32 {
     match icon {
         ButtonIcon::Clear | ButtonIcon::Garbage | ButtonIcon::Remove => destructive_icon(),
@@ -947,13 +931,17 @@ fn icon_text_dropdown_button_sized<R>(
     width: Option<f32>,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
+    // Room for the icon and chevron painted over the trigger, as atoms of
+    // their own width: leading and trailing spaces made it depend on the
+    // font's space. A truncated label stops short of the chevron.
+    let padding = ui.spacing().button_padding.x;
+    let gap = ui.spacing().icon_spacing;
+    let icon_room = chevron_room(DROPDOWN_ICON_INSET + BUTTON_ICON_SIZE / 2.0 + DROPDOWN_ICON_GAP - padding - gap);
+    let button = egui::Button::new((icon_room, label))
+        .right_text(chevron_room(DROPDOWN_CHEVRON_INSET + BUTTON_ICON_SIZE / 2.0 - padding));
     let button = match width {
-        // A truncated label stops short of the chevron painted at the right.
-        Some(width) => egui::Button::new(format!("     {label}"))
-            .right_text(chevron_room(DROPDOWN_CHEVRON_INSET + BUTTON_ICON_SIZE / 2.0 - ui.spacing().button_padding.x))
-            .min_size(Vec2::new(width, BUTTON_HEIGHT))
-            .truncate(),
-        None => egui::Button::new(format!("     {label}      ")),
+        Some(width) => button.min_size(Vec2::new(width, BUTTON_HEIGHT)).truncate(),
+        None => button,
     };
     let menu = if width.is_some() {
         let popup_id = dropdown_popup_id(ui, icon);
@@ -985,6 +973,9 @@ const DROPDOWN_CHEVRON_INSET: f32 = 12.0;
 
 /// How far in from a dropdown trigger's left edge its leading icon is centred.
 const DROPDOWN_ICON_INSET: f32 = 13.0;
+
+/// The space between a dropdown trigger's leading icon and its label.
+const DROPDOWN_ICON_GAP: f32 = 4.0;
 
 /// Paint a dropdown trigger's leading icon, if it has one, and its chevron
 /// over the trigger's `rect`, both vertically centred.
@@ -1437,9 +1428,7 @@ mod tests {
             frame(vec![]);
             let at=frame(vec![]).center();
             frame(vec![egui::Event::PointerMoved(at)]);
-            for pressed in [true,false] {frame(vec![egui::Event::PointerButton {
-                pos:at,button:egui::PointerButton::Primary,pressed,modifiers:Default::default(),
-            }]);}
+            for pressed in [true,false] {frame(vec![crate::app::loose_fixture::primary(at,pressed)]);}
             for _ in 0..3 {frame(vec![]);}
             assert!((trigger.width()-120.0).abs()<0.1,"long entries must not resize the trigger");
             assert!(popup_width>=120.0,"short entries keep the trigger-width minimum");
@@ -1540,7 +1529,7 @@ mod tests {
             }
             for pressed in [true, false] {
                 frame(
-                    vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }],
+                    vec![crate::app::loose_fixture::primary(at, pressed)],
                     picks,
                 );
             }

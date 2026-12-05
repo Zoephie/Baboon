@@ -1723,14 +1723,30 @@ mod tests {
     /// loading it: take a real container tag, change a byte, write an override
     /// container, then read the tag back out of that container.
     ///
-    /// Reported as "it creates the pak but ingame nothing happens", and the
-    /// in-game load has never been verified on this machine — so this pins down
-    /// whether the artifact carries the edit at all.
-    #[test]
-    fn exported_mod_container_carries_the_edited_bytes() {
+    /// The mounted install and one of its container tags, longer than a
+    /// header, with its last byte flipped: an edit that keeps the tag's length,
+    /// so an export takes the common same-size path.
+    struct PickedTag {
+        defs: PathBuf,
+        names: TagNameIndex,
+        loaded: LoadedSourceData,
+        container: usize,
+        rel_path: String,
+        original: Vec<u8>,
+        edited: Vec<u8>,
+    }
+
+    /// Mount the install at [`PAKS`] and pick a tag to edit, or say why the
+    /// test is skipped: no install, or `writes` and no permission to write a
+    /// mod into it.
+    fn mount_and_pick_editable_tag(writes: bool) -> Option<PickedTag> {
         if !Path::new(*PAKS).exists() {
             eprintln!("skipping: {} not present", *PAKS);
-            return;
+            return None;
+        }
+        if writes && !crate::core::test_kits::ce_install_writable() {
+            eprintln!("skipping: writes a mod into the install; set BLAM_TEST_CE_WRITABLE to allow it");
+            return None;
         }
         let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
         let names = TagNameIndex::load_from_definitions(&defs);
@@ -1739,9 +1755,6 @@ mod tests {
         let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
             panic!("expected a container set");
         };
-
-        // A tag whose bytes we can perturb without changing its length, so the
-        // export takes the common same-size path.
         let (container, rel_path, original) = loaded
             .entries
             .iter()
@@ -1757,10 +1770,23 @@ mod tests {
                 _ => None,
             })
             .expect("a readable container tag");
-
         let mut edited = original.clone();
         let last = edited.len() - 1;
         edited[last] ^= 0xFF;
+        Some(PickedTag { defs, names, loaded, container, rel_path, original, edited })
+    }
+
+    /// Reported as "it creates the pak but ingame nothing happens", and the
+    /// in-game load has never been verified on this machine — so this pins down
+    /// whether the artifact carries the edit at all.
+    #[test]
+    fn exported_mod_container_carries_the_edited_bytes() {
+        let Some(PickedTag { defs: _, names: _, loaded, container, rel_path, original, edited }) = mount_and_pick_editable_tag(false) else {
+            return;
+        };
+        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
+            unreachable!("mount_and_pick_editable_tag mounts a container set");
+        };
 
         let archive = containers[container].archive.clone();
         let dir = crate::core::test_kits::unique_temp_dir("modexport");
@@ -1829,40 +1855,12 @@ mod tests {
     /// fine while the UI showed an empty tree.
     #[test]
     fn a_mod_container_lists_its_tags_when_opened_on_its_own() {
-        if !Path::new(*PAKS).exists() {
-            eprintln!("skipping: {} not present", *PAKS);
+        let Some(PickedTag { defs, names, loaded, container, rel_path, original: _, edited }) = mount_and_pick_editable_tag(true) else {
             return;
-        }
-        if !crate::core::test_kits::ce_install_writable() {
-            eprintln!("skipping: writes a mod into the install; set BLAM_TEST_CE_WRITABLE to allow it");
-            return;
-        }
-        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
-        let names = TagNameIndex::load_from_definitions(&defs);
-        let loaded =
-            load_iostore_container_set(PathBuf::from(*PAKS), &names, &defs).expect("mount");
-        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
-            panic!("expected a container set");
         };
-        let (container, rel_path, original) = loaded
-            .entries
-            .iter()
-            .find_map(|entry| match &entry.location {
-                TagEntryLocation::Container {
-                    container,
-                    rel_path,
-                } => {
-                    let archive = &containers.get(*container)?.archive;
-                    let bytes = archive.read(rel_path).ok()?;
-                    (bytes.len() > 64).then(|| (*container, rel_path.clone(), bytes))
-                }
-                _ => None,
-            })
-            .expect("a readable container tag");
-
-        let mut edited = original;
-        let last = edited.len() - 1;
-        edited[last] ^= 0xFF;
+        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
+            unreachable!("mount_and_pick_editable_tag mounts a container set");
+        };
 
         // Write the mod into the game's own Paks folder, which is where mods
         // live and therefore where they get opened from.
@@ -1913,40 +1911,12 @@ mod tests {
     /// `.utoc` against the install root the app already knows.
     #[test]
     fn a_mod_installed_below_the_paks_folder_is_mounted() {
-        if !Path::new(*PAKS).exists() {
-            eprintln!("skipping: {} not present", *PAKS);
+        let Some(PickedTag { defs, names, loaded, container, rel_path, original: _, edited }) = mount_and_pick_editable_tag(true) else {
             return;
-        }
-        if !crate::core::test_kits::ce_install_writable() {
-            eprintln!("skipping: writes a mod into the install; set BLAM_TEST_CE_WRITABLE to allow it");
-            return;
-        }
-        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
-        let names = TagNameIndex::load_from_definitions(&defs);
-        let loaded =
-            load_iostore_container_set(PathBuf::from(*PAKS), &names, &defs).expect("mount");
-        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
-            panic!("expected a container set");
         };
-        let (container, rel_path, original) = loaded
-            .entries
-            .iter()
-            .find_map(|entry| match &entry.location {
-                TagEntryLocation::Container {
-                    container,
-                    rel_path,
-                } => {
-                    let archive = &containers.get(*container)?.archive;
-                    let bytes = archive.read(rel_path).ok()?;
-                    (bytes.len() > 64).then(|| (*container, rel_path.clone(), bytes))
-                }
-                _ => None,
-            })
-            .expect("a readable container tag");
-
-        let mut edited = original;
-        let last = edited.len() - 1;
-        edited[last] ^= 0xFF;
+        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
+            unreachable!("mount_and_pick_editable_tag mounts a container set");
+        };
 
         let mods_dir = PathBuf::from(*PAKS).join("~mods");
         std::fs::create_dir_all(&mods_dir).expect("create the mod folder");
@@ -2030,40 +2000,12 @@ mod tests {
     /// `path not found in container`.
     #[test]
     fn a_tag_served_by_an_exported_mod_can_be_saved_into_it_again() {
-        if !Path::new(*PAKS).exists() {
-            eprintln!("skipping: {} not present", *PAKS);
+        let Some(PickedTag { defs, names, loaded, container, rel_path, original: _, edited: exported }) = mount_and_pick_editable_tag(true) else {
             return;
-        }
-        if !crate::core::test_kits::ce_install_writable() {
-            eprintln!("skipping: writes a mod into the install; set BLAM_TEST_CE_WRITABLE to allow it");
-            return;
-        }
-        let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("definitions");
-        let names = TagNameIndex::load_from_definitions(&defs);
-        let loaded =
-            load_iostore_container_set(PathBuf::from(*PAKS), &names, &defs).expect("mount");
-        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
-            panic!("expected a container set");
         };
-        let (container, rel_path, original) = loaded
-            .entries
-            .iter()
-            .find_map(|entry| match &entry.location {
-                TagEntryLocation::Container {
-                    container,
-                    rel_path,
-                } => {
-                    let archive = &containers.get(*container)?.archive;
-                    let bytes = archive.read(rel_path).ok()?;
-                    (bytes.len() > 64).then(|| (*container, rel_path.clone(), bytes))
-                }
-                _ => None,
-            })
-            .expect("a readable container tag");
-
-        let mut exported = original;
-        let last = exported.len() - 1;
-        exported[last] ^= 0xFF;
+        let TagSource::IoStoreContainerSet { ref containers, .. } = loaded.source else {
+            unreachable!("mount_and_pick_editable_tag mounts a container set");
+        };
 
         // Export the mod into the game's own Paks folder, where mods live.
         let out =

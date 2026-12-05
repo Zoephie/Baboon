@@ -56,21 +56,25 @@ pub(in crate::app::model_preview) fn hsv_interpolate(
     }))
 }
 
-/// `rgb_colors_interpolate`'s flags from a tag's two options: whether to
-/// blend in HSV, and whether the long way round the hue wheel.
-pub(crate) fn rgb_interpolation_flags(hsv: bool, long_way: bool) -> i128 {
-    i128::from(hsv) | i128::from(long_way) << 1
+/// `rgb_colors_interpolate`'s flags, from a tag's two options: whether to
+/// blend in HSV (the game's bit 0), and whether the long way round the hue
+/// wheel (bit 1, which only counts in HSV).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RgbInterpolation {
+    pub(crate) hsv: bool,
+    pub(crate) long_way: bool,
 }
 
-/// `rgb_colors_interpolate`: bit 0 of `flags` blends in HSV, bit 1 the long way.
+/// `rgb_colors_interpolate`: in HSV, the short or long way round the hue, as
+/// `flags` say, or straight across RGB.
 pub(crate) fn rgb_colors_interpolate(
-    flags: i128,
+    flags: RgbInterpolation,
     lower: [f32; 3],
     upper: [f32; 3],
     u: f32,
 ) -> [f32; 3] {
-    if flags & 1 != 0 {
-        hsv_interpolate(lower, upper, u, flags & 2 != 0)
+    if flags.hsv {
+        hsv_interpolate(lower, upper, u, flags.long_way)
     } else {
         std::array::from_fn(|channel| lower[channel] * (1.0 - u) + upper[channel] * u)
     }

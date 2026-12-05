@@ -225,6 +225,9 @@ pub(in crate::app::model_preview) struct CeSlot {
     /// worked out once as the frame prepares, for the passes' point lights
     /// and then the flares.
     pub(in crate::app::model_preview) frame_lights: Vec<(usize, usize, crate::app::model_preview::ce::lights::CeLight)>,
+    /// Whether a played event effect still had something running when the
+    /// slot's last frame stepped its effects, so the view keeps drawing.
+    pub(in crate::app::model_preview) events_running: bool,
 }
 
 impl GameSlot for CeSlot {
@@ -232,6 +235,7 @@ impl GameSlot for CeSlot {
         self.simulations = CeSimulations::default();
         self.ground = None;
         self.frame_lights.clear();
+        self.events_running = false;
     }
 }
 

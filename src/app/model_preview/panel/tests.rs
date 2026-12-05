@@ -1015,7 +1015,7 @@ fn a_looping_clock_wraps_to_the_loop_frame() {
         playing: true,
         pose: Some(std::sync::Arc::new(PreviewAnimationPose {
             loop_frame: 4,
-            ..PreviewAnimationPose::new(0, frames)
+            ..PreviewAnimationPose::new(0, frames, &[])
         })),
         ..Default::default()
     };
@@ -1628,6 +1628,27 @@ fn effects_and_functions_reset_their_own_inputs() {
     assert_eq!(state.function_inputs.len(), 1);
 }
 
+/// A load keeps only the inputs of the geometry it drew and the settling
+/// page's: an earlier load's, Halo 2's by name and Halo CE's by object, are
+/// dropped once carried, not left for nothing to read.
+#[test]
+fn a_load_drops_the_inputs_of_earlier_loads() {
+    let mut state = ModelPreviewState::default();
+    state.function_inputs.insert(7, "heat", 0.5);
+    state.function_inputs.carry(7, 8);
+    state.function_inputs.insert(9, "speed", 0.3);
+    state.ce.function_inputs.insert((7, 0), [0.1; 4]);
+    state.ce.carry_function_inputs(7, 8);
+    state.forget_function_inputs_except(&[8, 9]);
+    assert!(!state.function_inputs.contains(7, "heat"), "the old geometry's went");
+    assert!(state.function_inputs.contains(8, "heat"), "carried");
+    assert!(state.function_inputs.contains(9, "speed"), "the settling page's stays");
+    assert_eq!(state.ce.function_inputs.len(), 1);
+    assert!(state.ce.function_inputs.contains_key(&(8, 0)));
+    state.forget_function_inputs_except(&[8]);
+    assert_eq!(state.function_inputs.len(), 1, "settled: only the loaded geometry's");
+}
+
 /// A name an earlier load set, carried through a reload into geometry that
 /// reads no such input, lights neither card's Reset: no row shows it.
 #[test]
@@ -2008,7 +2029,7 @@ fn a_drag_round_the_gizmos_z_ring_turns_the_joint_about_z() {
     // Looking down on it from above, so the z ring is a full circle.
     state.pitch = 1.2;
     // The pose belongs to this model before the elbow is picked.
-    state.pose.follow(data.geometry_id);
+    state.pose.follow(&data.preview.nodes);
     state.pose.selected = Some(1);
     let context = egui::Context::default();
     let mut time = 0.0;
@@ -2101,7 +2122,7 @@ fn a_drag_outward_on_the_scale_circle_grows_the_joint() {
     state.pose.on = true;
     state.pose.gizmo = GizmoMode::Scale;
     // The pose belongs to this model before the elbow is picked.
-    state.pose.follow(data.geometry_id);
+    state.pose.follow(&data.preview.nodes);
     state.pose.selected = Some(1);
     let context = egui::Context::default();
     let mut time = 0.0;
@@ -2581,7 +2602,7 @@ fn the_preview_header_never_overlaps_itself() {
     for width in [1400.0_f32, 1000.0, 800.0, 640.0, 520.0, 440.0, 380.0, 340.0] {
         let mut state = ModelPreviewState::default();
         state.pose.on = true;
-        state.pose.follow(data.geometry_id);
+        state.pose.follow(&data.preview.nodes);
         state.pose.turns.insert(0, blam_tags::math::RealQuaternion::IDENTITY);
         // Untextured, so the viewport draws rather than waiting on textures.
         state.set_shading(crate::app::model_preview::ModelShading::Solid);

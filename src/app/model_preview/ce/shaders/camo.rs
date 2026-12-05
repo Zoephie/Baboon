@@ -5,7 +5,8 @@ use super::base::{
     texture,
 };
 use super::{
-    DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9DrawPass, Dx9VertexStage, Image, PASS_GLSL_VERSION,
+    DX9_TEXTURE_ROWS, Dx9BlendFactor, Dx9DrawPass, Dx9DrawTexture, Dx9TextureSource,
+    Dx9VertexStage, Image, PASS_GLSL_VERSION,
     SamplerKind, TagReader, has_flag, translate_fx,
 };
 use crate::app::model_preview::common::fields;
@@ -76,8 +77,11 @@ pub(in crate::app::model_preview) fn ce_camo_pass(
         .distortion
         .as_deref()
         .and_then(|path| bitmap(path, SamplerKind::Cube));
-    let mut frame = texture(2, SamplerKind::Texture2D, None);
-    frame.frame_copy = true;
+    let frame = Dx9DrawTexture {
+        slot: 2,
+        kind: SamplerKind::Texture2D,
+        source: Dx9TextureSource::FrameCopy,
+    };
     let mut rows = [[0.0; 4]; DX9_TEXTURE_ROWS];
     rows[0] = [settings.refraction / HALF_WIDTH, settings.falloff, 0.0, 0.0];
     let [red, green, blue] = settings.tint;

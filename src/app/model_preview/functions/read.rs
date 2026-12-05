@@ -65,6 +65,13 @@ impl FunctionInputs {
         }
     }
 
+    /// Keeps the inputs of the objects whose geometry `live` holds, and
+    /// drops every other object's: a load's geometry id is never drawn
+    /// again once its page is gone.
+    pub(crate) fn retain_objects(&mut self, live: &[u64]) {
+        self.0.retain(|geometry_id, _| live.contains(geometry_id));
+    }
+
     /// Sets for the object of `to` what is set for `from`, by name, over
     /// what `to` has of the same names.
     pub(crate) fn carry(&mut self, from: u64, to: u64) {

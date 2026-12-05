@@ -324,6 +324,15 @@ impl ModelPreviewState {
         self.snapshot_source = None;
     }
 
+    /// Drop the function inputs of every object but those `live` names (the
+    /// loaded geometry, and the settling page's while it still draws): an
+    /// earlier load's geometry id is never drawn again, so what was set for
+    /// it is read by nothing.
+    pub(in crate::app::model_preview) fn forget_function_inputs_except(&mut self, live: &[u64]) {
+        self.function_inputs.retain_objects(live);
+        self.ce.function_inputs.retain(|(geometry_id, _), _| live.contains(geometry_id));
+    }
+
     /// Whether the new model's page, `data`, has what the old one showed:
     /// its materials (which the Object Functions card reads), its
     /// collision and physics, its weapons and its clip. At `now`, a page

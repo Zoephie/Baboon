@@ -17,6 +17,7 @@ use super::super::{
     TagReader, loose_weapon_paths, object_reference, tag_path,
 };
 use super::functions::{CeObjectFunctions, read_ce_forced_permutation, read_ce_object_functions};
+use super::super::weapons::WeaponOption;
 use std::collections::HashMap;
 
 /// The stance a unit nobody is driving stands in.
@@ -164,13 +165,11 @@ impl CeLoadSettings {
     }
 }
 
-/// A weapon a biped's animations can hold.
+/// A weapon a biped's animations can hold: the picker's row for it (its
+/// class the `weapons` entry of the animations that holds it), and its label.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CeEquippable {
-    pub(crate) path: String,
-    pub(crate) name: String,
-    /// The `weapons` entry of the animations that holds it.
-    pub(crate) class: String,
+    pub(crate) option: WeaponOption,
     label: String,
 }
 
@@ -179,9 +178,11 @@ impl CeEquippable {
     /// A weapon at `path` the biped can hold, for a test of the panel.
     pub(crate) fn for_test(path: &str) -> Self {
         Self {
-            path: path.to_owned(),
-            name: path.to_owned(),
-            class: String::new(),
+            option: WeaponOption {
+                path: path.to_owned(),
+                name: path.to_owned(),
+                class: String::new(),
+            },
             label: String::new(),
         }
     }
@@ -323,14 +324,18 @@ fn equippable_of(reader: &TagReader, graph: &TagFile) -> Vec<CeEquippable> {
             let label = weapon.root().read_string("label")?;
             let class = weapon_hold(graph, &label)?.class;
             Some(CeEquippable {
-                name: tag_path::name(&path).to_owned(),
-                path,
-                class,
+                option: WeaponOption {
+                    name: tag_path::name(&path).to_owned(),
+                    path,
+                    class,
+                },
                 label,
             })
         })
         .collect();
-    equippable.sort_by(|a, b| (&a.class, &a.name).cmp(&(&b.class, &b.name)));
+    equippable.sort_by(|a, b| {
+        (&a.option.class, &a.option.name).cmp(&(&b.option.class, &b.option.name))
+    });
     equippable
 }
 
@@ -351,7 +356,7 @@ pub(in crate::app::model_preview) fn biped_weapons(
     let label = chosen.and_then(|path| match &equippable {
         Some(listed) => listed
             .iter()
-            .find(|weapon| weapon.path == path)
+            .find(|weapon| weapon.option.path == path)
             .map(|weapon| weapon.label.clone()),
         None => reader
             .load(path, "weapon", *b"weap")
@@ -379,8 +384,8 @@ pub(in crate::app::model_preview) fn clip_after_listing(
         .equippable
         .iter()
         .flatten()
-        .find(|weapon| Some(weapon.path.as_str()) == held);
-    let class = held.map_or(UNARMED, |weapon| weapon.class.as_str());
+        .find(|weapon| Some(weapon.option.path.as_str()) == held);
+    let class = held.map_or(UNARMED, |weapon| weapon.option.class.as_str());
     clip_after_weapon_change(clips, &weapons.hidden_clips, clip, class)
 }
 
@@ -793,9 +798,11 @@ mod tests {
         assert_eq!(weapon_hold(&marine, "fb"), None);
         let held = |label: &str, path: &str| {
             let equippable = [CeEquippable {
-                path: path.to_owned(),
-                name: String::new(),
-                class: String::new(),
+                option: WeaponOption {
+                    path: path.to_owned(),
+                    name: String::new(),
+                    class: String::new(),
+                },
                 label: label.to_owned(),
             }];
             let hidden = biped_weapons(

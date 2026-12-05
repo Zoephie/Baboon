@@ -7,7 +7,6 @@ use crate::app::tests::port_tags::converting;
 use crate::app::tests::git_review::set_git_review_loading;
 use crate::app::tests::git_review::staged_git_review;
 use crate::app::tests::typed_edits::painted_at;
-use crate::app::tests::tabs::press_at;
 use crate::app::tests::tabs::three_tabs;
 use crate::app::tests::links::click;
 use crate::app::shell::*;
@@ -109,23 +108,6 @@ fn model_preview_pane(h: &mut Harness) -> crate::app::loose_fixture::LooseKit {
     );
     h.idle(4);
     kit
-}
-
-/// Press at `from`, slide by `by` over a few frames, release.
-fn drag(h: &mut Harness, from: egui::Pos2, by: egui::Vec2) {
-    let button = |pos, pressed| egui::Event::PointerButton {
-        pos,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    h.frame(vec![pointer_at(from)]);
-    h.frame(vec![button(from, true)]);
-    for step in 1..=4 {
-        h.frame(vec![pointer_at(from + by * step as f32 / 4.0)]);
-    }
-    h.frame(vec![button(from + by, false)]);
-    h.idle(4);
 }
 
 /// Frames until `done`, letting background work land, or panic naming

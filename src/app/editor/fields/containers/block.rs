@@ -37,7 +37,9 @@ pub(in crate::app) fn draw_foundation_block(
     scope: FieldScope<'_>,
     edit: &mut FieldEditContext<'_>,
 ) {
-    let FieldScope { names, depth, expert_mode, path_prefix } = scope;
+    let FieldScope { depth, path_prefix } = scope;
+    let names = edit.names();
+    let expert_mode = edit.expert_mode;
     let count = block.len();
     let sel = block_selected_index(ui, edit, path_prefix, count);
     let labeler = BlockLabeler::new(edit, names);

@@ -31,7 +31,7 @@ pub(in crate::app) use blam_tags::convert::{
     conversion_routes,
     converted_group,
     normalize_conversion_path,
-    prepare_companion_outputs,
+    prepare_conversion_outputs,
 };
 // Only tests reach these.
 #[cfg(test)]
@@ -921,12 +921,20 @@ fn convert_one(
     output.set_extension(&draft.target_extension);
     let dependency_schema =
         crate::core::bundled::dependency_schema_path(run.definitions_root, &run.job.target_game);
-    let companion_outputs = prepare_companion_outputs(
+    // Every tag of the pair is encoded here, once, and checked to read back;
+    // the writes below put down exactly these bytes. Nothing changes the
+    // draft's tags between here and those writes.
+    let prepared = prepare_conversion_outputs(
         &mut draft,
         &output,
         run.target_tags_root,
         &dependency_schema,
     )?;
+    let companion_outputs = prepared
+        .companions
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect::<Vec<_>>();
     let all_outputs = std::iter::once(&output)
         .chain(companion_outputs.iter())
         .collect::<Vec<_>>();
@@ -976,22 +984,18 @@ fn convert_one(
             })?;
         }
     }
-    // The main tag is serialised before any companion is written, so
-    // the usual failure -- a tag that will not serialise -- leaves
-    // nothing behind. If a companion or the main tag still fails to
-    // land, the companions written are put back as they were: on its
-    // own each is half of a pair, and one that replaced the kit's own
-    // would leave that pair disagreeing.
-    draft
-        .tag
-        .write_to_bytes()
-        .map_err(|error| format!("Could not save {}: {error}", output.display()))?;
+    // Every tag was serialised by `prepare_conversion_outputs` before any
+    // file is written, so the usual failure -- a tag that will not
+    // serialise -- leaves nothing behind. If a companion or the main tag
+    // still fails to land, the companions written are put back as they
+    // were: on its own each is half of a pair, and one that replaced the
+    // kit's own would leave that pair disagreeing.
     let mut companions = CompanionWrites::default();
-    for (companion, path) in draft.companion_tags.iter().zip(&companion_outputs) {
+    for (companion, (path, bytes)) in draft.companion_tags.iter().zip(&prepared.companions) {
         let written = companions.write(path, || {
             companion
                 .tag
-                .write_atomic(path)
+                .write_atomic_from_bytes(path, bytes)
                 .map_err(|error| format!("Could not save {}: {error}", path.display()))
         });
         if let Err(error) = written {
@@ -999,7 +1003,7 @@ fn convert_one(
             return Err(error);
         }
     }
-    if let Err(error) = draft.tag.write_atomic(&output) {
+    if let Err(error) = draft.tag.write_atomic_from_bytes(&output, &prepared.main_bytes) {
         companions.roll_back();
         return Err(format!("Could not save {}: {error}", output.display()));
     }

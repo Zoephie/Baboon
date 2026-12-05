@@ -103,7 +103,7 @@ pub(in crate::app::model_preview) fn posed_node_matrices(
     if nodes.is_empty() || nodes.len() > MAX_PREVIEW_BONES {
         return None;
     }
-    let posed = state.pose.geometry == data.geometry_id && state.pose.is_posed();
+    let posed = state.pose.is_posed() && state.pose.is_for(nodes);
     let animated = animated_node_matrices(data, state);
     if animated.is_none() && !posed {
         return None;

@@ -26,22 +26,6 @@ pub(super) fn painted_at(h: &Harness, label: &str) -> egui::Pos2 {
         .unwrap_or_else(|| panic!("{label:?} is not painted"))
 }
 
-/// Slide onto `target` over three frames, then press and release there.
-pub(super) fn click_point(h: &mut Harness, target: egui::Pos2) {
-    let from = target - egui::vec2(30.0, 30.0);
-    for step in 1..=3 {
-        h.frame(vec![egui::Event::PointerMoved(from + (target - from) * step as f32 / 3.0)]);
-    }
-    for pressed in [true, false] {
-        h.frame(vec![egui::Event::PointerButton {
-            pos: target,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        }]);
-    }
-}
-
 pub(super) fn press_key(h: &mut Harness, key: egui::Key, modifiers: egui::Modifiers) {
     for pressed in [true, false] {
         h.frame(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
@@ -77,7 +61,7 @@ fn a_string_list_edit_reaches_the_tag_and_undoes() {
         .find(|(text, _)| text == "Press")
         .map(|(_, rect)| rect.right_center() + egui::vec2(20.0, 0.0))
         .unwrap_or_else(|| panic!("the Strings tab shows the text: {:?}", h.painted));
-    click_point(&mut h, cell);
+    h.press_at(cell, egui::PointerButton::Primary);
     h.idle(1);
     press_key(&mut h, egui::Key::End, egui::Modifiers::NONE);
     h.frame(vec![egui::Event::Text(" &a_b".to_owned())]);
@@ -107,7 +91,7 @@ impl TypedEdit {
         let key = kit.open(&mut h.app, "weapons\\b.weapon");
         h.idle(8);
         let at = field_box(&h, "bounding radius");
-        click_point(&mut h, at);
+        h.press_at(at, egui::PointerButton::Primary);
         h.idle(1);
         h.frame(vec![egui::Event::Text("5".to_owned())]);
         h.idle(1);
@@ -185,7 +169,7 @@ fn collapsing_the_section_of_a_typed_field_commits_it() {
 fn switching_sub_tab_commits_a_typed_field() {
     let mut edit = TypedEdit::new("edit-sub-tab");
     let tab = painted_at(&edit.h, "Model Preview");
-    click_point(&mut edit.h, tab);
+    edit.h.press_at(tab, egui::PointerButton::Primary);
     edit.h.idle(3);
     assert_eq!(edit.radius(), Some(5.0));
     assert!(edit.dirty());
@@ -231,7 +215,7 @@ fn escape_restores_the_original_value() {
     );
     // Enter still commits.
     let at = field_box(&edit.h, "bounding radius");
-    click_point(&mut edit.h, at);
+    edit.h.press_at(at, egui::PointerButton::Primary);
     edit.h.frame(vec![egui::Event::Text("7".to_owned())]);
     press_key(&mut edit.h, egui::Key::Enter, egui::Modifiers::NONE);
     edit.h.idle(3);
@@ -249,7 +233,7 @@ fn an_undo_shows_through_a_committed_component_row() {
     // The first component's box, just right of where a one-box row's
     // box starts.
     let x_box = field_box(&edit.h, "bounding offset") + egui::vec2(10.0, 0.0);
-    click_point(&mut edit.h, x_box);
+    edit.h.press_at(x_box, egui::PointerButton::Primary);
     edit.h.frame(vec![egui::Event::Text("5".to_owned())]);
     press_key(&mut edit.h, egui::Key::Enter, egui::Modifiers::NONE);
     edit.h.idle(2);
@@ -263,8 +247,8 @@ fn an_undo_shows_through_a_committed_component_row() {
     let undone = offset(&edit);
     assert_ne!(undone, edited, "the undo reverted it");
     // In and out of the box without typing re-applies nothing.
-    click_point(&mut edit.h, x_box);
-    click_point(&mut edit.h, egui::pos2(1400.0, 900.0));
+    edit.h.press_at(x_box, egui::PointerButton::Primary);
+    edit.h.press_at(egui::pos2(1400.0, 900.0), egui::PointerButton::Primary);
     edit.h.idle(2);
     assert_eq!(offset(&edit), undone, "the undo stays undone");
 }

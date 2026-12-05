@@ -2,6 +2,7 @@
 
 use super::super::super::{SimClock, frame_steps, resume_point};
 use super::draw::{CeParticleQuad, sprite_basis};
+use crate::app::model_preview::ce::options::{FadeMode, ParticleOrientation};
 use super::events::{CeEventPlays, integral, set_event, update_effect};
 use super::particle::{BACKWARDS, MIRROR_U, MIRROR_V, next_sequence, update_particle};
 use super::place::{CeEffectAt, CeLocation, CeSpawn};
@@ -68,6 +69,34 @@ pub(super) struct CeParticle {
     undrawn: u32,
 }
 
+impl CeParticle {
+    /// Its place, direction and velocity where they are drawn: posed on its
+    /// node for one that stays attached to its marker, which keeps them in
+    /// the node's space, else as they are.
+    fn posed(&self, bones: Option<&[[f32; 4]]>) -> ([f32; 3], [f32; 3], [f32; 3]) {
+        match self.node {
+            Some(node) => {
+                let (place, direction) = posed_on(node, self.place, self.direction, bones);
+                let (_, velocity) = posed_on(node, self.place, self.velocity, bones);
+                (place, direction, velocity)
+            }
+            None => (self.place, self.direction, self.velocity),
+        }
+    }
+}
+
+/// What one game frame's step of the particles goes by: the object's pose,
+/// the ground, the frame's length, the ticks it ran, and how many particles
+/// of the shared array other fields hold.
+#[derive(Clone, Copy)]
+struct FrameStep<'a> {
+    bones: Option<&'a [[f32; 4]]>,
+    ground: f32,
+    dt: f32,
+    ticked: f32,
+    others: usize,
+}
+
 /// `particles_update` (360 and MCC) deletes a particle not drawn for more
 /// than this many render frames; `render_particles` leaves one at or below
 /// its `fade end size` on screen undrawn, so small and distant ones die.
@@ -104,8 +133,18 @@ pub(crate) struct CeParticleField {
     /// `game_time_get`.
     pub(super) tick: u32,
     owed: CeTicks,
-    random: Option<CeRandom>,
-    system_random: Option<CeRandom>,
+    /// The effects' and particles' draws, seeded at each restart.
+    random: CeRandom,
+    /// The particle systems' draws, seeded at each restart.
+    system_random: CeRandom,
+    /// What drawing picks at random (a system particle's first sprite),
+    /// apart from the simulation's seeds, so that how many times a frame is
+    /// drawn (a tiled snapshot draws it once per tile) leaves the
+    /// simulation's draws where they were.
+    draw_random: CeRandom,
+    /// The clock time the particles' undrawn frames were last counted at:
+    /// a frame drawn again at the same time counts once.
+    counted_at: Option<f32>,
 }
 
 /// The object's effects followed by those particles and plays have made,
@@ -209,11 +248,10 @@ impl CeParticleField {
         to: CeAdvanceTo<'_>,
         others: usize,
     ) {
-        let CeAdvanceTo { bones, ground, time } = to;
+        let CeAdvanceTo { bones, ground, time, load } = to;
         let own = effects.len();
-        if self.effects.len() != own + self.spawned.len()
-            || self.clock.needs_reset(time)
-        {
+        // The clock first, so it takes the load whatever else restarts it.
+        if self.clock.needs_reset(time, load) || self.effects.len() != own + self.spawned.len() {
             self.effects = effects.iter().map(|_| new_running()).collect();
             self.particles.clear();
             self.lights.clear();
@@ -221,22 +259,23 @@ impl CeParticleField {
             self.spawned.clear();
             // Plays made before the restart are not made again.
             self.played.clone_from(&plays.counts);
-            self.system_random = Some(CeRandom::seeded(0x5eed_4321));
+            self.system_random = CeRandom::seeded(0x5eed_4321);
+            self.draw_random = CeRandom::seeded(0x5eed_d4a3);
+            self.counted_at = None;
             self.tick = 0;
             self.owed = CeTicks::default();
-            self.random = Some(CeRandom(0x1234_5678));
-            let mut random = self.random.take().unwrap();
+            self.random = CeRandom(0x1234_5678);
             for (running, effect) in self.effects.iter_mut().zip(effects) {
-                set_event(running, &effect.def, 0, &mut random);
+                set_event(running, &effect.def, 0, &mut self.random);
             }
-            self.random = Some(random);
             self.clock.start(time - PRE_ROLL);
         }
         let Some(now) = self.clock.last() else {
             return;
         };
         let now = resume_point(now, time, PRE_ROLL);
-        let mut random = self.random.take().unwrap_or(CeRandom(1));
+        // Copied out for the steps, which borrow the field, and put back.
+        let mut random = self.random;
         self.play_events(effects, plays, &mut random);
         for dt in frame_steps(now, time) {
             // The spawned effects are lent out for the step, so the step can
@@ -249,10 +288,13 @@ impl CeParticleField {
             }
             let made = self.frame_parts(
                 list,
-                ground,
-                dt,
-                ticks as f32 * STEP,
-                others,
+                FrameStep {
+                    bones,
+                    ground,
+                    dt,
+                    ticked: ticks as f32 * STEP,
+                    others,
+                },
                 &mut random,
             );
             self.spawned = spawned;
@@ -260,7 +302,7 @@ impl CeParticleField {
             self.forget_spawned(own);
         }
         self.clock.record(time);
-        self.random = Some(random);
+        self.random = random;
     }
 
     /// How many particles are alive.
@@ -335,9 +377,7 @@ impl CeParticleField {
             }
             let state = inputs(effect.object);
             let running = &mut self.effects[index];
-            let system_random = self
-                .system_random
-                .get_or_insert_with(|| CeRandom::seeded(1));
+            let system_random = &mut self.system_random;
             let made = Made {
                 particles: &mut self.particles,
                 lights: &mut self.lights,
@@ -368,18 +408,20 @@ impl CeParticleField {
     fn frame_parts(
         &mut self,
         effects: EffectList<'_>,
-        ground: f32,
-        dt: f32,
-        ticked: f32,
-        others: usize,
+        step: FrameStep<'_>,
         random: &mut CeRandom,
     ) -> Vec<CeEffectAt> {
+        let FrameStep {
+            bones,
+            ground,
+            dt,
+            ticked,
+            others,
+        } = step;
         let mut system_room =
             MOST_SYSTEM_PARTICLES.saturating_sub(self.system_particle_count() + others);
         // Those with no type in a state go.
-        let system_random = self
-            .system_random
-            .get_or_insert_with(|| CeRandom::seeded(1));
+        let system_random = &mut self.system_random;
         self.systems.retain_mut(|(effect, def, running)| {
             effects
                 .get(*effect)
@@ -404,10 +446,10 @@ impl CeParticleField {
             let (fate, collided) = update_particle(particle, def, random, ground, ticked);
             // `particle_effect_new` for what it hit, then what it died of.
             if let (Some(scale), Some(effect)) = (collided, &def.collision_effect) {
-                made.extend(spawn_effect(effect, particle, scale));
+                made.extend(spawn_effect(effect, particle, scale, bones));
             }
             if let (Fate::Died, Some(effect)) = (fate, &def.death_effect) {
-                made.extend(spawn_effect(effect, particle, 0.0));
+                made.extend(spawn_effect(effect, particle, 0.0, bones));
             }
             fate == Fate::Alive
         });
@@ -493,9 +535,7 @@ impl CeParticleField {
         let effects = EffectList::new(effects, &self.spawned);
         let mut quads = Vec::new();
         let time = self.tick as f32 * STEP;
-        let random = self
-            .system_random
-            .get_or_insert_with(|| CeRandom::seeded(1));
+        let random = &mut self.draw_random;
         for (effect, def, running) in &mut self.systems {
             let Some(at) = effects.get(*effect) else {
                 continue;
@@ -537,7 +577,8 @@ impl CeParticleField {
 
     /// `render_particles` and `build_sprite`: each particle's quad, with
     /// what `pixels` says a sphere of a radius at a point covers on screen,
-    /// counting the frames each goes undrawn.
+    /// counting the frames each goes undrawn, once per clock time however
+    /// many times it is drawn there.
     pub(crate) fn quads(
         &mut self,
         effects: &[CeEffectAt],
@@ -555,19 +596,21 @@ impl CeParticleField {
         // its kind drawn with it: sum and count, by effect and kind.
         let mut radii: std::collections::HashMap<(usize, usize), (f32, f32)> =
             std::collections::HashMap::new();
+        let now = self.clock.last();
+        let counting = self.counted_at != now;
+        self.counted_at = now;
         for particle in &mut self.particles {
             let Some(effect) = effects.get(particle.effect) else {
                 continue;
             };
             let def = &effect.def.particles[particle.def];
-            let (center, direction) = match particle.node {
-                Some(node) => posed_on(node, particle.place, particle.direction, bones),
-                None => (particle.place, particle.direction),
-            };
+            let (center, direction, _) = particle.posed(bones);
             let radius = def.radius_scale(particle.age, particle.lifespan) * particle.radius;
             let diameter = pixels(center, radius);
             if diameter <= def.fade_end_size {
-                particle.undrawn = particle.undrawn.saturating_add(1);
+                if counting {
+                    particle.undrawn = particle.undrawn.saturating_add(1);
+                }
                 continue;
             }
             particle.undrawn = 0;
@@ -602,14 +645,14 @@ impl CeParticleField {
                 unit_or_unchanged(std::array::from_fn(|axis| center[axis] - view.eye[axis]));
             let (across, up) = sprite_basis(def.orientation, direction, to_particle, view);
             // `build_sprite_compute_vertex_fade`, which only a turned sprite takes.
-            if def.fade_mode != 0 && def.orientation != 0 {
+            if def.orientation != ParticleOrientation::ScreenFacing {
                 let normal = unit_or_unchanged(cross(across, up));
-                let facing = dot(to_particle, normal).abs();
-                fade *= if def.fade_mode == 2 {
-                    1.0 - facing
-                } else {
-                    facing
-                };
+                let facing = || dot(to_particle, normal).abs();
+                match def.fade_mode {
+                    FadeMode::None => {}
+                    FadeMode::WhenPerpendicular => fade *= facing(),
+                    FadeMode::WhenParallel => fade *= 1.0 - facing(),
+                }
             }
             let [alpha, red, green, blue] = particle.color;
             // Held to [0, 1], as the pctl and contrail paths are: a particle
@@ -719,13 +762,19 @@ pub(super) enum Fate {
 /// `particle_effect_new` for an effect: `effect_new_unattached_from_markers`
 /// with two markers where the particle is, `velocity` along its way and
 /// `gravity` straight down; a location naming neither takes the first.
-fn spawn_effect(def: &Arc<CeEffectDef>, particle: &CeParticle, scale: f32) -> Option<CeEffectAt> {
-    let along = unit_or_unchanged(particle.direction);
+fn spawn_effect(
+    def: &Arc<CeEffectDef>,
+    particle: &CeParticle,
+    scale: f32,
+    bones: Option<&[[f32; 4]]>,
+) -> Option<CeEffectAt> {
+    let (place, direction, velocity) = particle.posed(bones);
+    let along = unit_or_unchanged(direction);
     let frame = |forward: [f32; 3]| {
         let up = unit_or_unchanged(perpendicular(forward));
         CeLocation {
             node: WORLD_NODE,
-            position: particle.place,
+            position: place,
             axes: [forward, cross(up, forward), up],
         }
     };
@@ -746,7 +795,7 @@ fn spawn_effect(def: &Arc<CeEffectDef>, particle: &CeParticle, scale: f32) -> Op
         spawn: Some(CeSpawn {
             scales: [scale, 0.0],
             color: [1.0; 3],
-            velocity: particle.velocity.map(|axis| axis * crate::app::model_preview::ce::ticks::STEP),
+            velocity: velocity.map(|axis| axis * crate::app::model_preview::ce::ticks::STEP),
         }),
         event: None,
         primary: None,
@@ -792,6 +841,9 @@ pub(crate) struct CeAdvanceTo<'a> {
     pub(crate) bones: Option<&'a [[f32; 4]]>,
     pub(crate) ground: f32,
     pub(crate) time: f32,
+    /// The load it runs for (`ModelPreviewData::geometry_id`): another
+    /// starts it again ([`SimClock`]).
+    pub(crate) load: u64,
 }
 
 /// What an effect's update makes: particles and lights, and the tick, the
@@ -1164,4 +1216,54 @@ pub(super) fn generate_particles(
         }
     }
     running.last_fraction = fraction;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn particle(node: Option<usize>) -> CeParticle {
+        CeParticle {
+            effect: 0,
+            def: 0,
+            node,
+            place: [1.0, 0.0, 0.0],
+            direction: [1.0, 0.0, 0.0],
+            velocity: [0.0, 2.0, 0.0],
+            age: 0.0,
+            lifespan: 1.0,
+            frame_time: 0.0,
+            frame_span: 0.0,
+            sequence: 0,
+            frame: 0,
+            phase: 0,
+            rotation: 0.0,
+            angular_velocity: 0.0,
+            radius: 1.0,
+            color: [1.0; 4],
+            flags: 0,
+            undrawn: 0,
+        }
+    }
+
+    /// A particle that stays attached to its marker keeps its place,
+    /// direction and velocity in its node's space and is posed where it is
+    /// drawn; what it makes when it hits something or dies starts there too,
+    /// not where its marker sits in the rest pose.
+    #[test]
+    fn an_attached_particle_makes_its_effects_where_it_is_drawn() {
+        // Node 0 turned a quarter about z (x to y) and moved 10 up.
+        let bones = [
+            [0.0, -1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 10.0],
+        ];
+        let (place, direction, velocity) = particle(Some(0)).posed(Some(&bones));
+        assert_eq!(place, [0.0, 1.0, 10.0]);
+        assert_eq!(direction, [0.0, 1.0, 0.0]);
+        assert_eq!(velocity, [-2.0, 0.0, 0.0], "a velocity turns, never moves");
+        // One let go into the world is where it is.
+        let free = particle(None).posed(Some(&bones));
+        assert_eq!(free, ([1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 2.0, 0.0]));
+    }
 }

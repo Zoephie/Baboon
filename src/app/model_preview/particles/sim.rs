@@ -980,6 +980,9 @@ pub(crate) struct SimFrame<'a> {
     pub(crate) bones: Option<&'a [[f32; 4]]>,
     pub(crate) eye: [f32; 3],
     pub(crate) time: f32,
+    /// The load it runs for (`ModelPreviewData::geometry_id`): another
+    /// starts every simulation again ([`SimClock`]).
+    pub(crate) load: u64,
 }
 
 impl ParticleField {
@@ -994,17 +997,15 @@ impl ParticleField {
         to: SimFrame<'_>,
         ground: f32,
     ) {
-        let SimFrame { bones, eye, time } = to;
+        let SimFrame { bones, eye, time, load } = to;
+        let reset = self.clock.needs_reset(time, load);
         let same_systems = self.systems.len() == systems.len()
             && self
                 .systems
                 .iter()
                 .zip(systems)
                 .all(|(held, system)| Arc::ptr_eq(held, system));
-        if !same_systems
-            || self.running.len() != systems.len()
-            || self.clock.needs_reset(time)
-        {
+        if reset || !same_systems {
             self.systems = systems.to_vec();
             (self.running, self.streams) = systems
                 .iter()
