@@ -80,25 +80,7 @@ pub(in crate::app::editor::fields) fn draw_injected_explanation_row(
     if !edit.field_visible(&path) {
         return;
     }
-    let scroll_here = edit.field_nav.is_some()
-        && ui
-            .data(|data| data.get_temp::<String>(field_jump_target_id(edit.tag_key)))
-            .as_deref()
-            == Some(path.as_str());
-    if scroll_here {
-        let target = egui::Rect::from_min_size(
-            ui.cursor().min,
-            Vec2::new(ui.available_width().max(1.0), 28.0),
-        );
-        ui.scroll_to_rect(target, Some(egui::Align::Center));
-        ui.data_mut(|data| {
-            data.remove::<String>(field_jump_target_id(edit.tag_key));
-            if data.get_temp::<String>(jump_target_id(edit.tag_key)).as_deref() == Some(path.as_str()) {
-                data.remove::<String>(jump_target_id(edit.tag_key));
-            }
-        });
-        ui.ctx().request_repaint();
-    }
+    consume_field_jump(ui, edit, &path, 28.0);
     mark_find_render_cell(ui, edit.tag_key, &path);
     draw_foundation_explanation_row(
         ui,

@@ -585,25 +585,7 @@ pub(in crate::app) fn draw_field(
     // Field navigation is shared by reference jumps and Find. Consume the
     // one-shot target before dispatching by field type so functions, explanation
     // rows, and container headers scroll just as scalar value rows do.
-    let scroll_here = edit.field_nav.is_some()
-        && ui
-            .data(|d| d.get_temp::<String>(field_jump_target_id(edit.tag_key)))
-            .as_deref()
-            == Some(field_path);
-    if scroll_here {
-        let target = egui::Rect::from_min_size(
-            ui.cursor().min,
-            Vec2::new(ui.available_width().max(1.0), 24.0),
-        );
-        ui.scroll_to_rect(target, Some(egui::Align::Center));
-        ui.data_mut(|d| {
-            d.remove::<String>(field_jump_target_id(edit.tag_key));
-            if d.get_temp::<String>(jump_target_id(edit.tag_key)).as_deref() == Some(field_path) {
-                d.remove::<String>(jump_target_id(edit.tag_key));
-            }
-        });
-        ui.ctx().request_repaint();
-    }
+    let scroll_here = consume_field_jump(ui, edit, field_path, 24.0);
     match field.field_type() {
         TagFieldType::Terminator
         | TagFieldType::Pad
@@ -666,10 +648,10 @@ pub(in crate::app) fn draw_field(
                     tag_reference_value_width,
                 );
             });
+            // The target was consumed above; now that the row's real height is
+            // known, re-centre on the framed row itself.
             if scroll_here {
                 ui.scroll_to_rect(framed.response.rect, Some(egui::Align::Center));
-                ui.data_mut(|d| d.remove::<String>(field_jump_target_id(edit.tag_key)));
-                ui.ctx().request_repaint();
             }
         } else {
             draw_foundation_value_row(
