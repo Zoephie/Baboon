@@ -79,27 +79,59 @@ impl CreationPhysics {
 }
 
 /// A type state's multipliers, as `particle_system_type_state_interpolated_variables`
-/// keeps them: scale, animation rate, rotation rate, color (alpha, red,
-/// green, blue), radius, minimum count, creation rate.
-pub(super) type TypeVariables = [f32; 10];
+/// keeps them.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct TypeVariables {
+    pub(super) scale: f32,
+    pub(super) animation: f32,
+    pub(super) rotation: f32,
+    /// Alpha, red, green, blue.
+    pub(super) color: [f32; 4],
+    pub(super) radius: f32,
+    /// The minimum particle count.
+    pub(super) minimum: f32,
+    /// The particle creation rate.
+    pub(super) rate: f32,
+}
 
-pub(super) const SCALE: usize = 0;
+impl TypeVariables {
+    /// `self` weighted by `weight`, `other` by the rest.
+    pub(super) fn mix(&self, other: &Self, weight: f32) -> Self {
+        let mix = |a: f32, b: f32| a * weight + b * (1.0 - weight);
+        Self {
+            scale: mix(self.scale, other.scale),
+            animation: mix(self.animation, other.animation),
+            rotation: mix(self.rotation, other.rotation),
+            color: std::array::from_fn(|channel| mix(self.color[channel], other.color[channel])),
+            radius: mix(self.radius, other.radius),
+            minimum: mix(self.minimum, other.minimum),
+            rate: mix(self.rate, other.rate),
+        }
+    }
+}
 
-pub(super) const ANIMATION: usize = 1;
+/// A particle's own: scale, animation rate, rotation rate and color.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct ParticleVariables {
+    pub(super) scale: f32,
+    pub(super) animation: f32,
+    pub(super) rotation: f32,
+    /// Alpha, red, green, blue.
+    pub(super) color: [f32; 4],
+}
 
-pub(super) const ROTATION: usize = 2;
-
-pub(super) const COLOR: usize = 3;
-
-pub(super) const RADIUS: usize = 7;
-
-pub(super) const MINIMUM: usize = 8;
-
-pub(super) const RATE: usize = 9;
-
-/// A particle's own: scale, animation rate, rotation rate, color (alpha,
-/// red, green, blue).
-pub(super) type ParticleVariables = [f32; 7];
+impl ParticleVariables {
+    /// `self` weighted by `weight`, `other` by the rest.
+    pub(super) fn mix(&self, other: &Self, weight: f32) -> Self {
+        let mix = |a: f32, b: f32| a * weight + b * (1.0 - weight);
+        Self {
+            scale: mix(self.scale, other.scale),
+            animation: mix(self.animation, other.animation),
+            rotation: mix(self.rotation, other.rotation),
+            color: std::array::from_fn(|channel| mix(self.color[channel], other.color[channel])),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct ParticleType {
@@ -188,18 +220,15 @@ pub(in crate::app::model_preview) fn read_pctl_def(
                 TypeState {
                     duration: bounds_of(*state, "duration bounds"),
                     transition: bounds_of(*state, "transition time bounds"),
-                    variables: [
-                        real("scale multiplier"),
-                        real("animation_rate_multiplier"),
-                        real("rotation rate multiplier"),
-                        alpha,
-                        red,
-                        green,
-                        blue,
+                    variables: TypeVariables {
+                        scale: real("scale multiplier"),
+                        animation: real("animation_rate_multiplier"),
+                        rotation: real("rotation rate multiplier"),
+                        color: [alpha, red, green, blue],
                         radius,
-                        real("minimum particle count"),
-                        real("particle creation rate"),
-                    ],
+                        minimum: real("minimum particle count"),
+                        rate: real("particle creation rate"),
+                    },
                     creation_physics: CreationPhysics::read(*state),
                 }
             })
