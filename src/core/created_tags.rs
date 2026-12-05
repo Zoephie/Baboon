@@ -17,8 +17,9 @@ use serde::{Deserialize, Serialize};
 const LEDGER_FILE: &str = "campaign_duplicates.json";
 const LEDGER_VERSION: u32 = 1;
 /// Suffix of the immutable backup Baboon leaves beside a container it writes to.
-/// Must match the one the `duplicate` module allocates its slots from.
-const DUPLICATE_BACKUP_SUFFIX: &str = ".baboon-duplicate-backup";
+/// The `duplicate` module allocates its slots from this same constant, so the
+/// scan here finds exactly what that writes.
+pub(crate) const DUPLICATE_BACKUP_SUFFIX: &str = ".baboon-duplicate-backup";
 /// `-==--==--==--==-`, the IoStore TOC magic.
 const TOC_MAGIC: &[u8; 16] = b"-==--==--==--==-";
 
