@@ -423,14 +423,14 @@ fn draw_editing_kit_general(ui: &mut Ui, draft: &mut CustomEditingKitDraft) {
         }
         editing_kit_field_label(&mut columns[1], "Engine");
         crate::app::ui_kit::ValueComboBox::from_id_salt("editing_kit_form_engine")
-            .selected_text(game_display_name(&draft.game))
+            .selected_text(draft.game.display_name())
             .width(columns[1].available_width())
             .show_ui(&mut columns[1], |ui| {
                 for game in GameId::ALL {
                     if ui
                         .selectable_value(
                             &mut draft.game,
-                            game.as_str().to_owned(),
+                            game,
                             game.display_name(),
                         )
                         .changed()
@@ -543,7 +543,7 @@ fn draw_editing_kit_general(ui: &mut Ui, draft: &mut CustomEditingKitDraft) {
 
 fn draw_editing_kit_advanced(ui: &mut Ui, draft: &mut CustomEditingKitDraft,
     profiles: &[CustomEditingKitProfile], loaded_tags_roots: &[PathBuf], recovery_error: Option<&str>) {
-    if GameId::from_id(&draft.game).is_some_and(kit_folders_are_choosable) {
+    if kit_folders_are_choosable(draft.game) {
         draw_kit_folder_input(ui, draft, KitFolder::Tags);
         draw_kit_folder_input(ui, draft, KitFolder::Data);
         ui.label(
@@ -856,7 +856,7 @@ impl KitFolder {
 /// Fill the folder inputs the user hasn't chosen with the root's own `tags`
 /// and `data` folders, after the root or engine changes.
 fn refill_kit_folders(draft: &mut CustomEditingKitDraft) {
-    if !GameId::from_id(&draft.game).is_some_and(kit_folders_are_choosable) {
+    if !kit_folders_are_choosable(draft.game) {
         return;
     }
     let root = PathBuf::from(draft.root_input.trim());
@@ -1239,10 +1239,7 @@ impl Baboon {
             draft.error_input = Some(CustomEditingKitInput::Name);
             return false;
         }
-        let Some(game) = game_for_saved_id(&draft.game) else {
-            draft.error = Some("Choose a supported editing-kit engine".to_owned());
-            return false;
-        };
+        let game = draft.game;
         // An edit of a kit removed since the form opened: saving it would add
         // the kit back under its old id.
         if let Some(id) = &draft.editing_id
@@ -1262,7 +1259,7 @@ impl Baboon {
         let data_input = folder_input(&draft.data_folder_input);
         let layout = match validate_kit_layout(
             &root_input,
-            game.as_str(),
+            game,
             tags_input.as_deref(),
             data_input.as_deref(),
         ) {
@@ -1271,7 +1268,7 @@ impl Baboon {
                 draft.error = Some(error);
                 draft.error_input = Some(if choosable && root_input.is_dir()
                     && (tags_input.is_some() || data_input.is_some()) {
-                    if validate_kit_layout(&root_input, game.as_str(), tags_input.as_deref(), None).is_err() {
+                    if validate_kit_layout(&root_input, game, tags_input.as_deref(), None).is_err() {
                         CustomEditingKitInput::Tags
                     } else { CustomEditingKitInput::Data }
                 } else { CustomEditingKitInput::Root });
@@ -2258,7 +2255,7 @@ impl Dialog for CustomEditingKitDraft {
         let texture = custom_texture.or_else(|| {
             app.shell
                 .artwork
-                .game_banner(ctx, GameId::from_id(&self.game))
+                .game_banner(ctx, Some(self.game))
         });
         let mut actions = EditingKitFormActions::default();
         egui::Window::new(title)
@@ -3233,10 +3230,10 @@ mod tests {
 
         let ctx = egui::Context::default();
         ctx.set_global_style(foundation_style());
-        for game in ["halo2_mcc", "haloce_mcc", "halo3_mcc", "haloce_evolved"] {
+        for game in [GameId::Halo2, GameId::HaloCe, GameId::Halo3, GameId::CampaignEvolved] {
             let mut draft = CustomEditingKitDraft::new();
             draft.tab = EditingKitFormTab::Advanced;
-            draft.game = game.to_owned();
+            draft.game = game;
             let output = crate::app::run_ui_test(&ctx, Default::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     draw_editing_kit_form(ui, &mut draft, None, &[], &[]);
@@ -3246,12 +3243,12 @@ mod tests {
                 matches!(&shape.shape,
                 egui::Shape::Text(text) if text.galley.text() == "Read-Only")
             });
-            assert_eq!(checkbox_visible, game != "haloce_evolved");
+            assert_eq!(checkbox_visible, game != GameId::CampaignEvolved);
             let git_checkbox_visible = output.shapes.iter().any(|shape| {
                 matches!(&shape.shape,
                 egui::Shape::Text(text) if text.galley.text() == "Tracked in Git")
             });
-            assert_eq!(git_checkbox_visible, game != "haloce_evolved");
+            assert_eq!(git_checkbox_visible, game != GameId::CampaignEvolved);
             // Only kits whose tools take -tags_dir/-data_dir offer the folders.
             let folders_visible = output.shapes.iter().any(|shape| {
                 matches!(&shape.shape,
@@ -3259,7 +3256,7 @@ mod tests {
             });
             assert_eq!(
                 folders_visible,
-                matches!(game, "haloce_mcc" | "halo2_mcc"),
+                matches!(game, GameId::HaloCe | GameId::Halo2),
                 "{game}"
             );
         }
@@ -3278,7 +3275,7 @@ mod tests {
             }
         }
         let mut draft = CustomEditingKitDraft::new();
-        draft.game = "halo2_mcc".to_owned();
+        draft.game = GameId::Halo2;
         draft.root_input = first.display().to_string();
         refill_kit_folders(&mut draft);
         let filled = (
@@ -3293,7 +3290,7 @@ mod tests {
         let after_user_pick = draft.tags_folder_input.clone();
 
         let mut halo3 = CustomEditingKitDraft::new();
-        halo3.game = "halo3_mcc".to_owned();
+        halo3.game = GameId::Halo3;
         halo3.root_input = first.display().to_string();
         refill_kit_folders(&mut halo3);
         let _ = std::fs::remove_dir_all(&outer);

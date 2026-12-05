@@ -212,11 +212,11 @@ pub(in crate::app) fn validate_builtin_editing_kit(
 
 pub(in crate::app) fn validate_editing_kit_profile_layout(
     path: &Path,
-    game: &str,
+    game: GameId,
 ) -> Result<EditingKitLayout, String> {
     let shortcut = EDITING_KIT_SHORTCUTS
         .into_iter()
-        .find(|shortcut| shortcut.game.as_str() == game)
+        .find(|shortcut| shortcut.game == game)
         .ok_or_else(|| "Choose a supported editing-kit engine".to_owned())?;
     match validate_builtin_editing_kit(shortcut, Some(path)) {
         EditingKitPathStatus::Ready(layout) => Ok(layout),
@@ -321,7 +321,7 @@ pub(in crate::app) fn validate_profile_layout(
 ) -> Result<EditingKitLayout, String> {
     validate_kit_layout(
         &profile.root,
-        profile.game.as_str(),
+        profile.game,
         profile.tags_folder.as_deref(),
         profile.data_folder.as_deref(),
     )
@@ -379,12 +379,12 @@ fn note_layout_validation() {
 /// one falls back to the root's own `tags`/`data`.
 pub(in crate::app) fn validate_kit_layout(
     root: &Path,
-    game: &str,
+    game: GameId,
     tags_folder: Option<&Path>,
     data_folder: Option<&Path>,
 ) -> Result<EditingKitLayout, String> {
     note_layout_validation();
-    if !GameId::from_id(game).is_some_and(kit_folders_are_choosable) || (tags_folder.is_none() && data_folder.is_none()) {
+    if !kit_folders_are_choosable(game) || (tags_folder.is_none() && data_folder.is_none()) {
         return validate_editing_kit_profile_layout(root, game);
     }
     if !root.is_dir() {
@@ -966,7 +966,7 @@ mod tests {
             .find(|shortcut| shortcut.game == GameId::Halo3)
             .unwrap();
         let status = validate_builtin_editing_kit(shortcut, Some(&root));
-        assert!(validate_editing_kit_profile_layout(&root, shortcut.game.as_str()).is_ok());
+        assert!(validate_editing_kit_profile_layout(&root, shortcut.game).is_ok());
         // Read on Windows only, but the `expect` is the check everywhere.
         #[cfg_attr(not(windows), allow(unused_variables))]
         let layout = status.layout().expect("built-in layout should be ready");
@@ -997,7 +997,7 @@ mod tests {
             validate_builtin_editing_kit(shortcut, Some(&root)),
             EditingKitPathStatus::Ready(_)
         ));
-        assert!(validate_editing_kit_profile_layout(&root, shortcut.game.as_str()).is_ok());
+        assert!(validate_editing_kit_profile_layout(&root, shortcut.game).is_ok());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1121,23 +1121,23 @@ mod tests {
         let (outer, root) = kit_with_two_folder_sets("chosen-folders");
         let chosen = validate_kit_layout(
             &root,
-            "halo2_mcc",
+            GameId::Halo2,
             Some(Path::new("tags_moda")),
             Some(Path::new("data_moda")),
         )
         .unwrap();
         // Only one named: the other is the root's own.
         let tags_only =
-            validate_kit_layout(&root, "haloce_mcc", Some(Path::new("tags_moda")), None).unwrap();
+            validate_kit_layout(&root, GameId::HaloCe, Some(Path::new("tags_moda")), None).unwrap();
         // Absolute folders stand on their own.
         let absolute =
-            validate_kit_layout(&root, "halo2_mcc", Some(&root.join("tags_moda")), None).unwrap();
-        let missing = validate_kit_layout(&root, "halo2_mcc", Some(Path::new("tags_modb")), None)
+            validate_kit_layout(&root, GameId::Halo2, Some(&root.join("tags_moda")), None).unwrap();
+        let missing = validate_kit_layout(&root, GameId::Halo2, Some(Path::new("tags_modb")), None)
             .unwrap_err();
         // An engine whose tools can't follow them ignores them.
         let halo3 = validate_kit_layout(
             &root,
-            "halo3_mcc",
+            GameId::Halo3,
             Some(Path::new("tags_moda")),
             Some(Path::new("data_moda")),
         )

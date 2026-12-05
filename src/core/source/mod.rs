@@ -1107,7 +1107,9 @@ pub(crate) struct FolderRootInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EkFolderAlias {
     pub(crate) folder_name: String,
-    pub(crate) game: String,
+    /// Parsed when the settings load; an alias naming a game this build does
+    /// not know is kept aside to write back, never here.
+    pub(crate) game: GameId,
 }
 
 #[derive(Default)]

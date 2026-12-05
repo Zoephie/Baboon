@@ -37,7 +37,7 @@ pub(in crate::app) struct CustomEditingKitDraft {
     pub(in crate::app) git_tracked: bool,
     pub(in crate::app) editing_id: Option<String>,
     pub(in crate::app) name: String,
-    pub(in crate::app) game: String,
+    pub(in crate::app) game: GameId,
     pub(in crate::app) root_input: String,
     /// The tags and data folder inputs, shown only for engines that can use
     /// them. Empty is the root's own folder.
@@ -62,7 +62,7 @@ pub(in crate::app) struct CustomEditingKitRemoval {
 impl CustomEditingKitDraft {
     /// Whether the draft's chosen game is Campaign Evolved.
     pub(in crate::app) fn is_campaign_evolved(&self) -> bool {
-        GameId::from_id(&self.game).is_some_and(GameId::is_campaign_evolved)
+        self.game.is_campaign_evolved()
     }
 
     pub(in crate::app) fn new() -> Self {
@@ -75,7 +75,7 @@ impl CustomEditingKitDraft {
             git_tracked: false,
             editing_id: None,
             name: String::new(),
-            game: GameId::Halo2.as_str().to_owned(),
+            game: GameId::Halo2,
             root_input: String::new(),
             tags_folder_input: String::new(),
             data_folder_input: String::new(),
@@ -99,7 +99,7 @@ impl CustomEditingKitDraft {
             git_tracked: profile.git_tracked,
             editing_id: Some(profile.id.clone()),
             name: profile.name.clone(),
-            game: profile.game.as_str().to_owned(),
+            game: profile.game,
             root_input: profile.root.display().to_string(),
             tags_folder_input: folder_input(profile.tags_folder.as_deref()),
             data_folder_input: folder_input(profile.data_folder.as_deref()),

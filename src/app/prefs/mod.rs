@@ -881,7 +881,7 @@ fn load_ek_folder_aliases(value: &Value) -> Vec<EkFolderAlias> {
                     }
                     Some(EkFolderAlias {
                         folder_name: folder_name.to_owned(),
-                        game: saved_game(alias)?.as_str().to_owned(),
+                        game: saved_game(alias)?,
                     })
                 })
                 .collect()
