@@ -323,7 +323,7 @@ fn installed_h3_custom_indices_resolve_named_entries() {
         let path =
             std::path::PathBuf::from(crate::core::test_kits::tag_path("halo3_mcc", relative));
         if !path.exists() {
-            eprintln!("skip: {} unavailable", path.display());
+            crate::core::test_kits::skip_missing_kit_file("halo3_mcc", &path);
             continue;
         }
         let tag = crate::core::source::read_tag_at_path(

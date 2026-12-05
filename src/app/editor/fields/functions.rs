@@ -1792,8 +1792,9 @@ mod tests {
         let tag_path =
             crate::core::test_kits::tag_path("halo2_mcc", "effects/cinematics/03/iac_engine_fire.effect");
         let def = test_definition_path("halo2_mcc/effect.json");
-        if !std::path::Path::new(tag_path).exists() || !def.exists() {
-            eprintln!("skipping: H2 effect/definition not present");
+        assert!(def.exists(), "{} is in the repository", def.display());
+        if !std::path::Path::new(tag_path).exists() {
+            crate::core::test_kits::skip_missing_kit_file("halo2_mcc", std::path::Path::new(tag_path));
             return;
         }
         let bytes = std::fs::read(tag_path).unwrap();

@@ -1029,7 +1029,7 @@ mod tests {
     fn string_references_optional_campaign_evolved_saved_container_lookup() {
         let paks = crate::core::test_kits::ce_paks();
         if !paks.exists() {
-            eprintln!("skipping: no Campaign Evolved paks at {}", paks.display());
+            crate::core::test_kits::skip_missing("BLAM_TEST_CE", &paks);
             return;
         }
         let defs = locate_definitions_root();

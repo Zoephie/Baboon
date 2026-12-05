@@ -23,7 +23,7 @@ fn block_labels_come_from_the_games_editor() {
         let pvs = jungle.root().field_path("zone set pvs").unwrap().as_block().unwrap();
         assert_eq!(labeler.label("zone set pvs", pvs, 0), "0. scenario_zone_set_pvs_block");
     } else {
-        eprintln!("skipped the H3 half: set BLAM_TEST_H3EK");
+        crate::core::test_kits::skip_missing("BLAM_TEST_H3EK", &chud);
     }
     let h2 = crate::core::test_kits::h2ek_tags();
     let delta = h2.join("scenarios/solo/08b_deltacontrol/08b_deltacontrol.scenario");
@@ -34,6 +34,6 @@ fn block_labels_come_from_the_games_editor() {
         let controls = tag.root().field_path("controls").unwrap().as_block().unwrap();
         assert_eq!(labeler.label("controls", controls, 0), "0. s8_hunter_door_switch dcr_holo_switch");
     } else {
-        eprintln!("skipped the H2 half: set BLAM_TEST_H2EK");
+        crate::core::test_kits::skip_missing("BLAM_TEST_H2EK", &delta);
     }
 }

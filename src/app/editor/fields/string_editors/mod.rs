@@ -880,7 +880,7 @@ mod tests {
             }
         }
         let root = PathBuf::from(crate::core::test_kits::tag_path("halo3_mcc", ""));
-        if !root.exists() { eprintln!("skip: H3 kit not available"); return; }
+        if !root.exists() { crate::core::test_kits::skip_missing_kit_file("halo3_mcc", &root); return; }
         let definitions = locate_definitions_root();
         let source = Source { root, names: serde_json::from_slice(&std::fs::read(definitions.join("halo3_mcc/_meta.json")).unwrap()).unwrap(), definitions: definitions.clone() };
         let editors = StringEditors::load(definitions.join("halo3_mcc")).unwrap();
