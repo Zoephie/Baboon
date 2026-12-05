@@ -1,7 +1,6 @@
 //! Shared SVG artwork, theme palette and native-glyph suppression for selection controls.
 use super::*;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use super::icon_cache::IconCache;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -88,23 +87,19 @@ fn svg(palette: Palette) -> String {
 
 fn image(palette: Palette) -> egui::Image<'static> {
     let (uri, bytes) = SELECTION_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry(palette)
-            .or_insert_with(|| {
-                (
-                    format!(
-                        "bytes://baboon_selection_controls/{:?}-{}-{}-{:08x}-{:08x}.svg",
-                        palette.state,
-                        u32::from_le_bytes(palette.well.to_array()),
-                        palette.hovered,
-                        u32::from_le_bytes(palette.foreground.to_array()),
-                        u32::from_le_bytes(palette.accent.to_array())
-                    ),
-                    svg(palette).into_bytes().into(),
-                )
-            })
-            .clone()
+        cache.get_or_make(palette, || {
+            (
+                format!(
+                    "bytes://baboon_selection_controls/{:?}-{}-{}-{:08x}-{:08x}.svg",
+                    palette.state,
+                    u32::from_le_bytes(palette.well.to_array()),
+                    palette.hovered,
+                    u32::from_le_bytes(palette.foreground.to_array()),
+                    u32::from_le_bytes(palette.accent.to_array())
+                ),
+                svg(palette).into_bytes().into(),
+            )
+        })
     });
     egui::Image::from_bytes(uri, egui::load::Bytes::Shared(bytes))
         .fit_to_exact_size(Vec2::splat(16.0))
@@ -157,22 +152,16 @@ pub(in crate::app) fn native_selection_response(
 }
 
 /// By palette, the selection art's SVG and its bytes.
-type SelectionSvgs = HashMap<Palette, (String, Arc<[u8]>)>;
+type SelectionSvgs = IconCache<Palette, (String, Arc<[u8]>)>;
 
 std::thread_local! {
-    static SELECTION_SVGS: RefCell<SelectionSvgs> = RefCell::new(HashMap::new());
+    static SELECTION_SVGS: SelectionSvgs = SelectionSvgs::default();
 }
 
 /// Empties the recoloured-icon cache, for a theme that changed colours,
 /// and gives back the image URIs it registered.
 pub(super) fn forget_selection_svgs() -> Vec<String> {
-    SELECTION_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .drain()
-            .map(|(_, (uri, _))| uri)
-            .collect()
-    })
+    SELECTION_SVGS.with(|cache| cache.drain_values().into_iter().map(|(uri, _)| uri).collect())
 }
 
 #[cfg(test)]

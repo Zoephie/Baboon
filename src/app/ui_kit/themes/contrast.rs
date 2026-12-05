@@ -7,6 +7,7 @@
 //! the light built-ins draw them at about 2.2 to 2.6:1, so every theme
 //! extending one would warn.
 
+use super::color_math::{relative_luminance_srgb, wcag_ratio};
 use super::{ThemeColors, Token};
 
 /// A foreground that is drawn on a background, and the least contrast it
@@ -101,24 +102,7 @@ pub(in crate::app) fn ratio(colors: &ThemeColors, foreground: Token, background:
     let page = over(page, [0.0; 3]);
     let back = over(colors.get(background).to_srgba_unmultiplied(), page);
     let front = over(colors.get(foreground).to_srgba_unmultiplied(), back);
-    let (light, dark) = {
-        let (a, b) = (luminance(front), luminance(back));
-        if a >= b { (a, b) } else { (b, a) }
-    };
-    (light + 0.05) / (dark + 0.05)
-}
-
-/// Relative luminance of an sRGB colour with channels out of 255.
-fn luminance(rgb: [f32; 3]) -> f32 {
-    let linear = |channel: f32| {
-        let channel = channel / 255.0;
-        if channel <= 0.04045 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+    wcag_ratio(relative_luminance_srgb(front), relative_luminance_srgb(back))
 }
 
 /// Every pair of `colors` under its threshold, in the order listed.

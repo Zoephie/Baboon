@@ -1,7 +1,6 @@
 //! Custom close artwork for tabs.
 use super::*;
-use std::cell::RefCell;
-use std::collections::HashMap;
+use super::icon_cache::IconCache;
 use std::sync::Arc;
 
 fn close_svg(color: Color32, hovered: bool) -> String {
@@ -33,19 +32,15 @@ pub(in crate::app) fn paint_close_control(ui: &Ui, response: &egui::Response) {
     let hovered = response.enabled()
         && (response.hovered() || response.has_focus() || response.is_pointer_button_down_on());
     let (uri, bytes) = CLOSE_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((color, hovered))
-            .or_insert_with(|| {
-                (
-                    format!(
-                        "bytes://baboon_close/{:08x}-{hovered}.svg",
-                        u32::from_le_bytes(color.to_array())
-                    ),
-                    close_svg(color, hovered).into_bytes().into(),
-                )
-            })
-            .clone()
+        cache.get_or_make((color, hovered), || {
+            (
+                format!(
+                    "bytes://baboon_close/{:08x}-{hovered}.svg",
+                    u32::from_le_bytes(color.to_array())
+                ),
+                close_svg(color, hovered).into_bytes().into(),
+            )
+        })
     });
     let size = 16.0_f32
         .min(response.rect.width())
@@ -63,22 +58,16 @@ pub(in crate::app) fn paint_close_control(ui: &Ui, response: &egui::Response) {
 }
 
 /// By colour and state, the close button's SVG and its bytes.
-type CloseSvgs = HashMap<(Color32, bool), (String, Arc<[u8]>)>;
+type CloseSvgs = IconCache<(Color32, bool), (String, Arc<[u8]>)>;
 
 std::thread_local! {
-    static CLOSE_SVGS: RefCell<CloseSvgs> = RefCell::new(HashMap::new());
+    static CLOSE_SVGS: CloseSvgs = CloseSvgs::default();
 }
 
 /// Empties the recoloured-icon cache, for a theme that changed colours,
 /// and gives back the image URIs it registered.
 pub(super) fn forget_close_svgs() -> Vec<String> {
-    CLOSE_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .drain()
-            .map(|(_, (uri, _))| uri)
-            .collect()
-    })
+    CLOSE_SVGS.with(|cache| cache.drain_values().into_iter().map(|(uri, _)| uri).collect())
 }
 
 #[cfg(test)]

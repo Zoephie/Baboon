@@ -3,6 +3,7 @@
 //! follows its `extends` chain and fills every token.
 
 use super::file::{Report, ThemeFile, parse_color, parse_theme};
+use super::color_math::relative_luminance;
 use super::{Appearance, BuiltIn, ThemeColors, Token};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -442,7 +443,7 @@ impl ThemeLibrary {
             .or(root_built_in.map(BuiltIn::appearance))
             .unwrap_or_else(|| {
                 let guess = match explicit.get(&Token::Background) {
-                    Some(background) if luminance(*background) > 0.2 => Appearance::Light,
+                    Some(background) if relative_luminance(*background) > 0.2 => Appearance::Light,
                     _ => Appearance::Dark,
                 };
                 reports.push(Report::new(
@@ -524,12 +525,6 @@ fn file_name(library: &ThemeLibrary, id: &str) -> String {
             || format!("{id}.json"),
             |name| name.to_string_lossy().into_owned(),
         )
-}
-
-/// Relative luminance, 0 for black and 1 for white.
-pub(in crate::app) fn luminance(color: eframe::egui::Color32) -> f32 {
-    let linear = eframe::egui::Rgba::from(color);
-    0.2126 * linear.r() + 0.7152 * linear.g() + 0.0722 * linear.b()
 }
 
 /// What is wrong with a rename table: a rename to an id no token has, or one

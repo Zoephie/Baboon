@@ -397,24 +397,12 @@ fn color_field_channels(value: &TagFieldData) -> Option<(f32, f32, f32, f32, boo
         TagFieldData::RealRgbColor(c) => (1.0, c.red, c.green, c.blue, false),
         TagFieldData::RealArgbColor(c) => (c.alpha, c.red, c.green, c.blue, true),
         TagFieldData::RgbColor(c) => {
-            let raw = c.0;
-            (
-                1.0,
-                ((raw >> 16) & 0xFF) as f32 / 255.0,
-                ((raw >> 8) & 0xFF) as f32 / 255.0,
-                (raw & 0xFF) as f32 / 255.0,
-                false,
-            )
+            let [r, g, b] = crate::core::color::unpack_rgb(c.0);
+            (1.0, r, g, b, false)
         }
         TagFieldData::ArgbColor(c) => {
-            let raw = c.0;
-            (
-                ((raw >> 24) & 0xFF) as f32 / 255.0,
-                ((raw >> 16) & 0xFF) as f32 / 255.0,
-                ((raw >> 8) & 0xFF) as f32 / 255.0,
-                (raw & 0xFF) as f32 / 255.0,
-                true,
-            )
+            let [r, g, b, a] = crate::core::color::unpack_argb(c.0, crate::core::color::AlphaRule::AsStored);
+            (a, r, g, b, true)
         }
         _ => return None,
     })

@@ -1193,11 +1193,8 @@ pub(in crate::app) fn function_color_stops(function: &TagFunction) -> Vec<Color3
 pub(in crate::app) fn color32_from_argb(argb: u32) -> Color32 {
     // The alpha byte in Halo function ARGB color fields is typically 0
     // (unused/unset), not a transparency value. Force opaque for display.
-    Color32::from_rgb(
-        ((argb >> 16) & 0xFF) as u8,
-        ((argb >> 8) & 0xFF) as u8,
-        (argb & 0xFF) as u8,
-    )
+    let [r, g, b] = crate::core::color::unpack_rgb_bytes(argb);
+    Color32::from_rgb(r, g, b)
 }
 
 pub(in crate::app) fn draw_function_color_gradient_vertical(

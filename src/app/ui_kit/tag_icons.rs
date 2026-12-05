@@ -2,6 +2,7 @@
 //! recoloured in the theme's text colour and darkened to read on light panels.
 
 use super::*;
+use super::themes::color_math::{from_oklab, srgb_contrast as contrast, to_oklab};
 use std::fmt::Write as _;
 
 /// A tag-group icon: its name, which keys its texture, and its SVG.
@@ -322,8 +323,7 @@ pub(in crate::app) fn tag_icon_accent(icon: TagIcon) -> Option<egui::Color32> {
 }
 
 /// Each tag icon redrawn in a colour, by icon name and that colour.
-type ColoredIconBytes =
-    std::cell::RefCell<std::collections::HashMap<(&'static str, [u8; 3]), std::sync::Arc<[u8]>>>;
+type ColoredIconBytes = super::icon_cache::IconCache<(&'static str, [u8; 3])>;
 
 /// `icon` drawn all in `color`, `size` points wide: over a fill of its own
 /// accent, say, where the accent itself would not show.
@@ -337,10 +337,7 @@ pub(in crate::app) fn tag_icon_image_in(
     let (ink, alpha) = icon_ink(color);
     let [r, g, b, _] = ink.to_array();
     let bytes = COLORED_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((icon.name, [r, g, b]))
-            .or_insert_with(|| {
+        cache.get_or_make((icon.name, [r, g, b]), || {
                 let to = format!("#{r:02x}{g:02x}{b:02x}");
                 let mut svg = icon.svg.replace("currentColor", &to);
                 if let Some(accent) = tag_icon_accent(icon) {
@@ -354,7 +351,6 @@ pub(in crate::app) fn tag_icon_image_in(
                 }
                 svg.into_bytes().into()
             })
-            .clone()
     });
     let uri = format!("{}-in{r:02x}{g:02x}{b:02x}.svg", uri.trim_end_matches(".svg"));
     super::recoloured_icons::note_recoloured_uri(&uri);
@@ -363,9 +359,7 @@ pub(in crate::app) fn tag_icon_image_in(
 
 /// Each tag icon in the theme: its text colour, and the backdrop its own
 /// colours are darkened against (light mode only).
-type ThemedIconBytes = std::cell::RefCell<
-    std::collections::HashMap<(&'static str, [u8; 3], Option<[u8; 3]>), std::sync::Arc<[u8]>>,
->;
+type ThemedIconBytes = super::icon_cache::IconCache<(&'static str, [u8; 3], Option<[u8; 3]>)>;
 
 /// `icon` with `currentColor` as `rgb`, and, given a `backdrop`, each of its
 /// own colours darkened until it reads against that backdrop. The ink is
@@ -377,10 +371,7 @@ fn themed_tag_icon_bytes(
     backdrop: Option<[u8; 3]>,
 ) -> std::sync::Arc<[u8]> {
     THEMED_SVGS.with(|cache| {
-        cache
-            .borrow_mut()
-            .entry((icon.name, rgb, backdrop))
-            .or_insert_with(|| {
+        cache.get_or_make((icon.name, rgb, backdrop), || {
                 let [r, g, b] = rgb;
                 // Darkened before the ink goes in, so only the icon's own
                 // colours are.
@@ -392,7 +383,6 @@ fn themed_tag_icon_bytes(
                     .into_bytes()
                     .into()
             })
-            .clone()
     })
 }
 
@@ -451,51 +441,6 @@ fn readable_on(color: [u8; 3], backdrop: [u8; 3]) -> [u8; 3] {
         .unwrap_or(color)
 }
 
-fn linear(channel: u8) -> f32 {
-    let value = channel as f32 / 255.0;
-    if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
-}
-
-fn encoded(value: f32) -> u8 {
-    let value = if value <= 0.003_130_8 {
-        12.92 * value
-    } else {
-        1.055 * value.max(0.0).powf(1.0 / 2.4) - 0.055
-    };
-    (value * 255.0).round().clamp(0.0, 255.0) as u8
-}
-
-/// WCAG contrast between two sRGB colours.
-fn contrast(one: [u8; 3], other: [u8; 3]) -> f32 {
-    let luminance =
-        |[r, g, b]: [u8; 3]| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
-    let (one, other) = (luminance(one), luminance(other));
-    (one.max(other) + 0.05) / (one.min(other) + 0.05)
-}
-
-fn to_oklab([r, g, b]: [u8; 3]) -> [f32; 3] {
-    let [r, g, b] = [linear(r), linear(g), linear(b)];
-    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
-    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
-    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
-    [
-        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
-        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
-        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
-    ]
-}
-
-fn from_oklab([lightness, a, b]: [f32; 3]) -> [u8; 3] {
-    let l = (lightness + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
-    let m = (lightness - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
-    let s = (lightness - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
-    [
-        encoded(4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s),
-        encoded(-1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s),
-        encoded(-0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s),
-    ]
-}
-
 #[cfg(test)]
 fn tag_icon_uri_for_pixels_per_point(icon: &str, pixels_per_point: f32) -> String {
     tag_icon_uri_for_pixels_per_point_and_size(icon, pixels_per_point, 16.0)
@@ -524,8 +469,8 @@ std::thread_local! {
 /// URIs carry their colours; the images egui made from them are forgotten
 /// through [`super::recoloured_icons::note_recoloured_uri`].
 pub(super) fn forget_tag_icon_svgs() {
-    COLORED_SVGS.with(|cache| cache.borrow_mut().clear());
-    THEMED_SVGS.with(|cache| cache.borrow_mut().clear());
+    COLORED_SVGS.with(|cache| cache.clear());
+    THEMED_SVGS.with(|cache| cache.clear());
 }
 
 #[cfg(test)]
