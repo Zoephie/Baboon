@@ -350,20 +350,22 @@ impl<'a> FindPlans<'a> {
 
 /// Collect exact label/value occurrences from a parsed tag in render order.
 pub(in crate::app) fn collect_find_occurrences(
-    tag: &TagFile,
-    tag_key: &str,
-    names: &TagNameIndex,
-    docs: Option<&DefDocs>,
-    query: &str,
-    look_in: FindLookIn,
-    match_case: bool,
-    whole_word: bool,
-    expert_mode: bool,
+    source: FindSource<'_>,
+    search: &FindSearch<'_>,
 ) -> Vec<FindOccurrence> {
     let mut out = Vec::new();
-    let search = FindSearch { query, look_in, match_case, whole_word, expert_mode, limit: None };
-    collect_find_occurrences_slice(tag, tag_key, names, docs, &search, &mut FindCursor::default(), &mut FindPlanCache::new(), None, &mut out);
+    collect_find_occurrences_slice(source, search, &mut FindCursor::default(), &mut FindPlanCache::new(), None, &mut out);
     out
+}
+
+/// The tag a walk searches: the parsed tag, its key, the names its
+/// references resolve against, and the definition docs Find also searches.
+#[derive(Clone, Copy)]
+pub(in crate::app) struct FindSource<'a> {
+    pub(in crate::app) tag: &'a TagFile,
+    pub(in crate::app) tag_key: &'a str,
+    pub(in crate::app) names: &'a TagNameIndex,
+    pub(in crate::app) docs: Option<&'a DefDocs>,
 }
 
 /// What a walk looks for, as one value: [`collect_find_occurrences`]'s
@@ -389,18 +391,15 @@ pub(in crate::app) struct FindCursor(Vec<(usize, usize)>);
 /// [`collect_find_occurrences`] from `cursor`, appending to `out`, until
 /// the walk ends (`true`) or passes `deadline` (`false`, with `cursor`
 /// where to pick up). Matches come in the same order either way.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn collect_find_occurrences_slice(
-    tag: &TagFile,
-    tag_key: &str,
-    names: &TagNameIndex,
-    docs: Option<&DefDocs>,
+    source: FindSource<'_>,
     search: &FindSearch<'_>,
     cursor: &mut FindCursor,
     plans: &mut FindPlanCache,
     deadline: Option<std::time::Instant>,
     out: &mut Vec<FindOccurrence>,
 ) -> bool {
+    let FindSource { tag, tag_key, names, docs } = source;
     // The struct plans an earlier slice of this tag made: each is a name parse
     // and three matcher runs per field, made once per definition per run
     // rather than again every slice.
@@ -992,10 +991,7 @@ impl Baboon {
                 .and_then(|entry| self.def_docs_for_entry(self.model.active, entry));
             let finished = match (&entry, self.model.kits[self.model.active].parsed_tags.get(&tag_key)) {
                 (Some(_), Some(doc)) => collect_find_occurrences_slice(
-                    &doc.tag,
-                    &tag_key,
-                    self.model.names(),
-                    docs.as_deref(),
+                    FindSource { tag: &doc.tag, tag_key: &tag_key, names: self.model.names(), docs: docs.as_deref() },
                     &search,
                     &mut run.cursor,
                     &mut run.plans,
@@ -1366,15 +1362,8 @@ impl Baboon {
                         });
                         match crate::core::source::read_entry(&tag_source, &entry) {
                             Ok(tag) => occurrences.extend(collect_find_occurrences(
-                                &tag,
-                                &entry.key,
-                                &names,
-                                docs.map(|docs| &*docs),
-                                &query,
-                                look_in,
-                                match_case,
-                                whole_word,
-                                expert_mode,
+                                FindSource { tag: &tag, tag_key: &entry.key, names: &names, docs: docs.map(|docs| &*docs) },
+                                &FindSearch { query: &query, look_in, match_case, whole_word, expert_mode, limit: None },
                             )),
                             Err(_) => unreadable += 1,
                         }
@@ -1756,15 +1745,8 @@ mod tests {
         let docs = build_def_docs(&root, GameId::HaloReach, "marker_test");
         let hits = |expert_mode: bool| -> Vec<String> {
             collect_find_occurrences(
-                &tag,
-                "test.marker_test",
-                &TagNameIndex::default(),
-                Some(&docs),
-                "needle",
-                field_names_only(),
-                false,
-                false,
-                expert_mode,
+                FindSource { tag: &tag, tag_key: "test.marker_test", names: &TagNameIndex::default(), docs: Some(&docs) },
+                &FindSearch { query: "needle", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode, limit: None },
             )
             .into_iter()
             .map(|hit| hit.text.to_string())
@@ -1865,15 +1847,8 @@ mod tests {
         let tag = tag_with_one_ai_properties_element();
         let expected = ai_type_name_render_path(&tag);
         let occurrences = collect_find_occurrences(
-            &tag,
-            "test.object",
-            &TagNameIndex::default(),
-            None,
-            "ai type name",
-            field_names_only(),
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None },
+            &FindSearch { query: "ai type name", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         let hit = occurrences
             .iter()
@@ -1887,15 +1862,8 @@ mod tests {
         let tag = tag_with_one_ai_properties_element();
         let rendered_path = ai_type_name_render_path(&tag);
         let occurrences = collect_find_occurrences(
-            &tag,
-            "test.object",
-            &TagNameIndex::default(),
-            None,
-            "ai type name",
-            field_names_only(),
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None },
+            &FindSearch { query: "ai type name", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         let matching_cells = occurrences
             .iter()
@@ -1917,15 +1885,8 @@ mod tests {
             blocks: true,
         };
         let block_hits = collect_find_occurrences(
-            &tag,
-            "test.object",
-            &TagNameIndex::default(),
-            None,
-            "ai properties",
-            blocks_only,
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None },
+            &FindSearch { query: "ai properties", look_in: blocks_only, match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         assert!(
             block_hits
@@ -1934,15 +1895,8 @@ mod tests {
         );
 
         let field_hits = collect_find_occurrences(
-            &tag,
-            "test.object",
-            &TagNameIndex::default(),
-            None,
-            "ai properties",
-            field_names_only(),
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.object", names: &TagNameIndex::default(), docs: None },
+            &FindSearch { query: "ai properties", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         assert!(
             field_hits
@@ -1963,15 +1917,8 @@ mod tests {
         };
 
         let title_hits = collect_find_occurrences(
-            &tag,
-            "test.model",
-            &TagNameIndex::default(),
-            Some(&docs),
-            "level of detail",
-            blocks_only,
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.model", names: &TagNameIndex::default(), docs: Some(&docs) },
+            &FindSearch { query: "level of detail", look_in: blocks_only, match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         assert!(
             title_hits
@@ -1980,15 +1927,8 @@ mod tests {
         );
 
         let body_hits = collect_find_occurrences(
-            &tag,
-            "test.model",
-            &TagNameIndex::default(),
-            Some(&docs),
-            "descending order",
-            blocks_only,
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.model", names: &TagNameIndex::default(), docs: Some(&docs) },
+            &FindSearch { query: "descending order", look_in: blocks_only, match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         assert!(
             body_hits
@@ -2004,15 +1944,8 @@ mod tests {
         let tag = biped_with_one_inherited_ai_properties_element();
         let expected = inherited_ai_type_name_render_path(&tag);
         let occurrences = collect_find_occurrences(
-            &tag,
-            "test.biped",
-            &TagNameIndex::default(),
-            None,
-            "ai type name",
-            field_names_only(),
-            false,
-            false,
-            true,
+            FindSource { tag: &tag, tag_key: "test.biped", names: &TagNameIndex::default(), docs: None },
+            &FindSearch { query: "ai type name", look_in: field_names_only(), match_case: false, whole_word: false, expert_mode: true, limit: None },
         );
         let hit = occurrences
             .iter()
@@ -2116,7 +2049,7 @@ mod tests {
         tag.root_mut().field_mut("bink resource").unwrap().init_resource().unwrap();
         let names = TagNameIndex::default();
         let look_in = FindLookIn { field_names: true, field_values: false, blocks: false };
-        let found = collect_find_occurrences(&tag, "k", &names, None, "bink data", look_in, false, false, true);
+        let found = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: None }, &FindSearch { query: "bink data", look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
         let [hit] = found.as_slice() else {
             panic!("one match inside the resource: {found:?}");
         };
@@ -2135,7 +2068,7 @@ mod tests {
         let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "scenario");
         let look_in = FindLookIn { field_names: true, field_values: true, blocks: true };
         for query in ["e", "point", "0"] {
-            let whole = collect_find_occurrences(&tag, "k", &names, Some(&docs), query, look_in, false, false, true);
+            let whole = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs) }, &FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
             assert!(whole.len() > 100, "{query}: the fixture has matches to find ({})", whole.len());
             let search = FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None };
             let mut cursor = FindCursor::default();
@@ -2143,8 +2076,12 @@ mod tests {
             let mut sliced = Vec::new();
             let mut slices = 0;
             while !collect_find_occurrences_slice(
-                &tag, "k", &names, Some(&docs), &search, &mut cursor, &mut plans,
-                Some(std::time::Instant::now()), &mut sliced,
+                FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs) },
+                &search,
+                &mut cursor,
+                &mut plans,
+                Some(std::time::Instant::now()),
+                &mut sliced,
             ) {
                 assert!(!plans.is_empty() || slices == 0, "a slice kept the plans it made");
                 slices += 1;
@@ -2256,7 +2193,7 @@ mod tests {
             }
         }
         for query in ["0", "-1", "NONE", "none", "x=", "0x", "inf", "e", "marine", "0.5", " "] {
-            let found = collect_find_occurrences(&tag, "k", &names, None, query, look_in, false, false, true);
+            let found = collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: None }, &FindSearch { query, look_in, match_case: false, whole_word: false, expert_mode: true, limit: None });
             let mut expected = 0;
             every_value(tag.root(), &names, query, &mut expected);
             assert_eq!(found.len(), expected, "{query}");
@@ -2274,7 +2211,7 @@ mod tests {
         let docs = build_def_docs(std::path::Path::new("definitions"), GameId::Halo3, "scenario");
         let look_in = FindLookIn { field_names: true, field_values: true, blocks: true };
         let walk = |query: &str, match_case: bool| {
-            collect_find_occurrences(&tag, "k", &names, Some(&docs), query, look_in, match_case, false, true)
+            collect_find_occurrences(FindSource { tag: &tag, tag_key: "k", names: &names, docs: Some(&docs) }, &FindSearch { query, look_in, match_case, whole_word: false, expert_mode: true, limit: None })
         };
         for (wider, query, match_case) in [
             ("e", "en", false), ("o", "point", false), ("0", "0, 0", false),
