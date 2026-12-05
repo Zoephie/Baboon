@@ -197,13 +197,12 @@ pub(in crate::app::model_preview) fn read_sprite_shader(
     let resolved = resolve_embedded_method(reader, shader);
     let resolved_real =
         |name: &str, default: f32| inline_real(resolved.as_ref(), name).unwrap_or(default);
-    let add = parameter(shader, "self_illum_color")
+    let add = Some(shader)
         .filter(|_| chosen("self_illumination") == "constant_color")
-        .and_then(|parameter| elements(parameter, "animated parameters").first().copied())
-        .and_then(|animated| tag_function_at(&animated, "function"))
-        .map(|function| function.evaluate_color(0.0, 0.0))
-        .map_or([0.0; 3], |color| [color.red, color.green, color.blue]);
-    let ([base_map, alpha_map, palette_map, second_map], samplers) = read_maps(reader, shader);
+        .and_then(|shader| color_at_rest(shader, "self_illum_color"))
+        .unwrap_or([0.0; 3]);
+    let ([base_map, alpha_map, palette_map, second_map], samplers) =
+        read_maps(reader, shader, resolved.as_ref());
     let depth_fade = chosen("depth_fade");
     // `compute_depth_fade`: Reach's `low_res` is `on` on DirectX 11, its
     // four taps being the 360's alone, and `palette_shift` fades as `on` does.
@@ -222,12 +221,7 @@ pub(in crate::app::model_preview) fn read_sprite_shader(
             let range = if reach_method {
                 resolved_real("depth_fade_range", 0.1)
             } else {
-                parameter(shader, "depth_fade_range")
-                    .and_then(|parameter| {
-                        elements(parameter, "animated parameters").first().copied()
-                    })
-                    .and_then(|animated| tag_function_at(&animated, "function"))
-                    .map_or(1.0, |function| function.evaluate(0.0, 0.0))
+                parameter_at_rest(shader, "depth_fade_range").unwrap_or(1.0)
             };
             range.max(1e-4)
         }),
@@ -239,14 +233,7 @@ pub(in crate::app::model_preview) fn read_sprite_shader(
         sort_layer: gen3_sort_layer(shader),
         distortion: chosen("specialized_rendering")
             .starts_with("distortion")
-            .then(|| {
-                parameter(shader, "distortion_scale")
-                    .and_then(|parameter| {
-                        elements(parameter, "animated parameters").first().copied()
-                    })
-                    .and_then(|animated| tag_function_at(&animated, "function"))
-                    .map_or(1.0, |function| function.evaluate(0.0, 0.0))
-            }),
+            .then(|| parameter_at_rest(shader, "distortion_scale").unwrap_or(1.0)),
         lighting: match chosen("lighting").as_str() {
             "per_vertex_ravi_order_0" => ParticleLighting::Ambient,
             "per_pixel_ravi_order_3" => ParticleLighting::Directional,
@@ -257,12 +244,8 @@ pub(in crate::app::model_preview) fn read_sprite_shader(
             // pass of its own, whose compositing was not read: it draws unlit.
             _ => ParticleLighting::None,
         },
-        uv_scale: ["starting_uv_scale", "ending_uv_scale"].map(|name| {
-            parameter(shader, name)
-                .and_then(|parameter| elements(parameter, "animated parameters").first().copied())
-                .and_then(|animated| tag_function_at(&animated, "function"))
-                .map_or(1.0, |function| function.evaluate(0.0, 0.0))
-        }),
+        uv_scale: ["starting_uv_scale", "ending_uv_scale"]
+            .map(|name| parameter_at_rest(shader, name).unwrap_or(1.0)),
         base_map,
         alpha_map,
         palette_map,
@@ -313,6 +296,24 @@ pub(super) fn parameter<'a>(shader: TagStruct<'a>, name: &str) -> Option<TagStru
         .find(|parameter| parameter.read_string_id("parameter name").as_deref() == Some(name))
 }
 
+/// The function of the shader's parameter `name`'s first animator, at rest
+/// (input and range 0): how a Halo 3 sprite shader's authored value reads.
+fn parameter_at_rest(shader: TagStruct<'_>, name: &str) -> Option<f32> {
+    first_animator(shader, name).map(|function| function.evaluate(0.0, 0.0))
+}
+
+/// [`parameter_at_rest`] for a colour parameter.
+fn color_at_rest(shader: TagStruct<'_>, name: &str) -> Option<[f32; 3]> {
+    let color = first_animator(shader, name)?.evaluate_color(0.0, 0.0);
+    Some([color.red, color.green, color.blue])
+}
+
+fn first_animator(shader: TagStruct<'_>, name: &str) -> Option<blam_tags::TagFunction> {
+    let found = parameter(shader, name)?;
+    let animated = elements(found, "animated parameters").first().copied()?;
+    tag_function_at(&animated, "function")
+}
+
 fn read_map(reader: &TagReader, shader: TagStruct<'_>, name: &str) -> Option<Gen3Bitmap> {
     let path = parameter(shader, name)?
         .read_tag_ref_path("bitmap")
@@ -320,18 +321,20 @@ fn read_map(reader: &TagReader, shader: TagStruct<'_>, name: &str) -> Option<Gen
     read_gen3_bitmap(reader, &path, 0, SamplerKind::Texture2D)
 }
 
-/// A sprite shader's maps, and the sampler each is baked with. Failing to
-/// resolve leaves what it authored, on the preview's default sampler.
+/// A sprite shader's maps, and the sampler each is baked with, from its
+/// `resolved` method. Failing to resolve leaves what it authored, on the
+/// preview's default sampler.
 fn read_maps(
     reader: &TagReader,
     shader: TagStruct<'_>,
+    resolved: Option<&ResolvedRenderMethod>,
 ) -> ([Option<Gen3Bitmap>; 4], [Option<Sampler>; 4]) {
     const MAPS: [&str; 4] = ["base_map", "alpha_map", "palette", "base_map2"];
-    let Some(resolved) = resolve_embedded_method(reader, shader) else {
+    let Some(resolved) = resolved else {
         return (MAPS.map(|name| read_map(reader, shader, name)), [None; 4]);
     };
     let mut maps = MAPS
-        .map(|name| read_resolved_map(reader, &resolved, name))
+        .map(|name| read_resolved_map(reader, resolved, name))
         .into_iter();
     let (bitmaps, samplers): (Vec<_>, Vec<_>) =
         std::array::from_fn::<_, 4, _>(|_| maps.next().flatten())
