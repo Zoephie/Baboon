@@ -153,6 +153,23 @@ pub(crate) fn run_ui_test(
     output
 }
 
+/// Every piece of text a pass painted, in paint order, with the rect each
+/// was laid out in.
+#[cfg(test)]
+pub(crate) fn painted_texts(output: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+    output
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(text) => Some((
+                text.galley.text().to_owned(),
+                text.galley.rect.translate(text.pos.to_vec2()),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The text a pass put on the clipboard, or empty when it copied nothing.
 /// egui 0.36 reports a copy as an output command rather than a field.
 #[cfg(test)]

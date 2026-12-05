@@ -1163,16 +1163,9 @@ fn a_shading_choice_is_picked_inside_the_shading_menu() {
                 });
             },
         );
-        output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().trim().to_owned(),
-                    text.galley.rect.translate(text.pos.to_vec2()),
-                )),
-                _ => None,
-            })
+        crate::app::painted_texts(&output)
+            .into_iter()
+            .map(|(text, rect)| (text.trim().to_owned(), rect))
             .collect()
     };
     fn click(
@@ -1406,17 +1399,7 @@ impl SetupBody {
                     });
             },
         );
-        output
-            .shapes
-            .iter()
-            .filter_map(|clipped| match &clipped.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().to_owned(),
-                    text.galley.rect.translate(text.pos.to_vec2()),
-                )),
-                _ => None,
-            })
-            .collect()
+        crate::app::painted_texts(&output)
     }
 
     /// Where `title`'s section header puts its Reset: at the row's right.
