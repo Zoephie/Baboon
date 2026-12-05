@@ -1422,7 +1422,7 @@ mod tests {
             ..Default::default()
         }, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                crate::app::editor::draw_tag_pane(&cx!(app, ctx), ui, 0, &entry, scope, false,
+                crate::app::editor::draw_tag_pane(&cx!(app, ctx), ui, crate::app::editor::PaneTag { kit_index: 0, entry: &entry, scope }, false,
                     crate::app::editor::PaneInputs {
                         find: &app.search.find, field_nav: app.references.field_nav.as_ref(), audio: &app.audio,
                         def_docs: None, ce_sound: None, live_preview: None,

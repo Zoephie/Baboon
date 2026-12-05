@@ -213,9 +213,7 @@ impl egui_tiles::Behavior<String> for TagPaneBehavior<'_, '_, '_> {
                         draw_tag_pane(
                             cx,
                             ui,
-                            kit_index,
-                            entry,
-                            &scope,
+                            crate::app::editor::PaneTag { kit_index, entry, scope: &scope },
                             true,
                             inputs,
                             &mut parts.views[self.kit],

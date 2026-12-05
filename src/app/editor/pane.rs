@@ -219,18 +219,16 @@ pub(super) fn colour_popup_layout_stamp(stamp: crate::core::document::LayoutStam
 /// one too, since applying no ops is what closes the undo coalescing
 /// window. A caller that renders a chrome row of its own (a dock button, a
 /// tile tab bar) draws it before calling.
-#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn draw_tag_pane(
     cx: &Ctx,
     ui: &mut Ui,
-    kit_index: usize,
-    entry: &TagEntry,
-    scope: &str,
+    tag: PaneTag<'_>,
     show_keyword_bar: bool,
     inputs: PaneInputs,
     view: &mut KitView,
     editor: &mut EditorFeature,
 ) {
+    let PaneTag { kit_index, entry, scope } = tag;
     let ctx = cx.egui;
     if ctx.input(|input| input.key_pressed(egui::Key::Escape)) && string_row_clipboard::escape_dismisses(ctx) { string_row_clipboard::dismiss(ctx); }
     let kit_read_only = cx.model.editing_kit_is_read_only(kit_index);
