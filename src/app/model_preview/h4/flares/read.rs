@@ -7,7 +7,7 @@ use super::{
 };
 use blam_tags::{TagFile, TagFunction, TagStruct};
 use crate::app::model_preview::common::attached::{Placement, placed_at_markers};
-use crate::app::model_preview::common::flares::bitmap_aspect;
+use crate::app::model_preview::common::flares::{CoronaRotation, bitmap_aspect};
 use crate::app::model_preview::common::view::ViewFrame;
 use std::sync::Arc;
 
@@ -143,7 +143,7 @@ pub(crate) struct H4LensFlare {
     pub(super) offset_direction: OcclusionOffset,
     pub(super) inner_scale: f32,
     pub(super) falloff_function: u8,
-    pub(super) rotation_function: i128,
+    pub(super) rotation_function: CoronaRotation,
     pub(super) rotation_scale: f32,
     pub(super) time_brightness: Option<Arc<TagFunction>>,
     pub(super) age_brightness: Option<Arc<TagFunction>>,

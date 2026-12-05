@@ -15,7 +15,10 @@ use super::super::super::effects::{
     read_part_placement,
 };
 use super::super::super::functions::FunctionValues;
-use crate::app::model_preview::common::flares::{FlareSprite, OcclusionOffset, bitmap_aspect, corona_rotation};
+use crate::app::model_preview::common::flares::{
+    CoronaRotation, FlareSprite, OcclusionOffset, bitmap_aspect, corona_rotation,
+    occlusion_inner_scale,
+};
 use crate::app::model_preview::common::marker::MarkerFrame;
 use blam_tags::tag_function::transition_function_evaluate;
 
@@ -56,7 +59,7 @@ pub(crate) struct Gen3Flare {
     time_color: Option<Gen3FlareColor>,
     age_color: Option<Gen3FlareColor>,
     /// `lens_flares_evaluate_corona_rotation_function`'s, and its scale in radians.
-    rotation_function: i128,
+    rotation_function: CoronaRotation,
     rotation_scale: f32,
     rotates_from_center: bool,
     radius_by_distance: bool,
@@ -70,8 +73,8 @@ pub(crate) struct Gen3Flare {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum FlareInner {
     /// Halo 3's `occlusion inner radius scale`: an enum, the radius halved
-    /// that many times.
-    Halved(i128),
+    /// up to six times, held as the share it leaves.
+    Halved(f32),
     /// Reach's: the fraction of the corona to occlude against, which
     /// `lens_flare_render_internal` (the 360's 0x826a8ce0) eases back toward
     /// the whole corona as it shrinks on screen.
@@ -82,7 +85,7 @@ impl FlareInner {
     /// The patch's share of `radius`, for a flare `pixels` wide plus high.
     fn share(self, pixels: f32) -> f32 {
         match self {
-            Self::Halved(times) => 1.0 / 2f32.powi(i32::try_from(times).unwrap_or(i32::MAX)),
+            Self::Halved(share) => share,
             Self::Fraction(inner) => {
                 let size = (pixels / INNER_OCCLUSION_PIXELS).clamp(0.0, 1.0);
                 inner + (1.0 - inner) * (1.0 - size)
@@ -215,16 +218,10 @@ pub(in crate::app::model_preview) struct Gen3EffectScale {
     pub(in crate::app::model_preview) scaled: bool,
 }
 
-/// `rotation function`, as `lens_flares_evaluate_corona_rotation_function`
-/// numbers it: 0 for none.
-pub(in crate::app::model_preview) fn rotation_function(root: TagStruct<'_>) -> i128 {
-    match root.read_enum_option("rotation function").as_deref() {
-        Some("rotation A") => 1,
-        Some("rotation B") => 2,
-        Some("rotation-translation") => 3,
-        Some("translation") => 4,
-        _ => 0,
-    }
+/// `rotation function`, which `lens_flares_evaluate_corona_rotation_function`
+/// switches on.
+pub(in crate::app::model_preview) fn rotation_function(root: TagStruct<'_>) -> CoronaRotation {
+    CoronaRotation::read(root)
 }
 
 fn block_function(root: TagStruct<'_>, block: &str) -> Option<Arc<TagFunction>> {
@@ -270,10 +267,7 @@ pub(in crate::app::model_preview) fn read_h3_flare(
             root.read_real("occlusion inner radius scale")
                 .unwrap_or(1.0),
         ),
-        None => FlareInner::Halved(
-            root.read_int_any("occlusion inner radius scale")
-                .unwrap_or(0),
-        ),
+        None => FlareInner::Halved(occlusion_inner_scale(root).unwrap_or(1.0)),
     };
     let color = reflection.read_rgb("color");
     let fade = |name: &str| root.read_real(name).unwrap_or(0.0);
@@ -849,11 +843,11 @@ mod tests {
         assert_eq!(reach.share(600.0), 0.25);
         assert_eq!(reach.share(5000.0), 0.25);
         assert_eq!(
-            FlareInner::Halved(2).share(5000.0),
+            FlareInner::Halved(0.25).share(5000.0),
             0.25,
             "Halo 3's ignores its size"
         );
-        assert_eq!(FlareInner::Halved(2).share(0.0), 0.25);
+        assert_eq!(FlareInner::Halved(0.25).share(0.0), 0.25);
     }
 
     /// `BLAM_TEST_HREK` and `BLAM_TEST_H3EK`: the kits' tags folders.
@@ -956,7 +950,7 @@ mod tests {
             falloff: 0,
             occlusion_offset: 0.0,
             occlusion_offset_direction: OcclusionOffset::None,
-            inner: FlareInner::Halved(0),
+            inner: FlareInner::Halved(1.0),
             curves: None,
             rotation_offset: 0.0,
             radius: [0.5, 0.5],
@@ -971,7 +965,7 @@ mod tests {
             age_rotation: None,
             time_color: None,
             age_color: None,
-            rotation_function: 0,
+            rotation_function: CoronaRotation::None,
             rotation_scale: 0.0,
             rotates_from_center: false,
             radius_by_distance: true,

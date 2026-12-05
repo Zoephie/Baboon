@@ -24,9 +24,6 @@ pub(super) const FIELD_OF_VIEW: [f32; 2] = [1.0, 120.0];
 /// What the brightness of `sub_8ED2A0` comes to, at most.
 pub(super) const BRIGHTEST: f32 = 4.0;
 
-/// `occlusion inner radius scale`.
-pub(super) const INNER_SCALES: [f32; 7] = [1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125, 0.015625];
-
 /// The second of two fields that share a name, by its place in the struct.
 pub(super) fn second_field_int(root: TagStruct<'_>, name: &str) -> Option<i128> {
     let field = root.fields().filter(|field| field.name() == name).nth(1)?;

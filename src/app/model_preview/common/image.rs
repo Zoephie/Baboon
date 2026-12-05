@@ -2,7 +2,7 @@
 //! card, and how it is sampled: shared by every game's drawing.
 
 use super::super::materials::TextureImage;
-use blam_tags::bitmap::BitmapFormat;
+use blam_tags::bitmap::{BitmapCurve, BitmapFormat};
 use blam_tags::render_method::{BitmapAddressMode, BitmapFilterMode};
 
 /// A decoded map of any shape a pass samples.
@@ -76,7 +76,7 @@ impl ImageTexels {
     /// Halo 4's MCC upload (`halo4_tag_test` 0x1408D93B0, sRGB views
     /// 0x1408D9510). Only the five formats with an sRGB twin can read
     /// sRGB, when the curve is xRGB, sRGB or unknown; `dxn` is BC5_SNORM.
-    pub(crate) fn of_halo4(format: BitmapFormat, curve: i128) -> Self {
+    pub(crate) fn of_halo4(format: BitmapFormat, curve: BitmapCurve) -> Self {
         match format {
             BitmapFormat::Dxn
             | BitmapFormat::DxnSnorm
@@ -89,7 +89,10 @@ impl ImageTexels {
             | BitmapFormat::Dxt1
             | BitmapFormat::Dxt3
             | BitmapFormat::Dxt5
-                if matches!(curve, 0 | 1 | 5) =>
+                if matches!(
+                    curve,
+                    BitmapCurve::Unknown | BitmapCurve::XrgbGamma2 | BitmapCurve::Srgb
+                ) =>
             {
                 Self::Srgb
             }

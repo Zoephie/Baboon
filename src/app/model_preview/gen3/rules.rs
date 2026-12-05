@@ -6,7 +6,7 @@ use super::super::common::image::ImageTexels;
 use super::effects::light_volumes::Gen3VolumeDefinition;
 use super::shaders::{Gen3Clock, Gen3Pass, RenderMethodDialect};
 use blam_tags::TagStruct;
-use blam_tags::bitmap::BitmapFormat;
+use blam_tags::bitmap::{BitmapCurve, BitmapFormat};
 
 /// One game's gen3 choices, flag by flag.
 #[derive(Debug, Clone, Copy)]
@@ -34,7 +34,7 @@ pub(crate) struct Gen3Rules {
     pub(crate) environment_maps: bool,
     /// How a bitmap's format and curve upload, where the game has its own
     /// table (Halo 4's); `None` goes by the format and the curve's sRGB.
-    pub(crate) texels: Option<fn(BitmapFormat, i128) -> ImageTexels>,
+    pub(crate) texels: Option<fn(BitmapFormat, BitmapCurve) -> ImageTexels>,
     /// Whether `y8` and `ay8` upload as R8_UNORM, read in red alone: Halo 4's
     /// (`halo4_tag_test` 0x141B7E080), whose DirectX 11 views have no swizzle.
     pub(crate) luminance_as_red: bool,

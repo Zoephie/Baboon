@@ -17,6 +17,10 @@ use blam_tags::render_method::{
 };
 use std::sync::Arc;
 
+/// The postprocess's `flags` bit `render_method_update_postprocess` sets for a
+/// single-pass method; the field is a plain integer, with no option names.
+const POSTPROCESS_SINGLE_PASS: i32 = 1 << 0;
+
 /// The first of these a family has is what lights its objects.
 const LIT_ENTRIES: [&str; 3] = ["static_sh", "static_per_vertex", "default"];
 
@@ -126,7 +130,7 @@ fn compile_passes(
     let single_pass = method
         .postprocess_definition
         .as_ref()
-        .is_some_and(|baked| baked.flags & 1 != 0);
+        .is_some_and(|baked| baked.flags & POSTPROCESS_SINGLE_PASS != 0);
     let own_albedo = !opaque || single_pass;
     // `render_albedo_decals`: into the albedo target, to be lit with what's under.
     let decal = definition.is_decal();
