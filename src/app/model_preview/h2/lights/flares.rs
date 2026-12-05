@@ -355,8 +355,15 @@ impl H2FlareAt {
     }
 
     /// `lens_flare_draw_callback`. `occlusion` is `rasterizer_occlusion_get_result`
-    /// with the chained test, and of the outer test alone.
-    pub(crate) fn sprites(&self, draw: AttachmentDraw<'_>, occlusion: [f32; 2]) -> Vec<FlareSprite> {
+    /// with the chained test, and of the outer test alone. Into `sprites`,
+    /// cleared first.
+    pub(crate) fn sprites(
+        &self,
+        draw: AttachmentDraw<'_>,
+        occlusion: [f32; 2],
+        sprites: &mut Vec<FlareSprite>,
+    ) {
+        sprites.clear();
         let AttachmentDraw {
             values,
             change_colors,
@@ -371,11 +378,11 @@ impl H2FlareAt {
         let depth = dot(to_light, view.forward);
         // `sub_92DA00` drops it past its far fade.
         if flare.fade[0] != flare.fade[1] && flare.fade[1] <= depth {
-            return Vec::new();
+            return;
         }
         let scaled_by_marker = flare.flags.scale_by_marker;
         let Some(value) = self.value(values, time, onset) else {
-            return Vec::new();
+            return;
         };
         // A marker's scale takes the place of the attachment's, and of its color.
         let interpolation = if scaled_by_marker { 1.0 } else { value };
@@ -387,7 +394,7 @@ impl H2FlareAt {
         let external = match &self.light {
             Some(light) => {
                 let Some(diffuse) = light.diffuse_at(value, time) else {
-                    return Vec::new();
+                    return;
                 };
                 if scaled_by_marker { [1.0; 3] } else { diffuse }
             }
@@ -419,7 +426,7 @@ impl H2FlareAt {
             brightness *= function.evaluate(time, 0.0);
         }
         if brightness <= 0.0 {
-            return Vec::new();
+            return;
         }
         let color = flare.color.as_ref().map_or([1.0; 3], |function| {
             let color = function.evaluate_color(time, 0.0);
@@ -438,7 +445,6 @@ impl H2FlareAt {
         let screen_angle = dot(to_light, view.right).atan2(dot(to_light, view.up));
         let mirror: [f32; 3] =
             std::array::from_fn(|axis| (view.forward[axis] * depth - to_light[axis]) * 2.0);
-        let mut sprites = Vec::new();
         for (index, reflection) in flare.reflections.iter().enumerate() {
             let [low, high] = reflection.brightness;
             let scale = lerp(low, high, interpolation).clamp(0.0, 1.0);
@@ -486,7 +492,6 @@ impl H2FlareAt {
                 depth_tested: reflection.flags.occluded_by_solid_objects,
             });
         }
-        sprites
     }
 }
 

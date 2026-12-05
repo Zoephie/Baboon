@@ -171,7 +171,9 @@ impl Dx9Game for H2Game {
                         time: frame.time,
                         onset,
                     };
-                    for quad in at.quads(volume, draw) {
+                    let quads = &mut h2.scratch.volume_quads;
+                    at.quads(volume, draw, quads);
+                    for quad in quads.iter() {
                         draw_sprite_quad(gl, flares, camera, quad.corners, quad.color);
                     }
                 }
@@ -188,7 +190,9 @@ impl Dx9Game for H2Game {
                     };
                     gl.bind_texture(glow::TEXTURE_2D, Some(*texture));
                     gen3_set_blend(gl, Gen3Blend::PreMultiplied);
-                    for quad in at.quads(arc, values, bones, view, frame.time) {
+                    let scratch = &mut h2.scratch.liquid;
+                    at.quads(arc, values, bones, view, frame.time, scratch);
+                    for quad in &scratch.quads {
                         draw_sprite_quad(gl, flares, camera, quad.corners, quad.color);
                     }
                 }
@@ -263,11 +267,12 @@ impl Dx9Game for H2Game {
                     time: frame.time,
                     onset,
                 };
-                let sprites = at.sprites(draw, occlusion);
+                let sprites = &mut h2.scratch.flare_sprites;
+                at.sprites(draw, occlusion, sprites);
                 let Some(textures) = h2.textures.flares.get(index) else {
                     continue;
                 };
-                draw_flare_sprites(gl, flares, camera, view, &sprites, textures);
+                draw_flare_sprites(gl, flares, camera, view, sprites, textures);
             }
         }
     }

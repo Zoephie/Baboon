@@ -59,7 +59,20 @@ fn sprites_of(
         time: 0.0,
         onset: 0.0,
     };
-    at.sprites(draw, occlusion)
+    let mut sprites = vec![FlareSprite {
+        center: [9.0; 3],
+        extent: [1.0; 2],
+        rotation: 0.0,
+        color: [1.0; 3],
+        alpha: 1.0,
+        image: 0,
+        highlight: None,
+        tint: None,
+        depth_tested: false,
+    }];
+    // Cleared, not appended to: a slot's list carries the last frame's.
+    at.sprites(draw, occlusion, &mut sprites);
+    sprites
 }
 
 fn reflection(flags: ReflectionFlags) -> H2Reflection {

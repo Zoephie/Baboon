@@ -621,8 +621,15 @@ impl H2LightVolume {
         Some(([fade; 3], lit.brightness))
     }
 
-    /// `rasterizer_light_volume_render`, as a quad a sprite.
-    pub(crate) fn quads(&self, volume: &H2Volume, draw: AttachmentDraw<'_>) -> Vec<AntennaQuad> {
+    /// `rasterizer_light_volume_render`, as a quad a sprite, into `quads`
+    /// (cleared first).
+    pub(crate) fn quads(
+        &self,
+        volume: &H2Volume,
+        draw: AttachmentDraw<'_>,
+        quads: &mut Vec<AntennaQuad>,
+    ) {
+        quads.clear();
         let AttachmentDraw {
             values,
             change_colors,
@@ -632,7 +639,7 @@ impl H2LightVolume {
             onset,
         } = draw;
         let Some((tint_by, submitted)) = self.submitted(values, change_colors, time, onset) else {
-            return Vec::new();
+            return;
         };
         let (origin, forward) = posed_on(self.node, self.position, self.forward, bones);
         let to_eye: [f32; 3] = std::array::from_fn(|axis| view.eye[axis] - origin[axis]);
@@ -641,7 +648,7 @@ impl H2LightVolume {
         let fade = camera_fade(self.falloff, distance);
         let brightness = fade * submitted;
         if brightness <= 0.0 {
-            return Vec::new();
+            return;
         }
         let facing_cosine = dot(unit_eye, forward).abs();
         let facing = 1.0
@@ -673,8 +680,7 @@ impl H2LightVolume {
         let (side, lift) = screen_axes(cos, sin, view);
         let geometric = (volume.spacing == Spacing::Geometric)
             .then(|| Geometric::of(&volume.radius, volume.count, facing));
-        (0..volume.count)
-            .filter_map(|sprite| {
+        quads.extend((0..volume.count).filter_map(|sprite| {
                 let along = volume.place_along(sprite, facing, geometric.as_ref());
                 let offset = volume.offset.evaluate(along, facing) * self.marker_scale;
                 let radius = volume.radius.evaluate(along, facing) * self.marker_scale;
@@ -710,8 +716,7 @@ impl H2LightVolume {
                 // it only adds light and never darkens what is behind.
                 let color = [tint[0], tint[1], tint[2], 0.0];
                 Some(facing_quad(center, side, lift, [half_wide, half_high], color))
-            })
-            .collect()
+            }));
     }
 }
 

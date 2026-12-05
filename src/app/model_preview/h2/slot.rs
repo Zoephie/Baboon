@@ -132,6 +132,9 @@ impl<T: Copy> SharedUploads<T> {
 #[derive(Default)]
 pub(in crate::app::model_preview) struct H2Scratch {
     pub(in crate::app::model_preview) contrail_quads: Vec<super::contrails::H2ContrailQuad>,
+    pub(in crate::app::model_preview) volume_quads: Vec<crate::app::model_preview::common::sprites::AntennaQuad>,
+    pub(in crate::app::model_preview) liquid: super::liquid::LiquidScratch,
+    pub(in crate::app::model_preview) flare_sprites: Vec<crate::app::model_preview::common::flares::FlareSprite>,
 }
 
 /// Halo 2's state for one of the renderer's slots.
