@@ -4,10 +4,12 @@
 //! enforce that.
 
 pub(crate) mod app_shortcut;
+pub(crate) mod artifacts;
 pub(crate) mod bundled;
 pub(crate) mod created_tags;
 pub(crate) mod document;
 pub(crate) mod format;
+pub(crate) mod fs_atomic;
 pub(crate) mod folder_merge;
 pub(crate) mod fs_probe;
 pub(crate) mod game;

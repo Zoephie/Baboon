@@ -635,7 +635,8 @@ impl Baboon {
                 .collect::<String>()
         );
         let path = directory.join(&filename);
-        crate::app::prefs::write_bytes_atomic(&path, &bytes, &path.display().to_string())?;
+        crate::core::fs_atomic::write_atomic(&path, &bytes)
+            .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
         let source = self.model.kits[kit_index]
             .source
             .as_ref()
@@ -653,7 +654,8 @@ impl Baboon {
         let bytes = serde_json::to_vec_pretty(&manifest)
             .map_err(|error| format!("Could not encode the recovery manifest: {error}"))?;
         let path = directory.join("manifest.json");
-        crate::app::prefs::write_bytes_atomic(&path, &bytes, &path.display().to_string())
+        crate::core::fs_atomic::write_atomic(&path, &bytes)
+            .map_err(|error| format!("Could not save {}: {error}", path.display()))
     }
 
     pub(super) fn clear_chimp_recovery_packages(
@@ -685,7 +687,8 @@ impl Baboon {
             let bytes = serde_json::to_vec_pretty(&manifest)
                 .map_err(|error| format!("Could not encode Chimp recovery manifest: {error}"))?;
             let path = directory.join("manifest.json");
-            crate::app::prefs::write_bytes_atomic(&path, &bytes, &path.display().to_string())?;
+            crate::core::fs_atomic::write_atomic(&path, &bytes)
+            .map_err(|error| format!("Could not save {}: {error}", path.display()))?;
         }
         // The manifest is the recovery authority. Once it no longer names the
         // packages, stale payload cleanup cannot make discarded edits return.

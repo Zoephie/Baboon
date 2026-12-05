@@ -7,7 +7,7 @@ use super::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 const TAG_COMPAT_FILE: &str = "tag_compat.sqlite3";
-const TAG_COMPAT_SCHEMA_VERSION: i64 = 1;
+use crate::core::artifacts::{TAG_COMPAT_SCHEMA_VERSION, csv_row};
 
 /// What happens to a field, struct or group crossing a profile pair. Mirrors
 /// the generator's `CompatVerdict`; kept separate so the read side does not
@@ -371,20 +371,6 @@ impl TagCompatUiState {
         }
         out
     }
-}
-
-fn csv_row(cells: &[&str]) -> String {
-    cells
-        .iter()
-        .map(|cell| {
-            if cell.contains([',', '"', '\n', '\r']) {
-                format!("\"{}\"", cell.replace('"', "\"\""))
-            } else {
-                (*cell).to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 fn open_database(path: &Path) -> Result<Connection, String> {

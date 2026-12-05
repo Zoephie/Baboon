@@ -604,12 +604,9 @@ impl KeywordStore {
         }
         self.by_tag = Arc::new(merged);
         self.reindex();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let result = serde_json::to_string_pretty(&self.by_tag)
             .map_err(|error| error.to_string())
-            .and_then(|text| write_atomic(&path, &text));
+            .and_then(|text| crate::core::fs_atomic::write_atomic(&path, text.as_bytes()).map_err(|error| error.to_string()));
         match result {
             Ok(()) => {
                 self.touched.clear();
@@ -725,21 +722,6 @@ pub(crate) fn set_aside(path: &std::path::Path) -> std::io::Result<std::path::Pa
         return Ok(kept);
     }
     unreachable!("an unbounded range always yields")
-}
-
-/// Replace `path` with `text` so a crash leaves either the old file or the
-/// new one, never a truncated one.
-pub(crate) fn write_atomic(path: &std::path::Path, text: &str) -> Result<(), String> {
-    write_bytes_atomic(path, text.as_bytes()).map_err(|error| error.to_string())
-}
-
-/// Replace `path` with `bytes` so a crash or a failed write leaves either the
-/// old file or the new one, never a truncated one.
-pub(crate) fn write_bytes_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let mut file = atomic_write_file::AtomicWriteFile::open(path)?;
-    file.write_all(bytes)?;
-    file.commit()
 }
 
 #[cfg(test)]

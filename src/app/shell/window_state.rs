@@ -5,11 +5,9 @@
 //! configuration directory.
 
 use std::fs;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use atomic_write_file::AtomicWriteFile;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 
@@ -224,20 +222,11 @@ fn parse_state(text: &str) -> Option<PersistedWindowState> {
 }
 
 fn write_state_atomic(path: &Path, state: &PersistedWindowState) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("could not create window-state directory: {error}"))?;
-    }
-    let text = serde_json::to_string_pretty(state)
+    let mut text = serde_json::to_string_pretty(state)
         .map_err(|error| format!("could not encode window state: {error}"))?;
-    let mut file = AtomicWriteFile::open(path)
-        .map_err(|error| format!("could not open atomic window-state file: {error}"))?;
-    file.write_all(text.as_bytes())
-        .map_err(|error| format!("could not write window state: {error}"))?;
-    file.write_all(b"\n")
-        .map_err(|error| format!("could not finish window state: {error}"))?;
-    file.commit()
-        .map_err(|error| format!("could not commit window state: {error}"))
+    text.push('\n');
+    crate::core::fs_atomic::write_atomic(path, text.as_bytes())
+        .map_err(|error| format!("could not save window state: {error}"))
 }
 
 /// What a window's logical size is multiplied by to get the units its

@@ -90,7 +90,7 @@ fn stored_prefs_from_text(read: PrefsRead) -> StoredPrefs {
     let prefs = prefs_from_value(&value);
     if let Some(migrated) = editing_kit_migration(&value, &prefs)
         && let Ok(text) = serde_json::to_string_pretty(&migrated)
-        && let Err(error) = write_text_atomic(&prefs_path(), &text, "preferences")
+        && let Err(error) = crate::core::fs_atomic::write_atomic(&prefs_path(), text.as_bytes())
     {
         eprintln!("Could not save editing-kit migration: {error}");
     }
@@ -1023,7 +1023,8 @@ pub(super) fn save_gui_prefs(
     let value = prefs_to_value(prefs, terminal_open_games, first_run_complete);
     let text = serde_json::to_string_pretty(&value)
         .map_err(|error| format!("Could not encode preferences: {error}"))?;
-    write_text_atomic(&path, &text, "preferences")
+    crate::core::fs_atomic::write_atomic(&path, text.as_bytes())
+        .map_err(|error| format!("Could not save preferences: {error}"))
 }
 
 /// Encodes preferences as the JSON stored in `prefs.json`.
@@ -1145,30 +1146,6 @@ fn prefs_to_value(
     // Keys a newer build wrote go back after the ones this build knows.
     keep_unknown_fields(&mut value, Some(&prefs.unknown.keys));
     value
-}
-
-/// Replace `path` with `text` so a crash leaves either the old file or the
-/// new one. This used to remove the old file before renaming the new one in,
-/// so a crash between the two left no file at all.
-pub(in crate::app) fn write_text_atomic(path: &Path, text: &str, what: &str) -> Result<(), String> {
-    write_bytes_atomic(path, text.as_bytes(), what)
-}
-
-/// [`write_text_atomic`] for bytes. The folder is created first: the
-/// temporary file is made beside the target, so a missing folder failed every
-/// write to it, such as the editing-kit upgrade of preferences read from the
-/// legacy location before the current folder existed.
-pub(in crate::app) fn write_bytes_atomic(path: &Path, bytes: &[u8], what: &str) -> Result<(), String> {
-    use std::io::Write as _;
-    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-        fs::create_dir_all(parent).map_err(|error| format!("Could not create the folder for {what}: {error}"))?;
-    }
-    let mut file = atomic_write_file::AtomicWriteFile::open(path)
-        .map_err(|error| format!("Could not save {what}: {error}"))?;
-    file.write_all(bytes)
-        .map_err(|error| format!("Could not save {what}: {error}"))?;
-    file.commit()
-        .map_err(|error| format!("Could not install {what}: {error}"))
 }
 
 /// The game identifiers for which the terminal should auto-open.
@@ -1968,18 +1945,6 @@ mod tests {
         assert_eq!(object_keys(&written["browser_section_states"]), keys);
         assert_eq!(object_keys(&written["kit_shortcut_layouts"]), keys);
         assert_eq!(strings(&written["kit_shortcut_layouts"]["key00"]["hidden"]), keys);
-    }
-
-    /// An atomic write makes its folder first, so preferences read from the
-    /// legacy location can be written to the current one before anything
-    /// else has created it.
-    #[test]
-    fn an_atomic_write_creates_the_folder_it_writes_into() {
-        let dir = crate::core::test_kits::unique_temp_dir("baboon-atomic-write-folder");
-        let path = dir.join("not yet made").join("prefs.json");
-        write_text_atomic(&path, "{}", "preferences").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// While the file could not be read, the throttled check writes nothing,

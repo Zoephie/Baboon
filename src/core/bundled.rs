@@ -89,7 +89,7 @@ pub(crate) fn definitions_missing_message(path: &Path) -> String {
 /// The bundled script documentation, in the help docs root.
 pub(crate) const SCRIPT_DOCS_FILE: &str = "script_docs.sqlite3";
 /// The script documentation schema this build reads.
-pub(crate) const SCRIPT_DOCS_SCHEMA_VERSION: i64 = 1;
+use crate::core::artifacts::SCRIPT_DOCS_SCHEMA_VERSION;
 
 /// Open the script documentation read-only, refusing a schema this build
 /// doesn't read. The Script Docs window and the script path checks share it.

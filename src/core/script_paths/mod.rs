@@ -331,7 +331,7 @@ pub(crate) fn fix_scripts(
     }
     for (path, text) in data_files {
         transaction.will_modify(&path)?;
-        write_file(&path, &text)
+        crate::core::fs_atomic::write_atomic(&path, &text)
             .map_err(|error| format!("Could not update script {}: {error}", path.display()))?;
         summary.files_written += 1;
     }
@@ -886,16 +886,6 @@ fn hsc_files(data: &Path) -> Vec<PathBuf> {
     }
     files.sort();
     files
-}
-
-/// Write through a temporary file beside `path`, so a failed write leaves
-/// the original whole.
-fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let temporary = path.with_extension("hsc.baboon-write");
-    fs::write(&temporary, bytes)?;
-    fs::rename(&temporary, path).inspect_err(|_| {
-        let _ = fs::remove_file(&temporary);
-    })
 }
 
 #[cfg(test)]
