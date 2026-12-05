@@ -77,6 +77,25 @@ pub(in crate::app) fn outside_referrer_keys(
     out
 }
 
+/// The display paths of the tags outside `inside` that reference a tag in
+/// it, in natural order. `None` when `source` has no reverse-dependency index.
+pub(in crate::app) fn outside_referrer_paths(
+    source: &LoadedSourceData,
+    inside: &[TagEntry],
+    names: &TagNameIndex,
+) -> Option<Vec<String>> {
+    let index = source.reverse_dependencies.as_ref()?;
+    let keys = outside_referrer_keys(inside, index, names);
+    let mut paths = source
+        .full_entry_set()
+        .iter()
+        .filter(|entry| keys.contains(&entry.key))
+        .map(|entry| entry.display_path.clone())
+        .collect::<Vec<_>>();
+    paths.sort_by_cached_key(|path| crate::core::source::natural_key(path));
+    Some(paths)
+}
+
 impl Baboon {
     /// Open Rename Folder for a loose folder, with what it would change
     /// counted up front.
@@ -136,18 +155,10 @@ impl Baboon {
                 }
             },
         };
-        let outside_referrers = self.model.source().and_then(|source| {
-            let index = source.reverse_dependencies.as_ref()?;
-            let keys = outside_referrer_keys(&inside, index, &names);
-            let mut paths = source
-                .full_entry_set()
-                .iter()
-                .filter(|entry| keys.contains(&entry.key))
-                .map(|entry| entry.display_path.clone())
-                .collect::<Vec<_>>();
-            paths.sort_by_cached_key(|path| crate::core::source::natural_key(path));
-            Some(paths)
-        });
+        let outside_referrers = self
+            .model
+            .source()
+            .and_then(|source| outside_referrer_paths(source, &inside, &names));
         let parent_display = rel_path
             .parent()
             .map(tag_path::relative_tag_path)

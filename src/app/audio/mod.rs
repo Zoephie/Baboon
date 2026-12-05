@@ -254,12 +254,7 @@ impl<'a> SoundRequests<'a> {
     }
 
     pub(in crate::app) fn push_back(&mut self, action: SoundAction) {
-        self.queue.push_back(SoundRequest {
-            owner: self.owner.clone(),
-            clip: None,
-            preview: false,
-            action,
-        });
+        self.push(action, None, false);
     }
 
     /// Whether a play for `clip` from this tab is already queued.
@@ -271,31 +266,26 @@ impl<'a> SoundRequests<'a> {
 
     /// Queue a play for one of the tab's clips.
     pub(in crate::app) fn play_clip(&mut self, action: SoundAction, clip: String) {
-        self.queue.push_back(SoundRequest {
-            owner: self.owner.clone(),
-            clip: Some(clip),
-            preview: false,
-            action,
-        });
+        self.push(action, Some(clip), false);
     }
 
     /// Queue an action about one of the tab's clips (its region) without
     /// playing it.
     pub(in crate::app) fn push_for_clip(&mut self, action: SoundAction, clip: String) {
-        self.queue.push_back(SoundRequest {
-            owner: self.owner.clone(),
-            clip: Some(clip),
-            preview: false,
-            action,
-        });
+        self.push(action, Some(clip), false);
     }
 
     /// Queue a decode of one of the tab's clips for its waveform alone.
     pub(in crate::app) fn preview_clip(&mut self, action: SoundAction, clip: String) {
+        self.push(action, Some(clip), true);
+    }
+
+    /// Queue `action` from this tab, about `clip` if it names one.
+    fn push(&mut self, action: SoundAction, clip: Option<String>, preview: bool) {
         self.queue.push_back(SoundRequest {
             owner: self.owner.clone(),
-            clip: Some(clip),
-            preview: true,
+            clip: clip,
+            preview: preview,
             action,
         });
     }
