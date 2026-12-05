@@ -105,8 +105,10 @@ pub(crate) struct CeParticleField {
     /// `game_time_get`.
     pub(super) tick: u32,
     owed: CeTicks,
-    random: Option<CeRandom>,
-    system_random: Option<CeRandom>,
+    /// The effects' and particles' draws, seeded at each restart.
+    random: CeRandom,
+    /// The particle systems' draws, seeded at each restart.
+    system_random: CeRandom,
 }
 
 /// The object's effects followed by those particles and plays have made,
@@ -222,22 +224,21 @@ impl CeParticleField {
             self.spawned.clear();
             // Plays made before the restart are not made again.
             self.played.clone_from(&plays.counts);
-            self.system_random = Some(CeRandom::seeded(0x5eed_4321));
+            self.system_random = CeRandom::seeded(0x5eed_4321);
             self.tick = 0;
             self.owed = CeTicks::default();
-            self.random = Some(CeRandom(0x1234_5678));
-            let mut random = self.random.take().unwrap();
+            self.random = CeRandom(0x1234_5678);
             for (running, effect) in self.effects.iter_mut().zip(effects) {
-                set_event(running, &effect.def, 0, &mut random);
+                set_event(running, &effect.def, 0, &mut self.random);
             }
-            self.random = Some(random);
             self.clock.start(time - PRE_ROLL);
         }
         let Some(now) = self.clock.last() else {
             return;
         };
         let now = resume_point(now, time, PRE_ROLL);
-        let mut random = self.random.take().unwrap_or(CeRandom(1));
+        // Copied out for the steps, which borrow the field, and put back.
+        let mut random = self.random;
         self.play_events(effects, plays, &mut random);
         for dt in frame_steps(now, time) {
             // The spawned effects are lent out for the step, so the step can
@@ -261,7 +262,7 @@ impl CeParticleField {
             self.forget_spawned(own);
         }
         self.clock.record(time);
-        self.random = Some(random);
+        self.random = random;
     }
 
     /// How many particles are alive.
@@ -336,9 +337,7 @@ impl CeParticleField {
             }
             let state = inputs(effect.object);
             let running = &mut self.effects[index];
-            let system_random = self
-                .system_random
-                .get_or_insert_with(|| CeRandom::seeded(1));
+            let system_random = &mut self.system_random;
             let made = Made {
                 particles: &mut self.particles,
                 lights: &mut self.lights,
@@ -378,9 +377,7 @@ impl CeParticleField {
         let mut system_room =
             MOST_SYSTEM_PARTICLES.saturating_sub(self.system_particle_count() + others);
         // Those with no type in a state go.
-        let system_random = self
-            .system_random
-            .get_or_insert_with(|| CeRandom::seeded(1));
+        let system_random = &mut self.system_random;
         self.systems.retain_mut(|(effect, def, running)| {
             effects
                 .get(*effect)
@@ -494,9 +491,7 @@ impl CeParticleField {
         let effects = EffectList::new(effects, &self.spawned);
         let mut quads = Vec::new();
         let time = self.tick as f32 * STEP;
-        let random = self
-            .system_random
-            .get_or_insert_with(|| CeRandom::seeded(1));
+        let random = &mut self.system_random;
         for (effect, def, running) in &mut self.systems {
             let Some(at) = effects.get(*effect) else {
                 continue;
