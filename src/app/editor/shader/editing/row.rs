@@ -372,14 +372,11 @@ pub(super) fn draw_shader_grid_row_body(
     if let Some(range_input_rect) = cells.range_input_rect {
         draw_shader_row_range_group(ui, row, range_input_rect, &plan, edit);
     }
-    draw_shader_row_preview(
-        ui, row, rect, &cells, &plan, has_function_menu, &function_clipboard, color_popup, function_popup, edit,
-    );
+    let parts = ShaderRowParts { row, plan: &plan, cells: &cells, function_clipboard: &function_clipboard, has_function_menu };
+    draw_shader_row_preview(ui, parts, rect, color_popup, function_popup, edit);
     // Set when the row draws no function button: its own menu then resets it.
-    let plain_row = !draw_shader_row_function_button(
-        ui, row, &cells, &plan, has_function_menu, &function_clipboard, function_popup, edit,
-    );
-    draw_shader_row_menu(row, &response, plain_row, &plan, has_function_menu, &function_clipboard, edit);
+    let plain_row = !draw_shader_row_function_button(ui, parts, function_popup, edit);
+    draw_shader_row_menu(parts, &response, plain_row, edit);
     if plain_row && let Some(parameter_type) = row.parameter_type.as_deref() {
         response.on_hover_text(parameter_type);
     }
@@ -610,9 +607,13 @@ fn draw_shader_row_value(
         draw_shader_override_button(ui, row, row_edit, value_rect, plan, edit);
     } else if plan.simplified && let Some(row_edit) = row.edit.as_ref() {
         let resets = plan.function_reset.is_some() || plan.reset.is_some();
-        let cleared = draw_simplified_value(
-            ui, value_rect, row, row_edit, plan.at_default, resets, plan.editable, edit, color_popup, plan.color_preview,
-        );
+        let state = SimplifiedValueState {
+            at_default: plan.at_default,
+            resets,
+            editable: plan.editable,
+            color_preview: plan.color_preview,
+        };
+        let cleared = draw_simplified_value(ui, value_rect, row, row_edit, state, edit, color_popup);
         if cleared {
             plan.clear(ui, edit);
         }
@@ -741,21 +742,30 @@ fn draw_shader_row_range_group(
     draw_shader_range_name(ui, input_rect, row, edit);
 }
 
+/// A shader grid row as planned and laid out, for the parts drawn after its
+/// value: the row, its plan and cells, the function clipboard's commands
+/// for it, and whether it has a function menu (a Clear, or clipboard
+/// commands).
+#[derive(Clone, Copy)]
+struct ShaderRowParts<'a> {
+    row: &'a ShaderGridRow,
+    plan: &'a ShaderRowPlan<'a>,
+    cells: &'a ShaderRowCells,
+    function_clipboard: &'a RowFunctionClipboard<'a>,
+    has_function_menu: bool,
+}
+
 /// The preview left of the value: a function's graph, which opens the
 /// function editor, or a colour's swatch, which opens its picker.
-#[allow(clippy::too_many_arguments)]
 fn draw_shader_row_preview(
     ui: &mut Ui,
-    row: &ShaderGridRow,
+    parts: ShaderRowParts<'_>,
     rect: egui::Rect,
-    cells: &ShaderRowCells,
-    plan: &ShaderRowPlan<'_>,
-    has_function_menu: bool,
-    function_clipboard: &RowFunctionClipboard<'_>,
     color_popup: &mut Option<MaterialColorPopup>,
     function_popup: &mut Option<FunctionPopup>,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let ShaderRowParts { row, plan, cells, function_clipboard, has_function_menu } = parts;
     if !plan.show_override && plan.has_preview && let Some(function) = plan.graph_preview {
         let preview_rect = egui::Rect::from_min_size(
             egui::pos2(cells.full_value_rect.left(), rect.top() + 4.0),
@@ -804,17 +814,13 @@ fn draw_shader_row_preview(
 /// The function button right of the value: the function viewer, the
 /// constant function's graph editor, or "add function". False when the row
 /// draws none, so its own right-click menu offers the reset.
-#[allow(clippy::too_many_arguments)]
 fn draw_shader_row_function_button(
     ui: &mut Ui,
-    row: &ShaderGridRow,
-    cells: &ShaderRowCells,
-    plan: &ShaderRowPlan<'_>,
-    has_function_menu: bool,
-    function_clipboard: &RowFunctionClipboard<'_>,
+    parts: ShaderRowParts<'_>,
     function_popup: &mut Option<FunctionPopup>,
     edit: &mut FieldEditContext<'_>,
 ) -> bool {
+    let ShaderRowParts { row, plan, cells, function_clipboard, has_function_menu } = parts;
     let next_function_x = cells.controls_left.max(cells.full_value_rect.right() + 4.0);
     let value_rect = cells.value_rect;
     if !plan.show_override && let Some(function) = row.function.as_ref() {
@@ -900,16 +906,13 @@ fn draw_shader_row_function_button(
 /// shares its function button's menu.
 /// Its reset is the Clear button's: the element delete derived from the
 /// row, or else the revert a template lock carries, on the same terms.
-#[allow(clippy::too_many_arguments)]
 fn draw_shader_row_menu(
-    row: &ShaderGridRow,
+    parts: ShaderRowParts<'_>,
     response: &egui::Response,
     plain_row: bool,
-    plan: &ShaderRowPlan<'_>,
-    has_function_menu: bool,
-    function_clipboard: &RowFunctionClipboard<'_>,
     edit: &mut FieldEditContext<'_>,
 ) {
+    let ShaderRowParts { row, plan, function_clipboard, has_function_menu, .. } = parts;
     let row_reset = plain_row
         .then(|| (plan.restructurable && row.is_overridden)
             .then(|| plan.unused_delete.cloned().or_else(|| row_reset_op(row)))
