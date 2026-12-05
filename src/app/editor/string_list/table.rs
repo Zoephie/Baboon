@@ -629,7 +629,7 @@ pub(super) fn draw_group_header_row(
     edit: &mut FieldEditContext<'_>, actions: &mut ToolbarActions, out: &mut RowOutputs,
 ) {
     let RowContext {
-        cache, list, layout, syntax, ctx, row_painter, table_id, table_bounds, table_background,
+        cache, list, layout, ctx, row_painter, table_id, table_bounds, table_background,
         selection_fill, checkbox_center_x, editable, handles, checkboxes, reorder, ..
     } = *f;
     let display_index = row.index();
@@ -645,8 +645,11 @@ pub(super) fn draw_group_header_row(
     let mut title_clicked = false;
     let mut toggle_clicked = false;
     let mut selection_control_clicked = false;
+    let header_paint = GroupHeaderPaint {
+        painter: row_painter, fill: header_fill, open: group.open, table: table_bounds, background: table_background,
+    };
     if handles {
-        string_group_column(&mut row, row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| {
+        string_group_column(&mut row, header_paint, &mut header_rect, |ui| {
             if group.is_ungrouped() {return;}
             let handle = string_grabber(ui, reorder);
             header_controls.push(handle.clone());
@@ -662,8 +665,8 @@ pub(super) fn draw_group_header_row(
             }
         });
     }
-    string_group_column(&mut row, row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |_| {});
-    if checkboxes { string_group_column(&mut row, row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| padded_table_cell(ui, |ui| {
+    string_group_column(&mut row, header_paint, &mut header_rect, |_| {});
+    if checkboxes { string_group_column(&mut row, header_paint, &mut header_rect, |ui| padded_table_cell(ui, |ui| {
         let any = group.members.iter().any(|index| view.selected.contains(index));
         let mut all = group.members.iter().all(|index| view.selected.contains(index));
         let partial = any && !all;
@@ -677,7 +680,7 @@ pub(super) fn draw_group_header_row(
             view.anchor = group.members.first().copied();
         }
     })); }
-    string_group_column(&mut row, row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| padded_table_cell(ui, |ui| {
+    string_group_column(&mut row, header_paint, &mut header_rect, |ui| padded_table_cell(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let toggle = foundation_header_toggle_cell(ui, group.open, cache.filter_key.is_none());
         header_controls.push(toggle.clone());
@@ -710,7 +713,7 @@ pub(super) fn draw_group_header_row(
             header_controls.push(label);
         }
     }));
-    string_group_column(&mut row, row_painter, &mut header_rect, header_fill, group.open, table_bounds, table_background, |ui| {
+    string_group_column(&mut row, header_paint, &mut header_rect, |ui| {
         if editing_group { padded_table_cell(ui, |ui| {
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.label(RichText::new("⚠").size(16.0).color(markup_warning_text()));
@@ -746,11 +749,12 @@ pub(super) fn draw_group_header_row(
     }
     if !editing_group && !group.is_ungrouped() { context_menu(&response, |ui| {
         if let Some(target) = ui.data(|data|data.get_temp::<GroupMenuTarget>(response.id.with("group menu target"))) {
-            draw_group_menu(ui,cache,&target,syntax,editable,edit,view,actions);
+            draw_group_menu(ui,cache,&target,editable,edit,view,actions);
         }
     }); }
     if reorder && let Some(drop) = string_drop_target(ctx, &response,
-        layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut out.drop_indicator) { out.drop_move = Some(drop); }
+        RowDropSite { layout, row: shown, display_index, descending: view.descending, count: list.entries.len() },
+        table_id, &mut out.drop_indicator) { out.drop_move = Some(drop); }
 
 }
 
@@ -789,16 +793,19 @@ pub(super) fn draw_add_row(
         } else { actions.add = true; }
     }
     if reorder && let Some(drop) = string_drop_target(ctx, &response,
-        layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut out.drop_indicator) { out.drop_move = Some(drop); }
+        RowDropSite { layout, row: shown, display_index, descending: view.descending, count: list.entries.len() },
+        table_id, &mut out.drop_indicator) { out.drop_move = Some(drop); }
     context_menu(&response, |ui| {
         let clipboard = row_clipboard::clipboard(ui.ctx(), list, language, syntax);
         row_actions_menu(
             ui,
-            view.selected.len(),
-            editable,
-            structural,
-            false,
-            view.grouped == Some(true),
+            RowMenu {
+                count: view.selected.len(),
+                editable,
+                structural,
+                text_context: false,
+                grouped: view.grouped == Some(true),
+            },
             clipboard.as_deref(),
             actions,
         );
@@ -884,9 +891,9 @@ pub(super) fn draw_entry_row(
     string_entry_column(&mut row, &mut current_rect, selection_fill, row_insets[display_index], row_painter, table_background, |ui| padded_table_cell(ui, |ui| {
         let text = entry.texts.get(language).cloned().flatten().unwrap_or_default();
         let shown = strings::format_shown(&text, syntax);
-        let target = TextTarget { index, language, max_units: list.max_text_units(), list };
+        let target = TextTarget { index, language, max_units: list.max_text_units(), list, syntax };
         let selecting = text_row_selection_gesture(ui, checkboxes);
-        let response = text_cell(ui, &shown, target, syntax, editable, !selecting, edit, &mut view.completion);
+        let response = text_cell(ui, &shown, target, editable, !selecting, edit, &mut view.completion);
         let response = if selecting { response.interact(Sense::click()) } else { response };
         text_cells.push((response, "string text", format!("{}|strings|{index}|{language}", edit.tag_key), shown));
     }));
@@ -956,17 +963,20 @@ pub(super) fn draw_entry_row(
         let clipboard = row_clipboard::clipboard(ui.ctx(), list, language, syntax);
         row_actions_menu(
                 ui,
-                view.selected.len(),
-                editable,
-                structural,
-                text_context,
-                view.grouped == Some(true),
+                RowMenu {
+                    count: view.selected.len(),
+                    editable,
+                    structural,
+                    text_context,
+                    grouped: view.grouped == Some(true),
+                },
                 clipboard.as_deref(),
                 actions,
             );
     });
     if reorder && let Some(drop) = string_drop_target(ctx, &response,
-        layout, shown, view.descending, table_id, list.entries.len(), display_index, &mut out.drop_indicator) { out.drop_move = Some(drop); }
+        RowDropSite { layout, row: shown, display_index, descending: view.descending, count: list.entries.len() },
+        table_id, &mut out.drop_indicator) { out.drop_move = Some(drop); }
 
 }
 
@@ -1194,13 +1204,25 @@ pub(super) fn string_entry_column(
     });
 }
 
+/// How a group's header row paints its cells: the row painter, the header's
+/// fill, whether the group is open (square bottom corners), the table's
+/// bounds the bar spans, and the table background under each cell.
+#[derive(Clone, Copy)]
+pub(super) struct GroupHeaderPaint<'a> {
+    pub(super) painter: &'a egui::Painter,
+    pub(super) fill: Color32,
+    pub(super) open: bool,
+    pub(super) table: egui::Rect,
+    pub(super) background: Color32,
+}
+
 /// Use current cell bounds, not TableRow::response's previous-pass UI bounds.
 /// Repaint after each cell's automatic stripe/hover but before its controls/text.
 pub(super) fn string_group_column(
-    row: &mut egui_extras::TableRow<'_, '_>, painter: &egui::Painter,
-    bounds: &mut egui::Rect, fill: Color32, open: bool, table: egui::Rect, background: Color32,
-    contents: impl FnOnce(&mut Ui),
+    row: &mut egui_extras::TableRow<'_, '_>, paint: GroupHeaderPaint<'_>,
+    bounds: &mut egui::Rect, contents: impl FnOnce(&mut Ui),
 ) {
+    let GroupHeaderPaint { painter, fill, open, table, background } = paint;
     row.col(|ui| {
         let cell = ui.max_rect();
         let padded = egui::Rect::from_min_max(cell.min + Vec2::new(0.0, 8.0), cell.max);
@@ -1228,11 +1250,21 @@ pub(super) fn string_grabber(ui: &mut Ui, draggable: bool) -> egui::Response {
     }).inner
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn string_drop_target(ctx: &egui::Context, response: &egui::Response,
-    layout: &display::Layout, row: DisplayRow, descending: bool, table: egui::Id, count: usize,
-    display_index: usize, indicator: &mut Option<(usize, bool)>,
+/// The row a drop lands on: the table's layout, the row and its display
+/// index, the sort direction, and how many strings the list holds.
+#[derive(Clone, Copy)]
+pub(super) struct RowDropSite<'a> {
+    pub(super) layout: &'a display::Layout,
+    pub(super) row: DisplayRow,
+    pub(super) display_index: usize,
+    pub(super) descending: bool,
+    pub(super) count: usize,
+}
+
+pub(super) fn string_drop_target(ctx: &egui::Context, response: &egui::Response, site: RowDropSite<'_>,
+    table: egui::Id, indicator: &mut Option<(usize, bool)>,
 ) -> Option<StringDrop> {
+    let RowDropSite { layout, row, display_index, descending, count } = site;
     let below = ctx.pointer_hover_pos().is_some_and(|pos| pos.y > response.rect.center().y);
     if response.dnd_hover_payload::<StringRowDrag>().is_some_and(|source| source.table == table
         && (if source.whole_group { layout.accepts_group_drop(row, below) }
