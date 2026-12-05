@@ -1166,6 +1166,7 @@ mod tests {
     use super::*;
     use crate::app::import::{CacheImportDialog, TagImportDialog};
     use crate::app::loose_fixture::*;
+    use crate::app::references::ContentExplorer;
     use crate::app::search::QueryResultsWindow;
     use crate::app::shell::FolderRefactorUiState;
     use crate::app::tag_ops::{DeleteConfirm, DeleteKind, NewTagDialog};
