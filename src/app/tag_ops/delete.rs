@@ -272,15 +272,84 @@ pub(in crate::app) fn delete_eligibility(
     }
 }
 
+/// A file's size and modified time, `None` when nothing is there; `Err` when
+/// that cannot be told (no modified time, or an error other than missing).
+type FileStamp = Option<(u64, std::time::SystemTime)>;
+
+/// Each container's `.utoc` and the [`FileStamp`]s of the three files its
+/// provenance is read from, in [`container_provenance_stamp`]'s order.
+type ProvenanceStamp = Vec<(PathBuf, [FileStamp; 3])>;
+
+fn file_stamp(path: &Path) -> Result<FileStamp, ()> {
+    match std::fs::metadata(path) {
+        Ok(metadata) => metadata.modified().map(|time| Some((metadata.len(), time))).map_err(|_| ()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// What [`container_appended_thresholds`] reads, as it stands on disk, per
+/// container: its `.utoc` (whose chunk ids a backup is checked against), the
+/// folder its backups sit in (adding or removing one moves the folder's time;
+/// a backup itself is never rewritten) and its renamed-shipped list. `None`
+/// when any of it cannot be stamped, which reads everything afresh.
+fn container_provenance_stamp<'a>(
+    utocs: impl IntoIterator<Item = &'a Path>,
+) -> Option<ProvenanceStamp> {
+    utocs
+        .into_iter()
+        .map(|utoc| {
+            let folder = match utoc.parent() {
+                Some(folder) => file_stamp(folder).ok()?,
+                None => None,
+            };
+            let renamed = match crate::core::created_tags::renamed_shipped_list_path(utoc) {
+                Some(list) => file_stamp(&list).ok()?,
+                None => None,
+            };
+            Some((utoc.to_path_buf(), [file_stamp(utoc).ok()?, folder, renamed]))
+        })
+        .collect()
+}
+
+/// A workspace's [`ContainerProvenance`], kept for the browser's deletable
+/// set with the disk stamp it was read at. The set is resolved again on every
+/// generation bump, and listing the `Paks` folder and reading each backup's
+/// chunk ids each time was most of that; a stat per file now tells whether
+/// anything they read has moved. Deleting reads the provenance afresh.
+#[derive(Default)]
+pub(in crate::app) struct ProvenanceCache {
+    read: Option<(ProvenanceStamp, Vec<ContainerProvenance>)>,
+}
+
+impl ProvenanceCache {
+    /// The provenance of `containers`, read again only when a file it comes
+    /// from has moved since the last read.
+    fn provenance(&mut self, containers: &[crate::core::source::MountedContainer]) -> Vec<ContainerProvenance> {
+        // Stamped before reading: a change between the two leaves a stamp
+        // older than what was read, so the next call reads again.
+        let stamp = container_provenance_stamp(containers.iter().map(|container| container.utoc_path.as_path()));
+        if let (Some(stamp), Some((cached, provenance))) = (&stamp, &self.read)
+            && stamp == cached
+        {
+            return provenance.clone();
+        }
+        let provenance = container_appended_thresholds(containers);
+        self.read = stamp.map(|stamp| (stamp, provenance.clone()));
+        provenance
+    }
+}
+
 /// Browser keys for every tag in `source` that may be deleted.
 pub(in crate::app) fn deletable_container_keys(
     source: &LoadedSourceData,
     ledger: &CreatedTagLedger,
+    cache: &mut ProvenanceCache,
 ) -> HashSet<String> {
     let TagSource::IoStoreContainerSet { containers, .. } = &source.source else {
         return HashSet::new();
     };
-    let thresholds = container_appended_thresholds(containers);
+    let thresholds = cache.provenance(containers);
     // Nothing to authorise a delete: no ledger row and no backup line. (A
     // renamed-shipped list only ever refuses, so it cannot add a key.)
     if thresholds.iter().all(|provenance| provenance.threshold.is_none()) && ledger.is_empty() {
@@ -324,13 +393,16 @@ impl Baboon {
         if self.views[self.model.kits[kit_index].id].browser.deletable_keys_generation == Some(generation) {
             return;
         }
+        let browser = &mut self.views[self.model.kits[kit_index].id].browser;
         let keys = self.model.kits[kit_index]
             .source
             .as_ref()
-            .map(|source| deletable_container_keys(source, &self.tag_ops.created_tags))
+            .map(|source| {
+                deletable_container_keys(source, &self.tag_ops.created_tags, &mut browser.deletable_provenance)
+            })
             .unwrap_or_default();
-        self.views[self.model.kits[kit_index].id].browser.deletable_keys = Arc::new(keys);
-        self.views[self.model.kits[kit_index].id].browser.deletable_keys_generation = Some(generation);
+        browser.deletable_keys = Arc::new(keys);
+        browser.deletable_keys_generation = Some(generation);
     }
 
     /// Open the delete confirmation for `key`, resolving everything the dialog
@@ -948,6 +1020,38 @@ mod tests {
                 rel_path: rel_path.to_owned(),
             },
         }
+    }
+
+    /// The browser's provenance is read again when a backup appears beside a
+    /// container, its renamed-shipped list is written, or the container
+    /// itself changes, and not otherwise.
+    #[test]
+    fn the_provenance_stamp_moves_with_each_file_provenance_reads() {
+        let dir = std::env::temp_dir().join(format!("baboon-provenance-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let utoc = dir.join("pakchunk240-WinGDK.utoc");
+        std::fs::write(&utoc, b"toc").unwrap();
+        let stamp = || container_provenance_stamp([utoc.as_path()]).expect("stampable");
+        let first = stamp();
+        assert_eq!(stamp(), first, "nothing moved");
+
+        // Directory times are coarse on some file systems: wait out a tick
+        // so each change is one the stamp can see.
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
+        tick();
+        std::fs::write(dir.join("pakchunk240-WinGDK.utoc.baboon-duplicate-backup-1"), b"backup").unwrap();
+        let with_backup = stamp();
+        assert_ne!(with_backup, first, "a backup was added to the folder");
+        tick();
+        let list = crate::core::created_tags::renamed_shipped_list_path(&utoc).unwrap();
+        std::fs::write(&list, b"{}").unwrap();
+        let with_list = stamp();
+        assert_ne!(with_list, with_backup, "the renamed-shipped list was written");
+        tick();
+        std::fs::write(&utoc, b"toc grown").unwrap();
+        assert_ne!(stamp(), with_list, "the container changed");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -1567,6 +1567,7 @@ mod tests {
             modified_tags: _,
             deletable_keys: _,
             deletable_keys_generation: _,
+            deletable_provenance: _,
             folder_browsers: _,
             // A renamed current tag is followed to its new row.
             followed_item: _,
