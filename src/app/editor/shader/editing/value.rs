@@ -93,39 +93,12 @@ impl ShaderBitmapJob {
         let data = build_bitmap_preview(&tag, 0, 0).ok()?;
         // Cap at 256px: drawn small inline (GPU downscales) and at native size in the
         // hover preview popup, matching Foundation's 256px help-popup image.
-        let (rgba, w, h) = downscale_rgba(&data.rgba, data.width, data.height, 256);
+        let (rgba, w, h) = crate::app::editor::downscale_rgba(&data.rgba, data.width, data.height, 256);
         if w == 0 || h == 0 {
             return None;
         }
         Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba))
     }
-}
-
-/// Nearest-neighbour downscale of an RGBA8 image to fit within `max` px.
-pub(in crate::app) fn downscale_rgba(
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-    max: u32,
-) -> (Vec<u8>, usize, usize) {
-    let (w, h) = (width as usize, height as usize);
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
-        return (Vec::new(), 0, 0);
-    }
-    let scale = (max as f32 / w.max(h) as f32).min(1.0);
-    let nw = ((w as f32 * scale).round() as usize).max(1);
-    let nh = ((h as f32 * scale).round() as usize).max(1);
-    let mut out = vec![0u8; nw * nh * 4];
-    for y in 0..nh {
-        let sy = (y * h / nh).min(h - 1);
-        for x in 0..nw {
-            let sx = (x * w / nw).min(w - 1);
-            let si = (sy * w + sx) * 4;
-            let di = (y * nw + x) * 4;
-            out[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
-        }
-    }
-    (out, nw, nh)
 }
 
 /// How opaque a Simplified grid draws a control showing a default.

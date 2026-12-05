@@ -1366,6 +1366,33 @@ impl ChannelFilter {
     }
 }
 
+/// Nearest-neighbour downscale of an RGBA8 image to fit within `max` px.
+pub(in crate::app) fn downscale_rgba(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    max: u32,
+) -> (Vec<u8>, usize, usize) {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return (Vec::new(), 0, 0);
+    }
+    let scale = (max as f32 / w.max(h) as f32).min(1.0);
+    let nw = ((w as f32 * scale).round() as usize).max(1);
+    let nh = ((h as f32 * scale).round() as usize).max(1);
+    let mut out = vec![0u8; nw * nh * 4];
+    for y in 0..nh {
+        let sy = (y * h / nh).min(h - 1);
+        for x in 0..nw {
+            let sx = (x * w / nw).min(w - 1);
+            let si = (sy * w + sx) * 4;
+            let di = (y * nw + x) * 4;
+            out[di..di + 4].copy_from_slice(&rgba[si..si + 4]);
+        }
+    }
+    (out, nw, nh)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1740,5 +1767,26 @@ mod tests {
         let error = bitmap_reimport_plan(GameId::Halo3, &data, rock).unwrap_err();
         assert!(error.contains("don't keep one"), "{error}");
         std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn downscale_rgba_caps_dimensions_and_preserves_corners() {
+        // 4×2 image, two colors per row; downscale to fit within 2px.
+        let red = [255u8, 0, 0, 255];
+        let blue = [0u8, 0, 255, 255];
+        let mut rgba = Vec::new();
+        for _ in 0..2 {
+            for x in 0..4 {
+                rgba.extend_from_slice(if x < 2 { &red } else { &blue });
+            }
+        }
+        let (out, w, h) = downscale_rgba(&rgba, 4, 2, 2);
+        assert_eq!((w, h), (2, 1), "scaled to fit within 2px, aspect kept");
+        assert_eq!(out.len(), w * h * 4);
+        // left sample is red, right sample is blue.
+        assert_eq!(&out[0..4], &red);
+        assert_eq!(&out[4..8], &blue);
+        // malformed input yields an empty image.
+        assert_eq!(downscale_rgba(&[], 4, 2, 2).1, 0);
     }
 }
