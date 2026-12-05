@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// `game_state_type_enum`, by option name as `read_enum_option` gives it,
 /// with any `{alias}` already taken off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ParticleInput {
+pub(in crate::app::model_preview) enum ParticleInput {
     Age,
     SystemAge,
     Random,
@@ -154,35 +154,53 @@ pub(in crate::app::model_preview) fn lod_amount(lod: Option<[f32; 4]>, distance:
     }
 }
 
-/// `c_editable_property_base`, with what `interpolate` runs between.
-#[derive(Debug, Clone)]
-pub(in crate::app::model_preview) struct ParticleProperty {
-    pub(super) input: ParticleInput,
-    pub(super) range: ParticleInput,
-    pub(super) adds: Option<bool>,
-    pub(super) modifier: ParticleInput,
-    pub(super) function: Arc<TagFunction>,
-    pub(super) ends: [[f32; 3]; 2],
-    /// What the game multiplies a value by on reading it: Halo 2's rates are
-    /// a tick's, and its turns come in degrees.
-    pub(super) scale: f32,
+/// What a `c_editable_property_base` reads its inputs from: a game state's
+/// list (a particle's, or a beam's and contrail's), by option name.
+pub(in crate::app::model_preview) trait PropertyInput: Copy {
+    type State;
+    /// What a property with no input reads: 0.
+    const UNSET: Self;
+    fn named(name: &str) -> Self;
+    fn of(self, state: &Self::State) -> f32;
 }
 
-impl ParticleProperty {
-    /// A property as its tag gives it, its inputs allocated as read: what
-    /// Halo 3's and Halo 2's postprocesses do, and Reach's controllers.
-    fn read(property: TagStruct<'_>, seeds: &mut SeedAllocator) -> Option<Self> {
-        let mut read = Self::unallocated(property)?;
-        read.allocate(seeds);
-        Some(read)
+impl PropertyInput for ParticleInput {
+    type State = ParticleState;
+    const UNSET: Self = Self::Other;
+
+    fn named(name: &str) -> Self {
+        Self::named(name)
     }
 
-    /// A property with its randoms not yet given seeds, for Reach, which
-    /// gathers what a definition's properties read before allocating any.
+    fn of(self, state: &ParticleState) -> f32 {
+        self.of(state)
+    }
+}
+
+/// `c_editable_property_base` over inputs `I`, with what `interpolate` runs
+/// between: one reader and evaluator for the particles' properties and the
+/// beams' and contrails'.
+#[derive(Debug, Clone)]
+pub(in crate::app::model_preview) struct EditableProperty<I> {
+    pub(in crate::app::model_preview) input: I,
+    pub(in crate::app::model_preview) range: I,
+    /// `Output Modifier`: `Plus` adds the modifier's input, `Times` multiplies.
+    pub(in crate::app::model_preview) adds: Option<bool>,
+    pub(in crate::app::model_preview) modifier: I,
+    pub(in crate::app::model_preview) function: Arc<TagFunction>,
+    pub(in crate::app::model_preview) ends: [[f32; 3]; 2],
+    /// What the game multiplies a value by on reading it: Halo 2's rates are
+    /// a tick's, and its turns come in degrees. One elsewhere.
+    pub(in crate::app::model_preview) scale: f32,
+}
+
+/// A particle's property ([`EditableProperty`]).
+pub(in crate::app::model_preview) type ParticleProperty = EditableProperty<ParticleInput>;
+
+impl<I: PropertyInput> EditableProperty<I> {
+    /// A property as its tag gives it, its randoms not yet given seeds.
     pub(in crate::app::model_preview) fn unallocated(property: TagStruct<'_>) -> Option<Self> {
-        let input = |field: &str| {
-            ParticleInput::named(&property.read_enum_option(field).unwrap_or_default())
-        };
+        let input = |field: &str| I::named(&property.read_enum_option(field).unwrap_or_default());
         let adds = match property.read_enum_option("Output Modifier").as_deref() {
             Some("Plus") => Some(true),
             Some("Times") => Some(false),
@@ -198,6 +216,73 @@ impl ParticleProperty {
             ends: read_ends(property),
             scale: 1.0,
         })
+    }
+
+    /// `c_editable_property_base::set_to_default`: `value` whatever it reads,
+    /// for what a tag has no property for.
+    pub(in crate::app::model_preview) fn fixed(value: f32) -> Option<Self> {
+        use blam_tags::tag_function::FunctionType;
+        use crate::app::model_preview::common::named_function::clamped_function;
+        Some(Self {
+            input: I::UNSET,
+            range: I::UNSET,
+            adds: None,
+            modifier: I::UNSET,
+            function: Arc::new(clamped_function(FunctionType::Identity, value)?),
+            ends: [[0.0; 3]; 2],
+            scale: 1.0,
+        })
+    }
+
+    pub(in crate::app::model_preview) fn scalar(&self, state: &I::State) -> f32 {
+        self.unscaled(state) * self.scale
+    }
+
+    fn unscaled(&self, state: &I::State) -> f32 {
+        let value = self
+            .function
+            .evaluate(self.input.of(state), self.range.of(state));
+        match self.adds {
+            Some(true) => value + self.modifier.of(state),
+            Some(false) => value * self.modifier.of(state),
+            None => value,
+        }
+    }
+
+    pub(in crate::app::model_preview) fn color(&self, state: &I::State) -> [f32; 3] {
+        let color = self
+            .function
+            .evaluate_color(self.input.of(state), self.range.of(state));
+        [color.red, color.green, color.blue]
+    }
+
+    /// `get_interpolated_value` (`map_to_vector3d_range`) for what a
+    /// direction is: around, not across. Opposite ends have no way around,
+    /// and it divides by nothing as the shader does.
+    pub(in crate::app::model_preview) fn around(&self, state: &I::State) -> [f32; 3] {
+        slerped(self.ends, self.scalar(state))
+    }
+
+    /// `c_editable_property_base::get_max`, sampled.
+    pub(in crate::app::model_preview) fn most(&self) -> f32 {
+        let sample = |at: usize| {
+            let t = at as f32 / 16.0;
+            [
+                self.function.evaluate(t, 0.0),
+                self.function.evaluate(t, 1.0),
+            ]
+        };
+        (0..=16).flat_map(sample).fold(f32::MIN, f32::max)
+    }
+}
+
+impl ParticleProperty {
+    /// A property as its tag gives it, its inputs allocated as read: what
+    /// Halo 3's and Halo 2's postprocesses do, and Reach's controllers.
+    fn read(property: TagStruct<'_>, seeds: &mut SeedAllocator) -> Option<Self> {
+        let mut read = Self::unallocated(property)?;
+        read.allocate(seeds);
+        Some(read)
     }
 
     /// `c_editable_property_base`'s seeds: none for a constant; else its
@@ -235,21 +320,6 @@ impl ParticleProperty {
         self.input.state_bit() | range | modifier
     }
 
-    /// The same thing, for what Halo 2 has no property for.
-    pub(in crate::app::model_preview) fn fixed(value: f32) -> Option<Self> {
-        use blam_tags::tag_function::FunctionType;
-        use crate::app::model_preview::common::named_function::clamped_function;
-        Some(Self {
-            input: ParticleInput::Other,
-            range: ParticleInput::Other,
-            adds: None,
-            modifier: ParticleInput::Other,
-            function: Arc::new(clamped_function(FunctionType::Identity, value)?),
-            ends: [[0.0; 3]; 2],
-            scale: 1.0,
-        })
-    }
-
     pub(in crate::app::model_preview) fn fixed_vector(vector: [f32; 3]) -> Option<Self> {
         Some(Self {
             ends: [vector; 2],
@@ -269,49 +339,11 @@ impl ParticleProperty {
         Self::read(holder.descend(name)?, seeds)
     }
 
-    pub(in crate::app::model_preview) fn scalar(&self, state: &ParticleState) -> f32 {
-        self.unscaled(state) * self.scale
-    }
-
-    fn unscaled(&self, state: &ParticleState) -> f32 {
-        let value = self
-            .function
-            .evaluate(self.input.of(state), self.range.of(state));
-        match self.adds {
-            Some(true) => value + self.modifier.of(state),
-            Some(false) => value * self.modifier.of(state),
-            None => value,
-        }
-    }
-
-    pub(super) fn color(&self, state: &ParticleState) -> [f32; 3] {
-        let color = self
-            .function
-            .evaluate_color(self.input.of(state), self.range.of(state));
-        [color.red, color.green, color.blue]
-    }
-
+    /// `get_interpolated_value` straight across its ends.
     pub(super) fn vector(&self, state: &ParticleState) -> [f32; 3] {
         let t = self.scalar(state);
         std::array::from_fn(|axis| {
             self.ends[0][axis] + (self.ends[1][axis] - self.ends[0][axis]) * t
         })
-    }
-
-    /// `get_interpolated_value` for what a direction is: around, not across.
-    pub(super) fn around(&self, state: &ParticleState) -> [f32; 3] {
-        slerped(self.ends, self.scalar(state))
-    }
-
-    /// `c_editable_property_base::get_max`, sampled.
-    pub(super) fn most(&self) -> f32 {
-        let sample = |at: usize| {
-            let t = at as f32 / 16.0;
-            [
-                self.function.evaluate(t, 0.0),
-                self.function.evaluate(t, 1.0),
-            ]
-        };
-        (0..=16).flat_map(sample).fold(f32::MIN, f32::max)
     }
 }
