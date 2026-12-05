@@ -1660,7 +1660,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "poke_scanning",
             &["dialog:PokeDialog"],
-            &["runtime_poke.rs"],
+            &["runtime_poke/ui.rs"],
             container_kit,
             |h| {
                 h.app.dialogs.open(PokeDialog {
@@ -1676,7 +1676,7 @@ pub(in crate::app::tests) fn cases() -> Vec<Case> {
         case(
             "poke_error",
             &["dialog:PokeDialog"],
-            &["runtime_poke.rs"],
+            &["runtime_poke/ui.rs"],
             container_kit,
             |h| {
                 h.app.dialogs.open(PokeDialog {
@@ -1704,6 +1704,7 @@ pub(in crate::app::tests) const NOT_WINDOWS: &[(&str, &str)] = &[
     ("import.pending_copy", "an Import Tags waiting for a kit to load"),
     ("import.undo", "the last import's undo, offered in Import Tags' summary and the Edit menu"),
     ("import.undoing", "Undo Import running on a worker"),
+    ("mods.mod_export_in_flight", "an Export Mod being written on a worker, shown in its review window"),
     ("import.undoing_kit", "the kit a running Undo Import reports to, not a window"),
     ("import.undo_lost", "a flag beside Undo Import, not a window"),
     ("import.undo_held", "the last import's undo, set aside while a port runs"),
