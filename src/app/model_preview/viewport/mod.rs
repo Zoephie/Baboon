@@ -40,14 +40,18 @@ pub(in crate::app::model_preview) fn draw_model_viewport(
     follow_snapshot(ui.ctx(), state);
     let time = preview_clock(ui);
     // Shared by this pass's paint and the snapshot source it leaves.
-    let frame = Arc::new(build_frame(
-        data,
-        state,
-        rect,
-        time,
-        state.background.color(preview_background(ui.visuals())),
-        &[],
-    ));
+    let frame = Arc::new(super::ModelGpuFrame {
+        // Which models are on screen, so none loses its GPU slot.
+        ui_frame: ui.ctx().cumulative_frame_nr(),
+        ..build_frame(
+            data,
+            state,
+            rect,
+            time,
+            state.background.color(preview_background(ui.visuals())),
+            &[],
+        )
+    });
     // The overlays below draw over the same view and pose.
     let camera = PreviewCamera::new(data, state, rect);
     let bones = frame.bones.clone();

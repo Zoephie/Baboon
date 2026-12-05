@@ -40,6 +40,31 @@ pub(in crate::app::model_preview) struct Gen3SlotTextures {
 }
 
 impl Gen3SlotTextures {
+    /// Every map held, deleted, for a slot whose preview closed.
+    ///
+    /// # Safety
+    ///
+    /// The GL context `gl` names must be current on this thread: the `gl` module's `# Safety` contract.
+    pub(in crate::app::model_preview) unsafe fn release(&mut self, gl: &glow::Context) {
+        self.id = None;
+        // The materials' textures are the pool's.
+        self.materials.clear();
+        // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
+        unsafe {
+            self.pool.begin();
+            self.pool.finish(gl);
+            let owned = self
+                .gels
+                .drain(..)
+                .flatten()
+                .chain(self.shield.drain().map(|(_, texture)| texture))
+                .chain(self.shield_overrides.drain(..).flat_map(|(_, maps)| maps.into_values()));
+            for texture in owned {
+                gl.delete_texture(texture);
+            }
+        }
+    }
+
     /// The noise of `settings`, where it is an object's own set other than
     /// the one [`Self::shield`] holds.
     pub(super) fn shield_override(

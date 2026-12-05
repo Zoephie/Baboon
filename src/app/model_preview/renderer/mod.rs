@@ -158,7 +158,7 @@ pub(in crate::app::model_preview) fn paint_model_gl(
         }
         // Every load takes a new geometry id: keep notes only for geometry
         // still resident, and this frame's, so reloads do not pile them up.
-        let resident = &renderer.core.lru;
+        let resident = &renderer.core.slot_table;
         notes.retain(|&id, _| id == frame.geometry_id || resident.holds(id));
         if let Err(panic) = painted {
             // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
@@ -236,6 +236,11 @@ impl ModelGlRenderer {
         self.games.of(frame).begin(frame);
         // SAFETY: the GL context is current: the `gl` module's `# Safety` contract.
         unsafe {
+            // A closed preview's slot lets go of its model, the core's part
+            // and every game's.
+            for slot in self.core.release_closed_slots(gl, frame.ui_frame) {
+                self.games.slot_released(gl, slot);
+            }
             let Some((slot, uploaded)) = self.core.acquire_frame_slot(gl, frame) else {
                 return;
             };

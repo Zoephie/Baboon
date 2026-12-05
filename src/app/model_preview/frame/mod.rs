@@ -55,6 +55,7 @@ pub(in crate::app::model_preview) fn build_frame(
     let mut frame = ModelGpuFrame {
         preview,
         geometry_id: data.geometry_id,
+        ui_frame: 0,
         mesh_id: data.mesh_id,
         textures_id: data.textures_id,
         visible_batches,
@@ -130,6 +131,10 @@ fn take_overlay_batches(visible: &mut Vec<usize>, preview: &RenderModelPreview) 
 pub(in crate::app::model_preview) struct ModelGpuFrame {
     pub(in crate::app::model_preview) preview: Arc<RenderModelPreview>,
     pub(in crate::app::model_preview) geometry_id: u64,
+    /// The UI frame it is drawn in (`egui::Context::cumulative_frame_nr`),
+    /// which says which models are on screen and keep their GPU slots; 0
+    /// where no UI draws it (the harness).
+    pub(in crate::app::model_preview) ui_frame: u64,
     /// See `ModelPreviewData::mesh_id`.
     pub(in crate::app::model_preview) mesh_id: u64,
     /// What `textures` belongs to; see `ModelPreviewData::textures_id`.
