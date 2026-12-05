@@ -1220,3 +1220,22 @@ fn half_to_f32(bits: u16) -> f32 {
         _ => (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
     }
 }
+
+/// WP19-a-S4-04, with `BLAM_TEST_REACHEK` and `BLAM_TEST_H4EK`: the library
+/// every cheap particle runs by is the one the rasterizer globals name, read
+/// once through the cache an emitter's own lookup shares.
+#[test]
+fn kit_the_cheap_library_comes_from_the_rasterizer_globals() {
+    for (game, types) in [(GameId::HaloReach, 60), (GameId::Halo4, 152)] {
+        let Some(source) = kit_source(game) else {
+            continue;
+        };
+        let reader = crate::app::model_preview::load::TagReader::new(&source);
+        let mut libraries = std::collections::HashMap::new();
+        let global = CheapLibrary::global(&reader, &mut libraries).expect("the global library");
+        assert_eq!(global.types.len(), types, "{game:?}");
+        assert_eq!(libraries.len(), 1, "{game:?}: read once");
+        let again = CheapLibrary::global(&reader, &mut libraries).expect("the global library");
+        assert!(Arc::ptr_eq(&global, &again), "{game:?}: the cached one");
+    }
+}

@@ -79,6 +79,7 @@ impl CheapField {
         let (Some(now), Some(first)) = (self.clock.last(), emitters.first()) else {
             return;
         };
+        // Every emitter runs by the global library ([`CheapLibrary`]).
         let library = Arc::clone(first.library());
         let mut now = resume_point(now, time, PRE_ROLL);
         // Borrowed, per emitter: the frame owns these maps and outlives the step.

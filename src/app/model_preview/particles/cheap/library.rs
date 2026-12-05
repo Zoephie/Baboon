@@ -3,6 +3,8 @@
 use super::super::super::TagReader;
 use super::{COLLISION, COLOR0, FADE, PHYSICS, RENDER, elements};
 use blam_tags::{TagFieldData, TagStruct};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// A map the cheap particle shaders fetch texels of: -1 to 1 for a signed
 /// format (`q8w8v8u8`), 0 to 1 otherwise, in the decoder's r, g, b, a
@@ -290,9 +292,10 @@ impl CheapTurbulence {
 }
 
 /// A `cheap_particle_type_library`, with the maps the shaders bind from it.
-/// The game binds the one `rasterizer_globals` names (`shader_setup_type_library`,
-/// the 360's 0x82DB2B50); every kit emitter names the same
-/// `globals\global.cheap_particle_type_library`, so the emitter's stands in.
+/// The game updates, spawns and draws every cheap particle by the one
+/// `rasterizer_globals` names (`Cheap Particle Type Library`, the globals'
+/// `+96`; `shader_setup_type_library`, the 360's 0x82DB2B50), whatever
+/// library an emitter names ([`Self::global`]).
 #[derive(Debug)]
 pub(crate) struct CheapLibrary {
     pub(super) names: Vec<String>,
@@ -309,6 +312,34 @@ pub(crate) struct CheapLibrary {
 }
 
 impl CheapLibrary {
+    /// The library `rasterizer_globals` names, through `libraries`, the
+    /// libraries read so far by path.
+    pub(super) fn global(
+        reader: &TagReader,
+        libraries: &mut HashMap<String, Option<Arc<CheapLibrary>>>,
+    ) -> Option<Arc<Self>> {
+        let globals = reader
+            .load("globals\\rasterizer_globals", "rasterizer_globals", *b"rasg")
+            .ok()?;
+        let path = globals
+            .root()
+            .read_tag_ref_path("Cheap Particle Type Library")
+            .filter(|path| !path.is_empty())?;
+        Self::cached(reader, &path, libraries)
+    }
+
+    /// The library at `path`, read once through `libraries`.
+    pub(super) fn cached(
+        reader: &TagReader,
+        path: &str,
+        libraries: &mut HashMap<String, Option<Arc<CheapLibrary>>>,
+    ) -> Option<Arc<Self>> {
+        libraries
+            .entry(path.to_ascii_lowercase())
+            .or_insert_with(|| Self::read(reader, path).map(Arc::new))
+            .clone()
+    }
+
     pub(super) fn read(reader: &TagReader, path: &str) -> Option<Self> {
         let tag = reader
             .load(path, "cheap_particle_type_library", *b"cptl")
