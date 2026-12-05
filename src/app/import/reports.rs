@@ -118,15 +118,15 @@ pub(in crate::app) fn draw_conversion_report(ui: &mut Ui, report: &TagConversion
         .spacing([20.0, 3.0])
         .show(ui, |ui| {
             for (label, value) in [
-                ("Copied exactly", report.copied_exact),
-                ("Converted semantically", report.converted_semantic),
+                ("Copied exactly", report.copied_exact()),
+                ("Converted semantically", report.converted_semantic()),
                 (
                     "Mapped through schema/catalog aliases",
-                    report.mapped_aliases,
+                    report.mapped_aliases(),
                 ),
-                ("Target fields left at defaults", report.defaulted_target),
-                ("Unsupported source values", report.unsupported_source),
-                ("Truncated elements", report.truncated),
+                ("Target fields left at defaults", report.defaulted_target()),
+                ("Unsupported source values", report.unsupported_source()),
+                ("Truncated elements", report.truncated()),
             ] {
                 ui.label(label);
                 ui.label(value.to_string());
@@ -135,15 +135,15 @@ pub(in crate::app) fn draw_conversion_report(ui: &mut Ui, report: &TagConversion
             // Only worth a row when there are any. A resource can be most of
             // what a tag is -- an animation graph's whole payload is one -- so
             // when one crossed, say so.
-            if report.transferred_resources > 0 {
+            if report.transferred_resources() > 0 {
                 ui.label("Pageable resources carried across");
-                ui.label(report.transferred_resources.to_string());
+                ui.label(report.transferred_resources().to_string());
                 ui.end_row();
             }
             // The one row that is a to-do list rather than a statistic.
-            if report.dropped_references > 0 {
+            if report.dropped_references() > 0 {
                 ui.label("References to reconnect by hand");
-                ui.label(report.dropped_references.to_string());
+                ui.label(report.dropped_references().to_string());
                 ui.end_row();
             }
         });
@@ -165,6 +165,7 @@ pub(in crate::app) fn draw_conversion_report(ui: &mut Ui, report: &TagConversion
                 let kind = match issue.kind {
                     ConversionIssueKind::Unsupported => "Unsupported",
                     ConversionIssueKind::Truncated => "Truncated",
+                    ConversionIssueKind::DroppedReference => "Dropped reference",
                     ConversionIssueKind::Warning => "Warning",
                 };
                 ui.label(

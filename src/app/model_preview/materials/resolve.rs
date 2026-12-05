@@ -63,8 +63,8 @@ pub(in crate::app::model_preview) fn resolve_caches(source: &TagSource) -> Resol
 ///
 /// It used to exist for one reason, stated here until recently: blam-tags' enum
 /// resolver panicked on a schema name it had no variant for, and a custom kit's
-/// recompiled shader tags carry those. That is closed in the engine (E01c-02 —
-/// `try_read_enum` reports instead), and the shader editor's own guards went with
+/// recompiled shader tags carry those. That is closed in the engine: an unknown
+/// value reads as `EnumRead::Unknown` instead, and the shader editor's own guards went with
 /// it. This one stays, for a different reason: a resolve walks a whole material —
 /// bitmaps, attached features, template chains — and one bad tag should cost its
 /// own textures, not the batch. The worker would catch the panic anyway; catching

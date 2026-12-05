@@ -226,13 +226,14 @@ pub(in crate::app) fn convert_tag_routed(
     if let Some(root) = kit_roots.get(target_game) {
         cache.ensure(target_game, root, definitions_root);
     }
-    let direct = analyze_conversion_with_policy(
+    let options = blam_tags::convert::ConversionOptions { loss: policy, ..Default::default() };
+    let direct = blam_tags::convert::analyze(
         source,
         source_game,
         target_game,
         definitions_root,
         cache.templates_for(target_game),
-        policy,
+        &options,
     );
     let Err(direct_error) = direct else {
         return direct;
@@ -253,13 +254,13 @@ pub(in crate::app) fn convert_tag_routed(
             cache.ensure(game, root, definitions_root);
         }
     }
-    analyze_conversion_routed_with_policy(
+    blam_tags::convert::analyze_routed(
         source,
         source_game,
         target_game,
         definitions_root,
         cache,
-        policy,
+        &options,
     )
 }
 
@@ -1219,12 +1220,13 @@ mod tests {
 
         // With templates: this is what the dialog does today.
         let clock = Instant::now();
-        let with = blam_tags::convert::analyze_conversion_with_templates(
+        let with = blam_tags::convert::analyze(
             &source,
             "halo3_mcc",
             "haloreach_mcc",
             &definitions,
             Some(&templates),
+            &blam_tags::convert::ConversionOptions::default(),
         );
         let with_ms = clock.elapsed().as_secs_f64() * 1000.0;
         eprintln!(
@@ -1246,12 +1248,13 @@ mod tests {
         // Second call on the same index: the byte cache should make it ~free, which
         // tells us whether the cost is finding the template or converting the tag.
         let clock = Instant::now();
-        let _ = blam_tags::convert::analyze_conversion_with_templates(
+        let _ = blam_tags::convert::analyze(
             &source,
             "halo3_mcc",
             "haloreach_mcc",
             &definitions,
             Some(&templates),
+            &blam_tags::convert::ConversionOptions::default(),
         );
         eprintln!(
             "analyze again (template cached): {:>8.0} ms",
@@ -1260,12 +1263,13 @@ mod tests {
 
         // Without templates: isolates the conversion itself from template hunting.
         let clock = Instant::now();
-        let _ = blam_tags::convert::analyze_conversion_with_templates(
+        let _ = blam_tags::convert::analyze(
             &source,
             "halo3_mcc",
             "haloreach_mcc",
             &definitions,
             None,
+            &blam_tags::convert::ConversionOptions::default(),
         );
         eprintln!(
             "analyze WITHOUT templates:       {:>8.0} ms",

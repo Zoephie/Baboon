@@ -407,7 +407,7 @@ pub(in crate::app) fn build_shader_editor_model(
     // No `catch_unwind` here, and that is worth keeping straight: this used to be
     // guarded because a recompiled shader's animated-parameter type names made
     // blam-tags' enum resolver panic mid-frame. The resolver reports an unresolved
-    // value now (`TagStruct::try_read_enum`, engine E01c-02), so a tag that names an
+    // value now (`TagStruct::enum_value` gives `EnumRead::Unknown`), so a tag that names an
     // option this build does not map reads with that field defaulted instead of
     // taking the pane down. `ok()` is only for a genuine parse error.
     let render_method = RenderMethod::from_tag(tag).ok()?;

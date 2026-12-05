@@ -746,6 +746,7 @@ pub(in crate::app) fn run_folder_conversion_job(
                     let kind = match issue.kind {
                         ConversionIssueKind::Unsupported => "unsupported",
                         ConversionIssueKind::Truncated => "truncated",
+                        ConversionIssueKind::DroppedReference => "dropped reference",
                         ConversionIssueKind::Warning => "warning",
                     };
                     format!("{kind}: {} — {}", issue.path, issue.message)
@@ -1396,9 +1397,9 @@ mod tests {
             path: path.to_owned(),
             message: format!("{path} has no place"),
         };
-        let report = TagConversionReport {
-            fail_closed_losses: vec!["animations[2]/frame events".to_owned()],
-            issues: vec![
+        let mut report = TagConversionReport::default();
+        report.fail_closed_losses = vec!["animations[2]/frame events".to_owned()];
+        report.issues = vec![
                 issue(ConversionIssueKind::Warning, "target layout"),
                 issue(ConversionIssueKind::Unsupported, "variants[0]/voice"),
                 issue(ConversionIssueKind::Unsupported, "variants[11]/Voice"),
@@ -1406,9 +1407,7 @@ mod tests {
                 issue(ConversionIssueKind::Truncated, "postprocess[0]/runtime table"),
                 issue(ConversionIssueKind::Truncated, "lights[1]/flags"),
                 issue(ConversionIssueKind::Unsupported, "animations[0]/frame events"),
-            ],
-            ..TagConversionReport::default()
-        };
+            ];
         // The runtime table is the tools' to rebuild, so it isn't listed.
         let fields = left_behind(&report);
         let paths: Vec<&str> = fields.iter().map(|field| field.path.as_str()).collect();

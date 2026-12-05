@@ -852,7 +852,7 @@ mod tests {
         .unwrap_or_else(|error| panic!("the import path must be able to convert it: {error}"));
 
         assert!(
-            draft.report.transferred_resources > 0,
+            draft.report.transferred_resources() > 0,
             "the animation payload has to come with it",
         );
         assert_eq!(draft.target_group_name, "model_animation_graph");
@@ -915,7 +915,7 @@ mod tests {
         .unwrap_or_else(|error| panic!("the spartans graph must convert: {error}"));
 
         assert!(
-            draft.report.transferred_resources > 0,
+            draft.report.transferred_resources() > 0,
             "the animation payload has to come with it",
         );
         let bytes = draft.tag.write_to_bytes().expect("serialize it");
@@ -1019,7 +1019,7 @@ mod tests {
         .unwrap_or_else(|error| panic!("a Reach model must convert: {error}"));
 
         assert!(
-            draft.report.dropped_references > 0,
+            draft.report.dropped_references() > 0,
             "the render_model reference has nowhere to go and must be counted",
         );
         let named = draft
