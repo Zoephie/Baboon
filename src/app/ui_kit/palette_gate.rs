@@ -91,13 +91,20 @@ fn offending_lines(source: &str) -> Vec<usize> {
 /// `mod fixture;` behind `#[cfg(test)]` is not a module body.
 fn without_inline_test_modules(source: &str) -> String {
     let mut out = source.as_bytes().to_vec();
-    let marker = "#[cfg(test)]\nmod ";
+    let marker = "#[cfg(test)]\n";
     let mut from = 0;
     while let Some(found) = source[from..].find(marker) {
         let start = from + found;
         let header = &source[start + marker.len()..];
         let line = &header[..header.find('\n').unwrap_or(header.len())];
-        if !line.trim_end().ends_with('{') {
+        // `mod x {`, with or without a visibility (`pub(super) mod tests {`
+        // is how a test module shared with a sibling file is declared).
+        let declares_module = line
+            .split_whitespace()
+            .skip_while(|word| word.starts_with("pub"))
+            .next()
+            == Some("mod");
+        if !declares_module || !line.trim_end().ends_with('{') {
             from = start + marker.len();
             continue;
         }
@@ -252,4 +259,16 @@ fn only_the_style_module_and_registry_are_exempt() {
     assert!(gated("shell/frame.rs"));
     assert!(!gated("ui_kit/style.rs"));
     assert!(!gated("ui_kit/themes/table.rs"));
+}
+
+/// A test module declared with a visibility, as a module shared with a
+/// sibling file is, is still test code; the plain-`mod` rule alone missed it
+/// and flagged its assertions' colours as product colours.
+#[test]
+fn a_visible_test_module_is_still_skipped() {
+    let source = "fn a() {}\n#[cfg(test)]\npub(super) mod tests {\n    fn b() { Color32::RED }\n}\nfn c() {}\n";
+    let stripped = without_inline_test_modules(source);
+    assert!(!stripped.contains("Color32"), "{stripped}");
+    assert!(stripped.contains("fn c()"), "product code after the module is still scanned");
+    assert_eq!(stripped.lines().count(), source.lines().count());
 }
