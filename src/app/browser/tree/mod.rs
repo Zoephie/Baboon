@@ -1361,26 +1361,6 @@ pub(in crate::app) fn draw_entry_row(ui: &mut Ui, entry: &TagEntry, row: EntryRo
     draw_entry_in(ui, entry, None, row)
 }
 
-/// The nine-argument form editor/shader/editing/tests.rs still calls; goes
-/// once that test passes an [`EntryRow`] to [`draw_entry_row`].
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(in crate::app) fn draw_entry(
-    ui: &mut Ui,
-    entry: &TagEntry,
-    selected: Option<&str>,
-    show_prefixes: bool,
-    double_click_to_open: bool,
-    reveal_key: Option<&str>,
-    favorite_keys: Option<&HashSet<String>>,
-    reserve_disclosure: bool,
-    game: Option<GameId>,
-) -> Option<BrowserAction> {
-    draw_entry_row(ui, entry, EntryRow {
-        selected, show_prefixes, double_click_to_open, reveal_key, favorite_keys, reserve_disclosure, game,
-    })
-}
-
 /// A row's name, after its folder path in muted text when it has one. A
 /// path too long for the row loses folders from its start, so the folder
 /// nearest the name stays readable.

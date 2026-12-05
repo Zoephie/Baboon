@@ -1,6 +1,6 @@
 use crate::core::format::TagNameIndexExt as _;
 use super::*;
-use crate::app::browser::draw_entry;
+use crate::app::browser::{draw_entry_row, EntryRow};
 use crate::app::editor::fields::with_test_edit_context;
 
 /// A colour function's alpha is read by neither engine, so the picker
@@ -1023,7 +1023,7 @@ fn drop_onto(kind: ShaderRowEditKind, entry: &TagEntry, editable: bool) -> Vec<S
             |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     let top = ui.cursor().min;
-                    draw_entry(ui, entry, None, false, false, None, None, true, None);
+                    draw_entry_row(ui, entry, EntryRow { reserve_disclosure: true, ..EntryRow::default() });
                     row_rect.set(egui::Rect::from_min_size(
                         top,
                         Vec2::new(240.0, ui.spacing().interact_size.y),
